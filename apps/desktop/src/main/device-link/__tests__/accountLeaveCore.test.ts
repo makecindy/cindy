@@ -100,6 +100,24 @@ describe('shared execution confirmation', () => {
     expect(() => login.check!()).toThrow(/AUTH_FLOW_SUPERSEDED/);
   });
 
+  it.each(['owner', 'document', 'expired'])('retains the final %s check after resetting approval', change => {
+    vi.useFakeTimers();
+    const { guard, state, source, document } = setup();
+    const preview = guard.preview({ leaveAction: 'add-account' }, source);
+    const binding = bindLoginLeave(1, guard.start('add-account', {
+      sharedExecutionConfirmed: true, sharedExecutionReceipt: preview.sharedExecutionReceipt,
+    }, source));
+    binding.invalidate();
+    const commit = binding.check!;
+    expect(commit).toThrow(/RUNNING_TURNS_CONFIRMATION_REQUIRED/);
+    state.running = false;
+    expect(commit).not.toThrow();
+    if (change === 'owner') state.owner = 'D:3';
+    if (change === 'document') document.abort();
+    if (change === 'expired') vi.advanceTimersByTime(300_001);
+    expect(commit).toThrow(/AUTH_FLOW_SUPERSEDED/);
+  });
+
   it('does not share confirmations between distinct provider instances', () => {
     const { state, guard, source } = setup();
     state.running = false;

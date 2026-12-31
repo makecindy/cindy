@@ -103,6 +103,20 @@ describe('account leave warnings', () => {
     expect(commit).not.toHaveBeenCalled();
   });
 
+  it.each([0, 2])('uses logout copy for local-only fallback with %i scheduled tasks', async schedules => {
+    preview.mockResolvedValueOnce({});
+    local.running = true;
+    local.schedules = schedules;
+    confirm.mockResolvedValueOnce(false);
+    await runAccountLeave({ action: { leaveAction: 'logout' }, t, confirm, commit, onlyIfShared: true });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: 'logic.confirm.logoutTitle',
+      confirmText: 'logic.confirm.logoutConfirm',
+      description: expect.stringContaining('logic.confirm.logoutLocalInterruption'),
+    }));
+    expect(commit).not.toHaveBeenCalled();
+  });
+
   it('asks once more only for a new shared logout impact and never replays on cancellation', async () => {
     preview.mockResolvedValueOnce({});
     commit.mockRejectedValueOnce(busy);

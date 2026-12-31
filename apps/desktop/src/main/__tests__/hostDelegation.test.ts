@@ -1731,3 +1731,28 @@ it('waits for an already forwarded login action to settle before a new confirmed
   await begin;
   expect(request.mock.calls.at(-1)?.[0]).toBe('/api/auth/accounts/add/begin');
 });
+
+it('does not wait for browser login from a replaced document on the same WebContents', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const event = { sender: {} } as IpcMainInvokeEvent;
+  let doc = new AbortController();
+  const reply = Promise.withResolvers<unknown>();
+  const sent = Promise.withResolvers<void>();
+  const request = vi.fn().mockResolvedValue({}).mockImplementationOnce(() => { sent.resolve(); return reply.promise; });
+  registerHostDelegatedIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+    client: { request }, assertTrusted: () => {},
+    readOwnerStamp: () => ({ dataOwnerId: 'D', ownerGeneration: 1 }),
+    openAccountWindow: async () => ({ id: 'main', signal: doc.signal, stream: 'connection' }),
+  });
+  const late = handlers.get('auth:dispatch-login-action')!(event, { type: 'start-browser' });
+  await sent.promise;
+  doc.abort();
+  doc = new AbortController();
+  const begin = handlers.get('auth:accounts:begin-add')!(event, { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'fresh' });
+  await Promise.resolve();
+  expect(request).toHaveBeenCalledTimes(2);
+  reply.resolve({});
+  await expect(late).rejects.toThrow(/AUTH_FLOW_SUPERSEDED/);
+  await begin;
+});

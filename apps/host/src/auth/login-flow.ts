@@ -345,6 +345,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     expectedEpoch: number,
     options?: { forceReplace?: boolean },
   ): Promise<DesktopLoginState> {
+    const revision = previewRevision;
     const forceReplace = options?.forceReplace === true;
     if (!forceReplace && providersFlight && providersFlight.epoch === expectedEpoch) {
       return providersFlight.promise;
@@ -353,6 +354,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       const client = deps.createAuthClient(deps.buildRegion);
       const providers = await client.getProviders();
       assertFlowCurrent(expectedEpoch);
+      if (revision !== previewRevision) throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Login changed');
       if (!forceReplace && loginFlowState) {
         return loginFlowState;
       }
@@ -606,9 +608,10 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     try {
       const state = await loadProviders(expectedEpoch, { forceReplace: true });
       assertFlowCurrent(expectedEpoch);
+      if (startingRevision !== previewRevision) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       return { success: true, state: sanitizeLoginState(state)! };
     } catch (error) {
-      if (!flowCurrent(expectedEpoch)) {
+      if (startingRevision !== previewRevision || !flowCurrent(expectedEpoch)) {
         return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       }
       const { code, status, retryAt } = sanitizeCode(error);
@@ -917,7 +920,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
               codeChallenge,
               state,
             },
-            cancellation.signal,
+            leaveCheck?.source ? AbortSignal.any([cancellation.signal, leaveCheck.source]) : cancellation.signal,
           );
           assertFlowCurrent(actionEpoch);
           if ('error' in callback) {

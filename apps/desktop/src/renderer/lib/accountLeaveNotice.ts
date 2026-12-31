@@ -109,7 +109,7 @@ export async function runAccountLeave({ action, confirm, t, commit, onlyIfShared
     const localRequired = local || (action.leaveAction === 'switch' && attempt > 0 && (!shared || sentShared));
     const warnLocal: boolean = localRequired && !localConfirmed;
     if (attempt && !shared && action.leaveAction !== 'switch') return false;
-    if (logout && (shared || !onlyIfShared)) {
+    if (logout && (shared || local || !onlyIfShared)) {
       if (!confirm) return false;
       const message = [
         schedules > 0 ? t('logic.confirm.logoutScheduleDescription', { count: schedules }) : t('logic.confirm.logoutDescription'),

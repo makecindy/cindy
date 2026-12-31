@@ -152,6 +152,22 @@ describe('device sharing host', () => {
     if (reauthorized) await expect(restored.handle(guest, execute(workspaceId))).resolves.toEqual({ text: 'output' });
   });
 
+  it('finishes metadata cleanup only once after a successful worktree removal crosses a switch', async () => {
+    const { root, workspace, host, allocate } = setup();
+    const id = await allocate({ useWorktree: true, projectRoot: 'project' });
+    const removed = Promise.withResolvers<void>();
+    workspace.release = vi.fn(() => removed.promise);
+    host.update('share', null);
+    const pending = host.cleanupRevoked('share');
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    const resumed = restored.resumeRevokedCleanup();
+    removed.resolve();
+    await Promise.all([pending, resumed]);
+    expect(workspace.release).toHaveBeenCalledTimes(1);
+    expect(readdirSync(root, { recursive: true }).some(name => name.toString().endsWith(id + '.json'))).toBe(false);
+  });
+
   it('counts in-flight requests against the owner replay limit before dispatch', async () => {
     const { call, workspace, allocate } = setup();
     const workspaceId = await allocate();

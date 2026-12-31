@@ -71,6 +71,7 @@ function denied(): never { throw new Error('DEVICE_SHARE_DENIED'); }
 
 const draining = new Map<string, { remaining: number; done: PromiseWithResolvers<void> }>();
 const unsavedQuarantines = new Set<string>();
+const removedWorktrees = new Map<string, string>();
 const deferredRevocations = new Map<string, { root: string; shareId: string }>();
 const replayWindowMs = 600_000;
 const recentRequests = new Map<string, { pending: Set<string>; ids: Map<string, number>; expiry?: NodeJS.Timeout }>();
@@ -180,7 +181,7 @@ export class DeviceShareHost {
       draining.set(target, { remaining: 1, done });
       const timer = setInterval(() => { if (!revoked()) abort.abort(); }, 250);
       try {
-        await this.release(target, record, abort.signal);
+        await this.release(target, record, abort.signal, revoked);
       } finally {
         clearInterval(timer);
         draining.delete(target);
@@ -208,15 +209,22 @@ export class DeviceShareHost {
     return unsavedQuarantines.has(target) || draining.has(target);
   }
 
-  private async release(target: string, record: z.infer<typeof allocation>, signal: AbortSignal) {
+  private async release(target: string, record: z.infer<typeof allocation>, signal: AbortSignal, allowed?: () => boolean) {
     const { input } = record;
     if (input.useWorktree) {
       if (record.retainWorktree || !input.projectRoot || !this.workspace.release) return denied();
-      await this.workspace.release(input.projectRoot, path.basename(target, '.json'), signal);
+      const fingerprint = hash(record);
+      if (removedWorktrees.get(target) !== fingerprint) {
+        await this.workspace.release(input.projectRoot, path.basename(target, '.json'), signal);
+        removedWorktrees.set(target, fingerprint);
+        if (removedWorktrees.size > 512) removedWorktrees.delete(removedWorktrees.keys().next().value!);
+      }
     }
     signal.throwIfAborted();
-    if (this.closed || !this.current()) return denied();
+    if (this.closed || !this.current() || (allowed && !allowed())) return denied();
+    if (input.useWorktree && hash(file(target, allocation)) !== hash(record)) return denied();
     unlinkSync(target);
+    removedWorktrees.delete(target);
   }
 
   close() {
@@ -256,8 +264,12 @@ export class DeviceShareHost {
       this.active.get(key)?.abort.abort();
       return { cancelled: true };
     }
-    const existing = file(target, allocation);
+    let existing = file(target, allocation);
     if (this.unavailable(target) || existing?.terminationUnconfirmed) return denied();
+    if (existing && removedWorktrees.has(target) && removedWorktrees.get(target) === hash(existing)) {
+      if (request.op === 'prepare') existing = undefined;
+      else if (request.op !== 'release') return denied();
+    }
     const input = request.op === 'prepare' ? request : existing?.input;
     if (!input || input.shareId !== shareId || !permits(policy, input)) return denied();
     const projectRoot = input.projectRoot && (input.useWorktree
@@ -282,6 +294,7 @@ export class DeviceShareHost {
         assert();
         abort.signal.throwIfAborted();
         atomicWriteFileSync(target, JSON.stringify({ input, ...opened }), { durable: true });
+        removedWorktrees.delete(target);
         return prepared(opened.cwd, input.projectRoot && opened.worktreeProjectRoot);
       }
       if (!existing) return denied();

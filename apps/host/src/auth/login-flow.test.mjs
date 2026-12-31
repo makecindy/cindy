@@ -1232,3 +1232,88 @@ test('confirmed login binds every operation to the original document and epoch b
   assert.equal((await flow.begin()).success, true);
   flow.dispose();
 });
+
+test('superseded provider loads cannot roll back a reset or cancel its replacement on failure', async () => {
+  for (const failed of [false, true]) {
+    const doc = new AbortController();
+    const started = Promise.withResolvers();
+    const slow = Promise.withResolvers();
+    let first = true;
+    const flow = createHostLoginFlow({
+      buildRegion: 'global', isProfileHeld: () => false,
+      getEndpoints: () => ({ authApiBaseUrl: 'https://auth.example.invalid' }),
+      createAuthClient: () => ({
+        async getProviders() {
+          if (!first) return PROVIDERS;
+          first = false;
+          started.resolve();
+          return slow.promise;
+        },
+        async requestCode() {},
+      }),
+    });
+    const old = flow.begin(Object.assign(() => {}, { source: doc.signal }));
+    await started.promise;
+    assert.equal((await flow.dispatchAction({ type: 'reset' }, doc.signal)).success, true);
+    const current = await flow.dispatchAction({ type: 'request-code', kind: 'email', identifier: 'a@example.invalid' }, doc.signal);
+    assert.equal(current.state.step, 'verification-code');
+    if (failed) slow.reject(new Error('unavailable'));
+    else slow.resolve(PROVIDERS);
+    assert.deepEqual(await old, { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null });
+    assert.deepEqual(await flow.getState(doc.signal), current);
+    assert.equal(flow.acceptsDocument(undefined), false);
+    flow.dispose();
+  }
+});
+
+test('retains the login document check at final commit after reset or failed login', async () => {
+  for (const reset of [true, false]) {
+    const doc = new AbortController();
+    let running = true;
+    let committed = false;
+    const revoked = [];
+    const flow = createHostLoginFlow({
+      buildRegion: 'global', isProfileHeld: () => false,
+      getEndpoints: () => ({ authApiBaseUrl: 'https://auth.example.invalid' }),
+      createAuthClient: () => ({
+        async getProviders() { return PROVIDERS; },
+        async verifyCode() { return { status: 'ok', accessToken: 'new', refreshToken: 'r', membership: makeMembership('new') }; },
+        async logout(token) { revoked.push(token); },
+      }),
+      completeLogin: async input => {
+        input.checkSharedExecution?.();
+        doc.abort();
+        input.checkSharedExecution?.();
+        committed = true;
+      },
+    });
+    const guard = createAccountLeaveGuard(() => 'D:1', () => running, flow.epoch);
+    const ticket = guard.preview({ leaveAction: 'add-account' }, doc.signal);
+    await flow.begin(guard.start('add-account', { sharedExecutionConfirmed: true, sharedExecutionReceipt: ticket.sharedExecutionReceipt }, doc.signal));
+    assert.equal((await flow.dispatchAction({ type: reset ? 'reset' : 'confirm-signup' }, doc.signal)).success, reset);
+    running = false;
+    const result = await flow.dispatchAction({ type: 'verify-code', kind: 'email', identifier: 'a@example.invalid', code: '123456' }, doc.signal);
+    assert.deepEqual(result, { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null });
+    assert.equal(committed, false);
+    assert.deepEqual(revoked, ['new']);
+    flow.dispose();
+  }
+});
+
+test('aborts a confirmed browser login when the originating document reloads', { timeout: 5000 }, async () => {
+  const doc = new AbortController();
+  const flow = createHostLoginFlow({
+    buildRegion: 'global', isProfileHeld: () => false,
+    getEndpoints: () => ({ authApiBaseUrl: 'https://auth.example.invalid' }),
+    createAuthClient: () => ({
+      async getProviders() { return PROVIDERS; },
+      buildAuthorizeUrl: () => 'https://auth.example.invalid',
+    }),
+    openBrowser: async () => { doc.abort(); },
+  });
+  try {
+    await flow.begin(Object.assign(() => {}, { source: doc.signal }));
+    const result = await flow.dispatchAction({ type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' }, doc.signal);
+    assert.deepEqual(result, { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null });
+  } finally { flow.dispose(); }
+});

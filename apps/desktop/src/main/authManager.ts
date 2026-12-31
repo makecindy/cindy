@@ -4510,9 +4510,10 @@ export async function beginAddAccountLogin(check?: LeaveCheck): Promise<DesktopL
   browserAuthorizationSlot.cancelActive();
   resetLoginFlowState();
   const epoch = loginFlowEpoch;
+  const revision = loginPreviewRevision;
   loginLeave = check && bindLoginLeave(epoch, check);
   const result = await getLoginState();
-  if (epoch !== loginFlowEpoch || !acceptsLoginDocument(check?.source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+  if (epoch !== loginFlowEpoch || revision !== loginPreviewRevision || !acceptsLoginDocument(check?.source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
   if (!result.success) {
     loginPreviewRevision++;
     if (check?.source) cancelAddAccountLogin();
@@ -5992,6 +5993,7 @@ async function runColdStartRefreshFlow(
 }
 
 async function loadLoginProviders(expectedLoginFlowEpoch = loginFlowEpoch): Promise<AuthFlowState> {
+  const revision = loginPreviewRevision;
   handledLoginEmail = null;
   pendingPersonalLogin = null;
   discoveredMethods = [];
@@ -6009,6 +6011,7 @@ async function loadLoginProviders(expectedLoginFlowEpoch = loginFlowEpoch): Prom
     log,
   );
   assertLoginFlowCurrent(expectedLoginFlowEpoch);
+  if (revision !== loginPreviewRevision) throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Login changed');
   providerConfig = providers;
   loginFlowState = reduceAuthFlow(loginFlowState, {
     type: 'providers-loaded',
@@ -6064,6 +6067,7 @@ export async function getLoginState(): Promise<DesktopLoginActionResult> {
     await ownerChangeShellGate.waitForSettled();
   }
   const expectedLoginFlowEpoch = loginFlowEpoch;
+  const revision = loginPreviewRevision;
   try {
     if (!accessToken && credentialStoreHealth.unavailable) {
       return {
@@ -6080,8 +6084,8 @@ export async function getLoginState(): Promise<DesktopLoginActionResult> {
     }
     return { success: true, state };
   } catch (error) {
-    if (loginFlowEpoch !== expectedLoginFlowEpoch) {
-      return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: loginFlowState };
+    if (loginFlowEpoch !== expectedLoginFlowEpoch || revision !== loginPreviewRevision) {
+      return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     }
     const failure = mapLoginProvidersLoadFailure(error);
     log.warn(`load login providers failed code=${failure.code}`);
@@ -6610,6 +6614,7 @@ async function runLoginAction(
         label: action.label,
       });
       const cancellation = new AbortController();
+      const browserSignal = loginLeave?.source ? AbortSignal.any([cancellation.signal, loginLeave.source]) : cancellation.signal;
       const deactivateCancellation = browserAuthorizationSlot.activate(() => cancellation.abort());
       try {
         const callback = await openSystemBrowserAuthorization(
@@ -6621,7 +6626,7 @@ async function runLoginAction(
             codeChallenge,
             state,
           },
-          cancellation.signal,
+          browserSignal,
         );
         assertLoginFlowCurrent(actionLoginFlowEpoch);
         if ('error' in callback) {

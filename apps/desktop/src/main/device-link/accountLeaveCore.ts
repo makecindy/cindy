@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { parseDesktopAccountKey, type AccountLeavePreview, type DesktopAccountSwitcherSnapshot } from '../../shared/authIpc.js';
 
 type Action = AccountLeavePreview['leaveAction'];
-export type LeaveCheck = (() => void) & { source?: AbortSignal };
+export type LeaveCheck = (() => void) & { source?: AbortSignal; requireFresh?: () => void };
 
 export function bindLoginLeave(epoch: number, check: LeaveCheck) {
   const expires = Date.now() + 300_000;
@@ -15,12 +15,19 @@ export function bindLoginLeave(epoch: number, check: LeaveCheck) {
   }
   return {
     epoch,
+    source,
     accepts: (caller?: AbortSignal) => !source || (!!caller && current(caller)),
     current,
     invalidate() { approved = false; },
     get check() {
-      if (!approved) return undefined;
-      return source ? () => { if (!approved || !current()) refuse(); } : check;
+      if (!source) return approved ? check : undefined;
+      return () => {
+        if (!current()) refuse();
+        if (!approved) {
+          if (!check.requireFresh) refuse();
+          check.requireFresh();
+        }
+      };
     },
   };
 }
@@ -73,13 +80,16 @@ export function createAccountLeaveGuard(scope: () => string, running: () => bool
       if (!ticket || !source || ticket.source !== source || ticket.target !== target ||
           options.sharedExecutionConfirmed !== true || options.sharedExecutionReceipt !== ticket.token) refuse();
     }
+    function requireFresh() {
+      if (running()) refuse('RUNNING_TURNS_CONFIRMATION_REQUIRED');
+    }
     function check() {
       if (scope() !== owner || source?.aborted) refuse();
-      if (running() && !supplied) refuse('RUNNING_TURNS_CONFIRMATION_REQUIRED');
+      if (!supplied) requireFresh();
     }
     check();
     pending.delete(action);
-    return Object.assign(check, { source: supplied ? source : undefined });
+    return Object.assign(check, { source: supplied ? source : undefined, requireFresh });
   }
 
   return { preview, start, cancelAdd: () => pending.delete('add-account') };

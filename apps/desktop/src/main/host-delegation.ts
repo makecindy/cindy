@@ -520,7 +520,7 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
     : target.handle.bind(target);
 
   const loginVersions = new WeakMap<object, number>();
-  const sentLoginRequests = new WeakMap<object, Set<Promise<unknown>>>();
+  const sentLoginRequests = new WeakMap<AbortSignal, Set<Promise<unknown>>>();
   const deferred = new Set(deps.deferChannels ?? []);
   for (const entry of PROXIED_CHANNELS) {
     if (deferred.has(entry.channel)) continue;
@@ -550,8 +550,8 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
             && loginVersions.get(sender) !== loginVersion) throw createIpcError('AUTH_FLOW_SUPERSEDED', 'Login changed');
         };
         checkLoginVersion();
-        if (entry.channel === 'auth:accounts:begin-add') {
-          const sent = sentLoginRequests.get(sender);
+        if (document && entry.channel === 'auth:accounts:begin-add') {
+          const sent = sentLoginRequests.get(document.signal);
           if (sent?.size) await Promise.allSettled([...sent]);
           checkLoginVersion();
         }
@@ -565,9 +565,9 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
           'x-cindy-host-owner': owner.dataOwnerId,
           'x-cindy-host-owner-generation': String(owner.ownerGeneration),
         });
-        const pending = sentLoginRequests.get(sender) ?? new Set<Promise<unknown>>();
+        const pending = sentLoginRequests.get(document.signal) ?? new Set<Promise<unknown>>();
         if (login) {
-          sentLoginRequests.set(sender, pending);
+          sentLoginRequests.set(document.signal, pending);
           pending.add(request);
         }
         const result = await request.finally(() => pending.delete(request));

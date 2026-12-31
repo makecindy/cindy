@@ -308,3 +308,18 @@ it('allows a fresh unconfirmed begin after a failed confirmed provider load', as
   expect((await main.begin(Object.assign(() => {}, { source: doc.signal }))).success).toBe(false);
   expect((await main.begin()).success).toBe(true);
 });
+
+it.each([false, true])('discards old provider completion after reset, failure=%s', async failed => {
+  const main = setup();
+  const doc = new AbortController();
+  const slow = deferred<ProviderConfig>();
+  main.getProviders.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(providers);
+  const old = main.begin(Object.assign(() => {}, { source: doc.signal }));
+  expect((await main.dispatch({ type: 'reset' }, doc.signal)).success).toBe(true);
+  main.code();
+  if (failed) slow.reject(new Error('unavailable'));
+  else slow.resolve(providers);
+  expect(await old).toEqual({ success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null });
+  expect(main.snapshot().state.step).toBe('code');
+  expect(main.accepts(undefined)).toBe(false);
+});
