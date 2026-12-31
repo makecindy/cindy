@@ -123,6 +123,7 @@ import { releaseBrowserTabHost, trackTabHandoff } from '@/features/right-sidebar
 import {
   findGlobalTab,
   rememberPluginWindowPlacement,
+  requestRevealSessionTab,
   setActiveGlobalTabId,
   setActiveSidebarSessionId,
   type PluginViewTabState,
@@ -133,6 +134,7 @@ import { TabDragController } from '@/features/right-sidebar/TabDragController';
 import {
   markAllPtyDetached,
   markPtyDetached,
+  xtermEntries,
 } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
 import {
   bootstrapRsbWindowState,
@@ -1746,6 +1748,7 @@ function MainLayoutContent() {
   });
 
   const openTerminalShortcutAbortRef = useRef<AbortController | null>(null);
+  const terminalFocusGenerationRef = useRef(0);
   useLayoutEffect(
     () => () => {
       openTerminalShortcutAbortRef.current?.abort();
@@ -1760,15 +1763,30 @@ function MainLayoutContent() {
     openTerminalShortcutAbortRef.current?.abort();
     const abortController = new AbortController();
     openTerminalShortcutAbortRef.current = abortController;
+    const focusGeneration = terminalFocusGenerationRef.current;
+    const focused = document.activeElement;
+    const canRefocus = () => terminalFocusGenerationRef.current === focusGeneration && document.activeElement === focused;
+    const isCurrentSession = () => rightSidebarSessionIdRef.current === sessionId;
     void openTerminalFromShortcut({
       signal: abortController.signal,
-      isCurrentSession: () => rightSidebarSessionIdRef.current === sessionId,
+      isCurrentSession,
       routeCommand: () => routeSidebarCommand({ type: 'open-terminal', sessionId }),
       openAttachedTerminal: async () => {
         await ensureHydrated(sessionId);
         if (rightSidebarSessionIdRef.current !== sessionId) return;
+        const refocus = !isRightSidebarCollapsedRef.current && getBucket(sessionId).tabs.some((tab) => tab.kind === 'terminal');
         requestRightSidebarVisibility('open', { sessionId });
-        await addOrFocusSingletonTab(sessionId, 'terminal');
+        const tab = await addOrFocusSingletonTab(sessionId, 'terminal');
+        if (!refocus || abortController.signal.aborted || !isCurrentSession() || rightSidebarWorkdirInfo.remoteHostId || rightSidebarWorkdirInfo.deviceLinkDeviceId) return;
+        if (!canRefocus()) return;
+        requestRevealSessionTab(sessionId, tab.id);
+        const frame = requestAnimationFrame(() => {
+          if (abortController.signal.aborted || !isCurrentSession() || !canRefocus()) return;
+          const terminal = xtermEntries.get(tab.id)?.terminal;
+          const slot = terminal?.element?.parentElement;
+          if (slot?.isConnected && slot.dataset.terminalShortcut === tab.id && slot.clientWidth && slot.clientHeight) terminal?.focus();
+        });
+        abortController.signal.addEventListener('abort', () => cancelAnimationFrame(frame), { once: true });
       },
     })
       .then((result) => {
@@ -1778,11 +1796,6 @@ function MainLayoutContent() {
       })
       .catch((err) => {
         applicationMenuLog.warn('open terminal via shortcut failed', err);
-      })
-      .finally(() => {
-        if (openTerminalShortcutAbortRef.current === abortController) {
-          openTerminalShortcutAbortRef.current = null;
-        }
       });
     return true;
   });
@@ -2137,6 +2150,7 @@ function MainLayoutContent() {
   const lastInteractionInRsbRef = useRef(false);
   useEffect(() => {
     const handler = (e: Event) => {
+      if (e.type === 'pointerdown') terminalFocusGenerationRef.current += 1;
       const target = e.target instanceof Element ? e.target : null;
       lastInteractionInRsbRef.current = Boolean(target?.closest(RSB_TERRITORY_SELECTOR));
     };

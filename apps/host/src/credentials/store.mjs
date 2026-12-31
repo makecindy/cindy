@@ -10,6 +10,12 @@ import { deriveLinuxOsCryptKey, decryptOsCryptPayload, encryptOsCryptPayload } f
 import { readLinuxKeyringSecret } from './linux-keyring.mjs';
 
 const MAX_DECRYPT_CACHE_ENTRIES = 256;
+const CREDENTIAL_PROBE_PLAINTEXT = 'cindy-host-credential-round-trip-probe-v1';
+const UNREADABLE_BACKUP_SUFFIX = '.bak';
+
+function backupTimestamp() {
+  return new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+}
 
 export class SafeStorageUnavailableError extends Error {
   code = 'CREDENTIAL_STORE_UNAVAILABLE';
@@ -129,6 +135,12 @@ async function captureRelayRecord(root, owner, relayId, codec, assertCurrent, ex
  * @property {(key: string) => string | null} revision
  * @property {(key: string, value: string, assertCommit?: () => void) => void} write
  * @property {(key: string, assertCommit?: () => void) => void} remove
+ * @property {() => { ok: boolean }} probe
+ * @property {(key: string) => { status: 'ok', value: string, rawCiphertext?: string } | { status: 'absent' } | { status: 'io-error', error: unknown } | { status: 'decrypt-failed', ciphertext: string, error: unknown }} readDetailed
+ * @property {(key: string, rawCiphertext: string) => string} writeRawBackup
+ * @property {(backupPath: string) => void} removeRawBackup
+ * @property {(key: string, keepPath?: string | null) => void} pruneRawBackups
+ * @property {(key: string, rawCiphertext: string, assertCommit?: () => void) => void} restoreRawCiphertext
  */
 
 /**
@@ -214,7 +226,59 @@ export async function createCredentialStore(options) {
     return path.join(dir, `${key}.enc`);
   }
 
-  function writeCiphertextRecord(recordKey, encrypted, assertCommit) {
+  function readDetailed(recordKey) {
+    const file = recordPath(recordKey);
+    const backup = `${file}.bak`;
+    let ciphertext;
+    let target = file;
+    let tag = 'p';
+    try {
+      ciphertext = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        return { status: 'io-error', error };
+      }
+      try {
+        ciphertext = fs.readFileSync(backup, 'utf8');
+        target = backup;
+        tag = 'b';
+      } catch (backupError) {
+        if (backupError?.code === 'ENOENT') {
+          evictRecord(recordKey);
+          return { status: 'absent' };
+        }
+        return { status: 'io-error', error: backupError };
+      }
+    }
+    const rawRevision = readFileRevision(target);
+    const fileRevision = rawRevision === null ? null : `${tag}:${rawRevision}`;
+    const cached = readCache.get(recordKey);
+    if (cached && cached.ciphertext === ciphertext && cached.revision === fileRevision) {
+      setBounded(readCache, recordKey, cached);
+      setBounded(decryptCache, ciphertext, cached.plaintext);
+      return { status: 'ok', value: cached.plaintext, rawCiphertext: ciphertext };
+    }
+    let plaintext;
+    try {
+      plaintext = cached ? codec.decrypt(ciphertext) : decryptCached(ciphertext);
+    } catch (error) {
+      if (error && typeof error === 'object' && error.transient === true) {
+        return { status: 'io-error', error };
+      }
+      return { status: 'decrypt-failed', ciphertext, error };
+    }
+    if (cached && cached.ciphertext !== ciphertext) {
+      decryptCache.delete(cached.ciphertext);
+    }
+    if (fileRevision !== null) {
+      setBounded(readCache, recordKey, { revision: fileRevision, ciphertext, plaintext });
+    }
+    setBounded(keyCiphertexts, recordKey, ciphertext);
+    setBounded(decryptCache, ciphertext, plaintext);
+    return { status: 'ok', value: plaintext, rawCiphertext: ciphertext };
+  }
+
+  function writeCiphertextAtomically(recordKey, encrypted, assertCommit) {
     const file = recordPath(recordKey);
     const backup = `${file}.bak`;
     assertCommit?.();
@@ -224,7 +288,7 @@ export async function createCredentialStore(options) {
     const temp = `${file}.tmp-${randomUUID()}`;
     let replaced = false;
     try {
-      fs.writeFileSync(temp, encrypted, { mode: 0o600 });
+      fs.writeFileSync(temp, encrypted, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       assertCommit?.();
       const hadPrimary = fs.existsSync(file);
       if (hadPrimary && fs.existsSync(backup)) {
@@ -317,48 +381,10 @@ export async function createCredentialStore(options) {
       return backup === null ? null : `bak:${backup}`;
     },
     read(recordKey) {
-      const file = recordPath(recordKey);
-      const backup = `${file}.bak`;
-      const decryptAndCache = (ciphertext, target, tag) => {
-        const rawRevision = readFileRevision(target);
-        const fileRevision = rawRevision === null ? null : `${tag}:${rawRevision}`;
-        const cached = readCache.get(recordKey);
-        if (cached && cached.ciphertext === ciphertext && cached.revision === fileRevision) {
-          setBounded(readCache, recordKey, cached);
-          setBounded(decryptCache, ciphertext, cached.plaintext);
-          return cached.plaintext;
-        }
-        const plaintext = cached ? codec.decrypt(ciphertext) : decryptCached(ciphertext);
-        if (cached && cached.ciphertext !== ciphertext) {
-          decryptCache.delete(cached.ciphertext);
-        }
-        if (fileRevision !== null) {
-          setBounded(readCache, recordKey, { revision: fileRevision, ciphertext, plaintext });
-        }
-        setBounded(keyCiphertexts, recordKey, ciphertext);
-        setBounded(decryptCache, ciphertext, plaintext);
-        return plaintext;
-      };
-      let ciphertext;
-      let target = file;
-      let tag = 'p';
-      try {
-        ciphertext = fs.readFileSync(file, 'utf8');
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error;
-        try {
-          ciphertext = fs.readFileSync(backup, 'utf8');
-          target = backup;
-          tag = 'b';
-        } catch (backupError) {
-          if (backupError?.code === 'ENOENT') {
-            evictRecord(recordKey);
-            return null;
-          }
-          throw backupError;
-        }
-      }
-      return decryptAndCache(ciphertext, target, tag);
+      const result = readDetailed(recordKey);
+      if (result.status === 'absent') return null;
+      if (result.status === 'ok') return result.value;
+      throw result.error;
     },
     readCiphertext(recordKey) {
       const file = recordPath(recordKey);
@@ -377,10 +403,12 @@ export async function createCredentialStore(options) {
     },
     writeCiphertext(recordKey, ciphertext, assertCommit) {
       if (typeof ciphertext !== 'string' || !ciphertext) throw new Error('invalid credential ciphertext');
-      writeCiphertextRecord(recordKey, ciphertext, assertCommit);
+      recordPath(recordKey);
+      writeCiphertextAtomically(recordKey, ciphertext, assertCommit);
     },
     write(recordKey, value, assertCommit) {
-      writeCiphertextRecord(recordKey, codec.encrypt(value), assertCommit);
+      recordPath(recordKey);
+      writeCiphertextAtomically(recordKey, codec.encrypt(value), assertCommit);
     },
     remove(recordKey, assertCommit) {
       const file = recordPath(recordKey);
@@ -398,6 +426,57 @@ export async function createCredentialStore(options) {
       }
       evictRecord(recordKey, previousPrimary);
       if (previousBackup !== null) decryptCache.delete(previousBackup);
+    },
+    probe() {
+      try {
+        const encrypted = codec.encrypt(CREDENTIAL_PROBE_PLAINTEXT);
+        return typeof encrypted === 'string' && encrypted && encrypted !== CREDENTIAL_PROBE_PLAINTEXT
+          && codec.decrypt(encrypted) === CREDENTIAL_PROBE_PLAINTEXT
+          ? { ok: true }
+          : { ok: false };
+      } catch {
+        return { ok: false };
+      }
+    },
+    readDetailed,
+    writeRawBackup(recordKey, rawCiphertext) {
+      recordPath(recordKey);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const backupPath = path.join(
+        dir,
+        `${recordKey}.enc.unreadable-${backupTimestamp()}-${randomUUID().slice(0, 8)}${UNREADABLE_BACKUP_SUFFIX}`,
+      );
+      fs.writeFileSync(backupPath, rawCiphertext, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      return backupPath;
+    },
+    removeRawBackup(backupPath) {
+      if (typeof backupPath !== 'string' || path.dirname(backupPath) !== dir) return;
+      const base = path.basename(backupPath);
+      if (!base.includes('.enc.unreadable-') || !base.endsWith(UNREADABLE_BACKUP_SUFFIX)) return;
+      fs.rmSync(backupPath, { force: true });
+    },
+    pruneRawBackups(recordKey, keepPath = null) {
+      recordPath(recordKey);
+      const prefix = `${recordKey}.enc.unreadable-`;
+      let names;
+      try {
+        names = fs.readdirSync(dir);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return;
+        throw error;
+      }
+      for (const name of names) {
+        if (!name.startsWith(prefix) || !name.endsWith(UNREADABLE_BACKUP_SUFFIX)) continue;
+        const full = path.join(dir, name);
+        if (keepPath && full === keepPath) continue;
+        try {
+          fs.rmSync(full, { force: true });
+        } catch {
+        }
+      }
+    },
+    restoreRawCiphertext(recordKey, rawCiphertext, assertCommit) {
+      writeCiphertextAtomically(recordKey, rawCiphertext, assertCommit);
     },
   };
 }

@@ -2,7 +2,12 @@ import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscrip
 import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
-import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
+import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+  isContextOverflowErrorMessage,
+  isContextOverflowReason,
+} from '@cindy/maker-shared/context-overflow-error';
 import {
   ACP_ACTION_REQUIRED_REASON,
   ACP_POLICY_REFUSAL_REASON,
@@ -58,6 +63,16 @@ function isRequestContextOverflow(message: string, reason: unknown): boolean {
     && !isRemoteCompactEncryptedContentError(message, reason);
 }
 
+function localizeContextOverflow(message: string, reason: unknown): string {
+  if (reason === CONTEXT_OVERFLOW_REASON && message.startsWith(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE)) {
+    const details = message.slice(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE.length);
+    if (details === '' || /^ Estimated input: \d+ tokens\. Available input: \d+ tokens \(\d+ window, \d+ reserved for output\)\.$/.test(details)) {
+      return i18n.t('session.tail.piContextWindowEstimate');
+    }
+  }
+  return i18n.t('session.tail.contextOverflow');
+}
+
 export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
   if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return false;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
@@ -92,7 +107,7 @@ export function describeNonRetryableAgentError(text: string, reason?: unknown): 
   if (authGuidance) return authGuidance;
   if (/thread not found/i.test(text)) return i18n.t('session.tail.codexThreadLost');
   if (isRemoteCompactEncryptedContentError(text, reason)) return null;
-  if (isRequestContextOverflow(text, reason)) return i18n.t('session.tail.contextOverflow');
+  if (isRequestContextOverflow(text, reason)) return localizeContextOverflow(text, reason);
   if (/invalid_encrypted_content/i.test(text)) return i18n.t('session.tail.encryptedContentInvalid');
   return null;
 }
@@ -195,9 +210,7 @@ export function localizeAgentError(
   const subscriptionGuidance = localizeSubscriptionSelectionError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance && !providerCtx?.queuedModelUnavailable) return subscriptionGuidance;
   if (isRemoteCompactEncryptedContentError(message, reason)) return i18n.t('session.tail.remoteCompactEncryptedContent');
-  if (isRequestContextOverflow(message, reason)) {
-    return i18n.t('session.tail.contextOverflow');
-  }
+  if (isRequestContextOverflow(message, reason)) return localizeContextOverflow(message, reason);
   if (reason === 'user_model_access_denied') {
     return provider
       ? i18n.t('session.tail.modelAccessDeniedWithProvider', { provider })

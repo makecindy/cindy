@@ -70,7 +70,7 @@
     "SERVICE_CONNECTED": "Connected to the Cindy service on this computer",
     "SERVICE_HISTORY": "Desktop and remote devices now share the same sessions. Work continues in the background when you quit Desktop. Your previous desktop history is stored separately. To see it, disable the boot service and reopen Cindy.",
     "SERVICE_UPDATE": "Desktop and the background service have different builds. Install matching builds for the same region, then reopen Cindy.",
-    "WRITER_RESTART_REQUIRED": "Switching has started. Restart this computer once, then open Cindy first. The first launch can take a minute or two with no window showing, so don’t open Cindy again while you wait. If you already restarted, send the code below to support instead of restarting again.",
+    "WRITER_RESTART_REQUIRED": "Switching has started. Restart this computer once, then open Cindy before you change any files in it. The first launch can take a minute or two with no window showing, so don’t open Cindy again while you wait. If you see this message again after restarting, restart once more. If it keeps coming back, send the code below to support.",
     "HOST_RESTART_REQUIRED": "The Cindy background service couldn’t start and needs a computer restart. Restart once, then open Cindy again. If you already restarted, send the code below to support instead of restarting again.",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
     "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
@@ -81,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy could not read your sign-in from this Mac, so it has not opened. Your sign-in and data are unchanged. Unlock your Mac, then open Cindy again. If macOS asks whether Cindy can use the keychain, choose Allow. If this message returns, send the code below to support.",
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
     "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
+    "SWITCH_POSTPONED": "Cindy couldn't switch to the background service this time. You can keep using Cindy as usual, and it will try again next time you open it.",
+    "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
+    "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
+    "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
+    "ENTRY_LINKED_HELP": "Quit any app that may be using the file, make a copy of it, then replace the original with the copy and keep the same name. Then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
     "WINDOW_DATA_COPY_RETRY": "Retry",
     "WINDOW_DATA_COPY_SKIP": "Continue without copying",
@@ -5331,6 +5336,7 @@
         "refreshNoNew": "Model list is up to date — nothing new",
         "refreshFailed": "Model list couldn’t be refreshed — try again later",
         "refreshReconnect": "Model list couldn’t be refreshed. Reconnect this provider, then try again.",
+        "vertexCatalogUnavailable": "Couldn’t list Vertex AI models with this API key. Check the key and its permissions or add a model ID manually.",
         "refreshFetchDisabled": "Remote model catalog fetching is disabled — refresh skipped",
         "withdrawn": {
           "rowStatus": "Not listed at last refresh",
@@ -13761,6 +13767,11 @@
         "HOST_START_FAILED": {
           "body": "The Cindy background service ran into an error while starting.",
           "action": "Restart the Cindy background service and reopen Cindy. If it happens again, run cindy-host status to see why."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Sign in again",
+          "body": "The sign-in saved on this computer could not be read. Your local data and conversations are still here, and you can continue after signing in again.",
+          "multipleAccounts": "Any other accounts will also need to sign in again individually."
         }
       }
     },
@@ -15433,6 +15444,7 @@
     "rosterLoadFailed": "Could not load buddies",
     "rosterReload": "Reload buddies",
     "decisions": {
+      "label": "Decisions",
       "waiting_one": "{{count}} waiting for you",
       "waiting_other": "{{count}} waiting for you",
       "allDone": "All decided",
@@ -15468,6 +15480,8 @@
       "denied": "Not allowed",
       "answered": "Answered: {{answer}}",
       "unconfirmed": "Not confirmed as delivered yet. Check the result in the topic.",
+      "offlineUnconfirmed": "That computer is offline. Delivery is still unconfirmed. Reconnect it before checking the result in the original topic.",
+      "noLongerPending": "This request is no longer pending.",
       "retry": "It wasn't delivered. You can try again.",
       "open": {
         "complex": "This one needs to be handled in its topic.",
