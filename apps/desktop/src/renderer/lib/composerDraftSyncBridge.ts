@@ -56,6 +56,7 @@ import {
 import {
   composerDocumentToPlainText,
   plainTextToComposerDocument,
+  tiptapDocHasContent,
 } from '@/lib/composerListDocument';
 import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
@@ -1619,17 +1620,43 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       && current.attachments.length === (attachments?.size ?? 0);
   }
 
+  function isSyncedTextEmpty(synced: { plain: string; richKey: string } | undefined): boolean {
+    if (!synced) return true;
+    if (synced.plain.trim().length > 0) return false;
+    if (synced.richKey === 'null') return true;
+    try {
+      return !tiptapDocHasContent(JSON.parse(synced.richKey) as JSONContent | null);
+    } catch {
+      return false;
+    }
+  }
+
   function isDraftSaved(localKey: string): boolean {
     const target = resolveTarget(localKey, false);
     if (!target || isComposingDraft(localKey)) return false;
+    adapter.flushEditor(localKey);
     const key = scopedKey(localKey);
-    const { text, attachments, browserComments } = adapter.getDraftSnapshot(localKey);
-    const emptyText = composerDocumentToPlainText(text).trim().length === 0;
+    const { text, attachments, browserComments, hasPendingLocalTextTimer } = adapter.getDraftSnapshot(localKey);
+    const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
+    const emptyText = !tiptapDocHasContent(text)
+      && composerDocumentToPlainText(text).trim().length === 0
+      && !hasPendingLocalTextTimer
+      && !inFlightTextByKey.has(key)
+      && !queuedLocalTextByKey.has(key)
+      && !imeDeferredTextKeys.has(key)
+      && !dirtyRemoteTextByKey.has(key)
+      && !pendingRemoteClearsByKey.has(key)
+      && !isLocalClearPending(revKey)
+      && isSyncedTextEmpty(syncedTextByHostKey.get(revKey));
     if (target.kind === 'local') return emptyText ? areLocalExtrasSaved(localKey) : canWithdrawProjection(localKey);
     const synced = syncedAttachmentIdsByKey.get(key);
     if (browserComments?.length || !attachments.every((f) => synced?.has(f.id) && getPendingAttachmentUpload(key, f, target, synced) === null)) return false;
-    return emptyText || isTextSynced(key, hostRevisionKey(key, target.deviceId), text)
-      || isRemoteComposerDraftTextPersisted(key, target.deviceId, text);
+    return emptyText
+      || (!hasPendingLocalTextTimer && !imeDeferredTextKeys.has(key) && (
+        isTextSynced(key, revKey, text)
+        || (tiptapDocHasContent(text) && !inFlightTextByKey.has(key)
+          && isRemoteComposerDraftTextPersisted(key, target.deviceId, text))
+      ));
   }
 
   function ensureSubscriptions(): void {

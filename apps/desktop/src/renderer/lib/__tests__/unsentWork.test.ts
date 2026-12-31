@@ -1,10 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { UnsentWorkApi } from '../../../shared/unsentWork';
+import { UNSENT_WORK_WINDOW_TIMEOUT_MS, type UnsentWorkApi } from '../../../shared/unsentWork';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { collectUnsentWork, holdUnsentWork, installUnsentWorkResponder, registerUnsentWork } from '../unsentWork';
 import { writeUserMessageEditDraft } from '../userMessageEditDrafts';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it('names each kind once and stops counting what is gone', async () => {
   const releases = [
@@ -57,4 +60,80 @@ it('answers only while the window is listening', async () => {
   stop();
   expect(api.notifyReady).toHaveBeenLastCalledWith(false);
   expect(ask).toBeUndefined();
+});
+
+it('rechecks existing probes that become dirty while an async save is waiting', async () => {
+  let fileDirty = false;
+  let saving = true;
+  let finishSave!: () => void;
+  const releases = [
+    registerUnsentWork('file-edit', () => fileDirty),
+    registerUnsentWork('draft', () => {
+      if (!saving) return false;
+      return new Promise<boolean>((resolve) => {
+        finishSave = () => {
+          saving = false;
+          resolve(false);
+        };
+      });
+    }),
+  ];
+  try {
+    const collecting = collectUnsentWork();
+    fileDirty = true;
+    finishSave();
+    expect(await collecting).toEqual(['file-edit']);
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+it('detects probes registered while an async save is waiting', async () => {
+  let saving = true;
+  let finishSave!: () => void;
+  const releaseDraft = registerUnsentWork('draft', () => {
+    if (!saving) return false;
+    return new Promise<boolean>((resolve) => {
+      finishSave = () => {
+        saving = false;
+        resolve(false);
+      };
+    });
+  });
+  let releaseNew: (() => void) | undefined;
+  try {
+    const collecting = collectUnsentWork();
+    releaseNew = registerUnsentWork('attachment', () => true);
+    finishSave();
+    expect(await collecting).toEqual(['attachment']);
+  } finally {
+    releaseNew?.();
+    releaseDraft();
+  }
+});
+
+it('fails closed as window-not-responding when waiting exceeds the timeout', async () => {
+  vi.useFakeTimers();
+  let ask: ((requestId: string) => void) | undefined;
+  const api: UnsentWorkApi = {
+    onRequest: (listener) => { ask = listener; return () => { ask = undefined; }; },
+    answer: vi.fn(async () => true),
+    notifyReady: vi.fn(),
+  };
+  vi.stubGlobal('window', { electronAPI: { unsentWork: api } });
+  const stop = installUnsentWorkResponder();
+  const release = registerUnsentWork('draft', () => new Promise<boolean>(() => {}));
+  try {
+    const done = vi.fn();
+    void collectUnsentWork().then(done);
+    ask?.('request-timeout');
+    await vi.advanceTimersByTimeAsync(UNSENT_WORK_WINDOW_TIMEOUT_MS - 1);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledWith(['window-not-responding']);
+    expect(api.answer).not.toHaveBeenCalled();
+  } finally {
+    release();
+    stop();
+  }
 });

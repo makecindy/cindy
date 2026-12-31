@@ -180,3 +180,36 @@ it('ignores answers it cannot trust', async () => {
   await vi.advanceTimersByTimeAsync(UNSENT_WORK_WINDOW_TIMEOUT_MS);
   expect(await read).toEqual(['window-not-responding']);
 });
+
+it('rechecks earlier windows after another window takes time to answer', async () => {
+  vi.useFakeTimers();
+  const main = openWindow();
+  const side = openWindow({ url: 'file:///app/index.html?sidebarWindow=1' });
+  const read = readUnsentWork();
+  main.reply([]);
+  await vi.advanceTimersByTimeAsync(200);
+  side.reply([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(main.requests).toHaveLength(2);
+  expect(side.requests).toHaveLength(2);
+  main.reply(['file-edit']);
+  side.reply([]);
+  expect(await read).toEqual(['file-edit']);
+});
+
+it('enforces the total window timeout across the recheck round', async () => {
+  vi.useFakeTimers();
+  const main = openWindow();
+  const side = openWindow({ url: 'file:///app/index.html?sidebarWindow=1' });
+  const done = vi.fn();
+  void readUnsentWork().then(done);
+  main.reply([]);
+  await vi.advanceTimersByTimeAsync(UNSENT_WORK_WINDOW_TIMEOUT_MS - 300);
+  side.reply([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(main.requests).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(299);
+  expect(done).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(done).toHaveBeenCalledWith(['window-not-responding']);
+});

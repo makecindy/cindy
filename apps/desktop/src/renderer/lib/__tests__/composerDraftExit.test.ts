@@ -8,6 +8,8 @@ import type { AttachedFile } from '@/lib/fileTypes';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { createComposerDraftStore } from '../../../main/maker-host/composerDraftsCore.js';
 
+if (process.env.CINDY_TEST_SLOW_FS === '1') vi.setConfig({ testTimeout: 30_000 });
+
 const IMAGE_URL = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 const TASK = 'task-1';
 
@@ -222,5 +224,43 @@ describe('drafts before an automatic restart', () => {
     expect(await store.saveComposerDrafts(200)).toBe(true);
     store.saveDraft(key, { text: null, attachments: [image('shot')] });
     expect(await store.saveComposerDrafts(200)).toBe(false);
+  });
+
+  it('waits for cleared text on a draft with attachments before allowing handover', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    store.saveDraft(TASK, { text: store.plainTextToTiptapDoc('old words'), attachments: [image('shot')] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const write = mutate;
+    let releaseClear!: () => void;
+    mutate = (mutation) => new Promise((resolve, reject) => {
+      releaseClear = () => { void write(mutation).then(resolve, reject); };
+    });
+    store.saveDraft(TASK, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [image('shot')] });
+    expect(await store.saveComposerDrafts(100)).toBe(false);
+
+    mutate = write;
+    releaseClear();
+    expect(await collectUnsentWork()).toEqual([]);
+    const restored = await reopen(TASK);
+    expect(restored?.attachments).toHaveLength(1);
+    expect(store.tiptapDocHasContent(restored?.text)).toBe(false);
+  });
+
+  it('does not skip save confirmation for rich nodes whose plain text is empty', async () => {
+    const { store } = await openWindow();
+    const emptyPlainRichDoc = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'mentionChip', attrs: {} }] }],
+    };
+    mutate = () => new Promise(() => {});
+    store.saveDraft(TASK, { text: emptyPlainRichDoc, attachments: [] });
+    expect(await store.saveComposerDrafts(100)).toBe(false);
+  });
+
+  it('allows a never-typed empty draft to proceed without blocking handover', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    store.saveDraft(TASK, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
   });
 });

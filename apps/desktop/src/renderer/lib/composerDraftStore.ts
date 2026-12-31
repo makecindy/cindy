@@ -7,7 +7,6 @@ import type { BotGroupQuoteView, BotGroupSelectionQuote } from '../../shared/bot
 import {
   appendQuoteToComposerDocument,
   prependLegacyQuotesToComposerDocument,
-  COMPOSER_QUOTE_NODE_TYPE,
 } from '@/lib/composerQuoteDocument';
 import type { JSONContent } from '@tiptap/core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
@@ -26,6 +25,7 @@ import {
   insertComposerDocumentForRestore,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
+  tiptapDocHasContent,
 } from './composerListDocument';
 import {
   createComposerDraftSyncBridge,
@@ -947,6 +947,7 @@ export async function saveComposerDrafts(timeoutMs = UNSENT_WORK_SAVE_TIMEOUT_MS
     syncDraftAttachments(id);
     if (isHostComposerDraftBridgeAvailable()) void syncBridge.syncBrowserCommentsDiff(id, draft?.browserComments ?? []);
   }
+  unsaved = getComposerDraftSessionIds().filter((id) => !isDraftKept(id));
   while (unsaved.length > 0 && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, DRAFT_SAVE_POLL_MS));
     unsaved = getComposerDraftSessionIds().filter((id) => !isDraftKept(id));
@@ -954,7 +955,21 @@ export async function saveComposerDrafts(timeoutMs = UNSENT_WORK_SAVE_TIMEOUT_MS
   return unsaved.length === 0;
 }
 
-registerUnsentWork('draft', async () => !(await saveComposerDrafts()));
+function checkComposerDraftsUnsent(): boolean | Promise<boolean> {
+  flushComposerDraftPersistence();
+  const unsaved = getComposerDraftSessionIds().filter((id) => !isDraftKept(id));
+  if (unsaved.length === 0) return false;
+  if (unsaved.some((id) => {
+    const key = draftKey(id);
+    const draft = drafts.get(key);
+    return Boolean(draft && isUnpersistableDraft(id, key, draft));
+  })) {
+    return true;
+  }
+  return saveComposerDrafts().then((saved) => !saved);
+}
+
+registerUnsentWork('draft', checkComposerDraftsUnsent);
 registerUnsentWork('attachment', () => pendingDraftAttachments.size > 0);
 
 type DraftListener = () => void;
@@ -976,21 +991,7 @@ export function subscribeAllDraftPresence(listener: DraftListener): () => void {
   return () => { allPresenceListeners.delete(listener); };
 }
 
-export function tiptapDocHasContent(node: JSONContent | null | undefined): boolean {
-  if (!node) return false;
-  if (
-    node.type === 'mentionChip' ||
-    node.type === 'pastedTextChip' ||
-    node.type === COMPOSER_QUOTE_NODE_TYPE
-  )
-    return true;
-  if (node.type === 'bulletList' || node.type === 'orderedList') return true;
-  if (typeof node.text === 'string' && node.text.trim().length > 0) return true;
-  if (Array.isArray(node.content)) {
-    return node.content.some(tiptapDocHasContent);
-  }
-  return false;
-}
+export { tiptapDocHasContent };
 
 export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
