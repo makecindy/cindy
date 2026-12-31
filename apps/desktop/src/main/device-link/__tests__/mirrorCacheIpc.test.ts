@@ -1,4 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 
 vi.mock('electron', () => ({
@@ -31,7 +35,7 @@ vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: (): string => `cloud:${ownerKey}:${ownerGeneration}`,
   isAppSessionBoundaryPending: (): boolean => false,
   ownerScopedUserDataPath: (...parts: string[]): string =>
-    ['/data/owners', ownerKey, ...parts].join('/'),
+    [ownerBase, ownerKey, ...parts].join('/'),
 }));
 
 import {
@@ -41,7 +45,7 @@ import {
   handleMirrorCachePutMessages,
   handleMirrorCachePutSessionList,
 } from '../ipc';
-import { MirrorCachePurgeError, type MirrorCache } from '../mirrorCacheStore';
+import { createMirrorCache, messageFileName, MirrorCachePurgeError, type MirrorCache } from '../mirrorCacheStore';
 
 function fakeCache() {
   return {
@@ -79,6 +83,7 @@ let pendingPurges = 0;
 let purgeChecks = 0;
 let onPurgeCheck: ((call: number) => void) | null = null;
 let ownerKey = 'owner-a';
+let ownerBase = '/data/owners';
 let ownerGeneration = 1;
 
 beforeEach(() => {
@@ -88,6 +93,7 @@ beforeEach(() => {
   purgeChecks = 0;
   onPurgeCheck = null;
   ownerKey = 'owner-a';
+  ownerBase = '/data/owners';
   ownerGeneration = 1;
 });
 
@@ -1291,12 +1297,12 @@ describe('空写跨账号与失配令牌守卫', () => {
 
     await expect(
       handleMirrorCachePutMessages(cache, 'dev-1', 'sess-1', [], undefined, -1, undefined, 0),
-    ).resolves.toEqual({ ok: true });
+    ).resolves.toEqual({ ok: true, invalidation: 3 });
     await expect(
       handleMirrorCachePutSessionList(cache, [], undefined, undefined, -1),
     ).resolves.toEqual({ ok: true });
-    expect(cache.writeMessages).not.toHaveBeenCalled();
-    expect(cache.writeSessionList).not.toHaveBeenCalled();
+    expect(cache.writeMessages).toHaveBeenCalledWith('dev-1', 'sess-1', [], undefined, undefined, 0);
+    expect(cache.writeSessionList).toHaveBeenCalledWith([], undefined, undefined);
   });
 
   it('当前账号合法令牌空写照常透传 ownerRoot 与 accountCounter', async () => {
@@ -1314,5 +1320,67 @@ describe('空写跨账号与失配令牌守卫', () => {
       handleMirrorCachePutSessionList(cache, [], undefined, ownerToken, 0),
     ).resolves.toEqual({ ok: true });
     expect(cache.writeSessionList).toHaveBeenCalledWith([], ownerRoot, 0);
+  });
+});
+
+describe('带读不出计数的空写经 IPC 到真实 store', () => {
+  let base: string;
+  const storeRoot = () => [base, ownerKey, 'device-link-mirror-cache'].join('/');
+  const messageFile = () => path.join(storeRoot(), 'messages', messageFileName('dev-1', 'sess-1'));
+  const listFile = () => path.join(storeRoot(), 'session-list.json');
+  const message = { id: 'm1', clientId: 'c-m1', role: 'user', content: 'old', createdAt: '2026-05-01T00:00:00.000Z' };
+  const devices = [{ deviceId: 'dev-1', deviceName: 'Mac', sessions: [{ id: 's1', status: 'active' }] }];
+
+  beforeEach(() => {
+    base = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-cache-ipc-'));
+    ownerBase = base;
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  async function seed() {
+    const store = createMirrorCache(storeRoot);
+    const token = await store.readMessagesWithInvalidation('dev-1', 'sess-1');
+    await store.writeMessages('dev-1', 'sess-1', [message], token.invalidation, token.ownerRoot, token.accountCounter);
+    const list = await store.readSessionListWithInvalidation();
+    await store.writeSessionList(devices, list.ownerRoot, list.accountCounter);
+    expect([fs.existsSync(messageFile()), fs.existsSync(listFile())]).toEqual([true, true]);
+    const { ownerToken } = await handleMirrorCacheGetSessionList(store);
+    return { store, ownerToken };
+  }
+
+  it.each([['无归属令牌', false], ['当前账号归属令牌', true]] as const)('%s：账号计数和失效号为 -1 的空消息、空列表照常删除', async (_label, owned) => {
+    const { store, ownerToken } = await seed();
+    const token = owned ? ownerToken : undefined;
+    await handleMirrorCachePutMessages(store, 'dev-1', 'sess-1', [], undefined, -1, token, -1);
+    await handleMirrorCachePutSessionList(store, [], undefined, token, -1);
+    expect([fs.existsSync(messageFile()), fs.existsSync(listFile())]).toEqual([false, false]);
+  });
+
+  it('store 删不掉时，带 -1 的空消息和空列表都进清理重试队列', async () => {
+    const { store } = await seed();
+    const originalRm = fsp.rm;
+    vi.spyOn(fsp, 'rm').mockImplementation((async (target: unknown, ...rest: unknown[]) => {
+      const file = String(target);
+      if (file.endsWith('session-list.json') || file.endsWith(messageFileName('dev-1', 'sess-1'))) {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      return (originalRm as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as unknown as typeof fsp.rm);
+    const enqueue = vi.fn(async () => undefined);
+    await handleMirrorCachePutMessages(store, 'dev-1', 'sess-1', [], enqueue, -1, undefined, -1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    await handleMirrorCachePutSessionList(store, [], enqueue, undefined, -1);
+    expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('非空写带 -1 时仍不写入', async () => {
+    const { store, ownerToken } = await seed();
+    const before = [fs.readFileSync(messageFile(), 'utf8'), fs.readFileSync(listFile(), 'utf8')];
+    await handleMirrorCachePutMessages(store, 'dev-1', 'sess-1', [{ ...message, id: 'm2', content: 'new' }], undefined, -1, ownerToken, -1);
+    await handleMirrorCachePutSessionList(store, [{ deviceId: 'dev-2', deviceName: 'PC', sessions: [{ id: 's2', status: 'active' }] }], undefined, ownerToken, -1);
+    expect([fs.readFileSync(messageFile(), 'utf8'), fs.readFileSync(listFile(), 'utf8')]).toEqual(before);
   });
 });

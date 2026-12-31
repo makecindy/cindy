@@ -1903,14 +1903,6 @@ export async function handleMirrorCachePutMessages(
     && expectedAccountCounter >= 0
       ? expectedAccountCounter
       : undefined;
-  if (
-    bounded.length === 0
-    && historyView === undefined
-    && ((expectedAccountCounter !== undefined && expectedAccount === undefined)
-      || (expectedInvalidation !== undefined && expected === undefined))
-  ) {
-    return { ok: true };
-  }
   try {
     const historyArgs: [historyView?: string, mergeListMessage?: boolean] = mergeListMessage === true
       ? [historyView as string | undefined, true] : historyView !== undefined ? [historyView as string] : [];
@@ -2225,13 +2217,6 @@ export async function handleMirrorCachePutSessionList(
     && expectedAccountCounter >= 0
       ? expectedAccountCounter
       : undefined;
-  if (
-    boundedDevices.length === 0
-    && expectedAccountCounter !== undefined
-    && expectedAccount === undefined
-  ) {
-    return { ok: true };
-  }
   try {
     await cache.writeSessionList(boundedDevices, expectedOwner, expectedAccount);
   } catch (err) {
