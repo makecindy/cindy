@@ -91,12 +91,12 @@ export async function loadMobileAgentCapabilities(options: {
     if (!isReadCurrent()) throw new Error('Capabilities read superseded');
     return result;
   } catch (error) {
+    if (!isReadCurrent()) throw new Error('Capabilities read superseded');
     if (
       allowRetainedOnError
       && !isAgentCapabilitiesSupersededError(error)
       && cacheKey
       && isRetryableAgentCapabilitiesError(error)
-      && isReadCurrent()
     ) {
       const retained = getCachedAgentCapabilities(cacheKey);
       if (retained) return retained;

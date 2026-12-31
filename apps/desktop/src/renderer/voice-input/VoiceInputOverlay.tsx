@@ -1475,7 +1475,8 @@ export function VoiceInputOverlay() {
     }
 
     if (!isCurrentStop()) return;
-    if (codexSessionPromptActiveRef.current) {
+    const text = (useOriginalTextRef.current ?? (finalTextRef.current || draftTextRef.current)).trim();
+    if (codexSessionPromptActiveRef.current && !text) {
       stateRef.current = 'done';
       setVoiceState('done');
       closingRef.current = false;
@@ -1483,7 +1484,6 @@ export function VoiceInputOverlay() {
       return;
     }
 
-    const text = (useOriginalTextRef.current ?? (finalTextRef.current || draftTextRef.current)).trim();
     if (!text) {
       stateRef.current = 'done';
       commitUsageStats();

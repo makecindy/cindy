@@ -15,7 +15,7 @@ const entries = HOST_IPC_FAMILIES[family];
 const lifetime = 'internal:document-lifetime';
 const prefix = 'maker:chat-server:';
 const follow = prefix + 'followThread';
-const chat = ['followThread', 'listThreads', 'previewInvite', 'reactors', 'reactors-page', 'readers', 'reply', 'shareToMain', 'thread'];
+const chat = ['followThread', 'listThreads', 'previewInvite', 'reactors', 'reactors-page', 'readers', 'reply', 'reply:v2', 'shareToMain', 'thread'];
 
 test('room logs keep invite previews separate from local execution and drain warnings', () => {
   const diagnostics: string[] = [];
@@ -49,7 +49,7 @@ test('cloud queries and thread writes retain their native contracts alongside th
     assert.equal(entry.sender, 'trusted-app-renderer');
     assert.deepEqual(entry.audience, ['local']);
     const writes = (entry.channel.startsWith('maker:bot-group:') && entry.channel !== 'maker:bot-group:get')
-      || ['followThread', 'reply', 'shareToMain', 'thread'].includes(entry.channel.slice(prefix.length));
+      || ['followThread', 'reply', 'reply:v2', 'shareToMain', 'thread'].includes(entry.channel.slice(prefix.length));
     assert.equal(entry.access, writes ? 'write' : 'read');
     assert.equal(entry.awaitsAcceptedWork === true, writes);
   }
@@ -57,7 +57,7 @@ test('cloud queries and thread writes retain their native contracts alongside th
     assert.equal(entries.some(entry => entry.channel === prefix + action), false);
   for (const action of ['create', 'update', 'set-members', 'delete', 'continue', 'stop'])
     assert.equal(entries.find(e => e.channel === 'maker:bot-group:' + action)?.access, 'write');
-  for (const channel of [prefix + 'reply', 'maker:bot-group:plan-start', 'maker:bot-group:update']) {
+  for (const channel of [prefix + 'reply', prefix + 'reply:v2', 'maker:bot-group:plan-start', 'maker:bot-group:update']) {
     const schema = findHostIpcEntry(channel)!.result!;
     assert.equal(checkHostIpcValue(schema, {
       ok: false, errorCode: 'SLOWMODE_LIMITED', message: 'SLOWMODE_LIMITED',
@@ -251,6 +251,10 @@ test('two authenticated streams exercise the public cloud family and preserve th
   const shared = await invoke(a, 'shareToMain', { groupId, messageId });
   assert.ok(shared.messageId && !shared.alreadyShared);
   assert.equal(writes.length, 4);
+  const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+    data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' };
+  assert.ok((await invoke(b, 'reply:v2', { ...reply, clientId: randomUUID(), text: '', pluginCard })).messageId);
+  assert.deepEqual(writes[4].content, [pluginCard]);
   assert.deepEqual([...seen].sort(), chat);
 });
 

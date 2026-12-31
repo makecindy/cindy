@@ -43,10 +43,11 @@ function probeGif(b: Uint8Array): ProbedImageSize | null {
 }
 
 function probeWebp(b: Uint8Array): ProbedImageSize | null {
-  if (b.length < 30) return null;
+  if (b.length < 25) return null;
   if (b[0] !== 0x52 || b[1] !== 0x49 || b[2] !== 0x46 || b[3] !== 0x46) return null;
   if (b[8] !== 0x57 || b[9] !== 0x45 || b[10] !== 0x42 || b[11] !== 0x50) return null;
   const tag = String.fromCharCode(b[12], b[13], b[14], b[15]);
+  if (tag !== 'VP8L' && b.length < 30) return null;
   if (tag === 'VP8 ') {
     if (b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return null;
     return { width: u16le(b, 26) & 0x3fff, height: u16le(b, 28) & 0x3fff };

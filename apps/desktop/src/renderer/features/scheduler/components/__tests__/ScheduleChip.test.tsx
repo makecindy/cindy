@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
@@ -43,6 +43,102 @@ it('keeps the clock-minute label for a daily schedule', () => {
     name: 'scheduler.chips.scheduleField.scheduleMinuteAria',
   })).toBeTruthy();
   expect(screen.queryByLabelText('scheduler.chips.scheduleField.intervalMinutesAria')).toBeNull();
+});
+
+function timeField(part: 'Hour' | 'Minute') {
+  return screen.getByRole<HTMLInputElement>('textbox', {
+    name: `scheduler.chips.scheduleField.schedule${part}Aria`,
+  });
+}
+
+function typeTimeDigits(input: HTMLInputElement, digits: string) {
+  for (const digit of digits) {
+    if (!fireEvent.keyDown(input, { key: digit })) continue;
+    const { value, selectionStart, selectionEnd } = input;
+    const start = selectionStart ?? value.length;
+    const end = selectionEnd ?? start;
+    fireEvent.input(input, {
+      inputType: 'insertText', data: digit,
+      target: { value: `${value.slice(0, start)}${digit}${value.slice(end)}` },
+    });
+  }
+}
+
+it.each(['* * *', '* * 1-5', '* * 1', '15 * *'])(
+  'replaces selected hours and minutes without changing the cron preset (%s)',
+  (days) => {
+    const onChange = renderChip(`39 18 ${days}`);
+    const hour = timeField('Hour');
+    const minute = timeField('Minute');
+    act(() => { hour.focus(); });
+    expect([hour.selectionStart, hour.selectionEnd]).toEqual([0, 2]);
+    typeTimeDigits(hour, '08');
+    act(() => { minute.focus(); });
+    typeTimeDigits(minute, '05');
+    expect([hour.value, minute.value]).toEqual(['08', '05']);
+    expect(onChange).toHaveBeenLastCalledWith({ cronExpr: `5 8 ${days}`, intervalMs: undefined });
+  },
+);
+
+it('continues entering digits when the first selected replacement leaves the displayed value unchanged', () => {
+  const onChange = renderChip('5 2 * * *');
+  const hour = timeField('Hour');
+  act(() => { hour.focus(); });
+  typeTimeDigits(hour, '2');
+  expect(hour.value).toBe('02');
+  expect(hour.selectionStart).toBe(hour.selectionEnd);
+  typeTimeDigits(hour, '1');
+  expect(hour.value).toBe('21');
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '5 21 * * *', intervalMs: undefined });
+});
+
+it('replaces just the selected digit in each field', () => {
+  const onChange = renderChip('39 18 * * *');
+  const hour = timeField('Hour');
+  const minute = timeField('Minute');
+  act(() => { hour.focus(); hour.setSelectionRange(0, 1); });
+  typeTimeDigits(hour, '0');
+  act(() => { minute.focus(); minute.setSelectionRange(1, 2); });
+  typeTimeDigits(minute, '5');
+  expect([hour.value, minute.value]).toEqual(['08', '35']);
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '35 8 * * *', intervalMs: undefined });
+});
+
+it('continues appending at the caret and still caps hours and minutes', () => {
+  const onChange = renderChip('37 19 * * *');
+  const hour = timeField('Hour');
+  const minute = timeField('Minute');
+  act(() => { hour.focus(); hour.setSelectionRange(2, 2); });
+  typeTimeDigits(hour, '9');
+  act(() => { minute.focus(); minute.setSelectionRange(2, 2); });
+  typeTimeDigits(minute, '9');
+  expect([hour.value, minute.value]).toEqual(['23', '59']);
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '59 23 * * *', intervalMs: undefined });
+});
+
+it('starts with a fresh minute selection when moving from the hour with Tab', () => {
+  const onChange = renderChip('39 18 * * *');
+  const hour = timeField('Hour');
+  const minute = timeField('Minute');
+  act(() => { hour.focus(); hour.setSelectionRange(0, 1); });
+  typeTimeDigits(hour, '0');
+  fireEvent.keyDown(hour, { key: 'Tab' });
+  expect(document.activeElement).toBe(minute);
+  expect([minute.selectionStart, minute.selectionEnd]).toEqual([0, 2]);
+  typeTimeDigits(minute, '05');
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '5 8 * * *', intervalMs: undefined });
+});
+
+it('keeps pasting a value and choosing a minute from the time menu', () => {
+  const onChange = renderChip('39 18 * * *');
+  const hour = timeField('Hour');
+  const minute = timeField('Minute');
+  act(() => { hour.focus(); });
+  fireEvent.input(hour, { inputType: 'insertFromPaste', target: { value: '12' } });
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.chips.scheduleField.openTimePickerAria' }));
+  fireEvent.click(screen.getByRole('button', { name: '45' }));
+  expect([hour.value, minute.value]).toEqual(['12', '45']);
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: '45 12 * * *', intervalMs: undefined });
 });
 
 it.each([

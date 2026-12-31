@@ -15,6 +15,7 @@ import {
   type MaintenanceMachine,
 } from '../../maintenance-exit-proof.js';
 import { createMaintenanceSpawn, type BoundReceipt } from '../../maintenance-launch.js';
+import { hasLaunchClaimExited } from '../../maintenance-launch-claim.js';
 import {
   proveColdStartExit,
   registerObservedReceipt,
@@ -798,7 +799,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     const maintenanceSpawn = createMaintenanceSpawn({
       store,
       ownerRoot: launchOwnerRoot,
-      hasExited: async (host) => !processStillAlive(host.pid),
+      hasExited: (host) => hasLaunchClaimExited(host),
       machine,
       prior,
       ...(coldStart && nextGeneration === 1 ? {

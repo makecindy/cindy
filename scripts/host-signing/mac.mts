@@ -1,21 +1,59 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   parseCodesignTeamIdentifier, readMacNotaryLog, resolveAppleIdentity, signMacCode, submitMacArchive,
 } from '../../apps/desktop/scripts/ci/lib.mjs';
-import { inventory, verifyRelease, type Policy } from '../macos-qualification/verify-candidate.mts';
+import { inventory, verifyHost, verifyRelease, type Policy } from '../macos-qualification/verify-candidate.mts';
 import { digest } from '../windows-qualification/package-checks.ts';
-import { execute, prepare, publish, type Build, type Runner } from './common.mts';
+import { checkEmbeddedHost, checkManagedHost, endorseManagedHost, receipt, type Receipt } from './acceptance.mts';
+import { execute, output, pin, prepare, publish, stage, verified, type Build, type Input, type Runner } from './common.mts';
 
-type Mac = Build & {
-  team: string;
-  desktop: { app: string; main: string; sha256: string; identifier: string };
-  qa?: { directory: string; app: string };
-};
+type Desktop = { app: string; main: string; sha256: string; identifier: string };
+type Qa = { directory: string; app: string };
+type Mac = Build & { team: string; desktop?: Desktop; qa?: Qa };
+type MacPolicy = Input & { team: string; signed: string; receiptSha256: string; desktop: Desktop; qa?: Qa };
 type Apple = ReturnType<typeof resolveAppleIdentity> & { applePassword: string };
 type Dependencies = { run: Runner; identity: Apple; notary: NonNullable<Parameters<typeof submitMacArchive>[2]> };
+
+const allowJit = 'com.apple.security.cs.allow-jit';
+const loadThirdPartyModules = 'com.apple.security.cs.disable-library-validation';
+const vendorEntitlements = [allowJit, loadThirdPartyModules, 'com.apple.security.cs.allow-unsigned-executable-memory',
+  'com.apple.security.automation.apple-events', 'com.apple.security.device.audio-input'];
+const nodeEntitlements = [allowJit, loadThirdPartyModules], jitEntitlements = [allowJit];
+const vendorEngine = /^resources\/harnesses\/(?:claude-code|codex-package)-bin\//;
+const vendorJitProgram = /\/(?:claude|codex|codex-code-mode-host)$/;
+const piProgram = /^resources\/harnesses\/pi-bin\/[^/]+\/pi$/;
+
+function readEntitlements(root: string, name: string, run: Runner) {
+  const info = run('/usr/bin/codesign', ['-d', '--entitlements', '-', '--xml', path.join(root, name)]);
+  if (!info.includes('<plist')) return [];
+  const body = /<plist[^>]*>\s*(?:<dict\s*\/>|<dict>([\s\S]*)<\/dict>)\s*<\/plist>/.exec(info);
+  assert(body, 'Unreadable entitlements: ' + name);
+  const keys: string[] = [];
+  const rest = (body[1] ?? '').replace(/<key>([\w.-]+)<\/key>\s*<true\s*\/>/g, (_, key: string) => { keys.push(key); return ''; });
+  assert(!rest.trim(), 'Unexpected entitlement value: ' + name);
+  return keys.sort();
+}
+
+function plannedEntitlements(root: string, name: string, run: Runner) {
+  if (name === 'bin/node') return nodeEntitlements;
+  const pi = piProgram.test(name);
+  if (!pi && !vendorEngine.test(name)) return [];
+  const original = readEntitlements(root, name, run);
+  const unknown = original.filter(key => !(pi ? jitEntitlements : vendorEntitlements).includes(key));
+  assert(!unknown.length, 'Unexpected vendor entitlement: ' + name + ' ' + unknown.join(' '));
+  if (pi) return jitEntitlements;
+  assert(!vendorJitProgram.test(name) || original.includes(allowJit), 'Missing vendor entitlement: ' + name);
+  return original;
+}
+
+async function entitlementsFile(out: string, name: string, keys: string[]) {
+  const file = path.join(out, name);
+  await writeFile(file, '<plist version="1.0"><dict>' + keys.map(key => '<key>' + key + '</key><true/>').join('') + '</dict></plist>');
+  return ['--entitlements', file];
+}
 
 function signers(root: string, names: string[], team: string, run: Runner, host: boolean): Policy['signers'] {
   return Object.fromEntries(names.map(name => {
@@ -30,39 +68,68 @@ function signers(root: string, names: string[], team: string, run: Runner, host:
   }));
 }
 
+async function trustDesktop({ app, main, sha256, identifier }: Desktop, team: string, run: Runner) {
+  assert(path.isAbsolute(app));
+  const original = await inventory(app);
+  assert.equal(original.digest, sha256);
+  const trusted = signers(app, original.binaries, team, run, false);
+  assert(trusted[main] && trusted[main].identifier === identifier);
+  return { app, main, sha256, signers: trusted };
+}
+
+function trustHost(root: string, names: string[], team: string, run: Runner) {
+  const trusted = signers(root, names, team, run, true);
+  assert.equal(trusted['bin/node'].identifier, 'com.xd.cindy.host.node');
+  return trusted;
+}
+
+function relocate(policy: Policy, qa?: Qa) {
+  if (!qa) return;
+  assert(path.isAbsolute(qa.directory) && path.isAbsolute(qa.app) && qa.app.endsWith('.app'));
+  policy.ticket!.log = path.join(qa.directory, path.basename(policy.ticket!.log));
+  policy.ticket!.submission = path.join(qa.directory, path.basename(policy.ticket!.submission));
+  policy.desktop!.app = qa.app;
+}
+
 export async function mac(config: Mac, { run, identity, notary }: Dependencies) {
   assert(identity.applePassword && /^[A-Z0-9]{10}$/.test(config.team) && identity.teamId === config.team);
-  const { desktop, team } = config;
-  assert(path.isAbsolute(desktop.app));
-  const original = await inventory(desktop.app);
-  assert.equal(original.digest, desktop.sha256);
-  const desktopSigners = signers(desktop.app, original.binaries, team, run, false);
-  assert(desktopSigners[desktop.main] && desktopSigners[desktop.main].identifier === desktop.identifier);
+  const { team } = config;
+  if (!config.desktop) assert.deepEqual(Object.keys(config).sort(), ['inventorySha256', 'out', 'release', 'root', 'team'],
+    'Signing a Host without Desktop accepts no other fields');
+  const desktop = config.desktop && await trustDesktop(config.desktop, team, run);
   const { out, root, finish, electron } = await prepare(config, 'darwin');
+  if (!desktop) await checkManagedHost(root, config.release, config.inventorySha256);
   const before = await inventory(root);
   for (const name of ['bin/node', electron, 'resources/native/vec0.dylib', 'resources/native/cindy-tree-observer'])
     assert(before.binaries.includes(name), 'Missing Mach-O: ' + name);
-  const entitlement = path.join(out, 'jit.plist');
-  await writeFile(entitlement, '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>');
-  const jit = ['--entitlements', entitlement];
+  const jit = await entitlementsFile(out, 'jit.plist', jitEntitlements), node = await entitlementsFile(out, 'node.plist', nodeEntitlements);
+  const planned = new Map(before.binaries.map(name => [name, plannedEntitlements(root, name, run)]));
+  for (const app of before.bundles) {
+    const main = app + '/Contents/MacOS/' + path.basename(app, '.app');
+    assert(planned.has(main), 'Missing Mach-O: ' + main);
+    planned.set(main, jitEntitlements);
+  }
   const bundles = new Set(before.bundles);
   for (const name of before.binaries) {
     for (let dir = path.dirname(name); dir !== '.'; dir = path.dirname(dir)) {
       if (/\.(framework|xpc|appex)$/.test(dir)) bundles.add(dir);
     }
     const id = name === 'bin/node' ? 'node' : createHash('sha256').update(name).digest('hex').slice(0, 24);
-    const options = ['--identifier', 'com.xd.cindy.host.' + id, ...(name === 'bin/node' ? jit : [])];
+    const keys = planned.get(name)!;
+    const entitlements = keys === nodeEntitlements ? node : keys === jitEntitlements ? jit : keys.length ? ['--preserve-metadata=entitlements'] : [];
+    const options = ['--identifier', 'com.xd.cindy.host.' + id, ...entitlements];
     signMacCode(path.join(root, name), identity, options, run);
   }
   for (const bundle of [...bundles].sort((a, b) => b.length - a.length)) {
     signMacCode(path.join(root, bundle), identity, bundle.endsWith('.app') ? jit : [], run);
     run('/usr/bin/codesign', ['--verify', '--strict', '--deep', path.join(root, bundle)]);
   }
+  for (const [name, keys] of planned)
+    assert.deepEqual(readEntitlements(root, name, run), [...keys].sort(), 'Wrong entitlements after signing: ' + name);
   await finish(new Set(before.binaries));
   const signed = await inventory(root);
   assert.deepEqual(signed.binaries, before.binaries);
-  const hostSigners = signers(root, signed.binaries, team, run, true);
-  assert.equal(hostSigners['bin/node'].identifier, 'com.xd.cindy.host.node');
+  const hostSigners = trustHost(root, signed.binaries, team, run);
   const submission = path.join(out, 'host.zip'), log = path.join(out, 'notary-log.json');
   run('/usr/bin/ditto', ['-c', '-k', '--keepParent', root, submission]);
   const accepted = submitMacArchive(submission, identity, notary);
@@ -72,20 +139,51 @@ export async function mac(config: Mac, { run, identity, notary }: Dependencies) 
   const policy: Policy = {
     ...config.release, payloadSha256: signed.digest, signers: hostSigners,
     ticket: { log, submission, submissionId: accepted.id, sha256: await digest(log) },
-    desktop: { app: desktop.app, main: desktop.main, sha256: original.digest, signers: desktopSigners },
+  };
+  if (!desktop) {
+    await verifyHost(root, policy, run);
+    await publish(out, 'host.zip', null);
+    await publish(out, 'notary-log.json', null);
+    return endorseManagedHost(out, config.release, signed.digest);
+  }
+  policy.desktop = desktop;
+  await verifyRelease(root, policy, run);
+  relocate(policy, config.qa);
+  await publish(out, 'host.zip', null);
+  return publish(out, 'releasePolicy.json', policy);
+}
+
+export async function macPolicy(config: MacPolicy, run: Runner) {
+  const { team, release } = config;
+  assert(/^[A-Z0-9]{10}$/.test(team) && path.isAbsolute(config.signed));
+  const root = path.join(config.signed, 'host'), issued = { file: path.join(config.signed, receipt), sha256: config.receiptSha256 };
+  await pin(issued.file, issued.sha256);
+  const { inventorySha256, payloadSha256 }: Receipt = JSON.parse(await readFile(issued.file, 'utf8'));
+  await pin(path.join(root, 'SHA256SUMS.json'), inventorySha256);
+  await verified(root, release, 'darwin');
+  const host = await inventory(root);
+  assert.equal(host.digest, payloadSha256, 'Host changed after signing');
+  const desktop = await trustDesktop(config.desktop, team, run);
+  await checkEmbeddedHost(desktop.app, root, release, inventorySha256);
+  const submission = path.join(config.signed, 'host.zip'), log = path.join(config.signed, 'notary-log.json');
+  const accepted = JSON.parse(await readFile(path.join(config.signed, 'notary-submission.json'), 'utf8'));
+  const policy: Policy = {
+    ...release, payloadSha256: host.digest, signers: trustHost(root, host.binaries, team, run),
+    ticket: { log, submission, submissionId: accepted.id, sha256: await digest(log) }, desktop,
   };
   await verifyRelease(root, policy, run);
-  if (config.qa) {
-    assert(path.isAbsolute(config.qa.directory) && path.isAbsolute(config.qa.app) && config.qa.app.endsWith('.app'));
-    policy.ticket!.log = path.join(config.qa.directory, path.basename(log));
-    policy.ticket!.submission = path.join(config.qa.directory, path.basename(submission));
-    policy.desktop!.app = config.qa.app;
-  }
-  await publish(out, 'host.zip', null);
+  relocate(policy, config.qa);
+  const out = await output(config);
+  await stage(issued, path.join(out, receipt));
   return publish(out, 'releasePolicy.json', policy);
 }
 
 export function signMac(config: Mac) {
   assert.equal(process.platform, 'darwin');
   return mac(config, { run: execute, identity: { ...resolveAppleIdentity(), applePassword: process.env.APPLE_APP_PASSWORD ?? '' }, notary: {} });
+}
+
+export function signMacPolicy(config: MacPolicy) {
+  assert.equal(process.platform, 'darwin');
+  return macPolicy(config, execute);
 }

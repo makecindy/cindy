@@ -51,6 +51,21 @@ export function userStagedSelectionProjection(
   return profile ? { generation, source: 'user', profile } : null;
 }
 
+export const LOCAL_WORKER_ACP_EXIT_REQUIRED =
+  'To switch this plugin-engine Worker, specify a built-in agent and model on this computer.';
+
+export function isLocalWorkerAcpExit(patch: {
+  harness?: EngineKind;
+  model?: string;
+  agentDeviceId?: string | null;
+  modelGroup?: string;
+}, selfDeviceId?: string | null): boolean {
+  return (patch.harness === 'claude-code' || patch.harness === 'codex' || patch.harness === 'pi')
+    && Boolean(patch.model?.trim())
+    && !patch.modelGroup
+    && (patch.agentDeviceId == null || patch.agentDeviceId === selfDeviceId);
+}
+
 export function workerModelGroupRouteAxes<Kind extends EngineKind = EngineKind>(
   target: { agentKind: Kind; agentDeviceId: string | null },
   effective: Pick<ToolRuntimeProfile<EngineKind>, 'agentKind' | 'agentDeviceId'> | null | undefined,

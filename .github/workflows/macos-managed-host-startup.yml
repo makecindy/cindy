@@ -1,0 +1,91 @@
+name: macOS managed Host startup check
+on:
+  pull_request:
+    paths: &inputs
+      - 'apps/desktop/forge-managed-host.ts'
+      - 'apps/desktop/scripts/ci/**'
+      - 'apps/desktop/scripts/startup-packaged.mts'
+      - 'apps/desktop/scripts/verify-startup.mts'
+      - 'apps/desktop/src/main/attachedClientDataCore.ts'
+      - 'apps/desktop/src/main/attachedWindowDataCopyCore.ts'
+      - 'apps/desktop/src/main/gpuRenderingPolicy.ts'
+      - 'apps/desktop/src/main/index.ts'
+      - 'apps/desktop/src/main/releaseHandoverCore.ts'
+      - 'apps/desktop/src/main/windowsPhysicalPathCore.ts'
+      - 'apps/host/scripts/host-package-release.ts'
+      - 'apps/remote-daemon/scripts/release-digest.mjs'
+      - 'scripts/__tests__/managed-host-pre-ready-gpu.test.mts'
+      - 'scripts/__tests__/managed-host-startup.test.mts'
+      - 'scripts/shared/oss.mjs'
+      - 'scripts/shared/packaged-env.mts'
+      - 'scripts/shared/release-env.mjs'
+      - '.github/workflows/macos-managed-host-startup.yml'
+  push:
+    branches: [main]
+    paths: *inputs
+permissions:
+  contents: read
+concurrency:
+  group: macos-managed-host-startup-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+jobs:
+  startup-check:
+    name: Managed Host startup check (macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node --import tsx --test scripts/__tests__/managed-host-startup.test.mts
+      - name: Pre-ready GPU & profile isolation check (macOS real Electron)
+        env:
+          CINDY_REQUIRE_REAL_ELECTRON: '1'
+          CINDY_ELECTRON_TEST_WINDOW: '1'
+        run: node --import tsx --test scripts/__tests__/managed-host-pre-ready-gpu.test.mts
+
+  pre-ready-electron-windows:
+    name: Pre-ready GPU & profile isolation check (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Pre-ready GPU & profile isolation check (Windows real Electron)
+        env:
+          CINDY_REQUIRE_REAL_ELECTRON: '1'
+          CINDY_ELECTRON_TEST_WINDOW: '1'
+        run: node --import tsx --test scripts/__tests__/managed-host-pre-ready-gpu.test.mts
+
+  pre-ready-electron-linux:
+    name: Pre-ready GPU & profile isolation check (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Pre-ready GPU & profile isolation check (Linux real Electron)
+        env:
+          CINDY_REQUIRE_REAL_ELECTRON: '1'
+          CINDY_ELECTRON_TEST_WINDOW: '1'
+        run: xvfb-run -a node --import tsx --test scripts/__tests__/managed-host-pre-ready-gpu.test.mts

@@ -72,6 +72,18 @@ describe('provider branding', () => {
     })).toBeNull();
   });
 
+  it('recognizes the Voight mark on exact official connections', () => {
+    expect(resolveProviderLogoKind('voight')).toBe('voight');
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://gateway.voight.xyz/v1' },
+    })).toBe('voight');
+    for (const host of ['gateway.voight.xyz.example.org', 'tenant.gateway.voight.xyz']) {
+      expect(resolveProviderLogoKind('custom', {
+        pi: { upstream: `https://${host}/v1` },
+      })).toBeNull();
+    }
+  });
+
   it('recognizes the MartLLM mark on exact official connections', () => {
     expect(resolveProviderLogoKind('martllm')).toBe('martllm');
     expect(resolveProviderLogoKind('renamed', {

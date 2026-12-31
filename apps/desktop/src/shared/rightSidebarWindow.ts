@@ -133,6 +133,7 @@ export interface RsbWindowTabHandoff {
   snapshots: RsbWindowTabSnapshot[];
 }
 
+export const RSB_SHARE_BASE_URL_ARGUMENT = '--cindy-share-base-url=';
 export const RSB_WINDOW_RENDERER_READY_CHANNEL = 'rsb-window:renderer-ready';
 export const RSB_WINDOW_PRESENTATION_READY_CHANNEL = 'rsb-window:presentation-ready';
 export const RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL = 'rsb-window:visibility-changed';

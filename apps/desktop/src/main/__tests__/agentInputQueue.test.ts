@@ -957,6 +957,49 @@ describe('agentInputQueue', () => {
     const updated = updateQueuedMessageContent(dictated, edited);
     expect(updated.voiceDictation).toBe(true);
   });
+
+  it('retains the original queued plan mode on chatMessage.retryPlanMode across edits', () => {
+    const normalQueued = queuedMessage(undefined);
+    normalQueued.createOpts.planMode = false;
+    normalQueued.chatMessage.retryPlanMode = false;
+    const normalEdit = queuedMessage(undefined);
+    normalEdit.text = 'edited normal';
+    normalEdit.persistedContent = normalEdit.text;
+    normalEdit.chatMessage.content = normalEdit.text;
+    normalEdit.createOpts.planMode = true;
+    normalEdit.chatMessage.retryPlanMode = true;
+
+    const updatedNormal = updateQueuedMessageContent(normalQueued, normalEdit);
+    expect(updatedNormal.createOpts.planMode).toBe(false);
+    expect(updatedNormal.chatMessage.retryPlanMode).toBe(false);
+
+    const planQueued = queuedMessage(undefined);
+    planQueued.createOpts.planMode = true;
+    planQueued.chatMessage.retryPlanMode = true;
+    const planEdit = queuedMessage(undefined);
+    planEdit.text = 'edited plan';
+    planEdit.persistedContent = planEdit.text;
+    planEdit.chatMessage.content = planEdit.text;
+    planEdit.createOpts.planMode = false;
+    planEdit.chatMessage.retryPlanMode = false;
+
+    const updatedPlan = updateQueuedMessageContent(planQueued, planEdit);
+    expect(updatedPlan.createOpts.planMode).toBe(true);
+    expect(updatedPlan.chatMessage.retryPlanMode).toBe(true);
+
+    const legacyQueued = queuedMessage(undefined);
+    delete legacyQueued.createOpts.planMode;
+    delete legacyQueued.chatMessage.retryPlanMode;
+    const legacyEdit = queuedMessage(undefined);
+    legacyEdit.text = 'edited legacy';
+    legacyEdit.persistedContent = legacyEdit.text;
+    legacyEdit.chatMessage.content = legacyEdit.text;
+    legacyEdit.chatMessage.retryPlanMode = true;
+
+    const updatedLegacy = updateQueuedMessageContent(legacyQueued, legacyEdit);
+    expect(updatedLegacy.chatMessage.retryPlanMode).toBeUndefined();
+    expect('retryPlanMode' in updatedLegacy.chatMessage).toBe(false);
+  });
 });
 
 describe('properties from fix history', () => {
