@@ -6833,6 +6833,50 @@
             "notReady": "Cindy belum siap. Coba lagi sebentar lagi.",
             "noModel": "Tidak ada model yang tersedia. Periksa pengaturan model, lalu coba lagi.",
             "failed": "Perapian tidak selesai. Coba lagi nanti."
+          },
+          "viewChanges": "Lihat perubahan ({{count}})",
+          "undo": "Urungkan",
+          "undoing": "Mengurungkan…",
+          "undoneBadge": "Diurungkan",
+          "loadingChanges": "Memuat catatan perubahan…",
+          "changesUnavailable": "Tidak ada catatan perubahan yang tersedia",
+          "concurrentActivityReason": "Rekan ini aktif saat perapian berlangsung sehingga perubahan tidak dapat dipisahkan dan tidak dapat diurungkan",
+          "fileTooLarge": "Terlalu besar untuk dicatat; tidak dapat diurungkan",
+          "fileStatus": {
+            "added": "Ditambahkan",
+            "modified": "Diubah",
+            "deleted": "Dihapus"
+          },
+          "undoConfirm": {
+            "title": "Urungkan perapian ini?",
+            "description": "File memori dan Skill yang belum berubah sejak perapian ini akan dipulihkan. File yang diubah setelahnya akan dilewati.",
+            "confirm": "Urungkan perapian",
+            "cancel": "Batal"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} file dipulihkan",
+            "partial": "{{restored}} file dipulihkan, {{skipped}} dilewati",
+            "noneRestored": "Tidak ada file yang dipulihkan; {{skipped}} dilewati",
+            "alreadyUndone": "Perapian ini sudah diurungkan",
+            "botMissing": "Rekan telah dihapus; pengurungan dihentikan",
+            "workspaceMissing": "Folder proyek rekan hilang atau dipindahkan; pengurungan dihentikan",
+            "tidyRunning": "Perapian sedang berjalan; tunggu sampai selesai sebelum mengurungkan",
+            "undoRunning": "Pengurungan lain sedang berlangsung",
+            "notUndoable": "Perubahan pada perapian ini tidak dapat diurungkan",
+            "notFound": "Catatan perubahan untuk perapian ini tidak ditemukan",
+            "failed": "Gagal mengurungkan perapian"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Diubah setelah perapian",
+            "missingAfterTidy": "Dihapus setelah perapian",
+            "existsAfterDelete": "Dibuat ulang setelah dihapus",
+            "symlink": "Tautan simbolik dilewati",
+            "invalidPath": "Jalur di luar folder yang diizinkan",
+            "tooLarge": "Terlalu besar untuk dicatat",
+            "concurrentActivity": "Rekan aktif selama perapian",
+            "botMissing": "Rekan telah dihapus",
+            "workspaceMissing": "Folder proyek hilang atau dipindahkan",
+            "writeFailed": "Gagal menulis ulang file"
           }
         }
       }
@@ -30340,8 +30384,18 @@
       "refused": "Model menolak permintaan",
       "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
-    "cooldownKind": {"connection": "Kegagalan koneksi", "billing": "Kegagalan penagihan", "model": "Kegagalan model", "device": "Kegagalan perangkat"},
-    "cooldownScope": {"device": "Perangkat", "provider": "Penyedia", "account": "Akun", "model": "Model"},
+    "cooldownKind": {
+      "connection": "Kegagalan koneksi",
+      "billing": "Kegagalan penagihan",
+      "model": "Kegagalan model",
+      "device": "Kegagalan perangkat"
+    },
+    "cooldownScope": {
+      "device": "Perangkat",
+      "provider": "Penyedia",
+      "account": "Akun",
+      "model": "Model"
+    },
     "why": {
       "cooldownUntil": "Dilewati sementara setelah kegagalan baru-baru ini; waktu tunggu dibagikan antar tugas. Saat pemilihan, tersisa sekitar {{seconds}} detik sebelum dapat dicoba lagi.",
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",

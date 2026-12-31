@@ -59,6 +59,10 @@ export function createMemoryMaintenanceCore(admission: DomainAdmission | undefin
     'maker:memory:reset': createMemoryResetCore(admission, resources.getMaker),
     'maker:memory:tidy-status': admittedOperation(admission, 'maker:memory:tidy-status', (lease) => active.run(lease, memory.status)),
     'maker:memory:tidy-run': admittedOperation(admission, 'maker:memory:tidy-run', (lease) => active.run(lease, memory.run)),
+    'maker:memory:tidy-run-detail': admittedOperation(admission, 'maker:memory:tidy-run-detail', (lease, runId: unknown) =>
+      active.run(lease, () => memory.runDetail(runId))),
+    'maker:memory:tidy-run-undo': admittedOperation(admission, 'maker:memory:tidy-run-undo', (lease, runId: unknown) =>
+      active.run(lease, () => memory.undoRun(runId))),
     'maker:memory:tidy-set-cadence': admittedOperation(admission, 'maker:memory:tidy-set-cadence', (lease, cadence: unknown) =>
       active.run(lease, () => memory.setCadence(cadence))),
   };

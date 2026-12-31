@@ -2332,6 +2332,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         case 'worktree:set-auto-cleanup-policy': return raw => call().setPolicy(raw);
         case 'maker:memory:tidy-status': return () => call().tidyStatus();
         case 'maker:memory:tidy-run': return () => call().tidyRun();
+        case 'maker:memory:tidy-run-detail': return raw => call().tidyRunDetail(raw);
+        case 'maker:memory:tidy-run-undo': return raw => call().tidyRunUndo(raw);
         case 'maker:memory:tidy-set-cadence': return raw => call().tidyCadence(raw);
         case 'maker:turn-change-set:apply': return raw => {
           call();

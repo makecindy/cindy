@@ -6927,6 +6927,50 @@
             "notReady": "A Cindy ainda não estava pronta. Tente novamente dentro de momentos.",
             "noModel": "Não havia nenhum modelo disponível. Verifique as definições dos modelos e tente novamente.",
             "failed": "A organização não foi concluída. Tente mais tarde."
+          },
+          "viewChanges": "Ver alterações ({{count}})",
+          "undo": "Anular",
+          "undoing": "A anular…",
+          "undoneBadge": "Anulado",
+          "loadingChanges": "A carregar registo de alterações…",
+          "changesUnavailable": "Sem registo de alterações disponível",
+          "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem anular",
+          "fileTooLarge": "Demasiado grande para registar; não é possível anular",
+          "fileStatus": {
+            "added": "Adicionado",
+            "modified": "Modificado",
+            "deleted": "Eliminado"
+          },
+          "undoConfirm": {
+            "title": "Anular esta organização?",
+            "description": "Os ficheiros de memória e Skill que não mudaram desde esta execução serão restaurados. Os ficheiros editados depois serão ignorados.",
+            "confirm": "Anular organização",
+            "cancel": "Cancelar"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} ficheiro(s) restaurado(s)",
+            "partial": "{{restored}} ficheiro(s) restaurado(s), {{skipped}} ignorado(s)",
+            "noneRestored": "Nenhum ficheiro restaurado; {{skipped}} ignorado(s)",
+            "alreadyUndone": "Esta execução já foi anulada",
+            "botMissing": "O amigo foi eliminado; operação interrompida",
+            "workspaceMissing": "A pasta do projeto do amigo falta ou foi movida; operação interrompida",
+            "tidyRunning": "A organização está a decorrer; aguarde que termine antes de anular",
+            "undoRunning": "Já está outra anulação em curso",
+            "notUndoable": "As alterações desta execução não podem ser anuladas",
+            "notFound": "Registo de alterações não encontrado para esta execução",
+            "failed": "Falha ao anular a organização"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Editado após a organização",
+            "missingAfterTidy": "Removido após a organização",
+            "existsAfterDelete": "Recriado após eliminação",
+            "symlink": "Ligação simbólica ignorada",
+            "invalidPath": "Caminho fora das pastas permitidas",
+            "tooLarge": "Demasiado grande para registar",
+            "concurrentActivity": "Amigo ativo durante a organização",
+            "botMissing": "Amigo eliminado",
+            "workspaceMissing": "Pasta do projeto em falta ou movida",
+            "writeFailed": "Falha ao restaurar o ficheiro"
           }
         }
       }
@@ -30822,8 +30866,18 @@
       "refused": "O modelo recusou o pedido",
       "location": "Esta tarefa não pode utilizar esta localização"
     },
-    "cooldownKind": {"connection": "Falha de ligação", "billing": "Falha de faturação", "model": "Falha do modelo", "device": "Falha do dispositivo"},
-    "cooldownScope": {"device": "Dispositivo", "provider": "Fornecedor", "account": "Conta", "model": "Modelo"},
+    "cooldownKind": {
+      "connection": "Falha de ligação",
+      "billing": "Falha de faturação",
+      "model": "Falha do modelo",
+      "device": "Falha do dispositivo"
+    },
+    "cooldownScope": {
+      "device": "Dispositivo",
+      "provider": "Fornecedor",
+      "account": "Conta",
+      "model": "Modelo"
+    },
     "why": {
       "cooldownUntil": "Ignorado temporariamente após uma falha recente; o tempo de espera é partilhado entre tarefas. Na seleção, faltavam cerca de {{seconds}} segundos para tentar novamente.",
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",

@@ -6786,6 +6786,50 @@
             "notReady": "Cindy가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요.",
             "noModel": "사용할 수 있는 모델이 없습니다. 모델 설정을 확인한 후 다시 시도하세요.",
             "failed": "정리를 완료하지 못했습니다. 나중에 다시 시도하세요."
+          },
+          "viewChanges": "변경 내용 보기({{count}}개)",
+          "undo": "되돌리기",
+          "undoing": "되돌리는 중…",
+          "undoneBadge": "되돌림",
+          "loadingChanges": "변경 기록 불러오는 중…",
+          "changesUnavailable": "볼 수 있는 변경 기록이 없습니다",
+          "concurrentActivityReason": "정리 중 이 동반자에 다른 활동이 있어 변경 출처를 구분할 수 없으므로 되돌릴 수 없습니다",
+          "fileTooLarge": "파일이 너무 커서 기록되지 않았으며 되돌릴 수 없습니다",
+          "fileStatus": {
+            "added": "추가",
+            "modified": "수정",
+            "deleted": "삭제"
+          },
+          "undoConfirm": {
+            "title": "이 정리를 되돌릴까요?",
+            "description": "정리 이후 변경되지 않은 메모리와 스킬 파일을 원래대로 복원합니다. 이후 수정된 파일은 덮어쓰지 않고 건너뜁니다.",
+            "confirm": "정리 되돌리기",
+            "cancel": "취소"
+          },
+          "undoResult": {
+            "allRestored": "파일 {{restored}}개를 되돌렸습니다",
+            "partial": "파일 {{restored}}개를 되돌리고 {{skipped}}개를 건너뛰었습니다",
+            "noneRestored": "되돌린 파일이 없습니다({{skipped}}개 건너뜀)",
+            "alreadyUndone": "이미 되돌린 정리입니다",
+            "botMissing": "동반자가 삭제되어 되돌릴 수 없습니다",
+            "workspaceMissing": "동반자 프로젝트 폴더가 없거나 이동되어 되돌릴 수 없습니다",
+            "tidyRunning": "정리가 진행 중입니다. 끝난 뒤 다시 시도하세요",
+            "undoRunning": "다른 되돌리기가 진행 중입니다",
+            "notUndoable": "이 정리의 변경 내용은 되돌릴 수 없습니다",
+            "notFound": "이 실행의 변경 기록을 찾을 수 없습니다",
+            "failed": "정리 되돌리기에 실패했습니다"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "정리 이후 수정됨",
+            "missingAfterTidy": "정리 이후 삭제됨",
+            "existsAfterDelete": "삭제 후 다시 생성됨",
+            "symlink": "심볼릭 링크로 건너뜀",
+            "invalidPath": "허용된 폴더 밖의 경로",
+            "tooLarge": "파일이 너무 커서 기록되지 않음",
+            "concurrentActivity": "정리 중 동반자 활동이 있었음",
+            "botMissing": "동반자가 삭제됨",
+            "workspaceMissing": "프로젝트 폴더가 없거나 이동됨",
+            "writeFailed": "파일 복원 실패"
           }
         }
       }
@@ -30218,8 +30262,18 @@
       "refused": "모델이 요청을 거부했습니다",
       "location": "이 작업에서는 이 위치를 사용할 수 없습니다"
     },
-    "cooldownKind": {"connection": "연결 실패", "billing": "결제 실패", "model": "모델 실패", "device": "기기 실패"},
-    "cooldownScope": {"device": "기기 범위", "provider": "제공자 범위", "account": "계정 범위", "model": "모델 범위"},
+    "cooldownKind": {
+      "connection": "연결 실패",
+      "billing": "결제 실패",
+      "model": "모델 실패",
+      "device": "기기 실패"
+    },
+    "cooldownScope": {
+      "device": "기기 범위",
+      "provider": "제공자 범위",
+      "account": "계정 범위",
+      "model": "모델 범위"
+    },
     "why": {
       "cooldownUntil": "최근 실패로 일시적으로 건너뛰었습니다. 대기 시간은 작업 간 공유되며 선택 시 다시 시도까지 약 {{seconds}}초 남았습니다.",
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",

@@ -134,6 +134,8 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
           return leaf['worktree:set-auto-cleanup-policy'](grant, input);
         },
         tidyStatus: () => leaf['maker:memory:tidy-status'](grant),
+        tidyRunDetail: (runId: unknown) => leaf['maker:memory:tidy-run-detail'](grant, runId),
+        tidyRunUndo: (runId: unknown) => leaf['maker:memory:tidy-run-undo'](grant, runId),
         async tidyRun() {
           if (!tidyRunning) unavailable('Memory tidy scheduler unavailable');
           return leaf['maker:memory:tidy-run'](grant);

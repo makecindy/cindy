@@ -6786,6 +6786,50 @@
             "notReady": "Cindy 尚未准备好，请稍后重试。",
             "noModel": "没有可用的模型。请检查模型设置后重试。",
             "failed": "整理未能完成，请稍后重试。"
+          },
+          "viewChanges": "查看改动（{{count}} 个文件）",
+          "undo": "撤销",
+          "undoing": "撤销中…",
+          "undoneBadge": "已撤销",
+          "loadingChanges": "正在加载改动记录…",
+          "changesUnavailable": "没有可查看的改动记录",
+          "concurrentActivityReason": "整理期间该伙伴正在运行，无法区分改动来源，不支持撤销",
+          "fileTooLarge": "文件过大，未记录内容，不支持撤销",
+          "fileStatus": {
+            "added": "新增",
+            "modified": "修改",
+            "deleted": "删除"
+          },
+          "undoConfirm": {
+            "title": "撤销这次记忆整理？",
+            "description": "将按整理前的记录恢复未再被修改过的记忆和技能文件。之后已被改过的文件会跳过，不会被覆盖。",
+            "confirm": "撤销整理",
+            "cancel": "取消"
+          },
+          "undoResult": {
+            "allRestored": "已退回 {{restored}} 个文件",
+            "partial": "已退回 {{restored}} 个文件，跳过 {{skipped}} 个文件",
+            "noneRestored": "未退回文件，已跳过 {{skipped}} 个文件",
+            "alreadyUndone": "这次整理已经撤销过了",
+            "botMissing": "伙伴已删除，无法撤销",
+            "workspaceMissing": "伙伴项目目录不存在或已移动，无法撤销",
+            "tidyRunning": "正在整理记忆，完成后再撤销",
+            "undoRunning": "正在撤销另一次整理，请稍候",
+            "notUndoable": "这次整理的改动不支持撤销",
+            "notFound": "未找到这次整理的改动记录",
+            "failed": "撤销整理失败"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "整理后已被修改",
+            "missingAfterTidy": "整理后已被删除",
+            "existsAfterDelete": "删除后又被新建",
+            "symlink": "遇到符号链接，已跳过",
+            "invalidPath": "路径超出允许范围",
+            "tooLarge": "文件过大，未记录",
+            "concurrentActivity": "整理期间该伙伴正在运行",
+            "botMissing": "伙伴已删除",
+            "workspaceMissing": "伙伴项目目录不存在或已移动",
+            "writeFailed": "写回失败"
           }
         }
       }
@@ -30220,8 +30264,18 @@
       "refused": "模型拒绝了请求",
       "location": "当前任务无法使用此位置"
     },
-    "cooldownKind": {"connection": "连接失败", "billing": "计费失败", "model": "模型失败", "device": "设备失败"},
-    "cooldownScope": {"device": "设备范围", "provider": "供应商范围", "account": "账号范围", "model": "模型范围"},
+    "cooldownKind": {
+      "connection": "连接失败",
+      "billing": "计费失败",
+      "model": "模型失败",
+      "device": "设备失败"
+    },
+    "cooldownScope": {
+      "device": "设备范围",
+      "provider": "供应商范围",
+      "account": "账号范围",
+      "model": "模型范围"
+    },
     "why": {
       "cooldownUntil": "近期失败后暂时跳过，冷却在任务间共享；选择时距可重试约 {{seconds}} 秒。",
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",

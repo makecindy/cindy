@@ -6786,6 +6786,50 @@
             "notReady": "Cindy 尚未準備好，請稍後重試。",
             "noModel": "沒有可用的模型。請檢查模型設定後重試。",
             "failed": "整理未能完成，請稍後重試。"
+          },
+          "viewChanges": "檢視更動（{{count}} 個檔案）",
+          "undo": "復原",
+          "undoing": "復原中…",
+          "undoneBadge": "已復原",
+          "loadingChanges": "正在載入更動記錄…",
+          "changesUnavailable": "沒有可檢視的更動記錄",
+          "concurrentActivityReason": "整理期間該夥伴正在執行，無法區分更動來源，不支援復原",
+          "fileTooLarge": "檔案過大，未記錄內容，不支援復原",
+          "fileStatus": {
+            "added": "新增",
+            "modified": "修改",
+            "deleted": "刪除"
+          },
+          "undoConfirm": {
+            "title": "復原這次記憶整理？",
+            "description": "將依整理前的記錄還原未再被修改過的記憶與技能檔案。之後已被改過的檔案會跳過，不會被覆寫。",
+            "confirm": "復原整理",
+            "cancel": "取消"
+          },
+          "undoResult": {
+            "allRestored": "已還原 {{restored}} 個檔案",
+            "partial": "已還原 {{restored}} 個檔案，跳過 {{skipped}} 個檔案",
+            "noneRestored": "未還原檔案，已跳過 {{skipped}} 個檔案",
+            "alreadyUndone": "這次整理已經復原過了",
+            "botMissing": "夥伴已刪除，無法復原",
+            "workspaceMissing": "夥伴專案資料夾不存在或已移動，無法復原",
+            "tidyRunning": "正在整理記憶，完成後再復原",
+            "undoRunning": "正在復原另一次整理，請稍候",
+            "notUndoable": "這次整理的更動不支援復原",
+            "notFound": "找不到這次整理的更動記錄",
+            "failed": "復原整理失敗"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "整理後已被修改",
+            "missingAfterTidy": "整理後已被刪除",
+            "existsAfterDelete": "刪除後又被新建",
+            "symlink": "遇到符號連結，已跳過",
+            "invalidPath": "路徑超出允許範圍",
+            "tooLarge": "檔案過大，未記錄",
+            "concurrentActivity": "整理期間該夥伴正在執行",
+            "botMissing": "夥伴已刪除",
+            "workspaceMissing": "夥伴專案資料夾不存在或已移動",
+            "writeFailed": "寫回失敗"
           }
         }
       }
@@ -30217,8 +30261,18 @@
       "refused": "模型拒絕了請求",
       "location": "目前的任務無法使用此位置"
     },
-    "cooldownKind": {"connection": "連線失敗", "billing": "計費失敗", "model": "模型失敗", "device": "裝置失敗"},
-    "cooldownScope": {"device": "裝置範圍", "provider": "供應商範圍", "account": "帳號範圍", "model": "模型範圍"},
+    "cooldownKind": {
+      "connection": "連線失敗",
+      "billing": "計費失敗",
+      "model": "模型失敗",
+      "device": "裝置失敗"
+    },
+    "cooldownScope": {
+      "device": "裝置範圍",
+      "provider": "供應商範圍",
+      "account": "帳號範圍",
+      "model": "模型範圍"
+    },
     "why": {
       "cooldownUntil": "近期失敗後暫時略過，冷卻在任務間共用；選擇時距可重試約 {{seconds}} 秒。",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",

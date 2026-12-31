@@ -6927,6 +6927,50 @@
             "notReady": "Cindy n’était pas encore prête. Réessayez dans un instant.",
             "noModel": "Aucun modèle n’était disponible. Vérifiez les réglages des modèles, puis réessayez.",
             "failed": "Le nettoyage n’a pas abouti. Réessayez plus tard."
+          },
+          "viewChanges": "Voir les modifications ({{count}})",
+          "undo": "Annuler",
+          "undoing": "Annulation…",
+          "undoneBadge": "Annulé",
+          "loadingChanges": "Chargement du journal des modifications…",
+          "changesUnavailable": "Aucun journal des modifications disponible",
+          "concurrentActivityReason": "Cet ami était actif pendant le rangement ; impossible de distinguer l’origine des modifications ni d’annuler",
+          "fileTooLarge": "Fichier trop volumineux pour être enregistré ; annulation indisponible",
+          "fileStatus": {
+            "added": "Ajouté",
+            "modified": "Modifié",
+            "deleted": "Supprimé"
+          },
+          "undoConfirm": {
+            "title": "Annuler ce rangement ?",
+            "description": "Les fichiers de mémoire et de skills inchangés depuis cette exécution seront restaurés. Les fichiers modifiés ensuite seront ignorés.",
+            "confirm": "Annuler le rangement",
+            "cancel": "Fermer"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} fichier(s) restauré(s)",
+            "partial": "{{restored}} fichier(s) restauré(s), {{skipped}} ignoré(s)",
+            "noneRestored": "Aucun fichier restauré ; {{skipped}} ignoré(s)",
+            "alreadyUndone": "Cette exécution a déjà été annulée",
+            "botMissing": "L’ami a été supprimé ; annulation arrêtée",
+            "workspaceMissing": "Le dossier de l’ami est introuvable ou déplacé ; annulation arrêtée",
+            "tidyRunning": "Un rangement est en cours ; attendez la fin avant d’annuler",
+            "undoRunning": "Une autre annulation est déjà en cours",
+            "notUndoable": "Les modifications de cette exécution ne peuvent pas être annulées",
+            "notFound": "Journal des modifications introuvable pour cette exécution",
+            "failed": "Échec de l’annulation du rangement"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Modifié après le rangement",
+            "missingAfterTidy": "Supprimé après le rangement",
+            "existsAfterDelete": "Recréé après suppression",
+            "symlink": "Lien symbolique ignoré",
+            "invalidPath": "Chemin hors des dossiers autorisés",
+            "tooLarge": "Trop volumineux pour être enregistré",
+            "concurrentActivity": "Ami actif pendant le rangement",
+            "botMissing": "Ami supprimé",
+            "workspaceMissing": "Dossier du projet introuvable ou déplacé",
+            "writeFailed": "Échec de la restauration"
           }
         }
       }
@@ -30822,8 +30866,18 @@
       "refused": "Le modèle a refusé la demande",
       "location": "Cet emplacement est indisponible pour cette tâche"
     },
-    "cooldownKind": {"connection": "Échec de connexion", "billing": "Échec de facturation", "model": "Échec du modèle", "device": "Échec de l’appareil"},
-    "cooldownScope": {"device": "Appareil", "provider": "Fournisseur", "account": "Compte", "model": "Modèle"},
+    "cooldownKind": {
+      "connection": "Échec de connexion",
+      "billing": "Échec de facturation",
+      "model": "Échec du modèle",
+      "device": "Échec de l’appareil"
+    },
+    "cooldownScope": {
+      "device": "Appareil",
+      "provider": "Fournisseur",
+      "account": "Compte",
+      "model": "Modèle"
+    },
     "why": {
       "cooldownUntil": "Ignoré temporairement après un échec récent ; le délai est partagé entre les tâches. Lors de la sélection, il restait environ {{seconds}} secondes avant un nouvel essai.",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",

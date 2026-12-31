@@ -6848,6 +6848,50 @@
             "notReady": "Cindy war noch nicht bereit. Versuche es gleich noch einmal.",
             "noModel": "Kein Modell verfügbar. Prüfe die Modelleinstellungen und versuche es erneut.",
             "failed": "Die Bereinigung wurde nicht abgeschlossen. Versuche es später erneut."
+          },
+          "viewChanges": "Änderungen anzeigen ({{count}})",
+          "undo": "Rückgängig",
+          "undoing": "Wird rückgängig gemacht…",
+          "undoneBadge": "Rückgängig gemacht",
+          "loadingChanges": "Änderungsprotokoll wird geladen…",
+          "changesUnavailable": "Kein Änderungsprotokoll verfügbar",
+          "concurrentActivityReason": "Dieser Freund war während der Bereinigung aktiv; Änderungen lassen sich nicht trennen und nicht rückgängig machen",
+          "fileTooLarge": "Zu groß zum Aufzeichnen; Rückgängigmachen nicht verfügbar",
+          "fileStatus": {
+            "added": "Hinzugefügt",
+            "modified": "Geändert",
+            "deleted": "Gelöscht"
+          },
+          "undoConfirm": {
+            "title": "Diese Bereinigung rückgängig machen?",
+            "description": "Speicher- und Skill-Dateien, die seither unverändert geblieben sind, werden wiederhergestellt. Später bearbeitete Dateien werden übersprungen.",
+            "confirm": "Bereinigung rückgängig machen",
+            "cancel": "Abbrechen"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} Datei(en) wiederhergestellt",
+            "partial": "{{restored}} Datei(en) wiederhergestellt, {{skipped}} übersprungen",
+            "noneRestored": "Keine Dateien wiederhergestellt, {{skipped}} übersprungen",
+            "alreadyUndone": "Dieser Lauf wurde bereits rückgängig gemacht",
+            "botMissing": "Freund wurde gelöscht; Rückgängigmachen gestoppt",
+            "workspaceMissing": "Projektordner des Freundes fehlt oder wurde verschoben; Rückgängigmachen gestoppt",
+            "tidyRunning": "Bereinigung läuft; warte bis zum Abschluss",
+            "undoRunning": "Ein anderes Rückgängigmachen läuft bereits",
+            "notUndoable": "Änderungen dieses Laufs können nicht rückgängig gemacht werden",
+            "notFound": "Änderungsprotokoll für diesen Lauf nicht gefunden",
+            "failed": "Rückgängigmachen fehlgeschlagen"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Nach der Bereinigung bearbeitet",
+            "missingAfterTidy": "Nach der Bereinigung entfernt",
+            "existsAfterDelete": "Nach dem Löschen neu erstellt",
+            "symlink": "Symbolischen Link übersprungen",
+            "invalidPath": "Pfad außerhalb der erlaubten Ordner",
+            "tooLarge": "Zu groß zum Aufzeichnen",
+            "concurrentActivity": "Freund war während der Bereinigung aktiv",
+            "botMissing": "Freund wurde gelöscht",
+            "workspaceMissing": "Projektordner fehlt oder wurde verschoben",
+            "writeFailed": "Wiederherstellung fehlgeschlagen"
           }
         }
       }
@@ -30431,8 +30475,18 @@
       "refused": "Das Modell hat die Anfrage abgelehnt",
       "location": "Dieser Speicherort ist für diese Aufgabe nicht verfügbar"
     },
-    "cooldownKind": {"connection": "Verbindungsfehler", "billing": "Abrechnungsfehler", "model": "Modellfehler", "device": "Gerätefehler"},
-    "cooldownScope": {"device": "Gerät", "provider": "Anbieter", "account": "Konto", "model": "Modell"},
+    "cooldownKind": {
+      "connection": "Verbindungsfehler",
+      "billing": "Abrechnungsfehler",
+      "model": "Modellfehler",
+      "device": "Gerätefehler"
+    },
+    "cooldownScope": {
+      "device": "Gerät",
+      "provider": "Anbieter",
+      "account": "Konto",
+      "model": "Modell"
+    },
     "why": {
       "cooldownUntil": "Nach einem kürzlichen Fehler vorübergehend übersprungen; die Wartezeit gilt für alle Aufgaben. Bei der Auswahl verblieben etwa {{seconds}} Sekunden bis zum erneuten Versuch.",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",

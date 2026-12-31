@@ -109,8 +109,12 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+  - "apps/desktop/src/main/maker-ipc/memoryTidyChangesCore.ts"
+  - "apps/desktop/src/main/maker-ipc/globalMemoryTidy.ts"
+  - "apps/desktop/src/renderer/components/settings/MemorySection.tsx"
+  - "apps/desktop/src/renderer/components/settings/MemoryTidyRunDiff.tsx"
+verified: 2026-12-31
+verifiedRevision: ffde6dbeda2612f8bf45a76eef843bbd18fce28b
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -377,3 +381,17 @@ Select projects and choose **Review selection**. Check the folder paths and choo
 Open Settings → General → Collaboration → Buddy main chat rotation. Enter a current context token limit and save. Leave it blank to disable this condition. When the underlying session has no current reading, message count, size and age still apply. Rotation preserves the chat, history, schedules and bindings.
 
 Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.
+
+## Review and undo buddy memory tidying changes
+
+Open **Settings → Personalization → Memory** and expand **Recent runs** under **Memory & skill tidying**. When a run changed text files inside a buddy’s `.cindy/memory/` or `.agents/skills/` folders, choose **View changes (N)** to inspect file-by-file diffs grouped by buddy. To revert that run, select **Undo** and confirm with **Undo tidying**: edited files return to their prior content, deleted files are restored, and newly added files are removed.
+
+Cindy keeps detailed change records for the **5 most recent** runs that modified files. Older runs remain in the list without diff or undo actions. Undo isn’t available, or skips specific files, in the following cases:
+
+- Every file is checked before restoring: files edited, deleted, or recreated after tidying are skipped so newer work isn’t overwritten. The summary shows how many files were restored and lists any skipped files with their reasons.
+- If a buddy had other activity during the tidying run (or activity couldn’t be verified), you can still view its changes, but undo isn’t offered for that buddy.
+- Files larger than 128 KiB, or changes exceeding the 1 MiB per-run recording limit, are marked too large to record and can’t be undone.
+- If pre-tidying content couldn’t be captured, tidying still runs and the entry shows **No change record available**.
+- Each run can be undone only once, and tidying and undo can’t run at the same time.
+- If a buddy was deleted, its project folder is missing or moved, or a path hits a symbolic link, undo stops or skips those files rather than writing elsewhere.
+- When connected to an older Host that doesn’t support change records, view and undo buttons are hidden.

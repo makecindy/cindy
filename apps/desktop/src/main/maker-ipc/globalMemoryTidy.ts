@@ -4,6 +4,20 @@ import type { CompanionModelRoute, ModelRoute } from '@cindy/maker-shared/model-
 
 import { CORE_MEMORY_INDEX_MAX_BYTES, readProjectCoreMemoryIndex } from '@cindy/maker-core';
 import { teammateProjectMemoryDir } from './botProjectMemory.js';
+import {
+  buildTidyRunChangeDetail,
+  captureTeammatesTidySnapshot,
+  createTidyRunId,
+  isValidTidyRunId,
+  pruneTidyRunChanges,
+  readTidyRunChangeDetailView,
+  undoTidyRunChanges,
+  writeTidyRunChangeDetail,
+  type CaptureSnapshotResult,
+  type TidyChangeStatus,
+  type TidyRunChangeDetailView,
+  type TidyRunUndoResult,
+} from './memoryTidyChangesCore.js';
 
 export const MEMORY_TIDY_CADENCES = ['weekly', 'biweekly', 'monthly', 'off'] as const;
 export type MemoryTidyCadence = (typeof MEMORY_TIDY_CADENCES)[number];
@@ -44,11 +58,16 @@ export const TIDY_FAILURE_REASONS = ['usage-limited', 'timeout', 'not-ready', 'n
 export type TidyFailureReason = (typeof TIDY_FAILURE_REASONS)[number];
 
 export interface GlobalMemoryTidyRunRecord {
+  id?: string;
   trigger: 'manual' | 'scheduled';
   startedAt: number;
   finishedAt: number;
   outcome: 'idle' | 'updated' | 'error';
   reason?: TidyFailureReason;
+  changeStatus?: TidyChangeStatus;
+  changedFileCount?: number;
+  undoableFileCount?: number;
+  undoneAt?: number;
 }
 
 export interface GlobalMemoryTidyState {
@@ -73,6 +92,7 @@ export interface GlobalMemoryTidyStatus {
   cadence: MemoryTidyCadence;
   isCustomCadence: boolean;
   running: boolean;
+  undoing?: boolean;
   lastRunAt: number | null;
   lastOutcome: GlobalMemoryTidyState['lastOutcome'];
   lastSummary: string;
@@ -136,16 +156,52 @@ function isDisplayableTime(value: unknown): value is number {
   return typeof value === 'number' && !Number.isNaN(new Date(value).getTime());
 }
 
+function parseNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
 function parseRecentRuns(value: unknown): GlobalMemoryTidyRunRecord[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown): GlobalMemoryTidyRunRecord[] => {
     if (!entry || typeof entry !== 'object') return [];
-    const { trigger, startedAt, finishedAt, outcome, reason } = entry as Record<string, unknown>;
+    const {
+      id,
+      trigger,
+      startedAt,
+      finishedAt,
+      outcome,
+      reason,
+      changeStatus,
+      changedFileCount,
+      undoableFileCount,
+      undoneAt,
+    } = entry as Record<string, unknown>;
     if (trigger !== 'manual' && trigger !== 'scheduled') return [];
     if (outcome !== 'idle' && outcome !== 'updated' && outcome !== 'error') return [];
     if (!isDisplayableTime(startedAt)) return [];
     if (!isDisplayableTime(finishedAt)) return [];
-    return [{ trigger, startedAt, finishedAt, outcome, ...(outcome === 'error' ? { reason: toFailureReason(reason) } : {}) }];
+    const validId = isValidTidyRunId(id) ? id : undefined;
+    const validChangeStatus: TidyChangeStatus | undefined =
+      changeStatus === 'recorded' && validId
+        ? 'recorded'
+        : changeStatus === 'unavailable'
+          ? 'unavailable'
+          : undefined;
+    const validChangedCount = validChangeStatus === 'recorded' ? parseNonNegativeInt(changedFileCount) : undefined;
+    const validUndoableCount = validChangeStatus === 'recorded' ? parseNonNegativeInt(undoableFileCount) : undefined;
+    const validUndoneAt = isDisplayableTime(undoneAt) ? undoneAt : undefined;
+    return [{
+      ...(validId ? { id: validId } : {}),
+      trigger,
+      startedAt,
+      finishedAt,
+      outcome,
+      ...(outcome === 'error' ? { reason: toFailureReason(reason) } : {}),
+      ...(validChangeStatus ? { changeStatus: validChangeStatus } : {}),
+      ...(validChangedCount !== undefined ? { changedFileCount: validChangedCount } : {}),
+      ...(validUndoableCount !== undefined ? { undoableFileCount: validUndoableCount } : {}),
+      ...(validUndoneAt !== undefined ? { undoneAt: validUndoneAt } : {}),
+    }];
   }).slice(0, TIDY_HISTORY_LIMIT);
 }
 
@@ -521,6 +577,7 @@ const PERIODIC_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordinatorDeps) {
   const now = deps.now ?? (() => Date.now());
   let running = false;
+  let undoing = false;
   let startupTimer: ReturnType<typeof setTimeout> | null = null;
   let periodicTimer: ReturnType<typeof setInterval> | null = null;
   let stateWriteChain: Promise<unknown> = Promise.resolve();
@@ -552,6 +609,7 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
       cadence,
       isCustomCadence: state.cadenceOverride !== undefined,
       running,
+      ...(undoing ? { undoing: true } : {}),
       lastRunAt: state.lastRunAt > 0 ? state.lastRunAt : null,
       lastOutcome: state.lastOutcome,
       lastSummary: state.lastSummary,
@@ -577,13 +635,87 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
     return getStatus();
   }
 
+  type RunChangeMeta = Pick<GlobalMemoryTidyRunRecord, 'id' | 'changeStatus' | 'changedFileCount' | 'undoableFileCount'>;
+
+  async function resolveConcurrentByBot(
+    candidates: readonly TidyTeammateCandidate[],
+    startedAt: number,
+    finishedAt: number,
+    sessionId: string | null | undefined,
+  ): Promise<Map<string, boolean>> {
+    const map = new Map<string, boolean>();
+    for (const bot of candidates) {
+      let concurrent = true;
+      if (deps.hasConcurrentActivity) {
+        concurrent = await deps
+          .hasConcurrentActivity(bot.botId, bot.workspace, startedAt, finishedAt, sessionId)
+          .catch(() => true);
+      }
+      map.set(bot.botId, concurrent);
+    }
+    return map;
+  }
+
+  async function persistRunChanges(input: {
+    ownerRoot: string;
+    candidates: readonly TidyTeammateCandidate[];
+    startedAt: number;
+    finishedAt: number;
+    sessionId?: string | null;
+    preSnapshot: CaptureSnapshotResult;
+    concurrentByBot?: ReadonlyMap<string, boolean>;
+  }): Promise<RunChangeMeta> {
+    const assertCurrent = () => deps.assertCurrent(input.ownerRoot);
+    assertCurrent();
+    if (!input.preSnapshot.ok) {
+      return { changeStatus: 'unavailable' };
+    }
+    const postSnapshot = await captureTeammatesTidySnapshot(input.candidates, assertCurrent);
+    if (!postSnapshot.ok) {
+      return { changeStatus: 'unavailable' };
+    }
+    const concurrentByBot = input.concurrentByBot ?? await resolveConcurrentByBot(
+      input.candidates,
+      input.startedAt,
+      input.finishedAt,
+      input.sessionId,
+    );
+    assertCurrent();
+    const runId = createTidyRunId(input.startedAt);
+    const built = buildTidyRunChangeDetail({
+      runId,
+      startedAt: input.startedAt,
+      finishedAt: input.finishedAt,
+      candidates: input.candidates,
+      before: input.preSnapshot.bots,
+      after: postSnapshot.bots,
+      concurrentByBot,
+    });
+    if (!built.detail) {
+      return {};
+    }
+    try {
+      await writeTidyRunChangeDetail(input.ownerRoot, built.detail, assertCurrent);
+    } catch (error) {
+      assertCurrent();
+      deps.log?.warn('failed to write global memory tidy changes', { code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN' });
+      return { changeStatus: 'unavailable' };
+    }
+    return {
+      id: runId,
+      changeStatus: 'recorded',
+      changedFileCount: built.changedFileCount,
+      undoableFileCount: built.undoableFileCount,
+    };
+  }
+
   async function run(opts: { manual?: boolean } = {}): Promise<{
     outcome: 'idle' | 'updated' | 'skipped' | 'error';
     summary: string;
     touchedBots: string[];
   }> {
-    if (running) {
-      return { outcome: 'skipped', summary: 'already-running', touchedBots: [] };
+    if (running || undoing) {
+      return { outcome: 'skipped', summary: running ? 'already-running' : 'undo-in-progress', touchedBots: [] };
     }
     const ownerRoot = deps.readOwnerRoot();
     if (!ownerRoot) {
@@ -591,15 +723,23 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
     }
     running = true;
     let executionStartedAt: number | null = null;
-    const recordRun = (
+    let executionCandidates: readonly TidyTeammateCandidate[] = [];
+    let preSnapshot: CaptureSnapshotResult = { ok: false };
+    const recordRun = async (
       state: GlobalMemoryTidyState,
       startedAt: number,
-      result: Pick<GlobalMemoryTidyRunRecord, 'finishedAt' | 'outcome' | 'reason'>,
+      result: Pick<GlobalMemoryTidyRunRecord, 'finishedAt' | 'outcome' | 'reason'> & RunChangeMeta,
     ) => {
       state.recentRuns = [
         { trigger: opts.manual ? 'manual' as const : 'scheduled' as const, startedAt, ...result },
         ...state.recentRuns,
       ].slice(0, TIDY_HISTORY_LIMIT);
+      if (result.changeStatus === 'recorded') {
+        await pruneTidyRunChanges(ownerRoot, state.recentRuns, () => deps.assertCurrent(ownerRoot)).catch((pruneError) => {
+          deps.assertCurrent(ownerRoot);
+          deps.log?.warn('failed to prune global memory tidy changes', { code: (pruneError as NodeJS.ErrnoException)?.code ?? 'UNKNOWN' });
+        });
+      }
     };
     try {
       deps.assertCurrent(ownerRoot);
@@ -650,6 +790,10 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
       const writableDirs = [...workspaces];
       const prompt = buildGlobalMemoryTidyPrompt(plan);
 
+      executionCandidates = plan.candidates;
+      preSnapshot = await captureTeammatesTidySnapshot(plan.candidates, () => deps.assertCurrent(ownerRoot));
+      deps.assertCurrent(ownerRoot);
+
       executionStartedAt = startedAt;
       const result = await deps.executeTidyPrompt({
         prompt,
@@ -669,11 +813,19 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
 
       if (!result.ok) {
         const errSummary = result.output.trim().slice(0, 500) || 'Tidy run failed';
-        await mutateState(ownerRoot, (latest) => {
+        const changeMeta = await persistRunChanges({
+          ownerRoot,
+          candidates: plan.candidates,
+          startedAt,
+          finishedAt,
+          sessionId: result.sessionId,
+          preSnapshot,
+        });
+        await mutateState(ownerRoot, async (latest) => {
           latest.lastErrorAt = finishedAt;
           latest.lastOutcome = 'error';
           latest.lastSummary = errSummary;
-          recordRun(latest, startedAt, { finishedAt, outcome: 'error', reason: result.reason ?? 'failed' });
+          await recordRun(latest, startedAt, { finishedAt, outcome: 'error', reason: result.reason ?? 'failed', ...changeMeta });
         });
         return { outcome: 'error', summary: errSummary, touchedBots: [] };
       }
@@ -694,24 +846,30 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
       }
 
       const nextBotWatermarks = new Map<string, GlobalTidyBotWatermark>();
+      const undoConcurrentByBot = await resolveConcurrentByBot(plan.candidates, startedAt, finishedAt, result.sessionId);
       for (const bot of plan.candidates) {
-        let concurrent = true;
-        if (deps.hasConcurrentActivity) {
-          concurrent = await deps
-            .hasConcurrentActivity(bot.botId, bot.workspace, startedAt, finishedAt, result.sessionId)
-            .catch(() => true);
-        } else if (noChanges) {
-          concurrent = false;
-        }
+        const concurrent = deps.hasConcurrentActivity
+          ? (undoConcurrentByBot.get(bot.botId) ?? true)
+          : !noChanges;
         nextBotWatermarks.set(bot.botId, {
           reviewedAt: startedAt,
           filesSince: concurrent ? startedAt : finishedAt,
         });
       }
 
+      const changeMeta = await persistRunChanges({
+        ownerRoot,
+        candidates: plan.candidates,
+        startedAt,
+        finishedAt,
+        sessionId: result.sessionId,
+        preSnapshot,
+        concurrentByBot: undoConcurrentByBot,
+      });
+
       const nextOutcome: 'idle' | 'updated' = noChanges ? 'idle' : 'updated';
       const nextSummary = noChanges ? '' : output.slice(0, 1000);
-      await mutateState(ownerRoot, (latest) => {
+      await mutateState(ownerRoot, async (latest) => {
         for (const [botId, wm] of nextBotWatermarks) {
           const prev = latest.bots[botId];
           latest.bots[botId] = {
@@ -727,7 +885,7 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
         latest.lastOutcome = nextOutcome;
         latest.lastSummary = nextSummary;
         latest.lastTouchedBots = touchedBots;
-        recordRun(latest, startedAt, { finishedAt, outcome: nextOutcome });
+        await recordRun(latest, startedAt, { finishedAt, outcome: nextOutcome, ...changeMeta });
       });
 
       return {
@@ -740,15 +898,91 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
       if (executionStartedAt !== null) {
         const startedAt = executionStartedAt;
         const finishedAt = now();
-        await mutateState(ownerRoot, (latest) => {
-          recordRun(latest, startedAt, { finishedAt, outcome: 'error', reason: 'failed' });
-        }).catch((historyError) => {
-          deps.log?.warn('failed to record global memory tidy run', { error: String(historyError) });
-        });
+        let ownerStillCurrent = true;
+        try {
+          deps.assertCurrent(ownerRoot);
+        } catch {
+          ownerStillCurrent = false;
+        }
+        if (ownerStillCurrent) {
+          const changeMeta = await persistRunChanges({
+            ownerRoot,
+            candidates: executionCandidates,
+            startedAt,
+            finishedAt,
+            preSnapshot,
+          }).catch(() => ({ changeStatus: 'unavailable' as const }));
+          await mutateState(ownerRoot, async (latest) => {
+            await recordRun(latest, startedAt, { finishedAt, outcome: 'error', reason: 'failed', ...changeMeta });
+          }).catch((historyError) => {
+            deps.log?.warn('failed to record global memory tidy run', { error: String(historyError) });
+          });
+        }
       }
       return { outcome: 'error', summary: error instanceof Error ? error.message : String(error), touchedBots: [] };
     } finally {
       running = false;
+    }
+  }
+
+  async function getRunChangeDetail(runId: string): Promise<TidyRunChangeDetailView | null> {
+    if (!isValidTidyRunId(runId)) return null;
+    const ownerRoot = deps.readOwnerRoot();
+    if (!ownerRoot) throw new Error('Account not ready');
+    deps.assertCurrent(ownerRoot);
+    const detail = await readTidyRunChangeDetailView(ownerRoot, runId, () => deps.assertCurrent(ownerRoot));
+    deps.assertCurrent(ownerRoot);
+    return detail;
+  }
+
+  async function undoRun(runId: string): Promise<TidyRunUndoResult> {
+    if (!isValidTidyRunId(runId)) {
+      return { runId: String(runId ?? ''), status: 'not-found', undoneAt: null, restoredCount: 0, skippedCount: 0, skippedFiles: [] };
+    }
+    if (running) {
+      return { runId, status: 'busy', undoneAt: null, restoredCount: 0, skippedCount: 0, skippedFiles: [], blockedReason: 'tidy-running' };
+    }
+    if (undoing) {
+      return { runId, status: 'busy', undoneAt: null, restoredCount: 0, skippedCount: 0, skippedFiles: [], blockedReason: 'undo-running' };
+    }
+    const ownerRoot = deps.readOwnerRoot();
+    if (!ownerRoot) throw new Error('Account not ready');
+    deps.assertCurrent(ownerRoot);
+    undoing = true;
+    try {
+      const state = await readGlobalMemoryTidyState(ownerRoot);
+      deps.assertCurrent(ownerRoot);
+      const runEntry = state.recentRuns.find((entry) => entry.id === runId);
+      if (runEntry?.undoneAt !== undefined) {
+        const detail = await readTidyRunChangeDetailView(ownerRoot, runId, () => deps.assertCurrent(ownerRoot));
+        return {
+          runId,
+          status: 'already-undone',
+          undoneAt: detail?.undo?.undoneAt ?? runEntry.undoneAt,
+          restoredCount: detail?.undo?.restoredCount ?? 0,
+          skippedCount: detail?.undo?.skippedCount ?? 0,
+          skippedFiles: detail?.undo?.skippedFiles ?? [],
+        };
+      }
+      const liveTeammates = await deps.listLocalTeammates();
+      deps.assertCurrent(ownerRoot);
+      const result = await undoTidyRunChanges({
+        ownerRoot,
+        runId,
+        liveTeammates,
+        assertCurrent: () => deps.assertCurrent(ownerRoot),
+        now,
+      });
+      if (result.status === 'undone' && result.undoneAt !== null) {
+        const undoneAt = result.undoneAt;
+        await mutateState(ownerRoot, (latest) => {
+          const target = latest.recentRuns.find((entry) => entry.id === runId);
+          if (target) target.undoneAt = undoneAt;
+        });
+      }
+      return result;
+    } finally {
+      undoing = false;
     }
   }
 
@@ -779,7 +1013,7 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
     }
   }
 
-  return { getStatus, setCadence, run, start, stop };
+  return { getStatus, setCadence, run, getRunChangeDetail, undoRun, start, stop };
 }
 
 export type GlobalMemoryTidyCoordinator = ReturnType<typeof createGlobalMemoryTidyCoordinator>;

@@ -6847,6 +6847,50 @@
             "notReady": "Cindy wasn’t ready to run. Try again in a moment.",
             "noModel": "No model was available. Check your model settings, then try again.",
             "failed": "Tidying didn’t finish. Try again later."
+          },
+          "viewChanges": "View changes ({{count}})",
+          "undo": "Undo",
+          "undoing": "Undoing…",
+          "undoneBadge": "Undone",
+          "loadingChanges": "Loading change record…",
+          "changesUnavailable": "No change record available",
+          "concurrentActivityReason": "This buddy was active during tidying, so changes can’t be separated and undo isn’t available",
+          "fileTooLarge": "Too large to record; undo isn’t available",
+          "fileStatus": {
+            "added": "Added",
+            "modified": "Modified",
+            "deleted": "Deleted"
+          },
+          "undoConfirm": {
+            "title": "Undo this tidying run?",
+            "description": "Memory and skill files that haven’t changed since this run will be restored. Files edited afterwards will be skipped.",
+            "confirm": "Undo tidying",
+            "cancel": "Cancel"
+          },
+          "undoResult": {
+            "allRestored": "Restored {{restored}} file(s)",
+            "partial": "Restored {{restored}} file(s), skipped {{skipped}}",
+            "noneRestored": "No files restored; skipped {{skipped}}",
+            "alreadyUndone": "This run was already undone",
+            "botMissing": "Buddy was deleted; undo stopped",
+            "workspaceMissing": "Buddy project folder is missing or moved; undo stopped",
+            "tidyRunning": "Tidying is in progress; wait until it finishes before undoing",
+            "undoRunning": "Another undo is already in progress",
+            "notUndoable": "Changes in this run can’t be undone",
+            "notFound": "Change record not found for this run",
+            "failed": "Failed to undo tidying run"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Edited after tidying",
+            "missingAfterTidy": "Removed after tidying",
+            "existsAfterDelete": "Recreated after deletion",
+            "symlink": "Skipped symbolic link",
+            "invalidPath": "Path outside allowed folders",
+            "tooLarge": "Too large to record",
+            "concurrentActivity": "Buddy was active during tidying",
+            "botMissing": "Buddy was deleted",
+            "workspaceMissing": "Buddy project folder missing or moved",
+            "writeFailed": "Failed to write file back"
           }
         }
       }
@@ -30429,8 +30473,18 @@
       "refused": "The model declined the request",
       "location": "This session can’t use this location"
     },
-    "cooldownKind": {"connection": "Connection failure", "billing": "Billing failure", "model": "Model failure", "device": "Device failure"},
-    "cooldownScope": {"device": "Device", "provider": "Provider", "account": "Account", "model": "Model"},
+    "cooldownKind": {
+      "connection": "Connection failure",
+      "billing": "Billing failure",
+      "model": "Model failure",
+      "device": "Device failure"
+    },
+    "cooldownScope": {
+      "device": "Device",
+      "provider": "Provider",
+      "account": "Account",
+      "model": "Model"
+    },
     "why": {
       "cooldownUntil": "Temporarily skipped after a recent failure; shared across sessions. At selection, about {{seconds}} seconds remained before retry.",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

@@ -6786,6 +6786,50 @@
             "notReady": "Cindy 尚未备妥，请稍后再试。",
             "noModel": "无可用之模型。请察模型设置而后再试。",
             "failed": "理辑未竟，请稍后再试。"
+          },
+          "viewChanges": "察其所易（{{count}} 卷）",
+          "undo": "复旧",
+          "undoing": "复旧中…",
+          "undoneBadge": "已复旧",
+          "loadingChanges": "方载所易之录…",
+          "changesUnavailable": "无可察之更易录",
+          "concurrentActivityReason": "理辑之际，此伴另有动作，莫辨谁所更易，不可复旧",
+          "fileTooLarge": "卷帙过大，未录其文，不可复旧",
+          "fileStatus": {
+            "added": "新增",
+            "modified": "更易",
+            "deleted": "删去"
+          },
+          "undoConfirm": {
+            "title": "复旧此番理辑乎？",
+            "description": "将依理辑前之录，复原未尝再改之记忆与技艺诸卷。其后已更者则略而不覆。",
+            "confirm": "复旧此辑",
+            "cancel": "罢"
+          },
+          "undoResult": {
+            "allRestored": "已复 {{restored}} 卷",
+            "partial": "已复 {{restored}} 卷，略过 {{skipped}} 卷",
+            "noneRestored": "未复一卷，略过 {{skipped}} 卷",
+            "alreadyUndone": "此番理辑前已复旧",
+            "botMissing": "伴已删去，不能复旧",
+            "workspaceMissing": "伴之目录亡佚或已迁，不能复旧",
+            "tidyRunning": "方在理辑，俟毕再复旧",
+            "undoRunning": "方在复旧他次，稍候",
+            "notUndoable": "此番所易不可复旧",
+            "notFound": "未得此番理辑之更易录",
+            "failed": "复旧未成"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "理辑后已更易",
+            "missingAfterTidy": "理辑后已删去",
+            "existsAfterDelete": "既删而后复建",
+            "symlink": "遇符号链接，已略",
+            "invalidPath": "路径逾界",
+            "tooLarge": "卷帙过大，未录",
+            "concurrentActivity": "理辑之际此伴另有动作",
+            "botMissing": "伴已删去",
+            "workspaceMissing": "伴之目录亡佚或已迁",
+            "writeFailed": "写回未成"
           }
         }
       }
@@ -30218,8 +30262,18 @@
       "refused": "模型拒此请",
       "location": "此务不可用此处"
     },
-    "cooldownKind": {"connection": "连接失败", "billing": "计费失败", "model": "模型失败", "device": "设备失败"},
-    "cooldownScope": {"device": "设备范围", "provider": "供应商范围", "account": "账号范围", "model": "模型范围"},
+    "cooldownKind": {
+      "connection": "连接失败",
+      "billing": "计费失败",
+      "model": "模型失败",
+      "device": "设备失败"
+    },
+    "cooldownScope": {
+      "device": "设备范围",
+      "provider": "供应商范围",
+      "account": "账号范围",
+      "model": "模型范围"
+    },
     "why": {
       "cooldownUntil": "近因失败暂跳过，冷却诸差事共享；选择时距可重试约 {{seconds}} 秒。",
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",

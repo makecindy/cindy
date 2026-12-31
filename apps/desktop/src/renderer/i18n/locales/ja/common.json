@@ -6786,6 +6786,50 @@
             "notReady": "Cindy の準備ができていませんでした。少し待ってから再試行してください。",
             "noModel": "利用できるモデルがありません。モデルの設定を確認して再試行してください。",
             "failed": "整理を完了できませんでした。しばらくしてから再試行してください。"
+          },
+          "viewChanges": "変更を表示（{{count}} 件）",
+          "undo": "元に戻す",
+          "undoing": "元に戻しています…",
+          "undoneBadge": "取り消し済み",
+          "loadingChanges": "変更記録を読み込んでいます…",
+          "changesUnavailable": "表示できる変更記録がありません",
+          "concurrentActivityReason": "整理中にこの仲間が別の動作をしていたため、変更元を区別できず元に戻せません",
+          "fileTooLarge": "ファイルが大きすぎるため記録されておらず、元に戻せません",
+          "fileStatus": {
+            "added": "追加",
+            "modified": "変更",
+            "deleted": "削除"
+          },
+          "undoConfirm": {
+            "title": "この整理を元に戻しますか？",
+            "description": "整理後に変更されていない記憶とスキルのファイルを元に戻します。後から編集されたファイルはスキップされ、上書きされません。",
+            "confirm": "整理を元に戻す",
+            "cancel": "キャンセル"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} 件のファイルを元に戻しました",
+            "partial": "{{restored}} 件を元に戻し、{{skipped}} 件をスキップしました",
+            "noneRestored": "元に戻されたファイルはありません（{{skipped}} 件をスキップ）",
+            "alreadyUndone": "この整理はすでに元に戻されています",
+            "botMissing": "仲間が削除されているため元に戻せません",
+            "workspaceMissing": "仲間のプロジェクトフォルダが見つからないか移動されたため元に戻せません",
+            "tidyRunning": "整理の実行中です。完了してから元に戻してください",
+            "undoRunning": "別の取り消し処理が実行中です",
+            "notUndoable": "この整理の変更は元に戻せません",
+            "notFound": "この実行の変更記録が見つかりません",
+            "failed": "整理の取り消しに失敗しました"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "整理後に変更された",
+            "missingAfterTidy": "整理後に削除された",
+            "existsAfterDelete": "削除後に再作成された",
+            "symlink": "シンボリックリンクのためスキップ",
+            "invalidPath": "許可されたフォルダ外のパス",
+            "tooLarge": "ファイルが大きすぎるため未記録",
+            "concurrentActivity": "整理中に仲間が動作していた",
+            "botMissing": "仲間が削除された",
+            "workspaceMissing": "プロジェクトフォルダが見つからないか移動された",
+            "writeFailed": "書き戻しに失敗した"
           }
         }
       }
@@ -30218,8 +30262,18 @@
       "refused": "モデルがリクエストを拒否しました",
       "location": "このタスクではこの場所を使用できません"
     },
-    "cooldownKind": {"connection": "接続の失敗", "billing": "課金の失敗", "model": "モデルの失敗", "device": "デバイスの失敗"},
-    "cooldownScope": {"device": "デバイス単位", "provider": "プロバイダー単位", "account": "アカウント単位", "model": "モデル単位"},
+    "cooldownKind": {
+      "connection": "接続の失敗",
+      "billing": "課金の失敗",
+      "model": "モデルの失敗",
+      "device": "デバイスの失敗"
+    },
+    "cooldownScope": {
+      "device": "デバイス単位",
+      "provider": "プロバイダー単位",
+      "account": "アカウント単位",
+      "model": "モデル単位"
+    },
     "why": {
       "cooldownUntil": "最近の失敗により一時的にスキップされました。冷却はタスク間で共有されます。選択時点で再試行まで約 {{seconds}} 秒でした。",
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
