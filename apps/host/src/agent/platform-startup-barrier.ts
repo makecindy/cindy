@@ -50,9 +50,13 @@ export async function acquireDesktopStartupBarrier(profile: string, launch?: (di
   const scope = cutoverScope(profile);
   const windowsScope = { userDataDir: realpathSync.native(profile), programName: BRAND_IDENTITY.executableName };
   const startupMutex = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier(windowsScope) : undefined;
-  const parkedUserData = process.platform === 'win32' && !launch
-    ? mkdtempSync(join(tmpdir(), 'cindy-singleton-park-'))
-    : undefined;
+  let parkedUserData: string | undefined;
+  try {
+    if (process.platform === 'win32' && !launch) parkedUserData = mkdtempSync(join(tmpdir(), 'cindy-singleton-park-'));
+  } catch (error) {
+    await startupMutex?.release();
+    throw error;
+  }
   const cleanupParkedUserData = () => {
     if (!parkedUserData) return;
     try { rmSync(parkedUserData, { recursive: true, force: true }); } catch {}
