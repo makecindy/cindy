@@ -1179,12 +1179,17 @@ export class Workspace {
     const throwRouteError = () => {
       if (routeError && this.client === client && this.connectionEpoch === connectionEpoch) throw routeError;
     };
-    if (version !== this.version || openedGuest()) {
+    if (version !== this.version) {
       await syncing;
       throwRouteError();
       return;
     }
     if (this.taskHome && !device) {
+      if (openedGuest()) {
+        await syncing;
+        throwRouteError();
+        return;
+      }
       const preferred = await this.cache.read(this.key('home-device', '', ''));
       if (version !== this.version || this.state.device || openedGuest()) {
         await syncing;

@@ -12732,6 +12732,7 @@ async function relayRecoveryFixture(t, { customRelay = false, startOnline = true
   let directoryCalls = 0;
   const openDeviceCalls = [];
   const enterTaskCalls = [];
+  const subscribedTopics = [];
   const reported = [];
   const pendingSockets = [];
   let onlineReleased = startOnline;
@@ -12772,7 +12773,11 @@ async function relayRecoveryFixture(t, { customRelay = false, startOnline = true
           else if (channel === 'local-db:messages:list') result = args[0] === 'local-worker' ? messagesA : [];
           else if (channel === 'maker:get-pending-interactions') result = [];
           else if (channel === 'maker:list-active') result = [];
-          else if (channel === 'maker:subscribe' || channel === 'device-link:subscribe') result = { ok: true };
+          else if (channel === 'maker:subscribe') result = { ok: true };
+          else if (channel === 'device-link:subscribe') {
+            if (Array.isArray(args[0]?.topics)) subscribedTopics.push(...args[0].topics);
+            result = { ok: true };
+          }
           reply('invoke-result', { ok: true, result });
         });
       };
@@ -12859,6 +12864,18 @@ async function relayRecoveryFixture(t, { customRelay = false, startOnline = true
     await recoverSettled.promise;
     await new Promise(resolve => setImmediate(resolve));
   };
+  const disconnect = () => {
+    onlineReleased = false;
+    recoverSettled = Promise.withResolvers();
+    app.client.stop();
+  };
+  const reconnect = async () => {
+    onlineReleased = true;
+    app.client.start();
+    flushSockets();
+    await recoverSettled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  };
   if (startOnline) {
     await recoverSettled.promise;
     await new Promise(resolve => setImmediate(resolve));
@@ -12868,9 +12885,12 @@ async function relayRecoveryFixture(t, { customRelay = false, startOnline = true
     shared,
     sharedPeer,
     goOnline,
+    disconnect,
+    reconnect,
     getDirectoryCalls: () => directoryCalls,
     openDeviceCalls,
     enterTaskCalls,
+    subscribedTopics,
     reported,
   };
 }
@@ -12987,3 +13007,44 @@ test('Harmony official relay task push and chat notification keep single directo
   assert.deepEqual(chatTargets, [{ owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' }]);
   assert.equal(chat.getDirectoryCalls(), 1);
 });
+
+for (const customRelay of [true, false]) {
+  test('Harmony ' + (customRelay ? 'custom' : 'official') + ' relay reconnect with shared link keeps guest target and reattaches open task', async t => {
+    const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+    const {
+      app,
+      sharedPeer,
+      disconnect,
+      reconnect,
+      getDirectoryCalls,
+      openDeviceCalls,
+      subscribedTopics,
+    } = await relayRecoveryFixture(t, { customRelay, startOnline: true, sharedTasks: [shared] });
+
+    await app.openTask('task-a');
+    assert.equal(app.state.device, 'a');
+    assert.equal(app.state.task, 'task-a');
+    assert.equal(app.state.linked, true);
+    assert.equal(subscribedTopics.includes('session:task-a'), true);
+
+    subscribedTopics.length = 0;
+    const beforeDirectoryCalls = getDirectoryCalls();
+    const beforeOpenDeviceCalls = openDeviceCalls.length;
+    disconnect();
+    assert.equal(app.state.linked, false);
+
+    app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+    await reconnect();
+
+    assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+    assert.equal(app.state.invitationRevision, 1);
+    assert.equal(app.state.device, 'a');
+    assert.equal(app.state.task, 'task-a');
+    assert.equal(app.state.linked, true);
+    assert.equal(app.taskWatch?.subscribed, true);
+    assert.equal(subscribedTopics.includes('session:task-a'), true);
+    assert.equal(app.state.directoryStatus, 'ready');
+    assert.equal(getDirectoryCalls() - beforeDirectoryCalls, 1);
+    assert.equal(openDeviceCalls.length, beforeOpenDeviceCalls);
+  });
+}
