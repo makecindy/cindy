@@ -27665,7 +27665,10 @@
         "preconditionConflictLink": "As ligações de comunicação da equipa mudaram antes de guardar. O seu rascunho foi mantido e nada foi gravado. Reveja o estado mais recente e guarde novamente.",
         "preconditionUnsupported": "O servidor atual não suporta a verificação segura antes de guardar. O seu rascunho foi mantido e nada foi gravado. Atualize ou volte a ligar o servidor e recarregue.",
         "queueEvidenceUnavailable": "Não foi possível verificar em segurança as filas ativas de entrega. O seu rascunho foi mantido e nada foi gravado. Recarregue e tente novamente.",
-        "preconditionWriteUnverified": "O servidor não confirmou a verificação pré-gravação, pelo que o resultado precisa de verificação. Novos envios estão suspensos até rever as ligações atuais e recarregar."
+        "preconditionWriteUnverified": "O servidor não confirmou a verificação pré-gravação, pelo que o resultado precisa de verificação. Novos envios estão suspensos até rever as ligações atuais e recarregar.",
+        "saveOutcomeUncertain": "Não foi recebida confirmação da gravação; parte ou todas as alterações podem ter sido aplicadas. Recarregue para verificar as ligações atuais antes de tentar novamente.",
+        "featureDisabledDraftCleared": "As alterações não guardadas foram limpas.",
+        "featureDisabledCommitPending": "As alterações não guardadas foram limpas; o resultado da gravação em curso não está confirmado e refletirá o estado mais recente ao reativar."
       },
       "pruneInvalidDraft": "Remover alterações inválidas",
       "reloadConfirmTitle": "Descartar alterações por guardar e recarregar?",

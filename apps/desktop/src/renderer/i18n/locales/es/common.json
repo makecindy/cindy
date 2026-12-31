@@ -27665,7 +27665,10 @@
         "preconditionConflictLink": "Los enlaces de comunicación del equipo cambiaron antes de completar el guardado. Se conservó tu borrador y no se escribió nada. Revisa el estado más reciente y vuelve a guardar.",
         "preconditionUnsupported": "El servidor actual no admite la verificación segura previa al guardado. Se conservó tu borrador y no se escribió nada. Actualiza o reconecta el servidor y recarga.",
         "queueEvidenceUnavailable": "No se pudieron verificar de forma segura las colas activas de entrega. Se conservó tu borrador y no se escribió nada. Recarga e inténtalo de nuevo.",
-        "preconditionWriteUnverified": "El servidor no confirmó la verificación previa al guardado, por lo que el resultado debe comprobarse. Los envíos adicionales quedan en pausa hasta revisar los enlaces actuales y recargar."
+        "preconditionWriteUnverified": "El servidor no confirmó la verificación previa al guardado, por lo que el resultado debe comprobarse. Los envíos adicionales quedan en pausa hasta revisar los enlaces actuales y recargar.",
+        "saveOutcomeUncertain": "No se recibió confirmación del guardado, por lo que algunos o todos los cambios podrían haberse aplicado. Recarga para verificar los enlaces actuales antes de reintentar.",
+        "featureDisabledDraftCleared": "Se descartaron los cambios sin guardar.",
+        "featureDisabledCommitPending": "Se descartaron los cambios sin guardar; el resultado del guardado en curso no está confirmado y reflejará el estado más reciente al volver a activarlo."
       },
       "pruneInvalidDraft": "Quitar cambios no válidos",
       "reloadConfirmTitle": "¿Descartar cambios sin guardar y recargar?",

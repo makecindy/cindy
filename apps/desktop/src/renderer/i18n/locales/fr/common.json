@@ -27665,7 +27665,10 @@
         "preconditionConflictLink": "Les liens de communication de l’équipe ont changé avant la fin de l’enregistrement. Votre brouillon a été conservé et rien n’a été écrit. Vérifiez l’état récent puis réessayez.",
         "preconditionUnsupported": "Le serveur actuel ne prend pas en charge la vérification sécurisée avant enregistrement. Votre brouillon a été conservé et rien n’a été écrit. Mettez à jour ou reconnectez le serveur puis rechargez.",
         "queueEvidenceUnavailable": "Impossible de vérifier de manière fiable les files de livraison en cours. Votre brouillon a été conservé et rien n’a été écrit. Rechargez et réessayez.",
-        "preconditionWriteUnverified": "Le serveur n’a pas confirmé la vérification préalable à l’enregistrement ; le résultat doit être vérifié. Les envois suivants sont suspendus jusqu’à la vérification des liens actuels et le rechargement."
+        "preconditionWriteUnverified": "Le serveur n’a pas confirmé la vérification préalable à l’enregistrement ; le résultat doit être vérifié. Les envois suivants sont suspendus jusqu’à la vérification des liens actuels et le rechargement.",
+        "saveOutcomeUncertain": "Aucune confirmation d’enregistrement n’a été reçue ; tout ou partie des modifications a peut-être été appliqué. Rechargez pour vérifier l’état actuel des liens avant de réessayer.",
+        "featureDisabledDraftCleared": "Les modifications non enregistrées ont été effacées.",
+        "featureDisabledCommitPending": "Les modifications non enregistrées ont été effacées ; le résultat de l’enregistrement en cours n’est pas confirmé et reflétera l’état le plus récent lors de la réactivation."
       },
       "pruneInvalidDraft": "Retirer les modifications invalides",
       "reloadConfirmTitle": "Ignorer les modifications non enregistrées et recharger ?",

@@ -27243,7 +27243,10 @@
         "preconditionConflictLink": "Tautan komunikasi tim berubah sebelum penyimpanan selesai. Draf Anda dipertahankan dan tidak ada yang ditulis. Tinjau status terbaru lalu simpan lagi.",
         "preconditionUnsupported": "Server saat ini tidak mendukung verifikasi aman sebelum simpan. Draf Anda dipertahankan dan tidak ada yang ditulis. Perbarui atau hubungkan ulang server lalu muat ulang.",
         "queueEvidenceUnavailable": "Tidak dapat memverifikasi antrean pengiriman langsung secara aman. Draf Anda dipertahankan dan tidak ada yang ditulis. Muat ulang dan coba lagi.",
-        "preconditionWriteUnverified": "Server tidak mengonfirmasi verifikasi pra-simpan, sehingga hasil penyimpanan perlu diperiksa. Pengiriman berikutnya dijeda hingga kamu memeriksa tautan terbaru lalu memuat ulang."
+        "preconditionWriteUnverified": "Server tidak mengonfirmasi verifikasi pra-simpan, sehingga hasil penyimpanan perlu diperiksa. Pengiriman berikutnya dijeda hingga kamu memeriksa tautan terbaru lalu memuat ulang.",
+        "saveOutcomeUncertain": "Konfirmasi penyimpanan tidak diterima, sehingga sebagian atau seluruh perubahan mungkin sudah diterapkan. Muat ulang untuk memeriksa tautan terbaru sebelum mencoba lagi.",
+        "featureDisabledDraftCleared": "Draf yang belum disimpan telah dibersihkan.",
+        "featureDisabledCommitPending": "Draf yang belum disimpan telah dibersihkan; hasil penyimpanan yang sedang berjalan belum terkonfirmasi dan akan mengikuti status terbaru saat diaktifkan kembali."
       },
       "pruneInvalidDraft": "Hapus perubahan tidak valid",
       "reloadConfirmTitle": "Buang perubahan yang belum disimpan dan muat ulang?",

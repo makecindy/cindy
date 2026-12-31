@@ -27324,7 +27324,10 @@
         "preconditionConflictLink": "Team communication links changed before save completed. Your draft was kept and nothing was written. Review the latest state and save again.",
         "preconditionUnsupported": "The current server does not support safe pre-save verification. Your draft was kept and nothing was written. Update or reconnect the server and reload.",
         "queueEvidenceUnavailable": "Could not verify live delivery queues safely. Your draft was kept and nothing was written. Reload and try again.",
-        "preconditionWriteUnverified": "The server did not confirm pre-save verification, so the save result needs verification. Further submissions are paused until you inspect the latest links and reload."
+        "preconditionWriteUnverified": "The server did not confirm pre-save verification, so the save result needs verification. Further submissions are paused until you inspect the latest links and reload.",
+        "saveOutcomeUncertain": "Save confirmation was not received, so some or all changes may have taken effect. Reload to check the latest links before retrying.",
+        "featureDisabledDraftCleared": "Unsaved edits were cleared.",
+        "featureDisabledCommitPending": "Unsaved edits were cleared; any in-flight save result is unconfirmed and will reflect the latest state if re-enabled."
       },
       "pruneInvalidDraft": "Remove invalid edits",
       "reloadConfirmTitle": "Discard unsaved changes and reload?",

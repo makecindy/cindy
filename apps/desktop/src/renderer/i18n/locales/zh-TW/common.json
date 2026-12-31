@@ -27139,7 +27139,10 @@
         "preconditionConflictLink": "儲存前團隊通訊關係已發生變化，已保留草稿且未寫入任何變更，請核對最新狀態後再儲存。",
         "preconditionUnsupported": "目前服務端暫不支援儲存前安全校驗，已保留草稿且未寫入任何變更，請更新或重連服務端後重新載入。",
         "queueEvidenceUnavailable": "暫時無法核對等待傳送的訊息，已保留草稿且未寫入任何變更，請重新載入後再試。",
-        "preconditionWriteUnverified": "伺服器未傳回儲存前校驗回執，儲存結果待核實。已停止後續提交，請核對最新連接狀態後再重新載入。"
+        "preconditionWriteUnverified": "伺服器未傳回儲存前校驗回執，儲存結果待核實。已停止後續提交，請核對最新連接狀態後再重新載入。",
+        "saveOutcomeUncertain": "儲存結果暫未確認，部分或全部變更可能已生效。請重新載入核對最新連線狀態，再決定是否重試。",
+        "featureDisabledDraftCleared": "未儲存的草稿已清除。",
+        "featureDisabledCommitPending": "未儲存的草稿已清除；已在途的儲存請求結果待核實，重新開啟後將以最新狀態為準。"
       },
       "pruneInvalidDraft": "移除失效待改項",
       "reloadConfirmTitle": "放棄未儲存更改並重新載入？",

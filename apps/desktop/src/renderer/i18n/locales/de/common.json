@@ -27326,7 +27326,10 @@
         "preconditionConflictLink": "Team-Kommunikationsverbindungen haben sich vor dem Speichern geändert. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Prüfen Sie den neuesten Stand und speichern Sie erneut.",
         "preconditionUnsupported": "Der aktuelle Server unterstützt keine sichere Vorabprüfung beim Speichern. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Aktualisieren oder verbinden Sie den Server neu und laden Sie neu.",
         "queueEvidenceUnavailable": "Die Live-Zustellwarteschlangen konnten nicht sicher geprüft werden. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Laden Sie neu und versuchen Sie es erneut.",
-        "preconditionWriteUnverified": "Der Server hat die Prüfung vor dem Speichern nicht bestätigt; das Speicherergebnis muss überprüft werden. Weitere Übermittlungen sind pausiert, bis du die aktuellen Verbindungen prüfst und neu lädst."
+        "preconditionWriteUnverified": "Der Server hat die Prüfung vor dem Speichern nicht bestätigt; das Speicherergebnis muss überprüft werden. Weitere Übermittlungen sind pausiert, bis du die aktuellen Verbindungen prüfst und neu lädst.",
+        "saveOutcomeUncertain": "Es wurde keine Speicherbestätigung empfangen; Änderungen wurden möglicherweise teilweise oder vollständig übernommen. Lade neu, um die aktuellen Verbindungen zu prüfen, bevor du es erneut versuchst.",
+        "featureDisabledDraftCleared": "Ungespeicherte Änderungen wurden verworfen.",
+        "featureDisabledCommitPending": "Ungespeicherte Änderungen wurden verworfen; das Ergebnis der laufenden Speicherung ist unbestätigt und entspricht beim erneuten Aktivieren dem neuesten Stand."
       },
       "pruneInvalidDraft": "Ungültige Änderungen entfernen",
       "reloadConfirmTitle": "Ungespeicherte Änderungen verwerfen und neu laden?",

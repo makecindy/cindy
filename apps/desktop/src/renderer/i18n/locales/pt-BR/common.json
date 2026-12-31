@@ -27665,7 +27665,10 @@
         "preconditionConflictLink": "Os links de comunicação da equipe mudaram antes da conclusão do salvamento. Seu rascunho foi mantido e nada foi gravado. Revise o estado mais recente e salve novamente.",
         "preconditionUnsupported": "O servidor atual não oferece suporte à verificação segura antes de salvar. Seu rascunho foi mantido e nada foi gravado. Atualize ou reconecte o servidor e recarregue.",
         "queueEvidenceUnavailable": "Não foi possível verificar com segurança as filas ativas de entrega. Seu rascunho foi mantido e nada foi gravado. Recarregue e tente novamente.",
-        "preconditionWriteUnverified": "O servidor não confirmou a verificação pré-salvamento, portanto o resultado precisa ser conferido. Novos envios estão pausados até você verificar os vínculos atuais e recarregar."
+        "preconditionWriteUnverified": "O servidor não confirmou a verificação pré-salvamento, portanto o resultado precisa ser conferido. Novos envios estão pausados até você verificar os vínculos atuais e recarregar.",
+        "saveOutcomeUncertain": "A confirmação de salvamento não foi recebida; parte ou todas as alterações podem ter sido aplicadas. Recarregue para conferir os links atuais antes de tentar novamente.",
+        "featureDisabledDraftCleared": "As alterações não salvas foram limpas.",
+        "featureDisabledCommitPending": "As alterações não salvas foram limpas; o resultado do salvamento em andamento não foi confirmado e refletirá o estado mais recente ao reativar."
       },
       "pruneInvalidDraft": "Remover alterações inválidas",
       "reloadConfirmTitle": "Descartar alterações não salvas e recarregar?",

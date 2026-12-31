@@ -27139,7 +27139,10 @@
         "preconditionConflictLink": "存前团队通联已变，草稿仍留而未写入，请核新态再存。",
         "preconditionUnsupported": "今服务端未备存前安验之能，草稿仍留而未写入，请更连服务端后重载。",
         "queueEvidenceUnavailable": "暂时无法核对等待发送的消息，已保留草稿且未写入任何更改，请重新加载后再试。",
-        "preconditionWriteUnverified": "服务端未返回保存前校验回执，保存结果待核实。已停止后续提交，请核对最新连接状态后再重新加载。"
+        "preconditionWriteUnverified": "服务端未返回保存前校验回执，保存结果待核实。已停止后续提交，请核对最新连接状态后再重新加载。",
+        "saveOutcomeUncertain": "所存未得确报，或已有部分生效。请重载核实今态，再定复试与否。",
+        "featureDisabledDraftCleared": "未存之草稿已清。",
+        "featureDisabledCommitPending": "未存之草稿已清；已发之存请未明成否，复启后当以新态为准。"
       },
       "pruneInvalidDraft": "去其失效之拟改",
       "reloadConfirmTitle": "弃未存之改而重载乎？",

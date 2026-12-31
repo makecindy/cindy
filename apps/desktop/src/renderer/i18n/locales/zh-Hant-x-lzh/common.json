@@ -27139,7 +27139,10 @@
         "preconditionConflictLink": "存前團隊通聯已變，草稿仍留而未寫入，請核新態再存。",
         "preconditionUnsupported": "今服務端未備存前安驗之能，草稿仍留而未寫入，請更連服務端後重載。",
         "queueEvidenceUnavailable": "暫時無法核對等待傳送的訊息，已保留草稿且未寫入任何變更，請重新載入後再試。",
-        "preconditionWriteUnverified": "伺服器未傳回儲存前校驗回執，儲存結果待核實。已停止後續提交，請核對最新連接狀態後再重新載入。"
+        "preconditionWriteUnverified": "伺服器未傳回儲存前校驗回執，儲存結果待核實。已停止後續提交，請核對最新連接狀態後再重新載入。",
+        "saveOutcomeUncertain": "所存未得確報，或已有部分生效。請重載核實今態，再定復試與否。",
+        "featureDisabledDraftCleared": "未存之草稿已清。",
+        "featureDisabledCommitPending": "未存之草稿已清；已發之存請未明成否，復啟後當以新態為準。"
       },
       "pruneInvalidDraft": "去其失效之擬改",
       "reloadConfirmTitle": "棄未存之改而重載乎？",

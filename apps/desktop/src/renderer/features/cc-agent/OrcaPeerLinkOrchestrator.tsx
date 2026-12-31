@@ -311,6 +311,7 @@ export function OrcaPeerLinkOrchestrator({
   const liveQueueVersionRef = useRef<LiveQueueVersionToken | null>(null);
   const lastSnapshotLiveQueueSeqRef = useRef<number | null>(null);
   const savingRef = useRef(false);
+  const commitInFlightRef = useRef(false);
   const suppressBoardEchoRef = useRef(false);
   const trailingRefreshNeededRef = useRef(false);
   const pendingAfterSaveRef = useRef<(() => void) | null>(null);
@@ -650,14 +651,24 @@ export function OrcaPeerLinkOrchestrator({
   );
 
   const applyDisabledExternally = useCallback(() => {
+    const hadDirtyDraft =
+      computePeerLinkDeltaChanges(draftRef.current).length > 0
+      || saveConfirmOpenRef.current
+      || confirmedSaveChangesRef.current.length > 0;
+    const hadInFlightCommit = commitInFlightRef.current;
     snapshotSeqRef.current += 1;
     disconnectPreviewReqSeqRef.current += 1;
     liveQueueReqSeqRef.current += 1;
+    commitInFlightRef.current = false;
+    savingRef.current = false;
+    suppressBoardEchoRef.current = false;
+    trailingRefreshNeededRef.current = false;
     applyLiveQueueIfFresher(null, true);
     lastSnapshotLiveQueueSeqRef.current = null;
     cancelWire();
     clearOverridePressGesture();
     setLoading(false);
+    setSaving(false);
     disabledExternallyRef.current = true;
     setDisabledExternally(true);
     clearSaveConfirmState();
@@ -679,7 +690,13 @@ export function OrcaPeerLinkOrchestrator({
     snapshotScopeRef.current = null;
     pendingAfterSaveRef.current = null;
     setRefreshWarning(null);
-    setSaveError(translateRef.current('orca.peerLink.errors.featureDisabled'));
+    const baseMessage = translateRef.current('orca.peerLink.errors.featureDisabled');
+    const detailMessage = hadInFlightCommit
+      ? translateRef.current('orca.peerLink.errors.featureDisabledCommitPending')
+      : hadDirtyDraft
+        ? translateRef.current('orca.peerLink.errors.featureDisabledDraftCleared')
+        : null;
+    setSaveError(detailMessage ? `${baseMessage} ${detailMessage}` : baseMessage);
   }, [applyLiveQueueIfFresher, cancelWire, clearOverridePressGesture, clearSaveConfirmState]);
 
   const applySnapshotData = useCallback(
@@ -756,7 +773,12 @@ export function OrcaPeerLinkOrchestrator({
     const seq = ++snapshotSeqRef.current;
     disconnectPreviewReqSeqRef.current += 1;
     liveQueueReqSeqRef.current += 1;
+    commitInFlightRef.current = false;
+    savingRef.current = false;
+    suppressBoardEchoRef.current = false;
+    trailingRefreshNeededRef.current = false;
     const owner = getDataOwnerGeneration();
+    setSaving(false);
     setLoading(true);
     setLoadError(null);
     setSaveError(null);
@@ -825,6 +847,7 @@ export function OrcaPeerLinkOrchestrator({
     snapshotSeqRef.current += 1;
     disconnectPreviewReqSeqRef.current += 1;
     liveQueueReqSeqRef.current += 1;
+    commitInFlightRef.current = false;
     savingRef.current = false;
     suppressBoardEchoRef.current = false;
     trailingRefreshNeededRef.current = false;
@@ -2089,8 +2112,12 @@ export function OrcaPeerLinkOrchestrator({
         includeDisconnectPreview: true,
         disconnectPreviewPairs,
       });
-      if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner) || seq !== snapshotSeqRef.current) {
-        pendingAfterSaveRef.current = null;
+      if (
+        !mountedRef.current
+        || !isDataOwnerGenerationCurrent(owner)
+        || seq !== snapshotSeqRef.current
+        || disabledExternallyRef.current
+      ) {
         return;
       }
       if (!fresh.ok) {
@@ -2247,16 +2274,25 @@ export function OrcaPeerLinkOrchestrator({
       saveConfirmOpenRef.current = true;
       setSaveConfirmOpen(true);
     } catch {
-      if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (
+        !mountedRef.current
+        || !isDataOwnerGenerationCurrent(owner)
+        || seq !== snapshotSeqRef.current
+        || disabledExternallyRef.current
+      ) {
+        return;
+      }
       pendingAfterSaveRef.current = null;
       setSaveError(translateRef.current('orca.peerLink.errors.saveFailed'));
     } finally {
-      savingRef.current = false;
-      if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) {
-        setSaving(false);
-        if (!leftView && trailingRefreshNeededRef.current && !disabledExternallyRef.current) {
-          trailingRefreshNeededRef.current = false;
-          void runBackgroundSnapshotRefresh(owner);
+      if (seq === snapshotSeqRef.current) {
+        savingRef.current = false;
+        if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) {
+          setSaving(false);
+          if (!leftView && trailingRefreshNeededRef.current && !disabledExternallyRef.current) {
+            trailingRefreshNeededRef.current = false;
+            void runBackgroundSnapshotRefresh(owner);
+          }
         }
       }
     }
@@ -2319,10 +2355,17 @@ export function OrcaPeerLinkOrchestrator({
         includeDisconnectPreview: true,
         disconnectPreviewPairs: preCheckDisconnectPairs,
       });
-      if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner) || preCheckSeq !== snapshotSeqRef.current) {
-        savingRef.current = false;
-        pendingAfterSaveRef.current = null;
-        if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) setSaving(false);
+      if (
+        !mountedRef.current
+        || !isDataOwnerGenerationCurrent(owner)
+        || preCheckSeq !== snapshotSeqRef.current
+        || disabledExternallyRef.current
+      ) {
+        if (preCheckSeq === snapshotSeqRef.current) {
+          savingRef.current = false;
+          pendingAfterSaveRef.current = null;
+          if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) setSaving(false);
+        }
         return;
       }
       if (!preCheck.ok) {
@@ -2435,7 +2478,19 @@ export function OrcaPeerLinkOrchestrator({
       draftRef.current = nonConflictingRebasedDraft;
       setDraft(nonConflictingRebasedDraft);
     } catch {
-      if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (
+        !mountedRef.current
+        || !isDataOwnerGenerationCurrent(owner)
+        || preCheckSeq !== snapshotSeqRef.current
+        || disabledExternallyRef.current
+      ) {
+        if (preCheckSeq === snapshotSeqRef.current) {
+          savingRef.current = false;
+          pendingAfterSaveRef.current = null;
+          if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) setSaving(false);
+        }
+        return;
+      }
       savingRef.current = false;
       setSaving(false);
       clearSaveConfirmState({ restorePreOverride: true });
@@ -2461,6 +2516,7 @@ export function OrcaPeerLinkOrchestrator({
     }
 
     const commitSeq = ++snapshotSeqRef.current;
+    commitInFlightRef.current = true;
     suppressBoardEchoRef.current = true;
     trailingRefreshNeededRef.current = false;
 
@@ -2472,13 +2528,27 @@ export function OrcaPeerLinkOrchestrator({
         changes: preconditionedChanges,
       });
     } catch {
-      suppressBoardEchoRef.current = false;
-      savingRef.current = false;
-      pendingAfterSaveRef.current = null;
-      if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+      const isCurrentCommit = commitSeq === snapshotSeqRef.current;
+      if (isCurrentCommit) {
+        commitInFlightRef.current = false;
+        suppressBoardEchoRef.current = false;
+        savingRef.current = false;
+        pendingAfterSaveRef.current = null;
+      }
+      if (
+        !mountedRef.current
+        || !isDataOwnerGenerationCurrent(owner)
+        || !isCurrentCommit
+        || disabledExternallyRef.current
+      ) {
+        if (isCurrentCommit && mountedRef.current && isDataOwnerGenerationCurrent(owner)) {
+          setSaving(false);
+        }
+        return;
+      }
       setSaving(false);
       clearSaveConfirmState({ restorePreOverride: true });
-      setSaveError(translateRef.current('orca.peerLink.errors.saveFailed'));
+      setSaveError(translateRef.current('orca.peerLink.errors.saveOutcomeUncertain'));
       if (trailingRefreshNeededRef.current && !disabledExternallyRef.current) {
         trailingRefreshNeededRef.current = false;
         void runBackgroundSnapshotRefresh(owner);
@@ -2486,11 +2556,22 @@ export function OrcaPeerLinkOrchestrator({
       return;
     }
 
-    if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner) || commitSeq !== snapshotSeqRef.current) {
-      suppressBoardEchoRef.current = false;
-      savingRef.current = false;
-      pendingAfterSaveRef.current = null;
-      if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) setSaving(false);
+    const isCurrentCommitResponse = commitSeq === snapshotSeqRef.current;
+    if (isCurrentCommitResponse) {
+      commitInFlightRef.current = false;
+    }
+    if (
+      !mountedRef.current
+      || !isDataOwnerGenerationCurrent(owner)
+      || !isCurrentCommitResponse
+      || disabledExternallyRef.current
+    ) {
+      if (isCurrentCommitResponse) {
+        suppressBoardEchoRef.current = false;
+        savingRef.current = false;
+        pendingAfterSaveRef.current = null;
+        if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) setSaving(false);
+      }
       return;
     }
 
@@ -2606,13 +2687,15 @@ export function OrcaPeerLinkOrchestrator({
             );
           }
         } finally {
-          suppressBoardEchoRef.current = false;
-          savingRef.current = false;
-          if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) {
-            setSaving(false);
-            if (trailingRefreshNeededRef.current && !disabledExternallyRef.current) {
-              trailingRefreshNeededRef.current = false;
-              void runBackgroundSnapshotRefresh(owner);
+          if (commitSeq === snapshotSeqRef.current) {
+            suppressBoardEchoRef.current = false;
+            savingRef.current = false;
+            if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) {
+              setSaving(false);
+              if (trailingRefreshNeededRef.current && !disabledExternallyRef.current) {
+                trailingRefreshNeededRef.current = false;
+                void runBackgroundSnapshotRefresh(owner);
+              }
             }
           }
         }
@@ -2697,7 +2780,12 @@ export function OrcaPeerLinkOrchestrator({
         includeDisconnectPreview: true,
         disconnectPreviewPairs: [],
       });
-      if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner) || postSaveSeq !== snapshotSeqRef.current) {
+      if (
+        !mountedRef.current
+        || !isDataOwnerGenerationCurrent(owner)
+        || postSaveSeq !== snapshotSeqRef.current
+        || disabledExternallyRef.current
+      ) {
         return;
       }
       if (refreshed.ok) {
@@ -2714,17 +2802,24 @@ export function OrcaPeerLinkOrchestrator({
         setRefreshWarning(translateRef.current('orca.peerLink.errors.savedButRefreshFailed'));
       }
     } catch {
-      if (mountedRef.current && isDataOwnerGenerationCurrent(owner) && postSaveSeq === snapshotSeqRef.current) {
+      if (
+        mountedRef.current
+        && isDataOwnerGenerationCurrent(owner)
+        && postSaveSeq === snapshotSeqRef.current
+        && !disabledExternallyRef.current
+      ) {
         setRefreshWarning(translateRef.current('orca.peerLink.errors.savedButRefreshFailed'));
       }
     } finally {
-      suppressBoardEchoRef.current = false;
-      savingRef.current = false;
-      if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) {
-        setSaving(false);
-        if (trailingRefreshNeededRef.current && !disabledExternallyRef.current) {
-          trailingRefreshNeededRef.current = false;
-          void runBackgroundSnapshotRefresh(owner);
+      if (postSaveSeq === snapshotSeqRef.current) {
+        suppressBoardEchoRef.current = false;
+        savingRef.current = false;
+        if (mountedRef.current && isDataOwnerGenerationCurrent(owner)) {
+          setSaving(false);
+          if (trailingRefreshNeededRef.current && !disabledExternallyRef.current) {
+            trailingRefreshNeededRef.current = false;
+            void runBackgroundSnapshotRefresh(owner);
+          }
         }
       }
     }
@@ -3796,6 +3891,7 @@ export function OrcaPeerLinkOrchestrator({
             disabled={draft.undoStack.length === 0 || saving || disabledExternally}
             onClick={() => {
               if (disabledExternallyRef.current || savingRef.current) return;
+              if (armedSessionId || dragStateRef.current) cancelWire();
               const nextDraft = undoPeerLinkDraft(draftRef.current);
               if (
                 document.activeElement === undoButtonRef.current

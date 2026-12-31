@@ -3760,4 +3760,172 @@ describe('WorkerTeamView peer orchestration gate (6.01)', () => {
     expect(zhTw.disconnectImpactIncomplete).not.toContain('發送');
     expect(zhTw.errors.confirmImpactChanged).not.toContain('待投');
   });
+
+  it.each([
+    'prepare-timeout',
+    'precheck-timeout',
+    'rejected-before-commit',
+    'success-after-commit',
+    'rejected-after-commit',
+  ] as const)(
+    'preserves external disabled banner and cleared draft across delayed save settlement (%s)',
+    async (mode) => {
+      const api = installPeerCollabApi({ links: [] });
+      let release!: () => void;
+      let arrived = false;
+      let committedOnServer = false;
+      let interceptRead = false;
+      const readFault = mode === 'prepare-timeout' || mode === 'precheck-timeout';
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const baseGetSnapshot = api.getBoardSnapshot.getMockImplementation()!;
+      api.getBoardSnapshot.mockImplementation(async (req) => {
+        if (!interceptRead) return baseGetSnapshot(req);
+        interceptRead = false;
+        arrived = true;
+        await gate;
+        throw new Error('IPC_CHANNEL_TIMEOUT');
+      });
+      const baseSetLinks = api.setTeamLinks.getMockImplementation()!;
+      api.setTeamLinks.mockImplementation(async (req) => {
+        let res: Awaited<ReturnType<typeof baseSetLinks>> | undefined;
+        if (mode !== 'rejected-before-commit') {
+          res = await baseSetLinks(req);
+          committedOnServer = Boolean(res?.ok);
+        }
+        arrived = true;
+        await gate;
+        if (mode !== 'success-after-commit') {
+          throw new Error('IPC_CHANNEL_TIMEOUT');
+        }
+        return res!;
+      });
+
+      const fourMembers = buildDefaultMembers([makeMember('w4', 'QA', { projectLabel: 'qa' })]);
+      renderOrchestrator({ members: fourMembers });
+      await screen.findByTestId('peer-link-port-w1');
+
+      fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+      fireEvent.click(screen.getByTestId('peer-link-member-w4'));
+      expect(screen.getByTestId('peer-link-draft-summary')).toBeTruthy();
+
+      interceptRead = mode === 'prepare-timeout';
+      fireEvent.click(screen.getByTestId('peer-link-save'));
+      if (mode !== 'prepare-timeout') {
+        await screen.findByTestId('peer-link-save-preview');
+        interceptRead = mode === 'precheck-timeout';
+        fireEvent.click(screen.getByRole('button', { name: 'orca.peerLink.confirmSave' }));
+      }
+      await waitFor(() => expect(arrived).toBe(true));
+      expect(committedOnServer).toBe(!readFault && mode !== 'rejected-before-commit');
+
+      act(() => {
+        api.emitBoardChanged({
+          kind: 'disabled',
+          teamId: null,
+          hostInstanceId: 'host-1',
+          syncEpoch: 1,
+          emittedAt: Date.now(),
+        });
+      });
+
+      const disabledBanner = screen.getByTestId('peer-link-error-banner').textContent ?? '';
+      expect(disabledBanner).toContain('orca.peerLink.errors.featureDisabled');
+      if (readFault) {
+        expect(disabledBanner).toContain('orca.peerLink.errors.featureDisabledDraftCleared');
+      } else {
+        expect(disabledBanner).toContain('orca.peerLink.errors.featureDisabledCommitPending');
+      }
+      expect(screen.queryByTestId('peer-link-draft-summary')).toBeNull();
+      expect(screen.queryByTestId('peer-link-save-preview')).toBeNull();
+
+      await act(async () => {
+        release();
+        await Promise.allSettled([
+          ...api.getBoardSnapshot.mock.results.map((r) => r.value),
+          ...api.setTeamLinks.mock.results.map((r) => r.value),
+        ]);
+      });
+
+      const settledBanner = screen.getByTestId('peer-link-error-banner').textContent ?? '';
+      expect(settledBanner).toBe(disabledBanner);
+      expect(settledBanner).not.toContain('orca.peerLink.errors.saveFailed');
+      expect(settledBanner).not.toContain('orca.peerLink.errors.saveOutcomeUncertain');
+      expect(screen.queryByTestId('peer-link-draft-summary')).toBeNull();
+      expect(screen.queryByTestId('peer-link-save-preview')).toBeNull();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(api.setTeamLinks).toHaveBeenCalledTimes(readFault ? 0 : 1);
+    },
+  );
+
+  it('reports saveFailed on active precheck error, reports saveOutcomeUncertain without claiming failure/success when active setTeamLinks throws, and reflects latest backend truth on reopen', async () => {
+    const api = installPeerCollabApi({ links: [] });
+    const fourMembers = buildDefaultMembers([makeMember('w4', 'QA', { projectLabel: 'qa' })]);
+    const view = renderOrchestrator({ members: fourMembers });
+    await screen.findByTestId('peer-link-port-w1');
+
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w4'));
+    api.getBoardSnapshot.mockRejectedValueOnce(new Error('IPC_READ_TIMEOUT'));
+    fireEvent.click(screen.getByTestId('peer-link-save'));
+    await waitFor(() => {
+      expect(screen.getByTestId('peer-link-error-banner').textContent).toContain('orca.peerLink.errors.saveFailed');
+    });
+    expect(screen.getByTestId('peer-link-draft-summary')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('peer-link-save'));
+    await screen.findByTestId('peer-link-save-preview');
+    const baseSetLinks = api.setTeamLinks.getMockImplementation()!;
+    api.setTeamLinks.mockImplementationOnce(async (req) => {
+      await baseSetLinks(req);
+      throw new Error('IPC_WRITE_TIMEOUT_AFTER_COMMIT');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'orca.peerLink.confirmSave' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('peer-link-error-banner').textContent).toContain(
+        'orca.peerLink.errors.saveOutcomeUncertain',
+      );
+    });
+    expect(screen.getByTestId('peer-link-error-banner').textContent).not.toContain('orca.peerLink.errors.saveFailed');
+    expect(toast.success).not.toHaveBeenCalled();
+
+    view.unmount();
+    renderOrchestrator({ members: fourMembers });
+    await waitFor(() => {
+      expect(screen.getByTestId('peer-link-effective-count').textContent).toBe('orca.peerLink.connectedCount[count=1]');
+    });
+    expect(screen.getByTestId('peer-link-chip-disconnect-session-w4')).toBeTruthy();
+  });
+
+  it('cancels active preview wire on undo without leaving stale wiring or changing normal undo scope', async () => {
+    const api = installPeerCollabApi({ links: [] });
+    const fourMembers = buildDefaultMembers([makeMember('w4', 'QA', { projectLabel: 'qa' })]);
+    renderOrchestrator({ members: fourMembers });
+    await screen.findByTestId('peer-link-port-w1');
+
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w4'));
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w2'));
+    expect(screen.getByTestId('peer-link-draft-summary').textContent).toContain('pendingAddCount[count=2]');
+
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    expect(screen.getByTestId('orca-peer-link-orchestrator').getAttribute('data-wiring')).toBe('true');
+
+    fireEvent.click(screen.getByTestId('peer-link-undo'));
+    expect(screen.getByTestId('orca-peer-link-orchestrator').getAttribute('data-wiring')).toBeNull();
+    expect(screen.getByTestId('peer-link-wire-hint').textContent).toBe('orca.peerLink.wireHintIdle');
+    expect(screen.getByTestId('peer-link-draft-summary').textContent).toContain('pendingAddCount[count=1]');
+    expect(screen.getByTestId('peer-link-member-w4').getAttribute('data-link-state')).toBe('pending-add');
+    expect(screen.getByTestId('peer-link-member-w2').getAttribute('data-link-state')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('peer-link-member-w3'));
+    expect(screen.getByTestId('peer-link-draft-summary').textContent).toContain('pendingAddCount[count=1]');
+    expect(screen.getByTestId('peer-link-member-w3').getAttribute('data-state')).toBe('origin');
+    expect(api.setTeamLinks).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('peer-link-undo'));
+    expect(screen.queryByTestId('peer-link-draft-summary')).toBeNull();
+  });
 });
