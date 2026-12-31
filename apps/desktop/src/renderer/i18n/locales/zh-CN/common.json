@@ -7208,16 +7208,16 @@
     "agentResource": {
       "saveFailed": "保存失败，请重试。",
       "title": "Agent 资源占用",
-      "description": "限制 Agent 命令行任务占用的系统资源，避免并行测试或构建拖慢电脑。默认均衡，只作用于本机 Agent，不影响远端（SSH）机器。",
+      "description": "限制 Agent 命令行任务占用的系统资源，避免并行测试或构建拖慢电脑。默认「自动」，只作用于本机 Agent，不影响远端（SSH）机器。",
       "preset": "档位",
       "presets": {
         "full": "全速",
-        "balanced": "均衡",
+        "balanced": "自动",
         "background": "后台"
       },
       "presetHints": {
         "full": "不限制，Agent 全速使用系统资源；从其他档位切回时，已在跑的 Agent 重启后才完全恢复全速。",
-        "balanced": "自动调节（默认）：电脑空闲时照常跑；变卡或内存紧张时少开新的重命令，缓解后逐步恢复。",
+        "balanced": "默认档位。电脑空闲时照常跑；变卡或内存紧张时少开新的重命令，缓解后逐步恢复。",
         "background": "最低优先级 + 严格限并发：机器安静流畅，Agent 明显变慢。",
         "custom": "当前为自定义组合，可直接调节下方各项。"
       },

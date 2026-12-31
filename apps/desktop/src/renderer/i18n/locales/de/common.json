@@ -7270,16 +7270,16 @@
     "agentResource": {
       "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
       "title": "Agent-Ressourcennutzung",
-      "description": "Begrenze die Systemressourcen für die Befehlszeilenarbeit von Agents, damit parallele Tests oder Builds deinen Computer nicht verlangsamen. Standardmäßig ist Ausgewogen eingestellt. Gilt nur für lokale Agents, nicht für entfernte Rechner (SSH).",
+      "description": "Begrenze die Systemressourcen für die Befehlszeilenarbeit von Agents, damit parallele Tests oder Builds deinen Computer nicht verlangsamen. Standardmäßig ist „Automatisch“ eingestellt. Gilt nur für lokale Agents, nicht für entfernte Rechner (SSH).",
       "preset": "Profil",
       "presets": {
         "full": "Volle Geschwindigkeit",
-        "balanced": "Ausgewogen",
+        "balanced": "Automatisch",
         "background": "Hintergrund"
       },
       "presetHints": {
         "full": "Keine Begrenzungen. Agents nutzen den Rechner mit voller Geschwindigkeit. Beim Wechsel von einem anderen Profil zurück erreichen bereits laufende Agents ihre volle Leistung erst nach einem Neustart.",
-        "balanced": "Passt sich an (Standard): Solange der Computer nicht ausgelastet ist, laufen Befehle ungebremst. Wird er träge oder der Speicher knapp, starten weniger neue aufwendige Befehle. Danach steigt das Limit schrittweise wieder.",
+        "balanced": "Standard. Solange der Computer nicht ausgelastet ist, laufen Befehle ungebremst. Wird er träge oder der Speicher knapp, starten weniger neue aufwendige Befehle. Danach steigt das Limit schrittweise wieder.",
         "background": "Niedrigste Priorität (Effizienzkerne unter macOS) + striktes Parallelitätslimit: ruhig und reaktionsschnell, aber Agents arbeiten deutlich langsamer.",
         "custom": "Benutzerdefinierte Kombination. Passe die Felder unten direkt an."
       },

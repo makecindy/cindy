@@ -7208,16 +7208,16 @@
     "agentResource": {
       "saveFailed": "儲存失敗，請重試。",
       "title": "Agent 資源佔用",
-      "description": "限制 Agent 命令列任務佔用的系統資源，避免並行測試或建置拖慢電腦。預設均衡，只作用於本機 Agent，不影響遠端（SSH）機器。",
+      "description": "限制 Agent 命令列任務佔用的系統資源，避免並行測試或建置拖慢電腦。預設「自動」，只作用於本機 Agent，不影響遠端（SSH）機器。",
       "preset": "檔位",
       "presets": {
         "full": "全速",
-        "balanced": "均衡",
+        "balanced": "自動",
         "background": "背景"
       },
       "presetHints": {
         "full": "不限制，Agent 全速使用系統資源；從其他檔位切回時，已在跑的 Agent 重啟後才完全恢復全速。",
-        "balanced": "自動調節（預設）：電腦空閒時照常執行；變慢或記憶體吃緊時少開新的重量級命令，緩解後逐步恢復。",
+        "balanced": "預設檔位。電腦空閒時照常執行；變慢或記憶體吃緊時少開新的重量級命令，緩解後逐步恢復。",
         "background": "最低優先順序 + 嚴格限併發：機器安靜流暢，Agent 明顯變慢。",
         "custom": "目前為自訂組合，可直接調整下方各項。"
       },

@@ -7255,16 +7255,16 @@
     "agentResource": {
       "saveFailed": "Gagal menyimpan. Coba lagi.",
       "title": "Penggunaan sumber daya Agent",
-      "description": "Batasi sumber daya sistem yang bisa dipakai kerja command-line Agent, agar pengujian atau build paralel tidak memperlambat komputermu. Defaultnya Seimbang, dan hanya berlaku untuk Agent lokal, bukan mesin jarak jauh (SSH).",
+      "description": "Batasi sumber daya sistem yang bisa dipakai kerja command-line Agent, agar pengujian atau build paralel tidak memperlambat komputermu. Defaultnya Otomatis, dan hanya berlaku untuk Agent lokal, bukan mesin jarak jauh (SSH).",
       "preset": "Profil",
       "presets": {
         "full": "Kecepatan penuh",
-        "balanced": "Seimbang",
+        "balanced": "Otomatis",
         "background": "Latar belakang"
       },
       "presetHints": {
         "full": "Tanpa batas; Agent memakai sumber daya sistem dengan kecepatan penuh. Ketika beralih kembali dari profil lain, Agent yang sudah berjalan baru pulih sepenuhnya sesudah dimulai ulang.",
-        "balanced": "Menyesuaikan sendiri (Default): perintah berjalan bebas saat komputer longgar. Jika komputer melambat atau memori menipis, lebih sedikit perintah berat baru yang dimulai, lalu batasnya pulih bertahap.",
+        "balanced": "Default. Perintah berjalan bebas saat komputer longgar. Jika komputer melambat atau memori menipis, lebih sedikit perintah berat baru yang dimulai, lalu batasnya pulih bertahap.",
         "background": "Prioritas terendah (di macOS ditekan ke inti efisiensi) + batas konkurensi ketat: mesin tetap tenang dan lancar, tetapi Agent jelas lebih lambat.",
         "custom": "Kombinasi kustom; kamu bisa langsung menyesuaikan item di bawah."
       },

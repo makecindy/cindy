@@ -7269,16 +7269,16 @@
     "agentResource": {
       "saveFailed": "Failed to save. Try again.",
       "title": "Agent Resource Usage",
-      "description": "Limit the system resources Agent command-line work can use, so parallel tests or builds don't slow down your computer. Defaults to Balanced and applies only to local Agents, not remote (SSH) machines.",
+      "description": "Limit the system resources Agent command-line work can use, so parallel tests or builds don't slow down your computer. Defaults to Auto and applies only to local Agents, not remote (SSH) machines.",
       "preset": "Profile",
       "presets": {
         "full": "Full Speed",
-        "balanced": "Balanced",
+        "balanced": "Auto",
         "background": "Background"
       },
       "presetHints": {
         "full": "No limits. Agents use the machine at full speed; when switching back from another profile, Agents already running only fully recover after they restart.",
-        "balanced": "Adjusts itself (default): commands run freely while the computer is idle. When it gets sluggish or memory runs low, fewer new heavy commands start, then the limit recovers step by step.",
+        "balanced": "Default. Commands run freely while the computer is idle. When it gets sluggish or memory runs low, fewer new heavy commands start, then the limit recovers step by step.",
         "background": "Lowest priority + a strict concurrency limit: quiet and responsive, but Agents run noticeably slower.",
         "custom": "Custom combination. Adjust the fields below directly."
       },

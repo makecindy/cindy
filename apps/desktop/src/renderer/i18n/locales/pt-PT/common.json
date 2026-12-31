@@ -7349,16 +7349,16 @@
     "agentResource": {
       "saveFailed": "Não foi possível guardar. Tente novamente.",
       "title": "Utilização de recursos do Agent",
-      "description": "Limite os recursos do sistema que o trabalho de linha de comandos dos Agents pode usar, para que testes ou compilações em paralelo não tornem o computador lento. A predefinição é Equilibrado e aplica-se apenas a Agents locais, não a máquinas remotas (SSH).",
+      "description": "Limite os recursos do sistema que o trabalho de linha de comandos dos Agents pode usar, para que testes ou compilações em paralelo não tornem o computador lento. A predefinição é Automático e aplica-se apenas a Agents locais, não a máquinas remotas (SSH).",
       "preset": "Perfil",
       "presets": {
         "full": "Velocidade máxima",
-        "balanced": "Equilibrado",
+        "balanced": "Automático",
         "background": "Segundo plano"
       },
       "presetHints": {
         "full": "Sem limites. Os Agents usam a máquina à velocidade máxima; ao regressar de outro perfil, os Agents já em execução só recuperam totalmente após reiniciarem.",
-        "balanced": "Ajusta-se sozinho (predefinição): com o computador livre, os comandos são executados normalmente. Se ficar lento ou faltar memória, são iniciados menos comandos pesados novos e o limite recupera aos poucos.",
+        "balanced": "Predefinição. Com o computador livre, os comandos são executados normalmente. Se ficar lento ou faltar memória, são iniciados menos comandos pesados novos e o limite recupera aos poucos.",
         "background": "Prioridade mínima (núcleos de eficiência no macOS) + limite rigoroso de simultaneidade: discreto e responsivo, mas os Agents funcionam visivelmente mais devagar.",
         "custom": "Combinação personalizada. Ajuste diretamente os campos abaixo."
       },

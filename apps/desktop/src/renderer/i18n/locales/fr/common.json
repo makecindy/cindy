@@ -7349,16 +7349,16 @@
     "agentResource": {
       "saveFailed": "Échec de l'enregistrement. Réessayez.",
       "title": "Ressources utilisées par les Agents",
-      "description": "Limitez les ressources système que le travail en ligne de commande des Agents peut utiliser, afin que les tests ou builds parallèles ne ralentissent pas votre ordinateur. Par défaut : Équilibré ; s'applique uniquement aux Agents locaux, pas aux machines distantes (SSH).",
+      "description": "Limitez les ressources système que le travail en ligne de commande des Agents peut utiliser, afin que les tests ou builds parallèles ne ralentissent pas votre ordinateur. Par défaut : Automatique ; s'applique uniquement aux Agents locaux, pas aux machines distantes (SSH).",
       "preset": "Profil",
       "presets": {
         "full": "Pleine vitesse",
-        "balanced": "Équilibré",
+        "balanced": "Automatique",
         "background": "Arrière-plan"
       },
       "presetHints": {
         "full": "Aucune limite. Les Agents utilisent la machine à pleine vitesse ; lors du retour depuis un autre profil, les Agents déjà en cours d'exécution ne retrouvent pleinement leurs capacités qu'après redémarrage.",
-        "balanced": "S'ajuste automatiquement (par défaut) : les commandes s'exécutent librement quand l'ordinateur est peu sollicité. S'il ralentit ou manque de mémoire, moins de nouvelles commandes lourdes démarrent, puis la limite remonte progressivement.",
+        "balanced": "Par défaut. Les commandes s'exécutent librement quand l'ordinateur est peu sollicité. S'il ralentit ou manque de mémoire, moins de nouvelles commandes lourdes démarrent, puis la limite remonte progressivement.",
         "background": "Priorité la plus basse (cœurs d'efficacité sur macOS) + limite de concurrence stricte : silencieux et réactif, mais les Agents s'exécutent nettement plus lentement.",
         "custom": "Combinaison personnalisée. Ajustez directement les champs ci-dessous."
       },

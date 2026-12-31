@@ -7208,16 +7208,16 @@
     "agentResource": {
       "saveFailed": "存之未成，請再試。",
       "title": "Agent 資源之佔",
-      "description": "限 Agent 命令列差事所佔之系統資源，免並行測試或構建拖慢此機。常例中和，唯施於此機之 Agent，不及遠端（SSH）之機。",
+      "description": "限 Agent 命令列差事所佔之系統資源，免並行測試或構建拖慢此機。常例自適，唯施於此機之 Agent，不及遠端（SSH）之機。",
       "preset": "等第",
       "presets": {
         "full": "疾行",
-        "balanced": "中和",
+        "balanced": "自適",
         "background": "隱行"
       },
       "presetHints": {
         "full": "不設限，Agent 全速用系統資源；自他檔切回時，已在跑之 Agent 須重啟方全復全速。",
-        "balanced": "自為調節（常例）：機閒則如常而行；機滯或記憶體告急，則少啟繁重之命令，緩則漸復。",
+        "balanced": "常例之等。機閒則如常而行；機滯或記憶體告急，則少啟繁重之命令，緩則漸復。",
         "background": "最低優先順序 + 嚴限併發：機器靜如止水，Agent 明顯趨緩。",
         "custom": "今為自訂之組合，可徑調下方各項。"
       },
