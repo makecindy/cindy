@@ -10,11 +10,9 @@ const MAX_FILENAME_CODE_POINTS = 60;
 const MAX_FILENAME_UTF8_BYTES = 180;
 const FALLBACK_FILENAME_BASE = "conversation";
 
-const UNSAFE_SCHEME_RE = /^(?:data:|file:|xdt-media:|xdt-video:|xdt-file:|content:|blob:)/i;
-const LOCAL_PATH_RE = /^(?:\/|[a-zA-Z]:[\\/]|\\\\|\.\.?[\\/])/;
-const URL_USERINFO_RE = /^https?:\/\/[^/?#]*@/i;
 const AUTH_QUERY_PARAM_RE =
-  /(?:^|[?&])(?:x-amz-(?:signature|credential|security-token)|x-oss-(?:signature|security-token|credential)|ossaccesskeyid|signature|sig|token|access_token|auth|api[_-]?key|secret|expires|se|sp|sv|sr)=/i;
+  /(?:^|[?&])(?:x-amz-(?:signature|credential|security-token)|x-oss-(?:signature|security-token|credential)|x-goog-(?:signature|credential)|ossaccesskeyid|signature|sig|token|access_token|auth|api[_-]?key|apikey|secret|expires|se|sp|sv|sr)=/i;
+const REF_DEF_LINE_RE = /^ {0,3}\[([^\]]+)\]:[ \t]*(.+)$/;
 
 export interface FormatConversationShareMarkdownOptions {
   title?: string | null;
@@ -124,46 +122,150 @@ function safeAttachmentDisplayName(raw: string): string {
   return (parts[parts.length - 1] ?? normalized).trim();
 }
 
-function isUnsafeInlineMediaDestination(destination: string): boolean {
-  const target = destination.trim();
+function isPortableHttpImageUrl(rawDestination: string): boolean {
+  let target = rawDestination.trim();
   if (!target) return false;
-  if (UNSAFE_SCHEME_RE.test(target) || LOCAL_PATH_RE.test(target) || URL_USERINFO_RE.test(target)) {
-    return true;
+  if (target.startsWith("<") && target.endsWith(">")) {
+    target = target.slice(1, -1).trim();
   }
-  const queryStart = target.indexOf("?");
-  if (queryStart >= 0 && AUTH_QUERY_PARAM_RE.test(target.slice(queryStart))) {
-    return true;
+  if (!/^https?:\/\//i.test(target)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(target);
+  } catch {
+    return false;
   }
-  return false;
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.search && AUTH_QUERY_PARAM_RE.test(parsed.search)) return false;
+  if (parsed.hash && AUTH_QUERY_PARAM_RE.test(parsed.hash.replace(/^#/, "?"))) {
+    return false;
+  }
+  return true;
 }
 
 function destinationLabel(destination: string): string {
-  const trimmed = destination.trim();
+  const trimmed = destination.trim().replace(/^<|>$/g, "").trim();
   if (/^data:/i.test(trimmed)) return "";
   return safeAttachmentDisplayName(trimmed);
 }
 
-function sanitizeInlineImagesInSegment(segment: string): string {
+function normalizeRefLabel(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function decodeHtmlAttrEntities(value: string): string {
+  return value
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'");
+}
+
+function findHtmlTagEnd(source: string, start: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = start; i < source.length; i += 1) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ">") return i;
+  }
+  return -1;
+}
+
+function readHtmlTagAttr(attrs: string, name: string): string | undefined {
+  const pattern = new RegExp(
+    `(?:^|[\\s/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\x60/]+))`,
+    "i",
+  );
+  const match = attrs.match(pattern);
+  if (!match) return undefined;
+  return decodeHtmlAttrEntities(match[1] ?? match[2] ?? match[3] ?? "");
+}
+
+function sanitizeImagesInSegment(
+  segment: string,
+  refDefs: ReadonlyMap<string, string>,
+  strippedRefKeys: Set<string>,
+): string {
   let output = "";
   let index = 0;
   while (index < segment.length) {
     if (segment[index] === "!" && segment[index + 1] === "[") {
       const altEnd = segment.indexOf("]", index + 2);
-      if (altEnd >= 0 && segment[altEnd + 1] === "(") {
-        const closeParen = findMarkdownLinkCloseParen(segment, altEnd + 2);
-        if (closeParen >= 0) {
-          const alt = segment.slice(index + 2, altEnd);
-          const rawInside = segment.slice(altEnd + 2, closeParen).trim();
-          const destination = extractMarkdownLinkDestination(rawInside);
-          if (isUnsafeInlineMediaDestination(destination)) {
+      if (altEnd >= 0) {
+        const alt = segment.slice(index + 2, altEnd);
+        const afterAlt = segment[altEnd + 1];
+        if (afterAlt === "(") {
+          const closeParen = findMarkdownLinkCloseParen(segment, altEnd + 2);
+          if (closeParen >= 0) {
+            const rawInside = segment.slice(altEnd + 2, closeParen).trim();
+            const destination = extractMarkdownLinkDestination(rawInside);
+            if (!isPortableHttpImageUrl(destination)) {
+              const label = sanitizeSingleLine(alt) || destinationLabel(destination) || "image";
+              output += `[${label}]`;
+              index = closeParen + 1;
+              continue;
+            }
+          }
+        } else if (afterAlt === "[") {
+          const refEnd = segment.indexOf("]", altEnd + 2);
+          if (refEnd >= 0) {
+            const rawRef = segment.slice(altEnd + 2, refEnd);
+            const refKey = normalizeRefLabel(rawRef || alt);
+            const destination = refDefs.get(refKey);
+            if (destination !== undefined && !isPortableHttpImageUrl(destination)) {
+              strippedRefKeys.add(refKey);
+              const label = sanitizeSingleLine(alt) || destinationLabel(destination) || "image";
+              output += `[${label}]`;
+              index = refEnd + 1;
+              continue;
+            }
+          }
+        } else {
+          const refKey = normalizeRefLabel(alt);
+          const destination = refDefs.get(refKey);
+          if (destination !== undefined && !isPortableHttpImageUrl(destination)) {
+            strippedRefKeys.add(refKey);
             const label = sanitizeSingleLine(alt) || destinationLabel(destination) || "image";
             output += `[${label}]`;
-            index = closeParen + 1;
+            index = altEnd + 1;
             continue;
           }
         }
       }
     }
+
+    if (
+      segment[index] === "<"
+      && /^<img(?=[\s/>])/i.test(segment.slice(index, index + 5))
+    ) {
+      const tagEnd = findHtmlTagEnd(segment, index + 4);
+      if (tagEnd >= 0) {
+        const attrs = segment.slice(index + 4, tagEnd);
+        const src = readHtmlTagAttr(attrs, "src");
+        if (src !== undefined && !isPortableHttpImageUrl(src)) {
+          const alt = readHtmlTagAttr(attrs, "alt");
+          const title = readHtmlTagAttr(attrs, "title");
+          const label =
+            sanitizeSingleLine(alt)
+            || sanitizeSingleLine(title)
+            || destinationLabel(src)
+            || "image";
+          output += `[${label}]`;
+          index = tagEnd + 1;
+          continue;
+        }
+      }
+    }
+
     output += segment[index];
     index += 1;
   }
@@ -209,31 +311,39 @@ function extractMarkdownLinkDestination(rawInside: string): string {
   return spaceIndex >= 0 ? rawInside.slice(0, spaceIndex) : rawInside;
 }
 
-function sanitizeInlineImagesInLine(line: string): string {
-  if (!line.includes("![")) return line;
+function sanitizeImagesSkippingInlineCode(
+  text: string,
+  refDefs: ReadonlyMap<string, string>,
+  strippedRefKeys: Set<string>,
+): string {
+  if (!text.includes("![") && !/<img(?=[\s/>])/i.test(text)) return text;
   let result = "";
   let cursor = 0;
-  while (cursor < line.length) {
-    const tickStart = line.indexOf("`", cursor);
+  while (cursor < text.length) {
+    const tickStart = text.indexOf("`", cursor);
     if (tickStart < 0) {
-      result += sanitizeInlineImagesInSegment(line.slice(cursor));
+      result += sanitizeImagesInSegment(text.slice(cursor), refDefs, strippedRefKeys);
       break;
     }
     if (tickStart > cursor) {
-      result += sanitizeInlineImagesInSegment(line.slice(cursor, tickStart));
+      result += sanitizeImagesInSegment(
+        text.slice(cursor, tickStart),
+        refDefs,
+        strippedRefKeys,
+      );
     }
     let tickCount = 0;
-    while (tickStart + tickCount < line.length && line[tickStart + tickCount] === "`") {
+    while (tickStart + tickCount < text.length && text[tickStart + tickCount] === "`") {
       tickCount += 1;
     }
     const closingTicks = "`".repeat(tickCount);
     let searchFrom = tickStart + tickCount;
     let tickEnd = -1;
-    while (searchFrom < line.length) {
-      const candidate = line.indexOf(closingTicks, searchFrom);
+    while (searchFrom < text.length) {
+      const candidate = text.indexOf(closingTicks, searchFrom);
       if (candidate < 0) break;
-      const beforeOk = candidate === 0 || line[candidate - 1] !== "`";
-      const afterOk = candidate + tickCount >= line.length || line[candidate + tickCount] !== "`";
+      const beforeOk = candidate === 0 || text[candidate - 1] !== "`";
+      const afterOk = candidate + tickCount >= text.length || text[candidate + tickCount] !== "`";
       if (beforeOk && afterOk) {
         tickEnd = candidate + tickCount;
         break;
@@ -241,19 +351,32 @@ function sanitizeInlineImagesInLine(line: string): string {
       searchFrom = candidate + 1;
     }
     if (tickEnd < 0) {
-      result += sanitizeInlineImagesInSegment(line.slice(tickStart));
+      result += sanitizeImagesInSegment(text.slice(tickStart), refDefs, strippedRefKeys);
       break;
     }
-    result += line.slice(tickStart, tickEnd);
+    result += text.slice(tickStart, tickEnd);
     cursor = tickEnd;
   }
   return result;
 }
 
-function sanitizeUnsafeInlineMedia(input: string): string {
-  const normalized = normalizeLineEndings(input);
+function splitMarkdownFencedChunks(
+  normalized: string,
+): Array<{ kind: "fence" | "text"; lines: string[] }> {
+  const chunks: Array<{ kind: "fence" | "text"; lines: string[] }> = [];
   let openFence: { char: "`" | "~"; length: number } | null = null;
-  const lines = normalized.split("\n").map((line) => {
+  let current: { kind: "fence" | "text"; lines: string[] } | null = null;
+
+  const pushLine = (kind: "fence" | "text", line: string) => {
+    if (!current || current.kind !== kind) {
+      current = { kind, lines: [line] };
+      chunks.push(current);
+      return;
+    }
+    current.lines.push(line);
+  };
+
+  for (const line of normalized.split("\n")) {
     if (!openFence) {
       const openMatch = line.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/);
       if (openMatch) {
@@ -262,11 +385,14 @@ function sanitizeUnsafeInlineMedia(input: string): string {
         const char = marker[0] as "`" | "~";
         if (!(char === "`" && info.includes("`"))) {
           openFence = { char, length: marker.length };
-          return line;
+          pushLine("fence", line);
+          continue;
         }
       }
-      return sanitizeInlineImagesInLine(line);
+      pushLine("text", line);
+      continue;
     }
+    pushLine("fence", line);
     const closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
     if (
       closeMatch
@@ -275,9 +401,48 @@ function sanitizeUnsafeInlineMedia(input: string): string {
     ) {
       openFence = null;
     }
-    return line;
+  }
+
+  return chunks;
+}
+
+function sanitizeUnsafeInlineMedia(input: string): string {
+  const normalized = normalizeLineEndings(input);
+  const chunks = splitMarkdownFencedChunks(normalized);
+  const refDefs = new Map<string, string>();
+  for (const chunk of chunks) {
+    if (chunk.kind !== "text") continue;
+    for (const line of chunk.lines) {
+      const match = line.match(REF_DEF_LINE_RE);
+      if (!match) continue;
+      const key = normalizeRefLabel(match[1]);
+      if (!key || refDefs.has(key)) continue;
+      const destination = extractMarkdownLinkDestination(match[2].trim());
+      if (destination) refDefs.set(key, destination);
+    }
+  }
+
+  const strippedRefKeys = new Set<string>();
+  const sanitizedChunks = chunks.map((chunk) => {
+    if (chunk.kind !== "text") return chunk;
+    const text = sanitizeImagesSkippingInlineCode(
+      chunk.lines.join("\n"),
+      refDefs,
+      strippedRefKeys,
+    );
+    return { kind: chunk.kind, lines: text.split("\n") };
   });
-  return lines.join("\n");
+
+  return sanitizedChunks
+    .flatMap((chunk) => {
+      if (chunk.kind !== "text" || strippedRefKeys.size === 0) return chunk.lines;
+      return chunk.lines.filter((line) => {
+        const match = line.match(REF_DEF_LINE_RE);
+        if (!match) return true;
+        return !strippedRefKeys.has(normalizeRefLabel(match[1]));
+      });
+    })
+    .join("\n");
 }
 
 function formatMarkdownBlockquote(raw: string): string {

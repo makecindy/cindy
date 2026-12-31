@@ -1,21 +1,38 @@
 import {
+  RICH_TEXT_WIDTH,
+  RICH_WIDTH,
   RichAnswerStream,
   splitRichAnswer,
+  richAwaitedResults,
+  richDisplay,
+  richHidden,
+  richLaidOut,
+  richMarks,
+  richMediaSource,
+  richOpenTarget,
+  richReadsAwaited,
+  richRepeat,
+  richRepeatScope,
   richResolvedValues,
+  richSafeUrl,
+  richSteps,
   richString,
   richNumber,
   richLabel,
   richMarkdown,
   richChart,
   richLinePlot,
+  richTableMarkdown,
   richVector,
   richVisualStyle,
+  richWithWidth,
   richWrappedHeight,
   richColor,
   richOptions,
   richRange,
   richCalculationUnavailable,
   type RichNode,
+  type RichStepStatus,
   type RichValues,
   type RichPalette,
 } from "@cindy/maker-shared/rich-answer";
@@ -80,6 +97,26 @@ export function shareRichDocument(source: string, edited?: RichValues) {
   return { doc, values, children };
 }
 
+const STEP_MARKS: Record<RichStepStatus, string> = {
+  done: "✓",
+  current: "●",
+  pending: "○",
+  failed: "✕",
+};
+
+function visibleShareRichChildren(node: RichNode, values: RichValues): string[] {
+  const current = values[richString(node, "bind", node.id)];
+  if (node.kind === "details" && !current) return [];
+  if (node.kind === "tabs") {
+    return [
+      node.children.includes(String(current))
+        ? String(current)
+        : node.children[0],
+    ].filter((id): id is string => !!id);
+  }
+  return node.children;
+}
+
 export function conversationShareReadableBody(
   message: ConversationShareMessage,
   source: string,
@@ -88,51 +125,232 @@ export function conversationShareReadableBody(
   return splitRichAnswer(source)
     .map((part) => {
       if (part.kind !== "rich") return part.source;
-      const { doc, values, children } = shareRichDocument(
+      const { doc, values: baseValues } = shareRichDocument(
         part.source,
         message.richValues?.[part.key],
       );
-      const visit = (id: string): string => {
-        const node = doc.nodes.get(id);
-        if (!node) return "";
+      const rootValues =
+        baseValues[RICH_WIDTH] === undefined
+          ? richWithWidth(baseValues, RICH_TEXT_WIDTH)
+          : baseValues;
+      const awaited = richAwaitedResults(doc, rootValues);
+      const visit = (id: string, values: RichValues = rootValues): string => {
+        const found = doc.nodes.get(id);
+        if (!found) return "";
+        const node = richLaidOut(found, values);
+        if (richHidden(node) || richReadsAwaited(node, awaited)) return "";
+        const caption = richString(node, "caption");
+
+        if (node.kind === "repeat") {
+          const { items, as } = richRepeat(node, values);
+          const repeated = items.length
+            ? items.map((item, index) =>
+                node.children
+                  .map((child) =>
+                    visit(child, richRepeatScope(values, as, item, index, items.length)),
+                  )
+                  .filter(Boolean)
+                  .join("\n"),
+              )
+            : [richString(node, "empty")];
+          return [richString(node, "label"), ...repeated, caption]
+            .filter(Boolean)
+            .join("\n\n");
+        }
+
+        if (node.kind === "annotate") {
+          const src = richMediaSource(node, values);
+          const safeSrc = src ? src.replace(/[\n\r<>]/g, "") : "";
+          const alt = richString(node, "alt", richString(node, "label")).replace(
+            /[\[\]\\\n\r]/g,
+            "",
+          );
+          const header = safeSrc
+            ? `![${alt}](<${safeSrc}>)`
+            : richString(node, "label", richString(node, "alt"));
+          const marks = richMarks(values[richString(node, "bind", node.id)]).map(
+            (mark) => `${mark.id}${mark.note ? ` ${mark.note}` : ""}`,
+          );
+          return [header, ...marks, caption].filter(Boolean).join("\n");
+        }
+
+        if (node.kind === "button") {
+          const url = richOpenTarget(node, values);
+          const link = url
+            ? `[${richString(node, "label", richString(node, "text")) || url}](${url})`
+            : "";
+          return [link, caption].filter(Boolean).join("\n");
+        }
+
+        if (node.kind === "image" || node.kind === "video" || node.kind === "audio") {
+          const src = richMediaSource(node, values);
+          const safeSrc = src ? src.replace(/[\n\r<>]/g, "") : "";
+          const alt = richString(node, "alt", richString(node, "label")).replace(
+            /[\[\]\\\n\r]/g,
+            "",
+          );
+          let media = alt;
+          if (node.kind === "image" && safeSrc) {
+            media = `![${alt}](<${safeSrc}>)`;
+          } else if (node.kind !== "image" && /^https?:\/\//i.test(safeSrc)) {
+            const webUrl = richSafeUrl(safeSrc);
+            if (webUrl) {
+              const destination = /[()]/.test(webUrl) ? `<${webUrl}>` : webUrl;
+              media = `[${alt || webUrl}](${destination})`;
+            }
+          }
+          return [media, caption].filter(Boolean).join("\n");
+        }
+
         const md = richMarkdown(node);
-        let text =
-          md ??
-          (node.kind === "stat"
-            ? `${richString(node, "label")}: ${richLabel(node, values)}`
-            : ["text", "heading"].includes(node.kind)
-              ? richLabel(node, values)
-              : node.kind === "chart"
-                ? [
-                    richString(node, "label"),
-                    ...richChart(node, values).map(
-                      (item) => `${item.label}: ${item.value}`,
-                    ),
-                  ].join("\n")
-                : [
-                    shareRichTitle(node),
-                    richString(node, "text"),
-                    richString(node, "alt"),
-                  ]
-                    .filter(Boolean)
-                    .join("\n"));
-        if (node.kind === "svg")
-          text +=
-            "\n" +
-            richVector(node, sharePalette())
-              .shapes.map((shape) => shape.text ?? "")
-              .join("\n");
-        const current = values[richString(node, "bind", node.id)];
-        if (node.kind === "select")
-          text += `: ${richOptions(node).find((option) => option.value === current)?.label ?? current ?? ""}`;
-        else if (["input", "range", "check"].includes(node.kind))
-          text += `: ${current ?? ""}${richString(node, "suffix")}`;
-        return [text, richString(node, "caption"), ...children(node).map(visit)]
+        if (md !== null) {
+          return [md, caption].filter(Boolean).join("\n");
+        }
+
+        if (node.kind === "table") {
+          return [richTableMarkdown(node, values), caption]
+            .filter(Boolean)
+            .join("\n\n");
+        }
+
+        if (node.kind === "steps") {
+          const stepLines = [
+            richString(node, "label"),
+            ...richSteps(node, values).map(
+              (step) =>
+                `${STEP_MARKS[step.status]} ${step.label}${step.detail ? ` · ${step.detail}` : ""}`,
+            ),
+          ]
+            .filter(Boolean)
+            .join("\n");
+          return [stepLines, caption].filter(Boolean).join("\n\n");
+        }
+
+        if (node.kind === "divider") return "---";
+
+        if (node.kind === "heading") {
+          const headingText = richLabel(node, values);
+          if (!headingText.trim()) return caption;
+          const rawLevel = node.props.level;
+          const level =
+            typeof rawLevel === "number"
+            && Number.isInteger(rawLevel)
+            && rawLevel >= 1
+            && rawLevel <= 6
+              ? rawLevel
+              : 3;
+          return [`${"#".repeat(level)} ${headingText}`, caption]
+            .filter(Boolean)
+            .join("\n\n");
+        }
+
+        if (node.kind === "text") {
+          return [richLabel(node, values), caption].filter(Boolean).join("\n\n");
+        }
+
+        if (node.kind === "stat") {
+          const label = richString(node, "label");
+          const val = richLabel(node, values);
+          return [label ? `${label}: ${val}` : val, caption]
+            .filter(Boolean)
+            .join("\n\n");
+        }
+
+        if (node.kind === "chart") {
+          const chartLines = [
+            richString(node, "label"),
+            ...richChart(node, values).map(
+              (item) => `${item.label}: ${item.value}`,
+            ),
+          ]
+            .filter(Boolean)
+            .join("\n");
+          return [chartLines, caption].filter(Boolean).join("\n\n");
+        }
+
+        if (node.kind === "badge") {
+          const label = richString(node, "label");
+          const hasVal =
+            node.props.value !== undefined || node.props.text !== undefined;
+          const val = hasVal ? richLabel(node, values) : "";
+          const badgeText = !val
+            ? label
+            : label && label !== val
+              ? `${label}: ${val}`
+              : val;
+          return [badgeText, caption].filter(Boolean).join("\n\n");
+        }
+
+        if (node.kind === "svg") {
+          const svgLines = [
+            shareRichTitle(node),
+            richString(node, "text"),
+            richString(node, "alt"),
+            ...richVector(node, sharePalette()).shapes.map(
+              (shape) => shape.text ?? "",
+            ),
+          ]
+            .filter(Boolean)
+            .join("\n");
+          return [svgLines, caption].filter(Boolean).join("\n\n");
+        }
+
+        if (node.kind === "check") {
+          const current = values[richString(node, "bind", node.id)];
+          const label = richString(node, "label", richString(node, "text"));
+          return [`${current ? "☑" : "☐"}${label ? ` ${label}` : ""}`, caption]
+            .filter(Boolean)
+            .join("\n\n");
+        }
+
+        if (node.kind === "select") {
+          const current = values[richString(node, "bind", node.id)];
+          const label = richString(node, "label");
+          const selected =
+            current === undefined
+              ? undefined
+              : richOptions(node).find((option) => option.value === String(current));
+          const display = selected
+            ? selected.label
+            : current !== undefined
+              ? richDisplay(current)
+              : "";
+          const out = !display ? label : label ? `${label}: ${display}` : display;
+          return [out, caption].filter(Boolean).join("\n\n");
+        }
+
+        if (node.kind === "range" || node.kind === "input") {
+          const current = values[richString(node, "bind", node.id)];
+          const label = richString(node, "label");
+          const display =
+            current === undefined
+              ? ""
+              : `${richString(node, "prefix")}${richDisplay(current)}${richString(node, "suffix")}`;
+          const out = !display ? label : label ? `${label}: ${display}` : display;
+          return [out, caption].filter(Boolean).join("\n\n");
+        }
+
+        const ownText = [
+          shareRichTitle(node),
+          richString(node, "text"),
+          richString(node, "alt"),
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return [
+          ownText,
+          caption,
+          ...visibleShareRichChildren(node, values).map((child) => visit(child, values)),
+        ]
           .filter(Boolean)
           .join("\n\n");
       };
-      return doc.roots.map(visit).join("\n\n");
+      return doc.roots
+        .map((id) => visit(id, rootValues))
+        .filter(Boolean)
+        .join("\n\n");
     })
+    .filter(Boolean)
     .join("\n\n");
 }
 

@@ -310,4 +310,236 @@ describe("formatConversationShareMarkdown", () => {
     expect(markdown).not.toContain("placeholder-value");
     expect(markdown).toContain("![in-code](data:image/png;base64,KEEP_IN_CODE)");
   });
+
+  it("preserves rich table, steps, repeat, badge, annotate, and user-edited richValues", () => {
+    const richBody = [
+      "```cindy-ui",
+      JSON.stringify({ seq: 1, version: 1, op: "create", id: "root", kind: "stack" }),
+      JSON.stringify({
+        seq: 2,
+        op: "create",
+        id: "env",
+        kind: "select",
+        parent: "root",
+        props: {
+          label: "Environment",
+          bind: "env",
+          default: "dev",
+          options: [
+            { value: "dev", label: "Development" },
+            { value: "prod", label: "Production" },
+          ],
+        },
+      }),
+      JSON.stringify({
+        seq: 3,
+        op: "create",
+        id: "tbl",
+        kind: "table",
+        parent: "root",
+        props: {
+          label: "Results",
+          columns: [
+            { key: "metric", label: "Metric" },
+            { key: "value", label: "Value" },
+          ],
+          rows: {
+            op: "filter",
+            args: [
+              [
+                { env: "dev", metric: "Latency", value: "99ms" },
+                { env: "prod", metric: "Latency", value: "12ms" },
+              ],
+              "env",
+              { ref: "env" },
+            ],
+          },
+        },
+      }),
+      JSON.stringify({
+        seq: 4,
+        op: "create",
+        id: "stp",
+        kind: "steps",
+        parent: "root",
+        props: {
+          label: "Rollout",
+          items: [
+            { label: "Build", status: "done", detail: "2m" },
+            { label: "Verify", status: "current", detail: "Canary" },
+            { label: "Release", status: "pending" },
+          ],
+        },
+      }),
+      JSON.stringify({
+        seq: 5,
+        op: "create",
+        id: "rep",
+        kind: "repeat",
+        parent: "root",
+        props: {
+          label: "Regions",
+          items: ["us-east", "ap-tokyo"],
+          as: "region",
+        },
+      }),
+      JSON.stringify({
+        seq: 6,
+        op: "create",
+        id: "rep-item",
+        kind: "text",
+        parent: "rep",
+        props: { value: { ref: "region" } },
+      }),
+      JSON.stringify({
+        seq: 7,
+        op: "create",
+        id: "bdg",
+        kind: "badge",
+        parent: "root",
+        props: { label: "Status", value: { ref: "env" } },
+      }),
+      JSON.stringify({
+        seq: 8,
+        op: "create",
+        id: "ann",
+        kind: "annotate",
+        parent: "root",
+        props: { label: "Wireframe", bind: "marks" },
+      }),
+      JSON.stringify({
+        seq: 9,
+        op: "create",
+        id: "chk",
+        kind: "check",
+        parent: "root",
+        props: { label: "Approved", bind: "approved", default: false },
+      }),
+      JSON.stringify({
+        seq: 10,
+        op: "create",
+        id: "btn",
+        kind: "button",
+        parent: "root",
+        props: { label: "Docs", open: "https://example.com/docs" },
+      }),
+      JSON.stringify({
+        seq: 11,
+        op: "create",
+        id: "img",
+        kind: "image",
+        parent: "root",
+        props: { src: "cindy-media://blobs/rich-preview.png", alt: "RichPreview" },
+      }),
+      JSON.stringify({
+        seq: 12,
+        op: "create",
+        id: "hid",
+        kind: "text",
+        parent: "root",
+        props: { text: "ShouldStayHidden", hidden: true },
+      }),
+      "```",
+    ].join("\n");
+
+    const messages: ConversationShareMessage[] = [
+      {
+        clientId: "rich-full",
+        kind: "assistant",
+        body: richBody,
+        richValues: {
+          0: {
+            env: "prod",
+            approved: true,
+            marks: [
+              { id: "A1", type: "point", x: 0.2, y: 0.4, note: "Align header" },
+            ],
+          },
+        },
+      },
+    ];
+
+    const markdown = formatConversationShareMarkdown(messages, {
+      title: "Release",
+      userLabel: "You",
+      assistantLabel: "Cindy",
+    });
+
+    expect(markdown).toContain("Environment: Production");
+    expect(markdown).toContain("| Metric | Value |");
+    expect(markdown).toContain("| Latency | 12ms |");
+    expect(markdown).not.toContain("99ms");
+    expect(markdown).toContain("Rollout");
+    expect(markdown).toContain("✓ Build · 2m");
+    expect(markdown).toContain("● Verify · Canary");
+    expect(markdown).toContain("○ Release");
+    expect(markdown).toContain("Regions");
+    expect(markdown).toContain("us-east");
+    expect(markdown).toContain("ap-tokyo");
+    expect(markdown).toContain("Status: prod");
+    expect(markdown).toContain("Wireframe");
+    expect(markdown).toContain("A1 Align header");
+    expect(markdown).toContain("☑ Approved");
+    expect(markdown).toContain("[Docs](https://example.com/docs)");
+    expect(markdown).toContain("[RichPreview]");
+    expect(markdown).not.toContain("cindy-media://blobs/rich-preview.png");
+    expect(markdown).not.toContain("ShouldStayHidden");
+  });
+
+  it("allowlists only portable http(s) images across inline, reference-style, and HTML img tags", () => {
+    const body = [
+      "Inline managed: ![diagram](cindy-media://blobs/diag-1.png) and ![](xdt-image://frame-2.png)",
+      "Inline relative: ![rel](assets/chart.png) and ![proto](//cdn.example.com/a.png)",
+      "Inline creds: ![creds](https://user:pass@example.com/a.png)",
+      "Inline public: ![ok](https://example.com/ok.png)",
+      "Ref managed: ![ref-diag][r1] and ![ref-img][] and ![ref-short]",
+      "Ref signed: ![ref-sig][r2]",
+      "Ref public: ![ref-pub][r3]",
+      'HTML managed: <img src="cindy-media://blobs/h1.png" alt="HtmlDiag" />',
+      "<img src='xdt-image://h2.png'>",
+      '<img src="https://cdn.example.com/h3.png?X-Amz-Signature=placeholder-sig" alt="HtmlSigned">',
+      '<img src="https://example.com/h-ok.png" alt="HtmlOk">',
+      "Inline code: `![keep](cindy-media://blobs/in-inline-code.png)` `<img src=\"xdt-image://in-inline-code.png\">`",
+      "```html",
+      '<img src="cindy-media://blobs/in-fence.png" alt="Fence">',
+      "```",
+      "",
+      "[r1]: cindy-media://blobs/ref-1.png",
+      "[ref-img]: xdt-image://ref-2.png",
+      "[ref-short]: cindy-media://blobs/ref-3.png",
+      "[r2]: https://cdn.example.com/ref.png?token=placeholder-token",
+      "[r3]: https://example.com/ref-ok.png",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "imgs", kind: "assistant", body }],
+      { title: "Images", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Inline managed: [diagram] and [frame-2.png]");
+    expect(markdown).toContain("Inline relative: [rel] and [proto]");
+    expect(markdown).toContain("Inline creds: [creds]");
+    expect(markdown).toContain("Inline public: ![ok](https://example.com/ok.png)");
+
+    expect(markdown).toContain("Ref managed: [ref-diag] and [ref-img] and [ref-short]");
+    expect(markdown).toContain("Ref signed: [ref-sig]");
+    expect(markdown).toContain("Ref public: ![ref-pub][r3]");
+    expect(markdown).toContain("[r3]: https://example.com/ref-ok.png");
+    expect(markdown).not.toContain("cindy-media://blobs/ref-1.png");
+    expect(markdown).not.toContain("xdt-image://ref-2.png");
+    expect(markdown).not.toContain("cindy-media://blobs/ref-3.png");
+    expect(markdown).not.toContain("placeholder-token");
+
+    expect(markdown).toContain("HTML managed: [HtmlDiag]");
+    expect(markdown).toContain("[h2.png]");
+    expect(markdown).toContain("[HtmlSigned]");
+    expect(markdown).toContain('<img src="https://example.com/h-ok.png" alt="HtmlOk">');
+    expect(markdown).not.toContain("cindy-media://blobs/h1.png");
+    expect(markdown).not.toContain("xdt-image://h2.png");
+    expect(markdown).not.toContain("placeholder-sig");
+
+    expect(markdown).toContain("`![keep](cindy-media://blobs/in-inline-code.png)`");
+    expect(markdown).toContain('`<img src="xdt-image://in-inline-code.png">`');
+    expect(markdown).toContain('<img src="cindy-media://blobs/in-fence.png" alt="Fence">');
+  });
 });
