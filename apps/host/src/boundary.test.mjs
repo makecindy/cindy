@@ -613,6 +613,52 @@ test('CLI login keeps a local transition that starts while the startup mode is b
   assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
 });
 
+test('CLI login recovers unreadable credentials and changes a local startup mode to cloud', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const { emptyAuthAccountVault, writeAuthAccountVaultToStore, writePassportSessionToVaultCore } = await import('../../desktop/src/main/authAccountVaultCore.ts');
+  const { writeResourceSessionToVault } = await import('../../desktop/src/main/authRefreshCommit.ts');
+  const { serializeHostSession } = await import('./auth/device-identity.mjs');
+  const { macCodec } = await import('./credentials/desktop-key.ts');
+  const { createCredentialStore } = await import('./credentials/store.mjs');
+  const { parseAuthSessionRecord } = await import('@cindy/auth-client');
+  const oldKey = Buffer.alloc(16, 0x5a);
+  const newKey = Buffer.alloc(16, 0x6b);
+  const seedStore = await createCredentialStore({ userDataDir: profile, codec: macCodec(oldKey) });
+  const vault = emptyAuthAccountVault();
+  const oldMembership = { id: 'member-old', passportId: 'passport-member-old', kind: 'personal', role: 'owner', displayName: 'Old', email: null, orgId: null, orgName: null, orgLogoUrl: null, realm: 'global' };
+  writeResourceSessionToVault(vault, { accessToken: 'old-access', refreshToken: 'old-refresh', membership: oldMembership }, 'global', oldMembership.passportId, { markActive: true, lastUsedAt: 100 });
+  writePassportSessionToVaultCore(vault, { realm: 'global', passportId: oldMembership.passportId, accountRefreshToken: 'old-account-refresh', memberships: [oldMembership] });
+  writeAuthAccountVaultToStore(seedStore, vault);
+  seedStore.write(AUTH_SESSION_KEY, serializeHostSession('global', 'old-refresh', 'device-old'));
+  const session = path.join(profile, 'app-session.json');
+  fs.writeFileSync(session, JSON.stringify({ activeMode: 'local', preserved: 42 }));
+  const safeStorageDir = path.join(profile, 'safe-storage');
+  const staleSessionBackup = path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc.unreadable-20000101T000000Z-stale.bak`);
+  const staleVaultBackup = path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc.unreadable-20000101T000000Z-stale.bak`);
+  fs.writeFileSync(staleSessionBackup, 'stale-session-backup', { mode: 0o600 });
+  fs.writeFileSync(staleVaultBackup, 'stale-vault-backup', { mode: 0o600 });
+  const store = await createCredentialStore({ userDataDir: profile, codec: macCodec(newKey) });
+  assert.equal(store.readDetailed(AUTH_SESSION_KEY).status, 'decrypt-failed');
+  assert.equal(store.readDetailed(AUTH_ACCOUNT_VAULT_KEY).status, 'decrypt-failed');
+  await login({ store }, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(parseAuthSessionRecord(store.read(AUTH_SESSION_KEY))?.refreshToken, 'fixture-refresh-member-a');
+  assert.equal(store.readDetailed(AUTH_ACCOUNT_VAULT_KEY).status, 'ok');
+  assert.deepEqual(JSON.parse(fs.readFileSync(session, 'utf8')), { activeMode: 'cloud', preserved: 42 });
+  const backups = key => fs.existsSync(safeStorageDir)
+    ? fs.readdirSync(safeStorageDir).filter(name => name.startsWith(`${key}.enc.unreadable-`) && name.endsWith('.bak')) : [];
+  assert.equal(backups(AUTH_SESSION_KEY).length, 1);
+  assert.equal(backups(AUTH_ACCOUNT_VAULT_KEY).length, 1);
+  assert.equal(fs.existsSync(staleSessionBackup), false);
+  assert.equal(fs.existsSync(staleVaultBackup), false);
+  const sessionBackup = path.join(safeStorageDir, backups(AUTH_SESSION_KEY)[0]);
+  assert.equal(parseAuthSessionRecord(macCodec(oldKey).decrypt(fs.readFileSync(sessionBackup, 'utf8')))?.refreshToken, 'old-refresh');
+  assert.doesNotMatch(diagnostics.join('\n'), /startup mode could not be updated|stays in the local space/);
+});
+
 test('browser CLI login finishes with the address pasted from another device and never echoes it', async t => {
   const { root, profile } = await skillBoundaryProfile(t);
   const auth = await fakeLoginAuth();

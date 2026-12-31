@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import {
+  MANAGED_HOST_UNVERIFIED,
   PLATFORM_ARCHS,
   VERSIONLESS_VERSION,
   assertPageManualCommitted,
@@ -16,10 +17,12 @@ import {
   createWindowsHotfixZip,
   debianArch,
   extractWindowsHotfixZip,
+  managedHostStartupSupported,
   pageManualBuildInfo,
   parsePackageArgs,
   packageNodeOptions,
   resolveWindowsSystemTar,
+  shouldRunStartupInPackageDesktop,
   signedBuildInfo,
   startupHostSupport,
   startupPayload,
@@ -161,6 +164,9 @@ test('有版本打包缺省用已评审的 pin,并写进 build-info', () => {
   const vendors = { mode: 'latest', changes: [], gate: [], components: { claude: { version: '2.1.321' } } };
   assert.deepEqual(buildBuildInfo({ ...base, vendors }).vendors, vendors);
   assert.equal(buildBuildInfo(base).vendors, null);
+  assert.equal(buildBuildInfo({ ...base, managedHost: true }).managedHostSwitch, 'off');
+  assert.equal(buildBuildInfo({ ...base, managedHost: true, managedHostSwitch: 'stop' }).managedHostSwitch, 'stop');
+  assert.equal(buildBuildInfo(base).managedHostSwitch, null);
 });
 
 test('--stage build 只用于 macOS 有版本打包,签名机按 pending build-info 改写', () => {
@@ -588,6 +594,41 @@ test('启动检查的环境不指向打包机真实的用户目录，也不带�
   assert.deepEqual(startupEnv(inherited, { home, platform: 'win32' }), {
     ...kept, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
   });
+});
+
+test('带 Host 启动检查仅对 macOS 放行，普通包与 Windows/Linux 带 Host 判定不变', () => {
+  assert.equal(managedHostStartupSupported('darwin'), true);
+  assert.equal(managedHostStartupSupported('win32'), false);
+  assert.equal(managedHostStartupSupported('linux'), false);
+  assert.match(MANAGED_HOST_UNVERIFIED, /仅 macOS 支持/);
+
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    assert.deepEqual(
+      shouldRunStartupInPackageDesktop({ versionSpec: '1.2.3', ciArtifact: false, stage: null, managedHost: undefined, platform }),
+      { mustStart: true, managedHostUnverified: false, startsHere: true },
+      `ordinary ${platform}`,
+    );
+    assert.deepEqual(
+      shouldRunStartupInPackageDesktop({ versionSpec: null, ciArtifact: false, stage: null, managedHost: undefined, platform }),
+      { mustStart: false, managedHostUnverified: false, startsHere: false },
+      `versionless ${platform}`,
+    );
+  }
+  assert.deepEqual(
+    shouldRunStartupInPackageDesktop({ versionSpec: '1.2.3', ciArtifact: false, stage: null, managedHost: '/tmp/host', platform: 'darwin' }),
+    { mustStart: true, managedHostUnverified: false, startsHere: true },
+  );
+  assert.deepEqual(
+    shouldRunStartupInPackageDesktop({ versionSpec: '1.2.3', ciArtifact: false, stage: 'build', managedHost: '/tmp/host', platform: 'darwin' }),
+    { mustStart: false, managedHostUnverified: false, startsHere: false },
+  );
+  for (const platform of ['win32', 'linux']) {
+    assert.deepEqual(
+      shouldRunStartupInPackageDesktop({ versionSpec: '1.2.3', ciArtifact: false, stage: null, managedHost: '/tmp/host', platform }),
+      { mustStart: true, managedHostUnverified: true, startsHere: false },
+      `managedHost ${platform}`,
+    );
+  }
 });
 
 test('build-info 的 managedHost:按打包时是否传 --managed-host 写入,旧包按 false,非布尔报错', () => {

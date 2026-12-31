@@ -52,10 +52,24 @@ export const SKIP_SMOKE_REJECTED = [
   `只想在本地快速打包,可以不传 --version。详见 ${STARTUP_DOC}。`,
 ].join('\n');
 
+export const MANAGED_HOST_SWITCHES = Object.freeze(['off', 'on', 'stop']);
+
+export const MANAGED_HOST_STARTUP_PLATFORMS = Object.freeze(['darwin']);
+
+export function managedHostStartupSupported(platform) {
+  return MANAGED_HOST_STARTUP_PLATFORMS.includes(platform);
+}
+
+export function shouldRunStartupInPackageDesktop({ versionSpec, ciArtifact, stage, managedHost, platform }) {
+  const buildStage = stage === 'build';
+  const mustStart = versionSpec !== null && !ciArtifact && !buildStage;
+  const managedHostUnverified = Boolean(managedHost) && !managedHostStartupSupported(platform);
+  return { mustStart, managedHostUnverified, startsHere: mustStart && !managedHostUnverified };
+}
+
 export const MANAGED_HOST_UNVERIFIED = [
-  '内置 Host 的包还不能做启动检查,所以不会标为可发布。',
-  '它第二次启动会把数据交给后台 Host,再由 Host 重新打开 App,现有检查跟不到这一步。',
-  '产物已保留,文件列在 build-info.json 的 unverifiedFiles;要正式发布,先让启动检查支持这个交接过程。',
+  '当前平台的内置 Host 包还不能做启动检查,所以不会标为可发布(目前仅 macOS 支持带 Host 的启动检查)。',
+  '产物已保留,文件列在 build-info.json 的 unverifiedFiles;要正式发布,先在当前平台补齐带 Host 启动检查。',
 ].join('\n');
 
 /**
@@ -133,6 +147,10 @@ export function parsePackageArgs(argv, defaults = {}) {
         out[field] = path.resolve(takeValue(a, i++));
         break;
       }
+      case '--managed-host-switch':
+        if (out.managedHostSwitch) throw new Error('--managed-host-switch 只能传一次');
+        out.managedHostSwitch = takeValue(a, i++);
+        break;
       case '--platform': out.platform = takeValue(a, i); i++; break;
       case '--arch': archFlag = takeValue(a, i); i++; break;
       case '--region':
@@ -205,6 +223,12 @@ export function parsePackageArgs(argv, defaults = {}) {
     if (!out.managedHost || !out.managedHostKey || !archFlag || !isCiArtifactVersion(out.versionSpec) ||
         out.region === 'dev' || out.allowUnsigned || out.ciArtifact) {
       throw new Error('--managed-host 与 --managed-host-key 要求正式版本、区域和单一架构，不接受未签名或 CI 测试包');
+    }
+  }
+  if (out.managedHostSwitch) {
+    if (!out.managedHost) throw new Error('--managed-host-switch 只用于带 Host 的包，要和 --managed-host 一起传');
+    if (!MANAGED_HOST_SWITCHES.includes(out.managedHostSwitch)) {
+      throw new Error(`不支持的 --managed-host-switch: ${out.managedHostSwitch}(可选 ${MANAGED_HOST_SWITCHES.join('/')})`);
     }
   }
   if (out.skipSmoke && out.versionSpec !== null && !out.ciArtifact) throw new Error(SKIP_SMOKE_REJECTED);
@@ -314,7 +338,8 @@ export function packagedDesktopLayout(platform, appName) {
  *   mcpAppsManual?: { sha256: string, size: number } | null,
  *   awaitingStartup?: boolean,
  *   managedHost?: boolean,
- * }} ctx  managedHost:打包时是否传了 --managed-host(包内带 Host);awaitingStartup:正式包先不列入 files,启动检查通过后由 startupVerifiedBuildInfo 移入
+ *   managedHostSwitch?: 'off' | 'on' | 'stop',
+ * }} ctx  managedHost:打包时是否传了 --managed-host(包内带 Host);managedHostSwitch:包内切换到 Host 的默认值,没传按 off;awaitingStartup:正式包先不列入 files,启动检查通过后由 startupVerifiedBuildInfo 移入
  */
 export function buildBuildInfo(ctx) {
   return {
@@ -339,6 +364,7 @@ export function buildBuildInfo(ctx) {
     mcpAppsManual: ctx.versionless ? null : (ctx.mcpAppsManual ?? null),
     vendors: ctx.vendors ?? null,
     managedHost: ctx.managedHost === true,
+    managedHostSwitch: ctx.managedHost === true ? (ctx.managedHostSwitch ?? 'off') : null,
   };
 }
 
