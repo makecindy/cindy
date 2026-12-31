@@ -10,6 +10,10 @@ const USER_FILES = [
 ];
 const CINDY_FILES = /\/(?:worktree-markers|\.cindy|\.agents|\.claude)$/i;
 
+export function mayHoldUserFiles(profile: string, directory: string): boolean {
+  return relative(profile, directory).split(sep).length < 6;
+}
+
 export function isUserFile(profile: string, path: string): boolean {
   const name = relative(profile, path).split(sep).join('/');
   return USER_FILES.some(pattern => pattern.test(name)) && !CINDY_FILES.test(name);

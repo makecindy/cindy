@@ -19,6 +19,7 @@ function trimmedText(value: unknown, format: MessageTextFormat): string | null {
 export function sessionMessageDisplayText(
   message: Message,
   format: MessageTextFormat = 'display',
+  goalVerdicts: 'hide' | 'preserve' = 'hide',
 ): string | null {
   if (message.role === 'user') {
     const parsed = parseUserContent(message.content);
@@ -36,11 +37,9 @@ export function sessionMessageDisplayText(
   }
 
   if (message.role === 'assistant') {
-    const direct = trimmedText(
-      typeof message.content === 'string' ? stripStrictGoalVerdictBlock(message.content) : message.content,
-      format,
-    );
-    if (direct) return direct;
+    const assistantText = (text: string) =>
+      trimmedText(goalVerdicts === 'hide' ? stripStrictGoalVerdictBlock(text) : text, format);
+    if (typeof message.content === 'string') return assistantText(message.content);
 
     if (Array.isArray(message.content)) {
       const text = message.content
@@ -52,7 +51,7 @@ export function sessionMessageDisplayText(
             : [];
         })
         .join('');
-      return trimmedText(stripStrictGoalVerdictBlock(text), format);
+      return assistantText(text);
     }
   }
 

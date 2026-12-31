@@ -554,7 +554,7 @@ function rewriteCodexErrorResponse(
       let resetAtMs = extractUsageLimitRecoveryHint(hint, now, { localTimeZoneTrusted: true })?.resetAtMs;
       const minuteStart = Math.floor(now / 60_000) * 60_000;
       const resetBeforeMinute = extractUsageLimitRecoveryHint(hint, minuteStart - 1, { localTimeZoneTrusted: true })?.resetAtMs;
-      if (resetBeforeMinute === minuteStart && resetAtMs !== minuteStart) {
+      if (resetBeforeMinute === minuteStart) {
         const seconds = error.resets_in_seconds;
         resetAtMs = typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0
           && now + seconds * 1000 < minuteStart + 60_000 ? now + seconds * 1000 : null;
