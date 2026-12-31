@@ -17,7 +17,6 @@ import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { useHomePopupState } from './homePopupState';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
 import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
-import { pendingSessionInterruptionKind } from '@cindy/maker-shared/session-activity';
 import { buildInboxHomeSections } from './homeSections';
 import { startSessionOpen } from '@/debug/sessionOpen';
 import { recordHomeRowRender } from '@/debug/jankMetrics';
@@ -241,6 +240,7 @@ import {
   useDeviceLinkPresenceBatchEffect,
 } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { refreshSharedTaskList } from '@/device-link/sharedTaskMembershipSignal';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
   hasActiveControlledReader,
@@ -2069,6 +2069,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const scope = displayOrderScopeRef.current;
     validatedHomeCollectionsRef.current = { key: '', at: new Map() };
     setHomeCollectionsRefreshNonce((nonce) => nonce + 1);
+    refreshSharedTaskList();
     const completion = loadHome({ visible: true }).then(async () => {
       while (syncInFlightRef.current) await syncInFlightRef.current;
       if (homeAccountGenerationRef.current !== owner || displayOrderScopeRef.current !== scope) return;
@@ -7040,8 +7041,7 @@ function HomeSessionRowInner({
     if (primary) onOpenSession(primary);
   };
   const groupRowOpensPrimary = !!group && !groupExpanded && (
-    attention || rightStatus === 'error'
-    || (rightStatus === 'awaiting' && pendingSessionInterruptionKind(statusTarget.session) === 'awaiting-answer')
+    attention || rightStatus === 'error' || rightStatus === 'awaiting'
   );
   const accessibilityTitle = [item.title, pluginName, sharedRole === 'owned' ? t('sharedTask.roleHost') : undefined]
     .filter(Boolean).join(', ');

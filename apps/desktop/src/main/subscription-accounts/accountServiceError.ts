@@ -3,16 +3,32 @@ import type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
 export type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
 
 export const codexAccountReadRetryIdentities = new WeakMap<object, CodexAccountReadRetryIdentity>();
-export const codexAccountReadRetryAttempt = new AsyncLocalStorage<{ identity?: CodexAccountReadRetryIdentity } | undefined>();
+interface CodexAccountReadRetryAttempt {
+  identity?: CodexAccountReadRetryIdentity;
+  releaseForUserSwitch?: () => boolean;
+}
 
-export function runCodexAccountReadRetry<T>(identity: CodexAccountReadRetryIdentity | undefined, send: () => Promise<T>): Promise<T> {
+const codexAccountReadRetryAttempt = new AsyncLocalStorage<CodexAccountReadRetryAttempt | undefined>();
+
+export function currentCodexAccountReadRetryIdentity(): CodexAccountReadRetryIdentity | undefined {
+  const attempt = codexAccountReadRetryAttempt.getStore();
+  if (attempt?.identity && attempt.releaseForUserSwitch?.()) attempt.identity = undefined;
+  return attempt?.identity;
+}
+
+export function runCodexAccountReadRetry<T>(
+  identity: CodexAccountReadRetryIdentity | undefined,
+  send: () => Promise<T>,
+  releaseForUserSwitch?: () => boolean,
+): Promise<T> {
   if (!identity) return codexAccountReadRetryAttempt.run(undefined, send);
-  const attempt: { identity?: CodexAccountReadRetryIdentity } = { identity };
+  const attempt: CodexAccountReadRetryAttempt = { identity, releaseForUserSwitch };
   return codexAccountReadRetryAttempt.run(attempt, async () => {
     try {
       return await send();
     } finally {
       attempt.identity = undefined;
+      attempt.releaseForUserSwitch = undefined;
     }
   });
 }

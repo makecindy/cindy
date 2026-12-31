@@ -1,8 +1,9 @@
 import { removeMediaCandidates } from './storageMaintenanceCore.js';
 import { createLogger } from '../logger';
+import { isStagedBlobHashRetained, withBlobDeleteExclusive } from './blobIngestGate.js';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
-import { filterOutboxCandidates } from './outboxProtection.js';
+import { assertActiveOutboxWriterFence, filterOutboxCandidates, getEnrolledOutboxRootAssertion } from './outboxProtection.js';
 import type { LedgerDb } from './ledger';
 import { reconcileBlobs, type ReconcileReport } from './storageReadCore';
 export type { ReconcileReport } from './storageReadCore';
@@ -91,10 +92,33 @@ export async function recycleRolledBackBlob(hash: string, db: LedgerDb): Promise
 async function deleteZeroRefBefore(
   hashes: string[], live: Set<string>, cutoff: number, db?: LedgerDb, assertStillValid?: () => void,
 ): Promise<DeleteResult> {
+  const assertEnrolled = getEnrolledOutboxRootAssertion(db);
+  let activeHash: string | undefined;
   return removeMediaCandidates({
-    records: ledger, database: db, withUnprotected: filterOutboxCandidates,
-    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', check),
-  }, hashes, live, { cutoff }, assertStillValid ?? (() => {}));
+    records: ledger, database: db,
+    withUnprotected: (items, consume) => filterOutboxCandidates(
+      items,
+      (hash) => withBlobDeleteExclusive(async () => {
+        activeHash = hash;
+        try {
+          await consume(hash);
+        } finally {
+          activeHash = undefined;
+        }
+      }),
+      assertEnrolled,
+    ),
+    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', () => {
+      check();
+      assertEnrolled?.(blobStore.getBlobsRoot());
+    }, true),
+  }, hashes, live, { cutoff }, () => {
+    assertStillValid?.();
+    assertActiveOutboxWriterFence();
+    if (activeHash && isStagedBlobHashRetained(activeHash)) {
+      throw new Error('Media is staged for commit');
+    }
+  });
 }
 
 export interface CacheScan {
@@ -111,10 +135,33 @@ export async function evictCacheBlobs(
   params: { hashes: string[]; live: Set<string>; integration?: string; assertStillValid?: () => void },
   db?: LedgerDb,
 ): Promise<DeleteResult> {
+  const assertEnrolled = getEnrolledOutboxRootAssertion(db);
+  let activeHash: string | undefined;
   return removeMediaCandidates({
-    records: ledger, database: db, withUnprotected: filterOutboxCandidates,
-    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', check),
-  }, params.hashes, params.live, { integration: params.integration }, params.assertStillValid ?? (() => {}));
+    records: ledger, database: db,
+    withUnprotected: (items, consume) => filterOutboxCandidates(
+      items,
+      (hash) => withBlobDeleteExclusive(async () => {
+        activeHash = hash;
+        try {
+          await consume(hash);
+        } finally {
+          activeHash = undefined;
+        }
+      }),
+      assertEnrolled,
+    ),
+    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', () => {
+      check();
+      assertEnrolled?.(blobStore.getBlobsRoot());
+    }, true),
+  }, params.hashes, params.live, { integration: params.integration }, () => {
+    params.assertStillValid?.();
+    assertActiveOutboxWriterFence();
+    if (activeHash && isStagedBlobHashRetained(activeHash)) {
+      throw new Error('Media is staged for commit');
+    }
+  });
 }
 
 export function reconcile(db?: LedgerDb): Promise<ReconcileReport> {

@@ -2792,6 +2792,33 @@ describe("app-owned delivery and reconciliation", () => {
     expect(retried?.sendAtMs).toBe(sent?.sendAtMs);
     expect(second.deps.prepare).not.toHaveBeenCalled();
   });
+  it.each(['offline', 'unknown', 'written', 'cleared', 'cancelled'] as const)(
+    'only requeues a provably unsent first message after the relay disappears (%s)', async mode => {
+      const first = await setup();
+      const legacy = { pendingQueue: [], clearBoundaryMs: null } as unknown as DeliveryProjection;
+      first.deps.projection.mockResolvedValue(legacy);
+      await first.store.add({ ...message(), clearBoundaryMs: null });
+      const error = new DeviceLinkError('NOT_CONNECTED', 'offline');
+      if (mode !== 'unknown') error.inFlight = mode === 'written';
+      first.deps.enqueue.mockRejectedValueOnce(error);
+      await first.runner.run();
+      const record = first.store.getSnapshot()[0]!;
+      const unsent = mode !== 'unknown' && mode !== 'written';
+      expect(record).toMatchObject({ state: unsent ? 'queued' : 'confirming', enqueueStarted: !unsent });
+      expect(first.deps.enqueue).toHaveBeenCalledOnce();
+      if (mode === 'cancelled') await first.store.update(record, { cancelRequested: true });
+      const second = await setup(first.storage);
+      second.deps.projection.mockResolvedValue(mode === 'cleared' ? { ...legacy, clearBoundaryMs: 50 } : legacy);
+      await second.runner.run();
+      expect(second.deps.prepare).not.toHaveBeenCalled();
+      expect(second.deps.enqueue).toHaveBeenCalledTimes(mode === 'offline' ? 1 : 0);
+      if (mode === 'offline') {
+        expect(second.deps.enqueue.mock.calls[0]![0].prepared).toEqual(record.prepared);
+        expect(second.deps.enqueue.mock.calls[0]![0].sendAtMs).toBe(record.sendAtMs);
+      }
+    },
+  );
+
   it("holds uncertain writes on legacy hosts, including after restart", async () => {
     const first = await setup();
     await first.store.add(message());

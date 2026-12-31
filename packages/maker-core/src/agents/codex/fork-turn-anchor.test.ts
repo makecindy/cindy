@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
+import { listCodexTerminalTurnIds, listCodexTerminalTurns, resolveForkTurnAnchor } from './fork-turn-anchor.js';
 
 describe('resolveForkTurnAnchor', () => {
   it('rejects a missing event timestamp before querying native history', async () => {
@@ -60,5 +60,62 @@ describe('resolveForkTurnAnchor', () => {
     });
     await expect(resolveForkTurnAnchor(request, 'source', 110_123)).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('listCodexTerminalTurnIds', () => {
+  it('lists terminal completed, failed, and interrupted turns oldest-first across pages', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({
+        data: [
+          { id: 'turn-3', status: 'completed', startedAt: 300 },
+          { id: 'turn-2', status: 'interrupted', startedAt: 200 },
+        ],
+        nextCursor: 'page-2',
+      })
+      .mockResolvedValueOnce({
+        data: [{ id: 'turn-1', status: 'failed', startedAt: 100 }],
+        nextCursor: null,
+      });
+
+    await expect(listCodexTerminalTurnIds(request, 'thread-1')).resolves.toEqual([
+      'turn-1',
+      'turn-2',
+      'turn-3',
+    ]);
+    expect(request.mock.calls.map(([, params]) => params)).toEqual([
+      { threadId: 'thread-1', limit: 100, sortDirection: 'desc', itemsView: 'notLoaded' },
+      { threadId: 'thread-1', cursor: 'page-2', limit: 100, sortDirection: 'desc', itemsView: 'notLoaded' },
+    ]);
+  });
+
+  it('preserves startedAt timestamps oldest-first in listCodexTerminalTurns', async () => {
+    const request = vi.fn().mockResolvedValue({
+      data: [
+        { id: 'turn-2', status: 'completed', startedAt: 200 },
+        { id: 'turn-1', status: 'failed', startedAt: 100 },
+      ],
+      nextCursor: null,
+    });
+    await expect(listCodexTerminalTurns(request, 'thread-1')).resolves.toEqual([
+      { id: 'turn-1', startedAt: 100 },
+      { id: 'turn-2', startedAt: 200 },
+    ]);
+  });
+
+  it('rejects in-progress turns, duplicate turns, or non-converging cursors', async () => {
+    await expect(
+      listCodexTerminalTurnIds(
+        vi.fn().mockResolvedValue({ data: [{ id: 'live', status: 'inProgress' }], nextCursor: null }),
+        'thread-1',
+      ),
+    ).rejects.toThrow('stable terminal turn history');
+
+    await expect(
+      listCodexTerminalTurnIds(
+        vi.fn().mockResolvedValue({ data: [{ id: 'turn-1', status: 'failed' }], nextCursor: 'loop' }),
+        'thread-1',
+      ),
+    ).rejects.toThrow();
   });
 });

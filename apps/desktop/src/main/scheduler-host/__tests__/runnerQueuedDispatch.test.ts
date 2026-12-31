@@ -882,7 +882,19 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(prompt.includes('Reply with exactly NO_REPLY')).toBe(group);
       expect(prompt.includes('NO_REPLY would appear in chat')).toBe(!group);
       expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
-      if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      if (group) {
+        expect(finishCindy).toHaveBeenCalledExactlyOnceWith(
+          stop ? '' : result,
+          stop,
+          expect.objectContaining({
+            sessionId: 'bound-session',
+            inputClientId: 'client-1',
+            workingDir: null,
+            turnStartedAt: expect.any(Number),
+            turnEndedAt: expect.any(Number),
+          }),
+        );
+      }
       else expect(beginCindy).not.toHaveBeenCalled();
       if (stop) expect(notifier.notify).not.toHaveBeenCalled();
       else if (group) expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success', resultText: result, groupNeedsConfirmation: true });

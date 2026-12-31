@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { Worker } from 'node:worker_threads';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -917,6 +918,84 @@ describe('make_pptx', () => {
 });
 
 describe('read_sheet', () => {
+  it.each([
+    {
+      name: 'worker error',
+      trigger: (worker: Worker) => worker.emit('error', new Error('simulated worker failure')),
+      errorCode: 'SHEET_READ_FAILED',
+      message: 'simulated worker failure',
+      terminateCalls: 0,
+    },
+    {
+      name: 'nonzero worker exit',
+      trigger: (worker: Worker) => worker.emit('exit', 1),
+      errorCode: 'SHEET_READ_FAILED',
+      message: '工作簿解析进程退出(1)',
+      terminateCalls: 0,
+    },
+    {
+      name: 'zero worker exit before a response',
+      trigger: (worker: Worker) => worker.emit('exit', 0),
+      errorCode: 'SHEET_READ_FAILED',
+      message: '工作簿解析进程退出(0)',
+      terminateCalls: 0,
+    },
+    {
+      name: 'worker timeout with a failing termination',
+      trigger: () => vi.advanceTimersByTime(15_000),
+      errorCode: 'READ_TIMEOUT',
+      message: '读取工作簿超时',
+      terminateCalls: 1,
+    },
+  ])('returns an error and recovers after $name', async ({ trigger, errorCode, message, terminateCalls }) => {
+    const warn = vi.fn();
+    const client = await connect({
+      logger: { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+    });
+    const input = { path: 'worker-recovery.xlsx' };
+    await callTool(client, 'make_xlsx', {
+      sheets: [{ name: 'Recovery', header: ['id'], rows: [[123]] }],
+      outPath: input.path,
+    });
+    expect(await callTool(client, 'read_sheet', input)).toMatchObject({ ok: true });
+    const worker = _testHooks.getActiveWorker()!;
+    const terminateWorker = worker.terminate.bind(worker);
+    const terminate = vi.spyOn(worker, 'terminate').mockImplementation(() => {
+      throw new Error('simulated termination failure');
+    });
+    const postMessage = vi.spyOn(worker, 'postMessage').mockImplementationOnce(() => {
+      trigger(worker);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const failed = await callTool(client, 'read_sheet', input);
+      expect(failed).toMatchObject({
+        ok: false,
+        errorCode,
+        data: { message: expect.stringContaining(message) },
+      });
+      expect(terminate).toHaveBeenCalledTimes(terminateCalls);
+      const terminationWarnings = warn.mock.calls.filter(([operation, context]) =>
+        operation === 'read_sheet' && context?.stage === 'terminate_worker');
+      expect(terminationWarnings).toEqual(terminateCalls ? [
+        ['read_sheet', { stage: 'terminate_worker', code: 'XLSX_WORKER_TERMINATION_FAILED' }],
+      ] : []);
+      expect(_testHooks.getActiveWorker()).toBeNull();
+      expect(_testHooks.getWorkerIdleTimer()).toBeUndefined();
+      expect(await callTool(client, 'read_sheet', input)).toMatchObject({
+        ok: true,
+        rows: [['id'], [123]],
+      });
+      expect(_testHooks.getActiveWorker()).not.toBe(worker);
+    } finally {
+      postMessage.mockRestore();
+      terminate.mockRestore();
+      _testHooks.terminateActiveWorker();
+      vi.useRealTimers();
+      await terminateWorker();
+    }
+  });
+
   it('读取带下拉校验的单元格时跳过校验解析器', async () => {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Sheet');

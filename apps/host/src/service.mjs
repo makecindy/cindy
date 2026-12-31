@@ -250,7 +250,10 @@ function createServiceInvoke(deps) {
         return { status: 201, body: await deps.createSession(body) };
     }
     if (url.pathname === '/api/sessions/update') {
-        return { status: 200, body: await deps.updateSession(String(body.sessionId ?? ''), body.patch ?? {}, body.deleteTarget !== undefined ? { deleteTarget: body.deleteTarget } : undefined) };
+        const { deleteTarget, remoteTitle } = body;
+        const options = deleteTarget === undefined && remoteTitle === undefined ? undefined
+          : { ...(deleteTarget !== undefined && { deleteTarget }), ...(remoteTitle !== undefined && { remoteTitle }) };
+        return { status: 200, body: await deps.updateSession(String(body.sessionId ?? ''), body.patch ?? {}, options) };
     }
     if (url.pathname === '/api/sessions/set-effort') {
       const result = body.options !== undefined
@@ -396,6 +399,10 @@ function createServiceInvoke(deps) {
         return { status: 200, body: await deps.getPluginCard(String(body.callId ?? '')) };
     }
     if (url.pathname === '/api/ghosts/cards') {
+        if (body.sessionId && typeof body.sessionId === 'object') {
+            if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+            return { status: 200, body: await deps.listPluginCards(body.sessionId) };
+        }
         return { status: 200, body: await deps.listPluginCards(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/ghosts/set-enabled') {
@@ -597,7 +604,10 @@ function createServiceInvoke(deps) {
             },
             getPending: () => deps.interactions.getPending?.(requestId),
         });
-        const accepted = deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, requestId, rawDecision);
+        const accepted = await deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, requestId, rawDecision, {
+            trustedLocalRenderer: context.trustedNativeClient === true,
+            remote: Boolean(getDeviceLinkInvokeContext()),
+        });
         return { status: accepted ? 200 : 404, body: { ok: accepted, accepted } };
     }
     if (url.pathname === '/api/input/projection') {

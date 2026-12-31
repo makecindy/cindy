@@ -29,6 +29,7 @@ afterEach(async () => {
 
 import type { ClipboardEvent, ReactNode } from 'react';
 import { handleAssistantCopy } from '@/lib/assistantSelectionCopy';
+import { copyChatSelection } from '../chatSelectionClipboard';
 import { AssistantMessage } from '../AssistantMessage';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 
@@ -229,5 +230,235 @@ describe('assistant reply copy', () => {
       role: 'assistant',
       excerpt: 'Done.',
     }));
+  });
+});
+
+async function copyInChatStream(
+  content: string,
+  pick: Pick,
+  beforeCopy?: (root: HTMLElement) => void,
+) {
+  const root = await renderSettled(
+    <MemoryRouter>
+      <Tooltip.Provider>
+        <ConfirmDialogProvider>
+          <div onCopy={copyChatSelection}>
+            <AssistantMessage
+              pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+              workingDir="/w"
+              content={content}
+            />
+          </div>
+        </ConfirmDialogProvider>
+      </Tooltip.Provider>
+    </MemoryRouter>,
+  );
+  if (beforeCopy) {
+    await act(async () => {
+      beforeCopy(root);
+    });
+  }
+  const [startNode, startOffset, endNode, endOffset] = pick(root);
+  const range = document.createRange();
+  range.setStart(startNode, startOffset);
+  range.setEnd(endNode, endOffset);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  const setData = vi.fn();
+  const notPrevented = fireEvent.copy(root.querySelector('.msg-markdown')!, {
+    clipboardData: { setData },
+  });
+  window.getSelection()!.removeAllRanges();
+  const plain = setData.mock.calls.find(([type]) => type === 'text/plain')?.[1] as string | undefined;
+  const html = setData.mock.calls.find(([type]) => type === 'text/html')?.[1] as string | undefined;
+  return { prevented: !notPrevented, setData, plain, html };
+}
+
+describe('single list item sanitization with outer chat clipboard', () => {
+  it('sanitizes a fenced code block inside a single list item without adding a list wrapper', async () => {
+    const content = '1. Run this:\n\n   ```ts\n   const x = 1;\n   const y = 2;\n   ```\n\n2. Next';
+    const { prevented, plain, html } = await copyInChatStream(content, (root) => {
+      const li = items(root)[0]!;
+      return [li, 0, li, li.childNodes.length];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toContain('Run this:');
+    expect(plain).toContain('const x = 1;');
+    expect(plain).toContain('const y = 2;');
+    expect(plain).not.toContain('chat.markdownRenderer.copy');
+    expect(html).toContain('<code');
+    expect(html).not.toMatch(/<\/?(ol|ul|li)\b/);
+    expect(html).not.toMatch(/<button\b|<svg\b|data-chat-copy-exclude|\bclass=/);
+  });
+
+  it('sanitizes a markdown table inside a single list item without adding a list wrapper', async () => {
+    const content = '1. Summary:\n\n   | Key | Val |\n   |---|---|\n   | A | 1 |\n\n2. Next';
+    const { prevented, plain, html } = await copyInChatStream(content, (root) => {
+      const li = items(root)[0]!;
+      return [li, 0, li, li.childNodes.length];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toContain('Summary:');
+    expect(plain).toContain('Key');
+    expect(plain).toContain('Val');
+    expect(plain).not.toMatch(/chat\.markdownRenderer\.(copy|annotateImage)/);
+    expect(html).toContain('<table');
+    expect(html).not.toMatch(/<\/?(ol|ul|li)\b/);
+    expect(html).not.toMatch(/<button\b|<svg\b|data-chat-copy-exclude|\bclass=/);
+  });
+
+  it('exports KaTeX equations inside a single list item as clean MathML without duplicating HTML', async () => {
+    const content = '- Formula: $E = mc^2$ and $\\frac{a}{b}$\n- Next';
+    const { prevented, plain, html } = await copyInChatStream(content, (root) => {
+      const li = items(root)[0]!;
+      return [li, 0, li, li.childNodes.length];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toContain('Formula:');
+    expect(plain).not.toContain('\u200b');
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html ?? '';
+    expect(pasted.querySelectorAll('math')).toHaveLength(2);
+    expect([...pasted.querySelectorAll('annotation')].map((n) => n.textContent)).toEqual([
+      'E = mc^2',
+      '\\frac{a}{b}',
+    ]);
+    expect(pasted.querySelector('.katex-html')).toBeNull();
+    expect(pasted.querySelector('[aria-hidden="true"]')).toBeNull();
+    expect(html).not.toMatch(/<\/?(ol|ul|li)\b|\bclass=/);
+  });
+
+  it.each([
+    { index: 0, marker: '☑', label: 'Ship release' },
+    { index: 1, marker: '☐', label: 'Write notes' },
+  ])('preserves the $marker marker when copying a single task item including its checkbox', async ({ index, marker, label }) => {
+    const content = '- [x] Ship release\n- [ ] Write notes';
+    const { prevented, plain, html } = await copyInChatStream(content, (root) => {
+      const li = items(root)[index]!;
+      return [li, 0, li, li.childNodes.length];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toBe(`${marker} ${label}`);
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html ?? '';
+    expect(pasted.textContent).toBe(`${marker} ${label}`);
+    expect(pasted.querySelector('input')).toBeNull();
+    expect(html).not.toMatch(/<\/?(ol|ul|li)\b/);
+  });
+
+  it('does not prepend a task marker when selecting only trailing words of a task item', async () => {
+    const content = '- [x] Ship release\n- [ ] Write notes';
+    const { prevented, plain, html } = await copyInChatStream(content, (root) => {
+      const li = items(root)[0]!;
+      const textNode = [...li.childNodes].find(
+        (node): node is Text => node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').includes('Ship release'),
+      )!;
+      const start = textNode.textContent!.indexOf('Ship');
+      return [textNode, start, textNode, start + 'Ship release'.length];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toBe('Ship release');
+    expect(html).toBe('Ship release');
+    expect(html).not.toMatch(/[☑☐]|<input\b|<\/?(ol|ul|li)\b/);
+  });
+
+  it('copies a few words inside a single list item without adding a list wrapper', async () => {
+    const { prevented, plain, html } = await copyInChatStream(LIST, (root) => {
+      const textNode = items(root)[1]!.firstChild as Text;
+      return [textNode, 0, textNode, 4];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toBe('beta');
+    expect(html).toBe('beta');
+    expect(html).not.toMatch(/<\/?(ol|ul|li)\b/);
+  });
+
+  it('preserves multiline indentation and strips classes when selecting lines inside a code block in a single list item', async () => {
+    const content = "1. Example:\n\n   ```ts\n   function greet() {\n     return 'hi';\n   }\n   ```\n\n2. Next";
+    const { prevented, plain, html } = await copyInChatStream(content, (root) => {
+      const code = items(root)[0]!.querySelector('pre code')! as HTMLElement;
+      (code.closest('pre') as HTMLElement).style.whiteSpace = 'pre';
+      const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+      const textNodes: Text[] = [];
+      while (walker.nextNode()) textNodes.push(walker.currentNode as Text);
+      const firstNode = textNodes.find((n) => n.textContent?.includes('function'))!;
+      const returnNode = textNodes.find((n) => n.textContent?.includes("return 'hi';")) ?? textNodes.find((n) => n.textContent?.includes("'hi'"))!;
+      return [firstNode, 0, returnNode, returnNode.textContent!.length];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toContain('function greet() {\n  return \'hi\'');
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html ?? '';
+    expect(pasted.textContent).toContain('function greet() {\n  return \'hi\'');
+    expect(html).toMatch(/white-space:\s*pre/);
+    expect(html).not.toMatch(/<\/?(ol|ul|li)\b|<button\b|\bclass=/);
+  });
+
+  it('limits a partial KaTeX equation inside a single list item to the selected portion', async () => {
+    const content = '- before $x + y$ after\n- second';
+    const { prevented, plain, html } = await copyInChatStream(content, (root) => {
+      const li = items(root)[0]!;
+      const firstLetter = li.querySelector('.katex-html .mord.mathnormal')!.firstChild!;
+      return [li.firstChild!, 0, firstLetter, 1];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toBe('before x');
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html ?? '';
+    expect(pasted.textContent).toBe('before x');
+    expect(pasted.querySelector('math, annotation, [aria-hidden="true"]')).toBeNull();
+    expect(html).not.toMatch(/<\/?(ol|ul|li)\b|\bclass=/);
+  });
+
+  it('keeps a clean anchor without list wrapper or theme classes when selecting half of a link in a single list item', async () => {
+    const { prevented, plain, html } = await copyInChatStream(LIST, (root) => {
+      const linkText = items(root)[1]!.querySelector('a')!.firstChild!;
+      return [linkText, 0, linkText, 2];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toBe('li');
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html ?? '';
+    const anchor = pasted.querySelector('a');
+    expect(anchor?.getAttribute('href')).toBe('https://example.com');
+    expect(anchor?.textContent).toBe('li');
+    expect(html).not.toMatch(/<\/?(ol|ul|li)\b|\bclass=/);
+  });
+
+  it('still hands a single list item containing an image to the outer chat copy handler', async () => {
+    const content = '- Photo ![pic](https://example.com/a.png)\n- Next';
+    const { prevented, html } = await copyInChatStream(
+      content,
+      (root) => {
+        const li = items(root)[0]!;
+        return [li, 0, li, li.childNodes.length];
+      },
+      (root) => {
+        const image = root.querySelector('img')!;
+        fireEvent.load(image);
+      },
+    );
+    expect(prevented).toBe(true);
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html ?? '';
+    expect(pasted.querySelector('ul > li')).not.toBeNull();
+    expect(pasted.querySelector('img')?.getAttribute('src')).toBe('https://example.com/a.png');
+    expect(html).not.toMatch(/\bclass=/);
+  });
+
+  it('still hands a list item containing a nested list to the outer chat copy handler', async () => {
+    const content = '- Parent\n  - Child\n- Sibling';
+    const { prevented, plain, html } = await copyInChatStream(content, (root) => {
+      const li = items(root)[0]!;
+      return [li, 0, li, li.childNodes.length];
+    });
+    expect(prevented).toBe(true);
+    expect(plain).toContain('Parent');
+    expect(plain).toContain('Child');
+    const pasted = document.createElement('div');
+    pasted.innerHTML = html ?? '';
+    expect(pasted.querySelectorAll('ul')).toHaveLength(2);
+    expect(pasted.querySelectorAll('li')).toHaveLength(2);
+    expect(html).not.toMatch(/\bclass=/);
   });
 });

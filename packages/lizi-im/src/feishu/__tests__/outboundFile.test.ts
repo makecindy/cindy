@@ -1084,6 +1084,24 @@ describe('Feishu parent-chat file reuse', () => {
     expect(mocks.createImage).not.toHaveBeenCalled();
   });
 
+  it('refuses a file that was replaced after the sender was allowed to send it', async () => {
+    const absPath = await fileFixture('report.txt', 'trusted report');
+    const stat = await fs.stat(absPath, { bigint: true });
+    const expectedFileIdentity = { realPath: await fs.realpath(absPath), dev: stat.dev, ino: stat.ino };
+    const replacement = await fileFixture('secret.txt', 'LEAKED SECRET');
+    stubWindowsPathHelper(absPath);
+    await expect(outbound.sendFile('ou_owner', absPath, undefined, { expectedFileIdentity }))
+      .resolves.toMatchObject({ ok: true });
+    await fs.rename(replacement, absPath);
+    stubWindowsPathHelper(absPath);
+
+    await expect(outbound.sendFile('ou_owner', absPath, undefined, { expectedFileIdentity }))
+      .resolves.toEqual({ ok: false, reason: 'FILE_ACCESS_DENIED' });
+
+    expect(mocks.createFile).toHaveBeenCalledOnce();
+    expect(mocks.createMessage).toHaveBeenCalledOnce();
+  });
+
   it('uploads the inode opened for identity when the path is replaced before the stream starts', async () => {
     const absPath = await fileFixture('report.txt', 'trusted report');
     stubWindowsPathHelper(absPath);

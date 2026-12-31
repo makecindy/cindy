@@ -39,12 +39,19 @@ export function collectConversationShareBlockIds(
   return blockIds;
 }
 
+export interface CollectConversationShareMessagesOptions {
+  preserveFullContent?: boolean;
+  resolveAuthorName?: (message: NormalizedRemoteMessage) => string | undefined;
+}
+
 export function collectConversationShareMessages(
   items: readonly MobileMessageRenderItem[],
   isBlockExpanded: (blockId: string) => boolean,
   isOwnUserMessage?: (message: NormalizedRemoteMessage) => boolean,
   companion = false,
+  options?: CollectConversationShareMessagesOptions,
 ): ConversationShareMessage[] {
+  const preserveFullContent = options?.preserveFullContent === true;
   const messages: ConversationShareMessage[] = [];
   const visit = (item: ConversationShareRenderItem): void => {
     if (item.type === 'message') {
@@ -60,20 +67,34 @@ export function collectConversationShareMessages(
         ? splitGhostDirective(item.message.body)
         : null;
       const visibleMessage = ghostSplit ? { ...item.message, body: ghostSplit.body } : item.message;
-      const maxVisibleLines = item.message.kind === 'user'
+      const sourceMessage =
+        preserveFullContent && !companion && visibleMessage.replyQuote
+          ? { ...visibleMessage, replyQuote: undefined }
+          : visibleMessage;
+      const maxVisibleLines = !preserveFullContent
+        && item.message.kind === 'user'
         && mayExceedVisualLineThreshold(visibleMessage.body, collapseThreshold)
         ? item.message.automationOrigin
           ? AUTOMATION_USER_MESSAGE_COLLAPSED_LINES
           : LONG_USER_MESSAGE_COLLAPSED_LINES
         : undefined;
-      const projected = projectConversationShareMessage(clientId, visibleMessage, {
+      const projected = projectConversationShareMessage(clientId, sourceMessage, {
         maxVisibleLines,
         visualLineCapacity: maxVisibleLines ? MIN_HALF_WIDTH_UNITS_PER_VISUAL_LINE : undefined,
+        preserveFullContent,
       });
       if (projected?.kind === 'user' && !item.message.hookSource && isOwnUserMessage?.(item.message)) {
         projected.ownUserBubble = true;
       }
       if (projected) {
+        const authorName = options?.resolveAuthorName?.(item.message)?.trim();
+        if (authorName) {
+          projected.author = {
+            key: `${item.message.kind}:${authorName}`,
+            name: authorName,
+            avatarText: Array.from(authorName)[0] ?? '',
+          };
+        }
         projected.richStateKey = item.message.source.clientId ?? item.message.key;
         messages.push(projected);
       }

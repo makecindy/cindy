@@ -280,6 +280,27 @@ const r = await cindy.send({
 // 失败:{ ok:false, message, errorCode }
 ```
 
+要让模型看图并返回文字或 JSON，可把 `prompt` 换成按阅读顺序排列的数组。沿用
+`cindy.text: ["oneshot"]` 声明和原有返回值。图片将发给实际应答的模型供应商，
+只传本次任务需要且用户授权的内容。
+
+```js
+const result = await cindy.send({
+  type: 'cindy-request', kind: 'oneshot_text', callId: msg.callId,
+  prompt: [
+    { type: 'text', text: '请概括这张图片的构图和色彩。' },
+    { type: 'image_url', image_url: { url: pngDataUrl } },
+  ],
+});
+```
+
+- 数组须包含非空文字和图片，最多 64 段、16 张图，文字合计最多 32768 字符。
+  仅接受 PNG/JPEG 的 base64 data URL，编码后的 URL 总大小在处理前后均不得超过 32 MiB。
+  宿主会校正方向并将长边限制到 1568 像素。文件路径、外链和受管媒体地址均不接受。
+- 自动选模跳过未声明支持图片的通道。固定模型不支持图片或无可用视觉模型时，
+  返回 `NO_CANDIDATE`。旧宿主只接受字符串，会对数组返回 `INVALID_PARAMS`。
+  不要绕过错误把图片 URL 拼进文字，也不要自动删图重试。
+
 规矩与边界:
 
 - 它走主机的**轻量任务模型链**(用户在设置里配置的快速通道,与会话自动起
@@ -300,7 +321,7 @@ const r = await cindy.send({
   例外:用户在详情页把这个插件钉在非 Cindy 的供应商上时,Cindy 凭证下发救不回
   那条路由,这段窗口里无候选照样回 `'NO_CANDIDATE'`(账号切换期间仍回 `'INTERNAL'`);
 - `expectJson: true` 时主机会剥掉代码围栏并校验 JSON.parse,解析失败返回
-  `errorCode:'BAD_MODEL_OUTPUT'`(message 带原始输出开头供排查)。字段结构
+  `errorCode:'BAD_MODEL_OUTPUT'`(纯文本请求的 message 带原始输出开头供排查)。字段结构
   在 prompt 里自己描述,主机不做逐字段 schema 校验;
 - prompt ≤32768 字符;同步返回,没有异步单;每插件在途上限与媒体代办共用
   (用户可配);详情页会单列一行「可向 Cindy 的快速通道提问」。

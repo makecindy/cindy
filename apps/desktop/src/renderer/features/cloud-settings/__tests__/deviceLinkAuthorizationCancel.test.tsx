@@ -339,11 +339,13 @@ describe('device-link settings cancelAuthorizations', () => {
       name: 'settings.providers.button.authorize',
     });
     fireEvent.click(reconnectBtn);
-    expect(await screen.findByText('CODE-2', undefined, { timeout: 3000 })).toBeTruthy();
-    expect(openedUrls).toEqual([
-      'https://auth.example.test/device/1',
-      'https://auth.example.test/device/2',
-    ]);
+    await waitFor(() => {
+      expect(screen.getByText('CODE-2')).toBeTruthy();
+      expect(openedUrls).toEqual([
+        'https://auth.example.test/device/1',
+        'https://auth.example.test/device/2',
+      ]);
+    }, { timeout: 3000 });
   });
 
   it('keeps explicit cancel-then-leave behavior without sending duplicate cancels', async () => {

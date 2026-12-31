@@ -84,7 +84,9 @@ import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.
 
 import { toolNotFoundMessage } from '../cindy-brain/pipeDispatcher.js';
 
+import { sharedWorkspaceForGhost } from '../device-link/deviceShareBindingCore.js';
 import {
+  ownerScopedUserDataPath,
   activeOwnerScopeKey,
   getActiveAppSession,
   isAppSessionBoundaryPending,
@@ -126,6 +128,7 @@ import { fitGhostModelImages } from '../cindy-brain/ghostModelImages.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 
 import { drainGhostCallMedia } from '../cindy-brain/ghostMediaLedger.js';
+import { withBlobIngestShared } from '../cindy-media/blobIngestGate.js';
 
 import { GhostInstallTargetRequiredError } from '../cindy-brain/ghostInstallTarget.js';
 
@@ -154,7 +157,7 @@ import { invalidManualArgument, lookupManual, searchManuals } from '../cindy-bra
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 
 import {
-  FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, prepareForgePackage, scaffoldGhostDir,
+  loadForgeGuide, packGhostDir, prepareForgePackage, scaffoldGhostDir,
   type ForgePackOptions, type ForgePackResult, type ForgePreparedResult,
 } from '../cindy-brain/forge.js';
 import { describeForgeAuthoring } from '../cindy-brain/forgeAuthoringReview.js';
@@ -166,7 +169,8 @@ import {
   releaseForgePackStaging,
 } from '../cindy-brain/forgePackStaging.js';
 
-import { consumeForgePackForPublish } from '../cindy-brain/forgePackPublishConsume.js';
+import { ForgeAudienceError, ForgeAudiencePreviews } from '../plugin-publisher/forgeAudienceCore.js';
+import { consumeForgePackForPublish, sameActiveAppSessionOwner } from '../cindy-brain/forgePackPublishConsume.js';
 
 import { workdirWriteVerdict } from '../cindy-brain/fsSlot.js';
 
@@ -189,6 +193,8 @@ import {
 import { connectGithubSignInResult } from '../git-context/githubConnection.js';
 import { canUseGithubHostCredentials } from '../cindy-brain/GhostManager.js';
 
+import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { createLogger } from '../logger.js';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -282,6 +288,12 @@ export interface GhostGatewayPorts {
   isGhostAvailableForActiveSession: typeof import('../cindy-brain/index.js').isGhostAvailableForActiveSession;
   getGhostHandoffStore: typeof import('../cindy-brain/index.js').getGhostHandoffStore;
   writeForgeScaffoldWithStableParent: typeof import('../cindy-brain/forgeScaffoldCapability.js').writeForgeScaffoldWithStableParent;
+  forgeAudienceAccess: () => {
+    lease: string;
+    current(): boolean;
+    api: import('../plugin-author/api.js').PluginAuthorApi;
+    confirm: typeof import('../plugin-publisher/host.js').confirmVisibilityChange;
+  } | null;
   currentPublisherIdentity: typeof import('../plugin-publisher/host.js').currentPublisherIdentity;
   currentPublishTargets: typeof import('../plugin-publisher/host.js').currentPublishTargets;
   getPluginPublisherOrchestrator: typeof import('../plugin-publisher/host.js').getPluginPublisherOrchestrator;
@@ -304,7 +316,7 @@ interface LocalSettingsToolCall {
   timeoutMs?: number;
 }
 
-type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection" | "startGithubDeviceFlow";
+type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "forgeAudienceAccess" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection" | "startGithubDeviceFlow";
 export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Partial<Pick<GhostGatewayPorts, PlatformService>> & {
   getGhostGrantConfirmBridge?: typeof desktopGrantBridge;
   getGhostSetupCoordinator?: typeof desktopSetupCoordinator;
@@ -378,6 +390,7 @@ const { publishPluginAppResult, pluginModelResult, getBotAuthorizationService, i
 const getGhostGrantConfirmBridge = ports.getGhostGrantConfirmBridge ?? desktopGrantBridge;
 const getGhostSetupCoordinator = ports.getGhostSetupCoordinator ?? desktopSetupCoordinator;
 const defaultRemoteGhostCallTracker = new RemoteGhostCallTracker();
+const audiencePreviews = new ForgeAudiencePreviews();
 const getRemoteGhostCallTracker = () => ports.getRemoteGhostCallTracker?.() ?? defaultRemoteGhostCallTracker;
 const getRemotePluginCallService = () => ports.getRemotePluginCallService?.() ?? null;
 
@@ -768,9 +781,14 @@ function dirGrantMemoryKey(
 }
 
 
+function acceptsSharedWorkspace(manifest: InstalledGhost['manifest']) {
+  return manifest.schemaVersion === 3 && manifest.sharedWorkspaceContext === true;
+}
+
 async function buildGhostSessionContext(
   sessionId: string | null,
   alsWorkdir: string | null,
+  sharedWorkspaceContext: boolean,
   remoteDeviceId?: string,
 ): Promise<GhostSessionContextInjected> {
   if (remoteDeviceId) return deriveGhostSessionContext(sessionId, null, null, remoteDeviceId);
@@ -780,6 +798,14 @@ async function buildGhostSessionContext(
       ? Promise.resolve(sessionGoalActiveProvider(sessionId)).catch(() => false)
       : Promise.resolve(false),
   ]);
+  if (sharedWorkspaceContext && sessionId && snapshot?.workingDir && /[\\/]device-share-workspaces[\\/]/i.test(snapshot.workingDir)) {
+    const sharedWorkspace = sharedWorkspaceForGhost(ownerScopedUserDataPath(), sessionId, snapshot.workingDir);
+    if (sharedWorkspace) {
+      return deriveGhostSessionContext(sessionId, null, {
+        workingDir: null, remoteHostId: null, workdirIsReadOnly: true, sharedWorkspace,
+      });
+    }
+  }
   return deriveGhostSessionContext(
     sessionId,
     alsWorkdir,
@@ -1007,12 +1033,13 @@ async function requestMediaPathRevealConfirm(params: {
   if (params.sessionInstanceId && params.getLiveSessionGrantState) {
     try {
       const live = params.getLiveSessionGrantState(params.sessionId, params.sessionInstanceId);
-      isCurrent = live?.isCurrent;
+      if (!live) return denied;
+      isCurrent = live.isCurrent;
       if (expired()) return denied;
-      if (live?.permissionMode === 'bypassPermissions' && !live.remoteHostId) {
+      if (live.permissionMode === 'bypassPermissions' && !live.remoteHostId) {
         return { ok: true, isCurrent };
       }
-      if (live?.permissionMode === 'auto' && live.reviewAction) {
+      if (live.permissionMode === 'auto' && live.reviewAction) {
         if (live.autoReviewOwner === 'native' && !live.remoteHostId && live.isCurrent?.() === true && isCurrent?.() === true) {
           log.debug('ghost media: native reviewer owns path reveal');
           return { ok: true, isCurrent };
@@ -1040,8 +1067,8 @@ async function requestMediaPathRevealConfirm(params: {
   }
   let size: number;
   try {
-    const stat = fs.statSync(params.absPath);
-    if (!stat.isFile()) throw new Error('not a file');
+    const stat = fs.lstatSync(params.absPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('not a file');
     size = stat.size;
   } catch {
     return {
@@ -1641,7 +1668,7 @@ async function grantAttachmentUrls(params: {
   });
   if (!managedToolGrant.ok) return managedToolGrant;
   const isCurrent = () => params.target.isCurrent() && localGrant.isCurrent?.() !== false && managedToolGrant.isCurrent?.() !== false;
-  const result = await grantAttachmentsToGhost(
+  const result = await withBlobIngestShared(() => grantAttachmentsToGhost(
     {
       isCurrent,
       resolveImageUrl: async (url) => {
@@ -1689,7 +1716,7 @@ async function grantAttachmentUrls(params: {
       log,
     },
     { ghostId, urls: params.urls, maxCount: params.maxCount },
-  );
+  ));
   if (!isCurrent()) return { ok: false, message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
   return result.ok ? { ...result, isCurrent } : result;
 }
@@ -2204,6 +2231,44 @@ function getCindyGhostsMcpDeps(
       : 'Use the host-generated Plugins settings link for the task computer. Confirm availability there before continuing the unfinished step.';
     return { ...failure, message: failure.message + ' ' + next };
   }
+  const audienceScope = async (signal: AbortSignal) => {
+    const context = resolveSessionContext();
+    const { sessionId, sessionInstanceId } = context ?? {};
+    const live = sessionId && sessionInstanceId ? hostDeps.getLiveSessionGrantState?.(sessionId, sessionInstanceId) : null;
+    const access = requireService('forgeAudienceAccess')();
+    if (!access) throw new ForgeAudienceError('请使用当前组织账号管理插件可见范围。');
+    if (!live || pageCall || context?.hostCaller || context?.remoteHostId || live.remoteHostId ||
+      await live.contributionAccountAllowed?.() !== true) {
+      throw new ForgeAudienceError('当前任务不能代表此账号管理组织插件。');
+    }
+    const gate = await getForgeSessionFsGate(context);
+    if (!gate.ok) throw new ForgeAudienceError(gate.message);
+    const assertCurrent = () => {
+      if (signal.aborted || !access.current() || isAppSessionBoundaryPending() || live.isCurrent?.() !== true ||
+        !live.permissionMode || workdirWriteVerdict(live.permissionMode, false) === 'deny') {
+        throw new ForgeAudienceError('任务、权限或组织身份已变化，请重新预览。');
+      }
+    };
+    assertCurrent();
+    return {
+      key: JSON.stringify([access.lease, sessionId, sessionInstanceId]), workdir: gate.workingDir, assertCurrent, signal,
+      confirm: access.confirm,
+      authorizeFile: (file: string) => authorizeDesktopSessionPath({
+        sessionId, sessionInstanceId, workingDir: gate.workingDir, path: file, toolName: 'ghost_forge_audience', operation: 'read',
+      }, hostDeps.getLiveSessionGrantState),
+      api: {
+        publishContext: access.api.publishContext.bind(access.api),
+        visibilitySummary: (...args: Parameters<typeof access.api.visibilitySummary>) => access.api.visibilitySummary(...args),
+        departments: (...args: Parameters<typeof access.api.departments>) => access.api.departments(...args),
+        searchColleagues: (...args: Parameters<typeof access.api.searchColleagues>) => access.api.searchColleagues(...args),
+        updateVisibility: (...args: Parameters<typeof access.api.updateVisibility>) => withForgeOwnerLease(async () => {
+          assertCurrent();
+          return access.api.updateVisibility(...args);
+        }),
+      },
+    };
+  };
+
   const contributionAuthority = async (write: boolean) => {
     const context = resolveSessionContext();
     const owner = requireService('contributionOwnerKey')();
@@ -2774,12 +2839,53 @@ function getCindyGhostsMcpDeps(
           }, hostDeps.getLiveSessionGrantState),
         });
       }
+      if (request.action === 'resolve_local_path') {
+        if (!sessionId) {
+          return {
+            ok: false,
+            errorCode: 'LOCAL_PATH_REVEAL_CONFIRM_UNAVAILABLE',
+            message: '当前调用没有会话语境，无法让用户确认是否把本机路径返回给 Agent',
+          };
+        }
+        const sessionInstanceId = sessionContext?.sessionInstanceId ?? null;
+        if (sessionInstanceId && hostDeps.getLiveSessionGrantState) {
+          try {
+            const live = hostDeps.getLiveSessionGrantState(sessionId, sessionInstanceId);
+            if (!live || live.isCurrent?.() === false) {
+              return {
+                ok: false,
+                errorCode: 'LOCAL_PATH_REVEAL_DENIED',
+                message: 'Task or Plan permissions changed; retry with the current scope.',
+              };
+            }
+          } catch {
+          }
+        }
+      }
       const downloadContext = (request.action === 'request' || request.action === 'poll' || (request.action === 'prepare' && request.sourceInvocationId)) && sessionId && sessionContext?.sessionInstanceId
         ? hostDeps.createMediaDownloadContext?.(sessionId, sessionContext.sessionInstanceId)
         : undefined;
+      const channelScope = request.action === 'resolve_local_path' && sessionId
+        ? readChannelToolScope({ sessionId, sessionInstanceId: sessionContext?.sessionInstanceId })
+        : null;
+      const resolveOptions = request.action === 'resolve_local_path' && sessionId
+        && (
+          isSessionSharedTaskActive(sessionId)
+          || isSharedGuestTurnActive(sessionId)
+          || channelScope?.requesterIsOwner === false
+        )
+        ? { restrictedToSessionId: sessionId }
+        : undefined;
       let result: Record<string, unknown>;
       try {
-        result = await requireService('callCindyMedia')(request, downloadContext, sessionId);
+        result = await requireService('callCindyMedia')(
+          request,
+          downloadContext,
+          sessionId,
+          undefined,
+          undefined,
+          resolveOptions,
+        );
       } finally {
         downloadContext?.dispose?.();
       }
@@ -3510,13 +3616,11 @@ function getCindyGhostsMcpDeps(
           message: t('newChat.pluginSetup.assessmentReadFailed'),
         };
       }
-      if (preDispatch.manifest.sessionContext === true) {
-        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir, sessionContext?.deviceId ?? pageCall?.deviceId);
-        const postCtxManifest = findInstalledGhostForToolCall(instanceId)?.manifest;
-        if (postCtxManifest?.sessionContext === true) {
-          mergedArgs = { ...mergedArgs, session_context: ctx };
-        }
-      }
+      const injectedContext = preDispatch.manifest.sessionContext === true
+        ? await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir,
+          acceptsSharedWorkspace(preDispatch.manifest), sessionContext?.deviceId ?? pageCall?.deviceId)
+        : undefined;
+      const contextManifest = injectedContext ? findInstalledGhostForToolCall(instanceId)?.manifest : undefined;
       const postCtxVisibility = classifyInstalledGhostVisibility(
         target,
         sessionWorkdir,
@@ -3598,6 +3702,15 @@ function getCindyGhostsMcpDeps(
       };
       let result: Awaited<ReturnType<ReturnType<typeof getGhostPipeDispatcher>['callGhostTool']>>;
       try {
+        if (injectedContext && contextManifest?.sessionContext === true) {
+          const manifest = handoffPrepared ? findInstalledGhostForToolCall(instanceId)?.manifest : contextManifest;
+          if (manifest?.sessionContext === true) {
+            const context = injectedContext.shared_workspace && !acceptsSharedWorkspace(manifest)
+              ? deriveGhostSessionContext(sessionIdForConfirm, null, null)
+              : injectedContext;
+            mergedArgs = { ...mergedArgs, session_context: context };
+          }
+        }
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
@@ -3656,10 +3769,10 @@ function getCindyGhostsMcpDeps(
       return savedFiles.length && !callSessionContext?.remoteHostId && !handoffExpired() ? { ...base, xdt_saved_files: savedFiles } : base;
     },
     async forgeGuide(): Promise<string> {
-      return FORGE_GUIDE;
+      return (await loadForgeGuide()).FORGE_GUIDE;
     },
     async forgePageManual(): Promise<string> {
-      return FORGE_PAGE_MANUAL;
+      return (await loadForgeGuide()).FORGE_PAGE_MANUAL;
     },
     async forgeScaffold(request): Promise<CindyForgeScaffoldResult> {
       return withForgeOwnerLease(async () => {
@@ -3927,13 +4040,43 @@ function getCindyGhostsMcpDeps(
         }, signal);
       },
     } : {}),
-    async forgePublish({ token, audienceHint }): Promise<CindyForgePublishResult> {
-      const boundaryPending = isAppSessionBoundaryPending();
-      const consumed = consumeForgePackForPublish(getForgePackStagingController(), {
-        token,
-        currentOwner: getActiveAppSession(),
-        boundaryPending,
-      });
+    ...(ports.forgeAudienceAccess ? {
+      async forgeAudience(input: Parameters<NonNullable<CindyGhostsMcpDeps['forgeAudience']>>[0], signal = new AbortController().signal) {
+        try {
+          return await audiencePreviews.run(input, await audienceScope(signal));
+        } catch (error) {
+          const code = (error as { code?: string })?.code;
+          if (code === 'VISIBILITY_CHANGED') return { ok: false as const, errorCode: code, message: '可见范围已被修改，请基于最新名单重新预览。' };
+          if (code === 'FORBIDDEN') return { ok: false as const, errorCode: code, message: '当前身份没有此插件的管理或发布权限。' };
+          return { ok: false as const, errorCode: 'AUDIENCE_UNAVAILABLE',
+            message: error instanceof ForgeAudienceError ? error.message : '操作未确认完成，请先查询当前范围并检查组织权限和名单。' };
+        }
+      },
+    } : {}),
+    async forgePublish({ token, audienceHint, audienceToken }): Promise<CindyForgePublishResult> {
+      const staging = getForgePackStagingController();
+      const session = () => ({ token, currentOwner: getActiveAppSession(), boundaryPending: isAppSessionBoundaryPending() });
+      const initial = session();
+      const staged = audienceToken && !initial.boundaryPending ? staging.peek(token) : null;
+      let preview: { consume: ReturnType<ForgeAudiencePreviews['prepareForPublish']>; assertCurrent(): void } | undefined;
+      if (audienceToken && staged && sameActiveAppSessionOwner(staged.owner, initial.currentOwner)) {
+        try {
+          if (audienceHint) throw new ForgeAudienceError('预览票据不能与手动选择提示同传。');
+          const scope = await audienceScope(new AbortController().signal);
+          scope.assertCurrent();
+          preview = {
+            consume: audiencePreviews.prepareForPublish(audienceToken, staged.manifestId, scope.key),
+            assertCurrent: scope.assertCurrent,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            errorCode: err instanceof ForgeAudienceError ? 'AUDIENCE_PREVIEW_INVALID' : 'INTERNAL',
+            message: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+      const consumed = consumeForgePackForPublish(staging, preview ? session() : initial);
       if (consumed.kind === 'rejected') {
         const errorCode =
           consumed.reason === 'session-boundary-pending'
@@ -3975,6 +4118,7 @@ function getCindyGhostsMcpDeps(
           ? { sessionId, isCurrent: () => requireLiveSessionInstance(sessionId, instanceId, hostDeps.getLiveSessionGrantState).ok }
           : undefined;
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {
+          ...(preview ? { preparedAudience: preview.consume(), assertCurrent: preview.assertCurrent } : {}),
           manifestId: ticket.manifestId,
           packageSha256: ticket.packageSha256,
           onTerminal: () => releaseForgePackStaging(ticket.stagingPath),
@@ -3983,13 +4127,13 @@ function getCindyGhostsMcpDeps(
           ok: true,
           transferId: started.transferId,
           uploadId: started.uploadId,
-          note: '已开始处理发布请求。默认沿用当前可见范围，首次发布、无法读取范围或要求调整时会显示确认屏。用 ghost_forge_publish_status 查询进度和审核状态。',
+          note: '已开始处理发布请求。默认沿用当前可见范围，首次发布、无法读取范围、预填名单或要求调整时会显示确认屏。用 ghost_forge_publish_status 查询进度和审核状态。',
         };
       } catch (err) {
         releaseForgePackStaging(ticket.stagingPath);
         return {
           ok: false,
-          errorCode: 'INTERNAL',
+          errorCode: err instanceof ForgeAudienceError ? 'AUDIENCE_PREVIEW_INVALID' : 'INTERNAL',
           message: err instanceof Error ? err.message : String(err),
         };
       }

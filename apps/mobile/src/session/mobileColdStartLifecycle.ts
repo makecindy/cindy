@@ -57,6 +57,7 @@ import {
   hydrateMessageReadingPositions,
   installMessageReadingPositionStorage,
 } from './messageReadingPosition';
+import { flushBotGroupDraftWrites } from './botGroupDraftStore';
 import { cancelColdStartRestore } from './mobileSessionResume';
 
 installColdStartStorage(AsyncStorage);
@@ -137,5 +138,6 @@ AppState.addEventListener('change', state => {
     void flushRegisteredProjectsCache();
     void flushAutomationsCache();
     void flushMessageReadingPositions();
+    void flushBotGroupDraftWrites();
   }
 });
