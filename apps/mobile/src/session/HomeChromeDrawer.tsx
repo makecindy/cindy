@@ -121,12 +121,13 @@ export function HomeChromeDrawer({
   const insets = useSafeAreaInsets();
   const panelWidth = useHomeDrawerWidth();
   const reduceMotion = useReduceMotionEnabled();
-  const presented = open || pulling;
-  const [mounted, setMounted] = useState(presented);
-  if (presented && !mounted) setMounted(true);
+  const presentation = open ? 'open' : pulling ? 'preview' : null;
+  const [mountedAs, setMountedAs] = useState(presentation);
+  if (presentation && presentation !== mountedAs) setMountedAs(presentation);
+  const mounted = mountedAs !== null;
   const panelReady = useRef(false);
-  const presentedRef = useRef(presented);
-  presentedRef.current = presented;
+  const presentedRef = useRef(presentation);
+  presentedRef.current = presentation;
   const openRef = useRef(open);
   openRef.current = open;
   const localProgress = useSharedValue(0);
@@ -138,7 +139,7 @@ export function HomeChromeDrawer({
 
   const finishClose = useCallback(() => {
     if (presentedRef.current) return;
-    setMounted(false);
+    setMountedAs(null);
   }, []);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
@@ -480,6 +481,8 @@ export function HomeChromeDrawer({
       </GestureDetector>
     </View>
   );
+
+  if (Platform.OS === 'android' && mountedAs === 'preview') return overlay;
 
   const content = (
     <GestureHandlerRootView style={styles.overlayHost}>
