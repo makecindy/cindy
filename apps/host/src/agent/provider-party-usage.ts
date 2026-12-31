@@ -30,16 +30,16 @@ export function createHostProviderPartyUsage(options: {
     clock = entry.at;
     store.record(...entry.usage);
   }
-  function open(file: string): ProviderPartyUsageStore {
-    if (current?.key === keyOf(file)) return current.store;
+  function open(file: string, key = keyOf(file)): ProviderPartyUsageStore {
+    if (current?.key === key) return current.store;
     const store = createProviderPartyUsageStore(file, {
       now: () => clock,
       transactionCheck() {
-        if (options.isProfileHeld() || file !== usageFile()) throwIpcError('PRECONDITION_FAILED', 'Provider usage cannot be saved now');
+        if (options.isProfileHeld() || key !== keyOf(usageFile())) throwIpcError('PRECONDITION_FAILED', 'Provider usage cannot be saved now');
       },
     });
     for (const entry of unsaved) if (entry.file === file) add(store, entry);
-    current = options.isProfileHeld() ? null : { key: keyOf(file), store };
+    current = options.isProfileHeld() ? null : { key, store };
     return store;
   }
 

@@ -197,3 +197,150 @@ test('a file that cannot be read is refused and left as it is, and new usage is 
   await usage.flush();
   assert.deepEqual(saved().devices, [['laptop', 30]]);
 });
+
+const DAMAGED: Array<[name: string, body: string]> = [
+  ['empty', ''],
+  ['cut off', '{"version":1,"rows":[{"day":"2027-01-01","providerId":"provider-a"'],
+  ['null', 'null'],
+  ['another version', '{"version":99,"rows":[]}'],
+  ['rows that are not a list', '{"version":1,"rows":{"a":1}}'],
+];
+const damagedFile = () => `${usageFile()}.damaged`;
+const damage = (body: string) => {
+  fs.mkdirSync(path.dirname(usageFile()), { recursive: true });
+  fs.writeFileSync(usageFile(), body);
+};
+
+for (const [name, body] of DAMAGED) {
+  test(`a damaged file (${name}) is set aside before the first save, and counting goes on`, async t => {
+    const usage = setup(t).open();
+    damage(body);
+    assert.equal(counted(usage), 0);
+    await usage.flush();
+    assert.deepEqual([fs.readFileSync(usageFile(), 'utf8'), fs.existsSync(damagedFile())], [body, false]);
+    usage.recordDevice('laptop', usageOf(30));
+    await usage.flush();
+    assert.equal(fs.readFileSync(damagedFile(), 'utf8'), body);
+    assert.deepEqual([counted(usage), saved().devices], [30, [['laptop', 30]]]);
+    usage.recordDevice('laptop', usageOf(4));
+    await usage.flush();
+    assert.equal(fs.readFileSync(damagedFile(), 'utf8'), body, 'a sound file is never set aside');
+    assert.deepEqual([counted(usage), saved().devices], [34, [['laptop', 34]]]);
+  });
+}
+
+test('only the latest damaged file is kept', async t => {
+  const f = setup(t);
+  for (const body of ['first', 'second']) {
+    damage(body);
+    const usage = f.open();
+    usage.recordDevice('laptop', usageOf(30));
+    await usage.flush();
+    assert.equal(fs.readFileSync(damagedFile(), 'utf8'), body);
+  }
+  assert.deepEqual(fs.readdirSync(path.dirname(usageFile())).filter(file => file.startsWith('provider-usage')).sort(),
+    ['provider-usage-by-party.json', 'provider-usage-by-party.json.damaged']);
+});
+
+test('a damaged file is left alone while the desktop holds the profile or once another account signs in', async t => {
+  const f = setup(t);
+  const usage = f.open();
+  damage('damaged');
+  const fileOfA = usageFile();
+  f.hold();
+  usage.recordDevice('laptop', usageOf(30));
+  await usage.flush();
+  assert.equal(counted(usage), 30);
+  assert.deepEqual([fs.readFileSync(fileOfA, 'utf8'), fs.existsSync(`${fileOfA}.damaged`)], ['damaged', false]);
+  f.release();
+  f.signIn('account-b');
+  await usage.flush();
+  assert.deepEqual([fs.readFileSync(fileOfA, 'utf8'), fs.existsSync(`${fileOfA}.damaged`)], ['damaged', false]);
+  f.signIn('account-a');
+  await usage.flush();
+  assert.deepEqual([fs.readFileSync(`${fileOfA}.damaged`, 'utf8'), saved().devices], ['damaged', [['laptop', 30]]]);
+});
+
+test('a hold that starts at any moment of a save never moves the damaged file afterwards', async t => {
+  const f = setup(t);
+  let checks = 0;
+  let keptInPlace = 0;
+  for (let holdAt = 1; holdAt <= checks + 1; holdAt++) {
+    damage('damaged');
+    fs.rmSync(damagedFile(), { force: true });
+    const usage = f.open();
+    usage.recordDevice('laptop', usageOf(30));
+    let movedAtHold: boolean | null = null;
+    checks = 0;
+    f.onHoldCheck(() => {
+      if (++checks !== holdAt) return;
+      movedAtHold = fs.existsSync(damagedFile());
+      f.hold();
+    });
+    await usage.flush();
+    f.onHoldCheck(() => {});
+    assert.equal(fs.existsSync(damagedFile()), movedAtHold ?? true, `hold at check ${holdAt}`);
+    if (movedAtHold === false) keptInPlace += 1;
+    f.release();
+    await usage.flush();
+    assert.deepEqual([fs.readFileSync(damagedFile(), 'utf8'), saved().devices], ['damaged', [['laptop', 30]]]);
+  }
+  assert.ok(keptInPlace >= 2, `${keptInPlace}`);
+});
+
+test('a damaged file that cannot be set aside is not overwritten, and the next save tries again', async t => {
+  const usage = setup(t).open();
+  damage('damaged');
+  fs.mkdirSync(path.join(damagedFile(), 'in-the-way'), { recursive: true });
+  usage.recordDevice('laptop', usageOf(30));
+  await usage.flush();
+  assert.equal(fs.readFileSync(usageFile(), 'utf8'), 'damaged');
+  assert.equal(counted(usage), 30);
+  fs.rmSync(damagedFile(), { recursive: true });
+  usage.recordDevice('laptop', usageOf(4));
+  await usage.flush();
+  assert.deepEqual([fs.readFileSync(damagedFile(), 'utf8'), saved().devices], ['damaged', [['laptop', 34]]]);
+});
+
+test('a damaged file that is removed by hand does not stop saving', async t => {
+  const usage = setup(t).open();
+  damage('damaged');
+  assert.equal(counted(usage), 0);
+  fs.rmSync(usageFile());
+  for (const tokens of [30, 4]) {
+    usage.recordDevice('laptop', usageOf(tokens));
+    await usage.flush();
+  }
+  assert.deepEqual([fs.existsSync(damagedFile()), saved().devices], [false, [['laptop', 34]]]);
+});
+
+test('what the desktop saved is kept when it takes and returns the profile in the middle of a save', async t => {
+  const f = setup(t);
+  let checks = 0;
+  for (let at = 1; at <= checks + 1; at++) {
+    const usage = f.open();
+    usage.recordDevice('laptop', usageOf(30));
+    checks = 0;
+    let taken = false;
+    f.onHoldCheck(() => {
+      if (++checks !== at) return;
+      taken = true;
+      f.hold();
+      const existing = saved();
+      fs.mkdirSync(path.dirname(usageFile()), { recursive: true });
+      const day = new Date();
+      const row = (party: string, deviceId: string | null, inputTokens: number) => ({
+        day: `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`,
+        providerId: PROVIDER, party, deviceId, memberKey: 'local', kind: 'pi', ...sample(inputTokens), lastAt: day.getTime(),
+      });
+      fs.writeFileSync(usageFile(), JSON.stringify({ version: 1, rows: [row('local', null, 100), ...existing.devices.map(([id, n]) => row('device', id as string, n as number))] }));
+      f.release();
+    });
+    await usage.flush();
+    f.onHoldCheck(() => {});
+    await usage.flush();
+    assert.equal(counted(usage), taken ? 130 : 30, `taken at check ${at}`);
+    assert.deepEqual(saved(), { local: taken ? 100 : 0, devices: [['laptop', 30]] }, `taken at check ${at}`);
+    fs.rmSync(usageFile());
+  }
+});
