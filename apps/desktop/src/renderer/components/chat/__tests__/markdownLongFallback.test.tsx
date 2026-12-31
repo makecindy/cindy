@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
 import { _clearSmartResolveCache } from '@/lib/localPathResolver';
+import { toast } from '@/lib/toast';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from '../FilePreviewLightboxHost';
@@ -131,4 +132,31 @@ it.each([
   fireEvent.click(screen.getByRole('link', { name: 'guide' }));
   expect((await screen.findByText('/repo/docs/guide.md')).getAttribute('data-fragment')).toBe(fragment);
   expect(calls).toEqual([`docs/guide.md#${fragment}`, 'docs/guide.md']);
+});
+
+
+it.each([false, true])('bounds missing long-chain lookups during streaming=%s', async (streaming) => {
+  const calls: string[] = [];
+  const missing = (href: string) => {
+    calls.push(href);
+    return { status: 'none', candidates: [] };
+  };
+  vi.stubGlobal('electronAPI', {
+    resolvePathBatch: async ({ hrefs }: { hrefs: string[] }) => Object.fromEntries(hrefs.map(href => [href, missing(href)])),
+    resolvePath: async ({ href }: { href: string }) => missing(href),
+  });
+  const notify = vi.spyOn(toast, 'error').mockImplementation(() => 'error');
+  const href = 'a.md#'.repeat(514) + 'intro';
+  const rendered = render(<MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content={`[missing](${href})`} workingDir="/repo" isStreaming={streaming}
+  /></Tooltip.Provider></MemoryRouter>);
+  if (streaming) fireEvent.click(screen.getByRole('link', { name: 'missing' }));
+  await waitFor(() => expect(calls).toHaveLength(513));
+  await act(async () => {});
+  expect(new Set(calls).size).toBe(513);
+  if (streaming) expect(notify).toHaveBeenCalledOnce();
+  rendered.unmount();
+  await act(async () => {});
+  expect(calls).toHaveLength(513);
+  notify.mockRestore();
 });

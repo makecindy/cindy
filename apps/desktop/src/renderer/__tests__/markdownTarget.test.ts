@@ -6,6 +6,7 @@ import {
   isAmbiguousPathShape,
   classifyMarkdownLinkTarget,
   looksLikeBareFileReference,
+  markdownDocumentFallbacks,
   splitLocalLineSuffix,
 } from '../lib/markdownTarget';
 
@@ -78,27 +79,49 @@ describe('looksLikeBareFileReference', () => {
 });
 
 describe('classifyMarkdownLinkTarget', () => {
+  it('does not decode each fragment suffix while classifying a link', () => {
+    const decode = vi.spyOn(globalThis, 'decodeURIComponent');
+    try {
+      classifyMarkdownLinkTarget('a.md#'.repeat(12) + 'intro');
+      expect(decode.mock.calls.length).toBeLessThan(3);
+    } finally {
+      decode.mockRestore();
+    }
+  });
+
+  it('limits candidate count and total generated path length', () => {
+    const countLimited = [...markdownDocumentFallbacks('a.md#'.repeat(514) + 'intro')];
+    expect(countLimited).toHaveLength(512);
+    const budgetLimited = [...markdownDocumentFallbacks('x'.repeat(4096) + 'a.md#'.repeat(512) + 'intro')];
+    expect(budgetLimited.length).toBeLessThan(512);
+    expect(budgetLimited.reduce((total, candidate) => total + candidate.href.length, 0)).toBeLessThanOrEqual(2 * 1024 * 1024);
+  });
+
   it.each(['docs/guide.md#intro', 'docs%2Fguide.md#intro', 'docs%5Cguide.md#intro'])(
     'does not match a directory-qualified fallback to an unrelated attachment: %s', (href) => {
-      expect(classifyMarkdownLinkTarget(href, [{ name: 'guide.md', path: '/repo/archive/guide.md' }]))
-        .toMatchObject({ kind: 'local-candidate', documentFallbacks: [{ knownPath: null }] });
+      const files = [{ name: 'guide.md', path: '/repo/archive/guide.md' }];
+      expect(classifyMarkdownLinkTarget(href, files)).toMatchObject({ kind: 'local-candidate', documentFallbacks: { files } });
+      expect([...markdownDocumentFallbacks(href, files)]).toMatchObject([{ knownPath: null }]);
     },
   );
 
   it('retains unique bare-name attachment matching and rejects ambiguity', () => {
     const attachment = { name: 'guide.md', path: '/repo/archive/guide.md' };
-    expect(classifyMarkdownLinkTarget('guide.md#intro', [attachment]))
-      .toMatchObject({ documentFallbacks: [{ knownPath: attachment.path }] });
-    expect(classifyMarkdownLinkTarget('guide.md#intro', [attachment, { name: 'guide.md', path: '/repo/other/guide.md' }]))
-      .toMatchObject({ documentFallbacks: [{ knownPath: null }] });
+    expect([...markdownDocumentFallbacks('guide.md#intro', [attachment])])
+      .toMatchObject([{ knownPath: attachment.path }]);
+    expect([...markdownDocumentFallbacks('guide.md#intro', [attachment, { name: 'guide.md', path: '/repo/other/guide.md' }])])
+      .toMatchObject([{ knownPath: null }]);
   });
 
   it('offers a document fallback only for an explicit Markdown fragment', () => {
     expect(classifyMarkdownLinkTarget('file:///work/guide%23v2.MD#标题')).toMatchObject({
       kind: 'local-candidate',
       href: 'file:///work/guide%23v2.MD#标题',
-      documentFallbacks: [{ href: 'file:///work/guide%23v2.MD', fragment: '标题', knownPath: null }],
+      documentFallbacks: {},
     });
+    expect([...markdownDocumentFallbacks('file:///work/guide%23v2.MD#标题')]).toMatchObject([
+      { href: 'file:///work/guide%23v2.MD', knownPath: null },
+    ]);
     for (const href of [
       '#标题', 'https://example.org/guide.md#intro', 'docs/guide.pdf#intro', 'docs/guide#v2.md',
       'docs/guide.md%23draft', 'xdt-file:///work/guide.md%23draft', 'docs/guide.md#L12C3',

@@ -104,6 +104,8 @@ import {
   classifyInlineCodeTarget,
   classifyMarkdownLinkTarget,
   decideRemoteLit,
+  decodeMarkdownFragment,
+  markdownDocumentFallbacks,
   looksLikeBareFileReference,
   splitLocalLineSuffix,
   type MarkdownLocalKind,
@@ -1115,10 +1117,17 @@ function* localLinkLookups(
 ): Generator<string, { result: SmartResolveResult; fragment?: string }, SmartResolveResult> {
   let result = yield target.href;
   if (result.status !== 'none') return { result };
-  for (const { href, fragment, knownPath } of target.documentFallbacks ?? []) {
-    if (knownPath) return { result: { status: 'unique', absPath: knownPath, kind: 'file' }, fragment };
-    result = yield href;
-    if (result.status === 'unique' && result.kind !== 'directory') return { result, fragment };
+  if (target.documentFallbacks) {
+    for (const { href, fragmentStart, knownPath } of markdownDocumentFallbacks(target.href, target.documentFallbacks.files)) {
+      if (knownPath) return {
+        result: { status: 'unique', absPath: knownPath, kind: 'file' },
+        fragment: decodeMarkdownFragment(target.href, fragmentStart),
+      };
+      result = yield href;
+      if (result.status === 'unique' && result.kind !== 'directory') {
+        return { result, fragment: decodeMarkdownFragment(target.href, fragmentStart) };
+      }
+    }
   }
   return { result };
 }
