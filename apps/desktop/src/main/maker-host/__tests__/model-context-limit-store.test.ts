@@ -27,6 +27,7 @@ vi.mock('../../appSessionState.js', () => ({
 
 import {
   __testing,
+  clearRemoteModelContextPrefs,
   isModelContextLimitCustomized,
   modelContextLimitKey,
   readModelContextLimit,
@@ -51,7 +52,7 @@ function writeRawPrefs(value: unknown): void {
 }
 
 describe('model context limit store', () => {
-  it('shares one supplier/model policy across harnesses and resets to 90 without reviving old globals', async () => {
+  it('shares one supplier/model policy across harnesses and resets to engine native (null) without reviving old globals', async () => {
     const targets = [{ providerId: 'openai', modelId: 'gpt' }];
     const routes = [
       ['codex', 'gpt'], ['pi', 'gpt'], ['claude-code', 'chatgpt/gpt'],
@@ -60,7 +61,7 @@ describe('model context limit store', () => {
     fs.writeFileSync(path.join(path.dirname(PREFS), 'pi-compaction-settings.json'), JSON.stringify({ piAutoCompactPct: 85 }));
     writeRawPrefs({ limits: { 'codex:openai:gpt': 272_000 } });
     for (const [agent, model] of routes)
-      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBe(90);
+      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBeNull();
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
     await writeModelCompactionWithRefresh(targets, 80, async () => {}, async () => {});
     __testing.invalidate();
@@ -73,7 +74,7 @@ describe('model context limit store', () => {
     expect(readModelCompactionPct('openai', 'gpt')).toBe(80);
     await writeModelCompactionWithRefresh(targets, null, async () => {}, async () => {});
     for (const [agent, model] of routes)
-      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBe(90);
+      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBeNull();
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
     expect(readModelContextLimit('codex', 'openai', 'gpt')).toBe(272_000);
   });
@@ -91,18 +92,20 @@ describe('model context limit store', () => {
     expect(readModelCompactionPct('openai', 'other')).toBe(73);
   });
 
-  it('treats the default ratio as no override', async () => {
+  it('persists explicit 90% as a custom override and clears only on null', async () => {
     const targets = [{ providerId: 'openai', modelId: 'gpt' }];
     await writeModelCompactionWithRefresh(targets, 73, async () => {}, async () => {});
     expect(readModelCompactionPct('openai', 'gpt')).toBe(73);
     await writeModelCompactionWithRefresh(targets, 90, async () => {}, async () => {});
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(90);
+    await writeModelCompactionWithRefresh(targets, null, async () => {}, async () => {});
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
     const stored = fs.existsSync(PREFS)
       ? JSON.parse(fs.readFileSync(PREFS, 'utf8')).compactionPcts
       : undefined;
     expect(stored?.['["openai","gpt"]']).toBeUndefined();
     writeRawPrefs({ limits: {}, compactionPcts: { '["openai","gpt"]': 90 } });
-    expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(90);
   });
 
   beforeEach(() => {
@@ -358,6 +361,40 @@ describe('atomic context edits', () => {
     writeModelContextLimits(targets, null);
     expect(Object.keys(readModelContextLimits())).toHaveLength(1);
     expect(readModelContextLimit('pi', 'other', 'gpt-6')).toBe(200_000);
+  });
+
+  it('isolates remote-scoped shared provider limits and compaction from local prefs and clears per share', async () => {
+    resetModelContextLimits();
+    writeModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 400_000);
+    writeModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 1_000_000, 'share:alpha');
+    writeModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 700_000, 'share:beta');
+    await writeModelCompactionWithRefresh(
+      [{ providerId: 'anthropic', modelId: 'claude-opus-4-7', agentDeviceId: 'share:alpha' }],
+      85,
+      async () => {},
+      async () => {},
+    );
+    await writeModelCompactionWithRefresh(
+      [{ providerId: 'anthropic', modelId: 'claude-opus-4-7', agentDeviceId: 'share:beta' }],
+      75,
+      async () => {},
+      async () => {},
+    );
+
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7')).toBe(400_000);
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 'share:alpha')).toBe(1_000_000);
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 'share:beta')).toBe(700_000);
+    expect(readModelContextLimits()).toEqual({ 'claude-code:anthropic:claude-opus-4-7': 400_000 });
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7')).toBeNull();
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7', 'share:alpha')).toBe(85);
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7', 'share:beta')).toBe(75);
+
+    clearRemoteModelContextPrefs('share:alpha');
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 'share:alpha')).toBeNull();
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7', 'share:alpha')).toBeNull();
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7', 'share:beta')).toBe(700_000);
+    expect(readModelCompactionPct('anthropic', 'claude-opus-4-7', 'share:beta')).toBe(75);
+    expect(readModelContextLimit('claude-code', 'anthropic', 'claude-opus-4-7')).toBe(400_000);
   });
 });
 

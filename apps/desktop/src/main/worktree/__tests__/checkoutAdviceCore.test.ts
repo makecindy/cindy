@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { slowProject } from '../checkoutAdviceCore.js';
+import { detectCwdReply, slowProject } from '../checkoutAdviceCore.js';
 import type { WorktreeMeta } from '../types.js';
 
 describe('ordinary project recommendations', () => {
@@ -15,4 +15,10 @@ describe('ordinary project recommendations', () => {
       entry(10, 100_000, { ephemeral: true }), entry(11, 60_000, { ownerStamp: { dataOwnerId: 'b' } })], '/repo', 'a')).toBe(false);
     expect(slowProject([entry(1, 33_000)], '/elsewhere', 'a')).toBe(false);
   });
+});
+
+it('keeps the internal ownership reason out of directory replies', () => {
+  const directory = { isGitRepo: false, isInsideWorktree: false, gitInstalled: true };
+  expect(detectCwdReply({ ...directory, dubiousOwnership: true })).toEqual(directory);
+  expect(detectCwdReply(directory)).toEqual(directory);
 });

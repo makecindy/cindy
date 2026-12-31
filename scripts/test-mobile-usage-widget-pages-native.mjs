@@ -44,6 +44,17 @@ func walk(_ rows: [WidgetSource], capacity: Int) -> [[String]] {
   return pages
 }
 
+func store(_ automatic: String) -> WidgetStore {
+  let json = #"{"version":2,"autoDeviceId":"laptop",\#(automatic)"computers":[{"id":"laptop","name":"Laptop"}],"states":{"studio":{"kind":"snapshot","receivedAtMs":1,"deviceName":"Studio","snapshot":{"version":1,"generatedAtMs":1,"locale":"en","moneySymbol":"$","sources":[],"usage":{"scope":"all","days":[],"daily":[]},"strings":{}}}}}"#
+  return try! JSONDecoder().decode(WidgetStore.self, from: Data(json.utf8))
+}
+let settled = store(#""automatic":{"deviceId":"laptop","checkedOn":"2026-12-23","behindDays":0},"#)
+let borrowed = store(#""automatic":{"deviceId":"studio","checkedOn":"2026-12-23","behindDays":0},"#)
+let unsettled = store("")
+check(settled.automaticName == "Laptop" && settled.automaticStandsInFor == nil, "the usual computer is shown on its own")
+check(borrowed.automaticName == "Laptop" && borrowed.automaticStandsInFor == "Studio", "a stand-in names the offline computer it covers for")
+check(unsettled.automaticName == "Laptop" && unsettled.automaticStandsInFor == nil, "data saved by an older app still names its computer")
+
 let gpt = (1...8).map { (id: "c\($0)", name: "GPT-\($0)", value: 20 + $0 * 4) }
 let claude = [(id: "k1", name: "Claude A", value: 61), (id: "k2", name: "Claude B", value: 73)]
 let many = state(

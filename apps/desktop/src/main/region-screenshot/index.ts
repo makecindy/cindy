@@ -3,7 +3,6 @@ import {
   clipboard,
   desktopCapturer,
   dialog,
-  globalShortcut,
   ipcMain,
   screen,
   shell,
@@ -16,14 +15,8 @@ import { measureTraceOperation } from '../performance-trace/measure';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState';
 import { t } from '../i18n.desktop';
 import type { SupportedLocale } from '../../shared/locale';
-import {
-  getAppShortcutStore,
-  setGlobalShortcutRegistrationFailures,
-  subscribeAppShortcutRecording,
-} from '../app-shortcuts';
 import { enumerateDesktopSources } from '../remote-desktop/captureSource';
 import { MAC_SCREEN_RECORDING_SETTINGS_URL } from '../computer-permission-guide/request';
-import { comboToElectronAccelerator } from '../../shared/appShortcuts';
 import {
   isRegionScreenshotAiAction,
   REGION_SCREENSHOT_CHANNEL as C,
@@ -31,7 +24,11 @@ import {
   type RegionScreenshotAction,
   type RegionScreenshotComposeTarget,
 } from '../../shared/regionScreenshot';
-import { handOffScreenshotToTask, registerScreenshotComposeIpc } from './compose';
+import {
+  focusMainWindowForScreenshotHandoff,
+  handOffScreenshotToTask,
+  registerScreenshotComposeIpc,
+} from './compose';
 import { OverlayPool } from './overlays';
 import { ScreenshotEditor } from './editor';
 import { RecordingPreview } from './recordingPreview';
@@ -47,21 +44,20 @@ import { REGION_CAPTURE_CHANNEL as LIVE } from '../../shared/regionCapture';
 import { registerRecordingAudioIpc } from './recordingAudio';
 
 const log = createLogger('region-screenshot');
-const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
-const SHORTCUT_ID = 'region-screenshot' as const;
 const CAPTURE_TIMEOUT_MS = 5000;
 
 let initialized = false;
-let registeredAccelerator: string | null = null;
-let recording = false;
 let starting = false;
 let active: RegionScreenshotSession | null = null;
 const pool = new OverlayPool();
 const recordingPreview = new RecordingPreview();
-const editor = new ScreenshotEditor((result) => {
-  lastRegions.set(result.display.id, result.selection);
-  void runAction(result);
-});
+const editor = new ScreenshotEditor(
+  (result) => {
+    lastRegions.set(result.display.id, result.selection);
+    void runAction(result);
+  },
+  (action, ownerScope, composerTarget) => prepareMainWindowFocus(action, ownerScope, composerTarget),
+);
 const lastRegions = new Map<number, RegionRect>();
 const disposers: Array<() => void> = [];
 
@@ -81,13 +77,6 @@ export function initRegionScreenshot(): void {
   pool.setGoneHandler((overlay) => {
     if (active?.owns(overlay)) active.close();
   });
-  disposers.push(getAppShortcutStore().subscribe(syncShortcut));
-  disposers.push(
-    subscribeAppShortcutRecording((isRecording) => {
-      recording = isRecording;
-      syncShortcut();
-    }),
-  );
   const onDisplaysChanged = () => {
     active?.close();
     pool.reset();
@@ -103,55 +92,15 @@ export function initRegionScreenshot(): void {
     screen.removeListener('display-removed', onDisplaysChanged);
     screen.removeListener('display-metrics-changed', onMetricsChanged);
   });
-  syncShortcut();
 }
 
 export function stopRegionScreenshot(): void {
   for (const dispose of disposers.splice(0)) dispose();
-  if (registeredAccelerator) globalShortcut.unregister(registeredAccelerator);
-  registeredAccelerator = null;
   active?.close();
   pool.destroyAll();
   editor.dispose();
   recordingPreview.dispose();
   closeAllPins();
-}
-
-function desiredAccelerator(): string | null {
-  const combo = getAppShortcutStore().getEffectiveCombos(SHORTCUT_ID)[0];
-  return combo ? comboToElectronAccelerator(combo, process.platform) : null;
-}
-
-function syncShortcut(): void {
-  if (!initialized) return;
-  if (DISABLE_GLOBAL_SHORTCUTS) {
-    setGlobalShortcutRegistrationFailures([]);
-    return;
-  }
-  const desired = recording ? null : desiredAccelerator();
-  if (desired === registeredAccelerator) return;
-  if (registeredAccelerator) globalShortcut.unregister(registeredAccelerator);
-  registeredAccelerator = null;
-  if (recording) return;
-  if (!desired) {
-    setGlobalShortcutRegistrationFailures([]);
-    return;
-  }
-  let ok = false;
-  try {
-    ok = globalShortcut.register(desired, () => {
-      void startRegionScreenshot();
-    });
-  } catch (error) {
-    log.warn('screenshot shortcut registration threw', { accelerator: desired, error });
-  }
-  if (ok) {
-    registeredAccelerator = desired;
-    setGlobalShortcutRegistrationFailures([]);
-  } else {
-    log.warn('screenshot shortcut is unavailable', { accelerator: desired });
-    setGlobalShortcutRegistrationFailures([SHORTCUT_ID]);
-  }
 }
 
 function registerIpc(): void {
@@ -173,6 +122,9 @@ function registerIpc(): void {
   );
   ipcMain.on(C.FOCUSED, (event, token: unknown) =>
     active?.focused(event.sender, event.senderFrame, token),
+  );
+  ipcMain.handle(C.CROSS_DISPLAY, (event, token: unknown, update: unknown) =>
+    active?.crossDisplay(event.sender, event.senderFrame, token, update) ?? false,
   );
   ipcMain.on(C.SELECTION_START, (event, token: unknown) =>
     active?.selectionStarted(event.sender, event.senderFrame, token),
@@ -210,7 +162,7 @@ function startFromComposer(target: RegionScreenshotComposeTarget): boolean {
   return true;
 }
 
-async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarget | null = null): Promise<void> {
+export async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarget | null = null): Promise<void> {
   if (isAppSessionBoundaryPending()) return;
   const ownerScope = activeOwnerScopeKey();
   if (active || starting) return;
@@ -278,9 +230,12 @@ async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarg
       }),
       openEditor: (image, display, selection) => editor.open(image, display, selection, ownerScope, composerTarget),
       openRecording: (bytes, format, display) => recordingPreview.open(bytes, format, display, ownerScope),
+      onBeforeResultClose: (action) => prepareMainWindowFocus(action, ownerScope, composerTarget),
       onResult: (value) => {
         result = value;
-        lastRegions.set(value.display.id, value.selection);
+        const { display, selection } = value;
+        if (selection.x >= 0 && selection.y >= 0 && selection.x + selection.width <= display.bounds.width
+          && selection.y + selection.height <= display.bounds.height) lastRegions.set(display.id, selection);
         void runAction({ ...value, ownerScope, composerTarget });
       },
       onClosed: () => {
@@ -318,8 +273,21 @@ async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarg
   }
 }
 
+function handsOffToMainWindow(action: RegionScreenshotAction | null, composerTarget: RegionScreenshotComposeTarget | null): boolean {
+  return isRegionScreenshotAiAction(action) || (action === 'copy' && !!composerTarget);
+}
+
+function prepareMainWindowFocus(
+  action: RegionScreenshotAction,
+  ownerScope: string,
+  composerTarget: RegionScreenshotComposeTarget | null,
+): void {
+  if (!handsOffToMainWindow(action, composerTarget)) return;
+  focusMainWindowForScreenshotHandoff(ownerScope);
+}
+
 function takesFocus(action: RegionScreenshotAction | null, composerTarget: RegionScreenshotComposeTarget | null): boolean {
-  return action === 'save' || isRegionScreenshotAiAction(action) || (action === 'copy' && !!composerTarget);
+  return action === 'save' || handsOffToMainWindow(action, composerTarget);
 }
 
 async function runAction({ action, image, display, selection, ownerScope, translationLanguage, composerTarget }: RegionScreenshotResult) {

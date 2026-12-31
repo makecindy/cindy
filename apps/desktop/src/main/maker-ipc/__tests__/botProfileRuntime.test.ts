@@ -91,6 +91,30 @@ describe('Bot Profile runtime prompt', () => {
     expect(prompt).not.toContain('delegate_to_bot');
   });
 
+  it('resolves an ambiguous task continuation instead of opening a new task', () => {
+    const prompt = buildBotCapabilityContextPrompt();
+    expect(prompt).toContain('Before opening a task for a continuation or follow-up, if the target is unclear, first look up visible candidates (`list_tasks`, `list_sessions`) and, if still unsure, confirm with the user which task; never create a new task on your own.');
+  });
+
+  it('continues an explicitly identified existing task without extra confirmation', () => {
+    const prompt = buildBotCapabilityContextPrompt();
+    expect(prompt).toContain('Continue an explicitly identified existing task with `target_session_id`');
+    expect(prompt).toContain('neither explicit case needs extra confirmation');
+  });
+
+  it('opens a new task only for an explicit new-task request without extra confirmation', () => {
+    const prompt = buildBotCapabilityContextPrompt();
+    expect(prompt).toContain('omit it only for an explicit new-task request');
+    expect(prompt).toContain('neither explicit case needs extra confirmation');
+  });
+
+  it('describes creation results from the receipt and never promises a missing link or unconfirmed return', () => {
+    const prompt = buildBotCapabilityContextPrompt();
+    expect(prompt).toContain('After creating a task, describe it from the actual receipt: an independent task (it does not report back on its own), its returned project membership, any link it returns (`sessionUrl` or `task_link`), and where results go');
+    expect(prompt).toContain('never mention a link that was not returned');
+    expect(prompt).toContain('do not promise results back to this chat unless the task has confirmed it will send them');
+  });
+
   it('does not advertise helper discovery or delegation when the target cannot mount it', () => {
     const prompt = buildBotCapabilityContextPrompt({ helperAvailable: false });
     expect(prompt).toContain('Respect the memory switch');

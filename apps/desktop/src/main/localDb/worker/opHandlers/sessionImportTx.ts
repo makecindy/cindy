@@ -75,6 +75,15 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
       } else if (existing.status === 'deleted' && existing.hiddenAt === null) {
         throw Object.assign(new Error('import target was deleted by the user'), { code: 'PRECONDITION_FAILED' });
       }
+      if (r.replaceInterrupted === true) {
+        const identity = [required(r.source, 'record.source'), required(r.sourceSessionId, 'record.sourceSessionId'), sessionId];
+        db.prepare(`
+          DELETE FROM sessions WHERE hidden_at IS NOT NULL AND id IN (
+            SELECT session_id FROM session_imports
+            WHERE source = ? AND source_session_id = ? AND session_id != ? AND status = 'importing')
+        `).run(...identity);
+        db.prepare('DELETE FROM session_imports WHERE source = ? AND source_session_id = ? AND session_id != ?').run(...identity);
+      }
       db.prepare(`
         DELETE FROM session_imports
         WHERE source = ? AND source_session_id = ? AND session_id != ?
@@ -110,11 +119,13 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
     const prefix = required(body.clientIdPrefix, 'clientIdPrefix');
     const idPrefix = required(body.idPrefix, 'idPrefix');
     const rows = Array.isArray(body.rows) ? body.rows as Array<Record<string, unknown>> : [];
-    const upsert = db.prepare(`
+    const batchSize = 200;
+    const sqlPrefix = `
       INSERT INTO messages
         (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
-      VALUES
-        (@id, @clientId, @sessionId, @role, @content, @toolUseId, @agentMeta, @agentKind, @createdAt, NULL)
+      VALUES `;
+    const rowPlaceholder = '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)';
+    const sqlSuffix = `
       ON CONFLICT(session_id, client_id) DO UPDATE SET
         role = excluded.role,
         content = excluded.content,
@@ -137,23 +148,47 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
           messages.agent_meta IS NOT excluded.agent_meta OR
           messages.created_at IS NOT excluded.created_at
         )
-    `);
+    `;
     return db.transaction(() => {
       let changed = 0;
+      const batchParams: unknown[] = [];
+      let batchCount = 0;
+      let fullBatchStmt: Database.Statement | null = null;
+      const flush = () => {
+        if (batchCount === 0) return;
+        if (batchCount === batchSize) {
+          if (!fullBatchStmt) {
+            fullBatchStmt = db.prepare(
+              `${sqlPrefix}${Array.from({ length: batchSize }, () => rowPlaceholder).join(',')}${sqlSuffix}`,
+            );
+          }
+          changed += fullBatchStmt.run(...batchParams).changes;
+        } else {
+          const tailStmt = db.prepare(
+            `${sqlPrefix}${Array.from({ length: batchCount }, () => rowPlaceholder).join(',')}${sqlSuffix}`,
+          );
+          changed += tailStmt.run(...batchParams).changes;
+        }
+        batchParams.length = 0;
+        batchCount = 0;
+      };
       for (const row of rows) {
         const key = required(row.key, 'row.key');
-        changed += upsert.run({
-          id: `${idPrefix}${key}`,
-          clientId: `${prefix}${key}`,
+        batchParams.push(
+          `${idPrefix}${key}`,
+          `${prefix}${key}`,
           sessionId,
-          role: required(row.role, 'row.role'),
-          content: required(row.content, 'row.content'),
-          toolUseId: text(row.toolUseId),
-          agentMeta: text(row.agentMeta),
-          agentKind: text(row.agentKind),
-          createdAt: finite(row.createdAt, 'row.createdAt'),
-        }).changes;
+          required(row.role, 'row.role'),
+          required(row.content, 'row.content'),
+          text(row.toolUseId),
+          text(row.agentMeta),
+          text(row.agentKind),
+          finite(row.createdAt, 'row.createdAt'),
+        );
+        batchCount += 1;
+        if (batchCount === batchSize) flush();
       }
+      flush();
       if (changed > 0) invalidateList(sessionId);
       return { changed };
     })();
@@ -165,11 +200,19 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
     const status = body.status === 'action' ? 'action' : body.status === 'failed' ? 'failed' : 'ready';
     return db.transaction(() => {
       const patch = (body.sessionPatch ?? {}) as Record<string, unknown>;
+      if (patch.onlyIfHidden === true) {
+        const current = db.prepare('SELECT hidden_at AS hiddenAt FROM sessions WHERE id = ?').get(sessionId) as
+          { hiddenAt: number | null } | undefined;
+        if (!current || current.hiddenAt === null) return { ok: true };
+      }
       if ('sdkSessionId' in patch) {
         db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run(text(patch.sdkSessionId), sessionId);
       }
       if (typeof patch.workingDir === 'string') {
         db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(patch.workingDir, sessionId);
+      }
+      if (patch.workspaceKind === 'dialogue' || patch.workspaceKind === 'project') {
+        db.prepare('UPDATE sessions SET workspace_kind = ? WHERE id = ?').run(patch.workspaceKind, sessionId);
       }
       const marker = body.marker as Record<string, unknown> | undefined;
       if (marker) {
@@ -178,6 +221,14 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
           "INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
         ).run(required(marker.id, 'marker.id'), required(marker.clientId, 'marker.clientId'), sessionId,
           required(marker.content, 'marker.content'), createdAt, createdAt);
+      }
+      const source = text(body.source);
+      if (source) {
+        db.prepare(`
+          DELETE FROM session_imports WHERE session_id != ? AND source = ?
+            AND source_session_id = (SELECT source_session_id FROM session_imports WHERE session_id = ?)
+        `).run(sessionId, source, sessionId);
+        db.prepare('UPDATE session_imports SET source = ? WHERE session_id = ?').run(source, sessionId);
       }
       db.prepare('UPDATE session_imports SET mode = COALESCE(?, mode), status = ?, issue = ?, updated_at = ? WHERE session_id = ?')
         .run(body.mode === 'native' || body.mode === 'handoff' ? body.mode : null, status, text(body.issue), now, sessionId);

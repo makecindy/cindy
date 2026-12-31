@@ -114,4 +114,178 @@ describe('provider group lease reporter', () => {
     expect(send).not.toHaveBeenCalled();
     reporter.dispose();
   });
+
+  it('does not starve active lease heartbeats when unrelated notifications arrive', async () => {
+    const { reporter, running, send } = setup();
+    try {
+      running.add('s1');
+      reporter.notify('s1');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      for (let step = 0; step < 4; step++) {
+        await vi.advanceTimersByTimeAsync(45_000);
+        reporter.notify(`unrelated-local-${step}`);
+      }
+
+      expect(send.mock.calls.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      reporter.dispose();
+    }
+  });
+
+  it('retries a failed active lease report at the retry interval while tasks are running', async () => {
+    const { reporter, running, send } = setup();
+    try {
+      running.add('s1');
+      send.mockRejectedValueOnce(new Error('offline'));
+      reporter.notify('s1');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_RETRY_MS);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenLastCalledWith('mini', expect.any(Number), [
+        { sessionId: 's1', providerId: 'anthropic', memberKey: 'device:studio:a' },
+      ]);
+    } finally {
+      reporter.dispose();
+    }
+  });
+
+  it('retries a failed release for one owner at the retry interval while another owner still runs', async () => {
+    const { reporter, running, send } = setup();
+    try {
+      running.add('s1');
+      running.add('s3');
+      reporter.notify('s1');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(2);
+
+      running.delete('s1');
+      send.mockRejectedValueOnce(new Error('mini-offline'));
+      reporter.notify('s1');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(send).toHaveBeenLastCalledWith('mini', expect.any(Number), []);
+
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_RETRY_MS);
+      expect(send).toHaveBeenCalledTimes(4);
+      expect(send).toHaveBeenLastCalledWith('mini', expect.any(Number), []);
+    } finally {
+      reporter.dispose();
+    }
+  });
+
+  it('keeps retry backoff across unrelated notifications and immediately sends changed owner state', async () => {
+    const { reporter, running, send } = setup();
+    try {
+      running.add('s1');
+      send.mockRejectedValueOnce(new Error('offline'));
+      reporter.notify('s1');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      reporter.notify('unrelated-local');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_RETRY_MS - 3_000);
+      expect(send).toHaveBeenCalledTimes(2);
+
+      send.mockRejectedValueOnce(new Error('offline-again'));
+      running.add('s2');
+      reporter.notify('s2');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(3);
+
+      running.clear();
+      reporter.notify('s1');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(4);
+      expect(send).toHaveBeenLastCalledWith('mini', expect.any(Number), []);
+
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_RETRY_MS * 2);
+      expect(send).toHaveBeenCalledTimes(4);
+    } finally {
+      reporter.dispose();
+    }
+  });
+
+  it('ignores a late rejection from a superseded report so newer acknowledged state is preserved', async () => {
+    const { reporter, running, send } = setup();
+    let rejectFirst!: (error: Error) => void;
+    let settled = false;
+    try {
+      send.mockImplementationOnce(() => new Promise<undefined>((_resolve, reject) => {
+        rejectFirst = (error) => {
+          settled = true;
+          reject(error);
+        };
+      }));
+      running.add('s1');
+      reporter.notify('s1');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      running.clear();
+      reporter.notify('s1');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenLastCalledWith('mini', expect.any(Number), []);
+
+      rejectFirst(new Error('stale-timeout'));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_RETRY_MS * 2);
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      if (!settled) rejectFirst?.(new Error('cleanup'));
+      reporter.dispose();
+    }
+  });
+
+  it('keeps sequence numbers strictly increasing when the clock steps backward', async () => {
+    const bindings: Record<string, ProviderGroupBinding> = {
+      s1: { providerId: 'anthropic', memberKey: 'device:studio:a', groupDeviceId: 'mini', at: 1 },
+      s2: { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini', at: 1 },
+    };
+    const running = new Set<string>();
+    const send = vi.fn(async (_owner: string, _seq: number, _entries: unknown[]) => undefined);
+    let now = 10_000;
+    const reporter = createProviderGroupLeaseReporter({
+      listRemoteBindings: () => bindings,
+      isTurnRunning: (id) => running.has(id),
+      send,
+      now: () => now,
+      log: { warn: vi.fn() },
+    });
+    try {
+      running.add('s1');
+      reporter.notify('s1');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      now = 5_000;
+      running.add('s2');
+      reporter.notify('s2');
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+      const seqs = send.mock.calls.map((call) => call[1] as number);
+      expect(seqs).toHaveLength(2);
+      expect(seqs[1]).toBeGreaterThan(seqs[0]);
+    } finally {
+      reporter.dispose();
+    }
+  });
+
+  it('cancels pending retry timers on dispose', async () => {
+    const { reporter, running, send } = setup();
+    running.add('s1');
+    send.mockRejectedValueOnce(new Error('offline'));
+    reporter.notify('s1');
+    await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    reporter.dispose();
+    await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_LEASE_RETRY_MS * 2);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
 });

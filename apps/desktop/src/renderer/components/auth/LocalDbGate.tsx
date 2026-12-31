@@ -14,6 +14,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { LocalDbFatalScreen } from '@/components/error/LocalDbFatalScreen';
 import { GuestAdoptionPrompt, type GuestAdoptionView } from '@/components/auth/GuestAdoptionPrompt';
 import { BetaRecoveryStartup } from '@/components/beta-recovery/BetaRecoveryHistory';
+import { useOptionalConfirmDialog, type ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
+import { hasLocalRunningTask, promptRunningTaskInterruption } from '@/lib/accountLeaveNotice';
 import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
@@ -27,7 +29,7 @@ type GateDecision =
   | { phase: 'checking' }
   | { phase: 'ready' }
   | { phase: 'guest-adoption'; view: GuestAdoptionView }
-  | { phase: 'fatal'; code?: string; message?: string };
+  | { phase: 'fatal'; code?: string; message?: string; pendingRecovery?: boolean };
 
 const MAX_DECISION_RETRIES = 2;
 const DECISION_RETRY_DELAY_MS = 1_000;
@@ -48,6 +50,7 @@ export function LocalDbGate() {
   const { t } = useTranslation();
   const { dataOwnerId, dataOwnerGeneration, mode, logout, exitLocalMode, user } = useAuth();
   const { reportLocalDbGate } = useAppShellCover();
+  const confirmDialog = useOptionalConfirmDialog();
   const navigate = useNavigate();
   const [result, setResult] = useState<{
     dataOwnerId: string | null; generation: number; decision: GateDecision;
@@ -63,6 +66,7 @@ export function LocalDbGate() {
   const previousOwnerRef = useRef<{ id: string | null; generation: number } | null>(null);
   const guestAdoptionRequestRef = useRef<GuestAdoptionDecision | undefined>(undefined);
   const guestAdoptionRanRef = useRef(false);
+  const leavingFatalRef = useRef(false);
 
   useEffect(() => {
     if (!dataOwnerId || isDerivedWindow()) return undefined;
@@ -116,11 +120,12 @@ export function LocalDbGate() {
 
     (async () => {
      const attemptStartedAt = performance.now();
+     const recovery = recoveryRequestRef.current;
+     recoveryRequestRef.current = undefined;
+     const submittedGuestAdoption = isDerivedWindow() ? undefined : guestAdoptionRequestRef.current;
+     const guestAdoption = isDerivedWindow() ? GUEST_ADOPTION_OBSERVE : submittedGuestAdoption;
+     guestAdoptionRequestRef.current = undefined;
      try {
-      const recovery = recoveryRequestRef.current;
-      recoveryRequestRef.current = undefined;
-      const guestAdoption = guestAdoptionRequestRef.current ?? (isDerivedWindow() ? GUEST_ADOPTION_OBSERVE : undefined);
-      guestAdoptionRequestRef.current = undefined;
       const ready = await (guestAdoption
         ? window.electronAPI.localDb.ensureReady(ownerId, recovery, guestAdoption)
         : recovery
@@ -144,8 +149,23 @@ export function LocalDbGate() {
           setDecision({ phase: 'guest-adoption', view: { kind: 'failed' } });
           return;
         }
+        const hasPendingRecovery =
+          recovery !== undefined &&
+          recovery.dataOwnerId === ownerId &&
+          recovery.ownerGeneration === dataOwnerGeneration;
+        if (hasPendingRecovery && recoveryRequestRef.current === undefined) {
+          recoveryRequestRef.current = recovery;
+        }
+        if (submittedGuestAdoption !== undefined && guestAdoptionRequestRef.current === undefined) {
+          guestAdoptionRequestRef.current = submittedGuestAdoption;
+        }
         log.error('ensureReady failed', ready.error);
-        setDecision({ phase: 'fatal', code: ready.error.code, message: ready.error.message });
+        setDecision({
+          phase: 'fatal',
+          code: ready.error.code,
+          message: ready.error.message,
+          ...(hasPendingRecovery ? { pendingRecovery: true } : {}),
+        });
         return;
       }
 
@@ -197,6 +217,16 @@ export function LocalDbGate() {
       }
      } catch (err) {
        if (cancelled || runtimeCorrupted) return;
+       if (submittedGuestAdoption !== undefined && guestAdoptionRequestRef.current === undefined) {
+         guestAdoptionRequestRef.current = submittedGuestAdoption;
+       }
+       const hasPendingRecovery =
+         recovery !== undefined &&
+         recovery.dataOwnerId === ownerId &&
+         recovery.ownerGeneration === dataOwnerGeneration;
+       if (hasPendingRecovery && recoveryRequestRef.current === undefined) {
+         recoveryRequestRef.current = recovery;
+       }
        if (retryCountRef.current < MAX_DECISION_RETRIES) {
          retryCountRef.current += 1;
          log.warn(
@@ -207,7 +237,11 @@ export function LocalDbGate() {
          return;
        }
        log.error('local-db gate decision failed after retries', err);
-       setDecision({ phase: 'fatal', message: err instanceof Error ? err.message : String(err) });
+       setDecision({
+         phase: 'fatal',
+         message: err instanceof Error ? err.message : String(err),
+         ...(hasPendingRecovery ? { pendingRecovery: true } : {}),
+       });
      }
     })();
 
@@ -277,22 +311,53 @@ export function LocalDbGate() {
       <LocalDbFatalScreen
         code={decision.code}
         message={decision.message}
+        retryInPlace={decision.pendingRecovery}
         onRetry={() => {
-          recoveryRequestRef.current = decision.code === 'DB_RUNTIME_CORRUPT'
-            ? { dataOwnerId, ownerGeneration: dataOwnerGeneration } : undefined;
+          if (decision.code === 'DB_RUNTIME_CORRUPT') {
+            recoveryRequestRef.current = { dataOwnerId, ownerGeneration: dataOwnerGeneration };
+          } else if (
+            recoveryRequestRef.current &&
+            (recoveryRequestRef.current.dataOwnerId !== dataOwnerId ||
+              recoveryRequestRef.current.ownerGeneration !== dataOwnerGeneration)
+          ) {
+            recoveryRequestRef.current = undefined;
+          }
           retryCountRef.current = 0;
           setDecision({ phase: 'checking' });
           setRetryNonce((n) => n + 1);
         }}
         onBackToLogin={() => {
-          const leave = mode === 'local' ? exitLocalMode() : logout();
-          void leave.then(
-            () => navigate('/login', { replace: true }),
-            (err) => {
-              log.warn('failed to leave the current session from local-db fatal screen', err);
+          if (leavingFatalRef.current) return;
+          leavingFatalRef.current = true;
+          void (async () => {
+            try {
+              if (mode === 'local') {
+                let cancelled = false;
+                try {
+                  if (await hasLocalRunningTask()) {
+                    if (!confirmDialog) {
+                      cancelled = true;
+                    } else {
+                      const confirmLeave = (options: ConfirmOptions) =>
+                        confirmDialog.confirm({ ...options, blocking: true });
+                      cancelled = !(await promptRunningTaskInterruption(confirmLeave, t));
+                    }
+                  }
+                } catch (err) {
+                  log.warn('failed to check running tasks from local-db fatal screen', err);
+                }
+                if (cancelled) return;
+              }
+              try {
+                await (mode === 'local' ? exitLocalMode() : logout());
+              } catch (err) {
+                log.warn('failed to leave the current session from local-db fatal screen', err);
+              }
               navigate('/login', { replace: true });
-            },
-          );
+            } finally {
+              leavingFatalRef.current = false;
+            }
+          })();
         }}
       />
     );

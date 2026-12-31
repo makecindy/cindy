@@ -420,6 +420,11 @@ export async function setAgentIslandSoundSettings(next: AgentIslandSoundSettings
   return true;
 }
 
+export async function setAgentIslandSoundVolume(volume: number): Promise<boolean> {
+  const current = getAgentIslandSoundSettings();
+  return setAgentIslandSoundSettings({ ...current, volume });
+}
+
 export async function resetAgentIslandSoundSettings(): Promise<boolean> {
   const settings = cloneAgentIslandSoundSettings(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS);
   const applied = await applyAgentIslandSoundSettingsToMain(settings);
@@ -490,6 +495,7 @@ export function useAgentIslandSettings(): {
   displayTarget: AgentIslandDisplayTarget;
   displayOptions: AgentIslandDisplayOption[];
   setSoundEnabled: (next: boolean) => void;
+  setSoundVolume: (volume: number) => void;
   setSound: (event: AgentIslandSoundEvent, sound: AgentIslandSoundChoice) => void;
   resetSoundSettings: () => Promise<boolean>;
   setMascotSkin: (skin: AgentIslandMascotSkin) => void;
@@ -518,6 +524,10 @@ export function useAgentIslandSettings(): {
   const setSoundEnabled = useCallback((next: boolean) => {
     const current = getAgentIslandSoundSettings();
     void setAgentIslandSoundSettings({ ...current, enabled: next });
+  }, []);
+
+  const setSoundVolume = useCallback((volume: number) => {
+    void setAgentIslandSoundVolume(volume);
   }, []);
 
   const setSound = useCallback((event: AgentIslandSoundEvent, sound: AgentIslandSoundChoice) => {
@@ -635,6 +645,7 @@ export function useAgentIslandSettings(): {
     displayTarget,
     displayOptions,
     setSoundEnabled,
+    setSoundVolume,
     setSound,
     resetSoundSettings,
     setMascotSkin,

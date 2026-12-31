@@ -13,7 +13,7 @@ const hostRoutedEngine: PluginEngineChoice = {
   models: [],
   permissionModes: [{ id: 'default', displayName: 'Default' }],
   defaultPermissionMode: 'default',
-  hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok', 'xai'] },
+  hostModelRouting: { protocols: ['openai-responses'], providers: ['byok', 'xai'] },
   hostModelRoutingDeclared: true,
 };
 

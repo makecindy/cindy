@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { __testing as authTesting } from '@/auth/authOwnerGeneration';
 import type { HostExpandedCandidate, HostExpandedRoute } from '@/session/coldStartProjectionTypes';
 import * as phoneMemory from '@/session/draftModelMemory';
-import { mergedModelMemory, modelSourceOf, rememberModelChoice } from '@/session/mergedModelMemory';
+import { mergedModelMemory, modelSourceOf, rememberModelChoice, routeContainsModel } from '@/session/mergedModelMemory';
 import type { MobileModelMemoryAccessors } from '@/session/modelMemoryStore';
 import * as otherComputerMemory from '@/session/remoteAgentModelMemory';
 import { __resetForTest as resetSessionModelMemory, makeSessionModelMemory } from '@/session/sessionModelMemory';
@@ -156,4 +156,12 @@ it.each<[string, HostExpandedRoute | null, (string | undefined)[]]>([
   rememberModelChoice(modelSourceOf(home), route, memoryAt(onMac), { effort: 'high' });
   expect([home, work].map(effortOf)).toEqual(expected);
   expect(onMac().getFast('codex', 'home', 'gpt-6')).toBeUndefined();
+});
+
+it('checks whether a route contains the requested model before merging its memories', () => {
+  expect(routeContainsModel(routeOf([home, work]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6', agentDeviceId: null })).toBe(true);
+  expect(routeContainsModel(routeOf([home, work]), { agent: 'codex', providerId: 'spare', modelId: 'gpt-6', agentDeviceId: null })).toBe(false);
+  expect(routeContainsModel(routeOf([{ ...home, off: true }]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6', agentDeviceId: null })).toBe(false);
+  expect(routeContainsModel(routeOf([{ ...home, agentDeviceId: 'studio-mac' }]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6', agentDeviceId: null })).toBe(false);
+  expect(routeContainsModel(routeOf([{ ...home, agentDeviceId: 'studio-mac' }]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6', agentDeviceId: 'studio-mac' })).toBe(true);
 });

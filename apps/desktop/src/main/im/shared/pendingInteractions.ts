@@ -1,7 +1,7 @@
 import type { AskUserQuestionItem, InteractionDecision } from '@cindy/maker-core';
 import type { SharedPermission } from '../../maker-ipc/sharedPermission';
 import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
-import type { IMCardActionEvent } from '@cindy/im';
+import type { IMCardActionEvent, InteractiveCardSpec } from '@cindy/im';
 
 import {
   attributeImQuestion, buildAskNoAnswerDecision,
@@ -9,6 +9,8 @@ import {
   buildPlanDenyDecision,
   type SessionPermissionRequest,
 } from './interactionCardModel';
+
+export type PermissionCardContent = Pick<InteractiveCardSpec, 'title' | 'body' | 'verbatim'>;
 
 interface PendingEntry {
   sharedPermission?: SharedPermission;
@@ -18,7 +20,7 @@ interface PendingEntry {
   messageId: string;
   kind: InteractionDecision['kind'];
   permissionRequest?: SessionPermissionRequest;
-  permissionCard?: { title: string; body: string };
+  permissionCard?: PermissionCardContent;
   askQuestions?: AskUserQuestionItem[];
   askSelections?: Map<number, Set<number>>;
 }
@@ -33,7 +35,7 @@ export function registerPending(
     sharedPermission?: SharedPermission;
     owner?: symbol;
     permissionRequest?: SessionPermissionRequest;
-    permissionCard?: { title: string; body: string };
+    permissionCard?: PermissionCardContent;
     askQuestions?: AskUserQuestionItem[];
     askSelections?: Map<number, Set<number>>;
   },
@@ -57,7 +59,7 @@ export function registerPendingExternal(
     sharedPermission?: SharedPermission;
     owner?: symbol;
     permissionRequest?: SessionPermissionRequest;
-    permissionCard?: { title: string; body: string };
+    permissionCard?: PermissionCardContent;
     askQuestions?: AskUserQuestionItem[];
     askSelections?: Map<number, Set<number>>;
   },
@@ -87,7 +89,7 @@ export function resolvePending(
   requestId: string,
   decision: InteractionDecision,
   press?: Pick<IMCardActionEvent, 'actorIsOwner'>,
-): { messageId: string; permissionCard?: { title: string; body: string }; shared?: boolean } | null {
+): { messageId: string; permissionCard?: PermissionCardContent; shared?: boolean } | null {
   const entry = pending.get(requestId);
   if (!entry) return null;
   if (entry.sharedPermission) {

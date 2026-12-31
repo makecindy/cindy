@@ -218,10 +218,12 @@ describe('SessionCard review regressions', () => {
     );
   });
 
-  it('keeps card info anchored to the bottom meta row instead of the overlay layout', () => {
+  it('keeps card info anchored to the bottom meta row and lets pinned meta truncate beside the status indicator', () => {
     expect(sessionCardSource).not.toContain('cardTimeLayout');
     expect(sessionCardSource).toContain('pieces={cardInfoPieces}');
-    expect(sessionCardSource).toContain('ml-auto shrink-0');
+    expect(sessionCardSource).toContain("'ml-auto text-11 font-medium leading-none'");
+    expect(sessionCardSource).toContain("inPinnedSection ? 'min-w-0' : 'shrink-0'");
+    expect(sessionCardSource).toContain('<SidebarRightStatusIndicator');
   });
 
   it('keeps archive confirmation pills clear of time and ordinal overlays', () => {

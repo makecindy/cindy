@@ -89,6 +89,7 @@ import { wireWave4ImRegional } from './wiring/wave4-im-regional.js';
 import { wireWave4ImSettings } from './wiring/wave4-im-settings.js';
 
 const BOT_ID = '0000000000000000000000000001';
+const WECOM_GROUP_WEBHOOK_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=prod-fixture-key';
 const DING_TOKEN_URL = 'https://api.dingtalk.com/v1.0/oauth2/accessToken';
 const WECOM_QR_GENERATE_URL = 'https://work.weixin.qq.com/ai/qc/generate';
 const WECOM_QR_QUERY_URL = 'https://work.weixin.qq.com/ai/qc/query_result';
@@ -1219,8 +1220,8 @@ async function createCombinedRegistrationFixture(context: TestContext) {
   };
 }
 
-test('combined 50-channel mount yields Desktop writers, hands over WeCom 9 + WeChat 3 + Feishu 2 with single listener and controlled main-process QR', async t => {
-  assert.equal(COMBINED_ENTRIES.length, 50);
+test('combined 52-channel mount yields Desktop writers, hands over WeCom 9 + WeChat 4 + Feishu 2 with single listener and controlled main-process QR', async t => {
+  assert.equal(COMBINED_ENTRIES.length, 52);
   const f = await createCombinedRegistrationFixture(t);
   const ctrl = await f.openControlWindow();
   const desktop = await f.openDesktopClient();
@@ -1675,6 +1676,7 @@ async function createProductionFactoryFixture(
   const qrPollMode = new Map<string, 'pending' | 'success'>();
   const qrPollHits = new Map<string, number>();
   let wechatConfirmWaiter: (() => void) | undefined;
+  const groupMessages: string[] = [];
   async function syntheticOutboundFetch(input: string, init: RequestInit | undefined, check?: () => void): Promise<Response> {
     check?.();
     const parsed = new URL(input);
@@ -1684,6 +1686,10 @@ async function createProductionFactoryFixture(
     }
     if (base === DING_TOKEN_URL) {
       return Response.json({ accessToken: 'tok-prod-ding', expireIn: 7200 });
+    }
+    if (input === WECOM_GROUP_WEBHOOK_URL) {
+      groupMessages.push(JSON.parse(String(init?.body)).markdown.content);
+      return Response.json({ errcode: 0, errmsg: 'ok' });
     }
     if (base === WECOM_QR_GENERATE_URL) {
       state.wecomQrGenerateCalls += 1;
@@ -2343,6 +2349,8 @@ async function createProductionFactoryFixture(
       wechatConfirmWaiter = undefined;
     },
     wecomQrPollHits: (scode: string) => qrPollHits.get(scode) ?? 0,
+    groupMessages,
+    publishWecom: (markdown: string) => assemblyCtx.publishWecomNotification(markdown, () => {}),
     getDesktopCounters: () => ({
       personalStarted: desktopPersonalStartedCount,
       personalClosed: desktopPersonalClosedCount,
@@ -2492,8 +2500,13 @@ test('real production factories: attached Desktop drains local writers before Ho
   assert.equal(chosen.canceled, false);
   assert.equal(chosen.state?.workingDir, normalizeWorkingDirForStorage(chosenDir));
 
+  const deliveredBeforeCancel = winA.delivered.length;
   const wxCancel = await winA.invoke<{ ok: true }>('wechatBot:cancel-authorization', []);
   assert.deepEqual(wxCancel, { ok: true });
+  await waitUntil(() => winA.delivered.slice(deliveredBeforeCancel).some(
+    d => d.channel === 'wechatBot:state-changed'
+      && (d.payload as { phase?: string }).phase === 'disconnected',
+  ));
   assert.equal(f.wechatAuthDelivery.size(), 0);
 
   const wxAuth2 = await winA.invoke<{ started: true }>('wechatBot:authorize', []);
@@ -2543,6 +2556,53 @@ test('real production factories: WeChat re-authorization through the Host refres
   assert.equal(f.state.maxWechat, 1);
 });
 
+test('real production factories: WeChat cancel after bound re-auth, authorizing-window close, and same-window re-authorize broadcast expected state', async t => {
+  const f = await createProductionFactoryFixture(t, { withPublicKey: true });
+  const winA = f.createWindow('A');
+  const winB = f.createWindow('B');
+  await winB.invoke('wechatBot:get-state', []);
+
+  f.state.wechatConfirmReady = false;
+  assert.deepEqual(await winA.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 2);
+  const beforeReauth = winA.delivered.length;
+  assert.deepEqual(await winA.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 3);
+  assert.equal(f.wechatAuthDelivery.size(), 1);
+  assert.equal(
+    winA.delivered.slice(beforeReauth).some(
+      d => d.channel === 'wechatBot:state-changed'
+        && (d.payload as { phase?: string }).phase === 'disconnected',
+    ),
+    false,
+  );
+
+  const beforeCloseB = winB.delivered.length;
+  winA.retire();
+  await waitUntil(() => winB.delivered.slice(beforeCloseB).some(
+    d => d.channel === 'wechatBot:state-changed'
+      && (d.payload as { phase?: string }).phase === 'disconnected',
+  ));
+  assert.equal(f.wechatAuthDelivery.size(), 0);
+
+  const winC = f.createWindow('C');
+  assert.deepEqual(await winC.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 4);
+  f.confirmWechat();
+  await waitUntil(() => f.state.regionalWechatLive === 1 && f.wechatAuthDelivery.size() === 0);
+
+  f.state.wechatConfirmReady = false;
+  assert.deepEqual(await winC.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 5);
+  const beforeBoundCancel = winC.delivered.length;
+  assert.deepEqual(await winC.invoke('wechatBot:cancel-authorization', []), { ok: true });
+  await waitUntil(() => winC.delivered.slice(beforeBoundCancel).some(
+    d => d.channel === 'wechatBot:state-changed'
+      && (d.payload as { phase?: string }).phase === 'connected',
+  ));
+  assert.equal(f.wechatAuthDelivery.size(), 0);
+});
+
 test('real production factories: pure hold + auto-recovery, SSE disconnect fencing, and cross-owner switch succeed under slow fs', async t => {
   const f = await createProductionFactoryFixture(t, { withPublicKey: true, seedDesktopLocal: false });
   const slowHook = readSlowFsHook();
@@ -2581,11 +2641,17 @@ test('real production factories: pure hold + auto-recovery, SSE disconnect fenci
   const wxDuring = await winA.invoke<{ phase: string }>('wechatBot:get-state', []);
   assert.ok(wxDuring && typeof wxDuring.phase === 'string');
 
+  await assert.rejects(f.publishWecom('not configured'), /WECOM_GROUP_NOTIFICATIONS_DISABLED/);
+  await winA.invoke('wecomGroupNotification:save-and-test', [WECOM_GROUP_WEBHOOK_URL, 'saved']);
+  await f.publishWecom('while a window holds regional IM');
+
   f.disconnectStream();
   assert.equal(f.coordinator.isRemoteActive(), false);
   assert.equal(f.coordinator.receivePush('wecomBot:status-changed', {}, f.readOwnerStamp()), false);
   await assert.rejects(() => winA.invoke('wecomBot:set-config', [{ botId: 'disconnected-bot', secret: 'sec' }]), /PRECONDITION_FAILED/);
   await waitUntil(() => isRegionalImHandoffActive(f.profile, f.readOwnerStamp()) === false);
+  await f.publishWecom('with no window attached');
+  assert.deepEqual(f.groupMessages, ['saved', 'while a window holds regional IM', 'with no window attached']);
 
   await f.connectStream();
   const afterReconnect = await winA.invoke<{ botId: string | null }>('wecomBot:get-status', []);

@@ -241,33 +241,23 @@ export async function discardPendingSideChat(
   }
 }
 
-export type SideChatMenuAction = 'create' | 'picker';
+export type SideChatMenuAction = 'enter' | 'list';
 
 export interface PendingSideChatMenuState {
   pending: boolean;
-}
-
-export function resolveSideChatMenuAction(
-  session: Pick<RemoteSession, 'source' | 'status'> | null | undefined,
-): SideChatMenuAction {
-  return session && session.source !== 'side-chat' && session.status === 'active'
-    ? 'create'
-    : 'picker';
 }
 
 export function consumePendingSideChatMenuAction(
   state: PendingSideChatMenuState,
   input: {
     canUseSideChats: boolean;
-    usePickerFallback: boolean;
-    session: Pick<RemoteSession, 'source' | 'status'> | null | undefined;
+    session: Pick<RemoteSession, 'source'> | null | undefined;
   },
 ): SideChatMenuAction | null {
   if (!state.pending) return null;
   state.pending = false;
-  if (!input.canUseSideChats) return null;
-  if (input.usePickerFallback) return 'picker';
-  return resolveSideChatMenuAction(input.session);
+  if (!input.canUseSideChats || !input.session) return null;
+  return input.session.source === 'side-chat' ? 'list' : 'enter';
 }
 
 export async function readPendingSideChatIds(

@@ -491,6 +491,38 @@ describe('listAvailableMediaModels', () => {
     expect(isMediaModelExecutable(paidModelId, 'image.generate')).toBe(false);
   });
 
+  it('lists a Guide-declared-only capability from its declaration and never as an unavailable gap', async () => {
+    const video = (id: string) => ({ ...payload.models[2]!, id, name: id });
+    const operation = (capability: string) => ({
+      capability,
+      request: { method: 'POST', path: '/videos', timeoutMs: 1_000, maxRequestBytes: 1_024, maxResponseBytes: 1_024 },
+      response: { mode: 'sync', media: [{ path: ['url'], encoding: 'url', kind: 'video', allowedUrlHosts: ['example.com'] }] },
+      instructions: '按协议组装请求。', exampleBody: {}, inputSchema: { type: 'object' },
+    });
+    const guide = (modelId: string, capabilities: string[]) => ({ modelId, guide: {
+      schemaVersion: 1, guideId: `guide-${modelId}`, revision: '1', operations: capabilities.map(operation) } });
+    let models = [video('draft-video'), video('plain-video'), video('undocumented-video')];
+    serverApiFetchMock.mockImplementation(async (path: string) => path.startsWith('/api/model-access/models')
+      ? { ...payload, models }
+      : { guides: [guide('draft-video', ['video.generate', 'video.draft_to_video']), guide('plain-video', ['video.generate'])] });
+    listProviderMediaModelsMock.mockReturnValue([{ id: 'own-video', name: 'Own video', providerId: 'relay', mode: 'video_generation',
+      guideDriven: true, sourceAgents: ['pi'], modalities: { input: ['text', 'image'], output: ['video'] } }]);
+
+    expect(await listExecutableMediaModels(['video.draft_to_video'], { forceRefresh: true })).toMatchObject({
+      models: [{ id: 'draft-video', providerId: 'xd' }], unavailable: [], candidateCount: 1,
+    });
+    const generate = await listExecutableMediaModels(['video.generate']);
+    expect(generate.models.map(model => model.id)).toEqual(['draft-video', 'plain-video', 'own-video']);
+    expect(generate).toMatchObject({ unavailable: [{ modelId: 'undocumented-video', errorCode: 'GUIDE_NOT_AVAILABLE' }], candidateCount: 4 });
+    expect((await listAvailableMediaModels('video.draft_to_video')).map(model => model.id))
+      .toEqual(['draft-video', 'plain-video', 'undocumented-video', 'own-video']);
+
+    models = [video('plain-video'), video('undocumented-video')];
+    const none = { models: [], unavailable: [], candidateCount: 0 };
+    expect(await listExecutableMediaModels(['video.draft_to_video'], { forceRefresh: true })).toEqual(none);
+    expect(await listExecutableMediaModels(['video.draft_to_video'], { skipGateway: true })).toEqual(none);
+  });
+
   it('reuses prefetched gateway models during executable media preflight without re-fetching /models', async () => {
     const modelId = 'openai/image-with-guide';
     const guide = {

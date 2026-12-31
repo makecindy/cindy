@@ -16,15 +16,19 @@ import {
 import { withBotProfileLocks } from './botProfileLock.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { resolveBotCanonicalSession } from './botCanonicalSessionRegistry.js';
+import { companionHomes } from '../companion-cloud/homes.js';
+import { readSkippedImportAutomationRestoreWarnings } from '../bot-import/importDeletionWarningsCore.js';
 
 export interface BotDeletedContext {
   keepLocalProject: boolean;
   retainedProjectDir: string | null;
   skipCloudRetire?: boolean;
+  expectedActorId?: string;
 }
 
 export interface BotLifecycleRunOptions {
   skipCloudRetire?: boolean;
+  expectedActorId?: string;
 }
 
 export interface BotLifecycleCorePorts {
@@ -345,6 +349,20 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         try {
           await deps.onBeforeDelete?.(request.botId);
           assertOwnerUnchanged();
+          try {
+            const skippedImportAutomations = await readSkippedImportAutomationRestoreWarnings(
+              ownerRootAtEntry,
+              request.botId,
+            );
+            assertOwnerUnchanged();
+            preparationWarnings.push(...skippedImportAutomations);
+          } catch (cause) {
+            assertOwnerUnchanged();
+            log.warn('Read skipped imported automation restore warnings failed', {
+              botId: request.botId,
+              error: String(cause),
+            });
+          }
           if (deletion.keepLocalProject) {
             const promoted = await promoteBotWorkspaceToProject({
               ownerRoot: ownerRootAtEntry,
@@ -401,10 +419,14 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
         try {
           assertOwnerUnchanged();
+          if (!options?.skipCloudRetire && (companionHomes.isShadowed(request.botId) || !companionHomes.isHomeHere(request.botId))) {
+            preparationWarnings.push('COMPANION_LOCAL_COPY_DELETED');
+          }
           await deps.onDeleted?.(request.botId, assertOwnerUnchanged, {
             keepLocalProject: deletion.keepLocalProject,
             retainedProjectDir,
             skipCloudRetire: options?.skipCloudRetire,
+            ...(options?.expectedActorId ? { expectedActorId: options.expectedActorId } : {}),
           });
         } catch {
           preparationWarnings.push('IMPORTED_ENVIRONMENT_CLEANUP_PENDING');

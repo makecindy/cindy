@@ -55,6 +55,8 @@ const ranked = await cindy.send({
 调用 `own` 模型时传入清单中的 `model` 和 `providerId`。省略 `model` 时只在恰好一个 `cindy` 模型可用时
 自动选择。`own` 与 `remote` 的 `estimatedCost` 为 `null`，OpenAI 原生的 `usage` 包含
 `input_tokens`、`output_tokens: 0`、`cached_tokens` 和 `cache_write_tokens`，模拟结果的 `usage` 为 `null`。
+自有供应商中显式配置为决策类型（`mode: evaluation`）且协议为 `typesafe-system-one` 的模型也以 `native` 列出，
+调用该供应商自己的 `/v1/systemone`，只使用该供应商的凭证，不经 Cindy AI 网关也不计费；这类模型不提供给远程设备。
 参数超限会在发出前返回 `INVALID_INPUT`。凭证不可用返回 `CONNECTION_UNAVAILABLE`。收到
 `SUBMISSION_OUTCOME_UNKNOWN` 时请求可能已经消耗供应商额度，禁止自动重提。
 

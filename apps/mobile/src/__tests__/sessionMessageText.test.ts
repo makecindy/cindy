@@ -43,6 +43,14 @@ describe('mobile session message labels', () => {
     expect(compactSessionMessageLabel('x'.repeat(300))).toHaveLength(240);
   });
 
+  it('normalizes whitespace and truncates compact labels without splitting surrogate pairs', () => {
+    expect(compactSessionMessageLabel('  普通  文本\n标题  ')).toBe('普通 文本 标题');
+    expect(compactSessionMessageLabel('x'.repeat(300))).toBe(`${'x'.repeat(239)}…`);
+    expect(compactSessionMessageLabel('x'.repeat(240))).toBe('x'.repeat(240));
+    expect(compactSessionMessageLabel(`${'x'.repeat(237)}😀`)).toBe(`${'x'.repeat(237)}😀`);
+    expect(compactSessionMessageLabel(`${'a'.repeat(238)}😀x`)).toBe(`${'a'.repeat(238)}…`);
+  });
+
   it('returns no label when the message has no readable text, never the raw Markdown source', () => {
     expect(sentSessionMessageChipLabel('![](cindy-media://blobs/abc)')).toBe('');
     expect(sentSessionMessageChipLabel('  \n ')).toBe('');

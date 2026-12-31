@@ -27,6 +27,7 @@ const ALL: GuestAdoptionSelection = {
 function harness(overrides: Partial<GuestAdoptionCoreDeps> = {}) {
   const records = new Map<string, string>();
   const files = new Set([`/data/${GUEST}.db`]);
+  const adoptedDbs = new Set<string>();
   const deps: GuestAdoptionCoreDeps = {
     guestOwnerId: GUEST,
     ownerDbPath: (ownerId) => `/data/${ownerId}.db`,
@@ -38,6 +39,8 @@ function harness(overrides: Partial<GuestAdoptionCoreDeps> = {}) {
     readGuestDataOwner: () => ({ status: 'claimed', ownerId: OWNER }),
     readDbSummary: () => ({ tasks: 12, projects: 3, schedules: 0, partners: 0, customProviders: 2 }),
     isDbEmpty: () => true,
+    isDatabaseAdopted: (ownerId) => adoptedDbs.has(ownerId),
+    hasPendingDatabasePublication: () => false,
     isOwnerDbOpen: () => false,
     countMemoryFiles: (ownerId) => (ownerId === GUEST ? 4 : 0),
     copyOwnerFiles: vi.fn(async () => undefined),
@@ -52,13 +55,14 @@ function harness(overrides: Partial<GuestAdoptionCoreDeps> = {}) {
       options.onProgress?.('pruning', 1);
       options.onProgress?.('publishing', 0);
       files.add(`/data/${OWNER}.db`);
+      adoptedDbs.add(OWNER);
       return { status: 'adopted' as const, sourceDb: `/data/${GUEST}.db`, targetDb: `/data/${OWNER}.db` };
     }),
     recoverDatabasePublication: vi.fn(async () => true),
     now: () => 1_700_000_000_000,
     ...overrides,
   };
-  return { deps, records, files };
+  return { deps, records, files, adoptedDbs };
 }
 
 describe('guest adoption offer', () => {
@@ -312,9 +316,15 @@ describe('resolveGuestAdoption', () => {
     unproven.records.set(OWNER, JSON.stringify({ status: 'adopting', selection: ALL, decidedAt: 1 }));
     unproven.files.add(`/data/${OWNER}.db`);
     await expect(resolveGuestAdoption(unproven.deps, OWNER, { accept: false })).resolves.toEqual({
-      kind: 'declined',
+      kind: 'publication-recovery-failed',
+      code: 'AMBIGUOUS_PUBLICATION',
     });
-    expect(unproven.deps.discardCopiedOwnerFiles).toHaveBeenCalledWith(OWNER);
+    await expect(resolveGuestAdoption(unproven.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'publication-recovery-failed',
+      code: 'AMBIGUOUS_PUBLICATION',
+    });
+    expect(unproven.deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(unproven.records.get(OWNER) ?? null)?.status).toBe('adopting');
 
     const locked = harness({
       isDbEmpty: () => false,
@@ -324,12 +334,62 @@ describe('resolveGuestAdoption', () => {
     });
     locked.records.set(OWNER, JSON.stringify({ status: 'adopting', selection: ALL, decidedAt: 1 }));
     locked.files.add(`/data/${OWNER}.db`);
-    await expect(resolveGuestAdoption(locked.deps, OWNER, { accept: false })).rejects.toMatchObject({
-      step: 'database',
+    await expect(resolveGuestAdoption(locked.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'publication-recovery-failed',
       code: 'SQLITE_BUSY',
     });
     expect(locked.deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
     expect(parseGuestAdoptionRecord(locked.records.get(OWNER) ?? null)?.status).toBe('adopting');
+
+    const unreadableOnSkip = harness({
+      isDbEmpty: () => {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      },
+    });
+    unreadableOnSkip.records.set(OWNER, JSON.stringify({ status: 'adopting', selection: ALL, decidedAt: 1 }));
+    unreadableOnSkip.files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(unreadableOnSkip.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'publication-recovery-failed',
+      code: 'EACCES',
+    });
+    expect(unreadableOnSkip.deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(unreadableOnSkip.records.get(OWNER) ?? null)?.status).toBe('adopting');
+
+    const recoveryThrewAfterCopy = harness({
+      recoverDatabasePublication: vi.fn(async () => {
+        throw Object.assign(new Error('device busy'), { code: 'EBUSY' });
+      }),
+    });
+    recoveryThrewAfterCopy.deps.adoptDatabase = vi.fn(async () => {
+      recoveryThrewAfterCopy.files.add(`/data/${OWNER}.db`);
+      return { status: 'failed' as const, error: 'EPERM: temp cleanup failed' };
+    });
+    await expect(
+      resolveGuestAdoption(recoveryThrewAfterCopy.deps, OWNER, { accept: true, selection: ALL }),
+    ).resolves.toEqual({
+      kind: 'publication-recovery-failed',
+      code: 'EBUSY',
+    });
+    expect(recoveryThrewAfterCopy.deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(recoveryThrewAfterCopy.records.get(OWNER) ?? null)?.status).toBe('adopting');
+
+    const unreadableAfterCopy = harness({
+      isDbEmpty: () => {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      },
+    });
+    unreadableAfterCopy.deps.adoptDatabase = vi.fn(async () => {
+      unreadableAfterCopy.files.add(`/data/${OWNER}.db`);
+      return { status: 'failed' as const, error: 'EPERM: temp cleanup failed' };
+    });
+    await expect(
+      resolveGuestAdoption(unreadableAfterCopy.deps, OWNER, { accept: true, selection: ALL }),
+    ).resolves.toEqual({
+      kind: 'publication-recovery-failed',
+      code: 'SQLITE_BUSY',
+    });
+    expect(unreadableAfterCopy.deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(unreadableAfterCopy.records.get(OWNER) ?? null)?.status).toBe('adopting');
   });
 
   it('reports failures by step and safe code without file paths', async () => {
@@ -493,13 +553,38 @@ describe('resolveGuestAdoption', () => {
     expect(guestAdoptionDefersNativeTransfer(deps, OWNER)).toBe(false);
   });
 
-  it('does not block startup when the guest data cannot be inspected', async () => {
-    const { deps } = harness({
+  it('surfaces inspection failures as retryable step errors without persisting skip or falling back to legacy', async () => {
+    let locked = true;
+    const { deps, records, files } = harness({
       readDbSummary: () => {
-        throw new Error('database disk image is malformed');
+        if (locked) throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+        return { tasks: 2, projects: 1, schedules: 0, partners: 0, customProviders: 0 };
       },
     });
-    await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toEqual({ kind: 'not-applicable' });
+    await expect(resolveGuestAdoption(deps, OWNER, { observe: true })).resolves.toEqual({
+      kind: 'waiting',
+    });
+    await expect(resolveGuestAdoption(deps, OWNER, undefined)).rejects.toMatchObject({
+      step: 'inspect',
+      code: 'SQLITE_BUSY',
+    });
+    expect(records.get(OWNER)).toBeUndefined();
+
+    locked = false;
+    await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toMatchObject({
+      kind: 'decision-required',
+      offer: { counts: { tasks: 2, projects: 1 } },
+    });
+
+    locked = true;
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'declined',
+    });
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.status).toBe('declined');
+    files.add(`/data/${OWNER}.db`);
+    deps.isOwnerDbOpen = () => true;
+    deps.isDbEmpty = () => false;
+    expect(guestAdoptionDefersNativeTransfer(deps, OWNER)).toBe(true);
   });
 
   it('lets the person opt out even when the guest content can no longer be read', async () => {
@@ -525,5 +610,207 @@ describe('resolveGuestAdoption', () => {
       kind: 'declined',
     });
     expect(unclear.deps.keepNativeSubscriptionsWithGuest).not.toHaveBeenCalled();
+  });
+
+  it('skips without falling back to unpruned legacy adoption when guest db has zero visible items or target already has memory', async () => {
+    const zeroVisible = harness({
+      readDbSummary: () => ({ tasks: 0, projects: 0, schedules: 0, partners: 0, customProviders: 0 }),
+      countMemoryFiles: () => 0,
+      inspectNativeSubscriptions: () => 0,
+    });
+    expect(guestAdoptionDefersNativeTransfer(zeroVisible.deps, OWNER)).toBe(true);
+    await expect(resolveGuestAdoption(zeroVisible.deps, OWNER, { observe: true })).resolves.toEqual({
+      kind: 'waiting',
+    });
+    await expect(resolveGuestAdoption(zeroVisible.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'skipped',
+    });
+    expect(parseGuestAdoptionRecord(zeroVisible.records.get(OWNER) ?? null)?.status).toBe('skipped');
+    zeroVisible.files.add(`/data/${OWNER}.db`);
+    zeroVisible.deps.isOwnerDbOpen = () => true;
+    zeroVisible.deps.isDbEmpty = () => false;
+    expect(guestAdoptionDefersNativeTransfer(zeroVisible.deps, OWNER)).toBe(true);
+    await expect(resolveGuestAdoption(zeroVisible.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'skipped',
+    });
+
+    const targetMemoryOnly = harness({
+      countMemoryFiles: (ownerId) => (ownerId === OWNER ? 2 : 0),
+    });
+    expect(guestAdoptionDefersNativeTransfer(targetMemoryOnly.deps, OWNER)).toBe(true);
+    await expect(resolveGuestAdoption(targetMemoryOnly.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'skipped',
+    });
+    expect(parseGuestAdoptionRecord(targetMemoryOnly.records.get(OWNER) ?? null)?.status).toBe('skipped');
+    targetMemoryOnly.files.add(`/data/${OWNER}.db`);
+    targetMemoryOnly.deps.isOwnerDbOpen = () => true;
+    targetMemoryOnly.deps.isDbEmpty = () => false;
+    expect(guestAdoptionDefersNativeTransfer(targetMemoryOnly.deps, OWNER)).toBe(true);
+
+    const targetMemoryWithoutGuestDb = harness({
+      countMemoryFiles: (ownerId) => (ownerId === OWNER ? 2 : 0),
+    });
+    targetMemoryWithoutGuestDb.files.delete('/data/local-v1.db');
+    expect(guestAdoptionDefersNativeTransfer(targetMemoryWithoutGuestDb.deps, OWNER)).toBe(true);
+    await expect(resolveGuestAdoption(targetMemoryWithoutGuestDb.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'skipped',
+    });
+    targetMemoryWithoutGuestDb.files.add(`/data/${OWNER}.db`);
+    targetMemoryWithoutGuestDb.deps.isOwnerDbOpen = () => true;
+    targetMemoryWithoutGuestDb.deps.isDbEmpty = () => false;
+    expect(guestAdoptionDefersNativeTransfer(targetMemoryWithoutGuestDb.deps, OWNER)).toBe(true);
+  });
+
+  it('keeps copied memory files when memory-only adoption publishes an empty database and cleanup fails', async () => {
+    const { deps, records, files, adoptedDbs } = harness({ isDbEmpty: () => true });
+    deps.adoptDatabase = vi.fn(async () => {
+      files.add(`/data/${OWNER}.db`);
+      adoptedDbs.add(OWNER);
+      return { status: 'failed' as const, error: 'EPERM: temporary snapshot still open' };
+    });
+    const memoryOnly: GuestAdoptionSelection = {
+      tasks: false,
+      projects: false,
+      schedules: false,
+      memory: true,
+      partners: false,
+      customProviders: false,
+      nativeSubscriptions: false,
+    };
+
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: true, selection: memoryOnly })).resolves.toEqual({
+      kind: 'adopted',
+    });
+    expect(deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(deps.forgetCopiedOwnerFiles).toHaveBeenCalledWith(OWNER);
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.status).toBe('adopted');
+
+    const preexistingEmpty = harness({ isDbEmpty: () => true });
+    preexistingEmpty.files.add(`/data/${OWNER}.db`);
+    preexistingEmpty.records.set(OWNER, JSON.stringify({ status: 'adopting', selection: memoryOnly, decidedAt: 1 }));
+    await expect(resolveGuestAdoption(preexistingEmpty.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'declined',
+    });
+    expect(preexistingEmpty.deps.discardCopiedOwnerFiles).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('recovers a pending target database publication before deciding whether legacy adoption applies', async () => {
+    const pendingObserver = harness({
+      isDbEmpty: () => false,
+      hasPendingDatabasePublication: () => true,
+    });
+    pendingObserver.files.add(`/data/${OWNER}.db`);
+    expect(guestAdoptionDefersNativeTransfer(pendingObserver.deps, OWNER)).toBe(true);
+    await expect(resolveGuestAdoption(pendingObserver.deps, OWNER, { observe: true })).resolves.toEqual({
+      kind: 'waiting',
+    });
+    expect(pendingObserver.deps.recoverDatabasePublication).not.toHaveBeenCalled();
+
+    const pendingMain = harness({
+      isDbEmpty: () => false,
+      hasPendingDatabasePublication: () => true,
+    });
+    pendingMain.files.add(`/data/${OWNER}.db`);
+    pendingMain.deps.recoverDatabasePublication = vi.fn(async () => {
+      pendingMain.files.delete(`/data/${OWNER}.db`);
+      return true;
+    });
+    await expect(resolveGuestAdoption(pendingMain.deps, OWNER, undefined)).resolves.toMatchObject({
+      kind: 'decision-required',
+    });
+    expect(pendingMain.deps.recoverDatabasePublication).toHaveBeenCalledWith(OWNER);
+
+    const ambiguousMain = harness({
+      isDbEmpty: () => false,
+      hasPendingDatabasePublication: () => true,
+      recoverDatabasePublication: vi.fn(async () => false),
+    });
+    ambiguousMain.files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(ambiguousMain.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'publication-recovery-failed',
+      code: 'AMBIGUOUS_PUBLICATION',
+    });
+
+    const failingRecovery = harness({
+      isDbEmpty: () => false,
+      hasPendingDatabasePublication: () => true,
+      recoverDatabasePublication: vi.fn(async () => {
+        throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+      }),
+    });
+    failingRecovery.files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(failingRecovery.deps, OWNER, undefined)).resolves.toEqual({
+      kind: 'publication-recovery-failed',
+      code: 'EBUSY',
+    });
+    await expect(resolveGuestAdoption(failingRecovery.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'publication-recovery-failed',
+      code: 'EBUSY',
+    });
+    expect(failingRecovery.records.get(OWNER)).toBeUndefined();
+
+    for (const status of ['declined', 'skipped', 'adopted', 'adopting'] as const) {
+      const withRecord = harness({
+        isDbEmpty: () => false,
+        hasPendingDatabasePublication: () => true,
+        recoverDatabasePublication: vi.fn(async () => false),
+      });
+      withRecord.files.add(`/data/${OWNER}.db`);
+      withRecord.records.set(
+        OWNER,
+        JSON.stringify({
+          status,
+          ...(status === 'adopted' || status === 'adopting' ? { selection: ALL } : {}),
+          decidedAt: 1,
+        }),
+      );
+      await expect(resolveGuestAdoption(withRecord.deps, OWNER, { observe: true })).resolves.toEqual({
+        kind: 'waiting',
+      });
+      await expect(resolveGuestAdoption(withRecord.deps, OWNER, undefined)).resolves.toEqual({
+        kind: 'publication-recovery-failed',
+        code: 'AMBIGUOUS_PUBLICATION',
+      });
+      await expect(resolveGuestAdoption(withRecord.deps, OWNER, { accept: false })).resolves.toEqual({
+        kind: 'publication-recovery-failed',
+        code: 'AMBIGUOUS_PUBLICATION',
+      });
+      expect(withRecord.deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    }
+  });
+
+  it('keeps observers read-only and lets skip escape a failing database check when already adopted', async () => {
+    const observingClosed = harness();
+    observingClosed.records.set(OWNER, JSON.stringify({ status: 'adopted', selection: ALL, decidedAt: 1 }));
+    await expect(resolveGuestAdoption(observingClosed.deps, OWNER, { observe: true })).resolves.toEqual({
+      kind: 'waiting',
+    });
+    expect(observingClosed.deps.adoptDatabase).not.toHaveBeenCalled();
+    expect(observingClosed.deps.transferNativeSubscriptions).not.toHaveBeenCalled();
+    expect(observingClosed.deps.forgetCopiedOwnerFiles).not.toHaveBeenCalled();
+
+    const observingOpen = harness({ isOwnerDbOpen: () => true });
+    observingOpen.records.set(OWNER, JSON.stringify({ status: 'adopted', selection: ALL, decidedAt: 1 }));
+    await expect(resolveGuestAdoption(observingOpen.deps, OWNER, { observe: true })).resolves.toEqual({
+      kind: 'adopted',
+    });
+    expect(observingOpen.deps.adoptDatabase).not.toHaveBeenCalled();
+    expect(observingOpen.deps.forgetCopiedOwnerFiles).not.toHaveBeenCalled();
+
+    const escaping = harness({
+      adoptDatabase: vi.fn(async () => ({ status: 'failed' as const, error: 'EIO: lock failed' })),
+    });
+    escaping.records.set(
+      OWNER,
+      JSON.stringify({ status: 'adopted', selection: ALL, nativeTransferPending: true, decidedAt: 1 }),
+    );
+    await expect(resolveGuestAdoption(escaping.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'adopted',
+      databaseCheckErrorCode: 'EIO',
+    });
+    expect(escaping.deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(escaping.deps.keepNativeSubscriptionsWithGuest).not.toHaveBeenCalled();
+    expect(escaping.deps.transferNativeSubscriptions).toHaveBeenCalledWith(OWNER);
+    expect(escaping.deps.forgetCopiedOwnerFiles).toHaveBeenCalledWith(OWNER);
   });
 });

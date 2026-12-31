@@ -8,12 +8,10 @@ const UNIT_CARRY_THRESHOLD = 999.95;
 
 export function formatCompactTokens(n: number): string {
   if (n < TOKEN_UNITS[0].divisor) return String(n);
-  for (const { divisor, suffix } of TOKEN_UNITS) {
-    const scaled = n / divisor;
-    if (scaled < UNIT_CARRY_THRESHOLD) return `${scaled.toFixed(1)}${suffix}`;
-  }
-  const largest = TOKEN_UNITS[TOKEN_UNITS.length - 1];
-  return `${(n / largest.divisor).toFixed(1)}${largest.suffix}`;
+  const unit = TOKEN_UNITS.find(({ divisor }) => n / divisor < UNIT_CARRY_THRESHOLD)
+    ?? TOKEN_UNITS[TOKEN_UNITS.length - 1];
+  const tenths = Math.round(n / (unit.divisor / 10));
+  return `${(tenths / 10).toFixed(1)}${unit.suffix}`;
 }
 
 export * from './runningTokenRateHistory.js';

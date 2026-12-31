@@ -56,6 +56,14 @@ export function createHostPlatformTools(options: {
       return { kind: 'rsb-webview',
         call: async request => options.client!.call({ method: 'browser.call', request }, { sessionId: executorKey, signal: lifetime.signal }) as Promise<any>,
         probeControl: async probe => { await options.client!.call({ method: 'browser.probe', probe }, { sessionId: executorKey, signal: lifetime.signal }); },
+        clearSessionMarks: async sessionId => {
+          const state = options.client!.status?.();
+          if (state && (!state.attached || state.paused)) return;
+          await options.client!.call(
+            { method: 'browser.clearSessionMarks', sessionId },
+            { sessionId: executorKey, signal: lifetime.signal },
+          );
+        },
         dispose: async () => {
           lifetime.abort(new Error('HOST_BROWSER_BACKEND_DISPOSED'));
           await options.client!.cleanupSession(executorKey, { method: 'browser.dispose' });
@@ -115,9 +123,14 @@ export function createHostPlatformTools(options: {
       getStatus: async () => options.client!.call({ method: 'computer.status' }) as Promise<any>,
       callTool: async (name: string, args: Record<string, unknown>, context?: any) => {
         if (context?.agentKind !== 'codex' && !registry.isEnabled('computer')) throw Error('COMPUTER_USE_DISABLED');
-        const { signal, ...metadata } = context ?? {};
-        return options.client!.call({ method: 'computer.call', name, args, context: metadata }, { signal, sessionId: metadata.sessionId })
-          .catch(decodeComputerRpcError);
+        const { signal, onManagedScreenshot, ...metadata } = context ?? {};
+        const result = await options.client!.call({
+          method: 'computer.call', name, args, context: metadata, ...(onManagedScreenshot ? { includeManagedPng: true } : {}),
+        }, { signal, sessionId: metadata.sessionId }).catch(decodeComputerRpcError);
+        if (!onManagedScreenshot || !result || typeof result !== 'object' || !('managedPng' in result)) return result;
+        const { managedPng, ...data } = result;
+        if (typeof managedPng === 'string') onManagedScreenshot(managedPng);
+        return data;
       },
       isSecureTarget: async (target: any) => options.client!.call({ method: 'computer.secureTarget', target }) as Promise<boolean>,
       describeDesktop: async () => options.client!.call({ method: 'computer.describe' }) as Promise<any>,

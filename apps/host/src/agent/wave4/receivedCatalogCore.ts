@@ -1,4 +1,5 @@
 import { realpathSync, statSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { createProviderShareApi, type DeviceLinkClientOptions, type ProviderShareReceived } from '@cindy/device-link';
 import {
@@ -7,9 +8,11 @@ import {
 } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { controlledCatalogReader, type CatalogReader } from './providerCatalogReadCore.js';
+import { captureProfileReadLease } from '../session-control-admission.js';
+import { controlledCatalogReader, type CatalogReadScope } from './providerCatalogReadCore.js';
 import { captureCatalogPolicy } from './providerCatalogPolicyCore.js';
 import { openPeerDirectory } from './providerRegionCore.js';
+import { createReceivedShareHostLookup, type ReceivedShareHostSession } from './receivedShareHostLookupCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { receivedProviderCatalogs } from '../../../../desktop/src/main/device-link/providerShareCommandsCore.js';
 import { parseProviderShareAgentDeviceId } from '../../../../desktop/src/main/device-link/providerShareGuestCore.js';
@@ -25,6 +28,7 @@ export type ProviderDirectoryServices = Pick<SharedWiringServices,
   readonly taskWriteAdmission: Pick<SharedWiringServices['taskWriteAdmission'], 'profileHoldGeneration'>;
 };
 type Region = 'cn' | 'global';
+const CONCURRENT_READ_WAIT_MS = 8_000;
 
 function refuse(): never {
   throwIpcError('PERMISSION_DENIED', 'Provider catalog session changed');
@@ -37,8 +41,11 @@ function origin(value?: string) {
   return url.origin;
 }
 
+export type { ReceivedShareHostSession };
+
 export function createReceivedDirectory(services: ProviderDirectoryServices, deviceLink: () => ProviderCatalogLink | null,
-  realm: Region, version: string, createWebSocket?: DeviceLinkClientOptions['createWebSocket']) {
+  realm: Region, version: string, createWebSocket?: DeviceLinkClientOptions['createWebSocket'],
+  shareSession?: () => ReceivedShareHostSession | null | undefined) {
   const profile = realpathSync.native(services.profileDir);
   const root = statSync(profile, { bigint: true });
   function verifyRoot() {
@@ -46,40 +53,49 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
     const now = statSync(profile, { bigint: true });
     if (!now.isDirectory() || root.dev !== now.dev || root.ino !== now.ino) refuse();
   }
+  const sessionLookup = shareSession
+    ? createReceivedShareHostLookup({ services, deviceLink, realm, profile, verifyRoot, shareSession })
+    : undefined;
   let sequence = 0;
   let lookup: ((id: string) => string | null) | undefined;
-  let reading = false;
+  let reading: PromiseWithResolvers<void> | null = null;
+  let peerShareIds: ReadonlySet<string> | null = null;
   const peer = realm === 'cn' ? 'global' : 'cn';
-  const read: CatalogReader = async (args, scope) => {
+  const read = async (args: readonly unknown[], scope: CatalogReadScope, shareDeviceId?: string) => {
     const link = deviceLink();
     const device = services.currentDeviceId;
-    const control = services.sessionControlAdmission;
-    const session = control?.current();
+    const checkLease = captureProfileReadLease(() => services.sessionControlAdmission, profile);
     const db = getCurrentDbClientSnapshot();
     const owner = activeOwnerScopeKey();
     const passport = services.accountUser?.passportId;
     const lifetime = getDataOwnerLifetime();
     const generation = services.taskWriteAdmission.profileHoldGeneration();
-    if (!link?.createReceivedCatalogInvoke || !link.adaptReceivedPeerCatalog || !device ||
-        !control || !session || session.profile !== profile || !db) refuse();
+    if (!link?.createReceivedCatalogInvoke || !link.adaptReceivedPeerCatalog || !device || !db) refuse();
     const checkOwner = () => {
       scope.assertCurrent();
-      session.assertCurrent();
+      checkLease();
       verifyRoot();
       if (link.getSelfDeviceId() !== device || link.state().status !== 'online' ||
           services.account.realm !== realm || !services.account.authenticated || !db.userId ||
           services.accountUser?.id !== db.userId || services.accountUser.passportId !== passport ||
           getActiveAppSession().mode !== 'cloud' || getActiveAppSession().dataOwnerId !== db.userId ||
-          getCurrentDbClientSnapshot() !== db || services.sessionControlAdmission !== control || control.current() !== session ||
-          deviceLink() !== link || services.currentDeviceId !== device || services.hostWriteRefusal() ||
+          getCurrentDbClientSnapshot() !== db || deviceLink() !== link || services.currentDeviceId !== device || services.hostWriteRefusal() ||
           services.taskWriteAdmission.profileHoldGeneration() !== generation || isAppSessionBoundaryPending() ||
           activeOwnerScopeKey() !== owner || getDataOwnerLifetime() !== lifetime) refuse();
     };
     checkOwner();
     const unconfirmed = { ready: false, shares: [] };
     scope.registerReplyCheck?.(() => { try { checkOwner(); return true; } catch { return false; } });
-    if (reading) return unconfirmed;
-    const policy = captureCatalogPolicy(session.profile);
+    if (reading) {
+      const waited = delay(CONCURRENT_READ_WAIT_MS, true, { signal: scope.signal, ref: false });
+      let expired: boolean | void = false;
+      while (reading && !expired) {
+        expired = await Promise.race([reading.promise, waited]);
+        checkOwner();
+      }
+      if (reading) return unconfirmed;
+    }
+    const policy = captureCatalogPolicy(profile);
     const current = readAuthEndpoints(realm);
     const authBase = origin(current.authApiBaseUrl);
     const endpoint = origin(current.deviceLinkApiBaseUrl);
@@ -115,9 +131,11 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
       off();
       stop.abort();
       remote?.close();
-      reading = false;
+      if (reading === flight) reading = null;
+      flight.resolve();
     }
-    reading = true;
+    const flight = Promise.withResolvers<void>();
+    reading = flight;
     signal.addEventListener('abort', close, { once: true });
     let retained = false;
     try {
@@ -125,20 +143,28 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
       let local: ProviderShareReceived[];
       try {
         local = await localShares();
+      } catch {
+        check();
+        return unconfirmed;
+      }
+      check();
+      try {
         remote = await openPeerDirectory({
           region: peer, device, version, authBase, peerBase, ownerKey: owner, ownerLifetime: lifetime,
           serverApi: services.serverApi, signal, check, enabled: policy.enabled, checkRow: policy.checkRow, createWebSocket,
         });
       } catch {
         check();
-        return unconfirmed;
+        remote = undefined;
       }
       check();
-      const snapshot = remote.capturePeerCatalog();
+      const peerDirectory = remote;
+      const snapshot = peerDirectory?.capturePeerCatalog();
       const view = snapshot && link.adaptReceivedPeerCatalog(snapshot, { signal, assertAuthorized: check });
-      if (!snapshot || !view || view.shares.length !== snapshot.shares.length ||
-          view.shares.some((row, index) => row !== snapshot.shares[index])) return unconfirmed;
-      const shares = [...local, ...view.shares];
+      if (peerDirectory && (!snapshot || !view || view.shares.length !== snapshot.shares.length ||
+          view.shares.some((row, index) => row !== snapshot.shares[index]))) return unconfirmed;
+      if (view) peerShareIds = new Set(view.shares.map(row => row.shareId));
+      const shares = [...local, ...(view?.shares ?? [])];
       const entries = new Map(shares.map(row => [row.shareId, { row, epoch: ++sequence }]));
       if (entries.size !== shares.length || shares.some(row =>
         parseProviderShareAgentDeviceId('share:' + row.shareId) !== row.shareId)) refuse();
@@ -154,30 +180,32 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
       const checks: Array<() => void> = [];
       const invoke = link.createReceivedCatalogInvoke({
         signal, assertAuthorized: check, accessEpoch: epoch, registerDelivery: verify => checks.push(verify),
+        receivedShareHost: lookup,
       });
       const result = await receivedProviderCatalogs([...args], {
-        shares, find, epoch, running: true, ready: true,
+        shares: shareDeviceId ? shares.filter(row => `share:${row.shareId}` === shareDeviceId) : shares,
+        find, epoch, running: true, ready: peerDirectory !== undefined,
         invoke(target, channel, params, options) {
           const member = find(parseProviderShareAgentDeviceId(target) ?? refuse()) ?? refuse();
           if (member.status !== 'active' || channel !== 'maker:provider:list') refuse();
           policy.checkRow(member);
-          const send = member.owner.region === realm ? invoke : view.invoke;
+          const send = member.owner.region === realm ? invoke : view?.invoke;
           if (!send) refuse();
           return send(target, channel, params, options);
         },
-        assertOwner() { check(); view.assertCurrent(); },
+        assertOwner() { check(); view?.assertCurrent(); },
         registerReplyCheck: verify => checks.push(verify),
       });
       check();
       if (result.shares.length) {
         try {
           if (!isDeepStrictEqual(local, await localShares())) refuse();
-          await remote.revalidate();
+          await peerDirectory?.revalidate();
         } catch { refuse(); }
       }
       const verify = () => {
         check();
-        view.assertCurrent();
+        view?.assertCurrent();
         for (const checkShares of checks) checkShares();
       };
       verify();
@@ -195,7 +223,9 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
     read,
     devicePorts: {
       authRealm: () => realm,
-      receivedShareHost: (id: string) => lookup?.(id) ?? null,
+      receivedShareHost: (id: string) => (sessionLookup ? sessionLookup(id) : lookup?.(id) ?? null),
+      activeDirectoryShareHost: (id: string) => lookup?.(id) ?? null,
+      peerRegionShare: (id: string) => peerShareIds && peerShareIds.has(id),
       invokeReceivedCatalogs,
     },
   };

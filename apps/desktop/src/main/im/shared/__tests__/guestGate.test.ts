@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -15,8 +16,9 @@ vi.mock('../../../logger', () => ({
 }));
 vi.mock('../chatSources', () => ({ imChatSource: () => null, locallyUsedImChats: async () => [] }));
 
-const { createPersonalGuestGate, __testing } = await import('../guestGate');
+const { createPersonalGuestGate, imChatMemberSettingsBotId, imCompanionChatSettingsBotId, __testing } = await import('../guestGate');
 const { readImChatSettings, writeImChatSettings, __testing: storeTesting } = await import('../chatSettingsStore');
+const { writePersonalChannelChoice } = await import('../personalChannelStore');
 
 function event(speakerIsOwner: boolean, chatId = 'oc_g1'): IMMessageEvent {
   return {
@@ -43,6 +45,18 @@ afterEach(async () => {
 });
 
 describe('personal guest gate', () => {
+  it('derives companion settings keys from an explicit root and keeps the default root behavior', async () => {
+    const otherRoot = path.join(h.root, 'other-root');
+    const key = (botId: string, buddy: string) =>
+      'companion.' + createHash('sha256').update(JSON.stringify([botId, buddy])).digest('hex');
+    writePersonalChannelChoice('feishu', { companionBotId: 'buddy-b' }, otherRoot);
+    expect(imCompanionChatSettingsBotId('feishu', 'cli_bot', otherRoot)).toBe(key('cli_bot', 'buddy-b'));
+    expect(imChatMemberSettingsBotId('feishu', 'cli_bot', otherRoot)).toBe(key('cli_bot', 'buddy-b'));
+    expect(imChatMemberSettingsBotId('telegram', 'cli_bot', otherRoot)).toBe('cli_bot');
+    expect(imCompanionChatSettingsBotId('feishu', 'cli_bot')).toBe('cli_bot');
+    expect(imChatMemberSettingsBotId('feishu', 'cli_bot')).toBe('cli_bot');
+  });
+
   it('没勾「群成员也能提问」的群不回答成员', async () => {
     const gate = createPersonalGuestGate('feishu', () => 'paused');
     expect(await gate.admit(event(false), vi.fn())).toBe(false);
@@ -59,7 +73,7 @@ describe('personal guest gate', () => {
     expect(await createPersonalGuestGate('feishu', () => 'x').admit(event(false), notify)).toBe(false);
     expect(await gate.admit(event(false, 'oc_other'), notify)).toBe(false);
 
-    gate.ownerSpoke(event(true));
+    await gate.ownerSpoke(event(true));
     expect(readImChatSettings('feishu', 'cli_bot', 'oc_g1')?.membersPaused).toBe(false);
     expect(await gate.admit(event(false), notify)).toBe(true);
     expect(notify).toHaveBeenCalledTimes(1);
@@ -70,7 +84,7 @@ describe('personal guest gate', () => {
     const gate = createPersonalGuestGate('feishu', () => 'paused');
     const notify = vi.fn(async () => {});
     for (let i = 0; i < 9; i += 1) await gate.admit(event(false), notify);
-    gate.ownerSpoke(event(true));
+    await gate.ownerSpoke(event(true));
     for (let i = 0; i < 9; i += 1) expect(await gate.admit(event(false), notify)).toBe(true);
     expect(notify).not.toHaveBeenCalled();
   });

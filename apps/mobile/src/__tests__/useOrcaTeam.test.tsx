@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 
 const pushListeners = new Set<(deviceId: string, leadSessionId: string) => void>();
@@ -380,4 +381,186 @@ it('reuses a context-covering snapshotBeforeMs across timed-out dispatch retries
   expect(updateWorker.mock.calls.length - updateCallsBefore).toBe(1);
   expect(setSheetView).not.toHaveBeenCalledWith('collab');
   expect(collab!.error).toBeNull();
+});
+
+it('skips team and collaboration settings reads for shared-task peers in useOrcaTeam', async () => {
+  const listWorkers = vi.fn(async () => []);
+  const getCollaborationSettings = vi.fn(async () => ({ workerSoftLimit: 2, workerHardLimit: 4 }));
+  const maker = { orca: { listWorkers, getCollaborationSettings } } as unknown as MobileMakerTransport;
+  const peer = sharedTaskHostPeer('shared-mobile', 'host-device');
+  function SharedProbe() {
+    latest = useOrcaTeam({ maker, deviceId: peer, leadSessionId: 'lead-shared' });
+    return null;
+  }
+
+  await act(async () => root.render(<SharedProbe />));
+  await act(async () => { await latest?.refresh(); });
+
+  expect(listWorkers).not.toHaveBeenCalled();
+  expect(getCollaborationSettings).not.toHaveBeenCalled();
+  expect(pushListeners.size).toBe(0);
+  expect(latest?.workers).toEqual([]);
+  expect(latest?.settings).toBeNull();
+});
+
+it('cools down passive push settings denials for 5 minutes, lets explicit refresh bypass and recover, and retries transient errors', async () => {
+  vi.useFakeTimers();
+  try {
+    const listWorkers = vi.fn(async () => [{ id: 'w-1', sessionId: 's-1', status: 'running' }]);
+    const getCollaborationSettings = vi.fn()
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Shared task request denied'))
+      .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 7 })
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] revoked again'))
+      .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 8 });
+    const maker = { orca: { listWorkers, getCollaborationSettings } } as unknown as MobileMakerTransport;
+    function EpochProbe({ epoch, deviceId }: { epoch: number; deviceId: string }) {
+      latest = useOrcaTeam({ maker, deviceId, leadSessionId: 'lead-1', connectionEpoch: epoch });
+      return null;
+    }
+
+    await act(async () => root.render(<EpochProbe epoch={1} deviceId="dev-1" />));
+    expect(listWorkers).toHaveBeenCalledTimes(1);
+    expect(getCollaborationSettings).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      for (const listener of pushListeners) listener('dev-1', 'lead-1');
+    });
+    await act(async () => {
+      for (const listener of pushListeners) listener('dev-1', 'lead-1');
+    });
+    expect(listWorkers).toHaveBeenCalledTimes(3);
+    expect(getCollaborationSettings).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await latest!.refresh(); });
+    expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
+    expect(latest?.settings).toMatchObject({ workerSoftLimit: 3, workerHardLimit: 7 });
+
+    await act(async () => {
+      for (const listener of pushListeners) listener('dev-1', 'lead-1');
+    });
+    expect(getCollaborationSettings).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      for (const listener of pushListeners) listener('dev-1', 'lead-1');
+    });
+    expect(getCollaborationSettings).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      for (const listener of pushListeners) listener('dev-1', 'lead-1');
+    });
+    expect(getCollaborationSettings).toHaveBeenCalledTimes(4);
+    expect(latest?.settings).toMatchObject({ workerSoftLimit: 3, workerHardLimit: 8 });
+
+    const transientSettings = vi.fn()
+      .mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] timed out'))
+      .mockResolvedValueOnce({ workerSoftLimit: 4, workerHardLimit: 9 });
+    const flakyMaker = { orca: { listWorkers, getCollaborationSettings: transientSettings } } as unknown as MobileMakerTransport;
+    function FlakyProbe() {
+      latest = useOrcaTeam({ maker: flakyMaker, deviceId: 'dev-flaky', leadSessionId: 'lead-flaky', connectionEpoch: 1 });
+      return null;
+    }
+    await act(async () => root.render(<FlakyProbe />));
+    expect(transientSettings).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      for (const listener of pushListeners) listener('dev-flaky', 'lead-flaky');
+    });
+    expect(transientSettings).toHaveBeenCalledTimes(2);
+    expect(latest?.settings).toMatchObject({ workerSoftLimit: 4, workerHardLimit: 9 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('ignores a late settings permission denial after a newer read succeeded in useOrcaTeam', async () => {
+  const listWorkers = vi.fn(async () => []);
+  let rejectFirst!: (error: Error) => void;
+  const firstSettings = new Promise<unknown>((_resolve, reject) => { rejectFirst = reject; });
+  const getCollaborationSettings = vi.fn()
+    .mockReturnValueOnce(firstSettings)
+    .mockResolvedValueOnce({ workerSoftLimit: 2, workerHardLimit: 5 })
+    .mockResolvedValueOnce({ workerSoftLimit: 2, workerHardLimit: 6 });
+  const maker = { orca: { listWorkers, getCollaborationSettings } } as unknown as MobileMakerTransport;
+
+  await act(async () => root.render(<Probe maker={maker} leadSessionId="lead-race" />));
+  await act(async () => { await latest!.refresh(); });
+  expect(latest?.settings?.workerHardLimit).toBe(5);
+
+  await act(async () => {
+    rejectFirst(new Error('[PERMISSION_DENIED] stale denial'));
+    await Promise.resolve();
+  });
+
+  await act(async () => {
+    for (const listener of pushListeners) listener('dev-1', 'lead-race');
+  });
+  expect(getCollaborationSettings).toHaveBeenCalledTimes(3);
+  expect(latest?.settings?.workerHardLimit).toBe(6);
+});
+
+it('keeps a newer settings denial when an older overlapping read succeeds late in useOrcaTeam', async () => {
+  const listWorkers = vi.fn(async () => []);
+  let resolveFirst!: (value: unknown) => void;
+  const firstSettings = new Promise<unknown>((resolve) => { resolveFirst = resolve; });
+  const getCollaborationSettings = vi.fn()
+    .mockReturnValueOnce(firstSettings)
+    .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] newer denial'))
+    .mockResolvedValue({ workerSoftLimit: 2, workerHardLimit: 6 });
+  const maker = { orca: { listWorkers, getCollaborationSettings } } as unknown as MobileMakerTransport;
+
+  await act(async () => root.render(<Probe maker={maker} leadSessionId="lead-overlap" />));
+  await act(async () => { await latest!.refresh(); });
+  expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    resolveFirst({ workerSoftLimit: 2, workerHardLimit: 5 });
+    await Promise.resolve();
+  });
+
+  await act(async () => {
+    for (const listener of pushListeners) listener('dev-1', 'lead-overlap');
+  });
+  expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
+  expect(latest?.settings).toBeNull();
+});
+
+it('resets settings denial when maker transport is replaced and ignores late denials from the old maker', async () => {
+  const listWorkers = vi.fn(async () => []);
+  let rejectOldMaker!: (error: Error) => void;
+  const oldSettings = vi.fn()
+    .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] old account denied'));
+  const newSettings = vi.fn()
+    .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 9 })
+    .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 10 });
+  const oldMaker = { orca: { listWorkers, getCollaborationSettings: oldSettings } } as unknown as MobileMakerTransport;
+  const newMaker = { orca: { listWorkers, getCollaborationSettings: newSettings } } as unknown as MobileMakerTransport;
+
+  await act(async () => root.render(<Probe maker={oldMaker} leadSessionId="lead-maker-swap" />));
+  expect(oldSettings).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    for (const listener of pushListeners) listener('dev-1', 'lead-maker-swap');
+  });
+  expect(oldSettings).toHaveBeenCalledTimes(1);
+
+  await act(async () => root.render(<Probe maker={newMaker} leadSessionId="lead-maker-swap" />));
+  await act(async () => {
+    for (const listener of pushListeners) listener('dev-1', 'lead-maker-swap');
+  });
+  expect(newSettings).toHaveBeenCalledTimes(1);
+  expect(latest?.settings?.workerHardLimit).toBe(9);
+
+  const oldLateSettings = vi.fn(() => new Promise<unknown>((_resolve, reject) => { rejectOldMaker = reject; }));
+  const lateMaker = { orca: { listWorkers, getCollaborationSettings: oldLateSettings } } as unknown as MobileMakerTransport;
+  await act(async () => root.render(<Probe maker={lateMaker} leadSessionId="lead-maker-late" />));
+  await act(async () => root.render(<Probe maker={newMaker} leadSessionId="lead-maker-late" />));
+  await act(async () => {
+    rejectOldMaker(new Error('[PERMISSION_DENIED] stale old maker'));
+    await Promise.resolve();
+  });
+  await act(async () => {
+    for (const listener of pushListeners) listener('dev-1', 'lead-maker-late');
+  });
+  expect(newSettings).toHaveBeenCalledTimes(2);
+  expect(latest?.settings?.workerHardLimit).toBe(10);
 });

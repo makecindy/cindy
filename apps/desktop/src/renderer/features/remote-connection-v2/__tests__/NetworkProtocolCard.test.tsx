@@ -57,6 +57,27 @@ describe('NetworkProtocolCard identity refusal visibility', () => {
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('settings.devices.rejoin.done'));
   });
 
+  it('reports untrusted enrollment and uses the existing rejoin action without claiming a fallback', async () => {
+    const rejoin = vi.fn(async () => ({ agentNet: 'failed' as const }));
+    const v2 = {
+      enabled: true,
+      setEnabled: vi.fn(),
+      changedBy: null,
+      removed: false,
+      identityRefused: true,
+      identityRefusedReason: 'enrollment-untrusted' as const,
+    };
+    const { rerender } = render(<NetworkProtocolCard v2={v2} />);
+    expect(screen.getByText('statusDevices.self.issue.enrollment-untrusted.line')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'settings.remoteControl.v2.refusedRejoin' })).toBeNull();
+
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { rejoin } };
+    rerender(<NetworkProtocolCard v2={v2} />);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.remoteControl.v2.refusedRejoin' }));
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('settings.devices.rejoin.failed'));
+    expect(rejoin).toHaveBeenCalledTimes(1);
+  });
+
   it('guides the user to remove the stale device first when rejoin returns requires-approval', async () => {
     const rejoin = vi.fn(async () => ({ agentNet: 'requires-approval' as const }));
     (window as unknown as { electronAPI: unknown }).electronAPI = {

@@ -16,6 +16,7 @@ export function openRuntime(renew: () => Promise<{ sessionToken: string }>, init
   configureUserDataDir(process.cwd());
   commitVolatileAppSession('cloud', 'A', true);
   let now = Date.now(), currentSessionToken = initial, remoteIdentityReady = true;
+  const hostDeviceIdentity = { clearRemoteIdentity: () => { remoteIdentityReady = false; } };
   const authRefreshBackoff = new AuthRefreshBackoff(() => now, () => 0);
   const accountUser = { id: 'A' }, runtime = { owner: 'A', state: 'running', detail: '' };
   let account: { authenticated: boolean; realm: string; error?: string } = { authenticated: true, realm: 'global' };
@@ -29,6 +30,7 @@ export function openRuntime(renew: () => Promise<{ sessionToken: string }>, init
   const reasons: string[] = [];
   const ownerBoundary = { begin: () => noop }, disposeOwnerRuntime = noop, beginHostOwnerHandoff = () => noop;
   const server = { freezeOwnerRequests: noop, pauseOwnerRequests: noop }, fileConfirmation = { cleanupAll: noop };
+  const cloudGuestCommands = { stop: noop };
   const interactionBroker = { dispose: noop }, eventHub = { clear: noop, publish: noop };
   let stopPluginAuthorization = null, plugins = null, pluginGateway = null;
 

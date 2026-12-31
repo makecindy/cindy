@@ -1,5 +1,6 @@
 import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
+import type { MediaRefKind } from '../cindy-media/ledger.js';
 import { createBetterSqliteDatabase } from './betterSqliteFactory.js';
 import { BUILT_IN_TASK_TAG_IDS } from './taskTagPresets.js';
 
@@ -22,48 +23,81 @@ export interface GuestAdoptionDbSummary {
 export type GuestAdoptionPruneProgress = (fraction: number) => void;
 
 type SnapshotDb = ReturnType<typeof createBetterSqliteDatabase>;
+type MediaRefAdoptionClass = 'never' | 'task' | 'partner';
 
 const PRUNE_BATCH_ROWS = 2_000;
 
 const PROJECT_TABLES = ['recent_workdirs', 'project_aliases', 'project_automation_consents'] as const;
 
-const TARGET_CONTENT_TABLES = [
+export const GUEST_ADOPTION_TARGET_CONTENT_TABLES = [
   'sessions',
   'schedules',
   ...PROJECT_TABLES,
   'custom_providers',
   'custom_mcp_servers',
   'bot_profiles',
+  'bot_groups',
+  'bot_direct_message_threads',
   'im_bindings',
   'orca_teams',
   'hook_group_messages',
+  'wechat_sync_state',
   'wechat_inbox',
+  'plugin_task_requests',
 ] as const;
 
-const NEVER_ADOPTED_TABLES = [
+export const GUEST_ADOPTION_NEVER_ADOPTED_TABLES = [
   'custom_mcp_servers',
   'bot_group_messages',
   'bot_groups',
   'bot_direct_messages',
   'bot_direct_message_threads',
   'hook_group_messages',
+  'hook_group_message_stats',
   'hook_group_context_cursors',
+  'wechat_file_attachments',
+  'wechat_outbox',
+  'wechat_inbox',
+  'wechat_sync_state',
+  'plugin_task_requests',
+  'chat_cache_messages',
+  'chat_cache_rooms',
+  'github_observations',
 ] as const;
 
-const NEVER_ADOPTED_MEDIA_REF_KINDS = [
-  'ghost-gallery',
-  'ghost-grant',
-  'ghost-tool-grant',
-  'ghost-deposit',
-  'bot-group-attachment',
-  'integration-cache',
-] as const;
+const MEDIA_REF_KIND_POLICY = {
+  'ghost-gallery': 'never',
+  'ghost-grant': 'never',
+  'ghost-tool-grant': 'never',
+  'ghost-deposit': 'never',
+  'bot-group-attachment': 'never',
+  'integration-cache': 'never',
+  'im-inbox': 'never',
+  'profile-avatar': 'never',
+  message: 'task',
+  'session-attachment': 'task',
+  import: 'task',
+  'bot-avatar': 'partner',
+} as const satisfies Record<MediaRefKind, MediaRefAdoptionClass>;
 
-const TASK_MEDIA_REF_KINDS = ['message', 'session-attachment', 'import'] as const;
+const LEGACY_NEVER_ADOPTED_MEDIA_REF_KINDS = ['wechat-inbox'] as const;
+
+const NEVER_ADOPTED_MEDIA_REF_KINDS: readonly string[] = [
+  ...(Object.keys(MEDIA_REF_KIND_POLICY) as MediaRefKind[]).filter(
+    (kind) => MEDIA_REF_KIND_POLICY[kind] === 'never',
+  ),
+  ...LEGACY_NEVER_ADOPTED_MEDIA_REF_KINDS,
+];
+
+const TASK_MEDIA_REF_KINDS: readonly string[] = (
+  Object.keys(MEDIA_REF_KIND_POLICY) as MediaRefKind[]
+).filter((kind) => MEDIA_REF_KIND_POLICY[kind] === 'task');
 
 const SESSION_KEYED_MEDIA_REF_KINDS = ['session-attachment', 'import'] as const;
 
-const PARTNER_MEDIA_REF_KINDS = ['bot-avatar'] as const;
+const PARTNER_MEDIA_REF_KINDS: readonly string[] = (
+  Object.keys(MEDIA_REF_KIND_POLICY) as MediaRefKind[]
+).filter((kind) => MEDIA_REF_KIND_POLICY[kind] === 'partner');
 
 const PARTNER_SOURCE = "source = 'bot'";
 
@@ -239,7 +273,7 @@ export function isGuestAdoptionTargetDbEmpty(dbFile: string): boolean {
   const db = createBetterSqliteDatabase(dbFile, { readonly: true, fileMustExist: true });
   try {
     return (
-      TARGET_CONTENT_TABLES.every(
+      GUEST_ADOPTION_TARGET_CONTENT_TABLES.every(
         (table) =>
           !hasTable(db, table) ||
           db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get() === undefined,
@@ -360,7 +394,7 @@ async function removeUnofferedMedia(
 
 function estimatePruneRows(db: SnapshotDb, selection: GuestAdoptionDbSelection): number {
   let total = 0;
-  for (const table of NEVER_ADOPTED_TABLES) total += countTable(db, table);
+  for (const table of GUEST_ADOPTION_NEVER_ADOPTED_TABLES) total += countTable(db, table);
   if (hasMediaTables(db)) {
     total += countRows(
       db,
@@ -434,7 +468,7 @@ export async function pruneGuestAdoptionSnapshot(
     db.pragma('synchronous = OFF');
     db.pragma('foreign_keys = ON');
     const progress = new PruneProgress(estimatePruneRows(db, selection), onProgress);
-    for (const table of NEVER_ADOPTED_TABLES) {
+    for (const table of GUEST_ADOPTION_NEVER_ADOPTED_TABLES) {
       if (hasTable(db, table)) await deleteInBatches(db, table, null, progress);
     }
     const lanes = groupChatLanes(db);

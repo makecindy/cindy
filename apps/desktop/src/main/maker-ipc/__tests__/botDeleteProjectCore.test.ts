@@ -12,6 +12,123 @@ import {
   resolveBotDeletionOptions,
 } from '../botDeleteProjectCore.js';
 
+async function openFilePrototype(dir: string) {
+  const handle = await fs.open(path.join(dir, 'handle'), 'w');
+  await handle.close();
+  await fs.rm(path.join(dir, 'handle'));
+  return Object.getPrototypeOf(handle) as typeof handle;
+}
+
+async function powerFailure(home: string, projects: string) {
+  const { cp, readdir, rename, rm, stat, truncate } = fs;
+  const saved = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-disk-'));
+  const prototype = await openFilePrototype(saved);
+  const { sync } = prototype;
+  const flushedFiles = new Set<bigint>(), flushedEntries = new Map<bigint, Map<bigint, string>>();
+  const inode = async (file: string) => (await stat(file, { bigint: true })).ino;
+  const children = async (dir: string) => Promise.all((await readdir(dir)).map(async name => {
+    const file = path.join(dir, name), info = await stat(file, { bigint: true });
+    return { file, ino: info.ino, directory: info.isDirectory() };
+  }));
+  const saveHome = async () => {
+    await rm(saved, { recursive: true, force: true });
+    await cp(home, saved, { recursive: true });
+  };
+  const saveEntries = async (dir: string, ino: bigint): Promise<void> => {
+    const items = await children(dir);
+    if (await inode(dir) === ino) flushedEntries.set(ino, new Map(items.map(item => [item.ino, path.basename(item.file)])));
+    else for (const item of items) if (item.directory) await saveEntries(item.file, ino);
+  };
+  await saveHome();
+  const flushed = vi.spyOn(prototype, 'sync').mockImplementation(async function (this: typeof prototype) {
+    await sync.call(this);
+    const info = await this.stat({ bigint: true });
+    if (info.isFile()) flushedFiles.add(info.ino);
+    else if (info.ino === await inode(home)) await saveHome();
+    else await saveEntries(projects, info.ino);
+  });
+  onTestFinished(async () => { flushed.mockRestore(); await rm(saved, { recursive: true, force: true }); });
+  const journaled = process.platform === 'win32';
+  const drop = async (dir: string): Promise<void> => {
+    const kept = flushedEntries.get(await inode(dir));
+    for (const { file, ino, directory } of await children(dir)) {
+      const name = journaled ? path.basename(file) : kept?.get(ino);
+      if (!name) await rm(file, { recursive: true });
+      else {
+        const flushedFile = path.join(dir, name);
+        if (flushedFile !== file) await rename(file, flushedFile);
+        if (directory) await drop(flushedFile);
+        else if (!flushedFiles.has(ino)) await truncate(flushedFile);
+      }
+    }
+  };
+  return { async loseUnflushed(homeDrive: 'loses' | 'keeps') {
+    if (!journaled && homeDrive === 'loses') {
+      await rm(home, { recursive: true });
+      await cp(saved, home, { recursive: true });
+    }
+    await drop(projects);
+  } };
+}
+
+async function anotherDrive(mode: 'another drive' | 'same drive' = 'another drive') {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-drive-'));
+  const ownerRoot = path.join(root, 'owners', 'owner-1');
+  const projects = path.join(root, 'Projects');
+  const target = path.join(projects, 'Aria');
+  const workspaceOf = (botId: string) => teammateWorkspaceDir(ownerRoot, botId);
+  const add = async (botId: string, text: string) => {
+    await fs.mkdir(workspaceOf(botId), { recursive: true });
+    await fs.writeFile(path.join(workspaceOf(botId), 'notes.txt'), text);
+  };
+  await add('bot-1', 'first');
+  const workspace = workspaceOf('bot-1');
+  const { rename, cp, rm } = fs;
+  type Step = 'copy' | 'step aside' | 'install' | 'remove originals' | 'clear the mark';
+  const power: { cutAt: Step | null; lost: boolean; copied?: () => Promise<void> } = { cutAt: null, lost: false };
+  const reach = (step: Step | null) => {
+    if (step && step === power.cutAt) { power.cutAt = null; power.lost = true; }
+    if (power.lost) throw new Error('power lost');
+  };
+  const mocks = [
+    vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      const crossing = path.basename(String(from)) === 'workspace' && path.dirname(String(to)) === projects;
+      if (crossing && mode === 'another drive') throw Object.assign(new Error('cross-device'), { code: 'EXDEV' });
+      reach(crossing ? null : path.dirname(String(to)) === projects ? 'install' : 'step aside');
+      return rename(from, to);
+    }),
+    vi.spyOn(fs, 'cp').mockImplementation(async (from, to, options) => {
+      if (power.cutAt === 'copy') {
+        await fs.mkdir(String(to), { recursive: true });
+        await fs.writeFile(path.join(String(to), 'half.txt'), 'partial');
+      }
+      reach('copy');
+      await cp(from, to, options);
+      await power.copied?.();
+    }),
+    vi.spyOn(fs, 'rm').mockImplementation(async (file, options) => {
+      reach(path.dirname(String(file)) === path.dirname(workspace) ? 'remove originals' : null);
+      await rm(file, options);
+      if (path.basename(String(file)).startsWith('.cindy-moved-')) reach('clear the mark');
+    }),
+  ];
+  onTestFinished(async () => {
+    for (const mock of mocks) mock.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  });
+  const promote = (botId = 'bot-1') => promoteBotWorkspaceToProject({
+    ownerRoot, botId, displayName: 'Aria', assertCurrent: () => {}, projectCreationRoot: async () => projects,
+  });
+  const files = async (dir: string) => Object.fromEntries(await Promise.all((await fs.readdir(dir)).sort()
+    .map(async name => [name, await fs.readFile(path.join(dir, name), 'utf8')])));
+  const occupy = async (dir = target) => {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'mine.txt'), 'someone else');
+  };
+  return { projects, target, workspace, original: `${workspace}.cindy-moved`, power, add, promote, files, occupy,
+    receipt: path.join(path.dirname(workspace), '.cindy-retained-project'), moved: { oldProjectDir: workspace, retainedProjectDir: normalizeWorkingDirForStorage(target) } };
+}
+
 describe('botDeleteProjectCore', () => {
   it('defaults deletion to full purge and worktree recycling', () => {
     expect(resolveBotDeletionOptions({})).toEqual({
@@ -96,6 +213,163 @@ describe('botDeleteProjectCore', () => {
     );
     expect(schedules.schedules[0].followTeammateModel).toBeUndefined();
     await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['copy', 'step aside', 'install', 'remove originals'] as const)('finishes a move to another drive after losing power at: %s', async (step) => {
+    const f = await anotherDrive();
+    f.power.cutAt = step;
+    await expect(f.promote()).rejects.toThrow('power lost');
+    f.power.lost = false;
+    const inPlace = step === 'copy' || step === 'step aside';
+    expect(await f.files(inPlace ? f.workspace : f.original)).toEqual({ 'notes.txt': 'first' });
+    if (inPlace) await fs.writeFile(path.join(f.workspace, 'later.txt'), 'second');
+
+    await expect(f.promote()).resolves.toEqual(f.moved);
+    await expect(f.promote()).resolves.toEqual(f.moved);
+    expect(await fs.readdir(f.projects)).toEqual(['Aria']);
+    expect(await f.files(f.target)).toEqual({ ...(inPlace ? { 'later.txt': 'second' } : {}), 'notes.txt': 'first' });
+    expect(await fs.readdir(path.dirname(f.workspace))).toEqual(['.cindy-retained-project']);
+  });
+
+  it.each([
+    ['install', 'loses'], ['install', 'keeps'],
+    ['remove originals', 'loses'], ['remove originals', 'keeps'],
+    ['clear the mark', 'loses'], ['clear the mark', 'keeps'],
+  ] as const)('keeps every file when a power loss at %s drops unflushed project changes and the home drive %s its own', async (step, homeDrive) => {
+    const f = await anotherDrive();
+    await fs.mkdir(path.join(f.workspace, 'docs'));
+    await fs.writeFile(path.join(f.workspace, 'docs', 'readonly.txt'), 'locked', { mode: 0o444 });
+    const drives = await powerFailure(path.dirname(f.workspace), f.projects);
+    f.power.cutAt = step;
+    await expect(f.promote()).rejects.toThrow('power lost');
+    f.power.lost = false;
+    await drives.loseUnflushed(homeDrive);
+
+    await expect(f.promote()).resolves.toEqual(f.moved);
+    expect(await f.files(path.join(f.target, 'docs'))).toEqual({ 'readonly.txt': 'locked' });
+    expect(await fs.readFile(path.join(f.target, 'notes.txt'), 'utf8')).toBe('first');
+    expect((await fs.readdir(f.target)).sort()).toEqual(['docs', 'notes.txt']);
+    expect(await fs.readdir(f.projects)).toEqual(['Aria']);
+    expect(await fs.readdir(path.dirname(f.workspace))).toEqual(['.cindy-retained-project']);
+  });
+
+  it.each([['ENOTSUP', 'moves'], ['EIO', 'leaves in place']] as const)('when flushing the copy fails with %s, %s the project', async (code, outcome) => {
+    const f = await anotherDrive();
+    const flush = vi.spyOn(await openFilePrototype(path.dirname(f.projects)), 'sync')
+      .mockRejectedValue(Object.assign(new Error('flush failed'), { code }));
+    onTestFinished(() => { flush.mockRestore(); });
+    if (outcome === 'moves') {
+      await expect(f.promote()).resolves.toEqual(f.moved);
+      expect(await f.files(f.target)).toEqual({ 'notes.txt': 'first' });
+      return;
+    }
+    await expect(f.promote()).rejects.toMatchObject({ code });
+    expect(await f.files(f.workspace)).toEqual({ 'notes.txt': 'first' });
+    expect(await fs.readdir(f.projects)).toEqual([]);
+    flush.mockRestore();
+    await expect(f.promote()).resolves.toEqual(f.moved);
+  });
+
+  it.each(['install', 'remove originals'] as const)('never takes an unrelated folder for the moved project after losing power at: %s', async (step) => {
+    const f = await anotherDrive();
+    f.power.cutAt = step;
+    await expect(f.promote()).rejects.toThrow('power lost');
+    f.power.lost = false;
+    const aside = path.join(f.projects, 'aside');
+    if (step === 'remove originals') await fs.rename(f.target, aside);
+    await f.occupy();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(f.promote()).rejects.toThrow('RETAINED_PROJECT_DIR_UNAVAILABLE');
+      expect(await f.files(f.original)).toEqual({ 'notes.txt': 'first' });
+      expect(await f.files(f.target)).toEqual({ 'mine.txt': 'someone else' });
+    }
+
+    await fs.rm(f.target, { recursive: true });
+    if (step === 'remove originals') await fs.rename(aside, f.target);
+    await expect(f.promote()).resolves.toEqual(f.moved);
+    expect(await f.files(f.target)).toEqual({ 'notes.txt': 'first' });
+    expect(await fs.readdir(f.projects)).toEqual(['Aria']);
+  });
+
+  it('leaves both folders alone when the target appears while copying to another drive', async () => {
+    const f = await anotherDrive();
+    f.power.copied = () => f.occupy();
+    await expect(f.promote()).rejects.toThrow('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    expect(await f.files(f.workspace)).toEqual({ 'notes.txt': 'first' });
+    expect(await f.files(f.target)).toEqual({ 'mine.txt': 'someone else' });
+    expect(await fs.readdir(f.projects)).toEqual(['Aria']);
+  });
+
+  it('keeps a folder of the user that looks like a half-finished move', async () => {
+    const f = await anotherDrive();
+    const lookalike = path.join(f.projects, '.Aria.cindy-moving');
+    await f.occupy(lookalike);
+    await expect(f.promote()).resolves.toEqual(f.moved);
+    expect(await f.files(lookalike)).toEqual({ 'mine.txt': 'someone else' });
+    expect(await f.files(f.target)).toEqual({ 'notes.txt': 'first' });
+  });
+
+  it.each(['same drive', 'another drive'] as const)('gives two companions of the same name their own folders when both move at once on the %s', async (mode) => {
+    const f = await anotherDrive(mode);
+    await f.add('bot-2', 'second');
+    const [first, second] = await Promise.all([f.promote('bot-1'), f.promote('bot-2')]);
+    expect(await f.files(first.retainedProjectDir!)).toEqual({ 'notes.txt': 'first' });
+    expect(await f.files(second.retainedProjectDir!)).toEqual({ 'notes.txt': 'second' });
+    expect((await fs.readdir(f.projects)).sort()).toEqual(['Aria', 'Aria-2']);
+  });
+
+  it.each(['occupied', 'half-finished', 'missing'] as const)('refuses an older record that cannot prove where the originals went: target %s', async (state) => {
+    const f = await anotherDrive();
+    await fs.rename(f.workspace, f.original);
+    await fs.mkdir(f.projects);
+    if (state === 'occupied') await f.occupy();
+    if (state === 'half-finished') await f.occupy(path.join(f.projects, '.Aria.cindy-moving'));
+    const before = await fs.readdir(f.projects);
+    if (state !== 'missing') await fs.writeFile(f.receipt, f.target);
+    await expect(f.promote()).rejects.toThrow('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    expect(await f.files(f.original)).toEqual({ 'notes.txt': 'first' });
+    expect(await fs.readdir(f.projects)).toEqual(before);
+  });
+
+  it.each(['copy emptied', 'originals gone', 'project taken away'] as const)('refuses and leaves everything as it is once the moved project cannot be found: %s', async (state) => {
+    const f = await anotherDrive();
+    if (state !== 'project taken away') {
+      f.power.cutAt = 'install';
+      await expect(f.promote()).rejects.toThrow('power lost');
+      f.power.lost = false;
+      const [copy] = await fs.readdir(f.projects);
+      if (state === 'copy emptied') for (const name of await fs.readdir(path.join(f.projects, copy!))) await fs.rm(path.join(f.projects, copy!, name));
+      if (state === 'originals gone') { await fs.rm(f.original, { recursive: true }); await f.occupy(); }
+    } else {
+      await f.promote();
+      await fs.rename(f.target, path.join(f.projects, 'elsewhere'));
+    }
+    const before = await fs.readdir(f.projects), home = await fs.readdir(path.dirname(f.workspace));
+    await expect(f.promote()).rejects.toThrow('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    expect(await fs.readdir(f.projects)).toEqual(before);
+    expect(await fs.readdir(path.dirname(f.workspace))).toEqual(home);
+  });
+
+  it.each(['', 'Projects/Aria', '{', '{"target":"/Projects/Aria"}', '{"target":"/Projects/Aria","copyId":"../../Aria"}'])('refuses an unreadable record and touches nothing: %j', async (record) => {
+    const f = await anotherDrive();
+    await fs.writeFile(f.receipt, record);
+    await expect(f.promote()).rejects.toThrow('INVALID_RETAINED_PROJECT_DIR');
+    expect(await f.files(f.workspace)).toEqual({ 'notes.txt': 'first' });
+  });
+
+  it.each([false, true])('keeps the finished copy and the originals when the workspace reappeared: target occupied %s', async (occupied) => {
+    const f = await anotherDrive();
+    f.power.cutAt = 'install';
+    await expect(f.promote()).rejects.toThrow('power lost');
+    f.power.lost = false;
+    await fs.mkdir(f.workspace);
+    if (occupied) await f.occupy();
+    const before = await fs.readdir(f.projects);
+    await expect(f.promote()).rejects.toThrow('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    expect(await f.files(f.original)).toEqual({ 'notes.txt': 'first' });
+    expect(await fs.readdir(f.projects)).toEqual(before);
+    if (occupied) expect(await f.files(f.target)).toEqual({ 'mine.txt': 'someone else' });
   });
 
   it.each([

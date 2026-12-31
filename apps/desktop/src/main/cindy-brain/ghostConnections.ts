@@ -4,6 +4,7 @@ import { isValidGhostNetworkHostPattern } from '../../shared/ghost.js';
 
 export interface GhostConnectionsVault {
   read(ghostId: string, storageKey: string): string | null;
+  readStrict?(ghostId: string, storageKey: string): string | null;
   revision?(ghostId: string, storageKey: string): string | null;
   store(ghostId: string, storageKey: string, value: string): boolean;
   remove(ghostId: string, storageKey: string): void;
@@ -154,10 +155,13 @@ export class GhostConnectionManager {
 
   remove(ghostId: string, declKey: string, connectionId: string): void {
     const manifest = parseManifest(this.deps.vault.read(ghostId, connectionsKey(declKey)));
-    this.deps.vault.remove(ghostId, tokenKey(declKey, connectionId));
+    const tokenStorageKey = tokenKey(declKey, connectionId);
+    this.deps.vault.remove(ghostId, tokenStorageKey);
+    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
+    if (read(ghostId, tokenStorageKey) !== null) throw new Error('VAULT_WRITE_FAILED');
     if (!manifest.connections.some((c) => c.id === connectionId)) return;
     const remaining = manifest.connections.filter((c) => c.id !== connectionId);
-    this.deps.vault.store(
+    const stored = this.deps.vault.store(
       ghostId,
       connectionsKey(declKey),
       JSON.stringify({
@@ -168,6 +172,7 @@ export class GhostConnectionManager {
         connections: remaining,
       } satisfies ConnectionsManifest),
     );
+    if (!stored) throw new Error('VAULT_WRITE_FAILED');
   }
 
   setDefault(ghostId: string, declKey: string, connectionId: string): boolean {

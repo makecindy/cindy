@@ -22,3 +22,22 @@ export class AdmissionError extends Error {
     this.code = code;
   }
 }
+
+const systemCodes = [
+  'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EROFS',
+] as const;
+const sqliteResults = [
+  [1, 'SQLITE_ERROR'], [3, 'SQLITE_PERM'], [5, 'SQLITE_BUSY'], [6, 'SQLITE_LOCKED'],
+  [8, 'SQLITE_READONLY'], [10, 'SQLITE_IOERR'], [11, 'SQLITE_CORRUPT'],
+  [13, 'SQLITE_FULL'], [14, 'SQLITE_CANTOPEN'], [26, 'SQLITE_NOTADB'],
+] as const;
+const sqliteCodes = new Map<number, typeof sqliteResults[number][1]>(sqliteResults);
+
+export type AdmissionDiagnosticCode = typeof systemCodes[number] | typeof sqliteResults[number][1];
+
+export function admissionDiagnosticCode(error: unknown): AdmissionDiagnosticCode | undefined {
+  if (!(error instanceof Error)) return;
+  const { code, errcode } = error as NodeJS.ErrnoException & { errcode?: number };
+  if (code === 'ERR_SQLITE_ERROR' && typeof errcode === 'number' && Number.isInteger(errcode)) return sqliteCodes.get(errcode & 255);
+  return systemCodes.find(allowed => allowed === code);
+}

@@ -15,6 +15,10 @@
     "recovered": "Restaurado",
     "syncingHint": "Actualizando el contenido de tu computadora."
   },
+  "slow": {
+    "title": "Conexión lenta, reintentando",
+    "hint": "La red va lenta. El contenido se sincronizará automáticamente al conectar."
+  },
   "syncFailed": "Error de sincronización",
   "resync": "Resincronizar",
   "resyncing": "Resincronizando",

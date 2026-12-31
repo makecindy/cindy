@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG, buildUserProvider, parseModelsListResponse, resolveModelMetadata } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, parseModelsListResponse, providerPresetOAuth, providerPresetOAuthRuntimes, resolveModelMetadata } from '@cindy/model-providers';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const mocks = vi.hoisted(() => ({
@@ -128,6 +128,9 @@ import { buildUnionRows } from '../UnifiedModelList';
 import { setModelVisibility } from '@/state/modelVisibilityPrefs';
 import { setProviderModelEffort, getProviderModelEffort, clearProviderModelEffort } from '@/state/providerModelMemory';
 import { modelPricePresentation } from '@/lib/modelPriceFormat';
+import { ModelSettingsSourceContext, type ModelSettingsSource } from '../modelSettingsSource';
+import enCommon from '@/i18n/locales/en/common.json';
+import zhCommon from '@/i18n/locales/zh-CN/common.json';
 
 const model: CatalogModel = {
   id: 'gpt-6',
@@ -209,6 +212,28 @@ describe('model advanced editor', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'effortLevels.ultra' }));
     expect(setProviderModelEffort).toHaveBeenCalledWith('codex', 'openai', id, 'ultra');
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', `chatgpt/${id}`, 'max');
+  });
+
+  it('explains the Codex ceiling only above it and keeps the requested ratio across edits', async () => {
+    mocks.compactionEnabled = true;
+    const view = render(drawer());
+    const hint = 'settings.providers.models.advanced.compaction.codexCeiling';
+    const slider = screen.getByRole('slider', { name: 'settings.providers.models.advanced.compaction.sliderAria' });
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.change(slider, { target: { value: '91' } });
+    expect(screen.getByText(hint)).toBeTruthy();
+    fireEvent.change(slider, { target: { value: '90' } });
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.change(slider, { target: { value: '95' } });
+    await act(async () => { fireEvent.blur(slider); });
+    expect(mocks.setCompaction).toHaveBeenCalledWith(95);
+    mocks.compaction = { pct: 95, isCustomized: true };
+    view.rerender(drawer());
+    expect((slider as HTMLInputElement).value).toBe('95');
+    expect(screen.getByText(hint)).toBeTruthy();
+    mocks.compaction = { pct: 90, isCustomized: false };
+    view.rerender(drawer());
+    expect(screen.queryByText(hint)).toBeNull();
   });
 
   it('commits the compaction ratio once per release and follows the saved policy', async () => {
@@ -345,6 +370,19 @@ describe('model advanced editor', () => {
     draw({ ...model, supportsFastMode: true, supportsUltrafastMode: supported });
     expect(screen.getByText('newChat.modelSelector.speed.ultrafast').parentElement?.textContent)
       .toContain(`settings.providers.models.advanced.${label}`);
+  });
+
+  it.each([['seedream-image-v5.5', true], ['custom-alias', false]] as const)('names the maker of enterprise media %s, never its alias namespace', (name, known) => {
+    const media = { id: `byok-factory/${name}`, name, mode: 'image_generation' as const, contextWindow: 0, efforts: [], defaultEffort: null,
+      modalities: { input: ['text'], output: ['image'] } };
+    render(<ModelAdvancedDrawer
+      provider={{ ...provider, id: 'byok-factory', source: 'organization', agents: [], byokMediaModels: [{ ...media, nativeApi: 'tokenhub-si-image' }] }}
+      row={{ id: media.id, name, avail: ['claude-code'], byAgent: { 'claude-code': media } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false}
+    />);
+    expect(Boolean(screen.queryByText('settings.providers.models.management.brand'))).toBe(known);
+    expect(screen.queryByText('byok-factory')).toBeNull();
   });
 
   it('does not infer Ultrafast support from a non-Codex engine', () => {
@@ -633,6 +671,133 @@ describe('model advanced editor', () => {
     expect(within(context).getByText('1,000,000')).toBeTruthy();
     expect(screen.getByText('384,000')).toBeTruthy();
     result.unmount();
+  });
+
+  it.each([
+    ['minimax-cn', 'MiniMax-M2.7', true, undefined, undefined, true],
+    ['minimax-cn', 'MiniMax-M2.7-highspeed', true, 'anthropic-messages', undefined, true],
+    ['minimax-global', 'MiniMax-M2.7', true, undefined, undefined, false],
+    ['minimax-cn', 'MiniMax-M2.7', false, undefined, undefined, false],
+    ['minimax-cn', 'MiniMax-M2.7', true, undefined, '/custom', false],
+  ] as const)('shows M3.1 Flash specs only on the China subscription alias (%s, %s, OAuth: %s, API: %s, path: %s)', (id, modelId, oauth, api, requestPath, expected) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const runtime = providerPresetOAuthRuntimes(preset).codex!;
+    const providerWithMetadata = (discoveredMetadata?: { maxOutputTokens: number; supportsToolCalls: boolean }) => ({
+      ...buildUserProvider({
+        id: 'minimax', name: 'MiniMax',
+        auth: oauth ? { method: 'oauth', oauth: providerPresetOAuth(id)! } : { method: 'apiKey' },
+        runtimes: { codex: { ...runtime, requestPath, models: [{ id: modelId, name: modelId, api, discoveredMetadata }] } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }),
+      connected: true,
+    });
+    const source = providerWithMetadata();
+    const model = source.models.codex![0];
+    if (expected) {
+      expect(model).toMatchObject({
+        contextWindow: 1_000_000, contextWindowMax: 1_000_000, maxOutput: 524_288,
+        supportsImageInput: true, supportsToolCalls: true, supportsFastMode: false,
+      });
+    } else {
+      expect(model.contextWindow).not.toBe(1_000_000);
+    }
+    const view = render(drawer(model, model.defaultEffort, model.efforts, source));
+    expect(Boolean(screen.queryByText('1,000,000', { exact: true }))).toBe(expected);
+    expect(Boolean(screen.queryByText('524,288', { exact: true }))).toBe(expected);
+    expect(Boolean(screen.queryByText(/modalities\.image/))).toBe(expected);
+    if (expected) {
+      const fast = screen.getByText('Fast', { exact: true }).parentElement!;
+      expect(within(fast).getByText('settings.providers.models.advanced.unsupported')).toBeTruthy();
+      const updated = providerWithMetadata({ maxOutputTokens: 16_384, supportsToolCalls: false });
+      const configured = updated.models.codex![0];
+      expect(configured).toMatchObject({ maxOutput: 16_384, supportsToolCalls: false });
+      view.rerender(drawer(configured, configured.defaultEffort, configured.efforts, updated));
+      expect(screen.queryByText('524,288', { exact: true })).toBeNull();
+      expect(screen.getByText('16,384', { exact: true })).toBeTruthy();
+    }
+  });
+
+  it('uses server interface specs ahead of the bundled MiniMax subscription fallback', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { codex: {
+        ...providerPresetOAuthRuntimes(preset).codex!,
+        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+      } },
+    }, { modelRegistry: { ...registry, interfaceProfiles: registry.interfaceProfiles!.map(profile =>
+      profile.id === 'minimax-cn-openai-responses'
+        ? { ...profile, defaults: { maxOutputTokens: 131_072, supportsImageInput: false } }
+        : profile,
+    ) } }), connected: true };
+    const model = source.models.codex![0];
+    expect(model).toMatchObject({ contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false });
+    render(drawer(model, model.defaultEffort, model.efforts, source));
+    expect(screen.getByText('131,072', { exact: true })).toBeTruthy();
+    expect(screen.queryByText(/modalities\.image/)).toBeNull();
+  });
+
+  it.each([
+    ['claude-code', undefined, 131_072, false],
+    ['codex', undefined, 131_072, false],
+    ['codex', 'minimax-cn-anthropic-messages', 524_288, true],
+  ] as const)('applies MiniMax server preset specs only on the matching %s route (%s)', (agent, interfaceId, maxOutput, imageInput) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const runtime = providerPresetOAuthRuntimes(preset)[agent]!;
+    const id = 'MiniMax-M2.7';
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: { ...runtime, models: [{ id, name: id, interfaceId }] } },
+    }, {
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+      publishedPresets: [{ ...preset, runtimes: { ...preset.runtimes, [agent]: {
+        ...preset.runtimes[agent]!,
+        models: [{ id, name: id, discoveredMetadata: { maxOutputTokens: 131_072, supportsImageInput: false } }],
+      } } }],
+    }), connected: true };
+    const model = source.models[agent]![0];
+    expect(model).toMatchObject({ contextWindow: 1_000_000, maxOutput, supportsImageInput: imageInput });
+    render(<ModelAdvancedDrawer
+      provider={source} row={{ id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false}
+    />);
+    expect(screen.getByText(maxOutput.toLocaleString('en-US'), { exact: true })).toBeTruthy();
+    expect(Boolean(screen.queryByText(/modalities\.image/))).toBe(imageInput);
+  });
+
+  it.each(['explicit Messages path', 'legacy per-model route'] as const)('shows Claude Code subscription specs with a %s', (routeKind) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const agent = 'claude-code';
+    const runtime = providerPresetOAuthRuntimes(preset)[agent]!;
+    const legacy = routeKind === 'legacy per-model route';
+    const id = 'MiniMax-M2.7';
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: {
+        ...runtime,
+        requestPath: legacy ? undefined : '/v1/messages',
+        models: [{ id, name: id, ...(legacy ? { route: {
+          baseUrl: runtime.baseUrl, wireProtocol: 'openai-chat' as const,
+        } } : {}) }],
+      } },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }), connected: true };
+    const model = source.models[agent]![0];
+    expect(source.routing[agent]?.wireProtocol).toBeUndefined();
+    if (legacy) {
+      expect(model.userModelConfig?.route?.wireProtocol).toBe('openai-chat');
+      expect(model.route?.wireProtocol).toBe('anthropic-messages');
+    }
+    render(<ModelAdvancedDrawer
+      provider={source} row={{ id: model.id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false}
+    />);
+    expect(screen.getByText('524,288', { exact: true })).toBeTruthy();
+    expect(screen.getByText('1,000,000', { exact: true })).toBeTruthy();
   });
 
   describe('configured windows on a subscription plan', () => {
@@ -1580,6 +1745,29 @@ describe('model advanced editor', () => {
     }
   });
 
+  it.each([true, false])('labels the MiniMax subscription catalog image default %s despite a local override', async (baseline) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { codex: {
+        ...providerPresetOAuthRuntimes(preset).codex!,
+        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+      } },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }), connected: true };
+    const configured = { ...source.models.codex![0], supportsImageInput: !baseline, imageInputDefault: { supportsImageInput: baseline } };
+    mocks.imageValue = !baseline;
+    render(drawer(configured, configured.defaultEffort, configured.efforts, source));
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.models.advanced.imageInput' });
+    expect(trigger.textContent).toBe(`settings.providers.models.advanced.${baseline ? 'unsupported' : 'supported'}`);
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const label = `settings.providers.models.advanced.imageInputDefault settings.providers.models.advanced.${baseline ? 'supported' : 'unsupported'}`;
+    const resetOption = await screen.findByRole('option', { name: label });
+    expect(resetOption.getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(resetOption);
+    expect(mocks.imageSet).toHaveBeenLastCalledWith(null);
+  });
+
   it.each([true, false])('offers only two image-input choices with catalog default %s', async (catalogDefault) => {
     mocks.imageValue = !catalogDefault;
     draw({ ...model, supportsImageInput: !catalogDefault, imageInputDefault: { supportsImageInput: catalogDefault } });
@@ -2203,5 +2391,118 @@ describe('enterprise BYOK engine support', () => {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
       __resetInstalledGhostsStoreForTest();
     }
+  });
+});
+
+describe('Ollama server window guidance', () => {
+  const key = 'settings.providers.models.advanced.contextLimitOllamaNote';
+  const local: CatalogModel = {
+    id: 'qwen3-vl:8b-instruct-q4_K_M',
+    name: 'Qwen3 VL',
+    contextWindow: 16_384,
+    contextWindowMax: 131_072,
+    efforts: [],
+    defaultEffort: null,
+    modalities: { input: ['text'], output: ['text'] },
+  };
+  const source = (id: string, upstreams: Partial<Record<'pi' | 'codex', string>>) => ({
+    id,
+    name: 'Ollama',
+    source: 'user',
+    connected: true,
+    agents: Object.keys(upstreams),
+    models: {},
+    routing: Object.fromEntries(Object.entries(upstreams).map(([agent, upstream]) => [agent, { upstream }])),
+  }) as unknown as ProviderView;
+  const panel = (provider: ProviderView, primary: CatalogModel = local) => {
+    const byAgent = Object.fromEntries(provider.agents.map((agent) => [agent, primary]));
+    return (
+      <ModelAdvancedDrawer
+        provider={provider}
+        row={{ id: primary.id, name: primary.name, avail: [...provider.agents], byAgent }}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => null}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired={false}
+      />
+    );
+  };
+  const managed = source('cindy-local-ollama', { pi: 'http://127.0.0.1:11434/v1' });
+  const input = () => screen.getByRole('textbox', { name: 'settings.providers.models.advanced.contextLimitAria' });
+
+  const override = () => {
+    fireEvent.change(input(), { target: { value: '32768' } });
+    fireEvent.blur(input());
+  };
+
+  it.each([
+    ['managed Ollama', managed],
+    ['custom 127.0.0.1 endpoint', source('my-local', { pi: 'http://127.0.0.1:11434/v1' })],
+    ['custom localhost endpoint', source('my-local', { pi: 'http://localhost:11434/v1' })],
+  ])('explains the server window while and after overriding for %s', (_label, provider) => {
+    const view = render(panel(provider));
+    expect(screen.queryByText(key)).toBeNull();
+    fireEvent.change(input(), { target: { value: '32768' } });
+    expect(screen.getByText(key)).toBeTruthy();
+    fireEvent.blur(input());
+    expect(mocks.setLimit).toHaveBeenCalledExactlyOnceWith(32_768);
+    mocks.limit = 32_768;
+    view.unmount();
+    render(panel(provider));
+    expect(screen.getByText(key)).toBeTruthy();
+  });
+
+  it.each([
+    ['another loopback port', source('ollama', { pi: 'http://127.0.0.1:8000/v1' })],
+    ['a remote host on the same port', source('ollama', { pi: 'http://192.168.1.5:11434/v1' })],
+    ['a hosted endpoint', source('custom', { pi: 'https://api.example.com/v1' })],
+    ['mixed engine endpoints', source('custom', { pi: 'http://127.0.0.1:11434/v1', codex: 'https://api.example.com/v1' })],
+    ['a builtin provider', { ...source('openai', { codex: 'http://127.0.0.1:11434/v1' }), source: 'builtin' } as ProviderView],
+  ])('adds nothing for %s', (_label, provider) => {
+    mocks.limit = 32_768;
+    render(panel(provider));
+    override();
+    expect(screen.queryByText(key)).toBeNull();
+  });
+
+  it('follows a model route that leaves the local endpoint', () => {
+    mocks.limit = 32_768;
+    render(panel(source('custom', { pi: 'http://127.0.0.1:11434/v1' }), {
+      ...local,
+      route: { baseUrl: 'https://api.example.com/v1' },
+    } as CatalogModel));
+    expect(screen.queryByText(key)).toBeNull();
+  });
+
+  it('leaves settings belonging to another device unchanged', () => {
+    mocks.limit = 32_768;
+    const remote = {
+      visibilityVersion: 0,
+      isModelEnabled: () => true,
+      isModelVisibilityCustomized: () => false,
+      getEffort: () => undefined,
+    } as unknown as ModelSettingsSource;
+    render(<ModelSettingsSourceContext.Provider value={remote}>{panel(managed)}</ModelSettingsSourceContext.Provider>);
+    expect(screen.queryByText(key)).toBeNull();
+  });
+
+  it('follows provider switches and keeps the over-window warning', () => {
+    mocks.limit = 32_768;
+    const view = render(panel(managed));
+    fireEvent.change(input(), { target: { value: '200K' } });
+    expect(screen.getByText('settings.providers.models.advanced.contextLimitOverWindow')).toBeTruthy();
+    expect(screen.getByText(key)).toBeTruthy();
+    view.rerender(panel(source('custom', { pi: 'https://api.example.com/v1' })));
+    expect(screen.queryByText(key)).toBeNull();
+    view.rerender(panel(managed));
+    expect(screen.getByText(key)).toBeTruthy();
+  });
+
+  it.each([['en', enCommon], ['zh-CN', zhCommon]])('names the server setting in %s', (_locale, common) => {
+    const hints = common.settings.providers.models.advanced as Record<string, unknown>;
+    expect(hints.contextLimitOllamaNote).toContain('OLLAMA_CONTEXT_LENGTH');
+    expect(hints.contextLimitOllamaNote).toContain('Ollama');
   });
 });

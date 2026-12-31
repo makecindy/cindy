@@ -8,6 +8,7 @@ export * from './brandIdentity.js';
 export * from './commandIntent.js';
 export * from './commandDisplay.js';
 export * from './cindyMakeFeature.js';
+export * from './cindyCallTool.js';
 export * from './composerPalette.js';
 export * from './dataUrl.js';
 export * from './deviceList.js';
@@ -84,7 +85,7 @@ export * from './runningTokenRateHistory.js';
 export * from './generationTrace.js';
 export * from './userBubbleAppearance.js';
 
-export { BOT_DM_THREAD_ANCHOR_PREFIX, type BotDmThreadSummary } from './botDmThread.js';
+export { BOT_DM_THREAD_ANCHOR_PREFIX, compareDmTopics, type BotDmThreadSummary, type DmTopicOrder } from './botDmThread.js';
 
 export { parseOutputLimitDetails, isReasoningDominatedOutputLimit, type OutputLimitDetails } from './outputLimitError.js';
 export {

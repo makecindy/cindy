@@ -57,6 +57,26 @@ describe('message normalize shared model', () => {
     } })).toMatchObject({ toolName: 'mcp:custom:status', input: {} });
   });
 
+  it.each(['mcp:cindy:call_tool', 'mcp__cindy__call_tool'])('unwraps Codex Cindy multiplexed calls for %s', toolName => {
+    const args = { ghost_id: 'demo', tool: 'show', args: { value: 1 } };
+    expect(parseMessageToolUse(message({ id: 'codex', role: 'tool_use', content: {
+      toolName, input: { name: 'ghost_call', args },
+    } }))).toMatchObject({ toolName: 'mcp:cindy:ghost_call', input: args });
+    expect(parseMessageToolUse(message({ id: 'bad', role: 'tool_use', content: {
+      toolName, input: { name: 'ghost_call', args, extra: true },
+    } }))).toMatchObject({ toolName, input: { name: 'ghost_call', args, extra: true } });
+  });
+
+  it.each(['mcp:cindy_orca:call_tool', 'mcp__cindy_orca__call_tool'])('unwraps Codex Orca multiplexed calls for %s', toolName => {
+    const args = { target_session_id: 'w-1', message: 'review' };
+    expect(parseMessageToolUse(message({ id: 'orca-ok', role: 'tool_use', content: {
+      toolName, input: { name: 'send_to_worker', args },
+    } }))).toMatchObject({ toolName: 'mcp:cindy_orca:send_to_worker', input: args });
+    expect(parseMessageToolUse(message({ id: 'orca-bad', role: 'tool_use', content: {
+      toolName, input: { name: 'send_to_worker', args, extra: true },
+    } }))).toMatchObject({ toolName, input: { name: 'send_to_worker', args, extra: true } });
+  });
+
   it.each([null, [], {}, { server: 'cindy' }, { server: 'cindy', tool: 'ghost_call', args: [] }])(
     'preserves malformed gateway inputs for diagnostics: %j', (input) => {
       expect(parseMessageToolUse({ role: 'tool_use', content: { toolName: 'cindy_mcp_call_tool', input } }))
@@ -312,6 +332,41 @@ describe('message normalize shared model', () => {
     expect(pairing.resultContentFor(sorted[0], parseMessageToolUse(sorted[0]))).toBe('merged contents of a and b');
     expect(pairing.resultContentFor(sorted[1], secondaryB)).toBe('merged contents of a and b');
     expect(pairing.hasResultFor(sorted[1], secondaryB)).toBe(true);
+  });
+
+  it.each([
+    ['another tool', 'Bash', 'Read', 'exit code 0'],
+    ['a parallel command', 'Bash', 'Bash', 'ok'],
+    ['another image', 'Read', 'Read', '{"text":"","cindy_process_media":[]}'],
+    ['another file', 'Read', 'Read', 'line one\nline two'],
+  ])('leaves a waiting tool without a result when the next result belongs to %s', (_label, owner, waiting, content) => {
+    const sorted = sortMessagesByCreatedAt([
+      message({
+        id: 'use-owner',
+        role: 'tool_use',
+        content: { toolUseId: 'tu_owner', toolName: owner, input: {} },
+        createdAt: '2026-01-01T00:00:01.000Z',
+      }),
+      message({
+        id: 'use-waiting',
+        role: 'tool_use',
+        content: { toolUseId: 'tu_waiting', toolName: waiting, input: {} },
+        createdAt: '2026-01-01T00:00:02.000Z',
+      }),
+      message({
+        id: 'result-owner',
+        role: 'tool_result',
+        toolUseId: 'tu_owner',
+        content,
+        createdAt: '2026-01-01T00:00:03.000Z',
+      }),
+    ]);
+
+    const pairing = buildMessageToolResultPairing(sorted);
+
+    expect(pairing.resultContentFor(sorted[0], parseMessageToolUse(sorted[0]))).toBe(content);
+    expect(pairing.resultContentFor(sorted[1], parseMessageToolUse(sorted[1]))).toBeUndefined();
+    expect(pairing.hasResultFor(sorted[1], parseMessageToolUse(sorted[1]))).toBe(false);
   });
 
   it('does not let adjacency override a tool already settled by id, including hidden results', () => {

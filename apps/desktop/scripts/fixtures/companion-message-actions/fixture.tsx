@@ -175,7 +175,6 @@ function Fixture({ kind }: { kind: string }) {
               rootClientId={topic}
               state={{ kind: 'failed', message: '演示：暂时无法打开话题' }}
               mentions={[]}
-              lastAssistantAt={null}
               replyCount={topic === 'answer' ? 3 : 0}
               onRetry={noop}
               onClose={() => setTopic(null)}
@@ -206,7 +205,7 @@ void mountPage({
       onGlobalShortcutTrigger: subscription('voice-shortcut'),
     },
     deviceLink: { onRemotePush: subscription('remote-push') },
-    ghosts: { listSync: () => ({ ghosts: [] }) },
+    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
   },
   render: (ctx) => {
     (window as any).__threadRoot = { messages };

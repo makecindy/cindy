@@ -12,6 +12,7 @@ const latest = 'local-db:messages:view';
 const detail = 'local-db:sessions:get';
 const send = 'maker:send';
 const file = 'device-link:file-peer';
+const OPEN_OBSERVATION_MS = 250;
 type Receive = Parameters<SessionWire['onData']>[0];
 
 function connection(source: 'mobile' | 'renderer', route: 'direct' | 'relay' = 'direct', acceptDelay = 0) {
@@ -284,7 +285,7 @@ it.each([
       : mode === 'live-share' ? { channel: 'maker:provider:list', args: [{ liveShareCatalog: true }] }
       : mode === 'slow-directory' || mode === 'deadline-after-accept' ? { channel: 'maker:provider:list', args: ['previous'] } : queries[0]!;
     const written = vi.fn();
-    const readBudget = mode === 'expires-while-opening' ? 40 : mode === 'deadline-after-accept' ? 300 : 10_000;
+    const readBudget = mode === 'expires-while-opening' ? 40 : mode === 'deadline-after-accept' ? 300 + OPEN_OBSERVATION_MS : 10_000;
     const readOnce = () => old.invoke(host, active, readBudget, {
       diagnosticSource: 'mobile',
       preSend: () => { if (!allowed) throw new Error('request no longer current'); },
@@ -300,7 +301,7 @@ it.each([
     if (later) lab.attach();
     if (mode === 'withdrawn' || mode === 'partial-withdrawal') allowed = false;
     if (mode === 'lost-session') {
-      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(50 + OPEN_OBSERVATION_MS);
       expect(lab.offers).toHaveBeenCalledTimes(1);
       lab.disconnect();
       await vi.advanceTimersByTimeAsync(15_000);
@@ -312,7 +313,7 @@ it.each([
       return;
     }
     if (mode === 'close-during-handoff') {
-      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(50 + OPEN_OBSERVATION_MS);
       expect(lab.offers).toHaveBeenCalledTimes(1);
       routes.closeLink(host, 'user');
       await vi.advanceTimersByTimeAsync(15_000);
@@ -347,7 +348,7 @@ it.each([
       expect(isDeviceLinkDrainedForHandoff(old, host)).toBe(true);
     }
     const page = later ? previous : openOnce();
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(100 + (later ? OPEN_OBSERVATION_MS : 0));
     expect(display).not.toHaveBeenCalled();
     expect(lab.requests).toEqual([]);
     await vi.advanceTimersByTimeAsync(50);
@@ -396,5 +397,94 @@ it.each([
     await lab.close();
     vi.useRealTimers();
     await relay.close();
+  }
+});
+
+it('coalesces duplicate remote session-switch RPCs and keeps foreground messages responsive under a 4-slot slow background stall', async () => {
+  vi.useFakeTimers();
+  const held: Array<{ channel: string; reply: () => void }> = [];
+  const wireRequests: string[] = [];
+  let caller: SessionPeer | null = null;
+  const links = new AgentNetSessionLinks({
+    session: () => caller,
+    connectionEpoch: () => 1,
+    selfDeviceId: () => 'mac-client',
+    path: () => 'direct',
+    rttMs: () => 2,
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  let toCaller: Receive;
+  let toServer: Receive;
+  caller = new SessionPeer({
+    role: 'call',
+    laneFor: agentNetSessionLane,
+    ...links.handlers(host),
+    wire: {
+      bufferedAmount: 0,
+      onData(cb) { toCaller = cb; },
+      write(lane, bytes) { queueMicrotask(() => toServer(lane, bytes)); },
+    },
+  });
+  const server = new SessionPeer({
+    role: 'serve',
+    laneFor: agentNetSessionLane,
+    wire: {
+      bufferedAmount: 0,
+      onData(cb) { toServer = cb; },
+      write(lane, bytes) { queueMicrotask(() => toCaller(lane, bytes)); },
+    },
+    onOpen(id) { server.accept(id, { ok: true }); },
+    onRequest({ id, channel }) {
+      wireRequests.push(channel);
+      const reply = () => server.respond(id, { ok: true, result: { ok: true, result: channel } });
+      if (
+        channel === 'maker:subscription-accounts'
+        || channel === 'maker:list-plugin-engines'
+        || channel === 'maker:composer-draft:get'
+        || channel === 'maker:get-pending-interactions'
+        || channel === 'maker:model-catalog:read'
+      ) {
+        held.push({ channel, reply });
+      } else {
+        reply();
+      }
+    },
+  });
+
+  try {
+    await links.openLink(host, {});
+    const slowBg = [
+      links.invoke(host, { channel: 'maker:subscription-accounts', args: [{ action: 'read', providerId: 'openai' }] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:subscription-accounts', args: [{ action: 'read', providerId: 'anthropic' }] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:list-plugin-engines', args: [] }, 15_000, { diagnosticSource: 'renderer' }),
+    ];
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const switchBurst = [
+      links.invoke(host, { channel: 'maker:list-plugin-engines', args: [] }, 15_000, { background: false, diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:composer-draft:get', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:composer-draft:get', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:get-pending-interactions', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:get-pending-interactions', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:get-pending-interactions', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+    ];
+    const latestRead = links.invoke(host, { channel: latest, args: ['sess-remote', { tail: 40 }] }, 15_000, { diagnosticSource: 'renderer' });
+    const fastBgRead = links.invoke(host, { channel: 'maker:session-background-activity', args: ['sess-remote'] }, 15_000, { background: true, diagnosticSource: 'renderer' });
+
+    await expect(latestRead).resolves.toEqual({ ok: true, result: latest });
+    await expect(fastBgRead).resolves.toEqual({ ok: true, result: 'maker:session-background-activity' });
+
+    expect(wireRequests.filter((ch) => ch === 'maker:list-plugin-engines')).toHaveLength(1);
+    expect(wireRequests.filter((ch) => ch === 'maker:composer-draft:get')).toHaveLength(1);
+    expect(wireRequests.filter((ch) => ch === 'maker:get-pending-interactions')).toHaveLength(1);
+
+    for (const entry of held.splice(0)) entry.reply();
+    await Promise.all([...slowBg, ...switchBurst]);
+  } finally {
+    links.stop();
+    caller.dispose('DEVICE_OFFLINE');
+    server.dispose('DEVICE_OFFLINE');
+    vi.useRealTimers();
   }
 });

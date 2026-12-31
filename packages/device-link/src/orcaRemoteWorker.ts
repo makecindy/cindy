@@ -203,6 +203,7 @@ export interface OrcaRemoteWorkerOpenRequest {
   agentDeviceId?: string | null;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  fastModeCarried?: true;
   permissionMode: OrcaRemoteWorkerPermissionMode;
   workingDir?: string;
   title: string;
@@ -397,6 +398,7 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
     ...(raw.agentDeviceId !== undefined ? { agentDeviceId: parseAgentDeviceId(raw.agentDeviceId) } : {}),
     ...(effort ? { effort } : {}),
     ...((typeof raw.fastMode === 'boolean' || raw.fastMode === 'ultrafast') ? { fastMode: raw.fastMode } : {}),
+    ...(raw.fastModeCarried === true ? { fastModeCarried: true as const } : {}),
     permissionMode: permissionMode as OrcaRemoteWorkerPermissionMode,
     ...(workingDir ? { workingDir } : {}),
     title: requiredString(raw.title, 'title'),
