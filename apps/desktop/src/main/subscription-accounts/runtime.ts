@@ -3983,7 +3983,7 @@ export async function acquireSubscriptionAccount(
       options = { ...options, accountId: own };
   }
   const retryIdentity = !control && !options.dryRun
-    ? currentCodexAccountReadRetryIdentity(keys.length ? { agentKind: agent, providerId: ref.providerId } : {}) : undefined;
+    ? currentCodexAccountReadRetryIdentity(keys.length ? { agentKind: agent, providerId: ref.providerId, deviceHosted: options.remote } : {}) : undefined;
   const startsAfresh = !!retryIdentity && !retryIdentity.nativeKey && !options.resuming;
   if (startsAfresh && !binding && !options.accountId) options = { ...options, accountId: retryIdentity.accountId };
   const pinnedTarget = options.accountId ?? binding?.accountId;

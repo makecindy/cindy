@@ -4424,6 +4424,64 @@ describe('maker SEND transaction', () => {
     }
   });
 
+  it.each([
+    ['first read', 1, undefined], ['repeated read', 2, undefined],
+    ['first read', 1, 'model-group'], ['repeated read', 2, 'user'],
+  ] as const)('remembers that the user left while the account was still being read: %s, attempt %i, returned by %s', async (_name, leavesDuring, returnedBy) => {
+    vi.useFakeTimers();
+    const sessionId = 'session-1', clientId = 'left-during-read';
+    const identity = { owner: 'fixture', providerId: 'openai', accountId: 'first', nativeKey: 'native:thread', accountKey: 'first' };
+    const local = { agentKind: 'codex', providerId: 'openai', model: 'old', agentDeviceId: null } as const;
+    const chosen = { agentKind: 'claude-code', providerId: 'anthropic', model: 'opus', agentDeviceId: null } as const;
+    let current: typeof local | typeof chosen = local;
+    const move = (to: typeof current, by: 'user' | 'model-group') => {
+      recordSessionRuntimeRouteChange(sessionId, { from: current, to, by, reason: 'explicit' });
+      current = to;
+    };
+    const seen: unknown[] = [];
+    let reads = 0;
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      applyPendingAgentSwitch: async () => { seen.push(currentCodexAccountReadRetryIdentity(current)); },
+      bootstrapSession: async () => {
+        if (++reads === leavesDuring) move(chosen, 'user');
+        throw new AgentStartupStoppedError(new CodexAccountReadDeferred(Date.now() + 600_000, identity));
+      },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    const retry = async () => {
+      await coordinator.retryLastError(sessionId, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+    };
+    const workingDir = createSession().workDir;
+    try {
+      coordinator.enqueue(sessionId, {
+        clientId, text: 'continue', persistedContent: 'continue', model: 'old', effort: 'medium', permissionMode: 'default', workingDir,
+        chatMessage: { clientId, content: 'continue', role: 'user', createdAt: new Date().toISOString() },
+        createOpts: { agentKind: 'codex', providerId: 'openai', model: 'old', workingDir },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      for (let attempt = 1; attempt < leavesDuring; attempt++) await retry();
+      expect(reads).toBe(leavesDuring);
+      if (returnedBy) move(local, returnedBy);
+      seen.length = 0;
+      await retry();
+      expect(seen).toEqual([returnedBy ? { ...identity, nativeKey: undefined } : undefined]);
+      expect(coordinator.getProjection(sessionId).pendingQueue.map(row => row.clientId)).toEqual([clientId]);
+    } finally {
+      coordinator.clearSession(sessionId);
+      clearSessionRuntimeControlState(sessionId);
+      vi.useRealTimers();
+    }
+  });
+
   it('checks each local Codex source where the same input waited', async () => {
     vi.useFakeTimers();
     const sessionId = 'session-1', clientId = 'twice-waiting-input';

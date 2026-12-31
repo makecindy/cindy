@@ -13379,6 +13379,41 @@ describe('unreachable account service', () => {
     expect(h.accountWarn.mock.calls).toEqual(code ? [['Codex retry credential check failed', { code }]] : []);
   });
 
+  it.each([
+    ['another computer', true, true], ['another computer', false, false],
+    ['this computer', true, false],
+  ] as const)('matches a waiting account only for a start on its own computer: %s, left by user=%s', async (target, leftByUser, allowed) => {
+    const nativeKey = 'native:hosted-thread';
+    const email = 'first@example.test';
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.bindings.set('task:hosted', { providerId: 'openai', accountId: 'second' });
+    h.read.mockResolvedValue({ authenticated: true, identity: email });
+    h.tokens.mockResolvedValue({ identity: email, chatgptAccountId: 'current', canDispatch: () => true });
+    await refreshSubscriptionPool('openai', true);
+    const hosted = target === 'another computer';
+    const nativeStart = vi.fn<BaseAgent['startSession']>(async options => ({
+      id: 'hosted-thread', agentKind: 'codex', model: options.model!, send: async () => {}, close: async () => {}, abort: async () => {},
+      events: async function* () {}, setInteractionResolver() {},
+    }) as unknown as AgentSessionHandle);
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: nativeStart } as unknown as BaseAgent);
+    const identity = { owner: h.owner, providerId: 'openai', accountId: 'second', nativeKey, accountKey: codexAccountDisplayKey(email, 'waiting')! };
+    const retry = { identity, departure: { leftByUser, everLeft: leftByUser } };
+    const acquired = runCodexAccountReadRetry([retry], async () => {
+      const lease = await acquireSubscriptionAccount('openai', undefined, ['task:hosted'], false, { agent: 'codex', remote: hosted, ownComputer: hosted });
+      lease?.release();
+    });
+    const started = runCodexAccountReadRetry([retry], async () => {
+      const handle = await agent.startSession({ sessionId: 'hosted', providerId: 'openai', model: 'gpt-6', workingDir: '/work',
+        ...(hosted ? { deviceHosted: { controllerDeviceId: 'controller' } } : {}) } as unknown as StartSessionOptions);
+      await handle.close();
+    });
+    for (const attempt of [acquired, started]) {
+      if (allowed) await expect(attempt).resolves.toBeUndefined();
+      else await expect(attempt).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+    }
+    expect(nativeStart).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  });
+
   it('releases a Codex retry lease when credentials become stale after registration', async () => {
     vi.useFakeTimers();
     const id = 'target';

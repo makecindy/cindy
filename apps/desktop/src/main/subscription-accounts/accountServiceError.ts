@@ -31,12 +31,13 @@ export interface CodexAccountSource {
   providerId?: string | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
+  deviceHosted?: boolean;
 }
 
 export type IsAwaitingCodexAccount = (sessionId: string, source: CodexAccountSource) => boolean;
 
 export function isLocalCodexSource(source: CodexAccountSource, providerId: string): boolean {
-  return source.agentKind === 'codex' && !source.remoteHostId
+  return source.agentKind === 'codex' && !source.remoteHostId && !source.deviceHosted
     && (!source.agentDeviceId || source.agentDeviceId === 'local')
     && (source.providerId ?? 'openai') === providerId;
 }

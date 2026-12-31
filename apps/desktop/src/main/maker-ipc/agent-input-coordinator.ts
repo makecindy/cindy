@@ -143,7 +143,7 @@ import {
   isLocalCodexSource, runCodexAccountReadRetry, codexAccountReadRetryIdentities,
   type CodexAccountReadRetry, type CodexAccountSource,
 } from '../subscription-accounts/accountServiceError.js';
-import { sessionRuntimeGenerationMatches, trackCodexSourceDeparture } from './sessionRuntimeControl.js';
+import { readCodexSourceDepartureClock, sessionRuntimeGenerationMatches, trackCodexSourceDeparture } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
   ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
@@ -10138,6 +10138,7 @@ export class AgentInputCoordinator {
       const retryToken = head.autoResume ? head.autoResumeInfo?.sessionTotal : queueHeadAttemptToken;
       const retryRun = head.origin?.kind === 'scheduler' ? head.origin.runId : undefined;
       const codexReadRetries = [...this.codexAccountReadRetries.get(head)?.values() ?? []];
+      const codexDepartureClock = readCodexSourceDepartureClock();
       const taskReceiptContinuation = isSessionAgentRequestReceipt(head, sessionId);
       const send = () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(retryRun && retryToken !== undefined && this.deps.bindSchedulerRetryDispatch ? {
@@ -10298,7 +10299,7 @@ export class AgentInputCoordinator {
       const retryIdentity = codexAccountReadRetryIdentities.get(result);
       if (retryIdentity && !appMessageGuardRejected && !active.persisted && !active.persisting
         && !active.batchPersistedClientIds?.size && !queuedBatchDeliveryUncertain(batchAttempt, result)) {
-        const departure = trackCodexSourceDeparture(sessionId, retryIdentity.providerId);
+        const departure = trackCodexSourceDeparture(sessionId, retryIdentity.providerId, codexDepartureClock);
         for (const item of items) this.rememberCodexAccountReadRetry(item, {
           identity: retryIdentity, ...(isDeviceInputSource(item) ? { departure } : {}),
         });
