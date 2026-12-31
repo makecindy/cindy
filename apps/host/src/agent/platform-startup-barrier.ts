@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { lstatSync, mkdtempSync, readlinkSync, realpathSync, rmSync, watch } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { lstatSync, readlinkSync, realpathSync, watch } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
@@ -33,34 +32,26 @@ export interface StartupBarrier {
   release(): Promise<void>;
 }
 
-function launchSingleton(profile: string, parkedUserData?: string) {
+function launchSingleton(profile: string) {
   const layout = hostRuntimeLayout();
   if (!layout.electronBinary) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const script = join(dirname(layout.credentialScript), 'profile-singleton.cjs');
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    !['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH'].includes(name)));
-  if (parkedUserData) env.CINDY_SINGLETON_USER_DATA_PARK = parkedUserData;
   return spawn(layout.electronBinary, [script, profile], {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true,
-    env,
+    env: Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      !['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH'].includes(name))),
   });
 }
 
-export async function acquireDesktopStartupBarrier(profile: string, launch?: (directory: string) => ChildProcess): Promise<StartupBarrier> {
+export async function acquireDesktopStartupBarrier(profile: string, launch: (directory: string) => ChildProcess = launchSingleton): Promise<StartupBarrier> {
   if (process.platform !== 'darwin' && process.platform !== 'win32') throw new AdmissionError('HANDOVER_UNVERIFIED');
   const scope = cutoverScope(profile);
   const windowsScope = { userDataDir: realpathSync.native(profile), programName: BRAND_IDENTITY.executableName };
   const startupMutex = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier(windowsScope) : undefined;
-  const parkedUserData = !launch ? mkdtempSync(join(tmpdir(), 'cindy-singleton-park-')) : undefined;
-  const cleanupParkedUserData = () => {
-    if (!parkedUserData) return;
-    try { rmSync(parkedUserData, { recursive: true, force: true }); } catch {}
-  };
   let child: ChildProcess;
   try {
-    child = launch ? launch(profile) : launchSingleton(profile, parkedUserData);
+    child = launch(profile);
   } catch (error) {
-    cleanupParkedUserData();
     await startupMutex?.release();
     throw error;
   }
@@ -70,20 +61,15 @@ export async function acquireDesktopStartupBarrier(profile: string, launch?: (di
   child.once('exit', lost);
   child.on('error', lost);
   const exited = new Promise<void>(resolve => child.once(child.pid ? 'exit' : 'close', () => resolve()));
-  void exited.finally(cleanupParkedUserData);
   const exitsWithin = (ms: number) => new Promise<boolean>(resolve => {
     const timer = setTimeout(() => resolve(false), ms);
     void exited.then(() => { clearTimeout(timer); resolve(true); });
   });
   const release = async (patience = 10_000) => {
     if (child.pid && child.connected) child.disconnect();
-    if (await exitsWithin(patience)) {
-      cleanupParkedUserData();
-      return;
-    }
+    if (await exitsWithin(patience)) return;
     child.kill('SIGKILL');
     await exitsWithin(3000);
-    cleanupParkedUserData();
   };
   let mutexReleased = false;
   const controller = new AbortController();

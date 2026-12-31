@@ -32,6 +32,7 @@ export async function resolveAccountUser(options: {
   setDevice: (id: string, canRegister: () => boolean) => void;
   fetch: typeof hostAuthFetch;
   signal?: AbortSignal;
+  inFlightSignal?: AbortSignal;
 }, runtime = accountRuntime) {
   const { realm, profile, packageRegion, stale } = options;
   if (stale()) return null;
@@ -56,7 +57,7 @@ export async function resolveAccountUser(options: {
   if (stale()) return null;
   const { sessionToken } = await runtime.refreshHostSession({
     store,
-    refresh: token => client.refresh(token, { signal: options.signal }),
+    refresh: token => client.refresh(token, { signal: options.inFlightSignal ?? options.signal }),
     withVaultLock: runtime.hostAccountVaultLock(profile()),
     buildRegion: packageRegion(),
     assertWritable: options.assertWritable,

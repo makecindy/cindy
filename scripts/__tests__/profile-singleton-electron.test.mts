@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -88,14 +88,11 @@ test('the process that holds the profile stays until the Host lets go when macOS
 });
 
 test('the macOS placeholder keeps SingletonLock in the profile while parking Chromium userData outside it', mac, async t => {
-  const { root, profile, started, electron, script } = await packagedHelpers(t);
-  const park = path.join(root, 'parked-user-data');
-  mkdirSync(park);
+  const { profile, started, electron, script } = await packagedHelpers(t);
   let child: ChildProcess | undefined;
   const barrier = await acquireDesktopStartupBarrier(profile, directory => {
     child = spawn(electron, [script('singleton'), directory], {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-      env: { ...process.env, CINDY_SINGLETON_USER_DATA_PARK: park },
     });
     started.add(child.pid!);
     return child;
@@ -122,6 +119,44 @@ test('the macOS placeholder keeps SingletonLock in the profile while parking Chr
 
   const afterExit = readdirSync(profile).filter(name => !allowedLockEntries.has(name));
   assert.deepEqual(afterExit, [], 'no Chromium userData files may be written to the profile on exit');
+});
+
+test('the macOS placeholder leaves an existing Local State file untouched across start and release', mac, async t => {
+  const { profile, started, electron, script } = await packagedHelpers(t);
+  const localStatePath = path.join(profile, 'Local State');
+  const initialContent = JSON.stringify({ profile: { info_cache: {} }, fixture: true });
+  writeFileSync(localStatePath, initialContent, 'utf8');
+  const past = new Date(Date.now() - 10_000);
+  utimesSync(localStatePath, past, past);
+  const beforeStat = statSync(localStatePath, { bigint: true });
+
+  let child: ChildProcess | undefined;
+  const barrier = await acquireDesktopStartupBarrier(profile, directory => {
+    child = spawn(electron, [script('singleton'), directory], {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    started.add(child.pid!);
+    return child;
+  });
+  // real-wait: allow Chromium to finish whenReady() and settle any background pref timers
+  await delay(1_500);
+  barrier.assertCurrent();
+
+  const duringStat = statSync(localStatePath, { bigint: true });
+  assert.equal(readFileSync(localStatePath, 'utf8'), initialContent);
+  assert.equal(duringStat.mtimeNs, beforeStat.mtimeNs);
+  assert.equal(duringStat.ino, beforeStat.ino);
+
+  const exited = once(child!, 'exit');
+  await barrier.release();
+  assert.deepEqual(await exited, [0, null]);
+
+  const afterStat = statSync(localStatePath, { bigint: true });
+  assert.equal(readFileSync(localStatePath, 'utf8'), initialContent);
+  assert.equal(afterStat.mtimeNs, beforeStat.mtimeNs);
+  assert.equal(afterStat.ino, beforeStat.ino);
+  const allowedEntries = new Set(['Local State', 'SingletonLock', 'SingletonSocket', 'SingletonCookie']);
+  assert.deepEqual(readdirSync(profile).filter(name => !allowedEntries.has(name)), []);
 });
 
 const parent = `

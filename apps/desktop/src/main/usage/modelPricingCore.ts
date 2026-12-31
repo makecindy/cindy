@@ -70,6 +70,7 @@ const hydratedScopes = new Set<string>();
 const hydrateInflightByScope = new Map<string, Promise<ModelPricingCatalog | null>>();
 let diskWriteChain: Promise<void> = Promise.resolve();
 let closed = false;
+let closeWaiters = new Set<() => void>();
 
 function resolveGatewayAccountCurrency(
   models: readonly ModelAccessGatewayModel[],
@@ -434,17 +435,21 @@ async function getGatewayModelPricing(): Promise<ModelPricingCatalog | null> {
 const PRICING_SYNC_WAIT_MS = 3_000;
 
 async function waitForModelPricingSync(): Promise<void> {
-  if (!modelSyncInflight) return;
+  if (closed || !modelSyncInflight) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let wakeOnClose: (() => void) | undefined;
   try {
     await Promise.race([
       modelSyncInflight.catch(() => undefined),
       new Promise<void>((resolve) => {
+        wakeOnClose = resolve;
+        closeWaiters.add(resolve);
         timer = setTimeout(resolve, PRICING_SYNC_WAIT_MS);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+    if (wakeOnClose) closeWaiters.delete(wakeOnClose);
   }
 }
 
@@ -502,6 +507,8 @@ function open(): void {
 
 async function drain(): Promise<void> {
   closed = true;
+  for (const wake of [...closeWaiters]) wake();
+  closeWaiters.clear();
   while (hydrateInflightByScope.size > 0) {
     await Promise.allSettled([...hydrateInflightByScope.values()]);
   }
@@ -521,6 +528,8 @@ function __resetModelPricingCacheForTesting(): void {
   hydrateInflightByScope.clear();
   diskWriteChain = Promise.resolve();
   closed = false;
+  for (const wake of [...closeWaiters]) wake();
+  closeWaiters.clear();
 }
 
 return {

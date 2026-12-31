@@ -14,7 +14,6 @@ const cleanupPark = () => {
 };
 if (process.platform === 'darwin') {
   app.setActivationPolicy('prohibited');
-  process.on('SIGTERM', () => {});
   void app.whenReady().then(() => process.on('SIGTERM', () => {}));
 }
 app.setPath('userData', realpathSync.native(profile));
@@ -25,9 +24,8 @@ process.once('disconnect', () => {
 });
 const acquired = app.requestSingleInstanceLock();
 if (acquired && (process.platform === 'win32' || process.platform === 'darwin')) {
-  const provided = process.env.CINDY_SINGLETON_USER_DATA_PARK?.trim();
-  const park = provided && isAbsolute(provided) ? provided : (ownedPark = mkdtempSync(join(tmpdir(), 'cindy-singleton-park-')));
-  app.setPath('userData', park);
+  ownedPark = mkdtempSync(join(tmpdir(), 'cindy-singleton-park-'));
+  app.setPath('userData', ownedPark);
 }
 process.send(acquired ? 'acquired' : 'in-use', (error: Error | null) => {
   if (error || !acquired) {

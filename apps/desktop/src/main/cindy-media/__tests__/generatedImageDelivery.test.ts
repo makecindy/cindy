@@ -1010,4 +1010,91 @@ describe('native image delivery', () => {
       renameSpy.mockRestore();
     }
   });
+
+  it('drainRecoveries with abortNetwork finishes promptly when inFlight download never responds and writes nothing afterwards', async () => {
+    raw.exec("UPDATE sessions SET agent_device_id = 'source'");
+    let resolveLateInvoke!: (value: { ok: boolean; result?: unknown }) => void;
+    let invokeEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      invokeEntered = resolve;
+    });
+    const host = createGeneratedImageDelivery({
+      invoke: () =>
+        new Promise((resolve) => {
+          invokeEntered();
+          resolveLateInvoke = resolve;
+        }),
+      publish: vi.fn(),
+    });
+    const run = host.start('task', event({ pathOrigin: 'remote-agent' }))!;
+    await entered;
+
+    const startedAt = Date.now();
+    await host.drainRecoveries({ abortNetwork: true });
+    await run.completion;
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeLessThan(500);
+
+    const beforeLate = await captureGeneratedImageStorage().journal.read('task:task', id);
+    expect(beforeLate?.state).toBe('pending');
+    expect(raw.prepare('SELECT * FROM messages').all()).toHaveLength(0);
+
+    resolveLateInvoke({ ok: true, result: { imageRecovery: true } });
+    await new Promise((resolve) => setImmediate(resolve));
+    const afterLate = await captureGeneratedImageStorage().journal.read('task:task', id);
+    expect(afterLate).toEqual(beforeLate);
+    expect(raw.prepare('SELECT * FROM messages').all()).toHaveLength(0);
+  });
+
+  it('reconcile and cleanup abort promptly when remote release or upstream invoke never responds and write nothing afterwards', async () => {
+    const storage = captureGeneratedImageStorage();
+    raw.exec(
+      "INSERT INTO sessions (id, status, cleared_at, agent_device_id, remote_host_id, working_dir) VALUES ('deleted-remote', 'deleted', NULL, 'source', NULL, NULL)",
+    );
+    const imgRemote = { ...image, blockId: 'image-remote-hang' };
+    const idRemote = generatedImageId(imgRemote);
+    await storage.journal.update('remote:host-task', idRemote, () => ({
+      ...initialGeneratedImageRecord('remote:host-task', imgRemote),
+      state: 'released',
+      upstream: { agentDeviceId: 'source', sessionId: 'deleted-remote', relay: 'relay-1' },
+    }));
+    await storage.journal.updateCleanup('cleanup:deleted-remote:source', () => ({
+      version: 1,
+      scope: 'cleanup:deleted-remote:source',
+      sessionId: 'deleted-remote',
+      agentDeviceId: 'source',
+      clearedAt: null,
+      deleted: true,
+    }));
+
+    let resolveLateInvoke!: (value: { ok: boolean; result?: unknown }) => void;
+    let invokeEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      invokeEntered = resolve;
+    });
+    const host = createGeneratedImageDelivery({
+      invoke: () =>
+        new Promise((resolve) => {
+          invokeEntered();
+          resolveLateInvoke = resolve;
+        }),
+      publish: vi.fn(),
+    });
+    const abortController = new AbortController();
+    const reconciling = host.reconcile(abortController.signal);
+    await entered;
+
+    const startedAt = Date.now();
+    abortController.abort();
+    await host.drainRecoveries({ abortNetwork: true });
+    await reconciling;
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeLessThan(500);
+
+    const beforeLateRecord = await storage.journal.read('remote:host-task', idRemote);
+    resolveLateInvoke({ ok: true, result: { imageRecovery: true, images: [], next: null } });
+    await new Promise((resolve) => setImmediate(resolve));
+    const afterLateRecord = await storage.journal.read('remote:host-task', idRemote);
+    expect(afterLateRecord).toEqual(beforeLateRecord);
+  });
 });

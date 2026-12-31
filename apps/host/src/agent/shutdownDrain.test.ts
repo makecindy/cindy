@@ -15,7 +15,15 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
 import { HostRefreshDeferredError } from '../auth/refresh.mjs';
+import {
+  authRefreshGraceMsForStop,
+  CONTROL_STOP_REFRESH_GRACE_MS,
+  createAuthRefreshAbortControl,
+  MAC_SIGTERM_REFRESH_GRACE_MS,
+  WINDOWS_SHUTDOWN_REFRESH_GRACE_MS,
+} from '../auth/refresh-shutdown.js';
 import { resolveAccountUser } from '../auth/resolve-account-user.js';
+import { createHostUsagePricing } from './usage-pricing.js';
 import {
   drainGeneratedImageRecovery,
   reconcileGeneratedImageRecovery,
@@ -390,4 +398,225 @@ test('expired session image transfer cleanup stops when shutdown drain fires mid
   assert.equal(drained, true);
   assert.equal(unlinkedCount, 1);
   assert.equal(fs.readdirSync(handoverDir).length, 1);
+});
+
+test('authRefreshAbortControl waits briefly for an already-sent rotated refresh, aborts blackholes at grace cap, and cancels getMe immediately', async t => {
+  assert.equal(authRefreshGraceMsForStop({ source: 'sigterm' }, 'darwin'), MAC_SIGTERM_REFRESH_GRACE_MS);
+  assert.equal(authRefreshGraceMsForStop({ source: 'windows-shutdown' }, 'win32'), WINDOWS_SHUTDOWN_REFRESH_GRACE_MS);
+  assert.equal(authRefreshGraceMsForStop({ source: 'control' }, 'darwin'), CONTROL_STOP_REFRESH_GRACE_MS);
+
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-refresh-grace-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { CindyAuthClient } = await import('@cindy/auth-client');
+  const { refreshHostSession } = await import('../auth/refresh.mjs');
+  const runtime = {
+    createCredentialStore: async () => store as never,
+    CindyAuthClient,
+    refreshHostSession,
+    hostAccountVaultLock: () => async <T>(task: () => T | Promise<T>) => task(),
+    machineId: () => () => 'machine-1',
+  };
+  const records = new Map<string, string>([
+    [AUTH_SESSION_KEY, serializeAuthSessionRecord('global', 'rt-before-shutdown')],
+  ]);
+  const store = {
+    read: (key: string) => records.get(key) ?? null,
+    write: (key: string, value: string) => { records.set(key, value); },
+  };
+
+  const control1 = createAuthRefreshAbortControl();
+  t.after(() => control1.dispose());
+  let refreshSent!: () => void;
+  const sent = new Promise<void>(resolve => { refreshSent = resolve; });
+  let stale = false;
+  let getMeCalls = 0;
+  const sig1 = control1.capture();
+  const inTransit = resolveAccountUser({
+    realm: 'global',
+    epoch: 1,
+    baseUrl: 'https://auth.example.test',
+    expectedOwner: 'member-a',
+    profile: () => root,
+    packageRegion: () => 'global',
+    stale: () => stale,
+    dispatchProfile: () => 1,
+    clearAccount: () => {},
+    mismatch: () => new Error('mismatch'),
+    setToken: () => {},
+    setDevice: () => {},
+    signal: sig1.signal,
+    inFlightSignal: sig1.inFlightSignal,
+    fetch: (async (input: unknown, init?: { signal?: AbortSignal }) => {
+      if (String(input).includes('/api/me')) {
+        getMeCalls += 1;
+        throw new Error('getMe must not run after shutdown');
+      }
+      refreshSent();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 60);
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        }, { once: true });
+      });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        async json() {
+          return {
+            accessToken: 'at-late-arrival',
+            refreshToken: 'rt-rotated-in-transit',
+            expiresIn: 3600,
+            membership: {
+              id: 'member-a',
+              passportId: 'passport-a',
+              kind: 'personal',
+              role: 'owner',
+              displayName: 'Fixture',
+              email: null,
+              orgId: null,
+              orgName: null,
+            },
+          };
+        },
+      };
+    }) as never,
+  }, runtime);
+  await sent;
+  stale = true;
+  control1.abort(300);
+  assert.equal(sig1.signal.aborted, true);
+  assert.equal(sig1.inFlightSignal.aborted, false);
+  const lateResult = await inTransit;
+  assert.equal(lateResult, null);
+  assert.equal(getMeCalls, 0);
+  assert.equal(JSON.parse(records.get(AUTH_SESSION_KEY)!).refreshToken, 'rt-rotated-in-transit');
+
+  const control2 = createAuthRefreshAbortControl();
+  t.after(() => control2.dispose());
+  let hungSent!: () => void;
+  const hungEntered = new Promise<void>(resolve => { hungSent = resolve; });
+  const sig2 = control2.capture();
+  const hungRefresh = resolveAccountUser({
+    realm: 'global',
+    epoch: 2,
+    baseUrl: 'https://auth.example.test',
+    expectedOwner: 'member-a',
+    profile: () => root,
+    packageRegion: () => 'global',
+    stale: () => false,
+    dispatchProfile: () => 2,
+    clearAccount: () => {},
+    mismatch: () => new Error('mismatch'),
+    setToken: () => {},
+    setDevice: () => {},
+    signal: sig2.signal,
+    inFlightSignal: sig2.inFlightSignal,
+    fetch: (async (_input: unknown, init?: { signal?: AbortSignal }) => {
+      hungSent();
+      return new Promise((_resolve, reject) => {
+        const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        if (init?.signal?.aborted) { onAbort(); return; }
+        init?.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }) as never,
+  }, runtime);
+  await hungEntered;
+  const abortStart = Date.now();
+  control2.abort(80);
+  await assert.rejects(hungRefresh, HostRefreshDeferredError);
+  const elapsed = Date.now() - abortStart;
+  assert.ok(elapsed >= 50 && elapsed < 1_000, `expected bounded grace abort, got ${elapsed}ms`);
+  assert.equal(JSON.parse(records.get(AUTH_SESSION_KEY)!).refreshToken, 'rt-rotated-in-transit');
+
+  const control3 = createAuthRefreshAbortControl();
+  t.after(() => control3.dispose());
+  let getMeEntered!: () => void;
+  const meStarted = new Promise<void>(resolve => { getMeEntered = resolve; });
+  const sig3 = control3.capture();
+  const hungGetMe = resolveAccountUser({
+    realm: 'global',
+    epoch: 3,
+    baseUrl: 'https://auth.example.test',
+    expectedOwner: 'member-a',
+    profile: () => root,
+    packageRegion: () => 'global',
+    stale: () => false,
+    dispatchProfile: () => 3,
+    clearAccount: () => {},
+    mismatch: () => new Error('mismatch'),
+    setToken: () => {},
+    setDevice: () => {},
+    signal: sig3.signal,
+    inFlightSignal: sig3.inFlightSignal,
+    fetch: (async (input: unknown, init?: { signal?: AbortSignal }) => {
+      if (String(input).includes('/api/me')) {
+        getMeEntered();
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          if (init?.signal?.aborted) { onAbort(); return; }
+          init?.signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        async json() {
+          return {
+            accessToken: 'at-same',
+            refreshToken: 'rt-rotated-in-transit',
+            expiresIn: 3600,
+            membership: {
+              id: 'member-a',
+              passportId: 'passport-a',
+              kind: 'personal',
+              role: 'owner',
+              displayName: 'Fixture',
+              email: null,
+              orgId: null,
+              orgName: null,
+            },
+          };
+        },
+      };
+    }) as never,
+  }, runtime);
+  await meStarted;
+  const meAbortStart = Date.now();
+  control3.abort(3_000);
+  await assert.rejects(hungGetMe);
+  assert.ok(Date.now() - meAbortStart < 500, 'read-only getMe must abort immediately even with a long refresh grace');
+});
+
+test('usagePricing drain does not wait on a never-resolving model sync and skips retryPending after abort', async t => {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pricing-hang-')));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const usagePricing = createHostUsagePricing({
+    profileDir: profile,
+    modelAccessApiBaseUrl: () => 'https://model-access.example.test',
+    onLedgerCurrencyChanged: () => {},
+  });
+  usagePricing.trackGatewayModelPricingSync(new Promise(() => {}));
+  const waiting = usagePricing.getGatewayModelPricingForModel();
+
+  const registry = createShutdownDrainRegistry();
+  registry.register(() => usagePricing.drain());
+  let retryCalled = false;
+  void registry.track(signal => usagePricing.prewarmModelPricing().then(() => {
+    if (signal.aborted) return;
+    retryCalled = true;
+  }));
+
+  const startedAt = Date.now();
+  await registry.drain();
+  await waiting;
+  assert.ok(Date.now() - startedAt < 500, 'drain must wake pricing sync wait promptly without waiting 3s');
+  assert.equal(retryCalled, false);
+  usagePricing.replaceGatewayModelPricing(
+    [{ id: 'claude-sonnet-4', currency: 'USD', inputCostPerToken: 0.000003, outputCostPerToken: 0.000015 }],
+    'owner-after-drain',
+  );
+  assert.equal(fs.existsSync(path.join(profile, 'cache', 'model-pricing.json')), false);
 });

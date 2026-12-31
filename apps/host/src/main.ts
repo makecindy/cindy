@@ -68,6 +68,11 @@ import { getRemoteControlAccountForSession } from '../../desktop/src/main/device
 import { workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
+import {
+  authRefreshGraceMsForStop,
+  CONTROL_STOP_REFRESH_GRACE_MS,
+  createAuthRefreshAbortControl,
+} from './auth/refresh-shutdown.js';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostEdgeRetirement } from './agent/remote-daemon-revocation.js';
 import { createHostDeviceLink } from './device-link.js';
@@ -1038,9 +1043,9 @@ type HostAccountRead = AccountUser & { readonly authEpoch: number; readonly sequ
 async function resolveAccountUser(
   expectedOwner: string | null = runtime.owner,
   epoch = authRefreshEpoch,
-  signal = activeAuthRefreshSignal(),
 ): Promise<HostAccountRead | null> {
   if (shuttingDown || authClosed || epoch !== authRefreshEpoch) return null;
+  const { signal, inFlightSignal } = authRefreshControl.capture();
   const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const endpoints = readAuthEndpoints(realm);
   return readHostAccountUser({
@@ -1061,6 +1066,7 @@ async function resolveAccountUser(
     },
     fetch: hostAuthFetch,
     signal,
+    inFlightSignal,
   });
 }
 
@@ -1279,17 +1285,7 @@ let authClosed = false;
 let logoutInFlight = false;
 let authRefreshFlight: Promise<boolean> | null = null;
 let authRefreshEpoch = 0;
-let authRefreshAbortController = new AbortController();
-function activeAuthRefreshSignal(): AbortSignal {
-  if (shuttingDown || authClosed) {
-    if (!authRefreshAbortController.signal.aborted) authRefreshAbortController.abort();
-    return authRefreshAbortController.signal;
-  }
-  if (authRefreshAbortController.signal.aborted) {
-    authRefreshAbortController = new AbortController();
-  }
-  return authRefreshAbortController.signal;
-}
+const authRefreshControl = createAuthRefreshAbortControl();
 const authRefreshBackoff = new AuthRefreshBackoff();
 async function refreshAuthSession(options?: { serverRejectedToken?: boolean }): Promise<boolean> {
   if (authClosed || getActiveAppSession().mode === 'local') return false;
@@ -1340,9 +1336,8 @@ function armAuthRefreshTimer(epoch: number, delay: number): void {
 async function performAuthRefresh(): Promise<boolean> {
   if (authClosed || getActiveAppSession().mode === 'local') return false;
   const epoch = authRefreshEpoch;
-  const signal = activeAuthRefreshSignal();
   try {
-    const user = await resolveAccountUser(runtime.owner, epoch, signal);
+    const user = await resolveAccountUser(runtime.owner, epoch);
     if (authClosed || epoch !== authRefreshEpoch || getActiveAppSession().mode === 'local') return false;
     if (user) {
       if (adoptAccountRead(user, account.realm ?? resolveHostRegion())) {
@@ -1509,11 +1504,11 @@ function startCloudGuestCommands(): void {
   cloudGuestCommands.start();
 }
 
-function endAuthRefreshes(): void {
+function endAuthRefreshes(graceMs = CONTROL_STOP_REFRESH_GRACE_MS): void {
   authRefreshEpoch += 1;
-  authRefreshAbortController.abort();
+  authRefreshControl.abort(authRefreshFlight ? graceMs : 0);
   if (!shuttingDown && !authClosed) {
-    authRefreshAbortController = new AbortController();
+    authRefreshControl.reopen();
   }
   clearAuthRefreshTimer();
   authRefreshBackoff.clear();
@@ -1825,6 +1820,7 @@ async function ensureRuntime(
   if (!shuttingDown) {
     ownerBackgroundDrain.reset();
     usagePricing.open();
+    generatedImages.open();
   }
   sharedGlobalSkills.open();
   botDirectory.open();
@@ -1834,7 +1830,8 @@ async function ensureRuntime(
   void ownerBackgroundDrain.track(signal => reconcileGeneratedImageRecovery(signal)).catch(() =>
     hostLog.warn('native image cleanup reconciliation deferred'));
   usageRecording.open();
-  void ownerBackgroundDrain.track(() => usagePricing.prewarmModelPricing().then(() => usageRecording.retryPending())).catch(error =>
+  void ownerBackgroundDrain.track(signal =>
+    usagePricing.prewarmModelPricing().then(() => (signal.aborted ? undefined : usageRecording.retryPending(signal)))).catch(error =>
     hostLog.warn('model pricing prewarm failed', { error: error instanceof Error ? error.message : String(error) }));
   runtime.owner = ownerId;
   runtime.storage = 'ready';
@@ -4728,8 +4725,8 @@ const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
   keyringApplication: () => process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   withRefreshFlight(_original, renew) {
     if (!authRefreshFlight) {
-      const signal = activeAuthRefreshSignal();
-      authRefreshFlight = renew(signal).finally(() => { authRefreshFlight = null; });
+      const signals = authRefreshControl.capture();
+      authRefreshFlight = renew(signals).finally(() => { authRefreshFlight = null; });
     }
     return authRefreshFlight;
   },
@@ -7779,7 +7776,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
   authClosed = true;
   loginFlow.dispose();
   hostAssemblyContext.accountRestoredNotice.dispose();
-  endAuthRefreshes();
+  endAuthRefreshes(authRefreshGraceMsForStop(owner));
   ownerBackgroundDrain.beginDrain();
   let releaseOwnerBoundary = () => {};
   const shutdownAfterUsage = () => finishHostShutdown(ownerBoundary, server, {
@@ -7819,6 +7816,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       hostModelGroups.dispose();
       hostBotGroupOutbox.dispose();
       workdirProbeHostClient.dispose();
+      authRefreshControl.dispose();
       runtimeLease?.release();
     },
     releaseService: cutoverSignal ? () => {} : releaseService,

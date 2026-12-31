@@ -99,7 +99,7 @@ export function createHostGeneratedImages(deps: {
     while (activeProfileReleases.size > 0) {
       await Promise.allSettled([...activeProfileReleases]);
     }
-    await delivery.drainRecoveries();
+    await delivery.drainRecoveries({ abortNetwork: true });
   }
   setGeneratedImageRecovery(
     recoverFromHistory,
@@ -123,5 +123,5 @@ export function createHostGeneratedImages(deps: {
   function retry(sessionId: string, imageId: string, check: () => void) {
     return retryAdmission.run(check, () => delivery.recover(sessionId, imageId));
   }
-  return { delivery, deliverCodexGeneratedImage, retry };
+  return { delivery, deliverCodexGeneratedImage, retry, open: () => delivery.open() };
 }

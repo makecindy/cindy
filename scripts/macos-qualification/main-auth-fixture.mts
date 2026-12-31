@@ -6,6 +6,10 @@ import { getActiveAppSession, commitVolatileAppSession } from '../../apps/deskto
 import { configureUserDataDir } from '../../apps/desktop/src/main/userDataPath.ts';
 import { projectHostAuthState } from '../../apps/host/src/auth-state.ts';
 import { HostSessionMissingError, HostRefreshDeferredError } from '../../apps/host/src/auth/refresh.mjs';
+import {
+  CONTROL_STOP_REFRESH_GRACE_MS,
+  createAuthRefreshAbortControl,
+} from '../../apps/host/src/auth/refresh-shutdown.ts';
 import { HostCrossRegionPersonalAccountError } from '../../apps/host/src/auth/region-policy.ts';
 import { createHostServerApi } from '../../apps/host/src/server-api.ts';
 
@@ -18,6 +22,8 @@ export function openRuntime(renew: () => Promise<{ sessionToken: string }>, init
   let now = Date.now(), currentSessionToken = initial, remoteIdentityReady = true;
   const hostDeviceIdentity = { clearRemoteIdentity: () => { remoteIdentityReady = false; } };
   const authRefreshBackoff = new AuthRefreshBackoff(() => now, () => 0);
+  const authRefreshControl = createAuthRefreshAbortControl();
+  const shuttingDown = false;
   const accountUser = { id: 'A' }, runtime = { owner: 'A', state: 'running', detail: '' };
   let account: { authenticated: boolean; realm: string; error?: string } = { authenticated: true, realm: 'global' };
   const currentDeviceId = 'fixture';
