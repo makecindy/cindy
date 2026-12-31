@@ -9,10 +9,7 @@ import { ChevronDown, Plus, RefreshCw, Sparkles, Timer, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import {
-  sanitizeDuplicateFormValues,
-  scheduleToUserCreateInput,
-} from './lib/scheduleFormLogic';
+import { sanitizeDuplicateFormValues } from './lib/scheduleFormLogic';
 import { makeFormFromSchedule } from './hooks/useScheduleForm';
 import { isUnknownRunNowOutcome } from './lib/runNowOutcome';
 import { cn } from '@/lib/utils';
@@ -80,6 +77,7 @@ import {
 } from './lib/schedulerTransport';
 import {
   ScheduleConversionError,
+  copyProjectScheduleToUser,
   demoteProjectScheduleToUser,
   getPromoteUnsupportedFeatures,
   projectAutomationConfigPath,
@@ -821,6 +819,21 @@ export function SchedulerPage() {
     [refreshDevice],
   );
 
+  const copyDepsForDevice = (deviceId: string | null) => ({
+    createSchedule: (input: CreateScheduleInput) => createScheduleOnDevice(deviceId, input),
+    pauseSchedule: (scheduleId: string) => pauseScheduleOnDevice(deviceId, scheduleId),
+    updateSchedule: (scheduleId: string, patch: UpdateScheduleInput) =>
+      updateScheduleOnDevice(deviceId, scheduleId, patch),
+    deleteSchedule: (scheduleId: string) => deleteScheduleOnDevice(deviceId, scheduleId),
+  });
+  const toastConversionError = useCallback((e: unknown) => {
+    toast.error(
+      e instanceof ScheduleConversionError
+        ? t(conversionErrorKey(e.code), { error: e.causeMessage })
+        : e instanceof Error ? e.message : String(e),
+    );
+  }, [t]);
+
   const handlePromoteToProject = useCallback(
     async (item: ScopedSchedule) => {
       const s = item.schedule;
@@ -860,16 +873,10 @@ export function SchedulerPage() {
         toast.success(t('scheduler.list.promote.success'));
       } catch (e) {
         void refreshDevice(item.deviceId);
-        toast.error(
-          e instanceof ScheduleConversionError
-            ? t(conversionErrorKey(e.code), { error: e.causeMessage })
-            : e instanceof Error
-              ? e.message
-              : String(e),
-        );
+        toastConversionError(e);
       }
     },
-    [confirm, hydrateSchedule, refreshDevice, t],
+    [confirm, hydrateSchedule, refreshDevice, t, toastConversionError],
   );
 
   const handleCloneToUser = useCallback(
@@ -879,19 +886,17 @@ export function SchedulerPage() {
         const full = item.deviceId && item.summaryOnly
           ? await hydrateSchedule(item.deviceId, s)
           : s;
-        await createScheduleOnDevice(
-          item.deviceId,
-          scheduleToUserCreateInput(full, {
-            name: t('scheduler.list.cloneToUser.namePrefix', { name: full.name }),
-          }),
-        );
+        await copyProjectScheduleToUser(full, copyDepsForDevice(item.deviceId), {
+          name: t('scheduler.list.cloneToUser.namePrefix', { name: full.name }),
+        });
         void refreshDevice(item.deviceId);
         toast.success(t('scheduler.list.cloneToUser.success'));
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : String(e));
+        void refreshDevice(item.deviceId);
+        toastConversionError(e);
       }
     },
-    [hydrateSchedule, refreshDevice, t],
+    [hydrateSchedule, refreshDevice, t, toastConversionError],
   );
 
   const handleRemoveProjectSchedule = useCallback(

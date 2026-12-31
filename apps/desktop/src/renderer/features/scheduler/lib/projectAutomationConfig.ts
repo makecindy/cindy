@@ -1,4 +1,4 @@
-import type { CreateScheduleInput, Schedule } from '@cindy/maker-scheduler';
+import type { CreateScheduleInput, Schedule, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 
@@ -196,6 +196,13 @@ export interface PromoteScheduleDeps {
   deleteSchedule: (scheduleId: string) => Promise<unknown>;
 }
 
+export interface CopyScheduleToUserDeps {
+  createSchedule: (input: CreateScheduleInput) => Promise<Schedule>;
+  pauseSchedule: (scheduleId: string) => Promise<unknown>;
+  updateSchedule: (scheduleId: string, patch: UpdateScheduleInput) => Promise<Schedule>;
+  deleteSchedule: (scheduleId: string) => Promise<unknown>;
+}
+
 export interface DemoteScheduleDeps {
   createSchedule: (input: CreateScheduleInput) => Promise<Schedule>;
   pauseSchedule: (scheduleId: string) => Promise<unknown>;
@@ -207,12 +214,12 @@ function conversionErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-async function pauseNewScheduleOrRollback(
-  pauseNew: () => Promise<unknown>,
+async function pauseNewScheduleOrRollback<T>(
+  pauseNew: () => Promise<T>,
   rollbackNew: () => Promise<unknown>,
-): Promise<void> {
+): Promise<T> {
   try {
-    await pauseNew();
+    return await pauseNew();
   } catch (pauseErr) {
     const msg = conversionErrorMessage(pauseErr);
     try {
@@ -221,6 +228,56 @@ async function pauseNewScheduleOrRollback(
       throw new ScheduleConversionError('INCOMPLETE_CONVERSION', msg);
     }
     throw new ScheduleConversionError('PAUSE_FAILED_ROLLED_BACK', msg);
+  }
+}
+
+export async function copyProjectScheduleToUser(
+  schedule: Schedule,
+  deps: CopyScheduleToUserDeps,
+  overrides: Partial<CreateScheduleInput> = {},
+): Promise<Schedule> {
+  const inactive = schedule.status !== 'active';
+  const deferredPreRunHook = inactive && schedule.preRunHook?.command?.trim()
+    ? { command: schedule.preRunHook.command, timeoutMs: schedule.preRunHook.timeoutMs }
+    : undefined;
+  const restoreTimed = inactive && !schedule.manual;
+  const created = await deps.createSchedule(scheduleToUserCreateInput(schedule, {
+    ...overrides,
+    ...(inactive ? { manual: true, preRunHook: undefined } : {}),
+  }));
+  let finalSchedule = created;
+  if (inactive && created.status === 'active') {
+    const paused = await pauseNewScheduleOrRollback(
+      () => deps.pauseSchedule(created.id),
+      () => deps.deleteSchedule(created.id),
+    );
+    if (paused && typeof paused === 'object' && 'id' in paused) finalSchedule = paused as Schedule;
+  }
+  if (!deferredPreRunHook && !restoreTimed) return finalSchedule;
+  const patch: UpdateScheduleInput = {
+    ...(deferredPreRunHook ? { preRunHook: deferredPreRunHook } : {}),
+    ...(restoreTimed ? { manual: false } : {}),
+  };
+  try {
+    const updated = await deps.updateSchedule(created.id, patch);
+    const hookOk = !deferredPreRunHook || (
+      updated?.preRunHook?.command === deferredPreRunHook.command &&
+      updated?.preRunHook?.timeoutMs === deferredPreRunHook.timeoutMs
+    );
+    const timingOk = !restoreTimed || (
+      updated?.intervalMs === schedule.intervalMs &&
+      updated?.cronExpr === schedule.cronExpr &&
+      updated?.recurring === schedule.recurring
+    );
+    if (!updated || typeof updated !== 'object' || !hookOk || updated.manual !== Boolean(schedule.manual) || !timingOk || updated.status === 'active') {
+      throw new Error('Failed to preserve schedule settings on personal schedule copy');
+    }
+    return updated;
+  } catch (updateErr) {
+    try { await deps.deleteSchedule(created.id); } catch {
+      throw new ScheduleConversionError('INCOMPLETE_CONVERSION', conversionErrorMessage(updateErr));
+    }
+    throw updateErr;
   }
 }
 

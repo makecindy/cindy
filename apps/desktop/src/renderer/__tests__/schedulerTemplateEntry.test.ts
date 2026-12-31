@@ -34,6 +34,7 @@ const confirmMocks = vi.hoisted(() => ({
 }));
 const localSchedulesFixture = vi.hoisted(() => ({
   schedules: [] as Schedule[],
+  refresh: vi.fn(async () => undefined),
 }));
 vi.mock('@/lib/toast', () => ({ toast: toastMocks }));
 const localStorageData = new Map<string, string>();
@@ -134,7 +135,7 @@ vi.mock('@/features/scheduler/hooks/useSchedules', () => ({
     runningById: {},
     loading: false,
     error: null,
-    refresh: vi.fn(async () => undefined),
+    refresh: localSchedulesFixture.refresh,
   }),
 }));
 
@@ -722,6 +723,142 @@ describe('schedule conversion between personal and project automation', () => {
     expect(pauseSchedule).toHaveBeenCalledWith('created-schedule');
     expect(removeSchedule).toHaveBeenCalledWith({ workingDir: '/repo', id: 'auto-nightly' });
     expect(pauseSchedule.mock.invocationCallOrder[0]).toBeLessThan(removeSchedule.mock.invocationCallOrder[0]);
+  });
+
+  it('clones a paused project schedule paused with its preRunHook restored, and leaves active cloning direct', async ({ onTestFinished }) => {
+    vi.stubGlobal('CSS', { escape: String });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const pausedProject: Schedule = {
+      id: 'proj-clone-paused',
+      name: 'Paused Project Hook',
+      prompt: 'Run audit',
+      source: 'project',
+      projectConfigId: 'auto-clone-paused',
+      kind: 'cron',
+      cronExpr: '0 2 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir: '/repo',
+      useWorktree: false,
+      persistentSession: false,
+      silentWhenIdle: false,
+      preRunHook: { command: 'node scripts/precheck.mjs', timeoutMs: 15_000 },
+      notify: { desktop: true, feishu: false },
+      status: 'paused',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const activeProject: Schedule = {
+      ...pausedProject,
+      id: 'proj-clone-active',
+      name: 'Active Project Hook',
+      projectConfigId: 'auto-clone-active',
+      status: 'active',
+    };
+    localSchedulesFixture.schedules = [dummySelected, pausedProject, activeProject];
+    routerMocks.location.search = `?focus=${dummySelected.id}`;
+    const pauseSchedule = vi.fn(async (id: string) => ({ ...pausedProject, id, manual: true, preRunHook: undefined, status: 'paused' }));
+    const updateSchedule = vi.fn(async (id: string, patch: Record<string, unknown>) => ({
+      ...pausedProject,
+      id,
+      status: 'paused',
+      ...patch,
+    }));
+    const deleteSchedule = vi.fn(async () => undefined);
+    Object.assign(window.electronAPI, {
+      maker: {
+        ...window.electronAPI.maker,
+        schedule: {
+          ...window.electronAPI.maker.schedule,
+          create: createSchedule,
+          pause: pauseSchedule,
+          update: updateSchedule,
+          delete: deleteSchedule,
+        },
+      },
+      localDb: { projectAliases: { list: async () => [], onChanged: () => vi.fn() } },
+    });
+    createSchedule
+      .mockResolvedValueOnce({ ...pausedProject, id: 'cloned-paused', manual: true, preRunHook: undefined, status: 'active' })
+      .mockResolvedValueOnce({ ...activeProject, id: 'cloned-active', status: 'active' });
+    render(createElement(SchedulerPage));
+
+    fireEvent.contextMenu(await screen.findByText(pausedProject.name));
+    await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'scheduler.list.cloneToUser.menu' })); });
+    expect(createSchedule.mock.calls[0][0]).toMatchObject({ manual: true, preRunHook: undefined });
+    expect(pauseSchedule).toHaveBeenCalledWith('cloned-paused');
+    expect(updateSchedule).toHaveBeenCalledWith('cloned-paused', {
+      preRunHook: { command: 'node scripts/precheck.mjs', timeoutMs: 15_000 },
+      manual: false,
+    });
+    expect(pauseSchedule.mock.invocationCallOrder[0]).toBeLessThan(updateSchedule.mock.invocationCallOrder[0]);
+
+    fireEvent.contextMenu(await screen.findByText(activeProject.name));
+    await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'scheduler.list.cloneToUser.menu' })); });
+    expect(createSchedule.mock.calls[1][0]).toMatchObject({
+      manual: false,
+      preRunHook: { command: 'node scripts/precheck.mjs', timeoutMs: 15_000 },
+    });
+    expect(pauseSchedule).toHaveBeenCalledTimes(1);
+    expect(updateSchedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes the list and shows incompleteConversion when clone rollback delete fails', async ({ onTestFinished }) => {
+    vi.stubGlobal('CSS', { escape: String });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const pausedProject: Schedule = {
+      id: 'proj-clone-fail',
+      name: 'Paused Clone Fail',
+      prompt: 'Run audit',
+      source: 'project',
+      projectConfigId: 'auto-clone-fail',
+      kind: 'cron',
+      cronExpr: '0 2 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir: '/repo',
+      useWorktree: false,
+      persistentSession: false,
+      silentWhenIdle: false,
+      preRunHook: { command: 'node scripts/precheck.mjs', timeoutMs: 15_000 },
+      notify: { desktop: true, feishu: false },
+      status: 'paused',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    localSchedulesFixture.schedules = [dummySelected, pausedProject];
+    routerMocks.location.search = `?focus=${dummySelected.id}`;
+    const pauseSchedule = vi.fn(async () => { throw new Error('PAUSE_BOOM'); });
+    const deleteSchedule = vi.fn(async () => { throw new Error('DEL_BOOM'); });
+    Object.assign(window.electronAPI, {
+      maker: {
+        ...window.electronAPI.maker,
+        schedule: {
+          ...window.electronAPI.maker.schedule,
+          create: createSchedule,
+          pause: pauseSchedule,
+          update: vi.fn(),
+          delete: deleteSchedule,
+        },
+      },
+      localDb: { projectAliases: { list: async () => [], onChanged: () => vi.fn() } },
+    });
+    createSchedule.mockResolvedValueOnce({ ...pausedProject, id: 'cloned-stuck', manual: true, preRunHook: undefined, status: 'active' });
+    localSchedulesFixture.refresh.mockClear();
+    toastMocks.error.mockClear();
+    render(createElement(SchedulerPage));
+
+    fireEvent.contextMenu(await screen.findByText(pausedProject.name));
+    await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'scheduler.list.cloneToUser.menu' })); });
+
+    expect(localSchedulesFixture.refresh).toHaveBeenCalled();
+    expect(toastMocks.error).toHaveBeenCalledWith('scheduler.list.convert.incompleteConversion');
   });
 });
 

@@ -1,9 +1,12 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 
 import {
   ScheduleConversionError,
+  copyProjectScheduleToUser,
   demoteProjectScheduleToUser,
   formToProjectConfig,
   getPromoteUnsupportedFeatures,
@@ -11,7 +14,19 @@ import {
   promoteScheduleToProject,
   scheduleToProjectConfig,
 } from '../projectAutomationConfig';
-import type { Schedule } from '@cindy/maker-scheduler';
+import {
+  Scheduler,
+  type Clock,
+  type FireContext,
+  type FireResult,
+  type ListFilter,
+  type Schedule,
+  type ScheduleRun,
+  type ScheduleRunner,
+  type ScheduleStorage,
+  type TransientPrecheckOutageState,
+  type UpdateScheduleInput,
+} from '@cindy/maker-scheduler';
 import type { ScheduleFormState } from '../scheduleFormLogic';
 import { makeFormFromSchedule } from '../../hooks/useScheduleForm';
 
@@ -435,5 +450,447 @@ describe('schedule conversion between personal and project automation', () => {
     expect(pauseSchedule.mock.invocationCallOrder[0]).toBeLessThan(
       removeProjectAutomation.mock.invocationCallOrder[0],
     );
+  });
+});
+
+class FakeClock implements Clock {
+  private current: number;
+  constructor(initialMs: number) {
+    this.current = initialMs;
+  }
+  now(): number {
+    return this.current;
+  }
+  advance(ms: number): void {
+    this.current += ms;
+  }
+}
+
+class IsolatedTempScheduleStorage implements ScheduleStorage {
+  private readonly schedules = new Map<string, Schedule>();
+  private readonly runs = new Map<string, ScheduleRun>();
+  private readonly schedulesPath: string;
+  private readonly runsPath: string;
+
+  constructor(dir: string) {
+    this.schedulesPath = path.join(dir, 'schedules.json');
+    this.runsPath = path.join(dir, 'runs.json');
+    this.flush();
+  }
+
+  private flush(): void {
+    writeFileSync(this.schedulesPath, JSON.stringify([...this.schedules.values()], null, 2));
+    writeFileSync(this.runsPath, JSON.stringify([...this.runs.values()], null, 2));
+  }
+
+  async list(filter?: ListFilter): Promise<Schedule[]> {
+    const all = [...this.schedules.values()];
+    return filter?.status ? all.filter((s) => s.status === filter.status) : all;
+  }
+  async listActive(): Promise<Schedule[]> {
+    return [...this.schedules.values()].filter((s) => s.status === 'active');
+  }
+  async get(id: string): Promise<Schedule | null> {
+    const s = this.schedules.get(id);
+    return s ? { ...s } : null;
+  }
+  async insert(schedule: Schedule): Promise<Schedule> {
+    this.schedules.set(schedule.id, { ...schedule });
+    this.flush();
+    return { ...schedule };
+  }
+  async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
+    const ex = this.schedules.get(id);
+    if (!ex) return null;
+    if (expected && ex.status !== expected.status) return null;
+    const merged: Schedule = { ...ex, ...patch };
+    this.schedules.set(id, merged);
+    this.flush();
+    return { ...merged };
+  }
+  async delete(id: string): Promise<void> {
+    this.schedules.delete(id);
+    this.flush();
+  }
+  async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
+    this.runs.set(run.id, { ...run });
+    this.flush();
+    return { ...run };
+  }
+  async updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null> {
+    const ex = this.runs.get(id);
+    if (!ex) return null;
+    const merged: ScheduleRun = { ...ex, ...patch };
+    this.runs.set(id, merged);
+    this.flush();
+    return { ...merged };
+  }
+  async listRuns(scheduleId: string, limit = 50): Promise<ScheduleRun[]> {
+    return [...this.runs.values()]
+      .filter((r) => r.scheduleId === scheduleId)
+      .sort((a, b) => b.firedAt - a.firedAt)
+      .slice(0, limit);
+  }
+  async hasRunningRuns(scheduleId?: string): Promise<boolean> {
+    return [...this.runs.values()].some(
+      (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
+    );
+  }
+  async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
+    return [...this.runs.values()].some(
+      (r) => r.scheduleId === scheduleId && r.status === 'running' && (r.heartbeatAt ?? r.firedAt) >= staleBefore,
+    );
+  }
+  async hasUnfinishedRuns(scheduleId: string): Promise<boolean> {
+    return [...this.runs.values()].some(
+      (r) => r.scheduleId === scheduleId && (r.status === 'running' || r.status === 'interrupted'),
+    );
+  }
+  async getTransientPrecheckOutageState(): Promise<TransientPrecheckOutageState> {
+    return { firstUnrecoveredFiredAt: null, lastEscalatedFiredAt: null };
+  }
+  async deleteRun(id: string): Promise<ScheduleRun | null> {
+    const ex = this.runs.get(id);
+    if (!ex) return null;
+    this.runs.delete(id);
+    this.flush();
+    return { ...ex };
+  }
+  async markRunningAsInterrupted(): Promise<string[]> {
+    return [];
+  }
+  async touchRunHeartbeats(): Promise<void> {}
+  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+    const ex = this.schedules.get(id);
+    if (
+      !ex ||
+      ex.status !== 'active' ||
+      ex.nextFireAt !== expectedNextFireAt ||
+      (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)
+    ) {
+      return null;
+    }
+    ex.nextFireAt = undefined;
+    this.flush();
+    return { ...ex };
+  }
+}
+
+const DENY_HOOK_CMD = 'node -e "process.exit(1)"';
+
+function createRealSchedulerHarness(initialMs: number, tempDirs: string[]) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'copy-hook-safe-'));
+  tempDirs.push(dir);
+  const storage = new IsolatedTempScheduleStorage(dir);
+  const clock = new FakeClock(initialMs);
+  const hookCalls: Array<{ scheduleId: string; command: string }> = [];
+  const bodyCalls: Array<{ scheduleId: string; prompt: string }> = [];
+  const runner: ScheduleRunner = {
+    fire: vi.fn(async (schedule: Schedule, ctx: FireContext): Promise<FireResult> => {
+      if (schedule.preRunHook?.command?.trim()) {
+        hookCalls.push({ scheduleId: schedule.id, command: schedule.preRunHook.command });
+        return { sessionId: `sess-${ctx.runId}`, skipped: true, preRunCheckSucceeded: false };
+      }
+      bodyCalls.push({ scheduleId: schedule.id, prompt: schedule.prompt });
+      return { sessionId: `sess-${ctx.runId}`, resultText: 'ran-body' };
+    }),
+  };
+  const scheduler = new Scheduler({ storage, runner, clock, tickIntervalMs: 60_000 });
+  return { storage, clock, runner, hookCalls, bodyCalls, scheduler };
+}
+
+async function advanceDueTicks(clock: FakeClock, scheduler: Scheduler, stepMs = 60_000, count = 3) {
+  for (let i = 0; i < count; i++) {
+    clock.advance(stepMs);
+    await scheduler.tick();
+  }
+}
+
+function makeForeignProjectSchedule(now: number, overrides: Partial<Schedule> = {}): Schedule {
+  return {
+    id: 'proj-paused-hook',
+    name: 'Foreign Paused Hook',
+    prompt: 'Inspect repo',
+    source: 'project',
+    projectConfigId: 'auto-foreign-hook',
+    kind: 'cron',
+    cronExpr: '* * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    manual: false,
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    workingDir: '/repo',
+    useWorktree: false,
+    persistentSession: false,
+    silentWhenIdle: false,
+    preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 12_000 },
+    notify: { desktop: true, feishu: false },
+    status: 'paused',
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+describe('copyProjectScheduleToUser with real Scheduler', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('never runs hook or body across 3 due ticks when due before pause, pause+delete fail, create reply drops, or update fails/returns empty', async () => {
+    const t0 = Date.parse('2026-12-31T02:00:00.000Z');
+    const source = makeForeignProjectSchedule(t0, { intervalMs: 60_000 });
+
+    const hBeforePause = createRealSchedulerHarness(t0, tempDirs);
+    const createdCopy = await copyProjectScheduleToUser(source, {
+      createSchedule: async (input) => {
+        expect(input.manual).toBe(true);
+        expect(input.preRunHook).toBeUndefined();
+        const created = await hBeforePause.scheduler.create(input);
+        await advanceDueTicks(hBeforePause.clock, hBeforePause.scheduler, 60_000, 1);
+        return created;
+      },
+      pauseSchedule: (id) => hBeforePause.scheduler.pause(id),
+      updateSchedule: (id, patch) => hBeforePause.scheduler.update(id, patch),
+      deleteSchedule: (id) => hBeforePause.scheduler.delete(id),
+    });
+    await advanceDueTicks(hBeforePause.clock, hBeforePause.scheduler, 60_000, 3);
+    expect(createdCopy.status).toBe('paused');
+    expect(createdCopy.manual).toBe(false);
+    expect(createdCopy.preRunHook).toEqual({ command: DENY_HOOK_CMD, timeoutMs: 12_000 });
+    expect(hBeforePause.hookCalls).toHaveLength(0);
+    expect(hBeforePause.bodyCalls).toHaveLength(0);
+    expect(hBeforePause.runner.fire).not.toHaveBeenCalled();
+
+    const hPauseFail = createRealSchedulerHarness(t0, tempDirs);
+    let pauseFailId = '';
+    await expect(
+      copyProjectScheduleToUser(source, {
+        createSchedule: async (input) => {
+          const created = await hPauseFail.scheduler.create(input);
+          pauseFailId = created.id;
+          return created;
+        },
+        pauseSchedule: async () => { throw new Error('PAUSE_FAILED'); },
+        updateSchedule: (id, patch) => hPauseFail.scheduler.update(id, patch),
+        deleteSchedule: async () => { throw new Error('DELETE_FAILED'); },
+      }),
+    ).rejects.toMatchObject({ code: 'INCOMPLETE_CONVERSION', causeMessage: 'PAUSE_FAILED' });
+    await advanceDueTicks(hPauseFail.clock, hPauseFail.scheduler, 60_000, 3);
+    const leftoverPause = await hPauseFail.storage.get(pauseFailId);
+    expect(leftoverPause?.manual).toBe(true);
+    expect(leftoverPause?.preRunHook).toBeUndefined();
+    expect(hPauseFail.hookCalls).toHaveLength(0);
+    expect(hPauseFail.bodyCalls).toHaveLength(0);
+    expect(hPauseFail.runner.fire).not.toHaveBeenCalled();
+
+    const hLostReply = createRealSchedulerHarness(t0, tempDirs);
+    let lostReplyId = '';
+    await expect(
+      copyProjectScheduleToUser(source, {
+        createSchedule: async (input) => {
+          const created = await hLostReply.scheduler.create(input);
+          lostReplyId = created.id;
+          throw new Error('CREATE_REPLY_LOST');
+        },
+        pauseSchedule: (id) => hLostReply.scheduler.pause(id),
+        updateSchedule: (id, patch) => hLostReply.scheduler.update(id, patch),
+        deleteSchedule: (id) => hLostReply.scheduler.delete(id),
+      }),
+    ).rejects.toThrow('CREATE_REPLY_LOST');
+    await advanceDueTicks(hLostReply.clock, hLostReply.scheduler, 60_000, 3);
+    const leftoverLost = await hLostReply.storage.get(lostReplyId);
+    expect(leftoverLost?.manual).toBe(true);
+    expect(leftoverLost?.preRunHook).toBeUndefined();
+    expect(hLostReply.hookCalls).toHaveLength(0);
+    expect(hLostReply.bodyCalls).toHaveLength(0);
+    expect(hLostReply.runner.fire).not.toHaveBeenCalled();
+
+    for (const mode of ['throw', 'empty', 'wrongManual', 'dropHook'] as const) {
+      const hUpd = createRealSchedulerHarness(t0, tempDirs);
+      let createdId = '';
+      await expect(
+        copyProjectScheduleToUser(source, {
+          createSchedule: async (input) => {
+            const created = await hUpd.scheduler.create(input);
+            createdId = created.id;
+            return created;
+          },
+          pauseSchedule: (id) => hUpd.scheduler.pause(id),
+          updateSchedule: async (id, patch) => {
+            if (mode === 'throw') throw new Error('UPDATE_FAILED');
+            if (mode === 'empty') return undefined as unknown as Schedule;
+            const current = (await hUpd.storage.get(id))!;
+            if (mode === 'wrongManual') return { ...current, preRunHook: patch.preRunHook ?? undefined, manual: true };
+            return { ...current, manual: false, preRunHook: undefined };
+          },
+          deleteSchedule: (id) => hUpd.scheduler.delete(id),
+        }),
+      ).rejects.toThrow();
+      expect(await hUpd.storage.get(createdId)).toBeNull();
+      await advanceDueTicks(hUpd.clock, hUpd.scheduler, 60_000, 3);
+      expect(hUpd.hookCalls).toHaveLength(0);
+      expect(hUpd.bodyCalls).toHaveLength(0);
+    }
+
+    const hUpdRollbackFail = createRealSchedulerHarness(t0, tempDirs);
+    let updRbFailId = '';
+    await expect(
+      copyProjectScheduleToUser(source, {
+        createSchedule: async (input) => {
+          const created = await hUpdRollbackFail.scheduler.create(input);
+          updRbFailId = created.id;
+          return created;
+        },
+        pauseSchedule: (id) => hUpdRollbackFail.scheduler.pause(id),
+        updateSchedule: async () => undefined as unknown as Schedule,
+        deleteSchedule: async () => { throw new Error('ROLLBACK_DELETE_FAILED'); },
+      }),
+    ).rejects.toMatchObject({ code: 'INCOMPLETE_CONVERSION' });
+    const leftoverUpd = await hUpdRollbackFail.storage.get(updRbFailId);
+    expect(leftoverUpd?.status).toBe('paused');
+    await advanceDueTicks(hUpdRollbackFail.clock, hUpdRollbackFail.scheduler, 60_000, 3);
+    expect(hUpdRollbackFail.hookCalls).toHaveLength(0);
+    expect(hUpdRollbackFail.bodyCalls).toHaveLength(0);
+  });
+
+  it('preserves status, hook, timeout, timing, interval, and nextFireAt for paused once, interval, and manual schedules', async () => {
+    const t0 = Date.parse('2026-12-31T02:00:00.000Z');
+    const h = createRealSchedulerHarness(t0, tempDirs);
+
+    const onceOrigin = await h.scheduler.create({
+      name: 'Once',
+      prompt: 'One shot',
+      kind: 'cron',
+      cronExpr: '30 2 * * *',
+      timezone: 'UTC',
+      recurring: false,
+      manual: false,
+      agentKind: 'codex',
+      workingDir: '/repo',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 9_000 },
+    });
+    const oncePaused = await h.scheduler.pause(onceOrigin.id);
+    const onceCopy = await copyProjectScheduleToUser(oncePaused, {
+      createSchedule: (input) => h.scheduler.create(input),
+      pauseSchedule: (id) => h.scheduler.pause(id),
+      updateSchedule: (id, patch) => h.scheduler.update(id, patch),
+      deleteSchedule: (id) => h.scheduler.delete(id),
+    });
+    expect(onceCopy).toMatchObject({
+      status: 'paused',
+      manual: false,
+      recurring: false,
+      cronExpr: '30 2 * * *',
+      timezone: 'UTC',
+      intervalMs: undefined,
+      nextFireAt: oncePaused.nextFireAt,
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 9_000 },
+    });
+
+    const intervalOrigin = await h.scheduler.create({
+      name: 'Interval',
+      prompt: 'Every 5m',
+      kind: 'cron',
+      cronExpr: '*/5 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      intervalMs: 300_000,
+      agentKind: 'codex',
+      workingDir: '/repo',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 11_000 },
+    });
+    const intervalPaused = await h.scheduler.pause(intervalOrigin.id);
+    const intervalCopy = await copyProjectScheduleToUser(intervalPaused, {
+      createSchedule: (input) => h.scheduler.create(input),
+      pauseSchedule: (id) => h.scheduler.pause(id),
+      updateSchedule: (id, patch) => h.scheduler.update(id, patch),
+      deleteSchedule: (id) => h.scheduler.delete(id),
+    });
+    expect(intervalCopy).toMatchObject({
+      status: 'paused',
+      manual: false,
+      recurring: true,
+      intervalMs: 300_000,
+      nextFireAt: intervalPaused.nextFireAt,
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 11_000 },
+    });
+
+    const manualOrigin = await h.scheduler.create({
+      name: 'Manual',
+      prompt: 'Manual task',
+      kind: 'cron',
+      cronExpr: '0 2 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: true,
+      agentKind: 'codex',
+      workingDir: '/repo',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 7_000 },
+    });
+    const manualPaused = await h.scheduler.pause(manualOrigin.id);
+    const updateSpy = vi.fn((id: string, patch: UpdateScheduleInput) => h.scheduler.update(id, patch));
+    const manualCopy = await copyProjectScheduleToUser(manualPaused, {
+      createSchedule: (input) => h.scheduler.create(input),
+      pauseSchedule: (id) => h.scheduler.pause(id),
+      updateSchedule: updateSpy,
+      deleteSchedule: (id) => h.scheduler.delete(id),
+    });
+    expect(updateSpy).toHaveBeenCalledWith(manualCopy.id, { preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 7_000 } });
+    expect(manualCopy).toMatchObject({
+      status: 'paused',
+      manual: true,
+      nextFireAt: undefined,
+      preRunHook: { command: DENY_HOOK_CMD, timeoutMs: 7_000 },
+    });
+
+    await advanceDueTicks(h.clock, h.scheduler, 30 * 60_000, 3);
+    expect(h.hookCalls).toHaveLength(0);
+    expect(h.bodyCalls).toHaveLength(0);
+  });
+
+  it('keeps paused copy without hook paused, and clones active schedules via single create unchanged', async () => {
+    const t0 = Date.parse('2026-12-31T02:00:00.000Z');
+    const h = createRealSchedulerHarness(t0, tempDirs);
+
+    const pausedNoHook = makeForeignProjectSchedule(t0, { preRunHook: undefined, intervalMs: 60_000 });
+    const pausedNoHookCopy = await copyProjectScheduleToUser(pausedNoHook, {
+      createSchedule: (input) => h.scheduler.create(input),
+      pauseSchedule: (id) => h.scheduler.pause(id),
+      updateSchedule: (id, patch) => h.scheduler.update(id, patch),
+      deleteSchedule: (id) => h.scheduler.delete(id),
+    });
+    expect(pausedNoHookCopy.status).toBe('paused');
+    expect(pausedNoHookCopy.manual).toBe(false);
+    expect(pausedNoHookCopy.preRunHook).toBeUndefined();
+    await advanceDueTicks(h.clock, h.scheduler, 60_000, 3);
+    expect(h.bodyCalls).toHaveLength(0);
+
+    const activeSource = makeForeignProjectSchedule(t0, { status: 'active', intervalMs: 60_000 });
+    const pauseSpy = vi.fn((id: string) => h.scheduler.pause(id));
+    const updateSpy = vi.fn((id: string, patch: UpdateScheduleInput) => h.scheduler.update(id, patch));
+    const activeCopy = await copyProjectScheduleToUser(activeSource, {
+      createSchedule: (input) => h.scheduler.create(input),
+      pauseSchedule: pauseSpy,
+      updateSchedule: updateSpy,
+      deleteSchedule: (id) => h.scheduler.delete(id),
+    });
+    expect(activeCopy.status).toBe('active');
+    expect(activeCopy.manual).toBe(false);
+    expect(activeCopy.preRunHook).toEqual({ command: DENY_HOOK_CMD, timeoutMs: 12_000 });
+    expect(pauseSpy).not.toHaveBeenCalled();
+    expect(updateSpy).not.toHaveBeenCalled();
   });
 });
