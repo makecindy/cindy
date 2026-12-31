@@ -2996,6 +2996,25 @@ function applyPendingTitlePreview(session: RemoteSession): RemoteSession {
   return session;
 }
 
+function reconcileTaskPageSideChatCount(
+  deviceId: string,
+  incoming: RemoteSession,
+  local: RemoteSession | undefined,
+  order: number,
+  epochs: Map<string, number>,
+): RemoteSession {
+  const previous = local ?? linkedSessionRow(incoming.id, deviceId);
+  const previousOrder = appliedSideChatCountOrder(previous?.deviceLinkDeviceId ?? deviceId, incoming.id);
+  if (typeof incoming.sideChatCount === 'number' && order > previousOrder) {
+    epochs.set(incoming.id, order);
+    return incoming;
+  }
+  if (previousOrder > sideChatCountOrderFloor) epochs.set(incoming.id, previousOrder);
+  return incoming.sideChatCount === previous?.sideChatCount
+    ? incoming
+    : { ...incoming, sideChatCount: previous?.sideChatCount };
+}
+
 function preserveSessionRuntimeFields(
   fresh: RemoteSession,
   local: RemoteSession | undefined,
@@ -4833,14 +4852,15 @@ export const remoteSessionStore = {
     if (!shard || shard.pages !== expected) return false;
     const ids = new Set(shard.sessions.map(row => row.id));
     const additions: RemoteSession[] = [];
+    const epochs = shard.sideChatCountEpochs ?? new Map<string, number>();
     for (const row of rows) {
       if (ids.has(row.id) || sessionPendingWrites.pendingFields(row.id).length) continue;
       ids.add(row.id);
-      additions.push(stamp(row, deviceId, shard.deviceName));
-      if (typeof row.sideChatCount === 'number') {
-        advanceSideChatCountOrder(shard, row.id, sideChatCountOrder);
-      }
+      additions.push(reconcileTaskPageSideChatCount(
+        deviceId, stamp(row, deviceId, shard.deviceName), undefined, sideChatCountOrder, epochs,
+      ));
     }
+    if (epochs.size) shard.sideChatCountEpochs = epochs;
     shard.pages = pages;
     if (additions.length) {
       shard.sessions = [...shard.sessions, ...additions];
@@ -4878,13 +4898,8 @@ export const remoteSessionStore = {
     let nextSessions = rawSessions.map((raw) => {
       const session = stamp(raw, deviceId, resolvedDeviceName);
       const local = localById.get(session.id);
-      const next = preserveSessionRuntimeFields(session, local);
-      if (typeof session.sideChatCount !== 'number') return next;
-      if (countOrder <= appliedSideChatCountOrder(deviceId, session.id)) {
-        return { ...next, sideChatCount: local?.sideChatCount };
-      }
-      nextSideChatCountEpochs.set(session.id, countOrder);
-      return next;
+      const counted = reconcileTaskPageSideChatCount(deviceId, session, local, countOrder, nextSideChatCountEpochs);
+      return preserveSessionRuntimeFields(counted, local);
     });
     const pendingRows = existing?.sessions.filter((s) => s.pendingLocalCreation === true) ?? [];
     if (pendingRows.length > 0) {

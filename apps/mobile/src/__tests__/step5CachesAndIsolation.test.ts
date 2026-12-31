@@ -793,6 +793,46 @@ describe('Step 5 caches and account/relay isolation', () => {
       expect(total()).toBe(3);
     });
 
+    it.each(['refresh', 'legacy', 'append', 'append legacy'] as const)(
+      'carries a confirmed side chat total and its order to a re-linked device via %s', (mode) => {
+        const parent = makeSession({ id: 'main', deviceLinkDeviceId: 'retired' });
+        const pages = { filter: 'all' as const, cursors: [], legacy: false };
+        remoteSessionStore.setDeviceIdentity([{ deviceId: 'current', name: 'Computer' }]);
+        remoteSessionStore.setDeviceSessions('retired', 'Computer', [parent]);
+        remoteSessionStore.setDeviceSessions('current', 'Computer', [], undefined, pages);
+        const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
+        remoteSessionStore.setSideChatCount('current', parent.id, 1);
+        const stale = { ...parent, sideChatCount: 2 };
+        const row = mode.includes('legacy') ? parent : stale;
+        const list = { status: 'active' as const, subscription: 1, sideChatCountOrder };
+        if (mode.startsWith('append')) {
+          expect(remoteSessionStore.appendDeviceTaskPage('current', pages, { ...pages }, [row], sideChatCountOrder)).toBe(true);
+        } else {
+          remoteSessionStore.setDeviceSessions('current', 'Computer', [row], list);
+        }
+        const current = () => remoteSessionStore.getHomeSessions().find(row => row.id === parent.id);
+        expect(current()).toMatchObject({ deviceLinkDeviceId: 'current', sideChatCount: 1 });
+        remoteSessionStore.setDeviceSessions('current', 'Computer', [stale], list);
+        expect(current()?.sideChatCount).toBe(1);
+        remoteSessionStore.setDeviceSessions('current', 'Computer', [{ ...parent, sideChatCount: 0 }]);
+        expect(current()?.sideChatCount).toBe(0);
+      },
+    );
+
+    it('does not carry a side chat confirmation between unrelated devices with the same parent id', () => {
+      const parent = makeSession({ id: 'main' });
+      remoteSessionStore.setDeviceIdentity([{ deviceId: 'current', name: 'Computer' }]);
+      remoteSessionStore.setDeviceSessions('other', 'Other computer', [parent]);
+      const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
+      remoteSessionStore.setSideChatCount('other', parent.id, 4);
+      remoteSessionStore.setDeviceSessions('current', 'Computer', [{ ...parent, sideChatCount: 2 }], {
+        status: 'active', subscription: 1, sideChatCountOrder,
+      });
+      expect(remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)).toMatchObject({
+        deviceLinkDeviceId: 'current', sideChatCount: 2,
+      });
+    });
+
     it('bounds pending side chat confirmations to their device, cache scope and request order', () => {
       const parent = makeSession({ id: 'late', deviceLinkDeviceId: 'dev-1', sideChatCount: 2 });
       const confirm = (device: string) => putCachedSideChats(captureSideChatsCacheScope(device, parent.id), device, parent.id, {
