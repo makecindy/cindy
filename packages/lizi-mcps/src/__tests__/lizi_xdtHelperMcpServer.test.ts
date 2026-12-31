@@ -243,6 +243,32 @@ it('discovers Host services through the common validated registry', async () => 
   } finally { await server.close(); }
 });
 
+it('offers phone handoff only through an authorized local session and never leaks failures', async () => {
+  const phoneTask = vi.fn().mockResolvedValueOnce({ jobId: 'job', state: 'queued' }).mockRejectedValue(new Error('private detail'));
+  const hostServices = { list: () => ({}), phoneTask };
+  const context = { agentKind: 'pi' as const, workingDir: '', sessionId: 'caller' };
+  const server = createXdtHelperMcpServer({ hostServices }, context);
+  const payload = { action: 'send', message: 'time', deviceId: 'phone', clientId: 'one' };
+  try {
+    expect(server.hostTools.describe('phone_task')).toMatchObject({ category: 'handoff' });
+    expect(parsePayload(await server.hostTools.call('phone_task', payload))).toMatchObject({ ok: true, state: 'queued' });
+    expect(phoneTask).toHaveBeenCalledWith(payload, expect.objectContaining({ sessionId: 'caller' }));
+    const failed = await server.hostTools.call('phone_task', payload);
+    expect(parsePayload(failed)).toMatchObject({ ok: false, errorCode: 'PHONE_TASK_UNAVAILABLE' });
+    expect(JSON.stringify(failed)).not.toContain('private detail');
+    expect(parsePayload(await server.hostTools.call('phone_task', { ...payload, owner: 'another' })))
+      .toMatchObject({ errorCode: 'INVALID_ARGS' });
+  } finally { await server.close(); }
+  for (const caller of [{ ...context, sessionId: undefined }, { ...context, remoteHostId: 'peer' },
+    { ...context, hostCaller: { kind: 'plugin' as const, pluginId: 'test', dataOwnerId: 'owner', ownerGeneration: 1 } }]) {
+    const denied = createXdtHelperMcpServer({ hostServices }, caller);
+    try {
+      expect(parsePayload(await denied.hostTools.call('phone_task', payload))).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+    } finally { await denied.close(); }
+  }
+  expect(phoneTask).toHaveBeenCalledTimes(2);
+});
+
 it('discovers same-account Host devices under discovery with caller and error guards', async () => {
   const listDevices = vi.fn(async () => ({
     devices: [

@@ -1465,6 +1465,7 @@ export function mobileCatalogSurfaces() {
     ['companions.direct', '伙伴私聊回看', ['companions/direct/[threadId].tsx']],
     ['companions.groups', '伙伴群聊与分工', ['companions/groups/[groupId].tsx']],
     ['companions.cloud', '云端伙伴：主力电脑离线时的对话与换电脑', ['companions/cloud/[actorId].tsx']],
+    ['chat.phone', '手机本机任务与接收电脑任务', ['phone.tsx']],
     ['chat.session', '任务内容与输入', ['sessions/[sessionId].tsx']],
     ['chat.sharing', '共享任务邀请与成员；供应商分享链接提示', ['shared-session.tsx', 'provider-share.tsx']],
     ['chat.incoming-share', '外部分享内容预览与任务、伙伴目标选择', ['incoming-share.tsx']],

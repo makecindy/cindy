@@ -1,3 +1,5 @@
+import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { PHONE_INBOX, phoneInbox } from '../../desktop/src/main/maker-ipc/phoneTaskMailbox.js';
 import { captureTaskCopyReceiver } from './assembly/task-copy-receiver.js';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { SETUP_SNAPSHOT_CHANNEL, SETUP_TRANSFER_CHANNEL, COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
@@ -1895,6 +1897,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return requestedId ? withSendToSessionLock(requestedId, create) : create();
   });
   const routeI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  registry.register(PHONE_INBOX, ([raw]) => {
+    const caller = getDeviceLinkInvokeContext();
+    const owner = getCurrentDbClientSnapshot();
+    if (!caller || !owner) throw new Error('PERMISSION_DENIED');
+    const accessCheck = captureControllerAccess(caller.controllerDeviceId, true);
+    const check = () => {
+      accessCheck();
+      if (owner !== getCurrentDbClientSnapshot() || owner.userId !== getActiveDataOwnerPushStamp().dataOwnerId)
+        throw new Error('PERMISSION_DENIED');
+    };
+    check();
+    return phoneInbox(ownerScopedPath(deps.profileDir, owner.userId), check, caller, raw);
+  });
   registry.register(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async ([rawRequest]) => {
     const scope = captureDeviceWorktreeWrite();
     return runSessionCreateAndEnqueue(

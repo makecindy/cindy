@@ -11,7 +11,7 @@
 
 可达组件、样式来源与 Token / 裸颜色 / 裸圆角统计不入库：需要时运行 `pnpm design:inventory:report`，输出到 `tmp/design-inventory-report.md`；要看某次提交时的数字，在该提交上重跑。
 
-登记 surface 数：68。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
+登记 surface 数：69。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
 
 | ID | 平台 | 标题 | 生产入口 |
 | --- | --- | --- | --- |
@@ -64,6 +64,7 @@
 | `mobile.automations` | mobile | 多电脑自动化管理 | app/automations/index.tsx / app/automations/[deviceId].tsx |
 | `mobile.chat.incoming-share` | mobile | 外部分享内容预览与任务、伙伴目标选择 | app/incoming-share.tsx |
 | `mobile.chat.new` | mobile | 新建任务 | app/sessions/new.tsx |
+| `mobile.chat.phone` | mobile | 手机本机任务与接收电脑任务 | app/phone.tsx |
 | `mobile.chat.session` | mobile | 任务内容与输入 | app/sessions/[sessionId].tsx |
 | `mobile.chat.sharing` | mobile | 共享任务邀请与成员；供应商分享链接提示 | app/shared-session.tsx / app/provider-share.tsx |
 | `mobile.companions.cloud` | mobile | 云端伙伴：主力电脑离线时的对话与换电脑 | app/companions/cloud/[actorId].tsx |
@@ -164,6 +165,7 @@
 | apps/mobile/app/index.tsx | IndexScreen | `mobile.home` |
 | apps/mobile/app/mail-preview.tsx | MailPreviewScreen | `mobile.mail` |
 | apps/mobile/app/onboarding.tsx | OnboardingScreen | `mobile.onboarding` |
+| apps/mobile/app/phone.tsx | @/local-host/PhoneScreen | `mobile.chat.phone` |
 | apps/mobile/app/plugins.tsx | @/plugins/PluginsScreen | `mobile.plugins` |
 | apps/mobile/app/provider-share.tsx | ProviderShareLinkScreen | `mobile.chat.sharing` |
 | apps/mobile/app/provider-shares/detail.tsx | @/provider-share/ProviderShareDetailScreen | `mobile.provider-shares` |
@@ -277,6 +279,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `mobile.automations` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.chat.incoming-share` | Chris / Codex（PR #6582） | legacy | — | iOS 外部分享目标选择新入口；沿用 Mobile 主题与 Typography，未声明整体设计系统迁移 | 2026-10-20 系统模拟器实测；发布前补充真机与专用目标发送验收 |
 | `mobile.chat.new` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
+| `mobile.chat.phone` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.chat.session` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.chat.sharing` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.companions.cloud` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |

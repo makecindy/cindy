@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.MAIN" />
+      <category android:name="android.intent.category.LAUNCHER" />
+    </intent>
+  </queries>
+  <application>
+    <service android:name=".PhoneActionService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+        android:exported="true" android:label="@string/cindy_phone_control">
+      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/cindy_phone_service" />
+    </service>
+  </application>
+</manifest>

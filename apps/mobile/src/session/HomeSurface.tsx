@@ -1,3 +1,4 @@
+import { PhoneEntry } from '@/local-host/PhoneScreen';
 import { DimmingReadingRow, HomeReadingRow } from './HomeReadingRow';
 import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { homeDeviceRosterPublisher, type HomeDeviceRosterState } from './homeDeviceRosterPublisher';
@@ -4835,6 +4836,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           {searchBar}
         </Reanimated.View>
       ) : null}
+      {Platform.OS !== 'web' && !searchQuery && <PhoneEntry onPress={() => guardedPush('/phone')} />}
       <HomeListHeader
         importDeviceId={selectedDeviceId}
         importDeviceNames={homeDeviceNameMap}

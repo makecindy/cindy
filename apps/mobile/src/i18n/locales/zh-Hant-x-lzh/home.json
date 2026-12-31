@@ -4,5 +4,28 @@
     "closeA11y": "闔差事錄",
     "home": "首頁",
     "empty": "尚無差事，吾閒極矣"
+  },
+  "phone": {
+    "title": "在本機執行",
+    "intro": "不需連接電腦。對話和你允許讀取的內容會傳給所選模型。",
+    "model": "模型 ID",
+    "endpoint": "API 網址 · 留空使用 Cindy AI",
+    "invalid": "請填寫模型 ID。自訂模型還需 HTTPS 網址和 API 金鑰。",
+    "upload": "所選檔案或照片將傳給模型。",
+    "failed": "任務未完成，請檢查網路與模型設定。",
+    "interrupted": "任務中斷。請核對已完成的操作再繼續。",
+    "stopped": "已停止",
+    "run": "處理中…",
+    "access": "操作其他 App",
+    "input": "想在這台手機上做什麼？",
+    "inbox": "接收電腦任務",
+    "share": "使用所選模型執行這項任務，並把回覆傳回「{{device}}」？",
+    "wait": "正在等待「{{device}}」指派任務",
+    "offline": "無法接收任務，請檢查電腦連線和 Cindy 版本。",
+    "devices": "選擇一台連線中的電腦，再在那台電腦的對話中請 Cindy 把任務交給這台手機。",
+    "pending": "等待回傳結果",
+    "sync": "重新回傳",
+    "reportFailed": "通知電腦任務未完成",
+    "accepted": "查看已接任務"
   }
 }

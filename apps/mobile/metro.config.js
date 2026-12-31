@@ -143,4 +143,4 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   return resolved;
 };
 
-module.exports = config;
+module.exports = require('@automatalabs/expo-pi/metro').withPi(config);

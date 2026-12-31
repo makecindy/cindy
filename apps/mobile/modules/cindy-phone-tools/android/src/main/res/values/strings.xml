@@ -1,0 +1,9 @@
+<resources>
+    <string name="cindy_phone_control">Cindy · App control</string>
+    <string name="cindy_phone_description">Cindy can read visible content and operate other apps when you approve. The selected model receives the content you allow.</string>
+    <string name="cindy_phone_open">Open app</string>
+    <string name="cindy_phone_read">Send visible text to the selected model</string>
+    <string name="cindy_phone_tap">Tap</string>
+    <string name="cindy_phone_input">Enter text</string>
+    <string name="cindy_phone_scroll">Scroll down</string>
+</resources>

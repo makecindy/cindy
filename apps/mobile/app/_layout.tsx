@@ -1,3 +1,4 @@
+import { PhoneHostProvider } from '@/local-host/PhoneHost';
 import { useCarPlayLaunchGate } from '@/carplay/useCarPlayLaunchGate';
 import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
@@ -367,7 +368,9 @@ function NavigationGate() {
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
         <OwnedSharedTasksProvider>
-          <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+          <PhoneHostProvider>
+            <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+          </PhoneHostProvider>
         </OwnedSharedTasksProvider>
         </PluginPromptReadsProvider>
         </HomeRosterStoreProvider>

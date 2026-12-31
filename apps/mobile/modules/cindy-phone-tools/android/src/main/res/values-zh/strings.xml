@@ -1,0 +1,9 @@
+<resources>
+    <string name="cindy_phone_control">Cindy · 操作手机</string>
+    <string name="cindy_phone_description">经你逐次确认，Cindy 可读取界面内容并操作其他应用。所选模型会收到你允许读取的内容。</string>
+    <string name="cindy_phone_open">打开应用</string>
+    <string name="cindy_phone_read">将可见文字发给所选模型</string>
+    <string name="cindy_phone_tap">点击</string>
+    <string name="cindy_phone_input">输入文字</string>
+    <string name="cindy_phone_scroll">向下滚动</string>
+</resources>

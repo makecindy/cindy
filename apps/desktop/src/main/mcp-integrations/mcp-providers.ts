@@ -1,3 +1,4 @@
+import { phoneCommand } from '../maker-ipc/phoneTaskMailbox.js';
 import { desktopCatalogContext } from '../model-groups/catalogDesktop.js';
 import { describeModelCatalog } from '../model-groups/modelCatalog.js';
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
@@ -1339,6 +1340,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         }),
       },
       hostServices: createHostServiceToolExecutor(hostServiceCatalog, {
+        phoneTask: (request, context) => withAccountDataAccess(context.sessionId, async assertCurrent => {
+          const sessionId = context.sessionId;
+          const owner = getCurrentDbClientSnapshot();
+          if (!sessionId || !owner) throw new Error('PERMISSION_DENIED');
+          const check = () => {
+            if (isAppSessionBoundaryPending() || owner !== getCurrentDbClientSnapshot() || !getAppCapabilities().canUseDeviceLink
+              || getPluginHostToolCaller() || isSessionSharedTaskActive(sessionId)
+              || !hasAccountScopedInput(sessionId, readChannelToolScope({ sessionId, sessionInstanceId: context.sessionInstanceId })))
+              throw new Error('PERMISSION_DENIED');
+          };
+          await assertCurrent();
+          check();
+          return phoneCommand(ownerScopedUserDataPath(), check, sessionId, request);
+        }),
         pluginCall: getPluginHostToolCaller,
         getGhost: findGhostForInstanceId,
         listDevices: (() => {

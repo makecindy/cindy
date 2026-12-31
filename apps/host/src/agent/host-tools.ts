@@ -1,3 +1,4 @@
+import { phoneCommand } from '../../../desktop/src/main/maker-ipc/phoneTaskMailbox.js';
 import { createHostImOutboundProvider, type HostImOutboundPorts } from '../assembly/im-outbound.js';
 import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
 import { createHostImChannelMcpProviders, type HostImChannelMcpPorts } from '../assembly/im-channel-mcps.js';
@@ -61,6 +62,7 @@ import { createHostHelperSessionTools, type HostHelperSessionToolsPorts } from '
 import { createHostSubscriptionUsageTool, type HostSubscriptionUsageToolPorts } from './hostSubscriptionUsageToolCore.js';
 
 const PROFILE_WRITE_TOOLS = new Set([
+  'phone_task',
   'ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project',
   'hibernate_task_worktree', 'set_current_session_title', 'rename_sessions', 'archive_sessions',
   'unarchive_sessions', 'complete_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions',
@@ -454,6 +456,18 @@ export function createHostToolService(options: Options) {
       } : {}),
       ...(options.turnNotification ? { turnNotification: options.turnNotification } : {}),
       hostServices: createHostServiceToolExecutor(services, {
+        phoneTask: (request, context) => withAccountDataAccess(context.sessionId, async assertCurrent => {
+          const id = context.sessionId;
+          const database = getCurrentDbClientSnapshot();
+          if (!id || !database) throw new Error('PERMISSION_DENIED');
+          const check = () => {
+            if (!current() || database !== getCurrentDbClientSnapshot() || getPluginHostToolCaller()
+              || options.profileHold?.() || isSessionLifecycleBlocked(id) || options.companionHistory?.isCallerBlocked?.(id))
+              throw new Error('PERMISSION_DENIED');
+          };
+          await assertCurrent();
+          return phoneCommand(ownerScopedPath(options.profileDir, options.ownerId), check, id, request);
+        }),
         pluginCall: getPluginHostToolCaller,
         getGhost: options.getGhost,
         supportsPluginServer,

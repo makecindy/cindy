@@ -1,0 +1,14 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'app.cindy.phonetools'
+version = '0.1.0'
+android {
+  namespace 'app.cindy.phonetools'
+  defaultConfig { minSdkVersion 24 }
+  if (System.getenv('CINDY_STANDALONE_PHONE_CONTROL') == '1') {
+    sourceSets.release.manifest.srcFile 'src/control/AndroidManifest.xml'
+  }
+  sourceSets.debug.manifest.srcFile 'src/control/AndroidManifest.xml'
+}

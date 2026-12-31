@@ -4,5 +4,28 @@
     "closeA11y": "Aufgabenliste schließen",
     "home": "Startseite",
     "empty": "Noch keine Aufgaben"
+  },
+  "phone": {
+    "title": "Auf diesem Handy",
+    "intro": "Aufgaben ohne Computer ausführen. Nachrichten und freigegebene Inhalte gehen an das gewählte Modell.",
+    "model": "Modell-ID",
+    "endpoint": "API-Basis-URL · leer für Cindy AI",
+    "invalid": "Modell-ID eingeben. Eigene Modelle benötigen eine HTTPS-URL und einen API-Schlüssel.",
+    "upload": "Die ausgewählte Datei oder das Foto wird an das Modell gesendet.",
+    "failed": "Netzwerk und Modelleinstellungen prüfen.",
+    "interrupted": "Unterbrochen. Vor dem Fortfahren erledigte Schritte prüfen.",
+    "stopped": "Gestoppt",
+    "run": "In Arbeit…",
+    "access": "Andere Apps steuern",
+    "input": "Was soll ich auf diesem Handy tun?",
+    "inbox": "Aufgaben vom Computer",
+    "share": "Diese Aufgabe mit dem gewählten Modell ausführen und die Antwort an {{device}} senden?",
+    "wait": "Warte auf Aufgaben von {{device}}",
+    "offline": "Verbindung und Cindy-Version auf dem Computer prüfen.",
+    "devices": "Online-Computer auswählen und Cindy dort im Chat bitten, eine Aufgabe an dieses Handy zu senden.",
+    "pending": "Ergebnis noch nicht gesendet",
+    "sync": "Erneut senden",
+    "reportFailed": "Als nicht abgeschlossen melden",
+    "accepted": "Angenommene Anfrage ansehen"
   }
 }

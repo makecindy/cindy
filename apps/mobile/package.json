@@ -4,6 +4,7 @@
   "license": "Apache-2.0",
   "main": "index.js",
   "dependencies": {
+    "@automatalabs/expo-pi": "0.1.0",
     "@cindy/agent-net": "workspace:*",
     "@cindy/agent-net-protocol": "workspace:*",
     "@cindy/auth-client": "workspace:*",
@@ -12,6 +13,8 @@
     "@cindy/model-providers": "workspace:*",
     "@cindy/plugin-protocol": "workspace:*",
     "@cindy/voice-input-core": "workspace:*",
+    "@earendil-works/pi-agent-core": "0.85.1",
+    "@earendil-works/pi-ai": "0.85.1",
     "@expo/metro-runtime": "~58.0.17",
     "@expo/ui": "~58.0.27",
     "@legendapp/list": "^3.3.3",

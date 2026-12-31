@@ -4,5 +4,28 @@
     "closeA11y": "Close session list",
     "home": "Home",
     "empty": "No sessions yet"
+  },
+  "phone": {
+    "title": "On this phone",
+    "intro": "Work without a computer. Messages and approved tool results go to the selected model.",
+    "model": "Model ID",
+    "endpoint": "API base URL · leave blank for Cindy AI",
+    "invalid": "Enter a model ID. For a custom model, enter an HTTPS URL and API key.",
+    "upload": "The file or photo you choose will be sent to the model.",
+    "failed": "Couldn’t finish. Check your network and model settings.",
+    "interrupted": "Interrupted. Check what was done before continuing.",
+    "stopped": "Stopped",
+    "run": "Working…",
+    "access": "Control other apps",
+    "input": "What should I do on this phone?",
+    "inbox": "From your computer",
+    "share": "Use the selected model and send the answer to {{device}}?",
+    "wait": "Waiting for {{device}}",
+    "offline": "Can’t reach the computer. Check its connection and Cindy version.",
+    "devices": "Choose an online computer. In a chat there, ask Cindy to send work to this phone.",
+    "pending": "Waiting to return the result",
+    "sync": "Send again",
+    "reportFailed": "Report as unfinished",
+    "accepted": "View accepted request"
   }
 }

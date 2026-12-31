@@ -439,6 +439,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'ghosts:composer-list',
   'maker:create-session',
   CREATE_SESSION_AND_ENQUEUE_CHANNEL,
+  'maker:phone-inbox:v1',
   'maker:get-capabilities',
   'maker:provider:list',
   'local-db:sessions:get',

@@ -1,3 +1,4 @@
+import { PHONE_INBOX, phoneInbox } from './phoneTaskMailbox.js';
 import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import {
@@ -13353,6 +13354,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isModelGroupBound: (sessionId) => Boolean(readModelGroupSessionBinding(sessionId, { repair: false })),
     logCreateSession: (fields) => log.info('create-session invoked', fields),
     warnStderr: (agentKind, line) => log.warn(`[${agentKind}/stderr] ${line}`),
+  });
+
+  registerDeviceLinkInvokeHandler(PHONE_INBOX, (raw: unknown) => {
+    const caller = getDeviceLinkInvokeContext();
+    const owner = getCurrentDbClientSnapshot();
+    if (!caller || !owner) throw new Error('PERMISSION_DENIED');
+    const peer = caller.controllerDeviceId;
+    const control = remoteControlAccessGeneration();
+    const device = deviceAccessGeneration(peer);
+    const check = () => {
+      if (owner !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()
+        || !readDeviceLinkSettings().remoteControlEnabled || !isControllerAccessAllowed(peer)
+        || control !== remoteControlAccessGeneration() || device !== deviceAccessGeneration(peer))
+        throw new Error('PERMISSION_DENIED');
+    };
+    check();
+    return phoneInbox(ownerScopedUserDataPath(), check, caller, raw);
   });
 
   registerDeviceLinkInvokeHandler(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async (rawRequest: unknown) => {

@@ -4,5 +4,28 @@
     "closeA11y": "Cerrar lista de tareas",
     "home": "Inicio",
     "empty": "Aún no hay tareas"
+  },
+  "phone": {
+    "title": "En este móvil",
+    "intro": "Trabaja sin ordenador. El modelo elegido recibirá tus mensajes y los datos que autorices.",
+    "model": "ID del modelo",
+    "endpoint": "URL de la API · en blanco para Cindy AI",
+    "invalid": "Introduce el ID del modelo. Para otro proveedor, añade una URL HTTPS y una clave de API.",
+    "upload": "Se enviará al modelo el archivo o la foto que elijas.",
+    "failed": "Comprueba la red y los ajustes del modelo.",
+    "interrupted": "Tarea interrumpida. Revisa lo que se hizo antes de continuar.",
+    "stopped": "Detenida",
+    "run": "En curso…",
+    "access": "Controlar otras apps",
+    "input": "¿Qué quieres hacer en este móvil?",
+    "inbox": "Tareas del ordenador",
+    "share": "¿Usar el modelo elegido y enviar la respuesta a {{device}}?",
+    "wait": "Esperando tareas de {{device}}",
+    "offline": "Comprueba la conexión y la versión de Cindy en el ordenador.",
+    "devices": "Elige un ordenador conectado y pide a Cindy en su chat que envíe una tarea a este móvil.",
+    "pending": "Resultado pendiente de envío",
+    "sync": "Volver a enviar",
+    "reportFailed": "Marcar como incompleta",
+    "accepted": "Ver solicitud aceptada"
   }
 }

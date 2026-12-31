@@ -93,11 +93,13 @@ export const DL_VOICE_DICTIONARY_GET_CHANNEL = 'device-link:voice:dictionary:get
 
 export const DL_VOICE_DICTIONARY_MUTATE_CHANNEL = 'device-link:voice:dictionary:mutate';
 
+export const PHONE_INBOX_CHANNEL = 'maker:phone-inbox:v1';
 export const CREATE_SESSION_AND_ENQUEUE_CHANNEL = 'maker:session:create-and-enqueue';
 
 const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:create-session',
   CREATE_SESSION_AND_ENQUEUE_CHANNEL,
+  PHONE_INBOX_CHANNEL,
   'maker:close-session',
   'maker:abort-session',
   'maker:send',

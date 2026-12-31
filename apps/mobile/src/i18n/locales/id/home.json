@@ -4,5 +4,28 @@
     "closeA11y": "Tutup daftar tugas",
     "home": "Home",
     "empty": "Belum ada tugas"
+  },
+  "phone": {
+    "title": "Di ponsel ini",
+    "intro": "Jalankan tugas tanpa komputer. Pesan dan konten yang Anda izinkan dikirim ke model pilihan.",
+    "model": "ID model",
+    "endpoint": "URL API · kosongkan untuk Cindy AI",
+    "invalid": "Masukkan ID model. Model khusus juga perlu URL HTTPS dan kunci API.",
+    "upload": "File atau foto pilihan akan dikirim ke model.",
+    "failed": "Periksa jaringan dan pengaturan model.",
+    "interrupted": "Terhenti. Periksa tindakan yang sudah dilakukan sebelum melanjutkan.",
+    "stopped": "Dihentikan",
+    "run": "Memproses…",
+    "access": "Kontrol aplikasi lain",
+    "input": "Apa yang ingin dilakukan di ponsel ini?",
+    "inbox": "Tugas dari komputer",
+    "share": "Jalankan dengan model pilihan dan kirim jawaban ke {{device}}?",
+    "wait": "Menunggu tugas dari {{device}}",
+    "offline": "Periksa koneksi komputer dan versi Cindy.",
+    "devices": "Pilih komputer online, lalu minta Cindy di komputer itu untuk mengirim tugas ke ponsel ini.",
+    "pending": "Hasil menunggu dikirim",
+    "sync": "Kirim lagi",
+    "reportFailed": "Laporkan belum selesai",
+    "accepted": "Lihat permintaan yang diterima"
   }
 }

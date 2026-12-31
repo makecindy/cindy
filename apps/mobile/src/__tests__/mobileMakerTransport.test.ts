@@ -653,6 +653,7 @@ describe("mobile maker transport", () => {
       "ghosts:composer-list",
       "maker:create-session",
       "maker:session:create-and-enqueue",
+      "maker:phone-inbox:v1",
       "maker:get-capabilities",
       "maker:provider:list",
       "local-db:sessions:get",
