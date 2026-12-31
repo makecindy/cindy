@@ -676,74 +676,169 @@ function findMatchingBracket(
   return -1;
 }
 
-function findMarkdownLinkCloseParen(source: string, start: number): number {
-  let i = start;
-  while (i < source.length && /[ \t\n]/.test(source[i])) i += 1;
-  let depth = 0;
-  let inAngles = false;
-  let titleQuote: '"' | "'" | null = null;
-  let afterWhitespace = false;
-  const destStart = i;
-  for (; i < source.length; i += 1) {
-    const ch = source[i];
-    if (ch === "\\" && i + 1 < source.length) {
-      i += 1;
-      afterWhitespace = false;
-      continue;
-    }
-    if (titleQuote) {
-      if (ch === titleQuote) titleQuote = null;
-      continue;
-    }
-    if (ch === "<" && i === destStart) {
-      inAngles = true;
-      afterWhitespace = false;
-      continue;
-    }
-    if (ch === ">" && inAngles) {
-      inAngles = false;
-      afterWhitespace = false;
-      continue;
-    }
-    if (!inAngles) {
-      if (/[ \t\n]/.test(ch)) {
-        afterWhitespace = true;
-        continue;
-      }
-      if (afterWhitespace && (ch === '"' || ch === "'")) {
-        titleQuote = ch;
-        afterWhitespace = false;
-        continue;
-      }
-      afterWhitespace = false;
-      if (ch === "(") {
-        depth += 1;
-      } else if (ch === ")") {
-        if (depth === 0) return i;
-        depth -= 1;
-      }
-    }
-  }
-  return -1;
+function isAsciiPunctuation(code: number): boolean {
+  return (
+    (code >= 33 && code <= 47)
+    || (code >= 58 && code <= 64)
+    || (code >= 91 && code <= 96)
+    || (code >= 123 && code <= 126)
+  );
 }
 
-function extractMarkdownLinkDestination(rawInside: string): string {
-  if (!rawInside) return "";
-  if (rawInside.startsWith("<")) {
-    for (let i = 1; i < rawInside.length; i += 1) {
-      if (rawInside[i] === "\\" && i + 1 < rawInside.length) {
+function parseInlineMarkdownLinkTarget(
+  source: string,
+  openParenIndex: number,
+  blockContext?: InlineCodeBlockContext,
+): { closeParen: number; destination: string } | null {
+  if (source[openParenIndex] !== "(") return null;
+  let startContext: { startBqDepth: number; startMaxIndent: number } | null = null;
+  let relLine = -1;
+  const canCrossNewline = (nlIndex: number): boolean => {
+    const nextLineStart = nlIndex + 1;
+    if (nextLineStart > source.length) return false;
+    if (blockContext) {
+      if (relLine < 0) {
+        relLine = findLineIndexAtOffset(
+          blockContext.lineOffsets,
+          blockContext.baseOffset + openParenIndex,
+        );
+      }
+      relLine += 1;
+      if (blockContext.blockStartLines.has(blockContext.chunkStartLine + relLine)) {
+        return false;
+      }
+    }
+    if (!startContext) {
+      startContext = computeInlineCodeStartContext(source, openParenIndex);
+    }
+    const nextNl = source.indexOf("\n", nextLineStart);
+    const lineEnd = nextNl < 0 ? source.length : nextNl;
+    return !isInlineCodeBoundaryLine(
+      source.slice(nextLineStart, lineEnd),
+      startContext.startBqDepth,
+      startContext.startMaxIndent,
+    );
+  };
+
+  let i = openParenIndex + 1;
+  const skipWs = (): boolean => {
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === " " || ch === "\t") {
         i += 1;
         continue;
       }
-      if (rawInside[i] === ">") {
-        return decodeMarkdownDestination(rawInside.slice(1, i).trim());
+      if (ch === "\n") {
+        if (!canCrossNewline(i)) return false;
+        i += 1;
+        if (startContext && startContext.startBqDepth > 0) {
+          let remaining = startContext.startBqDepth;
+          while (remaining > 0 && i < source.length) {
+            const bqMatch = source.slice(i, i + 5).match(/^ {0,3}>[ \t]?/);
+            if (!bqMatch) break;
+            i += bqMatch[0].length;
+            remaining -= 1;
+          }
+        }
+        continue;
       }
+      break;
     }
-    return decodeMarkdownDestination(rawInside.slice(1).trim());
+    return true;
+  };
+
+  if (!skipWs()) return null;
+  if (i >= source.length) return null;
+  if (source[i] === ")") {
+    return { closeParen: i, destination: "" };
   }
-  const spaceIndex = rawInside.search(/\s/);
-  const token = spaceIndex >= 0 ? rawInside.slice(0, spaceIndex) : rawInside;
-  return decodeMarkdownDestination(token);
+
+  let rawDest = "";
+  if (source[i] === "<") {
+    const destStart = i + 1;
+    i += 1;
+    let closedAngle = false;
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === "\\" && i + 1 < source.length && isAsciiPunctuation(source.charCodeAt(i + 1))) {
+        i += 2;
+        continue;
+      }
+      if (ch === "\n" || ch === "<") return null;
+      if (ch === ">") {
+        rawDest = source.slice(destStart, i);
+        i += 1;
+        closedAngle = true;
+        break;
+      }
+      i += 1;
+    }
+    if (!closedAngle) return null;
+  } else {
+    const destStart = i;
+    let parenDepth = 0;
+    while (i < source.length) {
+      const code = source.charCodeAt(i);
+      if (code <= 32 || code === 127) break;
+      if (code === 92 && i + 1 < source.length && isAsciiPunctuation(source.charCodeAt(i + 1))) {
+        i += 2;
+        continue;
+      }
+      if (code === 40) {
+        parenDepth += 1;
+        if (parenDepth > 32) return null;
+        i += 1;
+        continue;
+      }
+      if (code === 41) {
+        if (parenDepth === 0) break;
+        parenDepth -= 1;
+        i += 1;
+        continue;
+      }
+      i += 1;
+    }
+    if (parenDepth !== 0 || i === destStart) return null;
+    rawDest = source.slice(destStart, i);
+  }
+
+  const afterDest = i;
+  if (!skipWs()) return null;
+  if (i >= source.length) return null;
+  if (source[i] === ")") {
+    return { closeParen: i, destination: decodeMarkdownDestination(rawDest) };
+  }
+
+  if (i === afterDest) return null;
+  const openTitle = source[i];
+  if (openTitle !== '"' && openTitle !== "'" && openTitle !== "(") return null;
+  const closeTitle = openTitle === "(" ? ")" : openTitle;
+  i += 1;
+  let closedTitle = false;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "\\" && i + 1 < source.length && isAsciiPunctuation(source.charCodeAt(i + 1))) {
+      i += 2;
+      continue;
+    }
+    if (ch === "\n") {
+      if (!canCrossNewline(i)) return null;
+      i += 1;
+      continue;
+    }
+    if (openTitle === "(" && ch === "(") return null;
+    if (ch === closeTitle) {
+      i += 1;
+      closedTitle = true;
+      break;
+    }
+    i += 1;
+  }
+  if (!closedTitle) return null;
+
+  if (!skipWs()) return null;
+  if (i >= source.length || source[i] !== ")") return null;
+  return { closeParen: i, destination: decodeMarkdownDestination(rawDest) };
 }
 
 function computeLineOffsets(lines: readonly string[]): number[] {
@@ -838,10 +933,9 @@ function sanitizeImagesInText(
           : undefined;
         const afterAlt = text[altEnd + 1];
         if (afterAlt === "(") {
-          const closeParen = findMarkdownLinkCloseParen(text, altEnd + 2);
-          if (closeParen >= 0) {
-            const rawInside = text.slice(altEnd + 2, closeParen).trim();
-            const destination = extractMarkdownLinkDestination(rawInside);
+          const inlineTarget = parseInlineMarkdownLinkTarget(text, altEnd + 1, blockContext);
+          if (inlineTarget) {
+            const { closeParen, destination } = inlineTarget;
             const sanitizedAlt = sanitizeImagesInText(
               alt,
               refDefs,
@@ -889,7 +983,8 @@ function sanitizeImagesInText(
               }
             }
           }
-        } else if (!alt.startsWith("^")) {
+        }
+        if (afterAlt !== "[" && !alt.startsWith("^")) {
           const refKey = normalizeMarkdownRefLabel(alt);
           const destination = refDefs.get(refKey);
           if (destination !== undefined) {
@@ -1092,8 +1187,13 @@ function rewriteReferencesInSegment(
           : undefined;
         const after = segment[closeBracket + 1];
         if (after === "(") {
-          const closeParen = findMarkdownLinkCloseParen(segment, closeBracket + 2);
-          if (closeParen >= 0) {
+          const inlineTarget = parseInlineMarkdownLinkTarget(
+            segment,
+            closeBracket + 1,
+            blockContext,
+          );
+          if (inlineTarget) {
+            const { closeParen } = inlineTarget;
             const rewrittenInner = isImage
               ? inner
               : rewriteReferencesInSegment(inner, labelMap, true, innerContext);
@@ -1118,7 +1218,8 @@ function rewriteReferencesInSegment(
               }
             }
           }
-        } else if (!inner.startsWith("^")) {
+        }
+        if (after !== "[" && !inner.startsWith("^")) {
           const refKey = normalizeMarkdownRefLabel(inner);
           const scoped = labelMap.get(refKey);
           if (scoped) {

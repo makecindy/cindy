@@ -1262,8 +1262,8 @@ describe("formatConversationShareMarkdown", () => {
       "](cindy-media://blobs/span-alt.png)",
       "",
       "![a](cindy-media://blobs/span-dest.png",
-      "[foo2]: x",
-      '"t")',
+      '"[foo2]: x',
+      't")',
       "",
       '<img alt="a',
       "[foo3]: x",
@@ -2454,5 +2454,52 @@ describe("formatConversationShareMarkdown", () => {
     );
     expect(ctrlMd).toContain('<span class="tag" title="ok">plain text</span>');
     expect(ctrlMd).toContain("`![keep-in-code](cindy-media://blobs/keep-angle.png)`");
+  });
+
+  it("falls back invalid inline image syntax to shortcut reference resolution and removes unsafe definitions while preserving valid inline images and links", () => {
+    const signedDef = "[chart]: https://cdn.example/a.png?X-Amz-Signature=demo-sig";
+    const invalidInlineCases: Array<[string, string, string]> = [
+      ["extra words", "![chart](not a link)", "[chart](not a link)"],
+      ["unclosed quote title", '![chart](a "b)', '[chart](a "b)'],
+      ["trailing text after title", '![chart](a "b" c)', '[chart](a "b" c)'],
+      ["unclosed angle dest", "![chart](<a b)", "[chart](<a b)"],
+      ["newline in angle dest", "![chart](<a\nb>)", "[chart](<a\nb>)"],
+      ["trailing char after angle dest", "![chart](<a>b)", "[chart](<a>b)"],
+      ["unclosed paren", "![chart](not", "[chart](not"],
+      ["escaped close paren", "![chart](a\\)", "[chart](a\\)"],
+      ["blank line inside paren", "![chart](a\n\nb)", "[chart](a\n\nb)"],
+      ["inside list item", "- ![chart](not a link)", "- [chart](not a link)"],
+      ["inside blockquote", "> ![chart](not a link)", "> [chart](not a link)"],
+    ];
+
+    for (const [label, bodyLine, expectedFallback] of invalidInlineCases) {
+      const markdown = formatConversationShareMarkdown(
+        [{ clientId: `invalid-inline-${label}`, kind: "assistant", body: `${bodyLine}\n\n${signedDef}` }],
+        { title: "InvalidInline", userLabel: "You", assistantLabel: "Cindy" },
+      );
+      expect(markdown, label).toContain(expectedFallback);
+      expect(markdown, label).not.toContain("demo-sig");
+      expect(markdown, label).not.toContain("X-Amz-Signature");
+      expect(markdown, label).not.toContain("[chart]:");
+    }
+
+    const controlBody = [
+      "![ok1](https://example.com/ok1.png)",
+      '![ok2](https://example.com/ok2.png "title")',
+      "![ok3](<https://example.com/ok3.png>)",
+      'See [Open](https://example.com/page_(1) "docs")',
+      "Code: `![chart](not a link)`",
+      "```md\n![chart](not a link)\n```",
+    ].join("\n\n");
+    const controlMd = formatConversationShareMarkdown(
+      [{ clientId: "valid-inline-ctrl", kind: "assistant", body: controlBody }],
+      { title: "ValidInlineCtrl", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(controlMd).toContain("![ok1](https://example.com/ok1.png)");
+    expect(controlMd).toContain('![ok2](https://example.com/ok2.png "title")');
+    expect(controlMd).toContain("![ok3](<https://example.com/ok3.png>)");
+    expect(controlMd).toContain('See [Open](https://example.com/page_(1) "docs")');
+    expect(controlMd).toContain("Code: `![chart](not a link)`");
+    expect(controlMd).toContain("```md\n![chart](not a link)\n```");
   });
 });
