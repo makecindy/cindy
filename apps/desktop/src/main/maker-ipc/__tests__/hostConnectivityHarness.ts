@@ -31,6 +31,7 @@ export function loadHostConnectivity(overrides: Record<string, unknown> = {}) {
     activeStartupAutoResumeRunner: null,
     networkRecoveryAutoResume: {
       notifyConnectivityConfirmed: vi.fn(), notifyOutboundOffline: vi.fn(), notifyOutboundProbeSucceeded: vi.fn(),
+      notifyNetworkChanged: vi.fn(),
     },
     ...overrides,
   };

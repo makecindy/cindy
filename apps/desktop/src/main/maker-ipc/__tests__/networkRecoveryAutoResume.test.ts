@@ -190,16 +190,56 @@ describe('host outbound connectivity probe', () => {
     expect(outboundFetch).toHaveBeenCalledTimes(3);
   });
 
-  it('does not give a late joiner an already accepted success after a newer outage', async () => {
+  it.each([
+    ['a newer outage', ['outage'], false],
+    ['a newer outage followed by a confirmation', ['outage', 'confirm'], true],
+  ] as const)('gives every caller the same verdict when %s arrives after a probe is accepted', async (_name, events, online) => {
     const accepted = Promise.withResolvers<void>();
-    const { check, noteFailure, ports } = loadHostConnectivity();
+    const { check, noteFailure, confirm, ports } = loadHostConnectivity();
     ports.networkRecoveryAutoResume.notifyOutboundProbeSucceeded.mockImplementationOnce(() => accepted.resolve());
     const first = check();
     await accepted.promise;
-    noteFailure({ message: 'ENOTFOUND' });
+    for (const event of events) {
+      if (event === 'confirm') confirm();
+      else noteFailure({ message: 'ENOTFOUND' });
+    }
     const joined = check();
-    await expect(Promise.all([first, joined])).resolves.toEqual([false, false]);
+    await expect(Promise.all([first, joined])).resolves.toEqual([online, online]);
     expect(ports.outboundFetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a success that crosses a network change after an earlier outage without treating it as fresh evidence', async () => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure, networkChanged, isOffline, ports } = loadHostConnectivity({ outboundFetch });
+    noteFailure({ message: 'ENOTFOUND' });
+    const pending = check();
+    networkChanged();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000);
+    try {
+      requests[0].resolve({ status: 200 });
+      await expect(pending).resolves.toBe(true);
+      expect(outboundFetch).toHaveBeenCalledOnce();
+      expect(isOffline()).toBe(true);
+      expect(ports.networkRecoveryAutoResume.notifyOutboundProbeSucceeded).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([true, false])('probes again for a caller that joins after a network change (reachable: %s)', async (reachable) => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure, networkChanged } = loadHostConnectivity({ outboundFetch });
+    noteFailure({ message: 'ENOTFOUND' });
+    const first = check();
+    networkChanged();
+    const joined = check();
+    expect(outboundFetch).toHaveBeenCalledOnce();
+    requests[0].resolve({ status: 200 });
+    await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+    if (reachable) requests[1].resolve({ status: 200 });
+    else requests[1].reject(new Error('ENOTFOUND'));
+    await expect(Promise.all([first, joined])).resolves.toEqual([true, reachable]);
+    expect(outboundFetch).toHaveBeenCalledTimes(2);
   });
 
   it('does not repeat a failed probe when an outage was reported meanwhile', async () => {

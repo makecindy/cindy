@@ -2781,7 +2781,8 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
 });
 
 const hostHardOfflineMemory = createHardOfflineMemory({ now: () => Date.now() });
-let activeConnectivityProbe: Promise<boolean> | null = null;
+type ConnectivityProbeVerdict = { online: boolean; evidence: { online: boolean } };
+let activeConnectivityProbe: Promise<ConnectivityProbeVerdict> | null = null;
 let activeConnectivityProbeInvalidated = false;
 let outboundEvidence = { online: true };
 let lastConnectivityProbeFailure: { reason: string; systemReportedOffline: boolean; reportedAt: number } | null = null;
@@ -2841,21 +2842,21 @@ async function requestHostOutboundConnectivity(): Promise<boolean> {
   }
 }
 
-async function probeHostOutboundConnectivity(recheckStaleSuccess: boolean): Promise<boolean> {
+async function probeHostOutboundConnectivity(recheckStaleSuccess: boolean): Promise<ConnectivityProbeVerdict> {
   activeConnectivityProbeInvalidated = false;
   const evidence = outboundEvidence;
   const online = await requestHostOutboundConnectivity();
   if (evidence !== outboundEvidence) {
-    if (!online || outboundEvidence.online) return online;
-    return recheckStaleSuccess ? probeHostOutboundConnectivity(false) : false;
+    if (!online || outboundEvidence.online) return { online, evidence: outboundEvidence };
+    return recheckStaleSuccess ? probeHostOutboundConnectivity(false) : { online: false, evidence: outboundEvidence };
   }
-  if (activeConnectivityProbeInvalidated) return online;
+  if (activeConnectivityProbeInvalidated) return { online, evidence };
   if (online) {
     outboundEvidence = { online: true };
     hostHardOfflineMemory.noteOutboundOnline();
     networkRecoveryAutoResume.notifyOutboundProbeSucceeded();
   } else noteHostHardOfflineFailure();
-  return online;
+  return { online, evidence: outboundEvidence };
 }
 
 export async function checkHostOutboundConnectivity(): Promise<boolean> {
@@ -2863,12 +2864,13 @@ export async function checkHostOutboundConnectivity(): Promise<boolean> {
     return activeConnectivityProbe.then(checkHostOutboundConnectivity);
   }
   if (!activeConnectivityProbe) {
-    const run: Promise<boolean> = probeHostOutboundConnectivity(true).finally(() => {
+    const run: Promise<ConnectivityProbeVerdict> = probeHostOutboundConnectivity(true).finally(() => {
       if (activeConnectivityProbe === run) activeConnectivityProbe = null;
     });
     activeConnectivityProbe = run;
   }
-  return await activeConnectivityProbe && outboundEvidence.online;
+  const { online, evidence } = await activeConnectivityProbe;
+  return online && (evidence === outboundEvidence || outboundEvidence.online);
 }
 
 const networkRecoveryStore = createNetworkRecoveryStore({
