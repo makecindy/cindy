@@ -153,7 +153,7 @@ export function createRoutineHandoverGate(ports: {
       if (ports.ownerRoot() !== root) return;
       if (left?.length === 0) {
         const reasons = await ports.working();
-        if (!reasons.length) await handOver(root);
+        if (!reasons.length || running.has(root)) await handOver(root);
         else if (!postponed && !await stayForSharing(root)) log.info('handover postponed to the next start: work is in progress', { reasons });
       } else {
         log.warn('handover postponed: buddy routines not converted', { count: left?.length ?? null });

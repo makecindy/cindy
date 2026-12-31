@@ -324,6 +324,32 @@ it('checks once when signing in and the end of the upgrade ask at the same time'
   expect(run.retire).toHaveBeenCalledOnce();
 });
 
+it.each([['has just ended', false], ['is still running', true]])('counts a link made while windows are answering when the upgrade ends meanwhile and a task %s', async (_, stillRunning) => {
+  const run = gate();
+  const answered = Promise.withResolvers<readonly string[]>(), slowCheck = Promise.withResolvers<ProviderShareActivity>();
+  let openedSinceCheck = false;
+  run.check.mockResolvedValue({ ok: true });
+  run.stayNow.mockImplementation(() => openedSinceCheck ? 'sharing' : null);
+  run.unsent.mockReturnValue(answered.promise);
+  const signedIn = run.signedIn();
+  await vi.waitFor(() => expect(run.unsent).toHaveBeenCalledOnce());
+  openedSinceCheck = true;
+  run.sharing.mockImplementation(() => { openedSinceCheck = false; return slowCheck.promise; });
+  run.state.busy = true;
+  const upgraded = run.upgraded();
+  await vi.waitFor(() => expect(run.waiting).toHaveBeenCalledOnce());
+  await run.waiting.mock.results[0].value;
+  await new Promise(resolve => setImmediate(resolve));
+  run.state.busy = stillRunning;
+  answered.resolve([]);
+  await signedIn;
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('sharing');
+  slowCheck.resolve('sharing');
+  await upgraded;
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('sharing');
+});
+
 it('says nothing about sharing after another account signed in', async () => {
   const run = gate();
   run.sharing.mockImplementation(async () => { run.state.root = 'another-account'; return 'sharing'; });
