@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { createHostClient, startHostEventBridge } from '../../../desktop/src/main/host-delegation.ts';
 import { readHostEndpoint, requestHostStop } from '../control.mjs';
 
 const hostDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -204,4 +205,46 @@ export async function waitForAuthState(
     await new Promise<void>(resolve => setTimeout(resolve, 5));
   }
   assert.fail(`Timed out waiting for ${label} (last=${JSON.stringify(last)}):\n${host.getLogs()}`);
+}
+
+export async function readAuthEvent(host: SpawnedRealHost, since: number): Promise<Record<string, unknown>> {
+  const stream = await fetch(`${host.baseUrl}/events?since=${since}`, {
+    headers: { authorization: `Bearer ${host.token}`, 'x-cindy-host-instance': host.instanceId },
+    signal: AbortSignal.timeout(20_000),
+  });
+  assert.equal(stream.status, 200);
+  let text = '';
+  for await (const chunk of stream.body!) {
+    text += Buffer.from(chunk).toString('utf8');
+    for (const line of text.split('\n').slice(0, -1)) {
+      if (!line.startsWith('data: ')) continue;
+      const event = JSON.parse(line.slice(6)) as Record<string, unknown>;
+      if (event.type === 'auth_changed') return event;
+    }
+  }
+  assert.fail(`The event stream ended without a sign-in change:\n${host.getLogs()}`);
+}
+
+export function openWindow(host: SpawnedRealHost) {
+  const input = { baseUrl: host.baseUrl, token: host.token, instanceId: host.instanceId };
+  const client = createHostClient(input);
+  let auth: Record<string, unknown> = {};
+  const close = startHostEventBridge({
+    ...input,
+    owner: () => ({ dataOwnerId: (auth.dataOwnerId as string | undefined) ?? null, ownerGeneration: Number(auth.ownerGeneration ?? 0) }),
+    beforeEvents: async (signal) => { auth = await client.request('/api/auth/state', null, signal) as Record<string, unknown>; },
+    onAuthChanged: (state) => { auth = state as Record<string, unknown>; },
+    broadcast() {},
+  });
+  return {
+    close,
+    async shows(predicate: (state: Record<string, unknown>) => boolean, label: string) {
+      const deadline = Date.now() + 60_000;
+      while (!predicate(auth)) {
+        assert.ok(Date.now() < deadline, `The window never showed ${label} (last=${JSON.stringify(auth)}):\n${host.getLogs()}`);
+        await new Promise<void>(resolve => setTimeout(resolve, 20));
+      }
+      return auth;
+    },
+  };
 }

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { AuthRefreshBackoff } from '../../../desktop/src/main/authRefreshBackoff.js';
 import { watchNetworkChanges } from '../../../desktop/src/main/device-link/networkChanges.js';
 
@@ -19,6 +21,8 @@ export function createStartupRetry(ports: {
   start(): Promise<void>;
   wanted(): boolean;
   busy(): boolean;
+  readState(): unknown;
+  onStateChanged(): void;
   watchNetwork?: (onChange: () => void) => () => void;
   backoff?: AuthRefreshBackoff;
 }) {
@@ -26,6 +30,7 @@ export function createStartupRetry(ports: {
   let phase: 'idle' | 'waiting' | 'running' | 'stopped' = 'idle';
   let timer: NodeJS.Timeout | undefined;
   let unwatch: (() => void) | undefined;
+  let holds = 0;
 
   const cancelTimer = () => {
     if (timer) clearTimeout(timer);
@@ -41,19 +46,36 @@ export function createStartupRetry(ports: {
     phase = 'idle';
     backoff.clear();
   };
+  const attempt = async () => {
+    const before = ports.readState();
+    try { await ports.start(); }
+    finally {
+      if (phase === 'running') {
+        if (!isDeepStrictEqual(before, ports.readState())) ports.onStateChanged();
+        if (ports.wanted()) wait();
+        else reset();
+      }
+    }
+  };
+  const checkAfter = (delay: number) => {
+    cancelTimer();
+    timer = setTimeout(check, Math.min(delay, CHECK_INTERVAL_MS));
+    timer.unref();
+  };
   const check = () => {
     cancelTimer();
     if (!ports.wanted()) { reset(); return; }
     const remaining = backoff.runtimeRemaining(EPOCH);
-    if (remaining > 0 || ports.busy()) {
-      timer = setTimeout(() => { timer = undefined; check(); }, Math.min(remaining || CHECK_INTERVAL_MS, CHECK_INTERVAL_MS));
-      timer.unref();
-      return;
-    }
+    if (remaining > 0 || holds > 0 || ports.busy()) { checkAfter(remaining || CHECK_INTERVAL_MS); return; }
     release();
     phase = 'running';
     backoff.startRuntimeAttempt(EPOCH);
-    void ports.start().finally(() => { if (phase === 'running') reset(); });
+    void attempt();
+  };
+  const wait = () => {
+    phase = 'waiting';
+    unwatch ??= (ports.watchNetwork ?? watchNetworkChanges)(nudge);
+    checkAfter(backoff.deferColdStartNetwork(EPOCH));
   };
   const nudge = () => {
     if (phase === 'waiting' && !ports.wanted()) reset();
@@ -63,13 +85,13 @@ export function createStartupRetry(ports: {
 
   return {
     arm(): void {
-      if (phase === 'stopped') return;
-      backoff.deferColdStartNetwork(EPOCH);
-      phase = 'waiting';
-      unwatch ??= (ports.watchNetwork ?? watchNetworkChanges)(nudge);
-      check();
+      if (phase === 'idle' || phase === 'waiting') wait();
     },
     nudge,
+    hold(): () => void {
+      holds++;
+      return () => { holds--; };
+    },
     isRunning: () => phase === 'running',
     stop(): void {
       release();

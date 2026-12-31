@@ -6,7 +6,8 @@ import { createStartupRetry } from './startup-retry.ts';
 function harness(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 });
   const starts: number[] = [];
-  const state = { wanted: true, busy: false, watching: 0 };
+  const state = { wanted: true, busy: false, watching: 0, shown: 'waiting' };
+  const announced: string[] = [];
   let networkChanged = () => {};
   let finish = () => {};
   let elapsed = 0;
@@ -17,6 +18,8 @@ function harness(t: TestContext) {
     },
     wanted: () => state.wanted,
     busy: () => state.busy,
+    readState: () => ({ shown: state.shown }),
+    onStateChanged: () => { announced.push(state.shown); },
     watchNetwork: (onChange) => {
       state.watching++;
       networkChanged = onChange;
@@ -40,7 +43,7 @@ function harness(t: TestContext) {
     assert.ok(starts.length > seen, `no start within ${limit} s`);
     return elapsed - from;
   };
-  return { retry, state, starts, pass, fail, settle, finishStart, untilNext, changeNetwork: () => networkChanged() };
+  return { retry, state, starts, announced, pass, fail, settle, finishStart, untilNext, changeNetwork: () => networkChanged() };
 }
 
 test('waits longer after each failed start, up to ten minutes, and never starts twice at once', async (t) => {
@@ -76,6 +79,37 @@ for (const [name, signal] of [
   });
 }
 
+test('an attempt that fails after its next turn has passed is over before another one starts', async (t) => {
+  const h = harness(t);
+  h.retry.arm();
+  await h.untilNext(4);
+  await h.fail();
+  assert.equal(h.retry.nudge(), true);
+  await h.untilNext(3);
+  await h.pass(15);
+  h.retry.arm();
+  assert.deepEqual([h.starts.length, h.retry.isRunning()], [2, true], 'the hurried one has not finished');
+  h.finishStart();
+  await h.settle();
+  assert.deepEqual([h.starts.length, h.retry.isRunning()], [2, false], 'whoever waited for it goes first');
+  await h.untilNext(1);
+});
+
+test('an account change keeps the next start waiting from the moment it is asked for', async (t) => {
+  const h = harness(t);
+  h.retry.arm();
+  await h.untilNext(4);
+  const releases = [h.retry.hold(), h.retry.hold()];
+  await h.fail();
+  for (const release of releases) {
+    assert.equal(h.retry.nudge(), true);
+    await h.pass(60);
+    assert.equal(h.starts.length, 1);
+    release();
+  }
+  await h.untilNext(6);
+});
+
 test('leaves an account change alone and stops once a start is no longer needed', async (t) => {
   const h = harness(t);
   h.state.busy = true;
@@ -101,11 +135,31 @@ test('a finished start begins the next series from the shortest wait', async (t)
     await h.fail();
   }
   await h.untilNext(241);
+  h.state.wanted = false;
   h.finishStart();
   await h.settle();
   assert.equal(h.retry.isRunning(), false);
+  h.state.wanted = true;
   h.retry.arm();
   assert.ok(await h.untilNext(4) <= 4);
+});
+
+test('open windows are told once when an attempt changes what they show, and not when it fails the same way', async (t) => {
+  const h = harness(t);
+  h.retry.arm();
+  await h.untilNext(4);
+  await h.fail();
+  assert.deepEqual(h.announced, []);
+  await h.untilNext(7);
+  h.state.shown = 'another reason';
+  await h.fail();
+  assert.deepEqual(h.announced, ['another reason']);
+  await h.untilNext(13);
+  h.retry.stop();
+  h.state.shown = 'closing';
+  h.finishStart();
+  await h.settle();
+  assert.deepEqual(h.announced, ['another reason']);
 });
 
 test('nothing starts after the Host begins to stop', async (t) => {

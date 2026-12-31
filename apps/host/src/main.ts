@@ -5175,7 +5175,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
 });
 
 const serverDeps = {
-  migrationProgress, isStartupSettled: () => startupSettled,
+  migrationProgress, isStartupSettled: () => startupSettled, isStartupRetrying: () => startupRetry.isRunning(),
   bots: createBotProfilesWebReads({ botDirectory, owner: getActiveDataOwnerPushStamp }),
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
@@ -5367,13 +5367,11 @@ const serverDeps = {
       await startup.catch(() => undefined);
       return accountSwitcher.syncAccounts();
     },
-    switchAccount: async (input: { accountKey?: unknown; interruptConfirmed?: boolean }) => {
-      await startup.catch(() => undefined);
-      return accountSwitcher.switchAccount({
+    switchAccount: (input: { accountKey?: unknown; interruptConfirmed?: boolean }) => withStartupRetryHeld(() =>
+      accountSwitcher.switchAccount({
         accountKey: input.accountKey,
         interruptConfirmed: input.interruptConfirmed,
-      });
-    },
+      })),
     beginAdd: async () => {
       await startup.catch(() => undefined);
       return loginFlow.begin();
@@ -5390,9 +5388,10 @@ const serverDeps = {
     cancelAdd: () => loginFlow.cancel(),
   },
   logout: async () => {
-    await startup;
-    if (deletionFlight?.committed === true) throwIpcError('PRECONDITION_FAILED', 'Account deletion in progress');
-    logoutInFlight = true;
+    await withStartupRetryHeld(async () => {
+      if (deletionFlight?.committed === true) throwIpcError('PRECONDITION_FAILED', 'Account deletion in progress');
+      logoutInFlight = true;
+    });
     liveRuntime.retire(); stopWave4Ingress();
     authClosed = true;
     cloudGuestCommands.stop();
@@ -6020,13 +6019,26 @@ let startup: Promise<void> = Promise.resolve();
 let startupSettled = false;
 let startSavedAccount = (): Promise<void> => startup;
 const startupRetry = createStartupRetry({
-  start: () => { authClosed = false; return startSavedAccount(); },
+  start: async () => {
+    authClosed = false;
+    await startSavedAccount();
+    if (runtime.state === 'error' || runtime.state === 'blocked') authClosed = true;
+  },
   wanted: () => runtime.state === 'error' && runtime.unavailable === 'HOST_SIGN_IN_SERVICE_UNREACHABLE' && !shuttingDown,
   busy: () => accountSwitcher.isBusy() || isAppSessionBoundaryPending(),
+  readState: projectAuthState,
+  onStateChanged: () => { eventHub.publish({ type: 'auth_changed', ...projectAuthState() }); },
 });
 function retryStartWhenReachable(): void {
   authClosed = true;
   startupRetry.arm();
+}
+async function withStartupRetryHeld<T>(change: () => Promise<T>): Promise<T> {
+  const release = startupRetry.hold();
+  try {
+    await startup.catch(() => undefined);
+    return await change();
+  } finally { release(); }
 }
 
 const hostGuestAdoption = assembleHostGuestAdoption({
@@ -6250,10 +6262,7 @@ const loginFlow = createHostLoginFlow({
   createAuthClient: createHostAuthClient,
   getEndpoints: (realm) => readAuthEndpoints(realm),
   openBrowser: (url) => openSystemBrowser(url),
-  completeLogin: async (input) => {
-    await startup.catch(() => undefined);
-    return accountSwitcher.adoptCompletedLogin(input);
-  },
+  completeLogin: (input) => withStartupRetryHeld(() => accountSwitcher.adoptCompletedLogin(input)),
   restoredNotice: hostAssemblyContext.accountRestoredNotice.loginHook(),
   log: (level, message, fields) => hostLog[level](message, fields),
 });
@@ -6359,7 +6368,8 @@ const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey:
   bindNativeWindowKey: (key: KeyObject) => windowKey.bind(key),
   platformClient: () => platformClient, declareStartupResume,
   regionalHandover: hostRegionalIm.attachServer(instanceId, windowKey),
-  ...(localModeCutover ? { localMode: localModeCutover.localMode } : {}),
+  ...(localModeCutover ? { localMode: { ...localModeCutover.localMode,
+    enterLocal: (check: () => void) => withStartupRetryHeld(() => localModeCutover.localMode.enterLocal(check)) } } : {}),
   telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
     return telegram.control(body, scope);
@@ -7650,7 +7660,6 @@ server.listen(PORT, '127.0.0.1', async () => {
     if (shuttingDown) return;
     let owner = process.env.CINDY_HOST_OWNER?.trim() || null;
     const dataDir = resolveHostDataDir();
-    void cleanExpiredSessionImageTransfers(dataDir).catch(() => hostLog.warn('Image transfer cleanup deferred'));
     if (localModeCutover && localAdmission && hasLocalModeTransition(localAdmission.profile)) await localModeCutover.recover();
     const startLocal = !!localAdmission && readsLocalStartup(dataDir, localAdmission);
     const resolved = await resolveHostStartupOwner({
@@ -7689,6 +7698,7 @@ server.listen(PORT, '127.0.0.1', async () => {
         : `${HOST_PROFILE_IN_USE_BY_DESKTOP}: Cindy desktop is using this profile (pid ${resolved.desktops.join(', ')}); quit it and start cindy-host again`;
       throw new HostProfileInUseError(runtime.detail);
     }
+    if (accountSwitcher.isBusy() || isAppSessionBoundaryPending()) return;
     owner = resolved.ownerId;
     if (resolved.mode === 'session' && !adoptAccountRead(resolved.user, resolved.realm)) {
       throw new Error('Unable to adopt the signed-in Host account');
@@ -7734,6 +7744,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     });
     return startup;
   };
+  void cleanExpiredSessionImageTransfers(resolveHostDataDir()).catch(() => hostLog.warn('Image transfer cleanup deferred'));
   void startSavedAccount();
 });
 

@@ -518,7 +518,8 @@ export function createHostServer(input) {
         if (!deps.localMode) { send(response, 501, { error: 'UNSUPPORTED_CAPABILITY' }); return; }
         const ingressLogout = logoutGeneration;
         const assertLive = () => {
-          if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
+          if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed
+            || (deps.isStartupSettled?.() !== true && deps.isStartupRetrying?.() !== true))
             throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
         };
         const action = url.pathname === '/api/auth/enter-local' ? 'enter-local' : 'exit-local';

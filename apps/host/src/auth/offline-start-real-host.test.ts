@@ -16,7 +16,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { reconcileHostSkillProjectionOwner } from '../agent/skill-projection-owner.ts';
 import { macCodec } from '../credentials/desktop-key.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
-import { launchRealHost, postJson, waitForAuthState, type SpawnedRealHost } from '../test-support/real-host-login-process.ts';
+import { launchRealHost, openWindow, postJson, readAuthEvent, waitForAuthState, type SpawnedRealHost } from '../test-support/real-host-login-process.ts';
 import { serializeHostSession } from './device-identity.mjs';
 
 const UNREACHABLE = 'HOST_SIGN_IN_SERVICE_UNREACHABLE';
@@ -91,6 +91,15 @@ async function signInService(t: TestContext, saved: string) {
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, state, hold, arrival: (pathname: string) => once(seen, pathname) };
 }
 
+function expiredImageTransfer(profile: string) {
+  const directory = path.join(profile, 'media-handover');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, randomUUID());
+  fs.writeFileSync(file, 'image', { mode: 0o600 });
+  fs.utimesSync(file, 0, 0);
+  return file;
+}
+
 async function startOffline(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-offline-start-'));
   let host: SpawnedRealHost | undefined;
@@ -121,19 +130,24 @@ async function startOffline(t: TestContext) {
   host = await launchRealHost(profile, key.toString('hex'), owner, device, service.url);
   const first = await waitForAuthState(host, body => Boolean(body.hostUnavailable) || body.authenticated === true, 'the first start');
   assert.deepEqual([first.authenticated, first.hostUnavailable], [false, { reason: UNREACHABLE }]);
-  return { host, owner, service, store, savedToken: () => parseAuthSessionRecord(store.read(AUTH_SESSION_KEY))?.refreshToken };
+  const window = openWindow(host);
+  t.after(window.close);
+  await window.shows(waitsForNetwork, 'that it is waiting for the network');
+  return { host, owner, profile, service, store, window, savedToken: () => parseAuthSessionRecord(store.read(AUTH_SESSION_KEY))?.refreshToken };
 }
 
 type OfflineStart = Awaited<ReturnType<typeof startOffline>>;
 
 test('a Host started offline signs in by itself with the newest saved sign-in once the service answers', { timeout: 240_000 }, async (t) => {
-  const { host, owner, service, savedToken } = await startOffline(t);
+  const { host, owner, profile, service, window, savedToken } = await startOffline(t);
   const { state } = service;
+  const expired = expiredImageTransfer(profile);
   await waitForAuthState(host, (body) => {
     assert.ok(waitsForNetwork(body), 'every window keeps the same reason between attempts');
     return state.asked.length >= 3 && state.active === 0;
   }, 'the third attempt to end');
   assert.equal(savedToken(), 'saved-0');
+  assert.ok(fs.existsSync(expired), 'files are cleaned up when the Host starts, not with every attempt');
 
   state.refresh = 'answers';
   state.profileOffline.add('access-saved');
@@ -153,8 +167,10 @@ test('a Host started offline signs in by itself with the newest saved sign-in on
   for (const pathname of ['/api/auth/refresh', '/api/auth/state'])
     assert.ok(waitsForNetwork((await postJson(host, pathname, {})).body), 'windows do not wait for the running attempt');
   release();
-  const signedIn = await waitForAuthState(host, body => body.authenticated === true, 'the sign-in to resume');
+  const signedIn = await window.shows(body => body.authenticated === true, 'the resumed sign-in');
   assert.deepEqual([signedIn.owner, signedIn.canEnterApp, 'hostUnavailable' in signedIn], [owner, true, false]);
+  const announced = await readAuthEvent(host, 0);
+  assert.deepEqual([announced.owner, announced.authenticated, 'hostUnavailable' in announced], [owner, true, false]);
   assert.deepEqual(state.used, ['saved-0', 'saved-1']);
   assert.equal(savedToken(), 'saved-2');
   assert.equal(state.mostActive, 1);
@@ -167,7 +183,7 @@ for (const [name, lose, sent] of [
   test(`a Host started offline asks for a new sign-in when ${name}`, { timeout: 240_000 }, async (t) => {
     const started = await startOffline(t);
     lose(started);
-    const asked = await waitForAuthState(started.host, body => !waitsForNetwork(body), 'the sign-in page');
+    const asked = await started.window.shows(body => !waitsForNetwork(body), 'the sign-in page');
     assert.deepEqual([asked.authenticated, asked.mode, 'hostUnavailable' in asked], [false, 'signed-out', false]);
     assert.deepEqual([...new Set(started.service.state.used)], sent);
   });
