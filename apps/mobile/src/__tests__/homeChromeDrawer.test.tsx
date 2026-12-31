@@ -178,6 +178,30 @@ describe('Android home drawer window and close lifecycle', () => {
     container.remove();
   });
 
+  it.each(['ios', 'android'] as const)('previews a pull without stealing focus or opening early on %s', async platform => {
+    h.platform.OS = platform;
+    const props = drawerProps({ open: false });
+    act(() => root.render(<HomeChromeDrawer {...props} pulling />));
+    const overlay = container.querySelector('[data-testid="home.chromeDrawer"]');
+    expect(overlay?.getAttribute('data-pointer-events')).toBe('none');
+    expect(overlay?.getAttribute('aria-hidden')).toBe('true');
+    act(() => h.panelLayout!());
+    expect(h.startSpring).not.toHaveBeenCalled();
+    expect(h.timing).toHaveLength(0);
+    act(() => root.render(<HomeChromeDrawer {...props} open />));
+    expect(h.startSpring).toHaveBeenCalledWith(1);
+    expect(overlay?.getAttribute('data-pointer-events')).toBe('auto');
+  });
+
+  it('releases a cancelled pull even before the panel is laid out', async () => {
+    const props = drawerProps({ open: false });
+    act(() => root.render(<HomeChromeDrawer {...props} pulling />));
+    act(() => root.render(<HomeChromeDrawer {...props} />));
+    await finishTiming();
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')).toBeNull();
+    expect(props.onClosed).toHaveBeenCalledOnce();
+  });
+
   it('mounts the drawer in its own transparent window instead of an in-route overlay', async () => {
     await act(async () => root.render(<HomeChromeDrawer {...drawerProps()} />));
     expect(h.modal).toMatchObject({
