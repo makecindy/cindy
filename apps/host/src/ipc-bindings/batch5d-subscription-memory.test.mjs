@@ -19,8 +19,12 @@ import { createHostMemoryStatusReader, makerMemoryIpcBindings } from './maker-me
 import { makerSubscriptionAccountsIpcBindings } from './maker-subscription-accounts.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import {
+  resetProviderAccountUsageForTest, setAccountUsageFetch, setAccountUsageKeyReader, setAccountUsageOwnerStampReader,
+  setAccountUsageProviderReader,
+} from '../../../desktop/src/main/maker-host/provider-account-usage.ts';
 import { setCustomProviders } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -377,6 +381,60 @@ async function pluginQuotaHarness(t) {
   t.after(() => reconcilePluginHarnesses([]));
   return { h, engineKey, providerId, ghost, probes, useIdentityOnly() { identityOnly = true; } };
 }
+
+test('Host quota revalidates the profile on a filtered catalog read and fails closed on lookup errors', { timeout: TEST_TIMEOUT_MS }, async t => {
+  await createHarness(t);
+  const xai = { id: 'xai', name: 'xAI', source: 'builtin', auth: { method: 'oauth', native: 'xai' }, connected: true, routing: {} };
+  for (const failure of ['lookup', 'profile']) {
+    let current = true;
+    let reads = 0;
+    const result = await readHostProviderAccountUsage(async () => {
+      if (reads) {
+        if (failure === 'lookup') throw new Error('catalog unavailable');
+        current = false;
+      }
+      return [xai];
+    }, {
+      readXaiSubscription: async () => {
+        reads++;
+        return { creditUsagePercent: 10, resetsAt: Date.now() / 1000 + 3600, updatedAt: Date.now() };
+      },
+    }, assert.fail, 'xai', () => current);
+    assert.equal(reads, 1);
+    assert.deepEqual(result, { status: 'unavailable', accounts: [] });
+  }
+});
+
+test('Host quota revalidates catalog connections after concurrent reads', { timeout: TEST_TIMEOUT_MS }, async t => {
+  await createHarness(t);
+  t.after(resetProviderAccountUsageForTest);
+  const kimi = {
+    id: 'kimi-custom', name: 'Kimi', source: 'user', connected: true, auth: { method: 'apiKey' }, models: {}, agents: ['pi'],
+    routing: { pi: { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'api-key-header' } },
+  };
+  const xai = { id: 'xai', name: 'xAI', source: 'builtin', auth: { method: 'oauth', native: 'xai' }, connected: true, routing: {} };
+  setAccountUsageProviderReader(id => id === kimi.id ? kimi : undefined);
+  setAccountUsageOwnerStampReader(getActiveAppSession);
+  setAccountUsageKeyReader(() => 'fixture');
+  setAccountUsageFetch(async () => Response.json({
+    usages: { limit_5h: { used_ratio: '0.23', reset_time: new Date(Date.now() + 3600000).toISOString() } },
+  }));
+  const read = replacement => {
+    let providers = [kimi, xai];
+    return readHostProviderAccountUsage(async () => providers, {
+      readXaiSubscription: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        providers = replacement ? [replacement, xai] : [xai];
+        return { creditUsagePercent: 10, resetsAt: Date.now() / 1000 + 3600, updatedAt: Date.now() };
+      },
+    }, assert.fail);
+  };
+  assert.ok((await read({ ...kimi })).accounts.some(row => row.providerId === kimi.id && row.status === 'available'));
+  for (const change of [null, { suspended: true }, { removed: true }, { connected: false }, { subscriptionPoolAlias: true }, { routing: {} }]) {
+    const result = await read(change && { ...kimi, ...change });
+    assert.deepEqual(result.accounts.map(row => row.providerId), ['xai']);
+  }
+});
 
 for (const removed of ['pool account', 'pooled engine', 'standalone engine']) {
   test('Host quota excludes a removed ' + removed + ' while another provider is pending', { timeout: TEST_TIMEOUT_MS }, async t => {

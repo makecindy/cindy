@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ProviderAccountQuotaResult } from '../../desktop/src/shared/providerAccountQuota.js';
 import type { SubscriptionPoolView } from '../../desktop/src/shared/subscriptionAccounts.js';
@@ -14,6 +15,11 @@ import { readHostCodexAccountUsage } from './agent/codexAccountUsageCore.js';
 import { recordQuotaFailure } from './provider-quota-diagnostics.js';
 import type { HostUsageService } from './agent/usage-service.js';
 import { readDefaultSubscriptionPoolView } from './device-link-usage-plugins.js';
+
+function sameQuotaConnection(previous: ProviderView | undefined, provider: ProviderView) {
+  return previous && previous.source === provider.source && isDeepStrictEqual(previous.auth, provider.auth)
+    && isDeepStrictEqual(previous.access, provider.access) && isDeepStrictEqual(previous.routing, provider.routing);
+}
 
 function currentPluginAccounts(providerIds: ReadonlySet<string>) {
   const members = new Map<string, Set<string | undefined>>();
@@ -53,16 +59,20 @@ export async function readHostProviderAccountUsage(
   const unavailable: ProviderAccountQuotaResult = { status: 'unavailable', accounts: [] };
   const current = () => profileCurrent() && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
   if (!current() || !getActiveAppSession().dataOwnerId) return unavailable;
+  const selectedProviders = async () => {
+    const providers = await listProviders();
+    return current() ? providers.filter(provider => (!providerId || provider.id === providerId)
+      && !provider.suspended && !provider.removed && !provider.subscriptionPoolAlias) : [];
+  };
+  const catalog = new Map<string, ProviderView>();
   const pools = new Map<string, Promise<SubscriptionPoolView>>();
   const readPool = (id: string) => readDefaultSubscriptionPoolView(id, { accountRead: 'known' });
   const collected = await collectMenubarInputs({
     nowMs: Date.now(), now: Date.now, onError: recordQuotaFailure,
     listProviders: async () => {
-      const providers = await listProviders();
-      if (!current()) return [];
-      const selected = providers.filter(provider => (!providerId || provider.id === providerId)
-        && !provider.suspended && !provider.removed && !provider.subscriptionPoolAlias);
+      const selected = await selectedProviders();
       const views = await Promise.all(selected.map(async provider => {
+        catalog.set(provider.id, provider);
         const ref = resolveSubscriptionPoolProvider(provider.id);
         if (!ref) return provider;
         if (pinnedOwnAccount(ref)) return { ...provider, subscriptionPoolAlias: true as const };
@@ -90,9 +100,27 @@ export async function readHostProviderAccountUsage(
     readBalance: async () => null, readUsage: async () => null, activities: () => [], sessionRow: async () => null, selfDeviceName: '',
   });
   if (!current()) return unavailable;
-  const plugins = currentPluginAccounts(new Set(collected.localSubscriptions
-    .filter(source => source.family === 'plugin').map(source => source.providerId)));
-  const sources = collected.localSubscriptions.filter(source => isReadableProviderQuotaSource(source, codexAccountConnected)
-    && (source.family !== 'plugin' || plugins.get(source.providerId)?.has(source.localPoolAccountId)));
-  return projectProviderAccountUsage(sources, providerId, Date.now(), false, collected.staleProviderIds);
+  const { localSubscriptions, staleProviderIds = [] } = collected;
+  const eligible = new Map<string, ProviderView>();
+  if (localSubscriptions.some(source => source.family !== 'plugin') || staleProviderIds.some(id => catalog.has(id))) {
+    try {
+      for (const provider of await selectedProviders()) {
+        if (sameQuotaConnection(catalog.get(provider.id), provider)) eligible.set(provider.id, provider);
+      }
+    } catch (error) {
+      recordQuotaFailure('providers', error);
+    }
+    if (!current()) return unavailable;
+  }
+  const pluginIds = new Set(staleProviderIds.filter(id => !catalog.has(id)));
+  for (const source of localSubscriptions) if (source.family === 'plugin') pluginIds.add(source.providerId);
+  const plugins = currentPluginAccounts(pluginIds);
+  const sources = localSubscriptions.filter(source => {
+    if (!isReadableProviderQuotaSource(source, codexAccountConnected)) return false;
+    if (source.family === 'plugin') return plugins.get(source.providerId)?.has(source.localPoolAccountId);
+    const provider = eligible.get(source.providerId);
+    return provider && (provider.connected || source.pooled);
+  });
+  const stale = staleProviderIds.filter(id => eligible.get(id)?.connected || plugins.get(id)?.size);
+  return projectProviderAccountUsage(sources, providerId, Date.now(), false, stale);
 }
