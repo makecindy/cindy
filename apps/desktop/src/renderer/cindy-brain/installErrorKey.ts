@@ -7,9 +7,15 @@ export function ghostReinstallCleanupErrorKey(code: string | undefined): string 
   }
 }
 
+export function pluginRestartRequiredKey(): string {
+  return (globalThis as { electronAPI?: { hostClientMode?: boolean } }).electronAPI?.hostClientMode === true
+    ? 'settings.ghosts.errors.restartRequiredHost'
+    : 'settings.ghosts.errors.restartRequired';
+}
+
 export function ghostRecoveryErrorKey(code: string | undefined): string | undefined {
   return code === 'GHOST_RESTART_REQUIRED'
-    ? 'settings.ghosts.errors.restartRequired'
+    ? pluginRestartRequiredKey()
     : ghostReinstallCleanupErrorKey(code);
 }
 

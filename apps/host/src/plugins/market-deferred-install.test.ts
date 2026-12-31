@@ -96,7 +96,7 @@ async function fixture(t: TestContext) {
   cleanup.after(trackPluginEngineSession(instance, { isTurnRunning: () => state.busy }));
   const version = () => ledger.installationForPlugin({ ghostId: first.ghost.manifest.id, namespace: null })?.version;
   const update = (version: string) => install(version, ghostInstallApprovalToken(first.ghost.approval));
-  return { manager, runtime, state, lease, update, version, progress, domain, prompt };
+  return { manager, runtime, state, lease, update, version, progress, domain, prompt, instance };
 }
 
 test('only a running engine turn defers; later consent replaces the staged release and idle commits once', async t => {
@@ -223,4 +223,21 @@ test('a deferred Git package rechecks its actual checkout before replacing the i
   busy = false;
   await runtime.marketInstalls.drain();
   assert.equal(JSON.parse(await fs.readFile(path.join(first.ghost.dir, 'ghost.json'), 'utf8')).version, '1.0.0');
+});
+
+test('a market update for a plugin that needs a Host restart is refused before asking for confirmation', async t => {
+  const { runtime, manager, update, version, prompt, instance } = await fixture(t);
+  const checked: string[] = [];
+  t.mock.method(runtime, 'assertRestartNotRequired', (id: string) => {
+    checked.push(id);
+    throw Object.assign(new Error('[GHOST_RESTART_REQUIRED] Restart required'), { code: 'GHOST_RESTART_REQUIRED' });
+  });
+  const outcomes = prompt as { requestOutcome: NonNullable<GhostInstallConsentPrompt['requestOutcome']> };
+  const prompts = t.mock.method(outcomes, 'requestOutcome');
+  const writes = t.mock.method(manager, 'update');
+  await assert.rejects(update('2.0.0'), /GHOST_RESTART_REQUIRED/);
+  assert.deepEqual(checked, [instance]);
+  assert.equal(prompts.mock.callCount(), 0);
+  assert.equal(writes.mock.callCount(), 0);
+  assert.equal(version(), '1.0.0');
 });

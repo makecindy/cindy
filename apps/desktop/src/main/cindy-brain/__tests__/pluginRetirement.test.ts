@@ -223,7 +223,7 @@ describe('instance retirement', () => {
   });
 
   it('keeps Host suspended installations unavailable after draining until commit or rollback', async () => {
-    const suspended = new Set<string>();
+    const suspended = new Map<string, () => void>();
     let revision = 'r1';
     const pipeDrain = deferred();
     const cancelMediaPreferences = vi.fn();
@@ -250,9 +250,10 @@ describe('instance retirement', () => {
       retirement: PluginRetirement;
       activeControlChecks: Set<{ key: string }>;
       stopInstallation(id: string): Promise<void>;
+      resumeInstallation(id: string): boolean;
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement', 'activeControlChecks'], functions: ['stopInstallation'],
+      variables: ['retirement', 'activeControlChecks'], functions: ['stopInstallation', 'suspendInstallation', 'resumeInstallation'],
     })({
       PluginRetirement, suspended, owner: 'owner', current: () => true, getGhost: currentGhost, pausedReason: () => undefined,
       options: { invalidateFileConfirmations() {}, manager: { list: () => [ghost] } },
@@ -289,7 +290,7 @@ describe('instance retirement', () => {
     expect(order).toEqual(['sandbox.revokeStale', 'pluginPipe.drain:start', 'pluginPipe.drain:done']);
     expect(fixture.retirement.admit('anonymous')).not.toBeNull();
     expect(() => fixture.retirement.begin('anonymous')).toThrow(PluginLifecycleInvalidated);
-    revision = 'r2'; suspended.delete('anonymous');
+    revision = 'r2'; fixture.resumeInstallation('anonymous');
     const next = fixture.retirement.begin('anonymous');
     expect(next.current()).toBe(true); next.release();
     expect(old.generationCurrent()).toBe(false);
@@ -307,10 +308,10 @@ describe('instance retirement', () => {
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
       variables: ['retirement', 'activeControlChecks'],
-      functions: ['stopInstallation', 'setEnabled', 'captureManagementMutation', 'scheduleInstallationChange', 'restoreAfterRejectedChange'],
+      functions: ['stopInstallation', 'suspendInstallation', 'resumeInstallation', 'setEnabled', 'captureManagementMutation', 'scheduleInstallationChange', 'restoreAfterRejectedChange'],
       initialize: 'let installationStops = 0, installationChangesInFlight = 0, installationChanges = Promise.resolve(); const delivery = new AbortController();',
     })({
-      PluginRetirement, setPluginEnabled, suspended: new Set(), owner: 'owner', current: () => true, getGhost: () => ghost, findGhost: () => ghost,
+      PluginRetirement, setPluginEnabled, suspended: new Map(), owner: 'owner', current: () => true, getGhost: () => ghost, findGhost: () => ghost,
       pausedReason: () => undefined, assertPluginAvailable() {}, pauseForHeldLease() {}, canWritePluginProjection: () => false,
       reconcile: async () => {}, mutation: { acquire: () => () => {} },
       options: { invalidateFileConfirmations() {}, manager: { list: () => [ghost], setEnabled: persist } },
