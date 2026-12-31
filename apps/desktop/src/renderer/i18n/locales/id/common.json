@@ -6028,6 +6028,20 @@
       "disabled": "Dinonaktifkan. Komputer ini tidak akan beralih",
       "failed": "Pengaturan ini tidak dapat disimpan. Coba lagi"
     },
+    "hostServiceRestart": {
+      "title": "Mulai ulang layanan latar belakang Cindy",
+      "description": "Gunakan saat layanan latar belakang tidak merespons atau plugin meminta mulai ulang. Cindy akan ditutup lalu dibuka lagi.",
+      "restartNow": "Mulai ulang",
+      "action": "Mulai ulang layanan latar belakang",
+      "pending": "Memulai ulang…",
+      "busyTitle": "Masih ada tugas yang berjalan",
+      "busyDescription": "Memulai ulang layanan latar belakang akan menghentikan tugas yang sedang berjalan, dan Cindy akan ditutup lalu dibuka lagi. Lanjutkan?",
+      "busyConfirm": "Hentikan dan mulai ulang",
+      "cancel": "Batal",
+      "notStoppedTitle": "Tidak dapat menghentikan layanan latar belakang",
+      "notStoppedDescription": "Layanan latar belakang belum berhenti, jadi Cindy tidak dibuka ulang. Coba lagi nanti. Jika terus terjadi, mulai ulang komputer.",
+      "acknowledge": "Mengerti"
+    },
     "betaChannel": {
       "title": "Saluran Beta",
       "badge": "Beta",
@@ -11498,6 +11512,7 @@
         "hostUnsupported": "Versi Cindy ini tidak dapat membaca format manifes Plugin ini.",
         "restartRequired": "Plugin diaktifkan, tetapi saat ini tidak tersedia. Mulai ulang Cindy untuk menggunakannya kembali.",
         "restartRequiredHost": "Plugin diaktifkan, tetapi saat ini tidak tersedia. Menutup jendela tidak memulai ulang layanan latar belakang Cindy. Mulai ulang komputer untuk menggunakannya kembali.",
+        "restartRequiredHostService": "Aktif, tetapi saat ini tidak tersedia. Mulai ulang layanan latar belakang untuk menggunakan plugin ini lagi.",
         "reinstallCleanupPending": "Uninstal sebelumnya belum selesai. Coba pasang plugin lagi nanti.",
         "reinstallStartupCleanupPending": "Uninstal sebelumnya belum selesai. Cindy akan melanjutkan pembersihan saat berikutnya dijalankan. Kamu bisa memasang ulang plugin setelah pembersihan selesai.",
         "alreadyInstalled": "Plugin ini sudah terpasang",

@@ -44,6 +44,7 @@ import {
   waitForComposerDraftHydration,
   watchRemoteComposerDraft,
   flushComposerDraftPersistence,
+  flushComposerDraftsAndWait,
   mergeIncomingAttachments,
   moveDraftToSession,
   registerDraftFlush,
@@ -6256,5 +6257,54 @@ describe('composerDraftSyncBridge', () => {
     });
     expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(peerStrokes);
     resetComposerDraftSyncForTest();
+  });
+
+  describe('saving unsent text before the background service restarts', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => {
+      resetComposerDraftSyncForTest();
+      setComposerDraftOwner(null);
+      vi.useRealTimers();
+    });
+
+    async function typeJustBeforeRestart(draftKey: string, text: string) {
+      setComposerDraftOwner('restart-owner');
+      await vi.advanceTimersByTimeAsync(0);
+      saveDraft(draftKey, { text: plainTextToComposerDocument(text), attachments: [] });
+    }
+
+    it('waits until the background service has saved text typed a moment before the restart', async () => {
+      let finishWrite!: () => void;
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'setText') await new Promise<void>(resolve => { finishWrite = resolve; });
+        return { applied: true, draft: null, revision: 2 };
+      });
+      await typeJustBeforeRestart('restart-draft', 'half-written reply');
+      let saved = false;
+      const flushing = flushComposerDraftsAndWait().then(() => { saved = true; });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const writes = localMutate.mock.calls.map(([mutation]) => mutation as ComposerDraftMutation)
+        .flatMap(mutation => (mutation.op === 'setText' ? [mutation.text] : []));
+      expect(writes).toEqual(['half-written reply']);
+      expect(saved).toBe(false);
+      finishWrite();
+      await flushing;
+      expect(saved).toBe(true);
+    });
+
+    it('stops waiting for a background service that no longer answers', async () => {
+      localMutate.mockImplementation((mutation: ComposerDraftMutation) => (
+        mutation.op === 'setText' ? new Promise(() => {}) : Promise.resolve({ applied: true, draft: null, revision: 2 })
+      ));
+      await typeJustBeforeRestart('restart-stuck', 'reply to a stuck service');
+      let saved = false;
+      const flushing = flushComposerDraftsAndWait(3_000).then(() => { saved = true; });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(saved).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushing;
+      expect(saved).toBe(true);
+    });
   });
 });

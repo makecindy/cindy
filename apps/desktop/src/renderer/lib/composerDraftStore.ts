@@ -919,6 +919,20 @@ export function flushComposerDraftPersistence(): void {
   }
 }
 
+export async function flushComposerDraftsAndWait(timeoutMs = 3_000): Promise<void> {
+  flushComposerDraftPersistence();
+  if (!isHostComposerDraftBridgeAvailable()) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      syncBridge.settleTextWrites(),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type DraftListener = () => void;
 export type DraftChangeSource = 'local' | 'host-sync' | 'storage-sync' | 'clear';
 type DraftChangeListener = (source: DraftChangeSource) => void;

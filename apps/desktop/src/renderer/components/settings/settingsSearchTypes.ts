@@ -10,6 +10,7 @@ export interface SettingsSearchContext extends ImBotIdentity {
   supportsBetaUpdateChannel?: boolean;
   hostClientMode?: boolean;
   hostSwitchOffered?: boolean;
+  hostServiceRestartOffered?: boolean;
   unattendedService?: 'available' | 'active';
   linuxTrayCardAvailable?: boolean;
   officialWecomVisible?: boolean;

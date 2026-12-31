@@ -6120,6 +6120,20 @@
       "disabled": "Desactivado. Este equipo no cambiará",
       "failed": "No se pudo guardar este ajuste. Inténtalo de nuevo"
     },
+    "hostServiceRestart": {
+      "title": "Reiniciar el servicio en segundo plano de Cindy",
+      "description": "Úsalo cuando el servicio en segundo plano deje de responder o un plugin pida reiniciar. Cindy se cerrará y volverá a abrirse.",
+      "restartNow": "Reiniciar",
+      "action": "Reiniciar servicio en segundo plano",
+      "pending": "Reiniciando…",
+      "busyTitle": "Hay tareas en curso",
+      "busyDescription": "Reiniciar el servicio en segundo plano interrumpe las tareas en curso, y Cindy se cerrará y volverá a abrirse. ¿Continuar?",
+      "busyConfirm": "Interrumpir y reiniciar",
+      "cancel": "Cancelar",
+      "notStoppedTitle": "No se pudo detener el servicio en segundo plano",
+      "notStoppedDescription": "El servicio en segundo plano aún no se ha detenido, así que Cindy no se volvió a abrir. Inténtalo más tarde. Si sigue pasando, reinicia el equipo.",
+      "acknowledge": "Entendido"
+    },
     "betaChannel": {
       "title": "Canal beta",
       "badge": "Beta",
@@ -11621,6 +11635,7 @@
         "hostUnsupported": "Esta versión de Cindy no puede leer el formato del manifiesto de este complemento.",
         "restartRequired": "El complemento está activado, pero no está disponible en este momento. Reinicia Cindy para volver a usarlo.",
         "restartRequiredHost": "El complemento está activado, pero no está disponible en este momento. Cerrar la ventana no reinicia el servicio en segundo plano de Cindy. Reinicia el equipo para volver a usarlo.",
+        "restartRequiredHostService": "Activado, pero no disponible por ahora. Reinicia el servicio en segundo plano para volver a usar este plugin.",
         "reinstallCleanupPending": "La desinstalación anterior del complemento no se completó. Vuelve a intentar instalarlo más tarde.",
         "reinstallStartupCleanupPending": "La desinstalación anterior del complemento no se completó. Cindy reanudará la limpieza la próxima vez que se inicie. Podrás reinstalar el complemento cuando termine.",
         "alreadyInstalled": "Este complemento ya está instalado",

@@ -15,6 +15,7 @@ import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/com
 import { LspBetaCell } from './LspBetaCell';
 import { BetaChannelCell } from './BetaChannelCell';
 import { HostSwitchCell } from './HostSwitchCell';
+import { HostServiceRestartCell } from './HostServiceRestartCell';
 import { additionalSettings } from './AdditionalSettings.settings-search';
 
 export function ExperimentalSection() {
@@ -26,6 +27,7 @@ export function ExperimentalSection() {
     { key: 'lsp', node: <LspBetaCell /> },
     ...(betaChannelSupported ? [{ key: 'beta-channel', node: <BetaChannelCell /> }] : []),
     ...(window.electronAPI?.hostSwitch ? [{ key: 'host-switch', node: <HostSwitchCell /> }] : []),
+    ...(window.electronAPI?.hostServiceRestart ? [{ key: 'host-service-restart', node: <HostServiceRestartCell /> }] : []),
     ...EXPERIMENTAL_FEATURES.map((feature) => ({
       key: feature.key,
       node: <ExperimentalFeatureRow feature={feature} />,

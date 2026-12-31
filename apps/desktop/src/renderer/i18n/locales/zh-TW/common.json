@@ -5981,6 +5981,20 @@
       "disabled": "已關閉，這台電腦不會切換",
       "failed": "無法儲存這項設定，請再試一次"
     },
+    "hostServiceRestart": {
+      "title": "重新啟動 Cindy 背景服務",
+      "description": "背景服務沒有回應，或插件提示需要重新啟動時使用。Cindy 視窗會關閉並重新開啟。",
+      "restartNow": "重新啟動",
+      "action": "重新啟動背景服務",
+      "pending": "正在重新啟動…",
+      "busyTitle": "有任務正在執行",
+      "busyDescription": "重新啟動背景服務會中斷正在進行的任務，Cindy 也會關閉並重新開啟。要繼續嗎？",
+      "busyConfirm": "中斷任務並重新啟動",
+      "cancel": "取消",
+      "notStoppedTitle": "無法停止背景服務",
+      "notStoppedDescription": "背景服務尚未停止，Cindy 沒有重新開啟。請稍後再試；如果一直如此，請重新啟動電腦。",
+      "acknowledge": "知道了"
+    },
     "betaChannel": {
       "title": "Beta 測試管道",
       "badge": "Beta",
@@ -11451,6 +11465,7 @@
         "hostUnsupported": "目前 Cindy 無法識別此插件的清單格式。",
         "restartRequired": "插件已啟用，但目前無法使用。請重新啟動 Cindy 後再使用。",
         "restartRequiredHost": "插件已啟用，但目前無法使用。關閉視窗不會重新啟動 Cindy 背景服務，請重新啟動電腦後再使用。",
+        "restartRequiredHostService": "插件已啟用，但目前無法使用。重新啟動背景服務後即可使用。",
         "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
         "reinstallStartupCleanupPending": "上次解除安裝尚未完成。Cindy 會在下次啟動時繼續清理，清理完成後即可重新安裝",
         "alreadyInstalled": "這個插件已經安裝",

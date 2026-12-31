@@ -4,6 +4,12 @@ export const SERVICE_ACTIVE_ARGUMENT = '--cindy-service-active';
 export const FIRST_SERVICE_CONNECTION_ARGUMENT = '--cindy-first-service-connection';
 export const HOST_SWITCH_ARGUMENT = '--cindy-host-switch';
 export type HostSwitchState = { enabled: boolean; failed: boolean; postponed: boolean };
+export const HOST_SERVICE_RESTART_ARGUMENT = '--cindy-host-service-restart';
+export type HostServiceRestartMode = 'if-idle' | 'drain';
+export type HostServiceRestartOutcome =
+  | { readonly status: 'reopening' }
+  | { readonly status: 'busy' }
+  | { readonly status: 'not-stopped' };
 export const JUMP_SESSION_COMMAND = 'jump-session';
 
 export function isWindowSlashCommand(name: string): boolean {

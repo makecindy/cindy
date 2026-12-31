@@ -31,6 +31,18 @@ describe('ghostInstallErrorKey', () => {
     }
   });
 
+  it('asks a window on a desktop-started background service to restart that service instead of the computer', () => {
+    vi.stubGlobal('electronAPI', { hostClientMode: true, hostServiceRestart: { restart: vi.fn(), reopen: vi.fn() } });
+    expect(ghostInstallErrorKey('GHOST_RESTART_REQUIRED')).toBe('settings.ghosts.errors.restartRequiredHostService');
+    expect(pluginRestartRequiredKey()).toBe('settings.ghosts.errors.restartRequiredHostService');
+    for (const locale of SUPPORTED_LOCALES) {
+      const t = i18n.getFixedT(locale);
+      const text = t('settings.ghosts.errors.restartRequiredHostService');
+      expect(text, locale).not.toBe('settings.ghosts.errors.restartRequiredHostService');
+      expect(text, locale).not.toBe(t('settings.ghosts.errors.restartRequiredHost'));
+    }
+  });
+
   it('distinguishes a valid plugin that needs a newer Host from an invalid package', () => {
     expect(ghostInstallErrorKey('GHOST_HOST_UNSUPPORTED')).toBe(
       'settings.ghosts.errors.hostUnsupported',

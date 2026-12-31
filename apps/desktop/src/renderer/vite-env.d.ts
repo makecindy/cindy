@@ -1370,6 +1370,9 @@ interface ElectronAPI {
     set(enabled: boolean): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
     relaunch(): Promise<boolean>;
   };
+  hostServiceRestart?: {
+    restart(mode: import('../shared/windowSlashCommands').HostServiceRestartMode): Promise<import('../shared/windowSlashCommands').HostServiceRestartOutcome>;
+  };
   readonly mcpAppRetentionV2?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;

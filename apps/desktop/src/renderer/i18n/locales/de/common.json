@@ -6043,6 +6043,20 @@
       "disabled": "Deaktiviert. Dieser Computer wechselt nicht",
       "failed": "Diese Einstellung konnte nicht gespeichert werden. Versuche es erneut"
     },
+    "hostServiceRestart": {
+      "title": "Cindy-Hintergrunddienst neu starten",
+      "description": "Verwende dies, wenn der Hintergrunddienst nicht mehr reagiert oder ein Plugin einen Neustart verlangt. Cindy wird geschlossen und wieder geöffnet.",
+      "restartNow": "Neu starten",
+      "action": "Hintergrunddienst neu starten",
+      "pending": "Wird neu gestartet …",
+      "busyTitle": "Es laufen noch Aufgaben",
+      "busyDescription": "Ein Neustart des Hintergrunddienstes unterbricht laufende Aufgaben, und Cindy wird geschlossen und wieder geöffnet. Fortfahren?",
+      "busyConfirm": "Unterbrechen und neu starten",
+      "cancel": "Abbrechen",
+      "notStoppedTitle": "Der Hintergrunddienst wurde nicht beendet",
+      "notStoppedDescription": "Der Hintergrunddienst läuft noch, daher wurde Cindy nicht neu geöffnet. Versuche es später erneut. Passiert das immer wieder, starte den Computer neu.",
+      "acknowledge": "Verstanden"
+    },
     "betaChannel": {
       "title": "Beta-Kanal",
       "badge": "Beta",
@@ -11514,6 +11528,7 @@
         "hostUnsupported": "Diese Cindy-Version kann das Manifestformat dieses Plugins nicht lesen.",
         "restartRequired": "Das Plugin ist aktiviert, aber derzeit nicht verfügbar. Starte Cindy neu, um es wieder zu verwenden.",
         "restartRequiredHost": "Das Plugin ist aktiviert, aber derzeit nicht verfügbar. Das Schließen des Fensters startet den Cindy-Hintergrunddienst nicht neu. Starte den Computer neu, um es wieder zu verwenden.",
+        "restartRequiredHostService": "Das Plugin ist aktiviert, aber derzeit nicht verfügbar. Starte den Hintergrunddienst neu, um es wieder zu verwenden.",
         "reinstallCleanupPending": "Das Plugin wurde zuvor nicht vollständig deinstalliert. Versuche die Installation später erneut.",
         "reinstallStartupCleanupPending": "Die vorherige Deinstallation des Plugins ist noch nicht abgeschlossen. Cindy setzt die Bereinigung beim nächsten Start fort. Danach kannst du das Plugin erneut installieren.",
         "alreadyInstalled": "Dieses Plugin ist bereits installiert",

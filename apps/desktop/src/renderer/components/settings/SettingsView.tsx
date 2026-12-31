@@ -536,6 +536,7 @@ function SettingsViewContent() {
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
     hostSwitchOffered: !!window.electronAPI?.hostSwitch,
+    hostServiceRestartOffered: !!window.electronAPI?.hostServiceRestart,
     unattendedService: window.electronAPI?.unattendedService
       ? (window.electronAPI.unattendedService.active ? 'active' : 'available') : undefined,
     linuxTrayCardAvailable: linuxTrayCard.available,

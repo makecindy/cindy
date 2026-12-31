@@ -83,7 +83,7 @@ import {
 } from '@/features/right-sidebar/pluginPlacement';
 import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
-import { pluginRestartRequiredKey } from '@/cindy-brain/installErrorKey';
+import { PluginRestartRequiredNotice } from './PluginRestartRequiredNotice';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
@@ -560,11 +560,7 @@ export function GhostPluginDetailView({
           enableControl={<PluginDetailEnableControl name={detail.name} enabled={enabled}
             disabled={toggleDisabled || needsReapproval || restartRequired} onToggle={onToggle} />}
           notices={<>
-          {restartRequired ? (
-            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
-              {t(pluginRestartRequiredKey())}
-            </p>
-          ) : null}
+          {restartRequired ? <PluginRestartRequiredNotice /> : null}
           {needsReapproval ? (
             <div className={cn('mt-5 rounded-xl px-4 py-3.5', DETAIL_SURFACE_CLASS)} role="status">
               <p className="text-13 font-medium text-[var(--text-primary)]">

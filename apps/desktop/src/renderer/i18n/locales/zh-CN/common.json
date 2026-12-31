@@ -5981,6 +5981,20 @@
       "disabled": "已关闭，这台电脑不会切换",
       "failed": "没能保存这项设置，请重试"
     },
+    "hostServiceRestart": {
+      "title": "重启 Cindy 后台服务",
+      "description": "后台服务没有响应，或插件提示需要重启时使用。Cindy 窗口会关闭并重新打开。",
+      "restartNow": "重启",
+      "action": "重启后台服务",
+      "pending": "正在重启…",
+      "busyTitle": "有任务正在运行",
+      "busyDescription": "重启后台服务会中断正在进行的任务，Cindy 也会关闭并重新打开。要继续吗？",
+      "busyConfirm": "中断任务并重启",
+      "cancel": "取消",
+      "notStoppedTitle": "没能停下后台服务",
+      "notStoppedDescription": "后台服务还没有停下，Cindy 没有重新打开。请稍后再试；如果一直这样，请重启电脑。",
+      "acknowledge": "知道了"
+    },
     "betaChannel": {
       "title": "Beta 测试渠道",
       "badge": "Beta",
@@ -11451,6 +11465,7 @@
         "hostUnsupported": "当前 Cindy 无法识别此插件的清单格式。",
         "restartRequired": "插件已启用，但当前不可用。请重启 Cindy 后再使用。",
         "restartRequiredHost": "插件已启用，但当前不可用。关闭窗口不会重启 Cindy 后台服务，请重启电脑后再使用。",
+        "restartRequiredHostService": "插件已启用，但当前不可用。重启后台服务后即可使用。",
         "reinstallCleanupPending": "上次插件卸载未完成，请稍后重试安装",
         "reinstallStartupCleanupPending": "上次卸载尚未完成。Cindy 会在下次启动时继续清理，清理完成后可重新安装",
         "alreadyInstalled": "这个插件已经安装",

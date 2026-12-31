@@ -6120,6 +6120,20 @@
       "disabled": "Desativado. Este computador não vai mudar",
       "failed": "Não foi possível guardar esta definição. Tenta novamente"
     },
+    "hostServiceRestart": {
+      "title": "Reiniciar o serviço em segundo plano do Cindy",
+      "description": "Utilize quando o serviço em segundo plano deixar de responder ou um plugin pedir para reiniciar. O Cindy será fechado e aberto novamente.",
+      "restartNow": "Reiniciar",
+      "action": "Reiniciar serviço em segundo plano",
+      "pending": "A reiniciar…",
+      "busyTitle": "Há tarefas em curso",
+      "busyDescription": "Reiniciar o serviço em segundo plano interrompe as tarefas em curso, e o Cindy será fechado e aberto novamente. Continuar?",
+      "busyConfirm": "Interromper e reiniciar",
+      "cancel": "Cancelar",
+      "notStoppedTitle": "Não foi possível parar o serviço em segundo plano",
+      "notStoppedDescription": "O serviço em segundo plano ainda não parou, por isso o Cindy não foi aberto novamente. Tente mais tarde. Se continuar a acontecer, reinicie o computador.",
+      "acknowledge": "Entendido"
+    },
     "betaChannel": {
       "title": "Canal beta",
       "badge": "Beta",
@@ -11621,6 +11635,7 @@
         "hostUnsupported": "Esta versão de Cindy não consegue ler o formato do manifesto deste plugin.",
         "restartRequired": "O plugin está ativado, mas indisponível de momento. Reinicie o Cindy para voltar a utilizá-lo.",
         "restartRequiredHost": "O plugin está ativado, mas indisponível de momento. Fechar a janela não reinicia o serviço em segundo plano do Cindy. Reinicie o computador para voltar a utilizá-lo.",
+        "restartRequiredHostService": "Ativado, mas indisponível de momento. Reinicie o serviço em segundo plano para voltar a utilizar este plugin.",
         "reinstallCleanupPending": "A desinstalação anterior do plugin não foi concluída. Tente instalá-lo novamente mais tarde.",
         "reinstallStartupCleanupPending": "A desinstalação anterior do plugin não foi concluída. O Cindy retomará a limpeza no próximo arranque. Poderá reinstalar o plugin quando a limpeza terminar.",
         "alreadyInstalled": "Este plugin já está instalado",

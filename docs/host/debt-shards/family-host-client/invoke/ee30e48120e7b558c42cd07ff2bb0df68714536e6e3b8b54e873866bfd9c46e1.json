@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "host-client:service-restart",
+  "row": "| `host-client:service-restart` | invoke | client | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}
