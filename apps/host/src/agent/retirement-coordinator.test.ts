@@ -1967,3 +1967,70 @@ test('a profile with user links is admitted after a restart, and pointing one el
   await start('third');
   assert.equal(realpathSync(link), join(modules, 'second'));
 });
+
+test('Windows profile-singleton 0-byte root lockfile is ignored while forged or non-Windows lockfiles are never skipped', async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-win-lockfile-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const profile = join(base, 'Profile');
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(join(profile, 'settings.json'), '{"theme":"dark"}\n');
+
+  const fp = (platform: NodeJS.Platform) => sharedProfileFingerprint(profile, undefined, platform);
+
+  const baselineWin = await fp('win32');
+  const rootLock = join(profile, 'lockfile');
+  for (let round = 0; round < 3; round++) {
+    writeFileSync(rootLock, '');
+    assert.equal(await fp('win32'), baselineWin, `win32 0-byte root lockfile round ${round}`);
+    unlinkSync(rootLock);
+  }
+
+  writeFileSync(rootLock, '');
+  const darwinBaseline = await (async () => {
+    unlinkSync(rootLock);
+    const b = await fp('darwin');
+    writeFileSync(rootLock, '');
+    return b;
+  })();
+  assert.notEqual(await fp('darwin'), darwinBaseline, 'macOS must not skip root lockfile');
+  assert.notEqual(await fp('linux'), darwinBaseline, 'Linux must not skip root lockfile');
+  unlinkSync(rootLock);
+
+  writeFileSync(rootLock, 'x');
+  assert.notEqual(await fp('win32'), baselineWin, 'non-empty root lockfile must stay fingerprinted');
+  unlinkSync(rootLock);
+
+  const external = join(base, 'zero-external');
+  writeFileSync(external, '');
+  linkSync(external, rootLock);
+  assert.notEqual(await fp('win32'), baselineWin, 'hard-linked 0-byte lockfile must stay fingerprinted');
+  unlinkSync(rootLock);
+
+  symlinkSync(external, rootLock, 'file');
+  await assert.rejects(fp('win32'), handoverUnverified, 'symlinked lockfile must be rejected');
+  unlinkSync(rootLock);
+
+  mkdirSync(rootLock);
+  assert.notEqual(await fp('win32'), baselineWin, 'directory named lockfile must stay fingerprinted');
+  rmSync(rootLock, { recursive: true });
+
+  const subDir = join(profile, 'owners', 'owner-a');
+  mkdirSync(subDir, { recursive: true });
+  const baselineWithSubDir = await fp('win32');
+  writeFileSync(join(subDir, 'lockfile'), '');
+  assert.notEqual(await fp('win32'), baselineWithSubDir, 'nested 0-byte lockfile must stay fingerprinted');
+  unlinkSync(join(subDir, 'lockfile'));
+
+  const clientReg = join(profile, 'host-client-singleton');
+  mkdirSync(clientReg, { recursive: true });
+  const baselineWithClientReg = await fp('win32');
+  const clientLock = join(clientReg, 'lockfile');
+  writeFileSync(clientLock, '');
+  assert.equal(await fp('win32'), baselineWithClientReg, 'win32 0-byte lockfile inside host-client-singleton is skipped');
+  writeFileSync(clientLock, 'non-empty');
+  assert.notEqual(await fp('win32'), baselineWithClientReg, 'non-empty lockfile inside host-client-singleton stays fingerprinted');
+  unlinkSync(clientLock);
+  symlinkSync(external, clientLock, 'file');
+  await assert.rejects(fp('win32'), handoverUnverified, 'symlinked lockfile inside host-client-singleton must be rejected');
+  unlinkSync(clientLock);
+});

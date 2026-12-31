@@ -15,6 +15,8 @@ import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK, authenticate
 import { createDesktopScanner, observeProfileSingleton } from './profile-coexistence.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { readWorktreeRuntimePaths } from '../../../desktop/src/main/worktree/runtimeLeases.js';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
+import { acquireWindowsPackagedInstanceBarrier } from '../../../desktop/src/main/windowsPackagedInstanceBarrier.js';
 import { acquireDesktopStartupBarrier, captureSingletonLock } from './platform-startup-barrier.js';
 import { openRebootWitness } from './reboot-witness.js';
 import { bootNamed } from '../test-support/boot-identity.js';
@@ -719,4 +721,66 @@ test('macOS managed host stop writes clean_exit revision even though finishClean
     assert.equal(typeof row?.revision, 'string');
     assert.ok((row?.revision?.length ?? 0) > 0);
   } finally { rebootDb.close(); }
+});
+
+test('Windows startup barrier releases the startup mutex immediately if parked userData dir creation fails', async t => {
+  const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'win-barrier-mutex-release-')));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+
+  let held = false;
+  let acquires = 0;
+  let releases = 0;
+  const mockAcquire = async () => {
+    if (held) throw new AdmissionError('WRITER_STILL_RUNNING');
+    held = true;
+    acquires++;
+    return {
+      isHeld: () => held,
+      async release() {
+        if (!held) return;
+        held = false;
+        releases++;
+      },
+    };
+  };
+
+  await assert.rejects(
+    acquireDesktopStartupBarrier(profile, undefined, {
+      platform: 'win32',
+      acquireWindowsMutex: mockAcquire,
+      createParkedUserDataDir: () => {
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      },
+    }),
+    { code: 'ENOSPC' },
+  );
+  assert.equal(acquires, 1);
+  assert.equal(releases, 1);
+  assert.equal(held, false);
+
+  const reacquired = await mockAcquire();
+  assert.equal(reacquired.isHeld(), true);
+  await reacquired.release();
+  assert.equal(acquires, 2);
+  assert.equal(releases, 2);
+
+  if (process.platform === 'win32') {
+    await assert.rejects(
+      acquireDesktopStartupBarrier(profile, undefined, {
+        createParkedUserDataDir: () => {
+          throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+        },
+      }),
+      { code: 'ENOSPC' },
+    );
+    const liveLease = await acquireWindowsPackagedInstanceBarrier({
+      userDataDir: profile,
+      programName: BRAND_IDENTITY.executableName,
+    });
+    try {
+      assert.equal(liveLease.isHeld(), true);
+    } finally {
+      await liveLease.release();
+    }
+  }
 });

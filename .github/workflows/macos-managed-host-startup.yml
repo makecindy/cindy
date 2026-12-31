@@ -18,6 +18,8 @@ on:
       - 'apps/desktop/src/main/releaseHandoverCore.ts'
       - 'apps/desktop/src/main/windowsPhysicalPathCore.ts'
       - 'apps/host/scripts/host-package-release.ts'
+      - 'apps/host/scripts/profile-singleton.cts'
+      - 'apps/host/src/agent/platform-startup-barrier.ts'
       - 'apps/remote-daemon/scripts/release-digest.mjs'
       - 'scripts/__tests__/desktop-credential-key-electron.test.mts'
       - 'scripts/__tests__/managed-host-pre-ready-gpu.test.mts'

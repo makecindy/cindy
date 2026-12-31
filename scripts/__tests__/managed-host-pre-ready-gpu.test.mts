@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,6 +12,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { prepareAttachedClientDataDir } from '../../apps/desktop/src/main/attachedClientDataCore.js';
 import { GPU_RENDERING_POLICY_FILE } from '../../apps/desktop/src/main/gpuRenderingPolicy.js';
+import { windowsProfileWindow } from '../../apps/desktop/src/main/utils/pinnedDirectory.js';
+import { sharedProfileFingerprint } from '../../apps/host/src/agent/retirement-coordinator.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const localRequire = createRequire(import.meta.url);
@@ -689,6 +691,222 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       );
     }
   });
+
+  await t.test('Windows real Electron: profile-singleton preserves DPAPI Local State untouched and keeps cutover fingerprint stable',
+    { skip: process.platform !== 'win32' && 'Windows DPAPI Local State verification runs on win32 only' }, async (sub) => {
+      assert.ok(electronBinary, 'Real Electron binary must be installed for Windows Local State verification');
+      const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'win-local-state-verify-')));
+      sub.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const scriptsDir = path.join(root, 'scripts');
+      fs.mkdirSync(scriptsDir, { recursive: true });
+      const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+        !['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH', 'CINDY_SINGLETON_USER_DATA_PARK'].includes(name)));
+
+      const esbuild = localRequire('esbuild') as {
+        build: (options: Record<string, unknown>) => Promise<void>;
+      };
+      const singletonBundle = path.join(scriptsDir, 'profile-singleton.cjs');
+      await esbuild.build({
+        absWorkingDir: repoRoot,
+        entryPoints: ['apps/host/scripts/profile-singleton.cts'],
+        outfile: singletonBundle,
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        target: 'node22',
+        external: ['electron'],
+      });
+
+      const codecScript = path.join(scriptsDir, 'codec.cjs');
+      fs.writeFileSync(codecScript, [
+        "const { app, safeStorage } = require('electron');",
+        "const fs = require('node:fs');",
+        'const [profile, mode, payload, outFile] = process.argv.slice(2);',
+        'app.setPath("userData", profile);',
+        'app.whenReady().then(() => {',
+        '  if (!safeStorage.isEncryptionAvailable()) throw new Error("safeStorage unavailable");',
+        '  const value = mode === "encrypt"',
+        '    ? safeStorage.encryptString(payload).toString("base64")',
+        '    : safeStorage.decryptString(Buffer.from(payload, "base64"));',
+        '  fs.writeFileSync(outFile, JSON.stringify({ value }));',
+        '  app.quit();',
+        '}).catch((err) => { console.error(err); app.exit(1); });',
+      ].join('\n'));
+
+      const waitForFile = async (filePath: string, timeoutMs = 15_000) => {
+        if (fs.existsSync(filePath)) return;
+        const dir = path.dirname(filePath);
+        const target = path.basename(filePath);
+        await new Promise<void>((resolve, reject) => {
+          const watcher = fs.watch(dir, (_event, name) => {
+            if (name === null || name === target || fs.existsSync(filePath)) {
+              if (fs.existsSync(filePath)) {
+                clearTimeout(timer);
+                watcher.close();
+                resolve();
+              }
+            }
+          });
+          const timer = setTimeout(() => {
+            watcher.close();
+            if (fs.existsSync(filePath)) resolve();
+            else reject(new Error(`Timed out waiting for ${filePath}`));
+          }, timeoutMs);
+          watcher.on('error', (err) => {
+            clearTimeout(timer);
+            watcher.close();
+            reject(err);
+          });
+          if (fs.existsSync(filePath)) {
+            clearTimeout(timer);
+            watcher.close();
+            resolve();
+          }
+        });
+      };
+
+      const runCodec = (profile: string, mode: 'encrypt' | 'decrypt', payload: string) => {
+        const outFile = path.join(root, `codec-${randomUUID()}.json`);
+        const res = spawnSync(electronBinary, [codecScript, profile, mode, payload, outFile], {
+          env: cleanEnv, windowsHide: true, timeout: 30_000, encoding: 'utf8',
+        });
+        assert.equal(res.status, 0, `codec ${mode} failed (status=${res.status}, signal=${res.signal}): ${res.stderr}`);
+        return (JSON.parse(fs.readFileSync(outFile, 'utf8')) as { value: string }).value;
+      };
+
+      const runRealSingleton = async (
+        profile: string,
+        parkDir?: string,
+        whileHeld?: (pid: number) => Promise<void>,
+        ipcTimeoutMs = 25_000,
+        exitTimeoutMs = 5000,
+      ) => {
+        const env = parkDir ? { ...cleanEnv, CINDY_SINGLETON_USER_DATA_PARK: parkDir } : cleanEnv;
+        const child = spawn(electronBinary, [singletonBundle, profile], {
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true, env,
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout?.setEncoding('utf8');
+        child.stderr?.setEncoding('utf8');
+        child.stdout?.on('data', (chunk: string) => { stdout += chunk; });
+        child.stderr?.on('data', (chunk: string) => { stderr += chunk; });
+        const exited = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
+          child.once('exit', (code, signal) => resolve([code, signal]));
+        });
+        try {
+          const msg = await new Promise<string>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              reject(new Error(`profile-singleton timed out waiting for IPC\nstdout=${stdout}\nstderr=${stderr}`));
+            }, ipcTimeoutMs);
+            child.once('message', (payload) => {
+              clearTimeout(timer);
+              resolve(String(payload));
+            });
+            child.once('error', (err) => {
+              clearTimeout(timer);
+              reject(err);
+            });
+            child.once('exit', (code, signal) => {
+              clearTimeout(timer);
+              reject(new Error(`profile-singleton exited before IPC (code=${code}, signal=${signal})\nstdout=${stdout}\nstderr=${stderr}`));
+            });
+          });
+          if (msg === 'acquired' && child.pid) {
+            if (parkDir) await waitForFile(path.join(parkDir, 'Local State'));
+            if (whileHeld) await whileHeld(child.pid);
+          }
+          return { msg, stderr };
+        } finally {
+          if (child.connected) child.disconnect();
+          const killTimer = setTimeout(() => {
+            try { child.kill('SIGKILL'); } catch {}
+          }, exitTimeoutMs);
+          try {
+            await exited;
+          } finally {
+            clearTimeout(killTimer);
+          }
+        }
+      };
+
+      const profileFresh = path.join(root, 'profile-fresh');
+      const parkFresh = path.join(root, 'park-fresh');
+      fs.mkdirSync(profileFresh);
+      fs.mkdirSync(parkFresh);
+      await runRealSingleton(profileFresh, parkFresh, async (pid) => {
+        const lockFile = path.join(profileFresh, 'lockfile');
+        assert.equal(fs.existsSync(lockFile), true, 'lockfile must exist while singleton is held');
+        assert.equal(fs.lstatSync(lockFile, { bigint: true }).size, 0n, 'lockfile must be 0 bytes');
+        const hwnd = windowsProfileWindow(profileFresh, pid);
+        assert.equal(typeof hwnd, 'bigint');
+        assert.ok(hwnd > 0n, 'windowsProfileWindow must still locate the singleton HWND');
+        const second = await runRealSingleton(profileFresh);
+        assert.equal(second.msg, 'in-use', 'second singleton launch must see in-use');
+      });
+      assert.deepEqual(fs.readdirSync(profileFresh), [], 'fresh profile must stay completely clean after singleton exits');
+
+      const secret = 'cindy-real-login-secret-v1';
+      const profileFull = path.join(root, 'profile-full');
+      fs.mkdirSync(profileFull);
+      const cipher = runCodec(profileFull, 'encrypt', secret);
+      const fullLocalStatePath = path.join(profileFull, 'Local State');
+      const fullBeforeRaw = fs.readFileSync(fullLocalStatePath, 'utf8');
+      const fullBeforeStat = fs.lstatSync(fullLocalStatePath, { bigint: true });
+      const originalEncryptedKey = (JSON.parse(fullBeforeRaw) as { os_crypt?: { encrypted_key?: string } }).os_crypt?.encrypted_key;
+      assert.equal(typeof originalEncryptedKey, 'string');
+      assert.ok(originalEncryptedKey!.length > 64);
+
+      const baselineFullFp = await sharedProfileFingerprint(profileFull, undefined, 'win32');
+      for (let round = 0; round < 3; round++) {
+        const parkRound = path.join(root, `park-full-${round}`);
+        fs.mkdirSync(parkRound);
+        await runRealSingleton(profileFull, parkRound, async () => {
+          assert.equal(
+            await sharedProfileFingerprint(profileFull, undefined, 'win32'),
+            baselineFullFp,
+            `held fingerprint round ${round} must match baseline`,
+          );
+        });
+        assert.equal(
+          await sharedProfileFingerprint(profileFull, undefined, 'win32'),
+          baselineFullFp,
+          `post-exit fingerprint round ${round} must match baseline`,
+        );
+      }
+      const fullAfterRaw = fs.readFileSync(fullLocalStatePath, 'utf8');
+      const fullAfterStat = fs.lstatSync(fullLocalStatePath, { bigint: true });
+      assert.equal(fullAfterStat.ino, fullBeforeStat.ino);
+      assert.equal(fullAfterStat.size, fullBeforeStat.size);
+      assert.equal(fullAfterRaw, fullBeforeRaw);
+      assert.equal(runCodec(profileFull, 'decrypt', cipher), secret);
+
+      const profileMinimal = path.join(root, 'profile-minimal');
+      fs.mkdirSync(profileMinimal);
+      const minimalPath = path.join(profileMinimal, 'Local State');
+      const minimalBeforeRaw = JSON.stringify({ os_crypt: { encrypted_key: originalEncryptedKey } });
+      fs.writeFileSync(minimalPath, minimalBeforeRaw, 'utf8');
+      const minimalBeforeStat = fs.lstatSync(minimalPath, { bigint: true });
+      const baselineMinimalFp = await sharedProfileFingerprint(profileMinimal, undefined, 'win32');
+      await runRealSingleton(profileMinimal, undefined, async () => {
+        const second = await runRealSingleton(profileMinimal);
+        assert.equal(second.msg, 'in-use');
+      });
+      const minimalAfterRaw = fs.readFileSync(minimalPath, 'utf8');
+      const minimalAfterStat = fs.lstatSync(minimalPath, { bigint: true });
+      assert.equal(minimalAfterStat.ino, minimalBeforeStat.ino, 'minimal Local State inode must stay unchanged');
+      assert.equal(minimalAfterStat.size, minimalBeforeStat.size, 'minimal Local State size must stay unchanged');
+      assert.equal(minimalAfterRaw, minimalBeforeRaw, 'minimal Local State bytes must stay unchanged');
+      assert.equal(await sharedProfileFingerprint(profileMinimal, undefined, 'win32'), baselineMinimalFp);
+      assert.equal(runCodec(profileMinimal, 'decrypt', cipher), secret);
+
+      fs.writeFileSync(minimalPath, `${minimalBeforeRaw}\n`, 'utf8');
+      assert.notEqual(
+        await sharedProfileFingerprint(profileMinimal, undefined, 'win32'),
+        baselineMinimalFp,
+        'legacy Desktop mutation to Local State must still invalidate the cutover fingerprint',
+      );
+    });
 });
 
 test('真实 Electron：旧窗口还开着时不动窗口资料目录，关掉后改名并重开一次，资料还在', {
