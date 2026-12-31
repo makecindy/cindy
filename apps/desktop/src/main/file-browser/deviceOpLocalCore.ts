@@ -20,6 +20,7 @@ import {
   type SearchMatch,
 } from '@cindy/file-browser-core';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 import {
   checkRemoteWorkingDir,
   remoteWorkingDirRejectionToIpcError,
@@ -27,6 +28,7 @@ import {
 } from '../device-link/remote-workdir-guard.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { generateFileThumbnail } from './thumbnail.js';
 
@@ -36,9 +38,21 @@ export interface LocalFileOpPorts {
   rgPath(): string;
   logger: SearcherLogger;
   assertWritable?(): void;
+  preserveAccessAcl?: boolean;
   searchExclude?: readonly string[];
   accepts?(relPath: string): boolean;
   projectRootOnly?: boolean;
+}
+
+export async function admitGuestFileOp(
+  scope: { readonly exclude: readonly string[]; accepts(relPath: string): boolean; assertReachable(relPaths: readonly string[], write: boolean): Promise<void> },
+  args: Pick<RemoteOpArgs, 'op' | 'relPath' | 'fromRel' | 'toRel'>,
+  write: boolean,
+): Promise<Pick<LocalFileOpPorts, 'searchExclude' | 'accepts'>> {
+  const wholeFolder = args.op === 'listAllFiles' || args.op === 'searchCollect';
+  const relPaths = args.op === 'renameEntry' ? [args.fromRel ?? '', args.toRel ?? ''] : [wholeFolder ? '' : args.relPath ?? ''];
+  await scope.assertReachable(relPaths, write);
+  return { searchExclude: scope.exclude, accepts: scope.accepts };
 }
 
 const DEVICE_READ_MAX_JSON_BYTES = 1_800_000;
@@ -305,12 +319,17 @@ export async function runLocalFileOp(
       return statEntry(workdir, args.relPath ?? '');
     case 'writeFile': {
       try {
-        const r = await writeFile(
-          workdir,
-          args.relPath ?? '',
-          writeContent ?? '',
-          args.expectedResolvedPath,
-          ports.assertWritable,
+        const relPath = args.relPath ?? '';
+        const r = await trackManualTeammateWrite(
+          { path: path.resolve(workdir, relPath) },
+          () => writeFile(
+            workdir,
+            relPath,
+            writeContent ?? '',
+            args.expectedResolvedPath,
+            ports.assertWritable,
+            { preserveAccessAcl: ports.preserveAccessAcl },
+          ),
         );
         return { ok: true as const, ...r };
       } catch (err) {
@@ -319,31 +338,48 @@ export async function runLocalFileOp(
     }
     case 'createFile': {
       try {
-        return { ok: true as const, stat: await createFile(workdir, args.relPath ?? '', ports.assertWritable) };
+        const relPath = args.relPath ?? '';
+        const stat = await trackManualTeammateWrite(
+          { path: path.resolve(workdir, relPath) },
+          () => createFile(workdir, relPath, ports.assertWritable),
+        );
+        return { ok: true as const, stat };
       } catch (err) {
         return bad(String(err));
       }
     }
     case 'createFolder': {
       try {
-        return { ok: true as const, stat: await createFolder(workdir, args.relPath ?? '', ports.assertWritable) };
+        const relPath = args.relPath ?? '';
+        const stat = await trackManualTeammateWrite(
+          { path: path.resolve(workdir, relPath) },
+          () => createFolder(workdir, relPath, ports.assertWritable),
+        );
+        return { ok: true as const, stat };
       } catch (err) {
         return bad(String(err));
       }
     }
     case 'renameEntry': {
       try {
-        return {
-          ok: true as const,
-          stat: await renameEntry(workdir, args.fromRel ?? '', args.toRel ?? '', ports.assertWritable),
-        };
+        const fromRel = args.fromRel ?? '';
+        const toRel = args.toRel ?? '';
+        const stat = await trackManualTeammateWrite(
+          { paths: [path.resolve(workdir, fromRel), path.resolve(workdir, toRel)] },
+          () => renameEntry(workdir, fromRel, toRel, ports.assertWritable),
+        );
+        return { ok: true as const, stat };
       } catch (err) {
         return bad(String(err));
       }
     }
     case 'deleteEntry': {
       try {
-        await deleteEntry(workdir, args.relPath ?? '', ports.assertWritable);
+        const relPath = args.relPath ?? '';
+        await trackManualTeammateWrite(
+          { path: path.resolve(workdir, relPath) },
+          () => deleteEntry(workdir, relPath, ports.assertWritable),
+        );
         return { ok: true as const };
       } catch (err) {
         return bad(String(err));
@@ -382,7 +418,7 @@ export async function runLocalFileOp(
         const abs = path.join(workdir, st.relPath);
         const realAbs = await fsp.realpath(abs);
         const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+        if (!isSameOrInside(realRoot, realAbs)) {
           return bad(`path escapes workdir: ${relPath}`);
         }
         const thumb = await generateFileThumbnail(realAbs);

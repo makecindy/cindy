@@ -1,9 +1,9 @@
 import { eq } from 'drizzle-orm';
 import type { Maker } from '@cindy/maker-core';
+import type { Catalog } from '@cindy/model-providers';
 import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
-import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { contextWindowBudgetSettledElsewhere, type createSessionContextBudget } from '../maker-host/sessionContextBudgetCore.js';
 import type { Logger } from '../logger.js';
@@ -16,6 +16,7 @@ type PendingCredentialSwitchTarget = { model: string; providerId: string | null;
 
 export interface SessionContextWindowBudgetReconcilePorts {
   getMakerIfReady: () => Pick<Maker, 'getSession'> | null;
+  getCatalog: () => Pick<Catalog, 'providers'>;
   readStoredSessionContextWindowBudget: SessionContextBudget['readStoredSessionContextWindowBudget'];
   contextWindowBudgetChangesEffectiveWindow: SessionContextBudget['contextWindowBudgetChangesEffectiveWindow'];
   getPendingCredentialSwitchTarget: (sessionId: string) => PendingCredentialSwitchTarget | undefined;
@@ -26,7 +27,7 @@ export interface SessionContextWindowBudgetReconcilePorts {
 
 export function createSessionContextWindowBudgetReconcile(ports: SessionContextWindowBudgetReconcilePorts) {
   const {
-    getMakerIfReady, readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
+    getMakerIfReady, getCatalog, readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
     getPendingCredentialSwitchTarget, registerPendingCredentialSwitchForSession, runtimeMutationDeps, log,
   } = ports;
   let sessionContextWindowBudgetApplier:
@@ -66,7 +67,7 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     if (!row?.model || isPluginEngineKind(row.agentKind)) return;
     const agent = dbToMakerAgentKind(row.agentKind);
     const providerId = getSessionProvider(sessionId) ?? row.providerId;
-    const catalog = getActiveCatalog();
+    const catalog = getCatalog();
     if (!contextWindowBudgetChangesEffectiveWindow({
       catalog, agent, providerId, modelId: row.model,
       previous, next: latestBudget,

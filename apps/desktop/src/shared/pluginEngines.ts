@@ -5,6 +5,7 @@ import {
   type CatalogModel,
   type ProviderView,
 } from '@cindy/model-providers';
+import { normalizeModelSpeeds, type FastMode, type ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
 import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
 
 export const PLUGIN_ENGINE_AGENT_KIND = 'acp' as const;
@@ -57,6 +58,7 @@ export interface PluginEngineModel {
   efforts?: PluginEngineEffort[];
   defaultEffort?: PluginEngineEffort;
   declaredDefaultEffort?: PluginEngineEffort | null;
+  speeds?: ModelSpeed[];
 }
 
 export const PLUGIN_ENGINE_PERMISSION_MODE_IDS = ['ask', 'default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'] as const;
@@ -72,6 +74,7 @@ export interface NewTaskPluginEngineSelection {
   modelId: string;
   permissionMode?: PluginEnginePermissionModeId;
   effort?: PluginEngineEffort;
+  fastMode?: FastMode;
 }
 
 export interface PluginEnginePermissionMode {
@@ -160,10 +163,14 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
     const models = view.models.filter((model): model is PluginEngineModel =>
       !!model && typeof model === 'object' && typeof model.id === 'string' && !!model.id && typeof model.displayName === 'string'
       && !isPluginEngineModelDisabled(model.id, disabledIds))
-      .map((model) => ({
-        ...model,
-        ...(Array.isArray(model.efforts) ? { efforts: model.efforts.filter(isPluginEngineEffort) } : {}),
-      }));
+      .map(({ speeds: rawSpeeds, ...model }) => {
+        const speeds = normalizeModelSpeeds(rawSpeeds);
+        return {
+          ...model,
+          ...(Array.isArray(model.efforts) ? { efforts: model.efforts.filter(isPluginEngineEffort) } : {}),
+          ...(speeds ? { speeds } : {}),
+        };
+      });
     const permissionModes = Array.isArray(view.permissionModes)
       ? view.permissionModes.filter((mode): mode is PluginEnginePermissionMode =>
         !!mode && typeof mode === 'object' && isPluginEnginePermissionModeId(mode.id) && typeof mode.displayName === 'string')
@@ -352,6 +359,11 @@ export function isPureHostRoutedPluginEngine(
   if (engine.accounts || engine.standaloneProvider) return false;
   if (engine.models.length > 0 || (engine.disabledModels?.length ?? 0) > 0) return false;
   return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
+}
+
+export function offersOriginalSessions(engine: PluginEngineView): boolean {
+  return !engine.accountProviderOf && !engine.suspended && engine.availability.state !== 'unavailable'
+    && !isPureHostRoutedPluginEngine(engine);
 }
 
 export function isByokRelayOnlyPluginEngine(
@@ -571,7 +583,7 @@ export function resolveHostRoutedPluginHarnessEfforts(
 
 const HOST_ROUTED_PLUGIN_AGENT_ORDER: readonly AgentKind[] = ['codex', 'pi', 'claude-code'];
 
-function stripHostRoutedModelPrefix(modelId: string, hostProviderId: string, isXai: boolean): string {
+export function stripHostRoutedModelPrefix(modelId: string, hostProviderId: string, isXai: boolean): string {
   const trimmed = modelId.trim();
   if (isXai) {
     if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
@@ -744,4 +756,11 @@ export function resolveHostRoutedPluginProviderModel(
     }
   }
   return null;
+}
+
+export function inheritedSessionSpeed(
+  agentKind: string | null | undefined,
+  fastMode: boolean | 'ultrafast' | undefined,
+): { fastMode?: boolean | 'ultrafast'; carriedFastMode?: boolean | 'ultrafast' } {
+  return agentKind === 'acp' ? { carriedFastMode: fastMode } : { fastMode };
 }

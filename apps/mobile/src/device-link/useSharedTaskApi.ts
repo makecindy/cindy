@@ -12,6 +12,7 @@ import {
   mobileAgentNetSharedTaskTransportPolicy,
   requestMobileAgentNetSharedTask,
 } from './agentNetSharing';
+import { endSharedTaskAccess } from './remoteAccessTargets';
 
 export function useSharedTaskApi() {
   const { apiFetch, accountGeneration, deviceId } = useAuth();
@@ -44,6 +45,11 @@ export function useSharedTaskApi() {
       transportPolicy: MOBILE_VISUAL_MOCK_ENABLED
         ? undefined
         : mobileAgentNetSharedTaskTransportPolicy,
+      async leave(sharedTaskId: string) {
+        const left = await api.leave(sharedTaskId);
+        endSharedTaskAccess(sharedTaskId);
+        return left;
+      },
       async join(invitation: string, displayName: string) {
         return await joinMobileAgentNetSharedTask(invitation, displayName, context) ?? api.join(invitation, displayName);
       },

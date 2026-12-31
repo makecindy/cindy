@@ -1665,17 +1665,21 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
 });
 
 describe('security boundary lock failure diagnostics', () => {
-  async function writeHeldStrictLock(lock: string, options: { stale: boolean }): Promise<string> {
+  async function writeHeldStrictLock(
+    lock: string,
+    options: { stale: boolean; pid?: number; processStartIdentity?: string },
+  ): Promise<string> {
     const identity = await __testing.getProcessIdentity(process.pid);
     if (!identity) throw new Error('current process identity unavailable in test');
+    const recordedIdentity = options.processStartIdentity ?? identity.key;
     __testing.setProcessIdentityProbeOverride(async () => ({ status: 'found', identity }));
     await fsp.writeFile(
       lock,
       JSON.stringify({
-        pid: process.pid,
+        pid: options.pid ?? process.pid,
         startedAt: 1,
         nonce: '00000000-0000-4000-8000-000000000002',
-        processStartIdentity: identity.key,
+        processStartIdentity: recordedIdentity,
         state: 'held',
       }),
       'utf8',
@@ -1684,7 +1688,7 @@ describe('security boundary lock failure diagnostics', () => {
       const old = new Date(Date.now() - 60_000);
       await fsp.utimes(lock, old, old);
     }
-    return identity.key;
+    return recordedIdentity;
   }
 
   it('reports owner-active-stale-heartbeat when the live owner stopped refreshing its lock', async () => {
@@ -1731,6 +1735,98 @@ describe('security boundary lock failure diagnostics', () => {
       reason: 'busy',
       code: 'owner-liveness-unverified',
     });
+  });
+
+  it('reclaims a stale lock after kill(0) throws EPERM when process identity proves PID reuse', async () => {
+    const lock = path.join(dir, 'strict-eperm-reused-pid');
+    const holderPid = process.pid + 9_999;
+    await writeHeldStrictLock(lock, {
+      stale: true,
+      pid: holderPid,
+      processStartIdentity: 'start-ms:1700000000000',
+    });
+    const originalKill = process.kill;
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (pid === holderPid && signal === 0) {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return originalKill.call(process, pid, signal as never);
+    }) as typeof process.kill);
+    __testing.setProcessIdentityProbeOverride(async (pid) => {
+      if (pid === holderPid) {
+        return {
+          status: 'found',
+          identity: { key: 'start-ms:1700009999000', startedAtMs: 1700009999000 },
+        };
+      }
+      return {
+        status: 'found',
+        identity: { key: `start-ms:${Date.now()}`, startedAtMs: Date.now() },
+      };
+    });
+    try {
+      const status = await withCrossProcessLock(
+        lock,
+        { label: 'diag-eperm-reused', waitMs: 200 },
+        async (s) => s,
+      );
+      expect(status).toEqual({ held: true });
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    {
+      label: 'same live process identity',
+      probe: {
+        status: 'found' as const,
+        identity: { key: 'start-ms:1700000000000', startedAtMs: 1700000000000 },
+      },
+      expectedCode: 'owner-active-stale-heartbeat',
+    },
+    {
+      label: 'unavailable process identity probe',
+      probe: { status: 'unavailable' as const },
+      expectedCode: 'owner-liveness-unverified',
+    },
+  ])('keeps a stale lock fail-closed after kill(0) throws EPERM with $label', async ({ probe, expectedCode }) => {
+    const lock = path.join(dir, `strict-eperm-${expectedCode}`);
+    const holderPid = process.pid + 9_998;
+    await writeHeldStrictLock(lock, {
+      stale: true,
+      pid: holderPid,
+      processStartIdentity: 'start-ms:1700000000000',
+    });
+    const originalKill = process.kill;
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (pid === holderPid && signal === 0) {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return originalKill.call(process, pid, signal as never);
+    }) as typeof process.kill);
+    __testing.setProcessIdentityProbeOverride(async (pid) => {
+      if (pid === holderPid) return probe;
+      return {
+        status: 'found',
+        identity: { key: `start-ms:${Date.now()}`, startedAtMs: Date.now() },
+      };
+    });
+    try {
+      const onFailure = vi.fn();
+      const status = await withCrossProcessLock(
+        lock,
+        { label: 'diag-eperm-fail-closed', waitMs: 80, onFailure },
+        async (s) => s,
+      );
+      expect(status).toEqual({ held: false, reason: 'busy' });
+      expect(onFailure).toHaveBeenCalledExactlyOnceWith({
+        reason: 'busy',
+        code: expectedCode,
+      });
+    } finally {
+      killSpy.mockRestore();
+    }
   });
 
   it('reports lock-record-invalid for a malformed lock record', async () => {

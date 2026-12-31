@@ -556,3 +556,120 @@ describe.each([false, true])('remote model access, shared guest=%s', (guest) => 
     } finally { host.dispose(); }
   });
 });
+
+describe('resolveSharedProviderId quota-aware selection', () => {
+  const quotaError = (id: string) =>
+    Object.assign(new Error(`[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] ${id}`), {
+      code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED',
+    });
+
+  it.each([false, true])('skips exhausted unrelated and fallback providers during unpinned selection (runtimeAxes=%s)', (withAxes) => {
+    const views = [view('exhausted-other', ['haiku']), view('exhausted-opus', ['opus']), view('healthy-opus', ['opus'])];
+    const exhausted = new Set(['exhausted-other', 'exhausted-opus']);
+    const assertQuota = vi.fn((id: string) => {
+      if (exhausted.has(id)) throw quotaError(id);
+    });
+    const baseContext = {
+      ...(withAxes ? { runtimeAxes: { effort: null, fastMode: false } } : {}),
+      quotaAllows: (id: string) => !exhausted.has(id),
+      assertQuota,
+    };
+
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, baseContext)).toBe('healthy-opus');
+    expect(assertQuota).not.toHaveBeenCalled();
+
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'sonnet', null, baseContext)).toBeNull();
+    expect(assertQuota).not.toHaveBeenCalled();
+
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'haiku', null, baseContext))
+      .toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-other');
+
+    assertQuota.mockClear();
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'opus', 'exhausted-opus', baseContext))
+      .toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-opus');
+
+    assertQuota.mockClear();
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'opus', 'missing-provider', baseContext)).toBeNull();
+    expect(assertQuota).not.toHaveBeenCalled();
+  });
+
+  it('reports quota denial instead of falling back to a disabled model copy on another provider', () => {
+    const disabledCopy = (id: string) => ({
+      ...view(id, []),
+      models: {
+        'claude-code': [{ id: 'opus', name: 'opus', efforts: [], defaultEffort: null, disabled: true }],
+      },
+    }) as unknown as ProviderView;
+    const views = [view('exhausted-opus', ['opus']), disabledCopy('disabled-opus')];
+    const assertQuota = vi.fn((id: string) => {
+      if (id === 'exhausted-opus') throw quotaError(id);
+    });
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, {
+      quotaAllows: (id) => id !== 'exhausted-opus',
+      assertQuota,
+    })).toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-opus');
+
+    assertQuota.mockClear();
+    const disabledOnly = [disabledCopy('exhausted-opus'), disabledCopy('healthy-disabled')];
+    expect(() => resolveSharedProviderId(disabledOnly, () => true, 'claude-code', 'opus', null, {
+      quotaAllows: (id) => id !== 'exhausted-opus',
+      assertQuota,
+    })).toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-opus');
+  });
+
+  it('still fails closed when the preferred provider has an unreadable owner limit', () => {
+    const views = [view('broken-opus', ['opus']), view('healthy-opus', ['opus'])];
+    const quotaAllows = (id: string) => {
+      if (id === 'broken-opus') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, {
+      quotaAllows,
+      assertQuota: () => {},
+    })).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+  });
+
+  it('does not invoke isAllowed for an explicit provider absent from views', () => {
+    const isAllowed = vi.fn(() => {
+      throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+    });
+    expect(resolveSharedProviderId([view('spark', ['opus'])], isAllowed, 'claude-code', 'opus', 'missing-provider')).toBeNull();
+    expect(isAllowed).not.toHaveBeenCalled();
+  });
+
+  it('skips runtime-incompatible fallback providers to find a compatible provider with quota', () => {
+    const withFast = (id: string, supportsFastMode = false) => ({
+      ...view(id, []),
+      models: {
+        'claude-code': [{ id: 'opus', name: 'opus', efforts: [], defaultEffort: null, supportsFastMode }],
+      },
+    }) as unknown as ProviderView;
+    const views = [withFast('exhausted-fast', true), withFast('healthy-no-fast'), withFast('healthy-fast', true)];
+    const assertQuota = vi.fn((id: string) => {
+      if (id === 'exhausted-fast') throw quotaError(id);
+    });
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, {
+      runtimeAxes: { effort: null, fastMode: true },
+      quotaAllows: (id) => id !== 'exhausted-fast',
+      assertQuota,
+    })).toBe('healthy-fast');
+    expect(assertQuota).not.toHaveBeenCalled();
+
+    expect(() => resolveSharedProviderId(views.slice(0, 2), () => true, 'claude-code', 'opus', null, {
+      runtimeAxes: { effort: null, fastMode: true },
+      quotaAllows: (id) => id !== 'exhausted-fast',
+      assertQuota,
+    })).toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-fast');
+
+    expect(() => resolveSharedProviderId([withFast('healthy-no-fast')], () => true, 'claude-code', 'opus', null, {
+      runtimeAxes: { effort: null, fastMode: true },
+      quotaAllows: () => true,
+      assertQuota,
+    })).toThrow('Fast setting');
+  });
+});

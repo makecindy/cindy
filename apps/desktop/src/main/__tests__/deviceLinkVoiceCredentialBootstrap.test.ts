@@ -8,8 +8,10 @@ import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
   DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
   DL_SUBSCRIBE_CHANNEL,
+  isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL,
   isProviderSharePeer,
   isScopedPeer,
   isSharedTaskPeer,
@@ -34,6 +36,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
 import { requiresSessionLink } from '../device-link/linkRecovery';
 import { createSubscriptionReplayScheduler } from '../device-link/subscriptionReplayScheduler';
+import { logicalPoolShare } from '../device-link/agentNetPoolTarget';
 import {
   createResponsivenessTracker,
   isDeviceResponsivenessProbeEligible,
@@ -143,10 +146,11 @@ function providerRecoveryHarness() {
   const context = createContext({
     client, routedClient: { connectionFor, onScopedConnectionStatus: (cb: typeof scopedStatus) => { scopedStatus = cb; } },
     presenceAvailableByDevice: presence, presenceOnlineByDevice: online,
-    isProviderSharePeer, isScopedPeer: (id: string) => isProviderSharePeer(id) || isSharedTaskPeer(id),
+    isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL, isProviderSharePeer, isScopedPeer: (id: string) => isProviderSharePeer(id) || isSharedTaskPeer(id),
     parseProviderSharePeer, parseSharedTaskPeer, shortDeviceRef, isDeviceResponsivenessProbeEligible,
     isProviderShareHostProbeEligible,
     findReceivedShareForExecution: (shareId: string) => activeShares.get(shareId) ?? null,
+    logicalPoolShare,
     providerShareDirectTargetActive: (target: string) => activeDirectTargets.has(target),
     revokedByRemote: revoked, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: disabled }),
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
@@ -402,7 +406,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
   });
   const noOp = () => {};
   const context = createContext({
-    client, ports: {}, subscriptions: registry, isProviderSharePeer, isSharedTaskPeer,
+    client, ports: {}, subscriptions: registry, isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL, isProviderSharePeer, isSharedTaskPeer,
     viewPackagesEnabled: () => false,
     cancelLinkAcceptRetry: noOp, readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
     isControllerRevoked: () => false, resolveControllerName: (_peer: string, name: string) => name,
@@ -419,7 +423,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     disabledLinkOpenRejectAt: new Map<string, number>(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
-    DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
     CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
     CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
     CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1: deviceLink.CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
@@ -561,7 +565,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     if (sameStream) sharedHostStreams.set(peer, { streamId: 'accepted-stream', epoch: 1 });
     acceptedRegistration.runInNewContext({
       client: { onPeerStreamAccepted: (callback: typeof callbacks[number]) => callbacks.push(callback) },
-      isProviderSharePeer,
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL, isProviderSharePeer,
       parseSharedTaskPeer,
       shortDeviceRef,
       replayActiveSubscriptions,
@@ -604,7 +608,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
     });
     Object.assign(a.context, {
-      isScopedPeer, revokedByRemote: new Set<string>(),
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, isScopedPeer, revokedByRemote: new Set<string>(),
       activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
       sharedTaskTopics, assertNotStandby: () => {}, assertRemoteControlTargetEnabled: () => {},
       assertRemoteControlTargetEnabledAfterReopen: () => {},

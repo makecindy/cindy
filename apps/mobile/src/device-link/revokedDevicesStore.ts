@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { endRevokedDeviceAccess } from './remoteAccessTargets';
 
 const revoked = new Set<string>();
 const revocationTokens = new Map<string, object>();
@@ -12,7 +13,10 @@ function emit(): void {
 
 export const revokedDevicesStore = {
   markRevoked(deviceId: string): void {
-    if (deviceId) revocationTokens.set(deviceId, {});
+    if (deviceId) {
+      revocationTokens.set(deviceId, {});
+      endRevokedDeviceAccess(deviceId);
+    }
     if (!deviceId || revoked.has(deviceId)) return;
     revoked.add(deviceId);
     emit();

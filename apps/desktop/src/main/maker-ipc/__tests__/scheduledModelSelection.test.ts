@@ -1,3 +1,4 @@
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { describe, expect, it, vi } from 'vitest';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -1340,20 +1341,23 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       }
       return undefined;
     });
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       engineName: 'Antigravity',
     }));
-    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       engineName: 'Remote Antigravity',
     }));
     const updateScheduledPreference = vi.fn(async (
       _sessionId: string,
       patch: Record<string, unknown> | null,
       expectedBaseline?: string | null,
+      _repicked?: boolean,
     ) => {
       if (expectedBaseline !== undefined && row.scheduledModelBaseline !== expectedBaseline) return false;
       if (patch === null) {
@@ -1654,6 +1658,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         effectiveModelId: 'gemini-4-neon',
         effectiveProviderId: AGY,
       });
+      expect(h.updateScheduledPreference.mock.lastCall?.[3]).toBe(false);
       expect(h.assertModelRouteUsable).not.toHaveBeenCalled();
       expect(h.persistSessionFields).not.toHaveBeenCalled();
       expect(h.runtimeSetModel).not.toHaveBeenCalled();
@@ -1679,6 +1684,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         effectiveModelId: 'gemini-4-pro',
         effectiveProviderId: AGY,
       });
+      expect(h.updateScheduledPreference.mock.lastCall?.[3]).toBe(true);
       expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
         model: 'gemini-4-pro',
         effort: 'medium',
@@ -1690,7 +1696,14 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       ).rejects.toThrow('cannot switch to another engine or model source');
       await expect(
         h.handleSetModel(h.id, 'gemini-4-pro', AGY, undefined, { effort: 'medium', fastMode: true }, { source: 'user' }),
-      ).rejects.toThrow('Fast is unavailable for plugin engines');
+      ).resolves.toMatchObject({ persistedRoute: true });
+      expect(h.admitPluginEngineTarget).toHaveBeenLastCalledWith(expect.objectContaining({ fastMode: true }));
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({ model: 'gemini-4-pro', fastMode: true });
+      h.admitPluginEngineTarget.mockImplementationOnce(() => { throw new Error('speed not offered'); });
+      await expect(
+        h.handleSetModel(h.id, 'gemini-4-pro', AGY, undefined, { effort: 'medium', fastMode: 'ultrafast' }, { source: 'user' }),
+      ).rejects.toThrow('speed not offered');
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({ fastMode: true });
 
       h.updateScheduledPreference.mockResolvedValueOnce(false);
       await expect(
@@ -1728,6 +1741,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         providerId: AGY,
         model: 'gemini-4-pro',
         effort: 'high',
+        carriedFastMode: false,
       });
       expect(h.admitPluginEngineTarget).not.toHaveBeenCalled();
       expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({

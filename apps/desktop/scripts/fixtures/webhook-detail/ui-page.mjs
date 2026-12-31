@@ -6,7 +6,7 @@ export default {
     'src/renderer/contexts/AuthContext': 'export const useOptionalDataOwnerGeneration = () => 0;',
     'src/renderer/hooks/useCCSessions': 'export const useCCSessions = () => ({ sessions: [] });',
     'src/renderer/features/scheduler/hooks/useSessionReferences': 'export const useSessionReferences = () => new Map();',
-    'src/renderer/features/scheduler/hooks/useRuns': 'export const useRuns = id => ({ runs: window.__webhookFixtureRuns, runsScheduleId: id, hasLoaded: true, error: null });',
+    'src/renderer/features/scheduler/hooks/useRuns': 'export const useRuns = id => ({ runs: window.__webhookFixtureRuns, runsItemKey: `local:${id}`, hasLoaded: true, error: null });',
     'src/renderer/lib/sessionAttentionStore': 'export const clearSessionAttentionMany = () => {};',
     'src/renderer/lib/sessionService': 'export const resolveReferences = async () => [];',
     'src/renderer/lib/errorDiagnosisPrompt': { partial: 'export const buildErrorDiagnosisPrompt = () => ""; export const prefillErrorDiagnosisDraft = () => {};' },
@@ -77,6 +77,11 @@ export default {
       return;
     }
     if (ui.case === 'pr-polling') {
+      const bars = page.getByRole('group', { name: await ui.t('scheduler.runs.sparkbarAria') }).getByRole('button');
+      await bars.nth(1).waitFor();
+      if (ui.role !== 'before' && await bars.evaluateAll(nodes =>
+        nodes.some(node => getComputedStyle(node).backgroundColor === 'rgba(0, 0, 0, 0)')
+      )) throw new Error('Skipped runs must have a visible background');
       const group = page.getByRole('button').filter({ hasText: await ui.t('scheduler.runs.expandSkippedGroup') });
       await group.waitFor();
       const summary = await group.innerText();

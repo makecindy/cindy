@@ -512,9 +512,17 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+    opts?: { threadTs?: string; turn?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
+  }
+
+  beginOutboundTurn(userId: string, sourceMessageId?: string): string {
+    return outbound.beginRoundAnchor(userId, sourceMessageId);
+  }
+
+  endOutboundTurn(token: string): void {
+    outbound.endRoundAnchor(token);
   }
 
   resolveGroupTopicReplyAnchor(
@@ -939,6 +947,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   getBotAppId(): string | null {
     return wsClient.getCurrentBotAppId();
+  }
+
+  getQuestionAccountKey(): string | undefined {
+    return outbound.getBoundQuestionAccountKey();
   }
 
   setLifecycleAnnouncement(enabled: boolean): boolean {

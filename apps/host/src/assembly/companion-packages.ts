@@ -14,6 +14,7 @@ const result = (at: string): Record<string, Shape> => ({
   [`${at}.checks[]`]: { entryId: 'required', status: 'required', message: 'optional', progress: 'optional' },
   [`${at}.checks[].progress`]: { saved: 'required', total: 'required' },
 });
+const source: Shape = { id: 'required', kind: 'required', name: 'required' };
 const copy: Shape = { name: 'required', description: 'required', welcome: 'required', bubble: 'required', capabilities: 'required',
   skills: 'required', knowledge: 'required', remembers: 'required', routines: 'required', tools: 'required', itemNames: 'required' };
 const lists = (at: string): Record<string, Shape> => ({
@@ -27,9 +28,23 @@ const lists = (at: string): Record<string, Shape> => ({
 export const companionPackagesFamily = {
   family: 'companion-packages',
   ports: { companionPackages: 'lazy' },
-  replyChannels: ['companion-packages:invite', 'companion-packages:list', 'companion-packages:status'],
+  replyChannels: ['companion-import:grok-bot-guide', 'companion-import:import-grok-bot-text', 'companion-import:pick-grok-bot-file',
+    'companion-import:preview', 'companion-import:sources', 'companion-import:start', 'companion-import:status', 'companion-packages:invite', 'companion-packages:list', 'companion-packages:status'],
   replyScope: ctx => captureCompanionProfileReplyScope(ctx.companionProfile),
   resultFields: {
+    'companion-import:grok-bot-guide': { result: { installed: 'required', canOpenApp: 'required', prompt: 'required' } },
+    'companion-import:import-grok-bot-text': { 'result[]': source },
+    'companion-import:pick-grok-bot-file': { 'result[]': source },
+    'companion-import:preview': {
+      result: { id: 'required', source: 'required', name: 'required', avatarImageBase64: 'optional', entries: 'required',
+        selectionRanges: 'optional', selectionChunks: 'optional' },
+      'result.source': source,
+      'result.entries[]': { id: 'required', category: 'required', name: 'required', description: 'optional', selected: 'required',
+        enabled: 'optional', dependsOn: 'optional', exclusiveWith: 'optional', issues: 'optional', platform: 'optional', owner: 'optional' },
+    },
+    'companion-import:sources': { 'result[]': source },
+    'companion-import:start': result('result'),
+    'companion-import:status': result('result'),
     'companion-packages:invite': result('result'),
     'companion-packages:list': {
       'result[]': { packageId: 'required', packageVersion: 'required', packageHash: 'required', ...copy, avatar: 'required',

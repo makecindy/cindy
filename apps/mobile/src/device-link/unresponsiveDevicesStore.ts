@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { DeviceLinkError, isAwaitingPeerAckError, type DeviceLinkErrorCode } from '@cindy/device-link';
+import { DeviceLinkError, isAwaitingPeerAckError, parseSharedTaskPeer, type DeviceLinkErrorCode } from '@cindy/device-link';
 import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
@@ -87,6 +87,7 @@ export function expediteDeviceResponsivenessProbe(
 }
 
 export const DEVICE_RESPONSIVENESS_PROBE_CHANNEL = 'local-db:sessions:list';
+const SHARED_TASK_PROBE_CHANNEL = 'local-db:sessions:get';
 
 export function buildDeviceResponsivenessProbeArgs(): unknown[] {
   return [1, 'all', { includePinned: false }];
@@ -223,7 +224,14 @@ export const BREAKER_NEUTRAL_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
   'device-link:voice:transcribe',
 ]);
 
-export function classifyDeviceSendSuccess(channel: string, wasProbe = false): BreakerSettleOutcome {
+export function classifyDeviceSendSuccess(
+  channel: string,
+  wasProbe = false,
+  reply?: { deviceId: string; servedOnOpenLink: boolean },
+): BreakerSettleOutcome {
+  if (wasProbe && reply && parseSharedTaskPeer(reply.deviceId)?.role === 'host') {
+    return channel === SHARED_TASK_PROBE_CHANNEL && reply.servedOnOpenLink ? 'responded' : 'inconclusive';
+  }
   if (wasProbe && channel !== DEVICE_RESPONSIVENESS_PROBE_CHANNEL) return 'inconclusive';
   return BREAKER_NEUTRAL_INVOKE_CHANNELS.has(channel) ? 'inconclusive' : 'responded';
 }

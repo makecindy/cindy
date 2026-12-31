@@ -46,6 +46,13 @@ export class CardActionPendingTracker {
 
   constructor(private readonly deps: CardActionPendingTrackerDeps) {}
 
+  hasPendingForGhost(ghostId: string): boolean {
+    for (const entry of this.byCall.values()) {
+      if (entry.ghostId === ghostId && isGhostCardPendingLocking(entry.record)) return true;
+    }
+    return false;
+  }
+
   isLocked(callId: string): boolean {
     const entry = this.byCall.get(callId);
     return !!entry?.record.label && isGhostCardPendingLocking(entry.record);

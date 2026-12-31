@@ -274,6 +274,7 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
     interactionKind: activity.interactionKind,
     attention: activity.attention,
     ...(lastActivityAtMs !== undefined ? { lastActivityAtMs } : {}),
+    ...(activity.isTurnRunning === false ? { isTurnRunning: false } : {}),
   };
 }
 
@@ -306,5 +307,6 @@ function activitySignature(payload: SessionActivityPayload): string {
     payload.interactionKind ?? '',
     payload.attention === true ? '1' : '0',
     payload.lastActivityAtMs ?? '',
+    payload.isTurnRunning === false ? 'idle' : '',
   ].join('\u0000');
 }
