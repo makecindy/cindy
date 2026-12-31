@@ -56,6 +56,68 @@ function listItemIndentPrefix(itemRaw: string): string {
   return " ".repeat(leadCols + markerCols + consumeCols);
 }
 
+type ContainerFrame =
+  | { kind: "blockquote" }
+  | { kind: "list"; indent: string };
+
+function consumeListPrefix(rest: string, indentCols: number): string | null {
+  let col = 0;
+  let i = 0;
+  while (i < rest.length && col < indentCols) {
+    const ch = rest[i];
+    if (ch === " ") {
+      col += 1;
+      i += 1;
+    } else if (ch === "\t") {
+      const nextCol = col + (4 - (col % 4));
+      i += 1;
+      if (nextCol > indentCols) {
+        return " ".repeat(nextCol - indentCols) + rest.slice(i);
+      }
+      col = nextCol;
+    } else {
+      break;
+    }
+  }
+  if (col >= indentCols) {
+    return rest.slice(i);
+  }
+  const markerMatch = rest.match(/^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/);
+  if (markerMatch) {
+    return rest.slice(markerMatch[0].length);
+  }
+  return null;
+}
+
+function resolveFenceContainerPrefix(
+  sourceLine: string,
+  frames: readonly ContainerFrame[],
+): string {
+  let rest = sourceLine;
+  let prefix = "";
+  for (const frame of frames) {
+    if (frame.kind === "blockquote") {
+      const match = rest.match(/^ {0,3}>([ \t]?)/);
+      if (!match) break;
+      const after = rest.slice(match[0].length);
+      if (match[1] === "\t") {
+        const gtCol = match[0].length - 1;
+        const tabCols = 4 - (gtCol % 4);
+        rest = " ".repeat(Math.max(0, tabCols - 1)) + after;
+      } else {
+        rest = after;
+      }
+      prefix += "> ";
+    } else {
+      const next = consumeListPrefix(rest, frame.indent.length);
+      if (next === null) break;
+      rest = next;
+      prefix += frame.indent;
+    }
+  }
+  return prefix;
+}
+
 export function lexMarkdownStructure(normalized: string): LexedMarkdownStructure {
   const lines = normalized.split("\n");
   const defRealTags = new WeakMap<object, string>();
@@ -78,10 +140,11 @@ export function lexMarkdownStructure(normalized: string): LexedMarkdownStructure
   const walkBlockTokens = (
     list: readonly Token[],
     startLine: number,
-    containerPrefix: string,
+    frames: readonly ContainerFrame[],
   ): void => {
     let line = startLine;
-    for (const token of list) {
+    for (let i = 0; i < list.length; i += 1) {
+      const token = list[i];
       const raw = token.raw ?? "";
       const nl = countNewlines(raw);
       const endLine = line + countNewlines(raw.replace(/\n+$/, ""));
@@ -92,7 +155,11 @@ export function lexMarkdownStructure(normalized: string): LexedMarkdownStructure
           for (let lineIdx = line; lineIdx <= endLine && lineIdx < lines.length; lineIdx += 1) {
             fencedLines.add(lineIdx);
           }
-          lastFenced = { raw, rawEndLine: line + nl, prefix: containerPrefix };
+          lastFenced = {
+            raw,
+            rawEndLine: line + nl,
+            prefix: resolveFenceContainerPrefix(lines[line] ?? "", frames),
+          };
         }
       } else if (token.type === "def") {
         const defToken = token as Tokens.Def;
@@ -110,26 +177,43 @@ export function lexMarkdownStructure(normalized: string): LexedMarkdownStructure
       } else if (token.type === "blockquote") {
         const blockquoteToken = token as Tokens.Blockquote;
         if (blockquoteToken.tokens?.length) {
-          walkBlockTokens(blockquoteToken.tokens, line, `${containerPrefix}> `);
+          walkBlockTokens(blockquoteToken.tokens, line, [...frames, { kind: "blockquote" }]);
         }
       } else if (token.type === "list") {
         const listToken = token as Tokens.List;
         let itemLine = line;
-        for (const item of listToken.items) {
+        for (let itemIdx = 0; itemIdx < listToken.items.length; itemIdx += 1) {
+          const item = listToken.items[itemIdx];
           const itemRaw = item.raw ?? "";
           if (item.tokens?.length) {
             const indentPrefix = listItemIndentPrefix(itemRaw);
-            walkBlockTokens(item.tokens, itemLine, `${containerPrefix}${indentPrefix}`);
+            walkBlockTokens(item.tokens, itemLine, [
+              ...frames,
+              { kind: "list", indent: indentPrefix },
+            ]);
           }
-          itemLine += countNewlines(itemRaw);
+          const nextItemRaw =
+            itemIdx + 1 < listToken.items.length ? (listToken.items[itemIdx + 1].raw ?? "") : "";
+          const itemMissingNewline =
+            itemIdx + 1 < listToken.items.length
+            && itemRaw.length > 0
+            && !itemRaw.endsWith("\n")
+            && !nextItemRaw.startsWith("\n");
+          itemLine += countNewlines(itemRaw) + (itemMissingNewline ? 1 : 0);
         }
       }
 
-      line += nl;
+      const nextRaw = i + 1 < list.length ? (list[i + 1].raw ?? "") : "";
+      const missingSeparatorNewline =
+        i + 1 < list.length
+        && raw.length > 0
+        && !raw.endsWith("\n")
+        && !nextRaw.startsWith("\n");
+      line += nl + (missingSeparatorNewline ? 1 : 0);
     }
   };
 
-  walkBlockTokens(tokens, 0, "");
+  walkBlockTokens(tokens, 0, []);
 
   const chunks: LexedMarkdownChunk[] = [];
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {

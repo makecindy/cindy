@@ -1670,4 +1670,101 @@ describe("formatConversationShareMarkdown", () => {
     expect(editedMd).toContain("Floor: 10GB");
     expect(editedMd).toContain("Latency: 37ms");
   });
+
+  it("filters blockquoted images followed by a trailing unclosed fence and closes the fence outside the blockquote", () => {
+    const signedUrl = "https://e.com/a.png?token=demo-tok";
+    const followUp = { clientId: "next-msg", kind: "user" as const, body: "Follow up" };
+
+    for (const [openFence, closeFence] of [
+      ["```js", "```"],
+      ["```", "```"],
+      ["~~~", "~~~"],
+    ] as const) {
+      const markdown = formatConversationShareMarkdown(
+        [
+          {
+            clientId: `bq-eof-${openFence}`,
+            kind: "assistant",
+            body: `> ![a](${signedUrl})\n${openFence}`,
+          },
+          followUp,
+        ],
+        { title: "BqFence", userLabel: "You", assistantLabel: "Cindy" },
+      );
+
+      expect(markdown).toContain(`> [a]\n${openFence}\n${closeFence}`);
+      expect(markdown).not.toContain("demo-tok");
+      expect(markdown).not.toContain(`\n> ${closeFence}`);
+      const headings = marked
+        .lexer(markdown)
+        .filter((token): token is Tokens.Heading => token.type === "heading")
+        .map((token) => `${token.depth}:${token.text}`);
+      expect(headings).toEqual(["1:BqFence", "2:Cindy", "2:You"]);
+    }
+
+    const withBodyMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "bq-ctrl-body",
+          kind: "assistant",
+          body: `> ![a](${signedUrl})\n\`\`\`js\nconst x = 1;`,
+        },
+        followUp,
+      ],
+      { title: "BqCtrlBody", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(withBodyMd).toContain("> [a]\n```js\nconst x = 1;\n```");
+    expect(withBodyMd).not.toContain("demo-tok");
+    expect(withBodyMd).not.toContain("\n> ```");
+
+    const withTrailingNewlineMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "bq-ctrl-nl",
+          kind: "assistant",
+          body: `> ![a](${signedUrl})\n\`\`\`js\n`,
+        },
+        followUp,
+      ],
+      { title: "BqCtrlNl", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(withTrailingNewlineMd).toContain("> [a]\n```js\n```");
+    expect(withTrailingNewlineMd).not.toContain("demo-tok");
+    expect(withTrailingNewlineMd).not.toContain("\n> ```");
+    expect(closeUnclosedCodeFences(`> ![a](${signedUrl})\n\`\`\`js\n`)).toBe(
+      `> ![a](${signedUrl})\n\`\`\`js\n\`\`\``,
+    );
+
+    const insideQuoteMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "bq-ctrl-inside",
+          kind: "assistant",
+          body: "> ```js\n> const x = 1;",
+        },
+        followUp,
+      ],
+      { title: "BqCtrlInside", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(insideQuoteMd).toContain("> ```js\n> const x = 1;\n> ```");
+
+    const insideQuoteAfterImageMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "bq-ctrl-inside-after-img",
+          kind: "assistant",
+          body: `> ![a](${signedUrl})\n>\n> \`\`\`js`,
+        },
+        followUp,
+      ],
+      { title: "BqCtrlInsideImg", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(insideQuoteAfterImageMd).toContain("> [a]\n>\n> ```js\n> ```");
+    expect(insideQuoteAfterImageMd).not.toContain("demo-tok");
+    const insideHeadings = marked
+      .lexer(insideQuoteAfterImageMd)
+      .filter((token): token is Tokens.Heading => token.type === "heading")
+      .map((token) => `${token.depth}:${token.text}`);
+    expect(insideHeadings).toEqual(["1:BqCtrlInsideImg", "2:Cindy", "2:You"]);
+  });
 });
