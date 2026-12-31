@@ -24,6 +24,12 @@ const LINE_ANCHOR_SUFFIX_RE =
 
 export type MarkdownLocalKind = 'image' | 'model' | 'text' | 'directory';
 
+interface MarkdownDocumentFallback {
+  href: string;
+  fragment: string;
+  knownPath: string | null;
+}
+
 export type MarkdownTarget =
   | { kind: 'external'; href: string }
   | { kind: 'anchor'; id: string; href: string }
@@ -36,12 +42,13 @@ export type MarkdownTarget =
       localKind: MarkdownLocalKind;
       line?: number;
       column?: number;
+      fragment?: string;
     }
   | {
       kind: 'local-candidate';
       href: string;
       originalHref: string;
-      documentHref?: string;
+      documentFallbacks?: MarkdownDocumentFallback[];
       localKind: MarkdownLocalKind;
       line?: number;
       column?: number;
@@ -252,12 +259,18 @@ export function classifyMarkdownLinkTarget(
   const lineInfo = splitLocalLineSuffix(raw, !managedFile);
   const localHref = lineInfo.href;
   if (allowDocumentFragment && !managedFile && lineInfo.line === undefined) {
-    const hash = raw.indexOf('#');
-    const documentHref = hash > 0 && hash < raw.length - 1 ? raw.slice(0, hash) : '';
-    if (documentHref && detectRenderable(documentHref).kind === 'markdown') {
-      const hasDirectory = /[\\/]|%2f|%5c/i.test(documentHref);
-      const target = classifyLocalCandidate(raw, raw, 'text', hasDirectory ? undefined : files);
-      return target.kind === 'local-candidate' ? { ...target, documentHref } : target;
+    const documentFallbacks: MarkdownDocumentFallback[] = [];
+    for (let hash = raw.lastIndexOf('#', raw.length - 2); hash > 0; hash = raw.lastIndexOf('#', hash - 1)) {
+      const href = raw.slice(0, hash);
+      if (detectRenderable(href).kind !== 'markdown') continue;
+      documentFallbacks.push({
+        href,
+        fragment: decodeAnchorId(raw.slice(hash + 1)),
+        knownPath: resolveKnownLocalFileHref(href.replaceAll('#', '%23'), files),
+      });
+    }
+    if (documentFallbacks.length) {
+      return { kind: 'local-candidate', href: raw, originalHref: raw, localKind: 'text', documentFallbacks };
     }
   }
   const localKind = toMarkdownLocalKind(classifyMarkdownHref(localHref));

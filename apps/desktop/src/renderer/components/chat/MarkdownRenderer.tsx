@@ -132,6 +132,7 @@ import { LOCAL_FILE_ORIGIN, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin'
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
+import { detectRenderable } from '@/lib/textPreview';
 import { isRemoteFileOrigin, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import {
   fetchChatFileWithToasts,
@@ -1106,9 +1107,26 @@ function isResolvedForTarget(
   );
 }
 
+type LocalCandidate = Extract<MarkdownTarget, { kind: 'local-candidate' }>;
+type TextPreviewFile = { path: string; name: string; line?: number; fragment?: string };
+
+function* localLinkLookups(
+  target: LocalCandidate,
+): Generator<string, { result: SmartResolveResult; fragment?: string }, SmartResolveResult> {
+  let result = yield target.href;
+  if (result.status !== 'none') return { result };
+  for (const { href, fragment, knownPath } of target.documentFallbacks ?? []) {
+    if (knownPath) return { result: { status: 'unique', absPath: knownPath, kind: 'file' }, fragment };
+    result = yield href;
+    if (result.status === 'unique' && result.kind !== 'directory') return { result, fragment };
+  }
+  return { result };
+}
+
 function resolvedLocalFromResult(
-  target: Extract<MarkdownTarget, { kind: 'local-candidate' }>,
+  target: LocalCandidate,
   result: SmartResolveResult,
+  fragment?: string,
 ): Extract<MarkdownTarget, { kind: 'resolved-local' }> | null {
   if (result.status !== 'unique') return null;
   return {
@@ -1121,7 +1139,19 @@ function resolvedLocalFromResult(
         : localKindFromAbsPath(result.absPath, target.localKind),
     ...(target.line !== undefined ? { line: target.line } : {}),
     ...(target.column !== undefined ? { column: target.column } : {}),
+    ...(fragment && detectRenderable(result.absPath).kind === 'markdown' ? { fragment } : {}),
   };
+}
+
+function cachedLocalLink(target: LocalCandidate, workingDir: string) {
+  const lookups = localLinkLookups(target);
+  let step = lookups.next();
+  while (!step.done) {
+    const cached = peekResolveLocalPathSmart(step.value, workingDir);
+    if (!cached) return { pendingHref: step.value };
+    step = lookups.next(cached);
+  }
+  return { resolved: resolvedLocalFromResult(target, step.value.result, step.value.fragment) };
 }
 
 function useResolvedMarkdownTarget(
@@ -1151,12 +1181,17 @@ function useResolvedMarkdownTarget(
     });
   }, [remoteAbsPath, remoteOrigin, workingDir]);
 
-  const lookupHref =
-    target.kind === 'local-candidate' && target.documentHref && !isStreaming && !remoteOrigin &&
-    peekResolveLocalPathSmart(target.href, workingDir)?.status === 'none'
-      ? target.documentHref
-      : target.href;
-  const resolveFromCache = useCallback((): MarkdownTarget | null => {
+  const [localResolution, setLocalResolution] = useState<{
+    target: MarkdownTarget;
+    workingDir: string;
+    resolved: ReturnType<typeof resolvedLocalFromResult>;
+  } | null>(null);
+  const localLink = !isStreaming && !remoteOrigin && target.kind === 'local-candidate'
+    ? localResolution?.target === target && localResolution.workingDir === workingDir
+      ? localResolution
+      : cachedLocalLink(target, workingDir)
+    : null;
+  const resolveFromCache = (): MarkdownTarget | null => {
     if (isStreaming || target.kind !== 'local-candidate') return null;
     const candidate = target;
     if (remoteOrigin) {
@@ -1172,26 +1207,37 @@ function useResolvedMarkdownTarget(
         kind: decision.kind,
       });
     }
-    const cached = peekResolveLocalPathSmart(lookupHref, workingDir);
-    return cached ? resolvedLocalFromResult(candidate, cached) : null;
-  }, [isStreaming, target, workingDir, remoteOrigin, remoteAbsPath, remoteHomePath, lookupHref]);
+    return localLink?.resolved ?? null;
+  };
 
   useEffect(() => {
     if (isStreaming || target.kind !== 'local-candidate') return;
+    if (!remoteOrigin) return;
+    if (!remoteAbsPath || peekRemotePathVerdict(remoteOrigin, workingDir, remoteAbsPath)) return;
+    void verifyRemotePathCached(remoteOrigin, workingDir, remoteAbsPath);
+  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, cacheGen]);
+
+  useEffect(() => {
+    if (isStreaming || remoteOrigin || target.kind !== 'local-candidate') return;
     let cancelled = false;
-    if (remoteOrigin) {
-      if (!remoteAbsPath || peekRemotePathVerdict(remoteOrigin, workingDir, remoteAbsPath)) return;
-      void verifyRemotePathCached(remoteOrigin, workingDir, remoteAbsPath);
-      return;
-    }
-    if (peekResolveLocalPathSmart(lookupHref, workingDir)) return;
-    void resolveLocalPathSmartCached(lookupHref, workingDir).then(() => {
-      if (!cancelled) setCacheGen((n) => n + 1);
-    });
-    return () => {
-      cancelled = true;
+    const resolve = async () => {
+      const lookups = localLinkLookups(target);
+      let step = lookups.next();
+      while (!step.done) {
+        const result = peekResolveLocalPathSmart(step.value, workingDir)
+          ?? await resolveLocalPathSmartCached(step.value, workingDir);
+        if (cancelled) return;
+        step = lookups.next(result);
+      }
+      setLocalResolution({
+        target,
+        workingDir,
+        resolved: resolvedLocalFromResult(target, step.value.result, step.value.fragment),
+      });
     };
-  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, resolveFromCache, cacheGen, lookupHref]);
+    void resolve();
+    return () => { cancelled = true; };
+  }, [isStreaming, remoteOrigin, target, workingDir]);
 
   const resolved = resolveFromCache();
   if (remoteOrigin && disableFileSidebar && resolved?.kind === 'resolved-local' && resolved.localKind === 'directory') {
@@ -1209,7 +1255,7 @@ async function activateResolvedLocalTarget(
     disableFileSidebar?: boolean;
   },
   setLightboxSrc: (src: string) => void,
-  setTextLightboxFile: (file: { path: string; name: string; line?: number } | null) => void,
+  setTextLightboxFile: (file: TextPreviewFile | null) => void,
   setModelLightboxPath: (absPath: string | null) => void,
 ): Promise<void> {
   const remoteOrigin = isRemoteFileOrigin(ctx.origin) ? ctx.origin : null;
@@ -1262,6 +1308,7 @@ async function activateResolvedLocalTarget(
     path: target.absPath,
     name: basename(target.absPath),
     ...(target.line !== undefined ? { line: target.line } : {}),
+    ...(target.fragment !== undefined ? { fragment: target.fragment } : {}),
   });
 }
 
@@ -1288,7 +1335,7 @@ function useReportPreviewOpen(open: boolean, report?: PreviewOpenReport): void {
 
 function useInlineFilePreviews(sessionId?: string, onPreviewOpenChange?: PreviewOpenReport) {
   const [image, setImage] = useState<string | null>(null);
-  const [file, setFile] = useState<{ path: string; name: string; line?: number } | null>(null);
+  const [file, setFile] = useState<TextPreviewFile | null>(null);
   const [model, setModel] = useState<string | null>(null);
   useReportPreviewOpen(Boolean(image || file || model), onPreviewOpenChange);
   const previews = <>
@@ -1396,7 +1443,7 @@ function MarkdownTargetLink({
   isStreaming: boolean;
   localFileRefs?: readonly KnownLocalFileRef[];
   setLightboxSrc: (src: string) => void;
-  setTextLightboxFile: (file: { path: string; name: string; line?: number } | null) => void;
+  setTextLightboxFile: (file: TextPreviewFile | null) => void;
   setModelLightboxPath: (absPath: string | null) => void;
   anchorProps: Record<string, unknown>;
   allowPrivilegedLinks: boolean;
@@ -1431,6 +1478,7 @@ function MarkdownTargetLink({
     } else if (target.kind === 'local-candidate' && !uncheckedBarePath) {
       try {
         let result: SmartResolveResult;
+        let fragment: string | undefined;
         if (isRemoteFileOrigin(fileCtx.origin)) {
           const homeResult = isHomePath(target.href)
             ? await resolveRemoteHomePath(fileCtx.origin, workingDir, target.href)
@@ -1456,16 +1504,18 @@ function MarkdownTargetLink({
             kind: verdict === 'unknown' ? homeResult?.kind ?? 'file' : verdict === 'directory' ? 'directory' : 'file',
           };
         } else {
-          result = await resolveLocalPathSmart(target.href, workingDir, { refresh: true });
-          if (result.status === 'none' && target.documentHref) {
-            result = await resolveLocalPathSmart(target.documentHref, workingDir, { refresh: true });
+          const lookups = localLinkLookups(target);
+          let step = lookups.next();
+          while (!step.done) {
+            step = lookups.next(await resolveLocalPathSmart(step.value, workingDir, { refresh: true }));
           }
+          ({ result, fragment } = step.value);
         }
         if (result.status === 'multiple') {
           toast.error(t('chat.markdownRenderer.duplicateFiles', { count: result.candidates.length }));
           return;
         }
-        const resolved = resolvedLocalFromResult(target, result);
+        const resolved = resolvedLocalFromResult(target, result, fragment);
         if (!resolved) {
           toast.error(t('chat.markdownRenderer.fileUnavailable'));
           return;
@@ -1635,7 +1685,7 @@ function InlineCodeWithTarget({
   isStreaming: boolean;
   props: Record<string, unknown>;
   setLightboxSrc: (src: string) => void;
-  setTextLightboxFile: (file: { path: string; name: string; line?: number } | null) => void;
+  setTextLightboxFile: (file: TextPreviewFile | null) => void;
   setModelLightboxPath: (absPath: string | null) => void;
   sessionId?: string;
 }) {
@@ -1994,11 +2044,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
     [remoteMediaOriginProp, currentSessionId, sessionFileCtx],
   );
   const resolveMediaInWorkspace = Boolean(currentSessionId) && allowPrivilegedLinks && sessionFileCtx.localConfirmed === true;
-  const [textLightboxFile, setLocalTextLightboxFile] = useState<{
-    path: string;
-    name: string;
-    line?: number;
-  } | null>(null);
+  const [textLightboxFile, setLocalTextLightboxFile] = useState<TextPreviewFile | null>(null);
   const previewHost = useFilePreviewLightbox();
   const sharedPreviewHost = currentSessionId && currentSessionId === sessionFileCtx.sessionId
     && sessionFileCtx.localConfirmed && sessionFileCtx.origin.kind === 'local'
@@ -2012,7 +2058,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
     if (file && sharedPreviewHost && toWorkdirRel(workingDir ?? '', file.path)) {
       sharedPreviewHost.open({
         kind: 'document', sessionId: currentSessionId, filePath: file.path,
-        fileName: file.name, initialLine: file.line, file: sessionFileCtxRef.current,
+        fileName: file.name, initialLine: file.line, initialFragment: file.fragment, file: sessionFileCtxRef.current,
       });
     } else {
       setLocalTextLightboxFile(file);
@@ -2428,6 +2474,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
           filePath={textLightboxFile.path}
           fileName={textLightboxFile.name}
           initialLine={textLightboxFile.line}
+          initialFragment={textLightboxFile.fragment}
           onClose={() => setLocalTextLightboxFile(null)}
         />
       )}
