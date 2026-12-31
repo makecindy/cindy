@@ -610,8 +610,28 @@ describe('durable chat history', () => {
     for (const id of ids) await f.react(cache, id);
     const shown = await cache.snapshot('room');
     expect(shown.messages.map(m => m.reactions?.[0]?.count)).toEqual([1, 1, 1]);
-    expect(f.routes().filter(route => route.includes('/messages?'))).toEqual([]);
-    expect(f.routes().filter(route => route.endsWith('/snapshot'))).toHaveLength(1);
+    expect(f.routes()).toEqual(['/conversations/room/snapshot']);
+  });
+
+  it('keeps a message that arrives on the server while piled up reactions are refreshed', async () => {
+    const ids = ['9', '8', '7']; const f = reactionFixture(ids); const cache = f.open();
+    await cache.snapshot('room');
+    for (const id of ids) await f.react(cache, id);
+    const behind = cache.cursor('room')!;
+    const respond = f.api.getMockImplementation()!;
+    const ahead = String(Number(behind) + 1);
+    ids.unshift('10');
+    f.api.mockImplementation(async route => {
+      if (route === `/changes?scope=conversation:room&after=${behind}&limit=100`)
+        return { cursor: ahead, changes: [{ type: 'message.created', entityId: '10', data: { message: f.message('10') } }] };
+      const reply = await respond(route);
+      return route.endsWith('/snapshot') ? { ...reply as object, cursor: ahead } : reply;
+    });
+    const shown = await cache.snapshot('room');
+    expect(shown.messages.map(m => m.id)).toEqual(['10', '9', '8', '7']);
+    expect(shown.messages.slice(1).map(m => m.reactions?.[0]?.count)).toEqual([1, 1, 1]);
+    expect(shown.cursor).toBe(ahead);
+    expect((await cache.page('room', new URLSearchParams('limit=100'))).map(m => m.id)).toEqual(['10', '9', '8', '7']);
   });
 
   it('refreshes a pending reaction after the room is released and restored with stale pages', async () => {

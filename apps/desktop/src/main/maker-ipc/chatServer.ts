@@ -1012,8 +1012,9 @@ function createChatServer(
     message: (groupId, messageId) => api<Message>(`/conversations/${groupId}/messages/${messageId}`),
     cachedSnapshot: groupId => {
       const roomCache = history();
-      return !roomCache || personalList.hidden(groupId) || roomCache.metadataStale(groupId)
-        ? undefined : roomCache.committedSnapshot<Snapshot>(groupId);
+      if (!roomCache || personalList.hidden(groupId) || roomCache.metadataStale(groupId)) return undefined;
+      const cached = roomCache.committedSnapshot<Snapshot>(groupId);
+      return cached?.room.kind === 'direct' || notificationBaselines.has(groupId) ? cached : undefined;
     },
     snapshot: async groupId => {
       const version = generation(groupId);

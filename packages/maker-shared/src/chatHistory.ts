@@ -775,7 +775,7 @@ export function createChatHistory(input: {
       const reactions = state.staleReactions ?? [];
       if (reactions.length > MAX_SINGLE_REACTION_REFRESHES) {
         state.metadataDirty = true;
-        state = await ensure(room, false, knownHead);
+        state = await ensure(room, false, knownHead ?? state.cursor);
       } else if (reactions.length) state = await refreshAggregates(room, state, reactions);
       return snapshotView<S>(state);
     }),
