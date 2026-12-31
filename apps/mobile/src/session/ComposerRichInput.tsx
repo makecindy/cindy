@@ -53,7 +53,7 @@ export interface ComposerRichInputHandle {
   applyDocumentAndFocusSelection(document: ComposerDocument, offset: number, options?: { showKeyboardIf: () => boolean; voiceKeyboardRound?: string }): void;
   applyDocumentAndSetSelection(document: ComposerDocument, offset: number, options?: { continuingVoiceEdit: true }): void;
   blur(): void;
-  cancelKeyboardRequest?(): void;
+  dismissKeyboard?(): void;
   focus(options?: { showKeyboard: boolean }): void;
   insertNode(node: ComposerNode): void;
 }
@@ -193,13 +193,21 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     const inject = useCallback((script: string) => {
       webViewRef.current?.injectJavaScript(`try { ${script} } catch (_) {} true;`);
     }, []);
-    const blurEditor = useCallback(() => {
+    const forgetFocus = useCallback(() => {
       pendingFocusRef.current = false;
       pendingKeyboardRef.current = undefined;
       askingKeyboardRef.current = undefined;
       if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
+    }, []);
+    const blurEditor = useCallback(() => {
+      forgetFocus();
       if (readyRef.current) inject('window.cindyComposer.blur();');
-    }, [inject]);
+    }, [forgetFocus, inject]);
+    const dismissKeyboard = useCallback(() => {
+      if (Platform.OS !== 'android') return;
+      forgetFocus();
+      if (readyRef.current) inject('window.cindyComposer.hideKeyboard();');
+    }, [forgetFocus, inject]);
     const cancelKeyboardRequest = useCallback(() => {
       if (pendingKeyboardRef.current || askingKeyboardRef.current) blurEditor();
     }, [blurEditor]);
@@ -391,7 +399,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           applyDocument(value, pending?.() === true, composerCaretPosition(value, offset), pending);
         },
         blur: blurEditor,
-        cancelKeyboardRequest,
+        dismissKeyboard,
         focus: focusEditor,
         insertNode: (node) => {
           if (!readyRef.current) {
@@ -407,7 +415,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         if (typeof forwardedRef === 'function') forwardedRef(null);
         else forwardedRef.current = null;
       };
-    }, [applyDocument, blurEditor, cancelKeyboardRequest, currentGeneration, focusEditor, forwardedRef, inject, rejectSnapshot]);
+    }, [applyDocument, blurEditor, currentGeneration, dismissKeyboard, focusEditor, forwardedRef, inject, rejectSnapshot]);
 
     const persistPastedImage = useCallback(async (
       message: Extract<ComposerWebMessage, { type: 'paste-image' }>,

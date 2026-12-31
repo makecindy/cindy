@@ -251,6 +251,39 @@ describe('mobile composer rich input HTML', () => {
     }
   });
 
+  it.each(['tap', 'focus', 'voice edit', 'dictated text'] as const)('hides the keyboard without giving up the focus until the next %s', next => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    try {
+      const window = frame.contentWindow! as Window & typeof globalThis;
+      const html = buildComposerRichInputHtml({ ...config, platform: 'android' });
+      window.document.documentElement.innerHTML = html;
+      const messages: Array<Record<string, unknown>> = [];
+      Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) } });
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node,
+        ResizeObserver: class { observe() {} },
+        setTimeout: vi.fn(),
+      });
+      const composer = (window as unknown as { cindyComposer: {
+        hideKeyboard(): void; focus(): void; applyDocument(value: object, focus: boolean, caret: object): void;
+      } }).cindyComposer;
+      const root = window.document.getElementById('editor')!;
+      root.tabIndex = 0;
+      root.focus();
+      composer.hideKeyboard();
+      expect(root.inputMode).toBe('none');
+      expect(window.document.activeElement).toBe(root);
+      if (next === 'tap') root.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+      else if (next === 'focus') composer.focus();
+      else composer.applyDocument(textComposerDocument('words'), next === 'voice edit', { nodeIndex: 0, offset: 5 });
+      expect(root.inputMode).toBe(next === 'dictated text' ? 'none' : '');
+      expect(messages.some(message => message.type === 'blur')).toBe(false);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it.each(['android', 'ios'] as const)('deduplicates selection messages without losing edits or background snapshots on %s', (platform) => {
     const html = buildComposerRichInputHtml({ ...config, platform });
     const frame = document.createElement('iframe');

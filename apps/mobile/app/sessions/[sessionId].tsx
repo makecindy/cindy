@@ -4025,13 +4025,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setComposerDraft(next);
     prewarmAgentOnTyping();
   }, [prewarmAgentOnTyping, setComposerDraft]);
-  const cancelComposerKeyboardRequest = useCallback(() => composerInputRef.current?.cancelKeyboardRequest?.(), []);
-  useFocusEffect(useCallback(() => cancelComposerKeyboardRequest, [cancelComposerKeyboardRequest]));
+  const dismissComposerKeyboard = useCallback(() => composerInputRef.current?.dismissKeyboard?.(), []);
+  useFocusEffect(useCallback(() => dismissComposerKeyboard, [dismissComposerKeyboard]));
   const handleHoldToTalkActiveChange = useCallback((active: boolean) => {
-    if (active) cancelComposerKeyboardRequest();
+    if (active) dismissComposerKeyboard();
     holdToTalkActiveRef.current = active;
     if (!active) resumeHomeMoveIfIdle();
-  }, [cancelComposerKeyboardRequest, resumeHomeMoveIfIdle]);
+  }, [dismissComposerKeyboard, resumeHomeMoveIfIdle]);
   const openVoiceOverlayRef = useRef<((options?: OpenTapOverlayOptions) => boolean) | null>(null);
   const voiceOverlayAvailableRef = useRef(false);
   const holdToTalkDraftSnapshotRef = useRef<{
@@ -6849,7 +6849,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || voiceIsProcessing
       || mobileVoiceCallStore.isActiveOrVisible(mobileVoiceCallStore.getState())
     ) return;
-    cancelComposerKeyboardRequest();
+    dismissComposerKeyboard();
     prewarmAgentOnTyping();
     const retryRunSeq = ++voiceRetryRunSeqRef.current;
     failedVoiceRetry.clear();
@@ -7231,6 +7231,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!deviceId) return;
     const retained = failedVoiceRetry.peek();
     if (!retained) return;
+    dismissComposerKeyboard();
     const retryRunSeq = ++voiceRetryRunSeqRef.current;
     const retryAbort = new AbortController();
     voiceRetryAbortRef.current = retryAbort;
@@ -7326,7 +7327,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voiceStopInFlightRef.current = false;
       resumeHomeMoveIfIdle();
     }
-  }, [auth, clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, renderItems, resumeHomeMoveIfIdle, setVoiceState, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
+  }, [auth, clearVoiceSpeakerFiltered, deviceId, dismissComposerKeyboard, failedVoiceRetry, renderItems, resumeHomeMoveIfIdle, setVoiceState, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
 
   const openVoiceSettings = useCallback(() => {
     void Linking.openSettings().catch((err) => {

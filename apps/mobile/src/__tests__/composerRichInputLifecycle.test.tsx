@@ -49,7 +49,7 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
   }
   if (sourceFile === pageSource && ts.isCallExpression(node) && node.expression.getText(sourceFile) === 'useFocusEffect') {
     const callback = node.arguments[0] && ts.isCallExpression(node.arguments[0]) ? node.arguments[0].arguments[0]?.getText(sourceFile) : undefined;
-    if (callback === '() => cancelComposerKeyboardRequest') pageCallbacks.set('visitScreen', `(${callback})`);
+    if (callback === '() => dismissComposerKeyboard') pageCallbacks.set('visitScreen', `(${callback})`);
   }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'send' && sourceFile === pageSource) {
     pageCallbacks.set('send', ts.transpileModule(`(${node.getText(sourceFile)})`, {
@@ -57,11 +57,12 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
     }).outputText);
   }
   if (ts.isVariableDeclaration(node) && (node.name.getText(sourceFile) === 'handleHoldToTalkAction'
-    || ['cancelComposerKeyboardRequest', 'handleHoldToTalkActiveChange', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile)))
+    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile)))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     const callbackName = node.name.getText(sourceFile);
-    pageCallbacks.set(sourceFile === newSessionSource && callbackName === 'handleHoldToTalkAction' ? 'newHoldToTalkAction' : callbackName, ts.transpileModule(`(${callback.getText(sourceFile)})`, {
+    pageCallbacks.set(sourceFile === newSessionSource && callbackName === 'handleHoldToTalkAction' ? 'newHoldToTalkAction'
+      : sourceFile === newSessionSource && callbackName === 'retryFailedVoiceRecording' ? 'newRetryFailedVoiceRecording' : callbackName, ts.transpileModule(`(${callback.getText(sourceFile)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
@@ -178,6 +179,7 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
     setConfig: vi.fn(),
     focus: vi.fn(),
     blur: vi.fn(),
+    hideKeyboard: vi.fn(),
     snapshot: vi.fn((requestId: number) => bridge.onMessage({ nativeEvent: { data: JSON.stringify({
       type: 'snapshot', requestId, documentId: page.id, document: page.document, pendingPaste: false,
     }) } })),
@@ -785,10 +787,10 @@ function voiceSelection(documentId: number, textLength = 5) {
 }
 
 function pageVisit(composerInputRef: { current: ComposerRichInputHandle | null }) {
-  const cancelComposerKeyboardRequest = pageCallback('cancelComposerKeyboardRequest', { composerInputRef });
-  const leave: () => void = pageCallback('visitScreen', { cancelComposerKeyboardRequest })();
+  const dismissComposerKeyboard = pageCallback('dismissComposerKeyboard', { composerInputRef });
+  const leave: () => void = pageCallback('visitScreen', { dismissComposerKeyboard })();
   const voice: (active: boolean) => void = pageCallback('handleHoldToTalkActiveChange', {
-    cancelComposerKeyboardRequest, holdToTalkActiveRef: { current: false }, resumeHomeMoveIfIdle: () => {},
+    dismissComposerKeyboard, holdToTalkActiveRef: { current: false }, resumeHomeMoveIfIdle: () => {},
   });
   return { leave, voice };
 }
@@ -1095,6 +1097,40 @@ it.each(['waiting', 'refused', 'shown'] as const)('takes the focus back when the
   appState('background');
   expect(page.blur).toHaveBeenCalledTimes(keyboard === 'shown' ? 0 : 1);
   bridge.showKeyboard.mockResolvedValue(true);
+});
+
+it.each(['voice', 'left'] as const)('puts an open keyboard away and keeps the editor focused after %s', reason => {
+  Platform.OS = 'android';
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  act(() => ref.current!.focus({ showKeyboard: true }));
+  send(voiceSelection(page.id));
+  if (reason === 'voice') pageVisit(ref).voice(true);
+  else pageVisit(ref).leave();
+  expect(page.hideKeyboard).toHaveBeenCalledOnce();
+  expect(page.blur).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('puts the keyboard away for a voice retry only when there is a recording to retry (%s)', async retained => {
+  const dismissComposerKeyboard = vi.fn();
+  const idle = () => ({ current: false });
+  await pageCallback('retryFailedVoiceRecording', {
+    dismissComposerKeyboard, failedVoiceRetry: { peek: () => retained ? {} : null },
+    voicePermissionRequestInFlightRef: idle(), voiceStartupInFlightRef: idle(), voiceStopInFlightRef: idle(), voiceRecordingActiveRef: idle(),
+    voiceState: 'error', voiceIsProcessing: false, mobileVoiceCallStore: { getState: () => ({}), isActiveOrVisible: () => false },
+    deviceId: 'phone', voiceRetryRunSeqRef: { current: 0 }, voiceRetryAbortRef: { current: null }, voiceCaretPlacementSeqRef: { current: 0 },
+    AbortController, setVoiceCaretPlacementPending: vi.fn(), setVoiceError: vi.fn(), clearVoiceSpeakerFiltered: vi.fn(), setVoiceState: vi.fn(),
+    createMobileCindyVoiceCredential: () => { throw new Error('offline'); }, formatRemoteError: () => 'offline', resumeHomeMoveIfIdle: vi.fn(),
+  })();
+  expect(dismissComposerKeyboard).toHaveBeenCalledTimes(retained ? 1 : 0);
+});
+
+it('leaves the iOS editor alone when a voice recording takes over', () => {
+  Platform.OS = 'ios';
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  pageVisit(ref).voice(true);
+  expect(page.hideKeyboard).not.toHaveBeenCalled();
 });
 
 it('keeps an ordinary focus that waits for the editor while the app is away', () => {
