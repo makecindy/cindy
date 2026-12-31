@@ -153,7 +153,7 @@ describe("ConversationShareSvg", () => {
   );
 
   it.each([true, false])(
-    "budgets standalone and extra emoji skin-tone modifiers without over-shrinking valid pairs (Intl.Segmenter: %s)",
+    "budgets and wraps standalone and extra emoji skin-tone modifiers without over-shrinking valid pairs (Intl.Segmenter: %s)",
     (native) => {
       if (!native) {
         vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
@@ -162,14 +162,61 @@ describe("ConversationShareSvg", () => {
         expect(conservativeArialGlyphWidthEm("👍🏽")).toBe(1);
         expect(conservativeArialGlyphWidthEm("👍🏽🏽")).toBe(2);
         expect(conservativeArialGlyphWidthEm("😀🏽")).toBe(2);
+        expect(conservativeArialGlyphWidthEm("👩🏻‍🤝‍👨🏽")).toBe(1);
         expect(conservativeArialGlyphWidthEm("🏻🏼🏽🏾🏿")).toBe(5);
         expect(conservativeArialGlyphWidthEm(" 🏻🏼🏽🏾🏿")).toBeCloseTo(5.33);
         const swatch = "🏻🏼🏽🏾🏿";
-        const body = `${swatch} `.repeat(5);
-        expect(wrapSvgText(body, 263, 15)).toEqual([
-          `${swatch} ${swatch} ${swatch}`,
-          ` ${swatch} ${swatch}`,
+        const solid = swatch.repeat(5);
+        const solidExpected = [
+          swatch.repeat(3) + "🏻🏼",
+          "🏽🏾🏿" + swatch,
+        ];
+        expect(wrapSvgText(solid, 263, 15)).toEqual(solidExpected);
+        const solidRich = layoutConversationShareRichBody(
+          { clientId: "m", kind: "assistant", body: solid },
+          colors,
+          0,
+          0,
+          typeScale.bodyLarge * 17.3,
+        );
+        expect(solidRich.textBlocks.flatMap((block) => block.lines)).toEqual(solidExpected);
+
+        const spaced = `${swatch} `.repeat(5);
+        expect(wrapSvgText(spaced, 263, 15)).toEqual([
+          `${swatch} ${swatch} ${swatch} 🏻`,
+          `🏼🏽🏾🏿 ${swatch}`,
         ]);
+        const spacedRich = layoutConversationShareRichBody(
+          { clientId: "m", kind: "assistant", body: spaced },
+          colors,
+          0,
+          0,
+          typeScale.bodyLarge * 17.3,
+        );
+        expect(spacedRich.textBlocks.flatMap((block) => block.lines)).toEqual([
+          `${swatch} ${swatch} ${swatch} 🏻`,
+          `🏼🏽🏾🏿 ${swatch}`,
+        ]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "preserves both advances for non-flag regional-indicator pairs while keeping real flags at 1em (Intl.Segmenter: %s)",
+    (native) => {
+      if (!native) {
+        vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
+      }
+      try {
+        expect(conservativeArialGlyphWidthEm("🇨🇳")).toBe(1);
+        expect(conservativeArialGlyphWidthEm("🇺🇸")).toBe(1);
+        expect(conservativeArialGlyphWidthEm("🇦🇦")).toBe(2);
+        expect(conservativeArialGlyphWidthEm("🇿🇿")).toBe(2);
+        const body = "🇦🇦".repeat(25);
+        const expected = ["🇦🇦".repeat(8), "🇦🇦".repeat(8), "🇦🇦".repeat(8), "🇦🇦"];
+        expect(wrapSvgText(body, 263, 15)).toEqual(expected);
         const rich = layoutConversationShareRichBody(
           { clientId: "m", kind: "assistant", body },
           colors,
@@ -177,15 +224,22 @@ describe("ConversationShareSvg", () => {
           0,
           typeScale.bodyLarge * 17.3,
         );
-        expect(rich.textBlocks.flatMap((block) => block.lines)).toEqual([
-          `${swatch} ${swatch} ${swatch}`,
-          ` ${swatch} ${swatch}`,
-        ]);
+        expect(rich.textBlocks.flatMap((block) => block.lines)).toEqual(expected);
       } finally {
         vi.unstubAllGlobals();
       }
     },
   );
+
+  it("wraps an oversized unjoined ZWJ chain in plain-text layout without dropping code points", () => {
+    const chain = "😀\u200D".repeat(20) + "😀";
+    const lines = wrapSvgText(chain, 263, 15);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.join("")).toBe(chain);
+    for (const line of lines) {
+      expect(conservativeArialGlyphWidthEm(line) * 15).toBeLessThanOrEqual(263);
+    }
+  });
 
   it.each([true, false])(
     "keeps graphemes intact at both wrap boundaries (Intl.Segmenter: %s)",

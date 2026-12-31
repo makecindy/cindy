@@ -48,6 +48,14 @@ const joinedEmoji = (() => {
   }
 })();
 
+const validFlagEmoji = (() => {
+  try {
+    return new RegExp("^\\p{RGI_Emoji_Flag_Sequence}$", "v");
+  } catch {
+    return undefined;
+  }
+})();
+
 export function conservativeArialGlyphWidthEm(grapheme: string, monospace = false): number {
   if (!grapheme.includes("\u200D")) return componentWidthEm(grapheme, monospace);
   if (joinedEmoji?.test(grapheme)) return 1;
@@ -65,6 +73,10 @@ function componentWidthEm(grapheme: string, monospace: boolean): number {
     const base = grapheme.replace(/\p{Emoji_Modifier}/gu, "");
     const extraModifiers = emojiModifiers.length - (hasModifierBase ? 1 : 0);
     return (base ? componentWidthEm(base, monospace) : 0) + Math.max(0, extraModifiers);
+  }
+  const regionalIndicators = grapheme.match(/[\u{1F1E6}-\u{1F1FF}]/gu);
+  if (regionalIndicators && regionalIndicators.length >= 2) {
+    return validFlagEmoji?.test(grapheme) ? 1 : regionalIndicators.length;
   }
   if (grapheme.length > 1 && /[\p{Mc}\u0E33\u0EB3]/u.test(grapheme)) {
     const spacingMarks = grapheme.normalize("NFD").match(/[\p{Mc}\u0E33\u0EB3]/gu);

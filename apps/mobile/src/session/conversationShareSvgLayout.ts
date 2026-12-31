@@ -566,6 +566,17 @@ function markdownInlineParts(
   return parts;
 }
 
+function* splitOversizedGrapheme(grapheme: string, maxUnits: number): Generator<string> {
+  if (conservativeArialGlyphWidthEm(grapheme) <= maxUnits || !grapheme.includes("\u200D")) {
+    yield grapheme;
+    return;
+  }
+  const parts = grapheme.split(/(\u200D)/);
+  for (let i = 0; i < parts.length; i += 2) {
+    yield parts[i]! + (parts[i + 1] ?? "");
+  }
+}
+
 export function wrapSvgText(
   text: string,
   maxWidth: number,
@@ -582,15 +593,17 @@ export function wrapSvgText(
     let line = "";
     let units = 0;
     const indent = preserveListIndent ? (paragraph.match(/^\u2003+/u)?.[0] ?? "") : "";
-    for (const character of shareTextGraphemes(paragraph)) {
-      const characterUnits = conservativeArialGlyphWidthEm(character);
-      if (line && units + characterUnits > maxUnits) {
-        lines.push(line.trimEnd());
-        line = indent.slice(0, Math.max(0, Math.floor(maxUnits - characterUnits)));
-        units = line.length;
+    for (const grapheme of shareTextGraphemes(paragraph)) {
+      for (const character of splitOversizedGrapheme(grapheme, maxUnits)) {
+        const characterUnits = conservativeArialGlyphWidthEm(character);
+        if (line && units + characterUnits > maxUnits) {
+          lines.push(line.trimEnd());
+          line = indent.slice(0, Math.max(0, Math.floor(maxUnits - characterUnits)));
+          units = line.length;
+        }
+        line += character;
+        units += characterUnits;
       }
-      line += character;
-      units += characterUnits;
     }
     lines.push(line.trimEnd());
   }
