@@ -86,9 +86,9 @@ import { createBotImTransports } from '../../hostCore';
 import { wireIMessageOrchestrator } from '../../imessage/adapter';
 import { buildBotImConnectionChatSource } from '../botImChatSourceCore';
 import type { BotImTransportInstance } from '../botImConnectionCore';
-import { readBotImConnection } from '../botImConnectionStore';
+import { readBotImConnection, removeDelegatedIMessageGroups } from '../botImConnectionStore';
 import { listImChatSettingsForUi, saveImChatSettings } from '../chatSettingsService';
-import { registerBotImChatSourceResolver } from '../chatSources';
+import { registerBotImChatSourceResolver, registerImChatSource, unregisterImChatSource } from '../chatSources';
 import { __testing as storeTesting, imChatSettingsFile, readImChatSettings, writeImChatSettings } from '../chatSettingsStore';
 import { __testing as gateTesting, createPersonalGuestGate, ensureImChatMembersSeeded, imCompanionSettingsKey } from '../guestGate';
 
@@ -346,6 +346,18 @@ describe('which groups count as already open to members', () => {
     expect(h.answered).toEqual([]);
   });
 
+  it('still records a group that only your own bot turned off for the same buddy', async () => {
+    saveConnection('dingtalk', BEFORE);
+    await usedGroup('dingtalk', 'old', BEFORE);
+    const personal = { botId: () => 'ding-personal', connected: () => true };
+    registerImChatSource('dingtalk', personal);
+    closers.push(() => unregisterImChatSource('dingtalk', personal));
+    writeImChatSettings('dingtalk', imCompanionSettingsKey('ding-personal', BUDDY), chat('dingtalk', 'old'), { members: false }, null);
+    await connect('dingtalk');
+    await say('dingtalk', 'old', 'member');
+    expect(h.answered).toEqual(['member']);
+  });
+
   it('never gives one buddy the groups of another', async () => {
     saveConnection('dingtalk', BEFORE, { botId: 'buddy-2' });
     await usedGroup('dingtalk', 'old', BEFORE);
@@ -518,6 +530,36 @@ describe('an iMessage group handed to another buddy', () => {
     await expect(setMembers(false)).rejects.toThrow('not configured');
     await setMembers(false);
     for (const buddy of [BUDDY, OTHER, 'buddy-3']) expect(stored('imessage', 'old', buddy)?.members).toBe(false);
+  });
+
+  it('stays closed after the buddy it was turned off under is deleted', async () => {
+    await handOver([BUDDY]);
+    store(OTHER, false);
+    await removeDelegatedIMessageGroups(OTHER);
+    sqlite.prepare('delete from bot_session_links where bot_id = ?').run(OTHER);
+    sqlite.prepare('delete from bot_profiles where id = ?').run(OTHER);
+    expect(readBotImConnection(CONNECTION)).toMatchObject({ botId: BUDDY, createdAt: BEFORE });
+    expect(readBotImConnection(CONNECTION)).not.toHaveProperty('iMessageGroupRoutes');
+    expect(stored('imessage', 'old', OTHER)?.members).toBe(false);
+
+    await say('imessage', 'old', 'member after the group returned to the main buddy');
+    await addBuddy('buddy-new');
+    routeTo('buddy-new', '0000000000d2');
+    await say('imessage', 'old', 'member after a handover to a new buddy');
+    expect(h.answered).toEqual([]);
+    expect(stored('imessage', 'old')?.members).not.toBe(true);
+    expect(stored('imessage', 'old', 'buddy-new')?.members).not.toBe(true);
+  });
+
+  it('still records the group when only another connection turned it off', async () => {
+    await handOver([BUDDY]);
+    const file = path.join(h.root, 'bot-im-connections.json');
+    const document = JSON.parse(fs.readFileSync(file, 'utf8'));
+    document.connections['0000000000c2'] = { botId: BUDDY, channel: 'imessage', createdAt: BEFORE, botContextId: 'imsg_other' };
+    fs.writeFileSync(file, JSON.stringify(document));
+    store(BUDDY, false, 'imsg_other');
+    await say('imessage', 'old', 'member');
+    expect(h.answered).toEqual(['member']);
   });
 
   it('records the closed group for the main buddy even when its saved groups are full', async () => {

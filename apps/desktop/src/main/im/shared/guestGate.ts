@@ -8,9 +8,8 @@ import {
   IM_CHAT_MEMBER_UNLIMITED,
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
-import type { BotImConnectionRecord } from '../../../shared/botImConnection.js';
 import { createLogger } from '../../logger.js';
-import { listBotImConnections, readBotImConnection } from './botImConnectionStore.js';
+import { listBotImConnections } from './botImConnectionStore.js';
 import { imChatIdOfLane } from './chatLanes.js';
 import { readPersonalChannelChoice } from './personalChannelStore.js';
 import {
@@ -22,6 +21,7 @@ import {
 } from './chatSources.js';
 import {
   imChatMembersAllowed,
+  imChatMembersOffBotIds,
   imChatSettingsFile,
   isImChatMembersSeeded,
   readImChatSettings,
@@ -70,20 +70,26 @@ function dedicatedConnection(channel: ImChatSettingsChannel, botId: string, comp
 function withoutChatsTurnedOff(
   channel: ImChatSettingsChannel,
   botId: string,
-  connection: BotImConnectionRecord,
   companionIds: readonly string[],
   chats: readonly ImChatEntry[],
 ): ImChatEntry[] {
-  const current = readBotImConnection(connection.id) ?? connection;
-  const companions = new Set([
-    connection.botId,
-    current.botId,
-    ...Object.values(current.iMessageGroupRoutes ?? {}).map((route) => route.botId),
+  const connections = listBotImConnections().filter((record) => record.channel === channel);
+  const otherBotIds = [imChatSource(channel)?.botId(), ...connections.map((record) => record.botContextId)]
+    .filter((id): id is string => Boolean(id) && id !== botId);
+  const personalCompanion = channel === 'imessage' ? null : readPersonalChannelChoice(channel).companionBotId;
+  const knownCompanionIds = new Set([
     ...companionIds,
+    ...(personalCompanion ? [personalCompanion] : []),
+    ...connections.flatMap((record) => [
+      record.botId,
+      ...Object.values(record.iMessageGroupRoutes ?? {}).map((route) => route.botId),
+    ]),
   ]);
-  const settingsBotIds = [botId, ...[...companions].map((id) => imCompanionSettingsKey(botId, id))];
-  return chats.filter(({ chatId }) =>
-    settingsBotIds.every((id) => readImChatSettings(channel, id, chatId)?.members !== false));
+  const otherBotKeys = new Set(otherBotIds.flatMap((id) =>
+    [...knownCompanionIds].map((companionId) => imCompanionSettingsKey(id, companionId))));
+  const turnedOffIn = imChatMembersOffBotIds(channel);
+  return chats.filter(({ chatId }) => !turnedOffIn.get(chatId)?.some((key) =>
+    key === botId || (key.startsWith('companion.') && !otherBotKeys.has(key))));
 }
 
 export function ensureImChatMembersSeeded(
@@ -113,7 +119,7 @@ export function ensureImChatMembersSeeded(
     if (companionId && dedicatedConnection(channel, botId, companionId)?.id !== connection?.id) {
       throw new Error('IM_CONNECTION_CHANGED');
     }
-    const chats = connection ? withoutChatsTurnedOff(channel, botId, connection, companionIds, found) : found;
+    const chats = connection ? withoutChatsTurnedOff(channel, botId, companionIds, found) : found;
     if (!companionId) unsavedSeeds.set(key, chats);
     seedImChatMembers(channel, settingsBotId, chats.map(({ chatId, name }) => ({ chatId, name })), undefined, assertWriter);
     unsavedSeeds.delete(key);

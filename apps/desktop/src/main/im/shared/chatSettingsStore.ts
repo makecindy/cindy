@@ -195,6 +195,16 @@ export function listImChatSettings(
   return Object.entries(groups).map(([chatId, settings]) => ({ chatId, settings: copyEntry(settings) }));
 }
 
+export function imChatMembersOffBotIds(channel: ImChatSettingsChannel, rootPath?: string): Map<string, string[]> {
+  const offByChat = new Map<string, string[]>();
+  for (const [botId, bot] of Object.entries(readDocumentStrict(channel, rootPath).bots)) {
+    for (const [chatId, settings] of Object.entries(bot.groups)) {
+      if (settings.members === false) offByChat.set(chatId, [...offByChat.get(chatId) ?? [], botId]);
+    }
+  }
+  return offByChat;
+}
+
 export function isImChatMembersSeeded(channel: ImChatSettingsChannel, botId: string, rootPath?: string): boolean {
   if (!BOT_ID_RE.test(botId)) return false;
   return readDocument(channel, rootPath).bots[botId]?.seeded === true;
