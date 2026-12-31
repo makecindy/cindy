@@ -131,9 +131,9 @@ const controls = {
   onMarkRead: vi.fn(), onArchive: vi.fn(), onTogglePin: vi.fn(), onShowOptions: vi.fn(),
   registry: createSwipeRowRegistry(),
 };
-function render(id = 'row') {
+function render(id = 'row', children: ReactNode = 'row') {
   act(() => root.render(createElement(SwipeableSessionRow, {
-    ...controls, session: { id, status: 'active' } as RemoteSession, testID: 'swipe', children: 'row',
+    ...controls, session: { id, status: 'active' } as RemoteSession, testID: 'swipe', children,
   })));
 }
 beforeEach(() => {
@@ -193,7 +193,7 @@ describe('classic swipe row lifecycle', () => {
     act(() => {
       for (const listener of runtime.listeners.values()) listener({ value: runtime.release });
     });
-    render();
+    render('row', 'flush-a');
     const label = () => [...host.querySelectorAll('span')].find((el) =>
       el.textContent === (direction === 1 ? 'session.row.markRead' : 'archive'))!.parentElement!;
     expect(Number(label().dataset.opacity)).toBe(1);
@@ -202,7 +202,7 @@ describe('classic swipe row lifecycle', () => {
     act(() => {
       for (const listener of runtime.listeners.values()) listener({ value: runtime.release });
     });
-    render();
+    render('row', 'flush-b');
     expect(Number(label().dataset.opacity)).toBe(0);
   });
 
@@ -267,6 +267,46 @@ describe('classic swipe row lifecycle', () => {
     expect(runtime.holdDisclosure).toHaveBeenCalledExactlyOnceWith(true);
     act(() => runtime.props.onSwipeableWillClose?.('right'));
     expect(runtime.holdRelease).toHaveBeenCalledOnce();
+  });
+
+  it('skips identical re-renders with fresh children elements but still renders content changes', () => {
+    const probe = vi.fn((props: { marker: number }) => createElement('div', null, props.marker));
+    const draw = (session: RemoteSession, marker: number) => act(() => root.render(
+      createElement(SwipeableSessionRow, {
+        ...controls, session, testID: 'swipe',
+        children: createElement(probe, { marker }),
+      }),
+    ));
+    const session = { id: 'memo', status: 'active' } as RemoteSession;
+    draw(session, 1);
+    const mounted = probe.mock.calls.length;
+    expect(mounted).toBeGreaterThan(0);
+    draw(session, 1);
+    expect(probe).toHaveBeenCalledTimes(mounted);
+    draw(session, 2);
+    expect(probe).toHaveBeenCalledTimes(mounted + 1);
+    draw({ ...session, title: 'renamed' } as RemoteSession, 2);
+    expect(probe).toHaveBeenCalledTimes(mounted + 2);
+  });
+
+  it('forwards a changed callback inside nested children elements', () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    let latestOpen: (() => void) | null = null;
+    const Probe = (props: { onOpen: () => void }) => {
+      latestOpen = props.onOpen;
+      return createElement('button', null, 'open');
+    };
+    const draw = (onOpen: () => void) => act(() => root.render(
+      createElement(SwipeableSessionRow, {
+        ...controls, session: { id: 'nested', status: 'active' } as RemoteSession, testID: 'swipe',
+        children: createElement('div', null, createElement('div', null, createElement(Probe, { onOpen }))),
+      }),
+    ));
+    draw(first);
+    expect(latestOpen).toBe(first);
+    draw(second);
+    expect(latestOpen).toBe(second);
   });
 });
 

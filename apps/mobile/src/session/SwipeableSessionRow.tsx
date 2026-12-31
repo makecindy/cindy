@@ -18,6 +18,7 @@ import { fontWeight, iconSize, iconStroke, textStyles, useTheme, useThemedStyles
 import { radius, spacing } from '@/theme/tokens';
 import { useWallpaper } from '@/theme/wallpaper';
 import { usePaneEdgeInset } from './SessionPaneDivider';
+import { swipeRowPropsEqual } from './swipeRowPropsEqual';
 
 const BUTTON_SIZE = 56;
 const BUTTON_GAP = spacing.md;
@@ -117,6 +118,7 @@ function SwipeableSessionRowInner({
   const actionsMounted = mountedActionRowKey === rowKey;
   const { selected } = useWallpaper();
   const rowSurface = selected === 'none' || actionsMounted ? colors.surface : 'transparent';
+  const surfaceStyle = useMemo(() => ({ backgroundColor: rowSurface }), [rowSurface]);
 
   const acquireDisclosureHold = useCallback(() => {
     if (!dragActiveRef.current || disclosureReleaseRef.current || hideRightActions) return;
@@ -348,8 +350,8 @@ function SwipeableSessionRowInner({
     <Swipeable
       ref={methodsRef}
       hitSlop={hitSlop}
-      childrenContainerStyle={{ backgroundColor: rowSurface }}
-      containerStyle={{ backgroundColor: rowSurface }}
+      childrenContainerStyle={surfaceStyle}
+      containerStyle={surfaceStyle}
       onSwipeableClose={handleClose}
       onSwipeableCloseStartDrag={handleOpenStartDrag}
       onSwipeableOpenStartDrag={handleOpenStartDrag}
@@ -756,4 +758,4 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
 });
 
-export const SwipeableSessionRow = memo(SwipeableSessionRowInner);
+export const SwipeableSessionRow = memo(SwipeableSessionRowInner, swipeRowPropsEqual);

@@ -58,6 +58,7 @@ import {
 } from "@/theme";
 import { radius, spacing } from "@/theme/tokens";
 import { usePaneEdgeInset } from './SessionPaneDivider';
+import { swipeRowPropsEqual } from './swipeRowPropsEqual';
 
 const BUTTON_SIZE = 56;
 const BUTTON_GAP = spacing.md;
@@ -1061,4 +1062,4 @@ const makeStyles = (colors: ThemeColors) =>
     },
   });
 
-export const SwipeableSessionRow = memo(SwipeableSessionRowInner);
+export const SwipeableSessionRow = memo(SwipeableSessionRowInner, swipeRowPropsEqual);
