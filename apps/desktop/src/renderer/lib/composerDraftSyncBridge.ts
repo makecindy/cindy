@@ -450,6 +450,12 @@ function toHostAttachmentInput(
   target: DraftSyncTarget,
   prevSignature?: string,
 ): OutboundDraftAttachmentInput | null {
+  if (
+    file.remoteTargetDeviceId &&
+    (target.kind !== 'remote' || file.remoteTargetDeviceId !== target.deviceId)
+  ) {
+    return null;
+  }
   const category = toDraftAttachmentCategory(file.category);
   const annotations = normalizedDraftAttachmentAnnotations(file);
   if (target.kind === 'remote') {
@@ -457,7 +463,7 @@ function toHostAttachmentInput(
     if (isRemoteDraftBaseImageMaterialized(file, target.deviceId)) {
       const hasAnnotations = Boolean(annotations.annotationStrokes?.length);
       const prevHadAnnotations = signatureHasAnnotations(prevSignature);
-      if (!hasAnnotations && !prevHadAnnotations) return null;
+      if (!hasAnnotations && !prevHadAnnotations && prevSignature !== undefined && prevSignature !== '') return null;
       return {
         id: file.id,
         name: file.name,
@@ -1313,13 +1319,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const removedLastAttachment = op === 'removeAttachment' &&
       record.text.trim().length === 0 && hostAttachments.length === 0;
     const hasConvertingImage = [...(legacyImageMigrations.get(key)?.values() ?? [])].some((entry) => !entry.cancelled);
-    const unconfirmedLocalAttachmentIds = remoteDeviceId
-      ? undefined
-      : removedLastAttachment && !hasConvertingImage
+    const unconfirmedLocalAttachmentIds =
+      !remoteDeviceId && removedLastAttachment && !hasConvertingImage
         ? undefined
         : new Set(adapter.getDraftSnapshot(localKey).attachments
             .filter((att) =>
-              !previouslySynced?.has(att.id) &&
+              (!previouslySynced?.has(att.id) || (Boolean(remoteDeviceId) && !previouslySynced.get(att.id)?.signature)) &&
               !hostAttachmentIds.has(att.id) &&
               !pendingRemovedIds?.has(att.id) &&
               !cancelledAddIds?.has(att.id))
@@ -1585,11 +1590,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (!remoteDeviceId && window.electronAPI?.hostClientMode) {
       const key = scopedKey(fromHostDraftSessionKey(event.sessionKey));
       if ((lastRevisionByKey.get(hostRevisionKey(key)) ?? -1) >= event.revision) return;
-      if (event.op === 'clear' && event.clearedAt !== undefined) recordConsumedHostClear(hostRevisionKey(key), event.revision, event.clearedAt);
       if (
         event.op === 'clear' &&
         !canWithdrawProjection(fromHostDraftSessionKey(event.sessionKey), Boolean(preservedComments?.length))
       ) {
+        if (event.clearedAt !== undefined) recordConsumedHostClear(hostRevisionKey(key), event.revision, event.clearedAt);
         retainLocalDraftOverClear(event.sessionKey, event.revision);
         return;
       }
@@ -1597,6 +1602,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (activeImeCompositions.size > 0) {
       deferredIncomingEvents.push({ event, remoteDeviceId, ownerStamp });
       return;
+    }
+    if (remoteDeviceId && event.clearedAt !== undefined && !event.draft) {
+      const eventKey = scopedKey(fromHostDraftSessionKey(event.sessionKey, remoteDeviceId));
+      recordConsumedHostClear(hostRevisionKey(eventKey, remoteDeviceId), event.revision, event.clearedAt);
+    }
+    if (!remoteDeviceId && window.electronAPI?.hostClientMode && event.op === 'clear' && event.clearedAt !== undefined) {
+      const key = scopedKey(fromHostDraftSessionKey(event.sessionKey));
+      recordConsumedHostClear(hostRevisionKey(key), event.revision, event.clearedAt);
     }
     if (event.op === 'clear') {
       applyClearEvent(
@@ -1774,6 +1787,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         return false;
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
+      if (!res.draft && res.clearedAt !== undefined) {
+        recordConsumedHostClear(revKey, res.revision, res.clearedAt);
+      }
       if (res.applied) {
         localClearRevisionByKey.set(
           revKey,
@@ -1822,6 +1838,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     lastRevisionByKey.set(revKey, response.revision);
+    if (response.applied && !response.draft && response.clearedAt !== undefined) {
+      recordConsumedHostClear(revKey, response.revision, response.clearedAt);
+    }
     const confirmedEmpty = !response.draft && plain.trim().length === 0;
     if (!response.applied && !confirmedEmpty &&
         (!response.draft || response.draft.revision < response.revision)) {
@@ -1872,6 +1891,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     lastRevisionByKey.set(revKey, revision);
+    if (target.kind === 'remote' && applied && !draft && clearedAt !== undefined) {
+      recordConsumedHostClear(revKey, revision, clearedAt);
+    }
     const dirty = dirtyRemoteTextByKey.get(key);
     if (target.kind !== 'remote' || pendingRemoteClearsByKey.has(key) || !dirty) return;
     if (draft ? draft.revision !== revision || draft.sessionKey !== target.sessionKey : clearedAt === undefined) return;
@@ -2302,11 +2324,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         applyRecord(parsed.draft, 'hydrate', deviceId);
       } else {
         const knownClear = parsed.clearedAt !== undefined && lastRevisionByKey.has(revKey);
+        const consumedClear = knownClear && isHostClearConsumed(revKey, parsed.clearedAt!);
         if (knownClear) adapter.flushEditor(localKey);
-        if (knownClear && !readLocalDraftText(localKey, key, revKey).pending) {
+        if (knownClear && !consumedClear && !readLocalDraftText(localKey, key, revKey).pending) {
           const removed = pendingRemoteRemovedByKey.get(key);
           const uncertain = uncertainRemoteAddsByKey.get(key);
           applyClearEvent(sessionKey, parsed.revision, deviceId);
+          recordConsumedHostClear(revKey, parsed.revision, parsed.clearedAt!);
           restoreAwaitedRemovals(key, removed, uncertain);
         } else {
           lastRevisionByKey.set(revKey, parsed.revision);

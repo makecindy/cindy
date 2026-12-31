@@ -991,9 +991,9 @@ export function UserMessage({
 
   const handleRewind = useCallback(() => {
     if (!sessionId || !messageClientId) return;
-    rewindSourceProbeRef.current = images ? startRewindSourceProbe(images) : null;
+    rewindSourceProbeRef.current = images ? startRewindSourceProbe(images, undefined, remoteDeviceId) : null;
     setRewindOpen(true);
-  }, [sessionId, messageClientId, images]);
+  }, [sessionId, messageClientId, images, remoteDeviceId]);
 
   const handleRewindCommitted = useCallback(
     (session: Session) => {
@@ -1002,7 +1002,7 @@ export function UserMessage({
       const probe = rewindSourceProbeRef.current;
       rewindSourceProbeRef.current = null;
       const draftImages = probe && probe.images === images ? probe.imagesForDraft() : images;
-      const draftAttachments = buildRewindDraftAttachments({ images: draftImages, files });
+      const draftAttachments = buildRewindDraftAttachments({ images: draftImages, files, remoteDeviceId });
       if (draftText || draftAttachments.length > 0) {
         clearComposerVoiceDictation(sessionId);
         saveComposerDraft(sessionId, {
@@ -1019,7 +1019,7 @@ export function UserMessage({
       });
       makerChatStore.reloadMessages(sessionId, { rewindFromClientId: queuedBatchHeadClientId ?? messageClientId });
     },
-    [sessionId, messageClientId, queuedBatchHeadClientId, draftBody, quoteDraftDocument, images, files],
+    [sessionId, messageClientId, queuedBatchHeadClientId, draftBody, quoteDraftDocument, images, files, remoteDeviceId],
   );
 
   const canRewindTarget =
