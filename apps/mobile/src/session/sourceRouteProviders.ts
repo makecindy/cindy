@@ -598,21 +598,14 @@ export function resolveMobileSourceRouteStoredIdentity(
   };
 }
 
-export function matchingMobileAttachedSourceRouteId(
+export function mobileSourceRouteForModel(
   payload: HostModelGroupsPayload | null | undefined,
-  routeId: string,
-  current: Omit<ModelSource, 'providerId'> & { providerId: string | null | undefined },
-): string | null {
-  if (!current.providerId) return null;
-  const route = payload?.expandedRoutes.find((item) => item.id === routeId);
-  return routeContainsModel(route, { ...current, providerId: current.providerId }) ? routeId : null;
-}
-
-export function implicitMobileSourceRouteSelection(
-  payload: HostModelGroupsPayload | null | undefined,
-  current: { providerId?: string | null; model: string; agentDeviceId?: string | null },
-): { type: 'route'; id: string } | null {
+  current: ModelSource,
+  attachedId: string | null = null,
+): HostExpandedRoute | null {
   if (!payload || !current.providerId) return null;
+  const attached = attachedId ? payload.expandedRoutes.find((route) => route.id === attachedId) : null;
+  if (attached && routeContainsModel(attached, current)) return attached;
   const hiddenParents = new Set(payload.sourceRoutes.filter((route) => route.hidden).map((route) => route.id));
   const listedAlone = new Set(
     payload.sourceRoutes.flatMap((route) =>
@@ -621,16 +614,11 @@ export function implicitMobileSourceRouteSelection(
         .map((source) => `${route.id}\u0000${memberKey(source.agentDeviceId, source.providerId)}`),
     ),
   );
-  const route = payload.expandedRoutes.find((item) =>
+  const member = memberKey(current.agentDeviceId, current.providerId);
+  return payload.expandedRoutes.find((item) =>
     !item.hidden
     && !hiddenParents.has(item.parent.id)
-    && item.candidates.some((candidate) =>
-      !candidate.off
-      && (candidate.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
-      && candidate.providerId === current.providerId
-      && candidate.model === current.model
-      && !listedAlone.has(`${item.parent.id}\u0000${memberKey(candidate.agentDeviceId, candidate.providerId)}`),
-    ),
-  );
-  return route ? { type: 'route', id: route.id } : null;
+    && !listedAlone.has(`${item.parent.id}\u0000${member}`)
+    && routeContainsModel(item, current),
+  ) ?? null;
 }

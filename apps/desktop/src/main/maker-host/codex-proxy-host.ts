@@ -438,7 +438,7 @@ const smartSubagentRoutesByThread = new Map<
 >();
 const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentIdentity>();
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
-type BudgetResponse = { requestId?: string | null; normalized?: true };
+type BudgetResponse = { requestId?: string | null; normalized?: true; usageResetAt?: number };
 type ResponsesAttempt = {
   sessionId: string;
   turnId: string | null;
@@ -554,10 +554,14 @@ function rewriteCodexErrorResponse(
       let resetAtMs = extractUsageLimitRecoveryHint(hint, now, { localTimeZoneTrusted: true })?.resetAtMs;
       const minuteStart = Math.floor(now / 60_000) * 60_000;
       const resetBeforeMinute = extractUsageLimitRecoveryHint(hint, minuteStart - 1, { localTimeZoneTrusted: true })?.resetAtMs;
-      if (resetBeforeMinute === minuteStart && resetAtMs !== minuteStart) {
+      if (resetBeforeMinute === minuteStart) {
         const seconds = error.resets_in_seconds;
         resetAtMs = typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0
           && now + seconds * 1000 < minuteStart + 60_000 ? now + seconds * 1000 : null;
+        const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
+        if (attempt && resetAtMs !== null) {
+          attempt.budgetResponse = { ...attempt.budgetResponse, usageResetAt: resetAtMs };
+        }
       }
       if (typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) && resetAtMs > now) {
         const rewritten = { ...error, resets_at: Math.floor(resetAtMs / 1000) };

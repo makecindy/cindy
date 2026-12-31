@@ -607,6 +607,7 @@ export class ShellSession {
     startedEpochOverride?: number,
     timeoutMs?: number,
     label?: string,
+    onSettled?: () => void,
   ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const startedEpoch = startedEpochOverride ?? (this.opts.backgroundNotificationEpoch?.() ?? 0);
@@ -712,6 +713,7 @@ export class ShellSession {
       job.exitCode = exitCode;
       job.errored = errored;
       job.done = true;
+      onSettled?.();
       if (job.timedOut && workTimeoutMs !== undefined) {
         try {
           fs.appendFileSync(
@@ -764,13 +766,26 @@ export class ShellSession {
     this.emitBackgroundTaskUpdate(job, 'running');
     const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
       || this.opts.backgroundNotificationEpoch() === startedEpoch;
-    const autoNotifyHint = notifyOnExit && stillCurrentEpoch
-      ? ' You will be notified automatically when it finishes; no need to poll or set a timer.'
+    const autoNotifyHint = this.opts.onBackgroundJobExit !== undefined && stillCurrentEpoch
+      ? this.describeExitNotification(job)
       : '';
     return {
       text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.${autoNotifyHint}`,
       isError: false,
     };
+  }
+
+  private describeExitNotification(job: BackgroundJob): string {
+    const others = [...this.jobs.values()].filter(other => other !== job && !other.killed);
+    if (job.notifyOnExit) {
+      return others.some(other => !other.done)
+        ? ' Other background commands are still running, so you will only be notified after all of them finish. If you need this result, check it with BashOutput before ending your turn; do not start it again or poll in a loop.'
+        : ' You will be notified automatically when it finishes; no need to poll or set a timer.';
+    }
+    const unreported = others.some(other => other.notifyOnExit && !other.completedObserved && other.startedEpoch === job.startedEpoch);
+    return unreported
+      ? ' While this keeps running, you will not be notified when other background commands finish. If you need their results, check them with BashOutput before ending your turn; do not poll in a loop.'
+      : '';
   }
 
   private resolveBackgroundWorkTimeoutMs(requestedMs?: number): number | undefined {

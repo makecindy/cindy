@@ -1,8 +1,11 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
   const routes: string[] = [];
-  const create = vi.fn(async (payload: { params: unknown; data: { receive_id: string; content: string } }) => {
+  const create = vi.fn(async (payload: { params: unknown; data: { receive_id: string; msg_type?: string; content: string } }) => {
     routes.push(`chat:${payload.data.receive_id}`);
     return { data: { message_id: 'om_created' } };
   });
@@ -17,7 +20,8 @@ const larkMocks = vi.hoisted(() => {
   const getMessage = vi.fn(async () => ({ data: { items: [] } }));
   const list = vi.fn(async () => ({ code: 0, data: { items: [] } }));
   const request = vi.fn(async () => ({ code: 0 }));
-  return { routes, create, reply, patch, deleteMessage, getMessage, list, request };
+  const createFile = vi.fn(async () => ({ file_key: 'file_key_test' }));
+  return { routes, create, reply, patch, deleteMessage, getMessage, list, request, createFile };
 });
 
 vi.mock('@larksuiteoapi/node-sdk', () => ({
@@ -36,7 +40,7 @@ vi.mock('@larksuiteoapi/node-sdk', () => ({
         messageReaction: { create: vi.fn(), delete: vi.fn() },
         image: { create: vi.fn() },
       },
-      file: { create: vi.fn() },
+      file: { create: larkMocks.createFile },
     };
   },
   WSClient: class {
@@ -375,5 +379,84 @@ describe('feishu group round reply anchors', () => {
     end(b);
 
     expect(routes()).toEqual(['om_a', 'om_b']);
+  });
+
+  it.each([
+    { code: 230011, thrown: false, resend: true },
+    { code: 230011, thrown: true, resend: true },
+    { code: 230110, thrown: false, resend: true },
+    { code: 230110, thrown: true, resend: true },
+    { code: 230050, thrown: false, resend: false },
+    { code: 230110, thrown: false, resend: false, receipt: 'om_uncertain' },
+    { code: 230011, thrown: true, resend: false, status: 503 },
+  ])('falls back a result-only group answer to the original group only on removed question ($code, thrown=$thrown, resend=$resend)', async ({
+    code, thrown, resend, receipt, status,
+  }) => {
+    resultOnly = true;
+    receive('om_a');
+    receive('om_b');
+    const a = begin('om_a');
+    const b = begin('om_b');
+    const handle = await turns.startStreamingText(lane, undefined, a !== undefined ? { turn: a } : undefined);
+    const rejection = { code, data: { message_id: receipt } };
+    if (thrown) larkMocks.reply.mockRejectedValueOnce({ response: { ...(status ? { status } : {}), data: rejection } });
+    else larkMocks.reply.mockResolvedValueOnce(rejection);
+    await handle.finalize('result-only answer a');
+    end(a);
+    await answer(b, 'answer b');
+    end(b);
+
+    expect(larkMocks.reply.mock.calls.map(([payload]) => payload.path.message_id)).toEqual(
+      resend ? ['om_a', 'om_b'] : ['om_a', 'om_a', 'om_b'],
+    );
+    const creates = larkMocks.create.mock.calls.map(([payload]) => payload.data);
+    expect(creates.filter((data) => data.content.includes('result-only answer a')).map((data) => data.receive_id))
+      .toEqual(resend ? ['oc_round'] : []);
+  });
+
+  it('delivers result-only file attachment and card to the original group when the question is recalled', async () => {
+    resultOnly = true;
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-result-only-file-'));
+    const filePath = path.join(tempDir, 'report.txt');
+    fs.writeFileSync(filePath, 'report body', 'utf8');
+    try {
+      receive('om_a');
+      const a = begin('om_a');
+      const handle = await turns.startStreamingText(lane, undefined, a !== undefined ? { turn: a } : undefined);
+      larkMocks.reply.mockRejectedValueOnce({ response: { status: 400, data: { code: 230011 } } });
+      await handle.finalize(`[report.txt](xdt-file://${filePath})\n最终答复`);
+      end(a);
+
+      expect(larkMocks.reply).toHaveBeenCalledTimes(1);
+      expect(larkMocks.reply.mock.calls[0]?.[0]).toMatchObject({ path: { message_id: 'om_a' } });
+      const creates = larkMocks.create.mock.calls.map(([payload]) => payload.data);
+      expect(creates).toHaveLength(2);
+      expect(creates[0]).toMatchObject({ receive_id: 'oc_round', msg_type: 'file' });
+      expect(creates[1]).toMatchObject({ receive_id: 'oc_round', msg_type: 'interactive' });
+      expect(creates[1]?.content).toContain('最终答复');
+      expect(creates[1]?.content).not.toContain(messages.streaming.deliveryFailed);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not retry a result-only file attachment when reply fails with HTTP 503', async () => {
+    resultOnly = true;
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-result-only-503-'));
+    const filePath = path.join(tempDir, 'report.txt');
+    fs.writeFileSync(filePath, 'report body', 'utf8');
+    try {
+      receive('om_a');
+      const a = begin('om_a');
+      const handle = await turns.startStreamingText(lane, undefined, a !== undefined ? { turn: a } : undefined);
+      larkMocks.reply.mockRejectedValueOnce({ response: { status: 503, data: { code: 230011 } } });
+      await handle.finalize(`[report.txt](xdt-file://${filePath})\n最终答复`);
+      end(a);
+
+      expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

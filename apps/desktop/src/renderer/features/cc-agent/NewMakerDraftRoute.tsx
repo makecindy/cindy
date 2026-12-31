@@ -524,6 +524,7 @@ import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalo
 import { useSshCodexDraftSelection } from './useSshCodexDraftSelection';
 import { closeAllTabs as closeRightSidebarTabs } from '@/features/right-sidebar/store';
 import { revealOrcaWorkersTab } from '@/features/right-sidebar/plugins/orca-workers/actions';
+import { setProjectAlias } from '@/lib/projectAliasService';
 import { normalizeProjectKey, projectIdentityKey, projectIdentityKeyForSession } from './lib/projectGrouping';
 import { selectDraftProject } from './lib/projectOrderHold';
 import { requestSidebarProjectRestore } from './lib/sidebarProjectRestore';
@@ -7049,7 +7050,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
       const dataOwnerAtSend = getDataOwnerGeneration();
       const requestedWorkspace = sharedDraft && sharedRequest(sharedDraft, sharedDevice, permissionMode, effectivePlanMode);
       if (sharedDraft && (!requestedWorkspace || activePluginEngine || isDeviceLinkDraft || effectiveRemoteHostId ||
-        effectiveAgentDeviceId || effectiveCollab.enabled || !dataOwnerAtSend.dataOwnerId)) {
+        effectiveAgentDeviceId && (!requestedWorkspace.projectRoot || isScopedPeer(effectiveAgentDeviceId)
+          || isProviderShareAgentDeviceId(effectiveAgentDeviceId) || draft.vendor === 'codex') ||
+        effectiveCollab.enabled || !dataOwnerAtSend.dataOwnerId)) {
         toast.warning(t('deviceShare.unavailable'));
         return false;
       }
@@ -7491,7 +7494,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
 
           let sharedSessionId: string | undefined;
           if (requestedWorkspace && sharedDraft) {
-            if (isRoutedPluginEngine || routeAgentDeviceId || !stillOnSubmittingPage() || !isCurrentDataOwner()) {
+            if (isRoutedPluginEngine || routeAgentDeviceId && (!requestedWorkspace.projectRoot ||
+              isScopedPeer(routeAgentDeviceId) || isProviderShareAgentDeviceId(routeAgentDeviceId) ||
+              persistedAgentKind !== 'cc' && persistedAgentKind !== 'pi') || !stillOnSubmittingPage() || !isCurrentDataOwner()) {
               toast.warning(t('deviceShare.unavailable'));
               return;
             }
@@ -7504,7 +7509,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
             if (!accepted || !stillOnSubmittingPage() || !isCurrentDataOwner()) return;
             sharedSessionId = makeDraftSessionId();
             try {
-              selectedWorkingDir = await prepareSharedDraft(window.electronAPI.deviceShare, requestedWorkspace, sharedSessionId);
+              selectedWorkingDir = await prepareSharedDraft(window.electronAPI.deviceShare, requestedWorkspace, sharedSessionId,
+                async (localDir, remoteDir) => {
+                  if (!isCurrentDataOwner() || !stillOnSubmittingPage()) return;
+                  const label = sharedDraft.deviceName + ' · ' + remoteDir;
+                  const alias = label.length <= 80 ? label : label.slice(0, 30) + '…' + label.slice(-49);
+                  await setProjectAlias(projectIdentityKey('local', localDir, null), alias).catch(() => undefined);
+                });
             } catch {
               if (isCurrentDataOwner()) toast.error(t('deviceShare.unavailable'));
               return;
@@ -10544,7 +10555,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
               applyDraftTarget({ deviceId: null, deviceName: null, workingDir: null, remoteHostId: null, explicitNoProject: true });
             }
             setSelectedShare({ shareId: share.shareId, deviceName: share.deviceName, generation: dataOwnerGeneration,
-              workingDir, useWorktree: share.policy?.worktree === 'required' });
+              workingDir, projectRoot: workingDir, useWorktree: share.policy?.worktree === 'required' });
           }}
           lastUsedAtByDeviceId={deviceLastUsedAt}
           value={effectiveDeviceLinkDeviceId ?? null}

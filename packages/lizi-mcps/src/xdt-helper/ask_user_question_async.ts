@@ -24,7 +24,7 @@ export function registerManageUserQuestionsTool(
   registry.register({
     name: 'manage_user_questions', category: 'cindy',
     description: 'List or withdraw your current task’s unanswered asynchronous questions, including native Codex questions. '
-      + 'Before finishing, review pending questions: keep those whose answers still help; withdraw only questions made obsolete by completed work, new evidence or changed scope. '
+      + 'Review pending questions before finishing and when the user answers one in ordinary chat. Keep questions whose answers still help. Withdraw a question if the user clearly answered it in chat or if completed work, new evidence or changed scope made it obsolete. '
       + 'Execution ending or elapsed time alone does not make a question obsolete. Use the per-question request_ids from the ask receipt, or list to obtain them (including native Codex questions), then withdraw with a short user-facing reason in the user’s language. '
       + 'Withdrawal leaves history, preserves drafts for optional supplemental sending, and never assumes an answer or starts work. Answers already being submitted take priority. Not for permissions, approvals or synchronous questions.',
     inputShape: {
