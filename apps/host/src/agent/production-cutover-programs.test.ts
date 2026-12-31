@@ -17,11 +17,29 @@ import { captureCutoverStartup, openProductionCutover, userProcessTable } from '
 
 const RESTART = { code: 'WRITER_RESTART_REQUIRED' };
 const mac = { skip: process.platform !== 'darwin', timeout: 60_000 };
-const IDLE = 'setInterval(() => {}, 1000)';
+const IDLE = 'setTimeout(() => process.exit(), 120_000)';
+
+const leftovers = new WeakMap<TestContext, { groups: number[]; folders: string[] }>();
+
+function cleanup(t: TestContext) {
+  const known = leftovers.get(t);
+  if (known) return known;
+  const mine = { groups: [] as number[], folders: [] as string[] };
+  leftovers.set(t, mine);
+  t.after(() => {
+    mine.groups.forEach(stopGroup);
+    for (const folder of mine.folders) rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  return mine;
+}
+
+function stopGroup(leader: number) {
+  try { process.kill(-leader, 'SIGKILL'); } catch {}
+}
 
 function temporary(t: TestContext, name: string) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), name)));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  cleanup(t).folders.push(directory);
   return directory;
 }
 
@@ -42,10 +60,9 @@ async function startUnderLaunchd(t: TestContext, file: string, code = IDLE) {
   const [data] = await once(parent.stdout, 'data');
   const pid = Number(String(data));
   assert.ok(pid > 1);
-  const stop = () => { try { process.kill(pid, 'SIGKILL'); } catch {} };
-  t.after(stop);
+  cleanup(t).groups.push(pid);
   await closed;
-  return { pid, stop };
+  return { pid, stop: () => stopGroup(pid) };
 }
 
 async function computer(t: TestContext, prepare?: (profile: string) => void | Promise<void>) {
@@ -215,9 +232,25 @@ test("Cindy's remote service restarted by launchd during the check does not ask 
   // real-wait: another process creates this file
   while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
   const pid = Number(readFileSync(child, 'utf8'));
-  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
   mine.include(pid);
   mine.launchd(launchdRunning(service, started.pid));
+  await mine.finish(startup);
+});
+
+test('an older remote service that was already running before the check does not ask for a restart', mac, async t => {
+  let service = '';
+  const mine = await computer(t, profile => { service = installService(profile, 'remote-desktop-service/state/node'); });
+  const child = join(temporary(t, 'cutover-service-'), 'child');
+  await mine.run(service, `setTimeout(() => {
+    const child = require('node:child_process').spawn(process.execPath, ['-e', '${IDLE}'], { stdio: 'ignore' });
+    require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid));
+  }, 3500); ${IDLE}`);
+  // real-wait: a program counts as already running only when ps shows it started over a second ago
+  await delay(2200);
+  const startup = await mine.begin();
+  // real-wait: another process creates this file
+  while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
+  mine.include(Number(readFileSync(child, 'utf8')));
   await mine.finish(startup);
 });
 
@@ -253,7 +286,6 @@ test("another Cindy program started by the remote service is still refused", mac
   // real-wait: another process creates this file
   while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
   const pid = Number(readFileSync(child, 'utf8'));
-  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
   mine.include(pid);
   mine.launchd(launchdRunning(service, started.pid));
   await assert.rejects(mine.finish(startup), RESTART);
@@ -300,7 +332,7 @@ test('a child of an old Cindy that is still writing the profile is refused', mac
   const started = lstatSync(settings, { bigint: true }).mtimeNs;
   const startup = await mine.begin();
   const writer = await mine.run(program(temporary(t, 'cutover-writer-'), 'bin/agent'),
-    `setInterval(() => require('node:fs').writeFileSync(${JSON.stringify(settings)}, String(Date.now())), 20)`);
+    `setInterval(() => require('node:fs').writeFileSync(${JSON.stringify(settings)}, String(Date.now())), 20); ${IDLE}`);
   // real-wait: another process writes this file
   while (lstatSync(settings, { bigint: true }).mtimeNs === started) await delay(20);
   try { await assert.rejects(mine.finish(startup), RESTART); }
