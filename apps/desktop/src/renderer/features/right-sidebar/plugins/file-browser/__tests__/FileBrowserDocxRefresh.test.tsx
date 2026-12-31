@@ -152,7 +152,7 @@ function waitForHeading(text: string) {
   return waitFor(() => expect(screen.getByRole('heading', { name: text })).toBeTruthy());
 }
 
-async function resolveInAct<T>(deferredValue: Deferred<T>, value: T) {
+async function resolveInAct<T>(deferredValue: Deferred<T>, value: NoInfer<T>) {
   await act(async () => {
     deferredValue.resolve(value);
     await Promise.resolve();

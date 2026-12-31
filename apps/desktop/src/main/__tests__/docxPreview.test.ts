@@ -1467,6 +1467,172 @@ describe('readDocxPreview', () => {
     expect(data.numberingIncomplete).toBeFalsy();
   });
 
+  it.each([
+    ['decimal', '&#55;'],
+    ['hex', '&#x37;'],
+    ['zero-padded hex', '&#x0037;'],
+  ])('decodes %s character references in numbering start values', async (_name, startValue) => {
+    const item = (text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="${startValue}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>${item('First clause')}${item('Second clause')}</w:body></w:document>`,
+    });
+    expect(await parseDocxBuffer(buffer)).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'First clause', marker: '7.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Second clause', marker: '8.' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('matches escaped style ids, basedOn links, and style-linked numbering', async () => {
+    const paragraph = (text: string, styleId: string) =>
+      `<w:p><w:pPr><w:pStyle w:val="${styleId}"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="Contract&#66;ase">
+          <w:pPr><w:numPr><w:numId w:val="&#49;"/></w:numPr></w:pPr>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="Contract&#x44;erived">
+          <w:basedOn w:val="Contract&#66;ase"/>
+          <w:pPr><w:numPr><w:ilvl w:val="&#49;"/></w:numPr></w:pPr>
+        </w:style>
+      </w:styles>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="&#48;">
+          <w:lvl w:ilvl="&#48;">
+            <w:start w:val="&#x37;"/>
+            <w:numFmt w:val="dec&#x69;mal"/>
+            <w:pStyle w:val="Contract&#66;ase"/>
+            <w:lvlText w:val="%1&#x2e;"/>
+          </w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="&#49;"><w:abstractNumId w:val="&#x30;"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Plain id', 'ContractDerived')}
+        ${paragraph('Decimal id', 'ContractDeriv&#101;d')}
+        ${paragraph('Hex id', 'Contract&#x44;erived')}
+      </w:body></w:document>`,
+    });
+    expect(await parseDocxBufferInWorker(buffer, { fork: inProcessFork })).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'Plain id', marker: '7.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Decimal id', marker: '8.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Hex id', marker: '9.' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('decodes attribute character references once with quotes, literal >, and adjacent attributes', async () => {
+    const item = (text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">
+          <w:start w:val="1"/>
+          <w:numFmt w:val="decimal"/>
+          <w:lvlText w:rsidR="x > y" w:val="%1 &amp;#55; &amp;gt; &quot;q&quot; &apos;a&apos; >" w:rsidRDefault="z > w"/>
+        </w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>${item('First clause')}${item('Second clause')}</w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      {
+        kind: 'listItem',
+        ordered: true,
+        level: 0,
+        text: 'First clause',
+        marker: '1 &#55; &gt; "q" \'a\' >',
+      },
+      {
+        kind: 'listItem',
+        ordered: true,
+        level: 0,
+        text: 'Second clause',
+        marker: '2 &#55; &gt; "q" \'a\' >',
+      },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('handles missing, empty, malformed, and out-of-range attribute references safely', async () => {
+    const item = (level: number, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="0">
+          <w:lvl w:ilvl="0">
+            <w:start w:val="&#x110000;"/>
+            <w:numFmt w:val="&#999999999999;decimal"/>
+            <w:lvlText w:val="%1&#x110000;&#999999999999;&#0;&#xD800;&#xFFFF;[&#;][&#x;][&#-1;][&#55][&unknown;]"/>
+          </w:lvl>
+          <w:lvl w:ilvl="1">
+            <w:start w:val=""/>
+            <w:lvlText w:val=""/>
+          </w:lvl>
+          <w:lvl w:ilvl="2"><w:lvlText/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        ${item(0, 'First clause')}${item(0, 'Second clause')}${item(1, 'Empty')}${item(2, 'Missing')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      {
+        kind: 'listItem',
+        ordered: true,
+        level: 0,
+        text: 'First clause',
+        marker: '0[&#;][&#x;][&#-1;][&#55][&unknown;]',
+      },
+      {
+        kind: 'listItem',
+        ordered: true,
+        level: 0,
+        text: 'Second clause',
+        marker: '1[&#;][&#x;][&#-1;][&#55][&unknown;]',
+      },
+      { kind: 'listItem', ordered: true, level: 1, text: 'Empty', marker: '' },
+      { kind: 'listItem', ordered: true, level: 2, text: 'Missing', marker: '' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('enforces marker length limits on decoded lvlText attributes', async () => {
+    const item = (text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const parseMarker = async (count: number) =>
+      parseDocxBuffer(
+        await buildZip({
+          'word/numbering.xml': `<w:numbering>
+            <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="${'&amp;'.repeat(count)}"/></w:lvl></w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+          </w:numbering>`,
+          'word/document.xml': `<w:document><w:body>${item('Clause')}</w:body></w:document>`,
+        }),
+      );
+    expect(await parseMarker(64)).toEqual({
+      blocks: [{ kind: 'listItem', ordered: true, level: 0, text: 'Clause', marker: '&'.repeat(64) }],
+      truncated: false,
+    });
+    expect(await parseMarker(65)).toEqual({
+      blocks: [{ kind: 'listItem', ordered: true, level: 0, text: 'Clause' }],
+      truncated: false,
+      numberingIncomplete: true,
+    });
+  });
+
   it('skips deleted table rows from w:trPr w:del while keeping active rows and trPrChange history', async () => {
     const documentXml = `<w:document><w:body><w:tbl>
       <w:tr><w:tc><w:p><w:r><w:t>保留行</w:t></w:r></w:p></w:tc></w:tr>

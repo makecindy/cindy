@@ -98,20 +98,31 @@ function checkDeadline(deadline: number): void {
   }
 }
 
+function isXmlChar(code: number): boolean {
+  return (
+    code === 0x9 ||
+    code === 0xa ||
+    code === 0xd ||
+    (code >= 0x20 && code <= 0xd7ff) ||
+    (code >= 0xe000 && code <= 0xfffd) ||
+    (code >= 0x10000 && code <= 0x10ffff)
+  );
+}
+
 function decodeXmlEntities(text: string): string {
   return text.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (match, entity: string) => {
     if (entity[0] === '#') {
-      const hex = entity[1] === 'x' || entity[1] === 'X';
+      const hex = entity[1] === 'x';
       const code = Number.parseInt(hex ? entity.slice(2) : entity.slice(1), hex ? 16 : 10);
-      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return '';
-      try {
-        return String.fromCodePoint(code);
-      } catch {
-        return '';
-      }
+      if (!Number.isFinite(code) || !isXmlChar(code)) return '';
+      return String.fromCodePoint(code);
     }
     return XML_ENTITIES[entity] ?? match;
   });
+}
+
+function decodeXmlAttributeValue(quotedValue: string): string {
+  return decodeXmlEntities(quotedValue.slice(1, -1));
 }
 
 function findEocdStart(view: DataView, byteLength: number): number {
@@ -444,7 +455,7 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
           if (key === 'xmlns' || key.startsWith('xmlns:')) {
             if (scope === parentScope) scope = Object.create(parentScope);
             const nsPrefix = key === 'xmlns' ? '' : key.slice('xmlns:'.length);
-            scope[nsPrefix] = decodeXmlEntities(value.slice(1, -1));
+            scope[nsPrefix] = decodeXmlAttributeValue(value);
           }
         }
         const uri = scope[prefix];
@@ -465,14 +476,14 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
           const attrUri = separator < 0 ? undefined : scope[attrPrefix];
           if (attrUri === MC_NAMESPACE) {
             if (attrLocal === 'Ignorable') {
-              ignorableValue += ' ' + decodeXmlEntities(value.slice(1, -1));
+              ignorableValue += ' ' + decodeXmlAttributeValue(value);
             } else if (attrLocal === 'ProcessContent') {
-              processContentValue += ' ' + decodeXmlEntities(value.slice(1, -1));
+              processContentValue += ' ' + decodeXmlAttributeValue(value);
             } else if (attrLocal === 'Requires') {
-              requires = decodeXmlEntities(value.slice(1, -1)).trim();
+              requires = decodeXmlAttributeValue(value).trim();
             }
           } else if (separator < 0 && key === 'Requires') {
-            requires = decodeXmlEntities(value.slice(1, -1)).trim();
+            requires = decodeXmlAttributeValue(value).trim();
           }
         }
         for (const value of ignorableValue.trim().split(/\s+/)) {
@@ -605,7 +616,9 @@ function readXmlTokenAt(xml: string, start: number): XmlTagToken | null {
 
 function readAttr(openTag: string, name: string): string | null {
   for (const match of openTag.matchAll(XML_ATTRIBUTE)) {
-    if (match[1] === name || match[1].endsWith(`:${name}`)) return match[2].slice(1, -1);
+    if (match[1] === name || match[1].endsWith(`:${name}`)) {
+      return decodeXmlAttributeValue(match[2]);
+    }
   }
   return null;
 }
@@ -931,9 +944,7 @@ function parseNumberingLevel(lvlContent: string): NumberingLevel {
   const numFmtRaw = readElementAttr(lvlContent, 'numFmt', 'val');
   const numFmt = numFmtRaw !== null ? numFmtRaw.trim() : 'decimal';
   const lvlTextTag = findOpenTag(lvlContent, 'lvlText');
-  const lvlText = lvlTextTag
-    ? decodeXmlEntities(readAttr(lvlTextTag, 'w:val') ?? '')
-    : null;
+  const lvlText = lvlTextTag ? readAttr(lvlTextTag, 'w:val') ?? '' : null;
   const restartRaw = readElementAttr(lvlContent, 'lvlRestart', 'val');
   const lvlRestart = restartRaw !== null && /^\d+$/.test(restartRaw) ? Number(restartRaw) : null;
   const isLglTag = findOpenTag(lvlContent, 'isLgl');
