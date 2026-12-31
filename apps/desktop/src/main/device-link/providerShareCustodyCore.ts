@@ -710,6 +710,8 @@ export function createProviderShareCustodyService(
         reconcileTimers();
         return;
       }
+      if (isStale()) return;
+      loaded = false;
       throw createIpcError('SHARE_READ_FAILED', 'CUSTODY_UNAVAILABLE');
     })().finally(() => {
       if (epoch === opEpoch && loadFlight === flight) {

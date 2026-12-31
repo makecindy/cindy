@@ -725,6 +725,162 @@ describe('providerShareCustodyCore', () => {
     expect(fetchCalls).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS + 1);
   });
 
+  it('invalidates loaded without clearing items when successful writes exhaust refresh attempts, keeps startup retries running, and isolates account switches', async () => {
+    const drainMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const openaiItem = makeItem({
+      custodyId: 'custody-openai',
+      providerId: 'openai',
+      providerLabel: 'OpenAI',
+      deviceLinkShareId: 'share-openai',
+      status: 'active',
+    });
+    const dualProvidersReadiness = () => makeReadinessPorts({
+      listProviders: async () => [
+        {
+          id: 'anthropic',
+          name: 'Claude · alice@example.com',
+          connected: true,
+          agents: ['claude-code'],
+        } as unknown as ProviderView,
+        {
+          id: 'openai',
+          name: 'OpenAI · alice@example.com',
+          connected: true,
+          agents: ['codex'],
+        } as unknown as ProviderView,
+      ],
+    });
+
+    let continuousWritesA = true;
+    let fetchCallsA = 0;
+    let serviceRefA: ReturnType<typeof createProviderShareCustodyService> | null = null;
+    const caseA = makeCustodyPorts({
+      readiness: dualProvidersReadiness(),
+      fetchCustodyList: vi.fn(async () => {
+        fetchCallsA += 1;
+        if (continuousWritesA && serviceRefA) {
+          await serviceRefA.setCustody('openai', true);
+        }
+        return {
+          enabled: true,
+          consoleUrlPath: '/personal/provider-shares',
+          items: [makeItem({ providerId: 'anthropic', status: 'active' }), openaiItem],
+        };
+      }),
+      putCustody: vi.fn(async () => ({ item: openaiItem })),
+    });
+    const serviceA = createProviderShareCustodyService(caseA.ports);
+    serviceRefA = serviceA;
+
+    serviceA.start();
+    await drainMicrotasks();
+    expect(fetchCallsA).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS);
+
+    const startupRetryA = [...caseA.timers.values()].find(
+      (entry) => !entry.cancelled && entry.delayMs === CUSTODY_STARTUP_RETRY_BASE_MS,
+    );
+    expect(startupRetryA).toBeDefined();
+
+    continuousWritesA = false;
+    expect(await serviceA.reportQuotaNow('openai', { forceActive: true })).toBe(true);
+    expect(await serviceA.shouldForceV1('anthropic')).toBe(true);
+    expect(fetchCallsA).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS + 1);
+    expect(startupRetryA!.cancelled).toBe(true);
+    serviceA.stop();
+
+    let continuousWritesB = true;
+    let fetchCallsB = 0;
+    let serviceRefB: ReturnType<typeof createProviderShareCustodyService> | null = null;
+    const caseB = makeCustodyPorts({
+      readiness: dualProvidersReadiness(),
+      fetchCustodyList: vi.fn(async () => {
+        fetchCallsB += 1;
+        if (continuousWritesB && serviceRefB) {
+          await serviceRefB.setCustody('openai', true);
+        }
+        return {
+          enabled: true,
+          consoleUrlPath: '/personal/provider-shares',
+          items: [makeItem({ providerId: 'anthropic', status: 'active' }), openaiItem],
+        };
+      }),
+      putCustody: vi.fn(async () => ({ item: openaiItem })),
+    });
+    const serviceB = createProviderShareCustodyService(caseB.ports);
+    serviceRefB = serviceB;
+
+    serviceB.start();
+    await drainMicrotasks();
+    expect(fetchCallsB).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS);
+
+    const startupRetryB = [...caseB.timers.values()].find(
+      (entry) => !entry.cancelled && entry.delayMs === CUSTODY_STARTUP_RETRY_BASE_MS,
+    );
+    expect(startupRetryB).toBeDefined();
+
+    continuousWritesB = false;
+    startupRetryB!.fn();
+    await drainMicrotasks();
+    expect(fetchCallsB).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS + 1);
+    expect(serviceB.isEverHosted('anthropic')).toBe(true);
+    expect(await serviceB.shouldForceV1('anthropic')).toBe(true);
+    expect(fetchCallsB).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS + 1);
+    serviceB.stop();
+
+    let currentScope = 'org:user-a:dev-1';
+    let fetchCallsC = 0;
+    const sixthFetchA = Promise.withResolvers<unknown>();
+    let serviceRefC: ReturnType<typeof createProviderShareCustodyService> | null = null;
+    const caseC = makeCustodyPorts({
+      scopeKey: () => currentScope,
+      readiness: dualProvidersReadiness(),
+      fetchCustodyList: vi.fn(async () => {
+        fetchCallsC += 1;
+        if (currentScope === 'org:user-a:dev-1') {
+          if (fetchCallsC < CUSTODY_REFRESH_MAX_ATTEMPTS && serviceRefC) {
+            await serviceRefC.setCustody('openai', true);
+            return {
+              enabled: true,
+              consoleUrlPath: '/personal/provider-shares',
+              items: [makeItem({ providerId: 'anthropic', status: 'active' })],
+            };
+          }
+          if (serviceRefC) {
+            await serviceRefC.setCustody('openai', true);
+          }
+          return sixthFetchA.promise;
+        }
+        return {
+          enabled: true,
+          consoleUrlPath: '/personal/provider-shares',
+          items: [makeItem({ custodyId: 'custody-b', providerId: 'anthropic', status: 'active' })],
+        };
+      }),
+      putCustody: vi.fn(async () => ({ item: openaiItem })),
+    });
+    const serviceC = createProviderShareCustodyService(caseC.ports);
+    serviceRefC = serviceC;
+
+    const oldGet = serviceC.getCustody('anthropic').catch(() => undefined);
+    await drainMicrotasks();
+    expect(fetchCallsC).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS);
+
+    currentScope = 'org:user-b:dev-1';
+    expect(await serviceC.shouldForceV1('anthropic')).toBe(true);
+    expect(fetchCallsC).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS + 1);
+
+    sixthFetchA.resolve({
+      enabled: true,
+      consoleUrlPath: '/personal/provider-shares',
+      items: [makeItem({ providerId: 'anthropic', status: 'active' })],
+    });
+    await oldGet;
+
+    expect(await serviceC.shouldForceV1('anthropic')).toBe(true);
+    expect(fetchCallsC).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS + 1);
+    serviceC.stop();
+  });
+
   it('blocks enabling custody when legacyAllowed is false while still allowing disable', async () => {
     let allowLegacy = false;
     const { ports } = makeCustodyPorts({
