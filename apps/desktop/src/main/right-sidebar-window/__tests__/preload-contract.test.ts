@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { MAKER_PUSH } from '../../maker-ipc/channels';
+import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH } from '../../maker-ipc/channels';
 import {
   RSB_WINDOW_COMMAND_CHANNEL,
   RSB_WINDOW_CONTEXT_CHANGED_CHANNEL,
@@ -190,6 +190,20 @@ it('lets the sidebar retry a shared model catalog without exposing share mutatio
   await expect(api.providerShare.command(retry)).resolves.toEqual({ ok: true });
   await expect(api.providerShare.command({ action: 'leave', memberId: 'm1' })).rejects.toThrow('Unsupported model catalog operation');
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('provider-share:command', retry);
+});
+
+it('opens a linked task from the detached sidebar with its device and message, and passes failures back', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const failure = new Error('unavailable');
+  onTestFinished(() => { bridge.invoke.mockReset(); });
+  bridge.invoke.mockClear().mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
+  await expect(api.maker.openSessionInNewWindow('task-a', 'studio', 'answer')).resolves.toBeUndefined();
+  await expect(api.maker.openSessionInNewWindow('task-b')).rejects.toBe(failure);
+  expect(bridge.invoke.mock.calls).toEqual([
+    [MAKER_IPC_INVOKE.OPEN_SESSION_IN_NEW_WINDOW, 'task-a', 'studio', 'answer'],
+    [MAKER_IPC_INVOKE.OPEN_SESSION_IN_NEW_WINDOW, 'task-b', undefined, undefined],
+  ]);
 });
 
 it('lets the detached tab composer dictate through the voice input bridge', async () => {

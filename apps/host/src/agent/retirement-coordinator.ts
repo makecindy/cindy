@@ -269,6 +269,7 @@ export async function scanSharedProfile(
   const customVersions = join(root, 'cindy-versions');
   const customVersionLaunches = join(customVersions, 'launches');
   const versionPending = join(customVersions, 'pending.json');
+  const proxyHelper = join(root, 'proxy-helper');
   const clients = join(root, CLIENT_REGISTRY_DIRECTORY);
   const clientLocks = ['', '-wal', '-shm', '-journal'].map(suffix => CLIENT_REGISTRY_MIGRATION_LOCK + suffix);
   const managedDaemonDirs = new Set([...MANAGED_REMOTE_DAEMON_DIRS].map(name => join(root, name)));
@@ -367,6 +368,10 @@ export async function scanSharedProfile(
       const stat = lstatSync(path, { bigint: true });
       if (isWindowsSingletonLockfile(platform, directory, root, name, stat)) continue;
       if (isFinderFile(name, stat)) continue;
+      if (path === proxyHelper) {
+        if (!stat.isDirectory() || await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        continue;
+      }
       if (directory === clients && await skipClientRegistration(path, name, stat)) continue;
       if (directory === logs && name === 'current.log') {
         if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');

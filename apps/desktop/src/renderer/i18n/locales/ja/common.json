@@ -5275,6 +5275,7 @@
         "refreshNoNew": "モデル一覧は最新です。新規はありません",
         "refreshFailed": "モデル一覧を更新できませんでした。しばらくしてから再試行してください",
         "refreshReconnect": "モデル一覧を更新できませんでした。このプロバイダーに再接続してから、もう一度お試しください。",
+        "vertexCatalogUnavailable": "この API キーでは Vertex AI のモデル一覧を取得できません。キーと権限を確認するか、モデル ID を手動で追加してください。",
         "refreshFetchDisabled": "モデルカタログのリモート取得が無効のため、更新をスキップしました",
         "withdrawn": {
           "rowStatus": "前回の更新で未掲載",
@@ -15338,6 +15339,7 @@
     "rosterLoadFailed": "仲間一覧を読み込めませんでした",
     "rosterReload": "仲間を再読み込み",
     "decisions": {
+      "label": "判断が必要な項目",
       "waiting_other": "{{count}} 件があなたの判断待ち",
       "allDone": "すべて決まりました",
       "mainChat": "メインチャット",
@@ -15371,6 +15373,8 @@
       "denied": "許可しませんでした",
       "answered": "回答済み：{{answer}}",
       "unconfirmed": "届いたかまだ確認できていません。元のトピックで結果を確認してください。",
+      "offlineUnconfirmed": "そのコンピューターはオフラインです。届いたかまだ確認できていません。再接続してから、元のトピックで結果を確認してください。",
+      "noLongerPending": "このリクエストはもう保留中ではありません。",
       "retry": "届きませんでした。もう一度押せます。",
       "open": {
         "complex": "元のトピックで対応してください。",

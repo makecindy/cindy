@@ -1703,26 +1703,34 @@ export function buildRenderItems(
   const resultIsErrorByToolUseId = new Map<string, boolean>();
   const resultTsByToolUseId = new Map<string, number>();
   const resultByToolCall = new Map<ChatMessage, ChatMessage | undefined>();
-  const activeToolCalls = new Map<string, { calls: ChatMessage[]; result?: ChatMessage }>();
+  const activeToolCalls = new Map<string, { calls: ChatMessage[]; boundary: number; result?: ChatMessage }>();
   const settledCardIds = new Set<string>();
   const toolNameByUseId = new Map<string, string>();
   const resultOfAnotherTool = (tool: ChatMessage, result: ChatMessage) => isToolResultOfAnotherTool(
     { toolUseId: tool.toolUseId ?? undefined, toolName: tool.toolName ?? '' }, result, toolNameByUseId,
   );
+  let turnBoundary = 0;
   for (const m of messages) {
+    if (m.role === 'user' || m.role === 'assistant') {
+      turnBoundary += 1;
+    }
     if (m.role === 'tool_use' && m.toolUseId) {
       toolNameByUseId.set(m.toolUseId, m.toolName ?? '');
       const previous = activeToolCalls.get(m.toolUseId);
-      const updatable = m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep';
+      const isAcpTool = m.persistedAgentKind === 'acp' || Boolean(m.acp || m.mcpToolName);
+      const updatable =
+        (m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep') &&
+        !isAcpTool &&
+        previous?.boundary === turnBoundary;
       if (previous?.result && !updatable && !previous.calls.some((call) => call.clientId === m.clientId)) {
         for (const call of previous.calls) resultByToolCall.set(call, previous.result);
-        activeToolCalls.set(m.toolUseId, { calls: [m] });
+        activeToolCalls.set(m.toolUseId, { calls: [m], boundary: turnBoundary });
         resultByToolCall.set(m, undefined);
       } else if (previous) {
         previous.calls.push(m);
         if (previous.calls.some((call) => resultByToolCall.has(call))) resultByToolCall.set(m, previous.result);
       } else {
-        activeToolCalls.set(m.toolUseId, { calls: [m] });
+        activeToolCalls.set(m.toolUseId, { calls: [m], boundary: turnBoundary });
       }
     }
     if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {

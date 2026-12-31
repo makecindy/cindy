@@ -5336,6 +5336,7 @@
         "refreshNoNew": "Model list is up to date — nothing new",
         "refreshFailed": "Model list couldn’t be refreshed — try again later",
         "refreshReconnect": "Model list couldn’t be refreshed. Reconnect this provider, then try again.",
+        "vertexCatalogUnavailable": "Couldn’t list Vertex AI models with this API key. Check the key and its permissions or add a model ID manually.",
         "refreshFetchDisabled": "Remote model catalog fetching is disabled — refresh skipped",
         "withdrawn": {
           "rowStatus": "Not listed at last refresh",
@@ -15438,6 +15439,7 @@
     "rosterLoadFailed": "Could not load buddies",
     "rosterReload": "Reload buddies",
     "decisions": {
+      "label": "Decisions",
       "waiting_one": "{{count}} waiting for you",
       "waiting_other": "{{count}} waiting for you",
       "allDone": "All decided",
@@ -15473,6 +15475,8 @@
       "denied": "Not allowed",
       "answered": "Answered: {{answer}}",
       "unconfirmed": "Not confirmed as delivered yet. Check the result in the topic.",
+      "offlineUnconfirmed": "That computer is offline. Delivery is still unconfirmed. Reconnect it before checking the result in the original topic.",
+      "noLongerPending": "This request is no longer pending.",
       "retry": "It wasn't delivered. You can try again.",
       "open": {
         "complex": "This one needs to be handled in its topic.",

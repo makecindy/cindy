@@ -669,7 +669,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (604 packages)
+SECTION 2: npm packages (602 packages)
 ==============================================================================
 
 - @babel/code-frame@7.29.7 — MIT — https://github.com/babel/babel
@@ -781,7 +781,6 @@ SECTION 2: npm packages (604 packages)
 - @expo/ui@58.0.27 — MIT — https://github.com/expo/expo
 - @expo/ws-tunnel@2.0.1 — MIT
 - @expo/xcpretty@4.4.7 — MIT — https://github.com/expo/expo
-- @isaacs/nonrecursive-glob-match@1.1.0 — BlueOak-1.0.0
 - @isaacs/nonrecursive-glob-match@1.1.14 — BlueOak-1.0.0 — https://github.com/isaacs/nonrecursive-glob-match
 - @isaacs/ttlcache@1.4.1 — ISC — https://github.com/isaacs/ttlcache
 - @jest/schemas@29.6.3 — MIT — https://github.com/jestjs/jest
@@ -1105,7 +1104,6 @@ SECTION 2: npm packages (604 packages)
 - mime-types@2.1.35 — MIT — https://github.com/jshttp/mime-types
 - mime-types@3.0.2 — MIT — https://github.com/jshttp/mime-types
 - mimic-fn@1.2.0 — MIT — https://github.com/sindresorhus/mimic-fn
-- minimatch@11.0.13 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - minimatch@11.0.31 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - ms@2.0.0 — MIT — https://github.com/zeit/ms
 - ms@2.1.3 — MIT — https://github.com/vercel/ms
@@ -1264,8 +1262,8 @@ SECTION 2: npm packages (604 packages)
 - whatwg-url-minimum@0.2.0 — MIT — https://github.com/expo/whatwg-url-minimum
 - which@2.0.2 — ISC — https://github.com/isaacs/node-which
 - wrap-ansi@7.0.0 — MIT — https://github.com/chalk/wrap-ansi
-- ws@7.5.15 — MIT — https://github.com/websockets/ws
-- ws@8.23.2 — MIT — https://github.com/websockets/ws
+- ws@7.5.16 — MIT — https://github.com/websockets/ws
+- ws@8.23.4 — MIT — https://github.com/websockets/ws
 - xcode@4.0.0 — Apache-2.0 — https://github.com/apache/cordova-node-xcode
 - xml2js@0.6.0 — MIT — https://github.com/Leonidas-from-XIV/node-xml2js
 - xmlbuilder@11.0.1 — MIT — https://github.com/oozcitak/xmlbuilder-js
@@ -3751,7 +3749,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[30] Applies to: npm:@isaacs/nonrecursive-glob-match@1.1.0, npm:@isaacs/nonrecursive-glob-match@1.1.14, npm:path-scurry@4.1.8, npm:sax@1.6.0
+[30] Applies to: npm:@isaacs/nonrecursive-glob-match@1.1.14, npm:path-scurry@4.1.8, npm:sax@1.6.0
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
@@ -8551,7 +8549,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[161] Applies to: npm:minimatch@11.0.13, npm:minimatch@11.0.31
+[161] Applies to: npm:minimatch@11.0.31
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
@@ -11166,7 +11164,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[255] Applies to: npm:ws@7.5.15
+[255] Applies to: npm:ws@7.5.16
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -11191,7 +11189,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[256] Applies to: npm:ws@8.23.2
+[256] Applies to: npm:ws@8.23.4
 ------------------------------------------------------------------------------
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors

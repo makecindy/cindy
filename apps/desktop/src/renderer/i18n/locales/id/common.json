@@ -5322,6 +5322,7 @@
         "refreshNoNew": "Daftar model sudah terbaru, tidak ada tambahan",
         "refreshFailed": "Gagal menyegarkan daftar model, coba lagi nanti",
         "refreshReconnect": "Gagal memuat daftar model. Sambungkan ulang penyedia ini lalu coba lagi.",
+        "vertexCatalogUnavailable": "Daftar model Vertex AI tidak dapat diambil dengan kunci API ini. Periksa kunci dan izinnya atau tambahkan ID model secara manual.",
         "refreshFetchDisabled": "Pengambilan katalog model jarak jauh tidak aktif, penyegaran dilewati",
         "withdrawn": {
           "rowStatus": "Tidak terdaftar saat penyegaran terakhir",
@@ -15389,6 +15390,7 @@
     "rosterLoadFailed": "Tidak dapat membaca daftar rekan",
     "rosterReload": "Baca ulang rekan",
     "decisions": {
+      "label": "Keputusan",
       "waiting_other": "{{count}} menunggu keputusan Anda",
       "allDone": "Semua sudah diputuskan",
       "mainChat": "Obrolan utama",
@@ -15422,6 +15424,8 @@
       "denied": "Tidak diizinkan",
       "answered": "Dijawab: {{answer}}",
       "unconfirmed": "Belum dipastikan terkirim. Lihat hasilnya di topik.",
+      "offlineUnconfirmed": "Komputer itu sedang offline. Pengiriman belum terkonfirmasi. Sambungkan kembali komputer itu sebelum memeriksa hasilnya di topik awal.",
+      "noLongerPending": "Permintaan ini sudah tidak tertunda.",
       "retry": "Tidak terkirim. Anda bisa mencoba lagi.",
       "open": {
         "complex": "Ini harus ditangani di topik aslinya.",

@@ -5411,6 +5411,7 @@
         "refreshNoNew": "La liste des modèles est à jour : rien de nouveau",
         "refreshFailed": "Impossible d'actualiser la liste des modèles : réessayez plus tard",
         "refreshReconnect": "La liste des modèles n’a pas pu être actualisée. Reconnectez ce fournisseur, puis réessayez.",
+        "vertexCatalogUnavailable": "Impossible de lister les modèles Vertex AI avec cette clé API. Vérifiez la clé et ses autorisations ou ajoutez un ID de modèle manuellement.",
         "refreshFetchDisabled": "La récupération du catalogue de modèles distant est désactivée : actualisation ignorée",
         "withdrawn": {
           "rowStatus": "Absent lors de la dernière actualisation",
@@ -15597,6 +15598,7 @@
     "rosterLoadFailed": "Impossible de charger les amis",
     "rosterReload": "Recharger les amis",
     "decisions": {
+      "label": "Décisions",
       "waiting_one": "{{count}} décision vous attend",
       "waiting_other": "{{count}} décisions vous attendent",
       "waiting_many": "{{count}} décisions vous attendent",
@@ -15634,6 +15636,8 @@
       "denied": "Non autorisé",
       "answered": "Réponse : {{answer}}",
       "unconfirmed": "Envoi pas encore confirmé. Vérifiez le résultat dans le sujet.",
+      "offlineUnconfirmed": "Cet ordinateur est hors ligne. La réception reste à confirmer. Reconnectez-le avant de vérifier le résultat dans le sujet d’origine.",
+      "noLongerPending": "Cette demande n’est plus en attente.",
       "retry": "Non envoyé. Vous pouvez réessayer.",
       "open": {
         "complex": "À traiter dans le sujet d’origine.",

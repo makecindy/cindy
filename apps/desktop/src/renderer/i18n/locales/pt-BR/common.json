@@ -5411,6 +5411,7 @@
         "refreshNoNew": "A lista de modelos está atualizada — nenhuma novidade",
         "refreshFailed": "Não foi possível atualizar a lista de modelos — tente novamente mais tarde",
         "refreshReconnect": "Não foi possível atualizar a lista de modelos. Reconecte este provedor e tente novamente.",
+        "vertexCatalogUnavailable": "Não foi possível listar os modelos do Vertex AI com esta chave de API. Verifique a chave e as permissões ou adicione um ID de modelo manualmente.",
         "refreshFetchDisabled": "A busca no catálogo remoto de modelos está desativada — atualização ignorada",
         "withdrawn": {
           "rowStatus": "Ausente na última atualização",
@@ -15597,6 +15598,7 @@
     "rosterLoadFailed": "Não foi possível carregar os amigos",
     "rosterReload": "Recarregar amigos",
     "decisions": {
+      "label": "Decisões",
       "waiting_one": "{{count}} decisão espera por você",
       "waiting_other": "{{count}} decisões esperam por você",
       "waiting_many": "{{count}} decisões esperam por você",
@@ -15634,6 +15636,8 @@
       "denied": "Não permitido",
       "answered": "Respondido: {{answer}}",
       "unconfirmed": "Entrega ainda não confirmada. Veja o resultado no tópico.",
+      "offlineUnconfirmed": "Esse computador está offline. A entrega ainda não foi confirmada. Reconecte o computador antes de verificar o resultado no tópico original.",
+      "noLongerPending": "Este pedido já não está pendente.",
       "retry": "Não foi entregue. Você pode tentar de novo.",
       "open": {
         "complex": "Isso precisa ser resolvido no tópico original.",

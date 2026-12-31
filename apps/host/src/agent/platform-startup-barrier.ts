@@ -45,24 +45,34 @@ function launchSingleton(profile: string, parkedUserData?: string) {
   });
 }
 
-export async function acquireDesktopStartupBarrier(profile: string, launch?: (directory: string) => ChildProcess): Promise<StartupBarrier> {
-  if (process.platform !== 'darwin' && process.platform !== 'win32') throw new AdmissionError('HANDOVER_UNVERIFIED');
+export interface StartupBarrierOverrides {
+  platform?: NodeJS.Platform;
+  acquireWindowsMutex?: typeof acquireWindowsPackagedInstanceBarrier;
+  createParkedUserDataDir?: () => string;
+}
+
+export async function acquireDesktopStartupBarrier(
+  profile: string,
+  launch?: (directory: string) => ChildProcess,
+  overrides?: StartupBarrierOverrides,
+): Promise<StartupBarrier> {
+  const platform = overrides?.platform ?? process.platform;
+  if (platform !== 'darwin' && platform !== 'win32') throw new AdmissionError('HANDOVER_UNVERIFIED');
   const scope = cutoverScope(profile);
   const windowsScope = { userDataDir: realpathSync.native(profile), programName: BRAND_IDENTITY.executableName };
-  const startupMutex = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier(windowsScope) : undefined;
+  const acquireWindowsMutex = overrides?.acquireWindowsMutex ?? acquireWindowsPackagedInstanceBarrier;
+  const createParkedUserDataDir = overrides?.createParkedUserDataDir ?? (() => mkdtempSync(join(tmpdir(), 'cindy-singleton-park-')));
+  const startupMutex = platform === 'win32' ? await acquireWindowsMutex(windowsScope) : undefined;
   let parkedUserData: string | undefined;
-  try {
-    if (process.platform === 'win32' && !launch) parkedUserData = mkdtempSync(join(tmpdir(), 'cindy-singleton-park-'));
-  } catch (error) {
-    await startupMutex?.release();
-    throw error;
-  }
   const cleanupParkedUserData = () => {
     if (!parkedUserData) return;
     try { rmSync(parkedUserData, { recursive: true, force: true }); } catch {}
   };
   let child: ChildProcess;
   try {
+    if (platform === 'win32' && (!launch || overrides?.createParkedUserDataDir)) {
+      parkedUserData = createParkedUserDataDir();
+    }
     child = launch ? launch(profile) : launchSingleton(profile, parkedUserData);
   } catch (error) {
     cleanupParkedUserData();
@@ -76,14 +86,23 @@ export async function acquireDesktopStartupBarrier(profile: string, launch?: (di
   child.on('error', lost);
   const exited = new Promise<void>(resolve => child.once(child.pid ? 'exit' : 'close', () => resolve()));
   void exited.finally(cleanupParkedUserData);
-  const release = async () => {
-    if (child.pid && child.connected) child.disconnect();
-    await exited;
-    cleanupParkedUserData();
+  const exitsWithin = (ms: number) => new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void exited.then(() => { clearTimeout(timer); resolve(true); });
+  });
+  const release = async (patience = 10_000) => {
+    try {
+      if (child.pid && child.connected) child.disconnect();
+      if (await exitsWithin(patience)) return;
+      child.kill('SIGKILL');
+      await exitsWithin(3000);
+    } finally {
+      cleanupParkedUserData();
+    }
   };
   let mutexReleased = false;
   const controller = new AbortController();
-  const deadline = setTimeout(() => controller.abort(), 10_000);
+  const deadline = setTimeout(() => controller.abort(), 60_000);
   try {
     const result = await Promise.race([
       once(child, 'message', { signal: controller.signal }).then(([message]) => message),
@@ -91,12 +110,12 @@ export async function acquireDesktopStartupBarrier(profile: string, launch?: (di
     ]);
     if (result === 'in-use') throw new AdmissionError('WRITER_STILL_RUNNING');
     if (result !== 'acquired' || !child.pid || !child.connected) throw new AdmissionError('HANDOVER_UNVERIFIED');
-    if (process.platform === 'win32') {
+    if (platform === 'win32') {
       if (!startupMutex?.isHeld()) throw new AdmissionError('HANDOVER_UNVERIFIED');
       await startupMutex.release();
       mutexReleased = true;
       let verified = false;
-      const probe = await acquireWindowsPackagedInstanceBarrier({
+      const probe = await acquireWindowsMutex({
         ...windowsScope,
         verifyClientOwner: async pid => (verified = pid === child.pid && child.connected),
       });
@@ -110,7 +129,7 @@ export async function acquireDesktopStartupBarrier(profile: string, launch?: (di
     const recheck = () => {
       if (!isHeldProfileSingleton(child.pid!, profile)) lost();
     };
-    if (process.platform === 'darwin') {
+    if (platform === 'darwin') {
       const monitor = watch(profile, { persistent: false, signal: lifetime.signal }, (event, name) => {
         if (name === null || name === 'SingletonLock' || event === 'rename') recheck();
       });
@@ -123,10 +142,10 @@ export async function acquireDesktopStartupBarrier(profile: string, launch?: (di
       lifetime.signal.throwIfAborted();
     };
     assertCurrent();
-    return { singletonPid: child.pid, signal: lifetime.signal, assertCurrent, release };
+    return { singletonPid: child.pid, signal: lifetime.signal, assertCurrent, release: () => release() };
   } catch (error) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
-    await release();
+    await release(3000);
     throw error;
   } finally {
     if (!mutexReleased) await startupMutex?.release();
