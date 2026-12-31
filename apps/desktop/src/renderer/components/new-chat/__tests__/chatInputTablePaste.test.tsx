@@ -619,6 +619,21 @@ describe('ChatInput table paste integration', () => {
     });
     expect(serializeEditorContent(h.editor!).text).toBe(SAMPLE_TABLE_TSV);
     expect(serializeEditorContent(h.editor!).text).not.toContain('extra');
+
+    await act(async () => {
+      h.editor!.commands.clearContent();
+    });
+    h.addClipboardImage.mockReset();
+    const mathPreviewPng = new File(['png-bytes'], 'math.png', { type: 'image/png' });
+    const mathNoTexHtml =
+      '<table><tr><th>Expr</th><th>Note</th></tr><tr><td><math><mfrac><mn>1</mn><mn>2</mn></mfrac></math></td><td>Half</td></tr></table>';
+    await dispatchPaste(h.editor!, {
+      html: mathNoTexHtml,
+      text: 'Expr\tNote\n1/2\tHalf',
+      items: [{ kind: 'file', type: 'image/png', file: mathPreviewPng }],
+    });
+    expect(h.addClipboardImage).toHaveBeenCalledOnce();
+    expect(serializeEditorContent(h.editor!).text).toBe('');
   });
 
   it('respects unclosed and closed code fences inside folded pastedTextChip nodes', async () => {
@@ -691,6 +706,54 @@ describe('ChatInput table paste integration', () => {
     await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
     expect(serializeEditorContent(h.editor!).text).toBe(
       `${closedFenceText}\n\n${SAMPLE_TABLE_MD}`,
+    );
+
+    const crlfOpenFenceText = '```ts\r\nconst x = 1;';
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'pastedTextChip',
+                attrs: { text: crlfOpenFenceText, display: 'Pasted (2)' },
+              },
+              { type: 'hardBreak' },
+            ],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(3);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toBe(
+      `${crlfOpenFenceText}\n${SAMPLE_TABLE_TSV}`,
+    );
+
+    const crlfClosedFenceText = '```ts\r\nconst x = 1;\r\n```';
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'pastedTextChip',
+                attrs: { text: crlfClosedFenceText, display: 'Pasted (3)' },
+              },
+            ],
+          },
+          { type: 'paragraph', content: [] },
+        ],
+      });
+      h.editor!.commands.setTextSelection(4);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toBe(
+      `${crlfClosedFenceText}\n\n${SAMPLE_TABLE_MD}`,
     );
   });
 

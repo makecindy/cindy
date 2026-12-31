@@ -243,32 +243,57 @@ function isHidingStyleDeclaration(declarationBlock: string): boolean {
   return false;
 }
 
+const NON_SELECTOR_AT_RULE_RE =
+  /^@(?:(?:-[a-z]+-)?keyframes|font-face|page|property|counter-style|font-feature-values)\b/i;
+
+function isPrintOnlyMediaRule(header: string): boolean {
+  const match = /^@media\b([\s\S]*)$/i.exec(header);
+  if (!match) return false;
+  const queries = match[1]
+    .split(',')
+    .map((query) => query.trim())
+    .filter((query) => query.length > 0);
+  if (queries.length === 0) return false;
+  return queries.every((query) => /^(?:only\s+)?print(?:\s+and\b|$)/i.test(query));
+}
+
+function collectHiddenSelectorsFromCssBlock(css: string, selectors: string[], depth = 0): void {
+  if (depth > 16) return;
+  let index = 0;
+  while (index < css.length) {
+    const open = css.indexOf('{', index);
+    if (open === -1) break;
+    const rawHeader = css.slice(index, open).trim();
+    const lastSemi = rawHeader.lastIndexOf(';');
+    const header = (lastSemi === -1 ? rawHeader : rawHeader.slice(lastSemi + 1)).trim();
+    let braceDepth = 1;
+    let cursor = open + 1;
+    while (cursor < css.length && braceDepth > 0) {
+      if (css[cursor] === '{') braceDepth += 1;
+      else if (css[cursor] === '}') braceDepth -= 1;
+      cursor += 1;
+    }
+    const body = css.slice(open + 1, cursor - 1);
+    index = cursor;
+    if (!header) continue;
+    if (header.startsWith('@')) {
+      if (isPrintOnlyMediaRule(header) || NON_SELECTOR_AT_RULE_RE.test(header)) continue;
+      collectHiddenSelectorsFromCssBlock(body, selectors, depth + 1);
+      continue;
+    }
+    if (!isHidingStyleDeclaration(body)) continue;
+    for (const selector of header.split(',')) {
+      const trimmed = selector.trim();
+      if (trimmed) selectors.push(trimmed);
+    }
+  }
+}
+
 function collectHiddenSelectorsFromStyles(doc: Document): string[] {
   const selectors: string[] = [];
   for (const styleEl of Array.from(doc.querySelectorAll('style'))) {
     const css = (styleEl.textContent ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
-    let index = 0;
-    while (index < css.length) {
-      const open = css.indexOf('{', index);
-      if (open === -1) break;
-      const rawHeader = css.slice(index, open).trim();
-      const lastSemi = rawHeader.lastIndexOf(';');
-      const header = (lastSemi === -1 ? rawHeader : rawHeader.slice(lastSemi + 1)).trim();
-      let depth = 1;
-      let cursor = open + 1;
-      while (cursor < css.length && depth > 0) {
-        if (css[cursor] === '{') depth += 1;
-        else if (css[cursor] === '}') depth -= 1;
-        cursor += 1;
-      }
-      const body = css.slice(open + 1, cursor - 1);
-      index = cursor;
-      if (!header || header.startsWith('@') || !isHidingStyleDeclaration(body)) continue;
-      for (const selector of header.split(',')) {
-        const trimmed = selector.trim();
-        if (trimmed) selectors.push(trimmed);
-      }
-    }
+    collectHiddenSelectorsFromCssBlock(css, selectors);
   }
   return selectors;
 }
@@ -306,6 +331,12 @@ function hasDisallowedTableDescendant(table: Element): boolean {
     const katexRoot = svg.closest('.katex');
     const tex = katexRoot
       ?.querySelector('annotation[encoding="application/x-tex"]')
+      ?.textContent?.trim();
+    if (!tex) return true;
+  }
+  for (const math of Array.from(table.querySelectorAll('math'))) {
+    const tex = math
+      .querySelector('annotation[encoding="application/x-tex"]')
       ?.textContent?.trim();
     if (!tex) return true;
   }

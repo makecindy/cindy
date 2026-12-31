@@ -52,7 +52,7 @@ function isFenceClosing(text: string, state: FenceState): boolean {
 
 function scanFenceState(text: string, initialFence: FenceState | null): FenceState | null {
   let fence = initialFence;
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r\n?|\n/)) {
     if (fence) {
       if (isFenceClosing(line, fence)) fence = null;
       continue;

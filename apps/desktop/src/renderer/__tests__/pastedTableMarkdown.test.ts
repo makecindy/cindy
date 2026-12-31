@@ -296,9 +296,13 @@ describe('pastedTableToMarkdown', () => {
     );
   });
 
-  it('does not treat print-only stylesheet rules as hidden screen content', () => {
+  it('does not treat print-only stylesheet rules or keyframes as hidden screen content', () => {
     const html = [
-      '<style>@media print { .screen-cell { display: none; } } td { border: 1px solid #ccc; }</style>',
+      '<style>',
+      '@media only print { .screen-cell { display: none; } }',
+      '@keyframes fade { from { opacity: 0; } to { opacity: 1; } }',
+      'td { border: 1px solid #ccc; }',
+      '</style>',
       '<table>',
       '<tr><th>Col A</th><th>Col B</th></tr>',
       '<tr><td class="screen-cell">Visible</td><td>Ok</td></tr>',
@@ -348,6 +352,7 @@ describe('pastedTableToMarkdown', () => {
     ['table containing select', '<table><tr><th>Field</th><th>Value</th></tr><tr><td>Mode</td><td><select><option selected>A</option></select></td></tr></table>', ''],
     ['table containing button', '<table><tr><th>Field</th><th>Action</th></tr><tr><td>Job</td><td><button>Run</button></td></tr></table>', ''],
     ['table containing standalone svg', '<table><tr><th>Icon</th><th>Label</th></tr><tr><td><svg><rect width="8" height="8"></rect></svg></td><td>Done</td></tr></table>', ''],
+    ['table containing presentation MathML without TeX annotation', '<table><tr><th>Expr</th><th>Note</th></tr><tr><td><math><mfrac><mn>1</mn><mn>2</mn></mfrac></math></td><td>Half</td></tr></table>', ''],
     ['table containing canvas', '<table><tr><th>Chart</th><th>Label</th></tr><tr><td><canvas></canvas></td><td>Trend</td></tr></table>', ''],
     ['table containing preformatted code', '<table><tr><th>Lang</th><th>Snippet</th></tr><tr><td>Py</td><td><pre>print("a  b")</pre></td></tr></table>', ''],
     ['table containing progress element', '<table><tr><th>Task</th><th>Status</th></tr><tr><td>Sync</td><td><progress value="70" max="100"></progress></td></tr></table>', ''],
@@ -360,6 +365,13 @@ describe('pastedTableToMarkdown', () => {
     ['table cell with opacity zero child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="opacity: 0">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['table cell with zero font-size child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="font-size: 0px">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['table cell hidden via stylesheet rule', '<style>.is-hidden { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="is-hidden">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via media screen rule', '<style>@media screen { .h { display: none; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via layer rule', '<style>@layer base { .h { display: none; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via supports rule', '<style>@supports (display: grid) { .h { visibility: hidden; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via mixed print and screen media rule', '<style>@media print, screen { .h { display: none; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via not print media rule', '<style>@media not print { .h { display: none; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via conditional viewport media rule', '<style>@media (max-width: 600px) { .h { display: none; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via nested at-rules', '<style>@layer a { @media screen { .h { opacity: 0; } } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['hidden table row', '<table><tr><th>Item</th><th>Qty</th></tr><tr hidden><td>Apple</td><td>3</td></tr><tr><td>Pear</td><td>5</td></tr></table>', 'Item\tQty\nPear\t5'],
     ['hidden table cell', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td style="display:none">Apple</td><td>3</td></tr></table>', 'Item\tQty\n3'],
     ['hidden table element', '<table style="visibility:hidden"><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td>3</td></tr></table>', 'Item\tQty\nApple\t3'],
