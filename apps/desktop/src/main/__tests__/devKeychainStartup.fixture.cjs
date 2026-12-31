@@ -171,6 +171,14 @@ const boundaries = {
   './device-link/deviceName.js': { configureIsolatedDevDeviceName: noop },
   './instance-runtime/config.js': { initializeInstanceConfig: () => null },
   './packagedNativeAbiSmoke.js': { isPackagedNativeAbiSmoke: () => false },
+  './linuxCredentialHelper.js': {
+    isLinuxCredentialHelper: () => scenario === 'credential-helper',
+    async runLinuxCredentialHelper() {
+      await new Promise(setImmediate);
+      writeFileSync(receipt, JSON.stringify({ userData, appName, admitted: admitted ?? null, appReady, v8Flags }), { flag: 'wx' });
+      process.exit(0);
+    },
+  },
   './regionUserData.js': { resolveRegionUserDataDirName: () => null },
   './linuxPasswordStore.js': { configureLinuxPasswordStore: noop },
   './device-link/newProfileDefaults.js': { isUnusedProfileDir: () => false },

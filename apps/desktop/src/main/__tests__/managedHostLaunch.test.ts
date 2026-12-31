@@ -15,7 +15,7 @@ import { build } from 'esbuild';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { recordedCutoverScope, recordedFileIdentity } from '../host-cutover-launch';
 import { recoveryFailure, recoveryMessage, recoveryStage } from '../handoverFailureCore';
-import { linuxCutoverPaths } from '../linuxCutoverBinding';
+import { linuxCutoverPaths, publishLinuxRetirement } from '../linuxCutoverBinding';
 import { initLogger } from '../logger';
 import { sendCredentialKey } from '../managedCredentialKey';
 import { describeProfileCheck, formatProfileCheck, type ProfileCheck } from '../managedProfileCheckCore';
@@ -43,11 +43,10 @@ afterEach(async () => {
   await rm(appData, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-function installed(host: string) {
-  const platform = windows ? 'win32' as const : 'darwin' as const;
+function installed(host: string, platform: 'win32' | 'darwin' | 'linux' = windows ? 'win32' : 'darwin') {
   const resources = path.join(appData, 'app', 'Resources');
   const bin = path.join(resources, 'cindy-host', 'bin');
-  const desktop = windows ? path.join(appData, 'app', 'Cindy.exe') : path.join(appData, 'app', 'MacOS', 'Cindy');
+  const desktop = path.join(appData, 'app', ...(windows ? ['Cindy.exe'] : platform === 'linux' ? ['Cindy'] : ['MacOS', 'Cindy']));
   mkdirSync(bin, { recursive: true });
   mkdirSync(path.dirname(desktop), { recursive: true });
   writeFileSync(desktop, 'desktop fixture');
@@ -134,6 +133,65 @@ posix('hands the key to the coordinator without leaving it in arguments, setting
   const visible = JSON.stringify([seen.args, seen.flags, seen.env]);
   for (const encoding of ['hex', 'base64', 'latin1'] as const) expect(visible).not.toContain(key.toString(encoding));
 });
+
+it.skipIf(windows || process.getuid?.() === 0).each([
+  [['--password-store=basic', '--password-store=gnome-libsecret'], '--password-store=gnome-libsecret'],
+  [['--password-store=somewhere-else'], undefined],
+  [[], undefined],
+])('the Linux Host opens the keyring the desktop was started with, and so does the reopened desktop: %j', async (args, store) => {
+  const f = installed('', 'linux');
+  const paths = linuxCutoverPaths(appData, 'global');
+  const starts = path.join(appData, 'starts');
+  const program = path.join(f.bin, 'host.mjs');
+  writeFileSync(path.join(f.resources, 'app.asar'), '');
+  copyFileSync(execPath, path.join(f.bin, 'node'), constants.COPYFILE_FICLONE);
+  chmodSync(path.join(f.bin, 'node'), 0o755);
+  writeFileSync(f.desktop, `#!/bin/sh\necho "$@" >> '${starts}'\nprintf '{"error":"unavailable"}'\n`);
+  chmodSync(f.desktop, 0o755);
+  mkdirSync(path.join(f.source, '.dev-instances'), { mode: 0o700 });
+  const boot = path.join(appData, 'boot');
+  writeFileSync(boot, 'linux:' + randomUUID());
+  publishLinuxRetirement(paths, f.source, readFileSync(boot, 'utf8'), 'fixture', 1);
+  await build({ bundle: true, platform: 'node', target: 'node22', format: 'esm', outfile: program,
+    define: { __CINDY_HOST_RELEASE__: JSON.stringify({ version: '1.2.3', region: 'global' }) },
+    banner: { js: `import { createRequire as forBundle } from 'node:module'; const require = forBundle(import.meta.url);
+Object.defineProperty(process, 'platform', { value: 'linux' });` },
+    stdin: { resolveDir: import.meta.dirname, loader: 'ts', contents: `
+import { readFileSync } from 'node:fs';
+import { enterManagedDesktop, managedServe } from '../profileHandoverLauncher.ts';
+import { configureLinuxDesktop } from '../../../../host/src/credentials/linux-codec.ts';
+import { bundledLinuxDesktopProcess } from '../../../../host/src/credentials/linux-desktop-process.ts';
+import { createCredentialStore } from '../../../../host/src/credentials/store.mjs';
+configureLinuxDesktop(bundledLinuxDesktopProcess());
+const unused = async () => { throw new Error('unused'); };
+if (process.argv[2] === 'serve') {
+  const target = process.env.CINDY_HOST_DATA_DIR;
+  await managedServe({ packaged: true, version: '1.2.3' }, process.env.CINDY_HOST_APP_DATA_DIR, 'global', target,
+    async () => ({ machine: 'c'.repeat(64), boot: readFileSync(${JSON.stringify(boot)}, 'utf8') }), unused, unused);
+  await createCredentialStore({ userDataDir: target }).catch(() => {});
+  process.exit(1);
+}
+process.execPath = ${JSON.stringify(f.desktop)};
+await enterManagedDesktop(${JSON.stringify(f.input)}, ${JSON.stringify(f.resources)}, async () => () => {});
+` } });
+  const open = async (expected: string[]) => {
+    writeFileSync(starts, '');
+    const desktop = spawn(execPath, [program, ...args], { stdio: 'inherit',
+      env: { HOME: appData, PATH: appData, XDG_CURRENT_DESKTOP: 'KDE', DISPLAY: ':0', NODE_NO_WARNINGS: '1',
+        CINDY_HOST_PASSWORD_STORE: 'kwallet5' } });
+    expect(await once(desktop, 'close')).toEqual([0, null]);
+    const started = await vi.waitFor(() => {
+      const lines = readFileSync(starts, 'utf8').split('\n').filter(Boolean).map(line => line.split(' '));
+      expect(lines).toHaveLength(expected.length);
+      return lines;
+    }, { timeout: 20_000 });
+    expect(started.map(([first]) => first)).toEqual(expected);
+    for (const start of started) expect(start.filter(arg => arg.startsWith('--password-store'))).toEqual(store ? [store] : []);
+  };
+  await open(['--profile-handover-result=REBOOT']);
+  writeFileSync(boot, 'linux:' + randomUUID());
+  await open(['--cindy-credential-helper', '--profile-handover-result=OFFLINE']);
+}, 60_000);
 
 posix('omits --use-system-ca and propagates NODE_USE_SYSTEM_CA=0 when explicitly disabled', async () => {
   const child = reporter();

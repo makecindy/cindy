@@ -6,9 +6,10 @@ const run = promisify(execFile);
 export class CredentialBackendUnavailableError extends Error {
   code = 'CREDENTIAL_STORE_UNAVAILABLE';
 
-  constructor(message) {
+  constructor(message, missingTool = false) {
     super(message);
     this.name = 'CredentialBackendUnavailableError';
+    this.missingTool = missingTool;
   }
 }
 
@@ -31,6 +32,7 @@ export async function readLinuxKeyringSecret(application = DEFAULT_LINUX_KEYRING
     throw new CredentialBackendUnavailableError(
       `Secret Service is not available for application "${application}" (${detail}); ` +
         'unlock the login keyring and retry',
+      error?.code === 'ENOENT',
     );
   }
 }

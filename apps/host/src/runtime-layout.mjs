@@ -113,6 +113,13 @@ export function hostRuntimeLayout() {
   };
 }
 
+export function bundledLinuxDesktop() {
+  if (!release || process.platform !== 'linux') return null;
+  const resources = path.dirname(root);
+  const desktop = path.join(path.dirname(resources), 'Cindy');
+  return fs.existsSync(path.join(resources, 'app.asar')) && fs.existsSync(desktop) ? desktop : null;
+}
+
 export function hasAgentNetRuntimeAssets(layout, fileExists = fs.existsSync) {
   return Boolean(layout.packaged) || (fileExists(layout.agentNetWorker) && fileExists(layout.agentNetCore));
 }

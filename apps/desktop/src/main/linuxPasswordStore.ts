@@ -4,6 +4,13 @@ export function linuxPasswordStoreRelaunchArgs(value: string): string[] {
     : [];
 }
 
+export const LINUX_PASSWORD_STORE_ENV = 'CINDY_HOST_PASSWORD_STORE';
+
+export function linuxPasswordStoreEnvironment(argv: readonly string[]): NodeJS.ProcessEnv {
+  const value = argv.findLast(arg => arg.startsWith('--password-store='))?.slice('--password-store='.length) ?? '';
+  return linuxPasswordStoreRelaunchArgs(value).length ? { [LINUX_PASSWORD_STORE_ENV]: value } : {};
+}
+
 const GNOME_LIBSECRET_DESKTOPS = new Set(['hyprland', 'labwc']);
 const KNOWN_PASSWORD_STORES = new Set([
   'gnome-libsecret',

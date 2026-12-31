@@ -58,6 +58,11 @@ and Cindy refuses plaintext. Desktop identity uses the first non-empty value fro
 `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`, and `DESKTOP_SESSION`.
 An explicit `--password-store` always wins and survives an in-app update restart.
 
+The Host included with the desktop app reads the same keyring. On KDE, and where
+`secret-tool` is not installed, it asks the desktop app to do so in the
+background. The keyring must be unlocked, so the Host cannot read saved sign-ins
+before you log in to the desktop.
+
 ## Fedora prerequisites
 
 Fedora Workstation and its desktop spins usually include most runtime

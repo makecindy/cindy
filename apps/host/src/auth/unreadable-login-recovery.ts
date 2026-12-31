@@ -28,6 +28,7 @@ export type DetailedStoreRead =
 export interface RecoverableAuthStore extends AuthVaultStore {
   probe?(): { readonly ok: boolean };
   readDetailed?(key: string): DetailedStoreRead;
+  setSigningInAgain?(active: boolean): void;
   writeRawBackup?(key: string, rawCiphertext: string): string;
   removeRawBackup?(backupPath: string): void;
   pruneRawBackups?(key: string, keepPath?: string | null): void;
@@ -259,6 +260,7 @@ export function prepareExplicitLoginRecovery(
     }
   }
 
+  store.setSigningInAgain?.(true);
   return {
     baseVault,
     recovered: needsRecovery,
@@ -294,6 +296,7 @@ export function prepareExplicitLoginRecovery(
         if (!restored.has(item.key)) continue;
         try { store.removeRawBackup?.(item.backupPath); } catch { }
       }
+      store.setSigningInAgain?.(false);
     },
   };
 }

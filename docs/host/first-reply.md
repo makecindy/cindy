@@ -24,7 +24,7 @@ export HOST_CLI="$PWD/cindy-host-unversioned-linux-x64-global/cindy-host"
 
 ## 首次授权并启动
 
-选择专用的普通系统用户和独立、持久的 profile。Linux Host 通过 `secret-tool` 从已解锁的 Secret Service 读取 Cindy 的加密密钥，然后把账号会话加密保存在 profile 中。首次使用前，在运行 Host 的同一用户会话内确认密钥可读。下面的检查不会打印密钥。
+选择专用的普通系统用户和独立、持久的 profile。Linux Host 通过 `secret-tool` 从已解锁的 Secret Service 读取 Cindy 的加密密钥，然后把账号会话加密保存在 profile 中。首次使用前，在运行 Host 的同一用户会话内确认密钥可读。KDE 桌面把密钥存在 KWallet 里，单独安装的 Host 读不到；Cindy 桌面程序自带的 Host 可以读。下面的检查不会打印密钥。
 
 ```sh
 secret-tool lookup application Cindy xdg:schema chrome_libsecret_os_crypt_password_v2 >/dev/null
