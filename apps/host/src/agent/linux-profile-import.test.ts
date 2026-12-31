@@ -543,10 +543,18 @@ test('Linux import preserves allowed profile links, skips managed plugin/codex l
   await fs.writeFile(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'tool', 'cli.js'), 'cli');
   await fs.symlink('../tool/cli.js', join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', '.bin', 'tool'));
   await fs.symlink(join(outside, 'gone', 'pkg'), join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'removed'));
+  await fs.symlink(join(source, 'owners', 'owner-a', 'dialogues', 'gone', 'item'), join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'internal-gone'));
+  await fs.symlink(source + '-sibling/file', join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'sibling-prefix'));
+  await fs.symlink(join(source, 'owners', '..', '..', 'outside', 'external.txt'), join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'dotdot-escape'));
   await fs.mkdir(join(owner, 'bots', 'bot-a'), { recursive: true });
   await fs.symlink(outside, join(owner, 'bots', 'bot-a', 'workspace'));
   await fs.mkdir(join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin'), { recursive: true });
+  await fs.writeFile(join(owner, 'bots', 'bot-b', 'workspace', 'shared.txt'), 'copied-data');
   await fs.symlink('/usr/bin/python3', join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3'));
+  await fs.mkdir(join(owner, 'bots', 'bot-c'), { recursive: true });
+  await fs.symlink(join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'), join(owner, 'bots', 'bot-c', 'workspace'));
+  await fs.mkdir(join(owner, 'bots', 'bot-c', 'skills', 's1'), { recursive: true });
+  await fs.symlink(join(source, 'owners', 'owner-a', 'bots', 'bot-a', '..', 'bot-b', 'workspace', 'shared.txt'), join(owner, 'bots', 'bot-c', 'skills', 's1', 'shared.txt'));
 
   const approvedSkill = join(owner, 'ghost-install-state', 'skill-snapshots', 'helper', 'rev-1', 'skills', 'guide');
   await fs.mkdir(approvedSkill, { recursive: true });
@@ -557,6 +565,7 @@ test('Linux import preserves allowed profile links, skips managed plugin/codex l
   await fs.mkdir(join(source, 'codex-home', 'tmp'), { recursive: true });
   await fs.symlink(join(home, '.codex', 'auth.json'), join(source, 'codex-home', 'auth.json'));
   await fs.symlink('../gone-tmp', join(source, 'codex-home', 'tmp', 'ephemeral'));
+  await fs.symlink(join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'), join(source, 'codex-home', 'tmp', 'internal-ws'));
 
   await fs.mkdir(join(source, 'logs'), { recursive: true });
   await fs.writeFile(join(source, 'logs', 'main-2026-12-31.log'), 'released');
@@ -579,19 +588,36 @@ test('Linux import preserves allowed profile links, skips managed plugin/codex l
   await fs.unlink(publishedTmpLink);
   await fs.symlink('../gone-tmp', publishedTmpLink);
 
+  const publishedInternalLink = join(target, 'codex-home', 'tmp', 'internal-ws');
+  assert.equal(await fs.readlink(publishedInternalLink), join(target, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
+  await fs.unlink(publishedInternalLink);
+  await fs.symlink(join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'), publishedInternalLink);
+  await assert.rejects(importLinuxProfileOnce(source, target, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  await fs.unlink(publishedInternalLink);
+  await fs.symlink(join(target, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'), publishedInternalLink);
+
   const imported = await importLinuxProfileOnce(source, target, () => {});
   imported.finish();
 
   const targetOwner = join(target, 'owners', 'owner-a');
   assert.equal(await fs.readlink(join(targetOwner, 'dialogues', '2026-12-01', 'site', 'node_modules', '.bin', 'tool')), '../tool/cli.js');
   assert.equal(await fs.readlink(join(targetOwner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'removed')), join(outside, 'gone', 'pkg'));
+  assert.equal(await fs.readlink(join(targetOwner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'internal-gone')), join(targetOwner, 'dialogues', 'gone', 'item'));
+  assert.equal(await fs.readlink(join(targetOwner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'sibling-prefix')), source + '-sibling/file');
+  assert.equal(await fs.readlink(join(targetOwner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'dotdot-escape')), join(source, 'owners', '..', '..', 'outside', 'external.txt'));
   assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-a', 'workspace')), outside);
   assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3')), '/usr/bin/python3');
+  assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-c', 'workspace')), join(targetOwner, 'bots', 'bot-b', 'workspace'));
+  assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'shared.txt')), join(targetOwner, 'bots', 'bot-b', 'workspace', 'shared.txt'));
   assert.equal(await fs.readlink(join(target, 'codex-home', 'tmp', 'ephemeral')), '../gone-tmp');
+  assert.equal(await fs.readlink(join(target, 'codex-home', 'tmp', 'internal-ws')), join(targetOwner, 'bots', 'bot-b', 'workspace'));
   assert.equal(await fs.readlink(join(target, 'logs', 'latest')), 'main-2026-12-31.log');
   await assert.rejects(fs.lstat(join(targetOwner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide')), { code: 'ENOENT' });
   await assert.rejects(fs.lstat(join(target, 'codex-home', 'auth.json')), { code: 'ENOENT' });
   await assert.rejects(fs.lstat(join(target, 'logs', 'current.log')), { code: 'ENOENT' });
+  await fs.rm(source, { recursive: true, force: true });
+  assert.equal(await fs.readFile(join(targetOwner, 'bots', 'bot-c', 'workspace', 'shared.txt'), 'utf8'), 'copied-data');
+  assert.equal(await fs.readFile(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'shared.txt'), 'utf8'), 'copied-data');
   assert.equal(await fs.readFile(join(outside, 'external.txt'), 'utf8'), 'external');
 
   const badSource = join(root, 'bad-source');

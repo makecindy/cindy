@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fsyncSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, symlink, unlink } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import type { MigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
@@ -146,10 +146,34 @@ export interface SnapshotLinuxImportOptions {
   sourceLogRoot?: boolean;
   profileRoot?: string;
   logicalPath?: string;
+  rewriteLinkTargets?: {
+    from: readonly string[];
+    to: string;
+  };
   managedLinks?: ManagedSkillLinks;
   managedCodexLinks?: ManagedCodexLinks;
   skipPluginSkillLinks?: boolean;
   anchorDirectory?: (fd: number, directory: string) => string;
+}
+
+function rewriteInternalLinkTarget(
+  rawTarget: Buffer,
+  rewrite?: { from: readonly string[]; to: string },
+): Buffer {
+  if (!rewrite) return rawTarget;
+  const text = rawTarget.toString('utf8');
+  if (!Buffer.from(text, 'utf8').equals(rawTarget) || text.includes('\0') || !isAbsolute(text)) {
+    return rawTarget;
+  }
+  const normalized = resolve(text);
+  for (const fromRoot of rewrite.from) {
+    if (!fromRoot || !isAbsolute(fromRoot)) continue;
+    const canonicalFrom = resolve(fromRoot);
+    if (!inside(canonicalFrom, normalized)) continue;
+    const rel = relative(canonicalFrom, normalized);
+    return Buffer.from(rel ? join(rewrite.to, rel) : rewrite.to, 'utf8');
+  }
+  return rawTarget;
 }
 
 export async function snapshotLinuxImportEntry(
@@ -184,10 +208,11 @@ export async function snapshotLinuxImportEntry(
           continue;
         }
         const childOptions: SnapshotLinuxImportOptions | undefined =
-          profileRoot || managedLinks || managedCodexLinks || skipPluginSkillLinks || options?.anchorDirectory
+          profileRoot || options?.rewriteLinkTargets || managedLinks || managedCodexLinks || skipPluginSkillLinks || options?.anchorDirectory
             ? {
                 profileRoot,
                 logicalPath: join(logicalPath, name),
+                rewriteLinkTargets: options?.rewriteLinkTargets,
                 managedLinks,
                 managedCodexLinks,
                 skipPluginSkillLinks,
@@ -254,13 +279,14 @@ export async function snapshotLinuxImportEntry(
     if (linkKind === 'recorded' && profileRoot) {
       const encodedTarget = await readProfileLink(profileRoot, logicalPath, before.stat, 'recorded', source);
       const rawTarget = Buffer.from(encodedTarget, 'base64');
-      hash.update('symlink:').update(rawTarget);
+      const finalTarget = rewriteInternalLinkTarget(rawTarget, options?.rewriteLinkTargets);
+      hash.update('symlink:').update(finalTarget);
       if (destination) {
-        await symlink(rawTarget, destination);
+        await symlink(finalTarget, destination);
         const created = await identity(destination);
         if (!created.stat.isSymbolicLink()) return refuse();
         const writtenTarget = await readlink(destination, { encoding: 'buffer' });
-        if (Buffer.compare(writtenTarget, rawTarget) !== 0) return refuse();
+        if (Buffer.compare(writtenTarget, finalTarget) !== 0) return refuse();
       }
     } else {
       return refuse();
@@ -403,6 +429,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
         readManagedSkillLinks(source),
         readManagedCodexLinks(source),
       ]);
+      const sourceRoots = resolve(sourcePath) !== source ? [source, resolve(sourcePath)] : [source];
       const entries: ImportEntry[] = [];
       const names = new Set((await readdir(source)).sort());
       for (const name of names) {
@@ -428,6 +455,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
               sourceLogRoot: name === 'logs',
               profileRoot: source,
               logicalPath: from,
+              rewriteLinkTargets: { from: sourceRoots, to: target },
               managedLinks: name === 'logs' ? undefined : managedLinks,
               managedCodexLinks: name === 'logs' ? undefined : managedCodexLinks,
               skipPluginSkillLinks: name !== 'logs',

@@ -298,6 +298,7 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
   const appData = join(root, 'app-data');
   const source = join(appData, 'CindyGlobal');
   const stage = join(root, 'stage');
+  const targetProfile = join(appData, 'CindyHost', 'global');
   const outside = join(root, 'outside-workspace');
   const owner = join(source, 'owners', 'owner-a');
   const anchorDirectory = (_fd: number, directory: string) => directory;
@@ -322,10 +323,15 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
   await writeAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'tool', 'cli.js'), 'cli');
   await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', '.bin', 'tool'), join('..', 'tool', 'cli.js'));
   await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'removed'), join(outside, 'gone', 'pkg'));
+  await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'internal-gone'), join(source, 'owners', 'owner-a', 'dialogues', 'gone', 'pkg'));
+  await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'sibling-prefix'), source + '-other/pkg');
+  await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'dotdot-escape'), join(source, 'owners', '..', '..', 'outside-workspace', 'README.md'));
   await linkAt(join(owner, 'bots', 'bot-a', 'workspace'), outside);
   await writeAt(join(owner, 'bots', 'bot-b', 'workspace', 'app.py'), 'print(1)');
   await linkAt(join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3'), '/usr/bin/python3');
   await linkAt(join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python'), 'python3');
+  await linkAt(join(owner, 'bots', 'bot-c', 'workspace'), join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
+  await linkAt(join(owner, 'bots', 'bot-c', 'skills', 's1', 'app.py'), join(source, 'owners', 'owner-a', 'bots', 'bot-a', '..', 'bot-b', 'workspace', 'app.py'));
 
   const approvedSkillDir = join(owner, 'ghost-install-state', 'skill-snapshots', 'helper', 'rev-1', 'skills', 'guide');
   await writeAt(join(approvedSkillDir, 'SKILL.md'), '# guide\n');
@@ -335,6 +341,8 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
   await linkAt(join(source, 'codex-home', 'skills', 'xdt-codex'), join(home, '.codex', 'skills'));
   await linkAt(join(source, 'codex-home', 'skills', 'cindy-learn'), join(appData, 'Cindy', 'shared-system-skills', '.versions', 'v108-abc', 'learn'));
   await linkAt(join(source, 'codex-home', 'tmp', 'ephemeral-link'), '../missing');
+  await linkAt(join(source, 'codex-home', 'tmp', 'internal-root'), source);
+  await linkAt(join(source, 'codex-home', 'tmp', 'internal-ws'), join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
 
   await writeAt(join(source, 'logs', 'main-2026-12-31.log'), 'log line');
   await linkAt(join(source, 'logs', 'current.log'), 'main-2026-12-31.log');
@@ -350,6 +358,7 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
       sourceLogRoot: dirName === 'logs',
       profileRoot: source,
       logicalPath: srcEntry,
+      rewriteLinkTargets: { from: [source], to: targetProfile },
       managedCodexLinks: dirName === 'logs' ? undefined : managedCodexLinks,
       skipPluginSkillLinks: dirName !== 'logs',
       anchorDirectory,
@@ -371,10 +380,17 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
   assert.equal(await readlink(copiedBin), join('..', 'tool', 'cli.js'));
   assert.ok((await lstat(copiedGone)).isSymbolicLink());
   assert.equal(await readlink(copiedGone), join(outside, 'gone', 'pkg'));
+  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'site', 'node_modules', 'internal-gone')), join(targetProfile, 'owners', 'owner-a', 'dialogues', 'gone', 'pkg'));
+  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'site', 'node_modules', 'sibling-prefix')), source + '-other/pkg');
+  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'site', 'node_modules', 'dotdot-escape')), join(source, 'owners', '..', '..', 'outside-workspace', 'README.md'));
   assert.ok((await lstat(copiedWorkspace)).isSymbolicLink());
   assert.equal(await readlink(copiedWorkspace), outside);
   assert.equal(await readlink(copiedVenv), '/usr/bin/python3');
+  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'bots', 'bot-c', 'workspace')), join(targetProfile, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
+  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'bots', 'bot-c', 'skills', 's1', 'app.py')), join(targetProfile, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace', 'app.py'));
   assert.equal(await readlink(join(stage, 'codex-home', 'tmp', 'ephemeral-link')), '../missing');
+  assert.equal(await readlink(join(stage, 'codex-home', 'tmp', 'internal-root')), targetProfile);
+  assert.equal(await readlink(join(stage, 'codex-home', 'tmp', 'internal-ws')), join(targetProfile, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
   assert.equal(await readlink(join(stage, 'logs', 'latest')), 'main-2026-12-31.log');
   assert.equal(await readlink(join(stage, 'logs', 'sessions', 'task-1', 'latest')), 'run.log');
 
