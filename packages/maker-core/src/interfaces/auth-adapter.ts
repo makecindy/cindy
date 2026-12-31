@@ -51,7 +51,7 @@ export interface AuthAdapter {
 
   getAuthEnv(options?: AuthAdapterOptions): Promise<Record<string, string>>;
 
-  getSignedInAccountKey?(options?: AuthAdapterOptions): Promise<string>;
+  getSignedInAccountKey?(options?: AuthAdapterOptions): Promise<string | undefined>;
 
   getOneShotAuth?(): Promise<{ apiKey: string; baseURL?: string } | null>;
 

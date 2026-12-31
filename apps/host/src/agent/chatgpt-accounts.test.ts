@@ -1097,6 +1097,32 @@ test('a handover that leaves the same ChatGPT account signed in keeps its quota 
   assert.equal(f.calls('server').length, started);
 });
 
+for (const [state, damage] of [
+  ['cannot be read', (file: string) => { fs.rmSync(file); fs.mkdirSync(file); }],
+  ['is empty', (file: string) => fs.writeFileSync(file, '')],
+  ['is only half written', (file: string) => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(0, 40))],
+] as const) {
+  test(`while a ChatGPT login file ${state}, its quota process keeps running, and a later account change is still noticed`, unix, async t => {
+    const f = await fixture(t);
+    const file = path.join(f.directoryOf(SECOND), 'auth.json');
+    const readQuota = async () => (await f.graph.maker.readAgentAccountRateLimits('codex', `openai-account:${SECOND}`)).rateLimits.primary?.usedPercent;
+    const saved = fs.readFileSync(file, 'utf8');
+    const restore = () => { fs.rmSync(file, { recursive: true }); fs.writeFileSync(file, saved, { mode: 0o600 }); };
+    assert.equal(await readQuota(), 10);
+    const started = f.calls('server').length;
+
+    damage(file);
+    assert.equal(await readQuota(), 10);
+    restore();
+    assert.equal(await readQuota(), 10);
+    assert.equal(f.calls('server').length, started);
+
+    putLogin(f, file, THIRD, 95);
+    assert.equal(await readQuota(), 95);
+    assert.equal(f.calls('server').length, started + 1);
+  });
+}
+
 test('the main ChatGPT account\'s quota follows a hard-linked Codex login file that was replaced during a handover', unix, async t => {
   const f = await fixture(t, {}, false);
   const readQuota = async () => (await f.graph.maker.readAgentAccountRateLimits('codex', 'openai')).rateLimits.primary?.usedPercent;

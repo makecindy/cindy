@@ -3229,20 +3229,26 @@ assertRouteCurrent();
   private async withStartedAccountHost<T>(providerId: string | undefined, operation: (host: AppServerHost) => Promise<T>, startupTimeoutMs?: number): Promise<T> {
     const credentialMode = 'oauth-bearer';
     const key = providerId ? `local-account:${providerId}:control-plane` : localControlPlaneHostKey(credentialMode);
+    let accountBeforeStart: string | undefined;
     for (let attempt = 0; attempt < MAX_ACCOUNT_HOST_STARTS; attempt += 1) {
       const outcome = await this.withHostOperation(async () => ({
         key,
         host: await this.getHost(undefined, credentialMode, { providerId, keyOverride: key, hostPurpose: 'control-plane' }),
-      }), async (host): Promise<{ result: T } | { previousAccountHost: AppServerHost }> => {
+      }), async (host): Promise<{ result: T } | { previousAccountHost: AppServerHost; accountKey: string }> => {
         const init = startupTimeoutMs
           ? await host.ensureStartedWithTimeout(startupTimeoutMs, 'account token refresh')
           : await host.ensureStarted();
         const accountKey = await this.deps.auth.getSignedInAccountKey?.({ credentialMode, ...(providerId ? { providerId } : {}) });
-        if (accountKey !== undefined && accountKey !== this.controlPlaneAccountKeys.get(host)) return { previousAccountHost: host };
+        if (accountKey !== undefined) {
+          const startedFor = this.controlPlaneAccountKeys.get(host) ?? accountBeforeStart;
+          if (accountKey !== startedFor) return { previousAccountHost: host, accountKey };
+          this.controlPlaneAccountKeys.set(host, accountKey);
+        }
         if (init.codexHome && !providerId) this.codexHome = init.codexHome;
         return { result: await operation(host) };
       });
       if ('result' in outcome) return outcome.result;
+      accountBeforeStart = outcome.accountKey;
       await this.retireHostKey(key, 'Codex signed-in account changed', {
         failIfActive: false,
         logPrefix: 'codex account host cleanup',

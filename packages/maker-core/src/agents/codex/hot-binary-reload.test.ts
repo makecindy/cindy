@@ -101,6 +101,7 @@ vi.mock('./app-server/stdioTransport.js', () => ({
   },
 }));
 
+import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import { CodexAgent } from './index.js';
 
 const logger: Logger = {
@@ -211,7 +212,7 @@ describe('CodexAgent account processes after the signed-in account changes', () 
     createdTransports.length = 0;
   });
 
-  const createAgent = (getSignedInAccountKey?: () => Promise<string>, getAuthEnv = async () => ({})) => new CodexAgent({
+  const createAgent = (getSignedInAccountKey?: () => Promise<string | undefined>, getAuthEnv = async () => ({})) => new CodexAgent({
     binaryPath: '/userData/codex',
     logger,
     runtimeConfig: {},
@@ -308,6 +309,68 @@ describe('CodexAgent account processes after the signed-in account changes', () 
     try {
       await expect(agent.readAccountRateLimits('openai-work')).rejects.toThrow('kept changing');
       expect(closed()).toEqual([true, true, true]);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('leaves the process alone while the signed-in account cannot be read, then checks it again', async () => {
+    let account: string | undefined = 'first';
+    const agent = createAgent(async () => account);
+    try {
+      await agent.readAccountRateLimits('openai-work');
+      account = undefined;
+      await agent.readAccountRateLimits('openai-work');
+      account = 'first';
+      await agent.readAccountRateLimits('openai-work');
+      expect(closed()).toEqual([false]);
+      account = 'second';
+      await agent.readAccountRateLimits('openai-work');
+      expect(closed()).toEqual([true, false]);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('restarts a process once if the account could not be read when it started', async () => {
+    let account: string | undefined;
+    const agent = createAgent(async () => account);
+    try {
+      await agent.readAccountRateLimits('openai-work');
+      expect(closed()).toEqual([false]);
+      account = 'first';
+      await agent.readAccountRateLimits('openai-work');
+      await agent.readAccountRateLimits('openai-work');
+      expect(closed()).toEqual([true, false]);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('restarts only once even if the account can never be read during a start', async () => {
+    let starting = false;
+    const agent = createAgent(async () => {
+      starting = !starting;
+      return starting ? undefined : 'first';
+    });
+    try {
+      await agent.readAccountRateLimits('openai-work');
+      expect(closed()).toEqual([true, false]);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('keeps the account process apart from one started for a chosen subscription account', async () => {
+    const agent = createAgent(async () => 'first');
+    const chosen = { id: 'owner:openai:work', configDir: '/profile/work', assertCurrent() {},
+      readState: async () => ({ authenticated: true, authSource: 'oauth' as const }) };
+    try {
+      for (let round = 0; round < 2; round += 1) {
+        await agent.refreshLocalModels({ credentialMode: 'oauth-bearer', [NATIVE_SUBSCRIPTION_ACCOUNT]: chosen });
+        await agent.readAccountRateLimits();
+      }
+      expect(closed()).toEqual([false, false]);
     } finally {
       await agent.dispose();
     }

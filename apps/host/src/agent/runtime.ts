@@ -589,9 +589,10 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
     },
   });
   return Object.assign(adapter, {
-    async getSignedInAccountKey(opts?: AuthAdapterOptions): Promise<string> {
+    async getSignedInAccountKey(opts?: AuthAdapterOptions): Promise<string | undefined> {
       const home = (await adapter.getAuthEnv(opts?.providerId === 'openai' ? { ...opts, providerId: null } : opts)).CODEX_HOME;
       const login = await readFile(path.join(home, 'auth.json'), 'utf8').catch(() => '');
+      try { JSON.parse(login); } catch { return undefined; }
       return JSON.stringify([home, parseCodexAccountIdentity(login)?.principal ?? createHash('sha256').update(login).digest('hex')]);
     },
     verifyRecoveryWithAccountRpc: <T>(read: () => Promise<T>) => recoveryVerifier.verifyRecoveryWithAccountRpc(read),
