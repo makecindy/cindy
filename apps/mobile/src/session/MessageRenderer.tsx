@@ -1973,7 +1973,9 @@ export function MessageRenderer(incomingProps: {
           return;
         }
         pending.nativeMissedFrames = undefined;
-        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        if (!historyActiveRef.current || readingOlderRef.current || isUserControllingScroll()
+          || inlineEditorCountRef.current > 0 || processViewport.inspecting.current
+          || Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
           releaseYieldingHome();
           return;
         }
@@ -2044,7 +2046,7 @@ export function MessageRenderer(incomingProps: {
       }
     };
     reopeningFrameRef.current = requestAnimationFrame(step);
-  }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll, requestLoadNewer]);
+  }, [getCurrentHistoryTopOffsetAdjustment, isUserControllingScroll, markProgrammaticScroll, processViewport.inspecting, requestLoadNewer]);
 
   useLayoutEffect(() => {
     committedReadingRowsRef.current = readingRows;
@@ -3285,13 +3287,16 @@ export function MessageRenderer(incomingProps: {
             source: 'turn-top',
           };
         }
-        scrollToIndexProgrammatically(
-          decision.targetIndex,
-          0,
-          desiredViewportOffset,
-        );
-        if (typeof reconcileReopeningAnchor === 'function') {
-          reconcileReopeningAnchor();
+        const pending = reopeningAnchorRef.current;
+        const positioned = scrollToIndexProgrammatically(decision.targetIndex, 0, desiredViewportOffset);
+        reconcileReopeningAnchor();
+        if (pending?.source === 'turn-top' && positioned) {
+          void positioned.then(() => {
+            if (reopeningAnchorRef.current !== pending || pending.corrections !== 0
+              || pending.nativeMissedFrames !== undefined || !historyPositioningRef.current || Date.now() > pending.expires) return;
+            pending.nativeMissedFrames = 0;
+            reconcileReopeningAnchor();
+          }, () => {});
         }
       }
       return 'anchor-reply-top';
