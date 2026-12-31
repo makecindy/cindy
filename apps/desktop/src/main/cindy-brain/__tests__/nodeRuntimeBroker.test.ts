@@ -3712,6 +3712,68 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
+  it.each(['stdout', 'stderr'] as const)('forwards the child %s tail after the plugin stops during the worker stop grace', async stream => {
+    vi.useFakeTimers();
+    const { broker, worker, spawned } = await bootWorker(childSpawnGhost());
+    try {
+      worker.emitControl({ type: 'spawn-child', reqId: 'stop-tail', entry: 'node/maker.cjs' });
+      await vi.advanceTimersByTimeAsync(0);
+      const child = spawned[0].child;
+      const childId = worker.lastOf('spawn-child-result')?.childId;
+      broker.stop('node-ghost');
+      await vi.advanceTimersByTimeAsync(50);
+      child[stream].end('tail');
+      child.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.lastOf('child-' + stream)).toMatchObject({
+        childId,
+        b64: Buffer.from('tail').toString('base64'),
+      });
+      expect(worker.sentControl.filter(m => m.type === 'child-exit')).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(worker.sentControl.filter(m => m.type === 'child-exit')).toEqual([]);
+    } finally { broker.destroyAll(); }
+  });
+
+  it('flushes both pending child output streams after the plugin stops and reports the exit once', async () => {
+    vi.useFakeTimers();
+    const { broker, worker, spawned } = await bootWorker(childSpawnGhost());
+    try {
+      worker.emitControl({ type: 'spawn-child', reqId: 'drain-stop', entry: 'node/maker.cjs' });
+      await vi.advanceTimersByTimeAsync(0);
+      const child = spawned[0].child;
+      const childId = worker.lastOf('spawn-child-result')?.childId;
+      child.emit('exit', 7, null);
+      broker.stop('node-ghost');
+      const exitMessages = () => worker.sentControl.filter(m => m.type === 'child-exit');
+      expect(exitMessages()).toEqual([{ type: 'child-exit', childId, code: 7 }]);
+      const stdinEndIndex = worker.sentControl.findIndex(m => m.type === 'stdin-end');
+      expect(stdinEndIndex).toBeGreaterThan(worker.sentControl.indexOf(exitMessages()[0]));
+      child.stdout.end('out-tail');
+      child.stderr.end('err-tail');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.lastOf('child-stdout')).toMatchObject({
+        childId,
+        b64: Buffer.from('out-tail').toString('base64'),
+      });
+      expect(worker.lastOf('child-stderr')).toMatchObject({
+        childId,
+        b64: Buffer.from('err-tail').toString('base64'),
+      });
+      expect(exitMessages()).toEqual([{ type: 'child-exit', childId, code: 7 }]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(exitMessages()).toEqual([{ type: 'child-exit', childId, code: 7 }]);
+      expect(worker.lastOf('child-stdout')).toMatchObject({
+        childId,
+        b64: Buffer.from('out-tail').toString('base64'),
+      });
+      expect(worker.lastOf('child-stderr')).toMatchObject({
+        childId,
+        b64: Buffer.from('err-tail').toString('base64'),
+      });
+    } finally { broker.destroyAll(); }
+  });
+
   it('bounds the wait for inherited pipes and ignores data after the deadline', async () => {
     vi.useFakeTimers();
     const { broker, worker, spawned } = await bootWorker(childSpawnGhost());
@@ -3741,6 +3803,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       worker.emitControl({ type: 'spawn-child', reqId: 'drain', entry: 'node/maker.cjs' });
       await vi.advanceTimersByTimeAsync(0);
       const child = spawned[0].child;
+      const childId = worker.lastOf('spawn-child-result')?.childId;
       const streams = [child.stdout, child.stderr];
       const otherListener = vi.fn();
       for (const stream of streams) stream.on('end', otherListener);
@@ -3757,8 +3820,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       if (mode === 'destroy') broker.destroyAll();
       await vi.advanceTimersByTimeAsync(mode === 'timeout' ? 1 : 0);
       expect(ends()).toEqual(before);
-      if (mode === 'disable' || mode === 'destroy') await vi.advanceTimersByTimeAsync(2_001);
-      expect(vi.getTimerCount()).toBe(timers);
+      expect(vi.getTimerCount()).toBe(timers + (mode === 'disable' ? 2 : mode === 'destroy' ? 1 : 0));
       if (mode !== 'ended') {
         for (const stream of streams) {
           expect(stream.destroyed).toBe(false);
@@ -3768,10 +3830,21 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       }
       await vi.advanceTimersByTimeAsync(501);
       expect(otherListener).toHaveBeenCalledTimes(2);
-      expect(worker.lastOf('child-stdout')).toBeUndefined();
-      expect(worker.lastOf('child-stderr')).toBeUndefined();
+      if (mode === 'disable' || mode === 'destroy') {
+        expect(worker.lastOf('child-stdout')).toMatchObject({
+          childId,
+          b64: Buffer.from('late').toString('base64'),
+        });
+        expect(worker.lastOf('child-stderr')).toMatchObject({
+          childId,
+          b64: Buffer.from('late').toString('base64'),
+        });
+      } else {
+        expect(worker.lastOf('child-stdout')).toBeUndefined();
+        expect(worker.lastOf('child-stderr')).toBeUndefined();
+      }
       const exits = worker.sentControl.filter(message => message.type === 'child-exit');
-      expect(exits.map(message => message.code)).toEqual(mode === 'ended' || mode === 'timeout' ? [7] : []);
+      expect(exits.map(message => message.code)).toEqual([7]);
     } finally { broker.destroyAll(); }
   });
 

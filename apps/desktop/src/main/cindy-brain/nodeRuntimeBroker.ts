@@ -303,6 +303,11 @@ interface PendingRpc {
   cleanup(): void;
 }
 
+interface ChildDrain {
+  cancel: () => void;
+  stop: () => void;
+}
+
 interface ChildProcEntry {
   outputClosed?: boolean;
   childId: string;
@@ -378,7 +383,7 @@ interface WorkerEntry {
   hostToolRequests: number;
   networkRequests: number;
   children: Map<string, ChildProcEntry>;
-  childDrainCleanups: Set<() => void>;
+  childDrainCleanups: Set<ChildDrain>;
   idleTimer: NodeJS.Timeout | null;
   terminateTimer?: NodeJS.Timeout;
   hardKillTimer: NodeJS.Timeout | null;
@@ -1445,7 +1450,7 @@ export class GhostNodeRuntimeBroker {
     entry.children.set(child.childId, child);
     this.clearIdleTimer(entry);
     proc.stdout.on('data', (chunk) => {
-      if (child.outputClosed || entry.stopping) return;
+      if (child.outputClosed) return;
       this.replyToWorker(entry, {
         type: 'child-stdout',
         childId: child.childId,
@@ -1453,7 +1458,7 @@ export class GhostNodeRuntimeBroker {
       });
     });
     proc.stderr.on('data', (chunk) => {
-      if (child.outputClosed || entry.stopping) return;
+      if (child.outputClosed) return;
       this.replyToWorker(entry, {
         type: 'child-stderr',
         childId: child.childId,
@@ -1489,15 +1494,18 @@ export class GhostNodeRuntimeBroker {
     const streams = [child.proc.stdout, child.proc.stderr].filter(stream => stream.once && !stream.readableEnded);
     let pending = streams.length;
     let timer: NodeJS.Timeout | undefined;
-    const cleanup = () => {
-      child.outputClosed = true;
+    let settled = false;
+    const clearWait = (closeOutput: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (closeOutput) child.outputClosed = true;
       if (timer) this.clearTimer(timer);
       for (const stream of streams) stream.off?.('end', onEnd);
-      entry.childDrainCleanups.delete(cleanup);
+      entry.childDrainCleanups.delete(drain);
     };
     const finish = () => {
-      if (child.outputClosed) return;
-      cleanup();
+      if (settled) return;
+      clearWait(true);
       if (entry.stopping) return;
       this.replyToWorker(entry, { type: 'child-exit', childId: child.childId, code });
       this.scheduleIdleStop(entry);
@@ -1505,8 +1513,16 @@ export class GhostNodeRuntimeBroker {
     const onEnd = () => {
       if (--pending === 0) finish();
     };
+    const drain: ChildDrain = {
+      cancel: () => clearWait(true),
+      stop: () => {
+        if (settled) return;
+        clearWait(false);
+        this.replyToWorker(entry, { type: 'child-exit', childId: child.childId, code });
+      },
+    };
     if (!pending) return finish();
-    entry.childDrainCleanups.add(cleanup);
+    entry.childDrainCleanups.add(drain);
     timer = this.setTimer(finish, CHILD_OUTPUT_DRAIN_MS);
     timer.unref?.();
     for (const stream of streams) stream.once?.('end', onEnd);
@@ -2118,7 +2134,7 @@ export class GhostNodeRuntimeBroker {
     this.workers.delete(key);
     this.exitGen.set(key, (this.exitGen.get(key) ?? 0) + 1);
     this.clearIdleTimer(entry);
-    for (const cleanup of entry.childDrainCleanups) cleanup();
+    for (const drain of [...entry.childDrainCleanups]) drain.stop();
     for (const child of [...entry.children.values()]) this.stopChild(entry, child, true);
     for (const pending of entry.pending.values()) {
       pending.cleanup();
@@ -2952,7 +2968,7 @@ export class GhostNodeRuntimeBroker {
     }
     this.workers.delete(key);
     this.clearIdleTimer(entry);
-    for (const cleanup of entry.childDrainCleanups) cleanup();
+    for (const drain of [...entry.childDrainCleanups]) drain.cancel();
     for (const child of [...entry.children.values()]) this.stopChild(entry, child, true);
     for (const pending of entry.pending.values()) this.clearTimer(pending.timer);
     const gen = (this.exitGen.get(key) ?? 0) + 1;
