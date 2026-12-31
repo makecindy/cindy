@@ -485,6 +485,23 @@ it('does not carry an offline backoff into a remounted task list', async () => {
   expect(state.openLink).toHaveBeenCalledExactlyOnceWith(peer);
 });
 
+it.each(['DEVICE_LINK_NOT_CONNECTED', 'DEVICE_LINK_LINK_NOT_OPEN'])('keeps an existing %s backoff in a remounted task list', async code => {
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  state.invoke.mockRejectedValue(new Error(hostOffline));
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: false }); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  state.invoke.mockRejectedValue(new Error(`[${code}] peer unreachable`));
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.invoke).toHaveBeenCalledTimes(3);
+  await act(async () => root.unmount());
+  state.openLink.mockClear();
+  root = createRoot(document.createElement('div'));
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(90_000));
+  expect(state.openLink).not.toHaveBeenCalled();
+});
+
 it('reads an offline host at once on an explicit membership change', async () => {
   let offline = false;
   state.invoke.mockImplementation(async (_target: string, _channel: string, [sessionId]: [string]) => {

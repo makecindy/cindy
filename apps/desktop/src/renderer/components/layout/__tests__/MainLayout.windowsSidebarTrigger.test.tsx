@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useOutletContext } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useNavigate, useOutletContext } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDefaultLayout, type Layout } from '../../../../shared/layoutTree';
@@ -9,6 +9,7 @@ import type { SidebarTabWindowOpenRequest } from '../../../../shared/sidebarTabW
 
 const noopUnsubscribe = () => () => {};
 const emptyArray: never[] = [];
+const sharedTasks = vi.hoisted(() => ({ enabled: false }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -24,7 +25,11 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 
 vi.mock('@/components/sidebar/Sidebar', () => ({ Sidebar: () => null }));
-vi.mock('@/components/layout/ChromeActions', () => ({ ChromeActions: () => null }));
+vi.mock('@/components/layout/ChromeActions', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/components/layout/ChromeActions')>();
+  return { ...actual, ChromeActions: (props: React.ComponentProps<typeof actual.ChromeActions>) =>
+    sharedTasks.enabled ? <actual.ChromeActions {...props} /> : null };
+});
 vi.mock('@/components/layout/BrowserWebviewPool', () => ({ BrowserWebviewPool: () => null }));
 vi.mock('@/components/layout/GlobalDropImportListener', () => ({ GlobalDropImportListener: () => null }));
 vi.mock('@/components/layout/CredentialStoreBanner', () => ({ CredentialStoreBanner: () => null }));
@@ -192,6 +197,7 @@ vi.mock('@/hooks/useWallpaperSettings', () => ({
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
+    isAuthenticated: sharedTasks.enabled,
     dataOwnerId: 'test-owner',
     dataOwnerRecoveryEpoch: 0,
     dataOwnerGeneration: 1,
@@ -219,6 +225,8 @@ import { MainLayout } from '../MainLayout';
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
 import { _resetStore, ensureHydrated, getBucket, patchTabState } from '@/features/right-sidebar/store';
 import { toast } from '@/lib/toast';
@@ -724,6 +732,93 @@ describe('MainLayout session notifications across settings routes', () => {
     await visit('/cc-agent/new');
     expect(show).toHaveBeenCalledTimes(2);
     expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'error' }));
+  });
+});
+
+describe('MainLayout shared task reads across settings routes', () => {
+  const task = { sharedTaskId: 'share', sessionId: 'shared-session', ownerAccountId: 'host', hostDeviceId: 'host-device', title: 'Shared task', revision: 1 };
+  const peer = sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId);
+
+  afterEach(() => {
+    cleanup();
+    sharedTasks.enabled = false;
+    vi.useRealTimers();
+  });
+
+  async function openLayout() {
+    vi.useFakeTimers();
+    sharedTasks.enabled = true;
+    setDataOwnerGeneration('test-owner');
+    let offline = false;
+    let hostSession: ((state: { deviceId: string; connected: boolean }) => void) | undefined;
+    const lists = vi.fn();
+    const openLink = vi.fn(async (_peer: string) => { if (offline) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE'); });
+    const read = vi.fn(async (_peer: string, _channel: string, _args: unknown[]) => {
+      if (offline) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE');
+      return { id: task.sessionId, source: 'desktop' };
+    });
+    const deviceLink = {
+      openLink, invoke: read,
+      closeLink: vi.fn(async () => {}), subscribe: vi.fn(async () => {}), unsubscribe: vi.fn(async () => {}),
+      listDevices: vi.fn(async () => []), getStatus: vi.fn(async () => ({ status: 'online' })),
+      onStatusChanged: noopUnsubscribe, onPresenceChanged: noopUnsubscribe,
+      onPeerLinkReset: noopUnsubscribe, onPeerLinkReopened: noopUnsubscribe,
+      onSharedTaskHostSession: (listener: typeof hostSession) => { hostSession = listener; return () => { hostSession = undefined; }; },
+    };
+    Object.assign(installElectronApi('darwin'), {
+      deviceLink,
+      sharedTask: { account: vi.fn(async ({ action }: { action: string }) => {
+        if (action !== 'list') return [];
+        lists();
+        return [task];
+      }) },
+    });
+    let navigate!: ReturnType<typeof useNavigate>;
+    function Page() { navigate = useNavigate(); return null; }
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/new']}>
+        <Routes><Route element={<MainLayout />}><Route path="*" element={<Page />} /></Route></Routes>
+      </MemoryRouter>,
+    );
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(0);
+    return {
+      lists, openLink, read, advance,
+      requests: () => openLink.mock.calls.length + read.mock.calls.length,
+      visit: (url: string) => act(async () => { navigate(url); await vi.advanceTimersByTimeAsync(0); }),
+      setHost: (connected: boolean) => act(async () => {
+        offline = !connected;
+        hostSession?.({ deviceId: peer, connected });
+        await vi.advanceTimersByTimeAsync(0);
+      }),
+    };
+  }
+
+  it('keeps backing off an offline host after a visit to settings', async () => {
+    const { lists, openLink, read, requests, advance, visit, setHost } = await openLayout();
+    expect([lists, openLink, read].map(call => call.mock.calls.length)).toEqual([1, 1, 1]);
+    await setHost(false);
+    await advance(10 * 60_000);
+    expect(read).toHaveBeenCalledTimes(5);
+    const before = requests();
+    await visit('/settings');
+    await advance(1_000);
+    await visit('/cc-agent/new');
+    await advance(10 * 60_000);
+    expect(requests() - before).toBe(2);
+    expect(openLink).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a host that came back during settings without waiting for the backoff', async () => {
+    const { advance, visit, setHost } = await openLayout();
+    await setHost(false);
+    await advance(10 * 60_000);
+    await visit('/settings');
+    await setHost(true);
+    await visit('/cc-agent/new');
+    expect(remoteProjectsStore.getMergedRemoteSessions()).toEqual([
+      expect.objectContaining({ id: task.sessionId, deviceLinkConnectionStatus: 'connected' }),
+    ]);
   });
 });
 

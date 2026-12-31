@@ -87,6 +87,7 @@ import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/Sched
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
 import { SessionNotificationProvider } from '@/features/cc-agent/SessionNotificationProvider';
 import { OwnedSharedTasksProvider } from '@/features/device-link/OwnedSharedTasksProvider';
+import { useSharedTaskTasks } from '@/features/device-link/useSharedTaskTasks';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import {
@@ -494,9 +495,15 @@ function DeviceLinkRemoteProjectsOwner({
   return null;
 }
 
+function SharedTaskTasksOwner() {
+  useSharedTaskTasks();
+  return null;
+}
+
 export function MainLayout() {
   return (
     <OwnedSharedTasksProvider>
+      <SharedTaskTasksOwner />
       <SessionNotificationProvider>
         <MainLayoutContent />
       </SessionNotificationProvider>

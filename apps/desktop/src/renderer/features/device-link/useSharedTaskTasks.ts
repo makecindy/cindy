@@ -64,7 +64,7 @@ export function useSharedTaskTasks(): void {
     };
     vaultRetryRef.current = vaultRetry;
     const linked = new Map<string, string>();
-    const lostHostSessions = new Set<string>();
+    const lostHostSessions = new Map<string, { offlineBackoff: boolean }>();
     let bypassNextPoll = false;
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!currentOwner()) return null;
@@ -123,12 +123,13 @@ export function useSharedTaskTasks(): void {
             remoteProjectsStore.setDeviceSessions(peer, sharedTask.title, [session]);
           } catch (error) {
             if (!currentOwner()) return null;
+            const lostHost = lostHostSessions.get(peer);
+            const offlineBackoff = !!lostHost && isPeerOfflineError(error);
+            if (lostHost) lostHost.offlineBackoff = offlineBackoff;
             if (isDeterministicRemoteRefusalError(error)) {
               linked.delete(peer);
               recordSharedTaskPeerRemoteDisabled(peer);
-            } else if (isTransientPeerUnreachableError(error)) {
-              recordSharedTaskPeerUnreachable(peer);
-            } else if (lostHostSessions.has(peer) && isPeerOfflineError(error)) {
+            } else if (offlineBackoff || isTransientPeerUnreachableError(error)) {
               recordSharedTaskPeerUnreachable(peer);
             }
             remoteProjectsStore.markDeviceDisconnected(peer);
@@ -178,7 +179,7 @@ export function useSharedTaskTasks(): void {
     const offHostSession = window.electronAPI.deviceLink.onSharedTaskHostSession?.(({ deviceId, connected }) => {
       if (!currentOwner()) return;
       if (!connected) {
-        lostHostSessions.add(deviceId);
+        if (!lostHostSessions.has(deviceId)) lostHostSessions.set(deviceId, { offlineBackoff: false });
         return;
       }
       lostHostSessions.delete(deviceId);
@@ -202,7 +203,7 @@ export function useSharedTaskTasks(): void {
       offHostSession?.();
       for (const [peer, sessionId] of linked) {
         if (!isDataOwnerGenerationCurrent(owner)) break;
-        clearSharedTaskPeerRemoteDisabled(peer);
+        if (lostHostSessions.get(peer)?.offlineBackoff) clearSharedTaskPeerRemoteDisabled(peer);
         void window.electronAPI.deviceLink.unsubscribe(peer, ['session:' + sessionId]).catch(() => undefined);
         remoteProjectsStore.removeDevice(peer);
         resetRemoteDataOwnerPushFence(peer);
