@@ -55,8 +55,8 @@ export interface HostCustomMcpIpcPort {
   ): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
-  writeCustomMcpToken?(id: string, token: string): { commit(): void; rollback(): void } | null;
-  removeCustomMcpToken?(id: string): { commit(): void; rollback(): void } | null;
+  writeCustomMcpToken?(id: string, token: string): { commit(): void; release(): void; rollback(): void } | null;
+  removeCustomMcpToken?(id: string): { commit(): void; release(): void; rollback(): void } | null;
   authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
@@ -578,7 +578,8 @@ export function makerMcpIpcBindings(
     }
     const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
     return withUpdateLock(config.id, async () => {
-      const tokenState: { result: { commit(): void; rollback(): void } | null } = { result: null };
+      if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
+      const tokenState: { result: { commit(): void; release(): void; rollback(): void } | null } = { result: null };
       let updated: Awaited<ReturnType<typeof customMcp.updateCustomMcpServer>>;
       try {
         updated = await customMcp.updateCustomMcpServer(config.id, config, () => {
@@ -603,6 +604,7 @@ export function makerMcpIpcBindings(
         tokenState.result?.rollback();
         throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
       }
+      tokenState.result?.commit();
       let forgetError: unknown;
       try {
         forgetOAuth(customMcp, config.id, updated);
@@ -612,7 +614,7 @@ export function makerMcpIpcBindings(
       try {
         await afterChange(ctx.owner);
       } finally {
-        tokenState.result?.commit();
+        tokenState.result?.release();
       }
       if (forgetError) throw forgetError;
       return { ok: true as const };

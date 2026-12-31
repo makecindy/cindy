@@ -38,7 +38,8 @@ export interface McpHandlerDeps {
   invalidateCodex?(): Promise<void>;
   getReservedMcpIds?(): string[];
   storeMcpToken?(mcpId: string, token: string): boolean;
-  captureMcpTokenMutation?(mcpId: string): { write(token: string): { commit(): void; rollback(): void } | null; remove(): { commit(): void; rollback(): void } | null } | null;
+  captureMcpTokenMutation?(mcpId: string): { write(token: string): { commit(): void; release(): void; rollback(): void } | null; remove(): { commit(): void; release(): void; rollback(): void } | null } | null;
+  captureOwnerCurrent?(): () => boolean;
 }
 
 const tokenUpdateSchema = z.object({
@@ -244,12 +245,14 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       throwIpcError('INVALID_PARAMS', 'MCP token cannot be set for local stdio configuration');
     }
     const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
+    const ownerCurrent = deps.captureOwnerCurrent?.() ?? (() => true);
     return withMcpUpdateLock(config.id, async () => {
+      if (!ownerCurrent()) throwIpcError('PRECONDITION_FAILED', 'MCP owner changed');
       const tokenMutation = changesToken ? deps.captureMcpTokenMutation?.(config.id) ?? null : null;
       if (changesToken && !tokenMutation) {
         throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
       }
-      const tokenState: { result: { commit(): void; rollback(): void } | null } = { result: null };
+      const tokenState: { result: { commit(): void; release(): void; rollback(): void } | null } = { result: null };
       let updated: Awaited<ReturnType<typeof updateCustomMcpServer>>;
       try {
         updated = await updateCustomMcpServer(config.id, config, undefined, () => {
@@ -273,11 +276,12 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
         tokenState.result?.rollback();
         throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
       }
+      tokenState.result?.commit();
       deps.forgetMcpOAuth?.(config.id, updated);
       try {
         await afterChange();
       } finally {
-        tokenState.result?.commit();
+        tokenState.result?.release();
       }
       return { ok: true };
     });

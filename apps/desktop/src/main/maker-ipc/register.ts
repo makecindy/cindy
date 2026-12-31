@@ -10729,6 +10729,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     invalidateCodex: refreshMcpHarnesses,
     storeMcpToken: storeCustomMcpToken,
     captureMcpTokenMutation: captureCustomMcpTokenMutation,
+    captureOwnerCurrent: () => {
+      const ownerKey = activeOwnerScopeKey();
+      return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerKey;
+    },
   });
   const handleClaudeAutoClassifierUnavailable = createClaudeAutoPermissionFallbackCoordinator({
     getSession: (sessionId) => maker.getSession(sessionId),

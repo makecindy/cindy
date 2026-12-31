@@ -54,7 +54,12 @@ function restoreSnapshot(
     }
     return;
   }
-  if (snapshot.plain === undefined || snapshot.plain === null) return;
+  if (snapshot.plain === undefined) return;
+  if (snapshot.plain === null) {
+    if (!deps.credentials.remove) throw new Error('MCP credential remove unavailable');
+    deps.credentials.remove(key, assertCommit);
+    return;
+  }
   if (!deps.credentials.write) throw new Error('MCP credential write unavailable');
   deps.credentials.write(key, snapshot.plain, assertCommit);
 }

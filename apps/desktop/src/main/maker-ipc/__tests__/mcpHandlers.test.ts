@@ -48,6 +48,7 @@ vi.mock('electron', async (importOriginal) => {
 
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: () => null,
+  releaseCommittedCustomMcpTokenOverrides: () => {},
   customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
 }));
 
@@ -616,8 +617,8 @@ describe('MCP token update ownership', () => {
     mountDb();
     const order: string[] = [];
     const mutation = {
-      write: vi.fn((token: string) => { order.push(`write:${token}`); return { commit: () => {}, rollback: () => {} }; }),
-      remove: vi.fn(() => { order.push('remove'); return { commit: () => {}, rollback: () => {} }; }),
+      write: vi.fn((token: string) => { order.push(`write:${token}`); return { commit: () => {}, release: () => {}, rollback: () => {} }; }),
+      remove: vi.fn(() => { order.push('remove'); return { commit: () => {}, release: () => {}, rollback: () => {} }; }),
     };
     const deps = makeDeps({
       captureMcpTokenMutation: vi.fn(() => mutation),
@@ -654,8 +655,8 @@ describe('MCP token update ownership', () => {
   it('requires a trusted renderer for token updates and forbids tokens on stdio rows', async () => {
     mountDb();
     const mutation = {
-      write: vi.fn(() => ({ commit: () => {}, rollback: () => {} })),
-      remove: vi.fn(() => ({ commit: () => {}, rollback: () => {} })),
+      write: vi.fn(() => ({ commit: () => {}, release: () => {}, rollback: () => {} })),
+      remove: vi.fn(() => ({ commit: () => {}, release: () => {}, rollback: () => {} })),
     };
     const deps = makeDeps({ captureMcpTokenMutation: vi.fn(() => mutation) });
     const harness = new IpcHarness();
@@ -698,8 +699,8 @@ describe('MCP token update ownership', () => {
     const commit = vi.fn();
     const deps = makeDeps({
       captureMcpTokenMutation: vi.fn(() => ({
-        write: () => ({ commit, rollback }),
-        remove: () => ({ commit, rollback }),
+        write: () => ({ commit, release: () => {}, rollback }),
+        remove: () => ({ commit, release: () => {}, rollback }),
       })),
       refreshProviders: vi.fn(async () => {}),
     });

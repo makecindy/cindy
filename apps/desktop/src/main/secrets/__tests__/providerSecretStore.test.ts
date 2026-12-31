@@ -46,6 +46,7 @@ import {
   providerSecretSavedForSetup,
   storeCustomMcpToken,
   readCustomMcpToken,
+  releaseCommittedCustomMcpTokenOverrides,
   captureCustomMcpTokenMutation,
   botEnvironmentSecretIo,
   readCustomProviderHeadersForMutation,
@@ -739,6 +740,40 @@ describe('custom MCP token replacement', () => {
     },
   );
 
+  it('publishes a replacement token only after provider refresh and removes tokens immediately', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-generation-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      const mutation = captureCustomMcpTokenMutation('test-mcp')!;
+      const writeTx = mutation.write('new-token')!;
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      writeTx.commit();
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe('new-token');
+
+      const removeTx = mutation.remove()!;
+      expect(readCustomMcpToken('test-mcp')).toBe(null);
+      removeTx.rollback();
+      expect(readCustomMcpToken('test-mcp')).toBe('new-token');
+    } finally {
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('skips token rollback when the owner changes before restoration', () => {
     const previousSession = { ...sessionState };
     const previousElectron = { ...electronState };
@@ -753,10 +788,9 @@ describe('custom MCP token replacement', () => {
       fs.writeFileSync(target, 'old-A-ciphertext');
       const mutation = captureCustomMcpTokenMutation('test-mcp');
       expect(mutation).not.toBeNull();
-      const before = readCustomMcpToken('test-mcp');
       const transaction = mutation!.remove();
       expect(transaction).not.toBeNull();
-      expect(readCustomMcpToken('test-mcp')).toBe(before);
+      expect(readCustomMcpToken('test-mcp')).toBe(null);
       expect(fs.existsSync(target)).toBe(false);
       sessionState.dataOwnerId = 'owner-b';
       transaction!.rollback();
