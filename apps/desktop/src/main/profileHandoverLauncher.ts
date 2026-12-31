@@ -550,7 +550,8 @@ export function readManagedReceipt(raw: string, windows: boolean): TransportSnap
     requireMatch(rows.length === 1 && transport.identity === recordedFileIdentity(file, 1n, windows) && transport.scope === recorded(dirname(file)) &&
       typeof transport.owner === 'string' && transport.owner.trim() && Number.isSafeInteger(transport.generation) &&
       Number(transport.generation) >= 0 && typeof transport.id === 'string' && /^[a-f0-9]{48}$/.test(transport.id) &&
-      isBootIdentity(transport.boot, windows ? 'win32' : 'darwin', true));
+      typeof transport.boot === 'string' &&
+      (windows ? isBootIdentity(transport.boot, 'win32', true) : transport.boot.startsWith('darwin:')));
     const reboot = db.prepare(readTable).get(windows ? 'windows_reboot' : 'reboot')
       ? db.prepare(windows ? readWindows : readMac).get() ?? null : null;
     if (reboot) {
