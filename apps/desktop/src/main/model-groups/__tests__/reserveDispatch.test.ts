@@ -167,4 +167,23 @@ describe('readModelGroupReservePolicyForDispatch with dynamic same-account remot
     writeModelGroupsConfig({ routes: [], autoReservePercent: { 'auto:openai': 15 } });
     expect(await readModelGroupReservePolicyForDispatch('direct', 'anthropic', 'claude-sonnet-5')).toBeUndefined();
   });
+
+  it.each([
+    ['off', undefined, undefined],
+    ['1%', 1, { percent: 1, autoSwitch: true }],
+  ] as const)('keeps the reserve of a chosen route (%s) instead of the Claude auto reserve', async (_name, reservePercent, expected) => {
+    const model = 'claude-sonnet-5';
+    const claude = { ...codexView('anthropic', 'Claude', ['claude-one'], [model]), agents: ['claude-code'], logoKind: undefined } as unknown as ProviderView;
+    setModelGroupSourceCatalog({
+      views: [claude], agents: ['claude-code'], available: () => true, localAccounts: new Map(), remote: new Map(),
+    });
+    const candidate: ModelGroupCandidate = { agentKind: 'cc', providerId: 'anthropic', model };
+    writeModelGroupsConfig({
+      routes: [{ id: 'mine', name: 'Mine', strategy: 'order', candidates: [candidate], ...(reservePercent ? { reservePercent } : {}) }],
+      autoReservePercent: { 'auto:anthropic': 20 },
+    });
+    bindModelGroupSession('routed', { type: 'route', id: 'mine' }, modelGroupCandidateKey(candidate));
+    expect(await readModelGroupReservePolicyForDispatch('routed', 'anthropic', model)).toEqual(expected);
+    expect(await readModelGroupReservePolicyForDispatch('routed', 'anthropic', 'claude-opus-5-6')).toEqual({ percent: 20, autoSwitch: true });
+  });
 });

@@ -259,8 +259,9 @@ export async function readModelGroupReservePolicyForDispatch(
   model: string,
   agentDeviceId?: string,
 ): Promise<{ percent: number; autoSwitch: boolean } | undefined> {
-  return await readRoutedReservePolicy(sessionId, providerId, model, agentDeviceId)
-    ?? (agentDeviceId ? undefined : readLocalClaudeReservePolicy(providerId));
+  const routed = await readRoutedReservePolicy(sessionId, providerId, model, agentDeviceId);
+  if (routed) return routed.percent > 0 ? routed : undefined;
+  return agentDeviceId ? undefined : readLocalClaudeReservePolicy(providerId);
 }
 
 function readLocalClaudeReservePolicy(providerId: string): { percent: number; autoSwitch: boolean } | undefined {
@@ -291,8 +292,10 @@ async function readRoutedReservePolicy(
     }
   }
   if (!candidate) return undefined;
-  const percent = candidateReservePercent(target.route, candidate);
-  return percent > 0 ? { percent, autoSwitch: modelGroupAutoSwitchFor(config, entry.selection) } : undefined;
+  return {
+    percent: candidateReservePercent(target.route, candidate),
+    autoSwitch: modelGroupAutoSwitchFor(config, entry.selection),
+  };
 }
 
 export async function readModelGroupReserveForDispatch(
