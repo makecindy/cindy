@@ -1,5 +1,5 @@
 import { stripChatQuoteMarkerLines } from "@cindy/maker-shared/chat-quotes";
-import { conversationShareReadableBody } from "@/session/conversationShareRichAnswer";
+import { conversationShareMarkdownRichBody } from "@/session/conversationShareMarkdownRichAnswer";
 import type {
   ConversationShareAttachment,
   ConversationShareBodyPart,
@@ -524,7 +524,7 @@ export function formatConversationShareMarkdown(
         ? formatBodyParts(message.bodyParts)
         : formatTextBlock(
             message.kind === "assistant"
-              ? conversationShareReadableBody(message, message.body)
+              ? conversationShareMarkdownRichBody(message, message.body)
               : message.body,
           );
     if (primaryBody) messageBlocks.push(primaryBody);
@@ -532,7 +532,7 @@ export function formatConversationShareMarkdown(
     if (message.secondaryBody) {
       const secondary = formatTextBlock(
         message.kind === "assistant"
-          ? conversationShareReadableBody(message, message.secondaryBody)
+          ? conversationShareMarkdownRichBody(message, message.secondaryBody)
           : message.secondaryBody,
       );
       if (secondary) messageBlocks.push(secondary);
