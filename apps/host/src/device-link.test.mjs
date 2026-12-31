@@ -497,6 +497,7 @@ test('Node Host task history discovers and queries an authorized online computer
     },
   });
   let enabled = true;
+  let includePeer2 = false;
   let blocked = false;
   let afterDirectory = () => {};
   let held = null;
@@ -516,6 +517,7 @@ test('Node Host task history discovers and queries an authorized online computer
         return { devices: [
           { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
           { deviceId: 'peer', name: 'Peer', platform: 'linux', online: true, remoteControlEnabled: enabled },
+          ...(includePeer2 ? [{ deviceId: 'peer2', name: 'Peer 2', platform: 'linux', online: true, remoteControlEnabled: true }] : []),
         ] };
       },
     });
@@ -661,7 +663,7 @@ test('Node Host task history discovers and queries an authorized online computer
       sendPush() {},
       async openOutboundLink(target, _payload, _timeout, options) {
         options.preSend();
-        assert.equal(target, 'peer');
+        assert.ok(target === 'peer' || (includePeer2 && target === 'peer2'), target);
         return { deviceName: 'Peer', platform: 'linux', appVersion: 'test', capabilities: ['background-link-v1'] };
       },
       async invokeOutbound(target, payload, _timeout, options) {
@@ -674,7 +676,7 @@ test('Node Host task history discovers and queries an authorized online computer
             id: 'm', sessionId: payload.args[0].sessionId, sessionWorkingDir: null, sessionAgentKind: 'codex',
             sessionTitle: 'Remote', role: 'user', content: 'remote', createdAt: 2, rewindAt: null, toolUseId: null,
           }], nextCursor: null, hasMore: false };
-        await beforeReply();
+        await beforeReply(target);
         return { ok: true, result };
       },
     });
@@ -697,18 +699,40 @@ test('Node Host task history discovers and queries an authorized online computer
       await host.setEnabled(true);
     };
     beforeReply = toggleControl;
-    const revoked = await query();
-    assert.equal(revoked.groups[0].errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(revoked));
-    assert.equal(revoked.groups[0].sessions, undefined);
+    await assert.rejects(query(), { code: 'ACCESS_REVOKED' });
     beforeReply = () => {};
     beforeSend = toggleControl;
-    assert.equal((await query()).groups[0].errorCode, 'DEVICE_LINK_NOT_READY');
+    await assert.rejects(query(), { code: 'ACCESS_REVOKED' });
     assert.equal(sent.length, 4);
     beforeSend = () => {};
     assert.equal((await query()).groups[0].sessions[0].id, 'peer::remote-task');
     await host.setEnabled(false);
     assert.equal((await query()).groups[0].errorCode, 'DEVICE_LINK_NOT_READY');
     assert.equal(sent.length, 5);
+    await host.setEnabled(true);
+    includePeer2 = true;
+    const peerReplied = Promise.withResolvers();
+    const slowPeerStarted = Promise.withResolvers();
+    const releaseSlowPeer = Promise.withResolvers();
+    beforeReply = async target => {
+      if (target === 'peer') {
+        peerReplied.resolve();
+        return;
+      }
+      await peerReplied.promise;
+      await new Promise(resolve => setImmediate(resolve));
+      slowPeerStarted.resolve();
+      await releaseSlowPeer.promise;
+    };
+    const allPending = call('list_sessions', { device: 'all' });
+    const allRejected = assert.rejects(allPending, { code: 'ACCESS_REVOKED' });
+    await slowPeerStarted.promise;
+    await host.setEnabled(false);
+    releaseSlowPeer.resolve();
+    await allRejected;
+    includePeer2 = false;
+    beforeReply = () => {};
+    await host.setEnabled(true);
   });
   host.setDelegatedToDaemon(false);
   await host.setEnabled(true);

@@ -104,7 +104,7 @@ interface Options {
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
   historyDeviceLink?(): Pick<ReturnType<typeof import('../device-link.js').createHostDeviceLink>,
-    'listAccountDevices' | 'invokeHistoryRead' | 'isStopped'> | null;
+    'listAccountDevices' | 'invokeHistoryRead' | 'isStopped' | 'remoteControlAccessGeneration'> | null;
   isSessionCallerBlocked?: (sessionId: string) => boolean;
   companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
@@ -276,10 +276,13 @@ export function createHostToolService(options: Options) {
     const id = historyCaller.getStore();
     const database = getCurrentDbClientSnapshot();
     const link = options.historyDeviceLink?.();
+    const controlGeneration = link?.remoteControlAccessGeneration();
     const assertCurrent = () => {
       if (!current() || !database || database !== getCurrentDbClientSnapshot() ||
           link !== options.historyDeviceLink?.()) throw new Error('History owner changed');
       preSend?.();
+      if (controlGeneration !== link?.remoteControlAccessGeneration())
+        throw new DeviceLinkError('ACCESS_REVOKED', '远程控制状态已变化，跨设备历史读取已失效。');
       if (historyBlocked(id))
         throw new DeviceLinkError('ACCESS_REVOKED', '当前任务无权查询其它电脑的历史。');
     };

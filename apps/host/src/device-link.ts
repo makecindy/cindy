@@ -4431,6 +4431,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     },
     isStopped: () => closed,
+    remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
     invokeGuardedProviderCatalog(peer: string, args: unknown[], guard: DeviceDirectoryReadGuard) {
       return invokeSameAccountRead(peer, 'maker:provider:list', args, guard);
     },

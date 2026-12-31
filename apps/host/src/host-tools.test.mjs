@@ -971,7 +971,7 @@ test('Node Host remote history reports stopped Device Link and profile holds wit
   let stopped = false;
   link = { listAccountDevices: async () => ({ devices: [] }),
     invokeHistoryRead: async () => assert.fail('unexpected remote read'),
-    isStopped: () => stopped };
+    isStopped: () => stopped, remoteControlAccessGeneration: () => 0 };
   const devices = await call('list_history_devices', {});
   assert.equal(devices.ok, true, JSON.stringify(devices));
 
@@ -1028,6 +1028,7 @@ test('Node Host remote history reports stopped Device Link and profile holds wit
     const releaseSlowRead = Promise.withResolvers();
     link = {
       isStopped: () => false,
+      remoteControlAccessGeneration: () => 0,
       listAccountDevices: async () => ({ devices: ['fast', 'slow'].map(deviceId => ({
         deviceId, name: deviceId, platform: 'linux', online: true, controlEnabled: true, remoteControlEnabled: true,
       })) }),
