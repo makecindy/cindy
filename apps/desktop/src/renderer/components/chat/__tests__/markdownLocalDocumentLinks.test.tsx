@@ -17,7 +17,8 @@ import {
 import { MarkdownRenderer } from '../MarkdownRenderer';
 
 vi.mock('../lazyPreviewLightboxes', () => ({
-  TextLightbox: ({ filePath }: { filePath: string }) => <output>{filePath}</output>,
+  TextLightbox: ({ filePath, initialFragment }: { filePath: string; initialFragment?: string }) =>
+    <output data-fragment={initialFragment}>{filePath}</output>,
 }));
 
 let workingDir: string;
@@ -26,7 +27,7 @@ beforeEach(() => {
   workingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-doc-links-'));
 });
 
-function renderLink(href: string, files: readonly string[], streaming = false) {
+function renderLink(href: string, files: readonly string[], streaming = false, attached?: string) {
   for (const file of files) {
     const dest = path.join(workingDir, file);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -41,7 +42,12 @@ function renderLink(href: string, files: readonly string[], streaming = false) {
   render(
     <MemoryRouter>
       <Tooltip.Provider>
-        <MarkdownRenderer content={`[guide.md](${href})`} workingDir={workingDir} isStreaming={streaming} />
+        <MarkdownRenderer
+          content={`[guide.md](${href})`}
+          workingDir={workingDir}
+          isStreaming={streaming}
+          localFileRefs={attached ? [{ name: path.basename(attached), path: path.join(workingDir, attached) }] : undefined}
+        />
       </Tooltip.Provider>
     </MemoryRouter>,
   );
@@ -70,6 +76,25 @@ describe('local Markdown document links', () => {
     expect(await screen.findByText(path.join(workingDir, expected))).toBeTruthy();
     expect(resolvePath).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  describe.each([false, true])('chapter links with streaming=%s', (streaming) => {
+    it.each([
+      { href: 'docs/C#/notes.md#中文标题', files: ['docs/C#/notes.md'], expected: 'docs/C#/notes.md', fragment: '中文标题' },
+      { href: 'docs/C%23/notes.md#中文标题', files: ['docs/C#/notes.md'], expected: 'docs/C#/notes.md', fragment: '中文标题' },
+      { href: 'guide.md#draft.md#中文标题', files: ['guide.md', 'guide.md#draft.md'], expected: 'guide.md#draft.md', fragment: '中文标题' },
+      { href: 'guide.md#draft.md#中文标题', files: ['guide.md', 'a/guide.md#draft.md', 'b/guide.md#draft.md'], expected: 'guide.md', fragment: 'draft.md#中文标题' },
+      { href: 'docs/guide.md#archived.md#不存在', files: ['docs/guide.md'], expected: 'docs/guide.md', fragment: 'archived.md#不存在' },
+      { href: 'guide.md#中文标题', files: ['imported/guide.md', 'archive/guide.md'], attached: 'imported/guide.md', expected: 'imported/guide.md', fragment: '中文标题' },
+      { href: 'docs/guide.md#中文标题', files: ['docs/guide.md'], attached: 'docs/guide.md', expected: 'docs/guide.md', fragment: '中文标题' },
+      { href: 'docs/guide.md#archived.md', files: ['docs/guide.md', 'docs/guide.md#archived.md'], attached: 'docs/guide.md', expected: 'docs/guide.md#archived.md', fragment: null },
+    ])('opens $expected for $href with fragment $fragment', async ({ href, files, attached, expected, fragment }) => {
+      renderLink(href, files, streaming, attached);
+      fireEvent.click(await screen.findByRole(streaming ? 'link' : 'button', { name: 'guide.md' }));
+      const preview = await screen.findByText(path.join(workingDir, expected));
+      expect(preview.getAttribute('data-fragment')).toBe(fragment);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
   });
 
   it('refreshes a missing document when clicked again before precheck', async () => {
