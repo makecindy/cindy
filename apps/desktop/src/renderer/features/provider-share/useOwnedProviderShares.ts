@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { startVisibleInterval } from '@/hooks/useWindowVisible';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isProviderManagementOutdated, providerShareManagementCommand } from '@/features/provider-group/providerManagement';
 import type { ProviderShareCommandResult } from '../../../shared/providerShare';
@@ -85,11 +85,13 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
     };
     refresh();
     const off = window.electronAPI?.providerShare?.onOwnedChanged?.(() => { void load(null); });
-    const stopRefreshing = startVisibleInterval(refresh, 30_000, { triggerOnResume: true });
+    const stopRefreshing = startUnlockedInterval(refresh, 30_000);
+    document.addEventListener('visibilitychange', refresh);
     return () => {
       disposed = true;
       off?.();
       stopRefreshing();
+      document.removeEventListener('visibilitychange', refresh);
     };
   }, [owner, devicesKey]);
 

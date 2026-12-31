@@ -7,7 +7,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { startVisibleInterval } from '@/hooks/useWindowVisible';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import {
   isGuestHomeRetentionDays,
   isRemoteAgentLimits,
@@ -84,7 +84,9 @@ export function RemoteAgentLimitsSection({
 
   useEffect(() => {
     void load();
-    const stopRefreshing = startVisibleInterval(() => { void load(); }, 5_000);
+    const stopRefreshing = startUnlockedInterval(() => {
+      if (document.visibilityState !== 'hidden') void load();
+    }, 5_000);
     return () => { sequence.current += 1; reading.current = null; stopRefreshing(); };
   }, [load]);
 

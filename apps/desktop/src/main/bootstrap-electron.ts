@@ -1506,6 +1506,7 @@ import { registerGlobalAppShortcuts } from './app-shortcuts/registerGlobalAppSho
 import { initRegionScreenshot, setRegionScreenshotLocale, startRegionScreenshot, stopRegionScreenshot } from './region-screenshot/index.js';
 import { installWallpaperOcclusion } from './wallpaperOcclusion.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installScreenLockedBroadcast } from './screenLockedBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
 import {
@@ -6926,6 +6927,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
     return { observedMainWindowState, observedScreenState };
   });
   installWindowHiddenBroadcast(mainWindow);
+  installScreenLockedBroadcast(mainWindow);
   const setWallpaperProjection = installWallpaperOcclusion(mainWindow);
   installWindowNavigationGestures(mainWindow, { role: 'main' });
   attachWorkLouderCodexWindowReveal(mainWindow);

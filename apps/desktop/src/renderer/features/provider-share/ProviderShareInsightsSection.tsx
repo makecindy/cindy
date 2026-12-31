@@ -13,7 +13,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
-import { startVisibleInterval } from '@/hooks/useWindowVisible';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
   ProviderShareInsights,
@@ -166,9 +166,9 @@ function InsightsView({
       if (document.visibilityState !== 'hidden') void load();
     };
     document.addEventListener('visibilitychange', visibility);
-    const stopRefreshing = startVisibleInterval(() => {
+    const stopRefreshing = startUnlockedInterval(() => {
       void load();
-    }, 15_000, { triggerOnResume: true });
+    }, 15_000);
     return () => {
       alive = false;
       generation.current++;

@@ -188,7 +188,6 @@ describe('useOwnedProviderShares', () => {
     local.mockClear().mockResolvedValue(classified());
     remote.mockClear();
     visibility.mockReturnValue('hidden');
-    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
     await act(async () => {
       changed();
       await vi.advanceTimersByTimeAsync(90_000);

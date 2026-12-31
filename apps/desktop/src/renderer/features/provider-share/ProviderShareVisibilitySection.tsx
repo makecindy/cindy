@@ -12,7 +12,7 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
-import { startVisibleInterval } from '@/hooks/useWindowVisible';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import { toast } from '@/lib/toast';
 import type { ProviderShareVisibility } from '../../../shared/providerShareInsights';
 import {
@@ -78,9 +78,9 @@ export function ProviderShareVisibilitySection({
     const off = window.electronAPI.providerShare.onOwnedChanged(() => {
       void load();
     });
-    const stopRefreshing = startVisibleInterval(() => {
+    const stopRefreshing = startUnlockedInterval(() => {
       void load();
-    }, 5_000, { triggerOnResume: true });
+    }, 5_000);
     return () => {
       sequence.current++;
       off();

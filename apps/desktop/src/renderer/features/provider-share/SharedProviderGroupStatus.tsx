@@ -12,8 +12,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { watchScreenLock } from '@/hooks/screenLock';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
-import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import {
   canProbeModelCatalogTransport,
   invalidateModelCatalogTransportProbe,
@@ -33,6 +33,7 @@ import {
 
 const REFRESH_MS = 15_000;
 const COPY = 'providerShare.received.groupStatus';
+const isVisible = () => document.visibilityState !== 'hidden';
 
 export function SharedProviderGroupStatus({
   deviceId, providerId, initialSize, compact = false,
@@ -52,13 +53,18 @@ export function SharedProviderGroupStatus({
     let queuedTransportRecovery = false;
     let needsTransportRecovery = false;
     let requestRevision = 0;
+    let refreshOwed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const owner = getDataOwnerGeneration();
     const transportDeviceId = modelCatalogTransportDeviceId(deviceId);
     const primaryTransport = requiresPrimaryDeviceLink(deviceId);
     const current = () => !cancelled && isDataOwnerIdCurrent(owner);
+    const lock = watchScreenLock(() => {
+      if (refreshOwed) void reload();
+    });
     const handleRevoked = () => {
       requestRevision += 1;
+      refreshOwed = false;
       needsTransportRecovery = true;
       queuedReload = false;
       queuedTransportRecovery = false;
@@ -70,7 +76,7 @@ export function SharedProviderGroupStatus({
       }
     };
     const requestReload = (transportRecoveryOnly = false) => {
-      if (!current() || !isWindowShown()) return;
+      if (!current() || !isVisible()) return;
       if (pending) {
         if (transportRecoveryOnly) queuedTransportRecovery = true;
         else queuedReload = true;
@@ -79,8 +85,9 @@ export function SharedProviderGroupStatus({
       void reload();
     };
     const reload = async () => {
-      if (!current() || pending || document.visibilityState === 'hidden') return;
+      if (!current() || pending || !isVisible()) return;
       clearTimeout(timer);
+      refreshOwed = false;
       queuedReload = false;
       queuedTransportRecovery = false;
       const rev = ++requestRevision;
@@ -132,16 +139,23 @@ export function SharedProviderGroupStatus({
       } finally {
         pending = false;
         if (current()) {
-          if (isWindowShown() && (queuedReload || (queuedTransportRecovery && needsTransportRecovery))) {
+          if (isVisible() && (queuedReload || (queuedTransportRecovery && needsTransportRecovery))) {
             void reload();
           } else {
             setLoading(false);
-            if (!compact && isWindowShown() && (!primaryTransport || !needsTransportRecovery)) {
-              timer = setTimeout(() => void reload(), REFRESH_MS);
+            if (!compact && isVisible() && (!primaryTransport || !needsTransportRecovery)) {
+              timer = setTimeout(() => {
+                if (lock.locked()) refreshOwed = true;
+                else void reload();
+              }, REFRESH_MS);
             }
           }
         }
       }
+    };
+    const onVisibility = () => {
+      clearTimeout(timer);
+      if (isVisible()) requestReload(false);
     };
     const dl = window.electronAPI?.deviceLink;
     const offStatus = primaryTransport
@@ -199,20 +213,18 @@ export function SharedProviderGroupStatus({
         })
       : undefined;
     void reload();
-    const offShown = subscribeWindowShown((shown) => {
-      clearTimeout(timer);
-      if (shown) requestReload(false);
-    });
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      lock.stop();
       offStatus?.();
       offReopened?.();
       offControl?.();
       offAccessRevoked?.();
       offDisconnected?.();
       offRevoked?.();
-      offShown();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [deviceId, providerId, refresh, compact]);
 
