@@ -14,7 +14,7 @@ import { createDesktopScanner } from './profile-coexistence.js';
 import { admitHostProfile } from './handover-admission.js';
 import { once } from 'node:events';
 import { chmodSync, existsSync, lstatSync, realpathSync, unlinkSync, watch } from 'node:fs';
-import { homedir } from 'node:os';
+import os from 'node:os';
 import { join } from 'node:path';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
@@ -207,6 +207,35 @@ const execFile = promisify(run);
 type RunLaunchctl = (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
 const runLaunchctl: RunLaunchctl = (_, args) => execFile('/bin/launchctl', args, { timeout: 4000, env: { LC_ALL: 'C' } });
 
+type RunPs = (
+  file: string,
+  args: string[],
+  options: { timeout: number; maxBuffer: number; env: Record<string, string> },
+) => Promise<{ stdout: string; childPid?: number }>;
+const runPs: RunPs = (file, args, options) => {
+  const query = execFile(file, args, options);
+  return query.then(output => ({ stdout: output.stdout, childPid: query.child.pid }));
+};
+
+type ProcessRow = { parent: number; identity: string; stable: boolean; launched: boolean } & ReturnType<typeof classifyProgram>;
+type ProcessTable = Map<number, ProcessRow>;
+type UserProcessTableOptions = {
+  runPs?: RunPs;
+  known?: ReadonlyMap<number, Pick<ProcessRow, 'identity' | 'stable' | 'launched'>>;
+  skipStableServices?: boolean;
+};
+
+let cachedHomeDir: string | undefined;
+function resolveHomeDir() {
+  try {
+    const resolved = os.homedir();
+    if (resolved) cachedHomeDir = resolved;
+    return resolved;
+  } catch {
+    return cachedHomeDir;
+  }
+}
+
 function remoteService(directory: string) {
   const paths = buildRemoteDaemonPaths(join(directory, 'remote-desktop-service'), 'darwin');
   return { paths, executable: macSupervisorExecutable(paths) };
@@ -214,9 +243,11 @@ function remoteService(directory: string) {
 
 async function launchedRemoteService(directory: string, runCommand: RunLaunchctl) {
   const { paths, executable } = remoteService(directory);
+  const homeDir = resolveHomeDir();
+  if (!homeDir) return;
   try { if (realpathSync.native(executable) !== executable) return; } catch { return; }
   for (const brandSlug of ['cindy', 'cindycn']) {
-    const spec = buildPlatformServiceSpec({ platform: 'darwin', homeDir: homedir(), daemonRoot: paths.root,
+    const spec = buildPlatformServiceSpec({ platform: 'darwin', homeDir, daemonRoot: paths.root,
       nodeExecutable: join(paths.stateDir, 'node'), macSupervisorExecutable: executable, brandSlug });
     const job = await inspectJob({ domain: `gui/${process.getuid!()}`, spec, executable, version: null, runCommand }).catch(() => undefined);
     if (job?.state === 'running') return job.pid;
@@ -237,30 +268,49 @@ function classifyProgram(file: string, directory: string) {
   return { desktop, cindy, remote };
 }
 
-export async function userProcessTable(profile: string, launchctl = runLaunchctl) {
+export async function userProcessTable(
+  profile: string,
+  launchctl = runLaunchctl,
+  options?: UserProcessTableOptions,
+): Promise<ProcessTable> {
   const directory = realpathSync.native(profile);
   const { executable } = remoteService(directory);
+  const selfUid = process.getuid?.();
+  if (selfUid === undefined) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const sampledAt = Date.now();
-  const query = execFile('/bin/ps', ['-U', String(process.getuid!()), '-o', 'uid=,pid=,ppid=,lstart=,comm='], {
+  const output = await (options?.runPs ?? runPs)('/bin/ps', ['-Ax', '-o', 'uid=,pid=,ppid=,lstart=,comm='], {
     timeout: 4000, maxBuffer: 4 * 1024 * 1024, env: { LC_ALL: 'C', TZ: 'UTC0' },
   });
-  const output = await query;
-  const rows = new Map<number, { parent: number; identity: string; stable: boolean; launched: boolean } & ReturnType<typeof classifyProgram>>();
+  const rows: ProcessTable = new Map();
   const services: number[] = [];
   for (const line of output.stdout.trimEnd().split('\n')) {
+    const owner = /^\s*(-?\d+)(?:\s|$)/.exec(line);
+    if (!owner) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    if (Number(owner[1]) !== selfUid) continue;
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+)$/.exec(line);
     if (!match) throw new AdmissionError('HANDOVER_UNVERIFIED');
     const pid = Number(match[2]);
-    if (Number(match[1]) === process.getuid?.() && pid !== query.child.pid) {
+    if (pid !== output.childPid) {
       rows.set(pid, { parent: Number(match[3]), identity: createHash('sha256').update(match[4] + '/' + match[5]).digest('hex'),
         ...classifyProgram(match[5], directory), launched: false, stable: Date.parse(match[4] + ' GMT') + 1000 < sampledAt });
       if (match[5] === executable && Number(match[3]) === 1) services.push(pid);
     }
   }
   if (!rows.has(process.pid)) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  if (services.length) {
+  const unverifiedServices: number[] = [];
+  for (const pid of services) {
+    const row = rows.get(pid)!;
+    const prior = options?.known?.get(pid);
+    if (prior?.launched && prior.identity === row.identity) {
+      row.launched = true;
+      continue;
+    }
+    if ((prior?.stable && prior.identity === row.identity) || (options?.skipStableServices && row.stable)) continue;
+    unverifiedServices.push(pid);
+  }
+  if (unverifiedServices.length) {
     const pid = await launchedRemoteService(directory, launchctl);
-    if (pid && services.includes(pid)) rows.get(pid)!.launched = true;
+    if (pid && unverifiedServices.includes(pid)) rows.get(pid)!.launched = true;
   }
   return rows;
 }
@@ -295,6 +345,7 @@ async function captureDefaultStartup(profile: string, requested: boolean) {
   const retired = readDesktopRetirement(profile);
   const registered = registrationStamp(profile);
   const boot = await localWriterBoot();
+  resolveHomeDir();
   const before = await userProcessTable(profile);
   const scope = cutoverScope(profile);
   const stamp = lstatSync(profile, { bigint: true });
@@ -306,7 +357,9 @@ async function captureDefaultStartup(profile: string, requested: boolean) {
 }
 
 export async function openProductionCutover(profile: string, snapshot: Awaited<ReturnType<typeof captureCutoverStartup>>,
-  acquire = acquireDesktopStartupBarrier, inventory = () => userProcessTable(profile)) {
+  acquire = acquireDesktopStartupBarrier,
+  inventory: (options?: Pick<UserProcessTableOptions, 'known' | 'skipStableServices'>) => Promise<ProcessTable> = options =>
+    userProcessTable(profile, runLaunchctl, options)) {
   if (!snapshot || 'linux' in snapshot) return;
   if ('windows' in snapshot) return openWindowsCutover(profile, snapshot.windows, monitorOriginalRegistration);
   const barrier = await acquire(profile);
@@ -324,7 +377,29 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       if (snapshot.scope !== cutoverScope(profile)) throw new AdmissionError('HANDOVER_UNVERIFIED');
     };
     assertCurrent();
-    const unexpected = (after: Awaited<ReturnType<typeof inventory>>, known: typeof after) => [...after].some(([pid]) => {
+    const trustedRemote = new Map<number, string>();
+    const rememberTrustedRemote = (rows: ProcessTable) => {
+      for (const [pid, row] of rows) {
+        if (row.launched) trustedRemote.set(pid, row.identity);
+        else if (trustedRemote.get(pid) === row.identity) row.launched = true;
+      }
+      return rows;
+    };
+    rememberTrustedRemote(snapshot.before);
+    const withTrustedRemote = (known?: ProcessTable) => {
+      if (!trustedRemote.size) return known;
+      const merged = new Map<number, Pick<ProcessRow, 'identity' | 'stable' | 'launched'>>(known);
+      for (const [pid, identity] of trustedRemote) {
+        const existing = merged.get(pid);
+        if (!existing || existing.identity === identity) {
+          merged.set(pid, { identity, stable: existing?.stable ?? false, launched: true });
+        }
+      }
+      return merged;
+    };
+    const sample = async (options?: Pick<UserProcessTableOptions, 'known' | 'skipStableServices'>) =>
+      rememberTrustedRemote(await inventory(options));
+    const unexpected = (after: ProcessTable, known: ProcessTable) => [...after].some(([pid]) => {
       const visited = new Set<number>();
       let current = pid;
       let desktop = false;
@@ -339,16 +414,16 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         if (prior?.stable && prior.identity === row.identity) return desktop || (pid !== current && row.desktop);
         desktop ||= row.desktop;
         cindy ||= row.cindy;
-        if (row.launched) return cindy;
+        if (row.launched || (prior?.launched && prior.identity === row.identity)) return cindy;
         remote ||= row.remote;
         visited.add(current);
         current = row.parent;
       }
       return cindy || remote;
     });
-    const awaitQuiet = async (known: Awaited<ReturnType<typeof inventory>>, check = assertCurrent, abort: AbortSignal | undefined = signal) => {
+    const awaitQuiet = async (known: ProcessTable, check = assertCurrent, abort: AbortSignal | undefined = signal) => {
       const deadline = performance.now() + 5000;
-      while (unexpected(await inventory(), known)) {
+      while (unexpected(await sample({ known: withTrustedRemote(known) }), known)) {
         check();
         if (performance.now() >= deadline) throw new AdmissionError('WRITER_RESTART_REQUIRED');
         await delay(100, undefined, { signal: abort });
@@ -439,7 +514,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       async checkpoint(assertCanPublish?: () => void) {
         verifyReceipt();
         assertCanPublish?.();
-        const processes = inventory();
+        const processes = sample({ known: withTrustedRemote(snapshot.before), skipStableServices: true });
         processes.catch(() => {});
         const fingerprint = await proof.rememberShutdown(processes);
         const cohort = await processes;

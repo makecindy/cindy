@@ -3,7 +3,7 @@ import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usag
 import { coolingScope, currentCooling, type ProviderGroupCooling } from '../provider-group/cooling.js';
 import { fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates,
   type PickOptions, type SchedulableMember } from '../provider-group/scheduler.js';
-import { providerGroupMemberUsageState, providerGroupUsageSnapshot } from '../provider-group/usage.js';
+import { providerGroupCodexUsageCurrent, providerGroupCodexUsageReadable, providerGroupMemberUsageState, providerGroupUsageSnapshot } from '../provider-group/usage.js';
 import type { RouteStrategy } from '../../shared/routeStrategy.js';
 import type { SubscriptionPoolScheduling, SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 
@@ -128,12 +128,19 @@ export function claudeUsageNearReserve(usage: UsageInput, reservePercent: number
 
 export type PoolReserveHold = 'belowReserve' | 'quotaUnreadable';
 
+export function poolQuotaCurrent(provider: SubscriptionProvider, usage: UsageInput | null | undefined, now: number): boolean {
+  return provider === 'openai' ? providerGroupCodexUsageCurrent(usage?.codexUsage, now)
+    : providerGroupUsageSnapshot(usage?.claudeUsage, now) !== null;
+}
+
 export function poolReserveHold(
   provider: SubscriptionProvider, usage: UsageInput | null | undefined, model: string | undefined, reservePercent: number, now: number,
 ): PoolReserveHold | null {
   if (reservePercent <= 0) return null;
-  if (provider === 'anthropic' && !providerGroupUsageSnapshot(usage?.claudeUsage, now)) return 'quotaUnreadable';
-  const facts = providerGroupMemberUsageState(usage ?? {}, model === undefined ? undefined : nativeModel(provider, model), now,
+  const native = model === undefined ? undefined : nativeModel(provider, model);
+  if (provider === 'openai' ? !providerGroupCodexUsageReadable(usage?.codexUsage, native, now)
+    : !providerGroupUsageSnapshot(usage?.claudeUsage, now)) return 'quotaUnreadable';
+  const facts = providerGroupMemberUsageState(usage ?? {}, native, now,
     provider === 'openai' ? 'codex' : 'claude-code');
   return facts.limited || (facts.minWindowLeft != null && facts.minWindowLeft <= reservePercent) ? 'belowReserve' : null;
 }

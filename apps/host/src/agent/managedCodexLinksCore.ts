@@ -1,6 +1,6 @@
 import type { BigIntStats } from 'node:fs';
 import { lstat, readlink, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import os from 'node:os';
 import { posix, win32 } from 'node:path';
 import {
   AdmissionError,
@@ -317,6 +317,18 @@ function sharedSkillsRootForPlatform(appDataDir: string, platform: NodeJS.Platfo
     : pathOpsFor(platform).join(appDataDir, 'Cindy', 'shared-system-skills');
 }
 
+let cachedHomeDir = '';
+
+function resolveDefaultHomeDir(): string {
+  try {
+    const resolved = os.homedir();
+    if (resolved) cachedHomeDir = resolved;
+    return resolved;
+  } catch {
+    return cachedHomeDir;
+  }
+}
+
 export async function readManagedCodexLinks(
   profile: string,
   options: ManagedCodexLinksOptions = {},
@@ -324,7 +336,7 @@ export async function readManagedCodexLinks(
   const platform = options.platform ?? process.platform;
   const pathOps = pathOpsFor(platform);
   const env = options.env ?? process.env;
-  const homeDir = options.homeDir ?? homedir();
+  const homeDir = options.homeDir ?? resolveDefaultHomeDir();
   const appDataDir = options.appDataDir ?? configuredAppDataDir();
   const io: ManagedCodexLinksFs = {
     lstat: options.io?.lstat ?? DEFAULT_FS.lstat,
