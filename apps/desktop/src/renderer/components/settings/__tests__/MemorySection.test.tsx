@@ -285,11 +285,11 @@ describe('MemorySection', () => {
       outcome: 'updated' as const,
       changeStatus: 'unavailable' as const,
     };
-    window.electronAPI.maker.memoryTidyStatus = vi.fn(async () => ({
+    const readStatus = vi.fn<typeof window.electronAPI.maker.memoryTidyStatus>().mockResolvedValue({
       ...tidyStatus,
       recentRuns: [unavailableRun, concurrentRun],
-    }));
-    window.electronAPI.maker.memoryTidyRunDetail = vi.fn(async () => ({
+    });
+    const readDetail = vi.fn<NonNullable<typeof window.electronAPI.maker.memoryTidyRunDetail>>().mockResolvedValue({
       runId: concurrentRun.id,
       startedAt: concurrentRun.startedAt,
       finishedAt: concurrentRun.finishedAt,
@@ -297,15 +297,26 @@ describe('MemorySection', () => {
         botId: 'bot-b',
         displayName: 'Beta',
         concurrentActivity: true,
-        files: [{
-          relativePath: '.cindy/memory/big.md',
-          status: 'added',
-          tooLarge: true,
-          undoable: false,
-        }],
+        files: [
+          {
+            relativePath: '.cindy/memory/big.md',
+            status: 'added',
+            tooLarge: true,
+            undoable: false,
+          },
+          {
+            relativePath: '.cindy/memory/asset.bin',
+            status: 'modified',
+            unrecorded: true,
+            undoable: false,
+          },
+        ],
       }],
-    }));
-    window.electronAPI.maker.memoryTidyRunUndo = vi.fn();
+    });
+    const undoRun = vi.fn<NonNullable<typeof window.electronAPI.maker.memoryTidyRunUndo>>();
+    window.electronAPI.maker.memoryTidyStatus = readStatus;
+    window.electronAPI.maker.memoryTidyRunDetail = readDetail;
+    window.electronAPI.maker.memoryTidyRunUndo = undoRun;
 
     render(<MemorySection openEntries={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: `${historyKey}.title` }));
@@ -315,5 +326,6 @@ describe('MemorySection', () => {
     fireEvent.click(await screen.findByRole('button', { name: `${historyKey}.viewChanges: 1` }));
     expect(await screen.findByText(`${historyKey}.concurrentActivityReason`)).toBeTruthy();
     expect(await screen.findByText(`${historyKey}.fileTooLarge`)).toBeTruthy();
+    expect(await screen.findByText(`${historyKey}.fileUnrecorded`)).toBeTruthy();
   });
 });

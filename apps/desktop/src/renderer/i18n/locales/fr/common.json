@@ -6936,6 +6936,7 @@
           "changesUnavailable": "Aucun journal des modifications disponible",
           "concurrentActivityReason": "Cet ami était actif pendant le rangement ; impossible de distinguer l’origine des modifications ni d’annuler",
           "fileTooLarge": "Fichier trop volumineux pour être enregistré ; annulation indisponible",
+          "fileUnrecorded": "Contenu non enregistré (fichier binaire, non UTF-8 ou lien symbolique) ; annulation indisponible",
           "fileStatus": {
             "added": "Ajouté",
             "modified": "Modifié",
@@ -6967,6 +6968,7 @@
             "symlink": "Lien symbolique ignoré",
             "invalidPath": "Chemin hors des dossiers autorisés",
             "tooLarge": "Trop volumineux pour être enregistré",
+            "unrecorded": "Contenu d’origine non enregistré",
             "concurrentActivity": "Ami actif pendant le rangement",
             "botMissing": "Ami supprimé",
             "workspaceMissing": "Dossier du projet introuvable ou déplacé",

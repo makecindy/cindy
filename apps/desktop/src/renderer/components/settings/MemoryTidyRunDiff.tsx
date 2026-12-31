@@ -27,6 +27,7 @@ const SKIP_REASON_KEYS: Record<MemoryTidySkippedFile['reason'], string> = {
   symlink: 'settings.memory.tidy.history.skipReasons.symlink',
   'invalid-path': 'settings.memory.tidy.history.skipReasons.invalidPath',
   'too-large': 'settings.memory.tidy.history.skipReasons.tooLarge',
+  unrecorded: 'settings.memory.tidy.history.skipReasons.unrecorded',
   'concurrent-activity': 'settings.memory.tidy.history.skipReasons.concurrentActivity',
   'bot-missing': 'settings.memory.tidy.history.skipReasons.botMissing',
   'workspace-missing': 'settings.memory.tidy.history.skipReasons.workspaceMissing',
@@ -40,20 +41,20 @@ const FILE_STATUS_KEYS: Record<MemoryTidyFileChange['status'], string> = {
 };
 
 export function buildTidyFileDiff(runId: string, botId: string, file: MemoryTidyFileChange): FileDiff {
-  if (file.tooLarge) {
+  if (file.tooLarge || file.unrecorded) {
     return {
       id: `${runId}:${botId}:${file.relativePath}`,
       source: 'turn',
       path: file.relativePath,
       oldPath: null,
       status: file.status,
-      kind: 'too-large',
+      kind: file.unrecorded ? 'binary' : 'too-large',
       size: null,
       additions: 0,
       deletions: 0,
-      isBinary: false,
+      isBinary: Boolean(file.unrecorded),
       isSubmodule: false,
-      isTooLarge: true,
+      isTooLarge: Boolean(file.tooLarge),
       mode: { old: null, new: null },
       index: { oldOid: null, newOid: null },
       rawHeader: '',
@@ -223,6 +224,7 @@ function TidyFileChangeItem({
   return (
     <div className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-2">
       <Button
+        data-settings-search-action="Expand or collapse the diff for a changed file in this tidying run"
         variant="secondary"
         tone="quiet"
         size="xs"
@@ -243,7 +245,7 @@ function TidyFileChangeItem({
         <span className="min-w-0 flex-1 break-all font-mono text-12 text-[var(--text-primary)]">
           {file.relativePath}
         </span>
-        {!file.tooLarge && (
+        {!file.tooLarge && !file.unrecorded && (
           <span className="flex shrink-0 items-center gap-1 text-11 tabular-nums">
             {diff.additions > 0 && (
               <span className="text-[var(--diff-add-fg)]">+{diff.additions}</span>
@@ -257,8 +259,12 @@ function TidyFileChangeItem({
       <div id={contentId} inert={!open}>
         <Collapse open={open}>
           <div className="min-w-0 pt-1">
-            {file.tooLarge ? (
-              <p className="rounded-md bg-[var(--surface)] px-2.5 py-2 text-12 text-[var(--text-secondary)]">
+            {file.unrecorded ? (
+              <p className="rounded-lg bg-[var(--surface)] px-2.5 py-2 text-12 text-[var(--text-secondary)]">
+                {t('settings.memory.tidy.history.fileUnrecorded')}
+              </p>
+            ) : file.tooLarge ? (
+              <p className="rounded-lg bg-[var(--surface)] px-2.5 py-2 text-12 text-[var(--text-secondary)]">
                 {t('settings.memory.tidy.history.fileTooLarge')}
               </p>
             ) : (

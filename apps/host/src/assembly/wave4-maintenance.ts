@@ -35,7 +35,7 @@ const tidyRunDetailFields = {
   result: { runId: 'required', startedAt: 'required', finishedAt: 'required', bots: 'required', undo: 'optional' },
   'result.bots[]': { botId: 'required', displayName: 'required', concurrentActivity: 'required', files: 'required' },
   'result.bots[].files[]': {
-    relativePath: 'required', status: 'required', beforeContent: 'optional', afterContent: 'optional', tooLarge: 'optional', undoable: 'required',
+    relativePath: 'required', status: 'required', beforeContent: 'optional', afterContent: 'optional', tooLarge: 'optional', unrecorded: 'optional', undoable: 'required',
   },
   'result.undo': { undoneAt: 'required', restoredCount: 'required', skippedCount: 'required', skippedFiles: 'required' },
   'result.undo.skippedFiles[]': tidySkippedFileFields,

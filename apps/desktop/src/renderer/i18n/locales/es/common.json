@@ -6936,6 +6936,7 @@
           "changesUnavailable": "No hay registro de cambios disponible",
           "concurrentActivityReason": "Este amigo estuvo activo durante la limpieza; no se pueden separar los cambios ni deshacerlos",
           "fileTooLarge": "Archivo demasiado grande para registrarse; no se puede deshacer",
+          "fileUnrecorded": "No se registró el contenido (archivo binario, no UTF-8 o enlace simbólico); no se puede deshacer",
           "fileStatus": {
             "added": "Añadido",
             "modified": "Modificado",
@@ -6967,6 +6968,7 @@
             "symlink": "Enlace simbólico omitido",
             "invalidPath": "Ruta fuera de las carpetas permitidas",
             "tooLarge": "Demasiado grande para registrarse",
+            "unrecorded": "No se registró el contenido original",
             "concurrentActivity": "Amigo activo durante la limpieza",
             "botMissing": "Amigo eliminado",
             "workspaceMissing": "Carpeta del proyecto ausente o movida",

@@ -6857,6 +6857,7 @@
           "changesUnavailable": "Kein Änderungsprotokoll verfügbar",
           "concurrentActivityReason": "Dieser Freund war während der Bereinigung aktiv; Änderungen lassen sich nicht trennen und nicht rückgängig machen",
           "fileTooLarge": "Zu groß zum Aufzeichnen; Rückgängigmachen nicht verfügbar",
+          "fileUnrecorded": "Inhalt wurde nicht aufgezeichnet (Binärdatei, kein UTF-8 oder symbolischer Link); Rückgängigmachen nicht verfügbar",
           "fileStatus": {
             "added": "Hinzugefügt",
             "modified": "Geändert",
@@ -6888,6 +6889,7 @@
             "symlink": "Symbolischen Link übersprungen",
             "invalidPath": "Pfad außerhalb der erlaubten Ordner",
             "tooLarge": "Zu groß zum Aufzeichnen",
+            "unrecorded": "Ursprünglicher Inhalt wurde nicht aufgezeichnet",
             "concurrentActivity": "Freund war während der Bereinigung aktiv",
             "botMissing": "Freund wurde gelöscht",
             "workspaceMissing": "Projektordner fehlt oder wurde verschoben",

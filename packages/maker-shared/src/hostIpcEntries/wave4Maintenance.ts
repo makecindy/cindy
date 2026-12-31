@@ -45,7 +45,7 @@ const tidyStatusWithChanges = { type: 'object', properties: {
 } } as const;
 const tidySkipReason = { ...text, enum: [
   'modified-after-tidy', 'missing-after-tidy', 'exists-after-delete', 'symlink', 'invalid-path',
-  'too-large', 'concurrent-activity', 'bot-missing', 'workspace-missing', 'write-failed',
+  'too-large', 'unrecorded', 'concurrent-activity', 'bot-missing', 'workspace-missing', 'write-failed',
 ] } as const;
 const tidySkippedFile = { type: 'object', properties: {
   botId: text, displayName: text, relativePath: text, reason: tidySkipReason,
@@ -64,6 +64,7 @@ const tidyRunChangeDetail = { type: 'object', nullable: true, properties: {
       beforeContent: optionalText,
       afterContent: optionalText,
       tooLarge: option,
+      unrecorded: option,
       undoable: flag,
     } } },
   } } },
@@ -77,7 +78,7 @@ const tidyRunUndoResult = { type: 'object', properties: {
   skippedCount: count,
   skippedFiles: { type: 'array', items: tidySkippedFile },
   blockedReason: { ...text, optional: true, enum: [
-    'bot-missing', 'workspace-missing', 'concurrent-activity', 'too-large', 'tidy-running', 'undo-running',
+    'bot-missing', 'workspace-missing', 'concurrent-activity', 'too-large', 'unrecorded', 'tidy-running', 'undo-running',
   ] },
 } } as const;
 const tidyRunResult = { type: 'object', properties: {

@@ -661,23 +661,21 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
     candidates: readonly TidyTeammateCandidate[];
     startedAt: number;
     finishedAt: number;
+    concurrentUntilAt: number;
     sessionId?: string | null;
     preSnapshot: CaptureSnapshotResult;
+    postSnapshot: CaptureSnapshotResult;
     concurrentByBot?: ReadonlyMap<string, boolean>;
   }): Promise<RunChangeMeta> {
     const assertCurrent = () => deps.assertCurrent(input.ownerRoot);
     assertCurrent();
-    if (!input.preSnapshot.ok) {
-      return { changeStatus: 'unavailable' };
-    }
-    const postSnapshot = await captureTeammatesTidySnapshot(input.candidates, assertCurrent);
-    if (!postSnapshot.ok) {
+    if (!input.preSnapshot.ok || !input.postSnapshot.ok) {
       return { changeStatus: 'unavailable' };
     }
     const concurrentByBot = input.concurrentByBot ?? await resolveConcurrentByBot(
       input.candidates,
       input.startedAt,
-      input.finishedAt,
+      input.concurrentUntilAt,
       input.sessionId,
     );
     assertCurrent();
@@ -688,7 +686,7 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
       finishedAt: input.finishedAt,
       candidates: input.candidates,
       before: input.preSnapshot.bots,
-      after: postSnapshot.bots,
+      after: input.postSnapshot.bots,
       concurrentByBot,
     });
     if (!built.detail) {
@@ -725,6 +723,8 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
     let executionStartedAt: number | null = null;
     let executionCandidates: readonly TidyTeammateCandidate[] = [];
     let preSnapshot: CaptureSnapshotResult = { ok: false };
+    let capturedPostSnapshot: CaptureSnapshotResult | null = null;
+    let capturedPostSnapshotAt: number | null = null;
     const recordRun = async (
       state: GlobalMemoryTidyState,
       startedAt: number,
@@ -802,6 +802,15 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
         writableDirs,
       });
 
+      deps.assertCurrent(ownerRoot);
+      const finishedAt = now();
+      const postSnapshot: CaptureSnapshotResult = preSnapshot.ok
+        ? await captureTeammatesTidySnapshot(plan.candidates, () => deps.assertCurrent(ownerRoot))
+        : { ok: false };
+      const postSnapshotAt = Math.max(finishedAt, now());
+      capturedPostSnapshot = postSnapshot;
+      capturedPostSnapshotAt = postSnapshotAt;
+
       if (result.sessionId && deps.archiveSession) {
         await deps.archiveSession(result.sessionId).catch((error) => {
           deps.log?.warn('failed to auto-archive global tidy session', { sessionId: result.sessionId, error: String(error) });
@@ -809,7 +818,6 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
       }
 
       deps.assertCurrent(ownerRoot);
-      const finishedAt = now();
 
       if (!result.ok) {
         const errSummary = result.output.trim().slice(0, 500) || 'Tidy run failed';
@@ -818,8 +826,10 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
           candidates: plan.candidates,
           startedAt,
           finishedAt,
+          concurrentUntilAt: postSnapshotAt,
           sessionId: result.sessionId,
           preSnapshot,
+          postSnapshot,
         });
         await mutateState(ownerRoot, async (latest) => {
           latest.lastErrorAt = finishedAt;
@@ -846,7 +856,7 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
       }
 
       const nextBotWatermarks = new Map<string, GlobalTidyBotWatermark>();
-      const undoConcurrentByBot = await resolveConcurrentByBot(plan.candidates, startedAt, finishedAt, result.sessionId);
+      const undoConcurrentByBot = await resolveConcurrentByBot(plan.candidates, startedAt, postSnapshotAt, result.sessionId);
       for (const bot of plan.candidates) {
         const concurrent = deps.hasConcurrentActivity
           ? (undoConcurrentByBot.get(bot.botId) ?? true)
@@ -862,8 +872,10 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
         candidates: plan.candidates,
         startedAt,
         finishedAt,
+        concurrentUntilAt: postSnapshotAt,
         sessionId: result.sessionId,
         preSnapshot,
+        postSnapshot,
         concurrentByBot: undoConcurrentByBot,
       });
 
@@ -905,12 +917,20 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
           ownerStillCurrent = false;
         }
         if (ownerStillCurrent) {
+          const postSnapshot: CaptureSnapshotResult = capturedPostSnapshot !== null
+            ? capturedPostSnapshot
+            : preSnapshot.ok
+              ? await captureTeammatesTidySnapshot(executionCandidates, () => deps.assertCurrent(ownerRoot)).catch(() => ({ ok: false }))
+              : { ok: false };
+          const postSnapshotAt = capturedPostSnapshotAt ?? Math.max(finishedAt, now());
           const changeMeta = await persistRunChanges({
             ownerRoot,
             candidates: executionCandidates,
             startedAt,
             finishedAt,
+            concurrentUntilAt: postSnapshotAt,
             preSnapshot,
+            postSnapshot,
           }).catch(() => ({ changeStatus: 'unavailable' as const }));
           await mutateState(ownerRoot, async (latest) => {
             await recordRun(latest, startedAt, { finishedAt, outcome: 'error', reason: 'failed', ...changeMeta });

@@ -390,7 +390,8 @@ Cindy keeps detailed change records for the **5 most recent** runs that modified
 
 - Every file is checked before restoring: files edited, deleted, or recreated after tidying are skipped so newer work isn’t overwritten. The summary shows how many files were restored and lists any skipped files with their reasons.
 - If a buddy had other activity during the tidying run (or activity couldn’t be verified), you can still view its changes, but undo isn’t offered for that buddy.
-- Files larger than 128 KiB, or changes exceeding the 1 MiB per-run recording limit, are marked too large to record and can’t be undone.
+- Files larger than 128 KiB, or changes exceeding the 1 MiB per-run recording limit, are marked too large to record and can’t be undone; changes involving binary, non-UTF-8 files, or symbolic links are also marked unrecorded and can’t be undone.
+- When a buddy has many memory or skill files and a snapshot hits the scan limit, uncertain additions or deletions aren’t listed or offered for undo so untouched files aren’t removed.
 - If pre-tidying content couldn’t be captured, tidying still runs and the entry shows **No change record available**.
 - Each run can be undone only once, and tidying and undo can’t run at the same time.
 - If a buddy was deleted, its project folder is missing or moved, or a path hits a symbolic link, undo stops or skips those files rather than writing elsewhere.

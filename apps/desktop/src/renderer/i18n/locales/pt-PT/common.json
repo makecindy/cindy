@@ -6936,6 +6936,7 @@
           "changesUnavailable": "Sem registo de alterações disponível",
           "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem anular",
           "fileTooLarge": "Demasiado grande para registar; não é possível anular",
+          "fileUnrecorded": "Conteúdo não registado (binário, não UTF-8 ou ligação simbólica); não é possível anular",
           "fileStatus": {
             "added": "Adicionado",
             "modified": "Modificado",
@@ -6967,6 +6968,7 @@
             "symlink": "Ligação simbólica ignorada",
             "invalidPath": "Caminho fora das pastas permitidas",
             "tooLarge": "Demasiado grande para registar",
+            "unrecorded": "Conteúdo original não registado",
             "concurrentActivity": "Amigo ativo durante a organização",
             "botMissing": "Amigo eliminado",
             "workspaceMissing": "Pasta do projeto em falta ou movida",

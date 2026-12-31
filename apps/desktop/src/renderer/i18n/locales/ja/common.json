@@ -6795,6 +6795,7 @@
           "changesUnavailable": "表示できる変更記録がありません",
           "concurrentActivityReason": "整理中にこの仲間が別の動作をしていたため、変更元を区別できず元に戻せません",
           "fileTooLarge": "ファイルが大きすぎるため記録されておらず、元に戻せません",
+          "fileUnrecorded": "内容は記録されていません（バイナリ、非UTF-8、またはシンボリックリンク）。元に戻せません",
           "fileStatus": {
             "added": "追加",
             "modified": "変更",
@@ -6826,6 +6827,7 @@
             "symlink": "シンボリックリンクのためスキップ",
             "invalidPath": "許可されたフォルダ外のパス",
             "tooLarge": "ファイルが大きすぎるため未記録",
+            "unrecorded": "元の内容が記録されていません",
             "concurrentActivity": "整理中に仲間が動作していた",
             "botMissing": "仲間が削除された",
             "workspaceMissing": "プロジェクトフォルダが見つからないか移動された",

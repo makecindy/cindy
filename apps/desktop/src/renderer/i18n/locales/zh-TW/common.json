@@ -6795,6 +6795,7 @@
           "changesUnavailable": "沒有可檢視的更動記錄",
           "concurrentActivityReason": "整理期間該夥伴正在執行，無法區分更動來源，不支援復原",
           "fileTooLarge": "檔案過大，未記錄內容，不支援復原",
+          "fileUnrecorded": "原內容未記錄（二進位、非 UTF-8 檔案或符號連結），無法復原",
           "fileStatus": {
             "added": "新增",
             "modified": "修改",
@@ -6826,6 +6827,7 @@
             "symlink": "遇到符號連結，已跳過",
             "invalidPath": "路徑超出允許範圍",
             "tooLarge": "檔案過大，未記錄",
+            "unrecorded": "原內容未記錄",
             "concurrentActivity": "整理期間該夥伴正在執行",
             "botMissing": "夥伴已刪除",
             "workspaceMissing": "夥伴專案資料夾不存在或已移動",

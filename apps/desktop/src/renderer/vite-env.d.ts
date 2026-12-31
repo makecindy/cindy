@@ -8152,6 +8152,7 @@ interface ElectronAPI {
           beforeContent?: string;
           afterContent?: string;
           tooLarge?: boolean;
+          unrecorded?: boolean;
           undoable: boolean;
         }>;
       }>;
@@ -8170,6 +8171,7 @@ interface ElectronAPI {
             | 'symlink'
             | 'invalid-path'
             | 'too-large'
+            | 'unrecorded'
             | 'concurrent-activity'
             | 'bot-missing'
             | 'workspace-missing'
@@ -8194,6 +8196,7 @@ interface ElectronAPI {
           | 'symlink'
           | 'invalid-path'
           | 'too-large'
+          | 'unrecorded'
           | 'concurrent-activity'
           | 'bot-missing'
           | 'workspace-missing'
@@ -8204,6 +8207,7 @@ interface ElectronAPI {
         | 'workspace-missing'
         | 'concurrent-activity'
         | 'too-large'
+        | 'unrecorded'
         | 'tidy-running'
         | 'undo-running';
     }>;

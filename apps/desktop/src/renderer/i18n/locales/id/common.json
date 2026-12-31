@@ -6842,6 +6842,7 @@
           "changesUnavailable": "Tidak ada catatan perubahan yang tersedia",
           "concurrentActivityReason": "Rekan ini aktif saat perapian berlangsung sehingga perubahan tidak dapat dipisahkan dan tidak dapat diurungkan",
           "fileTooLarge": "Terlalu besar untuk dicatat; tidak dapat diurungkan",
+          "fileUnrecorded": "Konten tidak dicatat (biner, non-UTF-8, atau tautan simbolik); pembatalan tidak tersedia",
           "fileStatus": {
             "added": "Ditambahkan",
             "modified": "Diubah",
@@ -6873,6 +6874,7 @@
             "symlink": "Tautan simbolik dilewati",
             "invalidPath": "Jalur di luar folder yang diizinkan",
             "tooLarge": "Terlalu besar untuk dicatat",
+            "unrecorded": "Konten asli tidak dicatat",
             "concurrentActivity": "Rekan aktif selama perapian",
             "botMissing": "Rekan telah dihapus",
             "workspaceMissing": "Folder proyek hilang atau dipindahkan",

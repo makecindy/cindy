@@ -18,8 +18,10 @@ const ALLOWED_ROOTS = [
 const RUN_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const BRIEF_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const BRIEF_LOCK_BACKOFF_MS = [10, 20, 40, 80, 160];
-const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+const IS_WIN32 = process.platform === 'win32';
+const POSIX_MODE_MASK = 0o777n;
 
 export type TidyChangeStatus = 'recorded' | 'unavailable';
 export type TidyFileChangeStatus = 'added' | 'modified' | 'deleted';
@@ -31,6 +33,7 @@ export type TidyUndoSkipReason =
   | 'symlink'
   | 'invalid-path'
   | 'too-large'
+  | 'unrecorded'
   | 'concurrent-activity'
   | 'bot-missing'
   | 'workspace-missing'
@@ -41,6 +44,7 @@ export type TidyUndoBlockedReason =
   | 'workspace-missing'
   | 'concurrent-activity'
   | 'too-large'
+  | 'unrecorded'
   | 'tidy-running'
   | 'undo-running';
 
@@ -49,7 +53,19 @@ export interface TidyFileChangeRecord {
   status: TidyFileChangeStatus;
   beforeContent?: string;
   afterContent?: string;
+  beforeMode?: number;
   tooLarge?: boolean;
+  unrecorded?: boolean;
+  undoable: boolean;
+}
+
+export interface TidyFileChangeView {
+  relativePath: string;
+  status: TidyFileChangeStatus;
+  beforeContent?: string;
+  afterContent?: string;
+  tooLarge?: boolean;
+  unrecorded?: boolean;
   undoable: boolean;
 }
 
@@ -65,7 +81,7 @@ export interface TidyBotChangeView {
   botId: string;
   displayName: string;
   concurrentActivity: boolean;
-  files: TidyFileChangeRecord[];
+  files: TidyFileChangeView[];
 }
 
 export interface TidyUndoSkippedFile {
@@ -116,10 +132,16 @@ export interface TidySnapshotCandidate {
 }
 
 type FileSnapshotEntry =
-  | { kind: 'text'; content: string }
-  | { kind: 'too-large'; size: bigint; mtimeNs: bigint };
+  | { kind: 'text'; content: string; mode?: number }
+  | { kind: 'too-large'; size: bigint; mtimeNs: bigint; mode?: number }
+  | { kind: 'unrecorded'; entryType: 'binary' | 'symlink' | 'other'; size: bigint; mtimeNs: bigint };
 
-export type TeammateSnapshotMap = Map<string, Map<string, FileSnapshotEntry>>;
+export interface BotTidySnapshot {
+  files: Map<string, FileSnapshotEntry>;
+  truncated: boolean;
+}
+
+export type TeammateSnapshotMap = Map<string, BotTidySnapshot>;
 
 export type CaptureSnapshotResult =
   | { ok: true; bots: TeammateSnapshotMap }
@@ -140,6 +162,7 @@ const VALID_SKIP_REASONS: ReadonlySet<string> = new Set<TidyUndoSkipReason>([
   'symlink',
   'invalid-path',
   'too-large',
+  'unrecorded',
   'concurrent-activity',
   'bot-missing',
   'workspace-missing',
@@ -174,12 +197,12 @@ export function isAllowedTidyRelativePath(relativePath: string): boolean {
 function samePath(a: string, b: string): boolean {
   const left = path.resolve(a);
   const right = path.resolve(b);
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+  return IS_WIN32 ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
 function isInsideDir(baseReal: string, candidateReal: string): boolean {
-  const base = process.platform === 'win32' ? baseReal.toLowerCase() : baseReal;
-  const target = process.platform === 'win32' ? candidateReal.toLowerCase() : candidateReal;
+  const base = IS_WIN32 ? baseReal.toLowerCase() : baseReal;
+  const target = IS_WIN32 ? candidateReal.toLowerCase() : candidateReal;
   return target === base || target.startsWith(base + path.sep);
 }
 
@@ -203,6 +226,14 @@ function isAbortError(error: unknown): boolean {
     || error.name === 'AbortError';
 }
 
+function extractPosixMode(stat: BigIntStats): number | undefined {
+  return IS_WIN32 ? undefined : Number(stat.mode & POSIX_MODE_MASK);
+}
+
+function isValidPosixMode(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0o777;
+}
+
 function decodeUtf8Strict(buffer: Buffer): string | null {
   if (buffer.includes(0)) return null;
   try {
@@ -212,33 +243,60 @@ function decodeUtf8Strict(buffer: Buffer): string | null {
   }
 }
 
-async function readTextSnapshotEntry(fullPath: string): Promise<FileSnapshotEntry | null> {
+async function readSnapshotEntry(fullPath: string): Promise<FileSnapshotEntry | null> {
+  let lstat: BigIntStats;
+  try {
+    lstat = await fs.lstat(fullPath, { bigint: true });
+  } catch (error) {
+    if (isMissingError(error)) return null;
+    throw error;
+  }
+  if (lstat.isSymbolicLink()) {
+    return { kind: 'unrecorded', entryType: 'symlink', size: lstat.size, mtimeNs: lstat.mtimeNs };
+  }
+  if (!lstat.isFile()) {
+    return { kind: 'unrecorded', entryType: 'other', size: lstat.size, mtimeNs: lstat.mtimeNs };
+  }
+
   let handle: fs.FileHandle;
   try {
     handle = await fs.open(fullPath, constants.O_RDONLY | NOFOLLOW_FLAG);
   } catch (error) {
-    if (isMissingError(error) || isSymlinkError(error)) return null;
+    if (isMissingError(error)) return null;
+    if (isSymlinkError(error)) {
+      return { kind: 'unrecorded', entryType: 'symlink', size: lstat.size, mtimeNs: lstat.mtimeNs };
+    }
     throw error;
   }
   try {
     const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile()) return null;
+    if (!stat.isFile()) {
+      return { kind: 'unrecorded', entryType: 'other', size: stat.size, mtimeNs: stat.mtimeNs };
+    }
+    const mode = extractPosixMode(stat);
     if (stat.size > BigInt(TIDY_CHANGE_MAX_FILE_BYTES)) {
       const probe = Buffer.alloc(BINARY_PROBE_BYTES);
       const { bytesRead } = await handle.read(probe, 0, probe.length, 0);
-      if (probe.subarray(0, bytesRead).includes(0)) return null;
-      return { kind: 'too-large', size: stat.size, mtimeNs: stat.mtimeNs };
+      if (probe.subarray(0, bytesRead).includes(0)) {
+        return { kind: 'unrecorded', entryType: 'binary', size: stat.size, mtimeNs: stat.mtimeNs };
+      }
+      return { kind: 'too-large', size: stat.size, mtimeNs: stat.mtimeNs, ...(mode !== undefined ? { mode } : {}) };
     }
     const contentBuf = await handle.readFile();
     const text = decodeUtf8Strict(contentBuf);
-    if (text === null) return null;
-    return { kind: 'text', content: text };
+    if (text === null) {
+      return { kind: 'unrecorded', entryType: 'binary', size: stat.size, mtimeNs: stat.mtimeNs };
+    }
+    return { kind: 'text', content: text, ...(mode !== undefined ? { mode } : {}) };
   } finally {
     await handle.close();
   }
 }
 
-async function verifyUnlinkedDirectoryChain(workspace: string, segments: readonly string[]): Promise<string | null> {
+async function resolveSafeRootDir(
+  workspace: string,
+  segments: readonly string[],
+): Promise<{ status: 'ok'; dir: string } | { status: 'missing' } | { status: 'unsafe' }> {
   let current = workspace;
   for (const seg of segments) {
     current = path.join(current, seg);
@@ -246,12 +304,17 @@ async function verifyUnlinkedDirectoryChain(workspace: string, segments: readonl
     try {
       stat = await fs.lstat(current, { bigint: true });
     } catch (error) {
-      if (isMissingError(error)) return null;
+      if (isMissingError(error)) return { status: 'missing' };
       throw error;
     }
-    if (stat.isSymbolicLink() || !stat.isDirectory()) return null;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return { status: 'unsafe' };
   }
-  return current;
+  return { status: 'ok', dir: current };
+}
+
+interface WalkState {
+  visited: number;
+  truncated: boolean;
 }
 
 async function captureRootFiles(
@@ -259,20 +322,27 @@ async function captureRootFiles(
   workspaceReal: string,
   root: (typeof ALLOWED_ROOTS)[number],
   out: Map<string, FileSnapshotEntry>,
+  state: WalkState,
   assertCurrent?: () => void,
-): Promise<void> {
+): Promise<boolean> {
   assertCurrent?.();
-  const rootDir = await verifyUnlinkedDirectoryChain(workspace, root.segments);
-  if (!rootDir) return;
+  const resolved = await resolveSafeRootDir(workspace, root.segments);
+  if (resolved.status === 'missing') return true;
+  if (resolved.status === 'unsafe') return false;
+  const rootDir = resolved.dir;
   const rootReal = await fs.realpath(rootDir).catch((error) => {
     if (isMissingError(error)) return null;
     throw error;
   });
-  if (!rootReal || !isInsideDir(workspaceReal, rootReal)) return;
+  if (!rootReal) return true;
+  if (!isInsideDir(workspaceReal, rootReal)) return false;
 
   const queue: Array<[string, string]> = [[rootDir, root.prefix]];
-  let visited = 0;
-  for (let i = 0; i < queue.length && visited < WALK_ENTRY_BUDGET; i += 1) {
+  for (let i = 0; i < queue.length; i += 1) {
+    if (state.visited >= WALK_ENTRY_BUDGET) {
+      state.truncated = true;
+      break;
+    }
     assertCurrent?.();
     const [dir, relPrefix] = queue[i]!;
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
@@ -281,25 +351,44 @@ async function captureRootFiles(
     });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (++visited > WALK_ENTRY_BUDGET) break;
+      if (state.visited >= WALK_ENTRY_BUDGET) {
+        state.truncated = true;
+        break;
+      }
+      state.visited += 1;
       if (entry.name.startsWith('.') || SKIPPED_DIRS.has(entry.name) || entry.name.endsWith('.pyc')) continue;
-      if (entry.isSymbolicLink()) continue;
       const fullPath = path.join(dir, entry.name);
       const relPath = `${relPrefix}/${entry.name}`;
       if (!isAllowedTidyRelativePath(relPath)) continue;
-      if (entry.isDirectory()) {
-        const dirStat = await fs.lstat(fullPath, { bigint: true }).catch(() => null);
-        if (dirStat && !dirStat.isSymbolicLink() && dirStat.isDirectory()) {
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        const dirStat = await fs.lstat(fullPath, { bigint: true }).catch((error) => {
+          if (isMissingError(error)) return null;
+          throw error;
+        });
+        if (!dirStat) continue;
+        if (dirStat.isDirectory() && !dirStat.isSymbolicLink()) {
           queue.push([fullPath, relPath]);
+          continue;
         }
-        continue;
+        if (out.size >= TIDY_CHANGE_MAX_FILES_PER_BOT) {
+          state.truncated = true;
+          return true;
+        }
+        if (dirStat.isSymbolicLink()) {
+          out.set(relPath, { kind: 'unrecorded', entryType: 'symlink', size: dirStat.size, mtimeNs: dirStat.mtimeNs });
+          continue;
+        }
       }
-      if (!entry.isFile()) continue;
-      if (out.size >= TIDY_CHANGE_MAX_FILES_PER_BOT) break;
-      const snapshot = await readTextSnapshotEntry(fullPath);
+      if (out.size >= TIDY_CHANGE_MAX_FILES_PER_BOT) {
+        state.truncated = true;
+        return true;
+      }
+      const snapshot = await readSnapshotEntry(fullPath);
       if (snapshot) out.set(relPath, snapshot);
     }
+    if (state.truncated) break;
   }
+  return true;
 }
 
 export async function captureTeammatesTidySnapshot(
@@ -315,7 +404,7 @@ export async function captureTeammatesTidySnapshot(
         wsStat = await fs.lstat(candidate.workspace, { bigint: true });
       } catch (error) {
         if (isMissingError(error)) {
-          bots.set(candidate.botId, new Map());
+          bots.set(candidate.botId, { files: new Map(), truncated: false });
           continue;
         }
         throw error;
@@ -325,10 +414,13 @@ export async function captureTeammatesTidySnapshot(
       }
       const workspaceReal = await fs.realpath(candidate.workspace);
       const files = new Map<string, FileSnapshotEntry>();
+      const state: WalkState = { visited: 0, truncated: false };
       for (const root of ALLOWED_ROOTS) {
-        await captureRootFiles(candidate.workspace, workspaceReal, root, files, assertCurrent);
+        const safe = await captureRootFiles(candidate.workspace, workspaceReal, root, files, state, assertCurrent);
+        if (!safe) return { ok: false };
+        if (state.truncated) break;
       }
-      bots.set(candidate.botId, files);
+      bots.set(candidate.botId, { files, truncated: state.truncated });
     }
     assertCurrent?.();
     return { ok: true, bots };
@@ -345,6 +437,9 @@ function sameSnapshotEntry(a: FileSnapshotEntry | undefined, b: FileSnapshotEntr
   if (a.kind === 'text' && b.kind === 'text') return a.content === b.content;
   if (a.kind === 'too-large' && b.kind === 'too-large') {
     return a.size === b.size && a.mtimeNs === b.mtimeNs;
+  }
+  if (a.kind === 'unrecorded' && b.kind === 'unrecorded') {
+    return a.entryType === b.entryType && a.size === b.size && a.mtimeNs === b.mtimeNs;
   }
   return false;
 }
@@ -364,8 +459,10 @@ export function buildTidyRunChangeDetail(input: {
   let storedBytes = 0;
 
   for (const candidate of input.candidates) {
-    const beforeFiles = input.before.get(candidate.botId) ?? new Map<string, FileSnapshotEntry>();
-    const afterFiles = input.after.get(candidate.botId) ?? new Map<string, FileSnapshotEntry>();
+    const beforeSnap = input.before.get(candidate.botId) ?? { files: new Map<string, FileSnapshotEntry>(), truncated: false };
+    const afterSnap = input.after.get(candidate.botId) ?? { files: new Map<string, FileSnapshotEntry>(), truncated: false };
+    const beforeFiles = beforeSnap.files;
+    const afterFiles = afterSnap.files;
     const allPaths = [...new Set([...beforeFiles.keys(), ...afterFiles.keys()])].sort((a, b) => a.localeCompare(b));
     const concurrentActivity = input.concurrentByBot.get(candidate.botId) ?? true;
     const files: TidyFileChangeRecord[] = [];
@@ -375,8 +472,17 @@ export function buildTidyRunChangeDetail(input: {
       const beforeEntry = beforeFiles.get(relativePath);
       const afterEntry = afterFiles.get(relativePath);
       if (sameSnapshotEntry(beforeEntry, afterEntry)) continue;
+      if (!beforeEntry && beforeSnap.truncated) continue;
+      if (!afterEntry && afterSnap.truncated) continue;
 
       const status: TidyFileChangeStatus = !beforeEntry ? 'added' : !afterEntry ? 'deleted' : 'modified';
+      const entryUnrecorded = beforeEntry?.kind === 'unrecorded' || afterEntry?.kind === 'unrecorded';
+      if (entryUnrecorded) {
+        files.push({ relativePath, status, unrecorded: true, undoable: false });
+        changedFileCount += 1;
+        continue;
+      }
+
       const entryTooLarge = beforeEntry?.kind === 'too-large' || afterEntry?.kind === 'too-large';
       if (entryTooLarge) {
         files.push({ relativePath, status, tooLarge: true, undoable: false });
@@ -386,9 +492,10 @@ export function buildTidyRunChangeDetail(input: {
 
       const beforeContent = beforeEntry?.kind === 'text' ? beforeEntry.content : undefined;
       const afterContent = afterEntry?.kind === 'text' ? afterEntry.content : undefined;
+      const beforeMode = beforeEntry?.kind === 'text' ? beforeEntry.mode : undefined;
       const deltaBytes =
-        (beforeContent !== undefined ? Buffer.byteLength(beforeContent, 'utf8') : 0)
-        + (afterContent !== undefined ? Buffer.byteLength(afterContent, 'utf8') : 0);
+        (beforeContent ? Buffer.byteLength(beforeContent, 'utf8') : 0)
+        + (afterContent ? Buffer.byteLength(afterContent, 'utf8') : 0);
 
       if (storedBytes + deltaBytes > TIDY_CHANGE_MAX_RUN_BYTES) {
         files.push({ relativePath, status, tooLarge: true, undoable: false });
@@ -403,6 +510,7 @@ export function buildTidyRunChangeDetail(input: {
         status,
         ...(beforeContent !== undefined ? { beforeContent } : {}),
         ...(afterContent !== undefined ? { afterContent } : {}),
+        ...(beforeMode !== undefined ? { beforeMode } : {}),
         undoable,
       });
       changedFileCount += 1;
@@ -461,12 +569,36 @@ async function renameRetryingBriefLocks(from: string, to: string, beforeReplace?
   }
 }
 
-async function writeFileAtomicNoFollow(target: string, content: string, beforeReplace?: () => Promise<void> | void): Promise<void> {
-  const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  await beforeReplace?.();
-  await fs.writeFile(tmp, content, { encoding: 'utf8', flag: 'wx' });
+async function writeNewFileExclusive(filePath: string, content: string, mode?: number): Promise<void> {
+  const openMode = !IS_WIN32 && mode !== undefined ? mode : 0o666;
+  const handle = await fs.open(
+    filePath,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW_FLAG,
+    openMode,
+  );
   try {
-    await renameRetryingBriefLocks(tmp, target, beforeReplace);
+    await handle.writeFile(content, 'utf8');
+    if (!IS_WIN32 && mode !== undefined) {
+      await handle.chmod(mode);
+    }
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await fs.unlink(filePath).catch(() => {});
+    throw error;
+  }
+  await handle.close();
+}
+
+async function writeFileAtomicNoFollow(
+  target: string,
+  content: string,
+  options?: { mode?: number; beforeReplace?: () => Promise<void> | void },
+): Promise<void> {
+  const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  await options?.beforeReplace?.();
+  await writeNewFileExclusive(tmp, content, options?.mode);
+  try {
+    await renameRetryingBriefLocks(tmp, target, options?.beforeReplace);
   } catch (error) {
     await fs.unlink(tmp).catch(() => {});
     throw error;
@@ -480,9 +612,15 @@ export async function writeTidyRunChangeDetail(
 ): Promise<void> {
   assertCurrent?.();
   const dir = tidyChangesDir(ownerRoot);
-  await fs.mkdir(dir, { recursive: true });
+  await fs.mkdir(dir, IS_WIN32 ? { recursive: true } : { recursive: true, mode: 0o700 });
+  if (!IS_WIN32) {
+    await fs.chmod(dir, 0o700).catch(() => {});
+  }
   const file = tidyChangeDetailPath(ownerRoot, detail.runId);
-  await writeFileAtomicNoFollow(file, `${JSON.stringify(detail, null, 2)}\n`, assertCurrent);
+  await writeFileAtomicNoFollow(file, `${JSON.stringify(detail, null, 2)}\n`, {
+    mode: 0o600,
+    beforeReplace: assertCurrent,
+  });
 }
 
 export async function pruneTidyRunChanges(
@@ -550,22 +688,35 @@ function parseUndoRecord(value: unknown): TidyRunUndoRecord | undefined {
 
 function parseFileChangeRecord(value: unknown, requireAllowedPath: boolean): TidyFileChangeRecord | null {
   if (!value || typeof value !== 'object') return null;
-  const { relativePath, status, beforeContent, afterContent, tooLarge, undoable } = value as Record<string, unknown>;
+  const {
+    relativePath,
+    status,
+    beforeContent,
+    afterContent,
+    beforeMode,
+    tooLarge,
+    unrecorded,
+    undoable,
+  } = value as Record<string, unknown>;
   if (typeof relativePath !== 'string' || !relativePath) return null;
   if (requireAllowedPath && !isAllowedTidyRelativePath(relativePath)) return null;
   if (status !== 'added' && status !== 'modified' && status !== 'deleted') return null;
-  const isTooLarge = tooLarge === true;
-  if (!isTooLarge) {
+  const isUnrecorded = unrecorded === true;
+  const isTooLarge = !isUnrecorded && tooLarge === true;
+  if (!isUnrecorded && !isTooLarge) {
     if ((status === 'modified' || status === 'deleted') && typeof beforeContent !== 'string') return null;
     if ((status === 'added' || status === 'modified') && typeof afterContent !== 'string') return null;
   }
+  const hasContent = !isUnrecorded && !isTooLarge;
   return {
     relativePath,
     status,
-    ...(typeof beforeContent === 'string' && !isTooLarge ? { beforeContent } : {}),
-    ...(typeof afterContent === 'string' && !isTooLarge ? { afterContent } : {}),
+    ...(typeof beforeContent === 'string' && hasContent ? { beforeContent } : {}),
+    ...(typeof afterContent === 'string' && hasContent ? { afterContent } : {}),
+    ...(isValidPosixMode(beforeMode) && hasContent ? { beforeMode } : {}),
     ...(isTooLarge ? { tooLarge: true } : {}),
-    undoable: !isTooLarge && undoable === true,
+    ...(isUnrecorded ? { unrecorded: true } : {}),
+    undoable: hasContent && undoable === true,
   };
 }
 
@@ -650,7 +801,7 @@ export function toTidyRunChangeDetailView(detail: TidyRunChangeDetail): TidyRunC
       botId,
       displayName,
       concurrentActivity,
-      files,
+      files: files.map(({ beforeMode: _beforeMode, ...view }) => view),
     })),
     ...(detail.undo ? { undo: detail.undo } : {}),
   };
@@ -715,7 +866,7 @@ async function inspectSafeTargetParent(
 }
 
 async function readCurrentFileExact(targetPath: string): Promise<
-  | { ok: true; content: string; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint }
+  | { ok: true; content: string; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; mode?: number }
   | { ok: false; reason: 'missing-after-tidy' | 'symlink' | 'modified-after-tidy' }
 > {
   let stat: BigIntStats;
@@ -741,8 +892,21 @@ async function readCurrentFileExact(targetPath: string): Promise<
     if (!fstat.isFile() || fstat.dev !== stat.dev || fstat.ino !== stat.ino) {
       return { ok: false, reason: 'modified-after-tidy' };
     }
-    const content = await handle.readFile({ encoding: 'utf8' });
-    return { ok: true, content, dev: fstat.dev, ino: fstat.ino, size: fstat.size, mtimeNs: fstat.mtimeNs };
+    const raw = await handle.readFile();
+    const content = decodeUtf8Strict(raw);
+    if (content === null) {
+      return { ok: false, reason: 'modified-after-tidy' };
+    }
+    const mode = extractPosixMode(fstat);
+    return {
+      ok: true,
+      content,
+      dev: fstat.dev,
+      ino: fstat.ino,
+      size: fstat.size,
+      mtimeNs: fstat.mtimeNs,
+      ...(mode !== undefined ? { mode } : {}),
+    };
   } finally {
     await handle.close();
   }
@@ -764,6 +928,12 @@ async function removeEmptyDirsUpToRoot(startDir: string, rootDir: string, assert
     if (samePath(parent, current)) break;
     current = parent;
   }
+}
+
+function nonUndoableFileSkipReason(file: TidyFileChangeRecord, fallback: TidyUndoSkipReason): TidyUndoSkipReason {
+  if (file.unrecorded) return 'unrecorded';
+  if (file.tooLarge) return 'too-large';
+  return fallback;
 }
 
 export async function undoTidyRunChanges(input: {
@@ -802,7 +972,11 @@ export async function undoTidyRunChanges(input: {
   if (undoableFiles.length === 0) {
     const blockedReason: TidyUndoBlockedReason = detail.bots.some((bot) => bot.concurrentActivity)
       ? 'concurrent-activity'
-      : 'too-large';
+      : allFiles.some(({ file }) => file.unrecorded) && !allFiles.some(({ file }) => file.tooLarge)
+        ? 'unrecorded'
+        : allFiles.some(({ file }) => file.tooLarge)
+          ? 'too-large'
+          : 'unrecorded';
     return {
       runId,
       status: 'not-undoable',
@@ -839,7 +1013,7 @@ export async function undoTidyRunChanges(input: {
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
-          reason: file.tooLarge ? 'too-large' : 'bot-missing',
+          reason: nonUndoableFileSkipReason(file, 'bot-missing'),
         });
       }
       continue;
@@ -851,7 +1025,7 @@ export async function undoTidyRunChanges(input: {
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
-          reason: file.tooLarge ? 'too-large' : 'workspace-missing',
+          reason: nonUndoableFileSkipReason(file, 'workspace-missing'),
         });
       }
       continue;
@@ -865,7 +1039,7 @@ export async function undoTidyRunChanges(input: {
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
-          reason: file.tooLarge ? 'too-large' : wsReason,
+          reason: nonUndoableFileSkipReason(file, wsReason),
         });
       }
       continue;
@@ -878,7 +1052,7 @@ export async function undoTidyRunChanges(input: {
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
-          reason: file.tooLarge ? 'too-large' : 'workspace-missing',
+          reason: nonUndoableFileSkipReason(file, 'workspace-missing'),
         });
       }
       continue;
@@ -891,7 +1065,7 @@ export async function undoTidyRunChanges(input: {
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
-          reason: file.tooLarge ? 'too-large' : 'concurrent-activity',
+          reason: nonUndoableFileSkipReason(file, 'concurrent-activity'),
         });
         continue;
       }
@@ -946,21 +1120,24 @@ export async function undoTidyRunChanges(input: {
           continue;
         }
         try {
-          await writeFileAtomicNoFollow(targetPath, file.beforeContent ?? '', async () => {
-            assertCurrent();
-            const recheck = await fs.lstat(targetPath, { bigint: true });
-            if (
-              recheck.isSymbolicLink()
-              || !recheck.isFile()
-              || recheck.dev !== current.dev
-              || recheck.ino !== current.ino
-              || recheck.size !== current.size
-              || recheck.mtimeNs !== current.mtimeNs
-            ) {
-              const err = new Error('Target changed before restore') as Error & { tidySkipReason?: TidyUndoSkipReason };
-              err.tidySkipReason = recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy';
-              throw err;
-            }
+          await writeFileAtomicNoFollow(targetPath, file.beforeContent ?? '', {
+            mode: current.mode,
+            beforeReplace: async () => {
+              assertCurrent();
+              const recheck = await fs.lstat(targetPath, { bigint: true });
+              if (
+                recheck.isSymbolicLink()
+                || !recheck.isFile()
+                || recheck.dev !== current.dev
+                || recheck.ino !== current.ino
+                || recheck.size !== current.size
+                || recheck.mtimeNs !== current.mtimeNs
+              ) {
+                const err = new Error('Target changed before restore') as Error & { tidySkipReason?: TidyUndoSkipReason };
+                err.tidySkipReason = recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy';
+                throw err;
+              }
+            },
           });
           restoredCount += 1;
         } catch (error) {
@@ -1054,7 +1231,7 @@ export async function undoTidyRunChanges(input: {
       }
       try {
         assertCurrent();
-        await fs.writeFile(targetPath, file.beforeContent ?? '', { encoding: 'utf8', flag: 'wx' });
+        await writeNewFileExclusive(targetPath, file.beforeContent ?? '', file.beforeMode);
         restoredCount += 1;
       } catch (error) {
         if (isAbortError(error)) throw error;
@@ -1098,7 +1275,7 @@ export async function undoTidyRunChanges(input: {
 
   const undoableReasons = skippedFiles
     .map((f) => f.reason)
-    .filter((r) => r !== 'concurrent-activity' && r !== 'too-large');
+    .filter((r) => r !== 'concurrent-activity' && r !== 'too-large' && r !== 'unrecorded');
   const blockedReason: TidyUndoBlockedReason | undefined =
     undoableReasons.length > 0 && undoableReasons.every((r) => r === 'bot-missing')
       ? 'bot-missing'

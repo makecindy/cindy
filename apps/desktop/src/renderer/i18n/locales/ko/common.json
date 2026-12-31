@@ -6795,6 +6795,7 @@
           "changesUnavailable": "볼 수 있는 변경 기록이 없습니다",
           "concurrentActivityReason": "정리 중 이 동반자에 다른 활동이 있어 변경 출처를 구분할 수 없으므로 되돌릴 수 없습니다",
           "fileTooLarge": "파일이 너무 커서 기록되지 않았으며 되돌릴 수 없습니다",
+          "fileUnrecorded": "내용이 기록되지 않아(바이너리, 비 UTF-8 또는 심볼릭 링크) 실행 취소할 수 없습니다",
           "fileStatus": {
             "added": "추가",
             "modified": "수정",
@@ -6826,6 +6827,7 @@
             "symlink": "심볼릭 링크로 건너뜀",
             "invalidPath": "허용된 폴더 밖의 경로",
             "tooLarge": "파일이 너무 커서 기록되지 않음",
+            "unrecorded": "원본 내용이 기록되지 않음",
             "concurrentActivity": "정리 중 동반자 활동이 있었음",
             "botMissing": "동반자가 삭제됨",
             "workspaceMissing": "프로젝트 폴더가 없거나 이동됨",

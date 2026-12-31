@@ -8408,6 +8408,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           beforeContent?: string;
           afterContent?: string;
           tooLarge?: boolean;
+          unrecorded?: boolean;
           undoable: boolean;
         }>;
       }>;
@@ -8426,6 +8427,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
             | 'symlink'
             | 'invalid-path'
             | 'too-large'
+            | 'unrecorded'
             | 'concurrent-activity'
             | 'bot-missing'
             | 'workspace-missing'
@@ -8450,6 +8452,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           | 'symlink'
           | 'invalid-path'
           | 'too-large'
+          | 'unrecorded'
           | 'concurrent-activity'
           | 'bot-missing'
           | 'workspace-missing'
@@ -8460,6 +8463,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | 'workspace-missing'
         | 'concurrent-activity'
         | 'too-large'
+        | 'unrecorded'
         | 'tidy-running'
         | 'undo-running';
     }> => ipcRenderer.invoke('maker:memory:tidy-run-undo', runId),

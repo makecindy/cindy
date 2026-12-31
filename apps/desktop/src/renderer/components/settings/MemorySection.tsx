@@ -876,6 +876,7 @@ function MemoryTidyHistory({
                     {hasRecordedChanges && runId && (
                       <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <Button
+                          data-settings-search-action="Expand or collapse recorded file changes for this tidying run"
                           variant="secondary"
                           tone="quiet"
                           size="xs"
@@ -896,6 +897,7 @@ function MemoryTidyHistory({
                         </Button>
                         {canUndo && (
                           <Button
+                            data-settings-search-action="Undo the file changes recorded for this tidying run"
                             variant="secondary"
                             size="xs"
                             type="button"

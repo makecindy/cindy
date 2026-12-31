@@ -6795,6 +6795,7 @@
           "changesUnavailable": "没有可查看的改动记录",
           "concurrentActivityReason": "整理期间该伙伴正在运行，无法区分改动来源，不支持撤销",
           "fileTooLarge": "文件过大，未记录内容，不支持撤销",
+          "fileUnrecorded": "原内容未记录（二进制、非 UTF-8 文件或符号链接），无法撤销",
           "fileStatus": {
             "added": "新增",
             "modified": "修改",
@@ -6826,6 +6827,7 @@
             "symlink": "遇到符号链接，已跳过",
             "invalidPath": "路径超出允许范围",
             "tooLarge": "文件过大，未记录",
+            "unrecorded": "原内容未记录",
             "concurrentActivity": "整理期间该伙伴正在运行",
             "botMissing": "伙伴已删除",
             "workspaceMissing": "伙伴项目目录不存在或已移动",

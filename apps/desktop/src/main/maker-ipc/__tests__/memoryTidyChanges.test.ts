@@ -14,6 +14,7 @@ import {
 import {
   TIDY_CHANGE_HISTORY_LIMIT,
   TIDY_CHANGE_MAX_FILE_BYTES,
+  TIDY_CHANGE_MAX_FILES_PER_BOT,
   TIDY_CHANGE_MAX_RUN_BYTES,
   tidyChangeDetailPath,
   tidyChangesDir,
@@ -492,5 +493,259 @@ describe('memoryTidyChanges', () => {
     expect(runResult.outcome).toBe('updated');
     const unavailableRun = (await unavailableCoordinator.getStatus()).recentRuns?.[0];
     expect(unavailableRun?.changeStatus).toBe('unavailable');
+  });
+
+  it('does not treat untouched overflow files as added or delete them on undo when a buddy has 201 files', async () => {
+    const bot = await makeBot('bot-201', 'ManyFiles');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    for (let i = 1; i <= 201; i += 1) {
+      await fs.writeFile(path.join(memDir, `note-${String(i).padStart(3, '0')}.md`), `content-${i}\n`);
+    }
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.unlink(path.join(memDir, 'note-001.md'));
+        return { ok: true, output: 'Deleted note-001.md' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const run = (await coordinator.getStatus()).recentRuns?.[0]!;
+    expect(run.changeStatus).toBe('recorded');
+    expect(run.changedFileCount).toBe(1);
+    expect(run.undoableFileCount).toBe(1);
+
+    const detail = await coordinator.getRunChangeDetail(run.id!);
+    expect(detail?.bots[0]?.files.map((f) => [f.relativePath, f.status, f.undoable])).toEqual([
+      ['.cindy/memory/note-001.md', 'deleted', true],
+    ]);
+
+    const undo = await coordinator.undoRun(run.id!);
+    expect(undo.status).toBe('undone');
+    expect(undo.restoredCount).toBe(1);
+    expect(await fs.readFile(path.join(memDir, 'note-001.md'), 'utf8')).toBe('content-1\n');
+    expect(await fs.readFile(path.join(memDir, 'note-201.md'), 'utf8')).toBe('content-201\n');
+  });
+
+  it('marks pre-existing binary, non-UTF-8, and symlink files rewritten as text as unrecorded and non-undoable', async () => {
+    const bot = await makeBot('bot-non-text', 'NonText');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const externalTarget = path.join(root, 'external-link-target.md');
+    await fs.writeFile(externalTarget, 'external content\n');
+    await fs.writeFile(path.join(memDir, 'asset.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    await fs.writeFile(path.join(memDir, 'latin.txt'), Buffer.from([0xff, 0xfe, 0x80, 0x81]));
+    await fs.symlink(externalTarget, path.join(memDir, 'linked.md'));
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(path.join(memDir, 'asset.bin'), 'rewritten binary as utf8\n');
+        await fs.writeFile(path.join(memDir, 'latin.txt'), 'rewritten non-utf8 as utf8\n');
+        await fs.unlink(path.join(memDir, 'linked.md'));
+        await fs.writeFile(path.join(memDir, 'linked.md'), 'replaced symlink with utf8\n');
+        return { ok: true, output: 'Rewrote files.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const run = (await coordinator.getStatus()).recentRuns?.[0]!;
+    expect(run.changeStatus).toBe('recorded');
+    expect(run.changedFileCount).toBe(3);
+    expect(run.undoableFileCount).toBe(0);
+
+    const detail = await coordinator.getRunChangeDetail(run.id!);
+    expect(detail?.bots[0]?.files.map((f) => [f.relativePath, f.status, f.undoable, Boolean(f.unrecorded)])).toEqual([
+      ['.cindy/memory/asset.bin', 'modified', false, true],
+      ['.cindy/memory/latin.txt', 'modified', false, true],
+      ['.cindy/memory/linked.md', 'modified', false, true],
+    ]);
+
+    const undo = await coordinator.undoRun(run.id!);
+    expect(undo.status).toBe('not-undoable');
+    expect(await fs.readFile(path.join(memDir, 'asset.bin'), 'utf8')).toBe('rewritten binary as utf8\n');
+    expect(await fs.readFile(path.join(memDir, 'latin.txt'), 'utf8')).toBe('rewritten non-utf8 as utf8\n');
+    expect(await fs.readFile(path.join(memDir, 'linked.md'), 'utf8')).toBe('replaced symlink with utf8\n');
+  });
+
+  it('captures post-tidy snapshot before snapshotTeammate and checks concurrent activity through snapshot completion', async () => {
+    const bot = await makeBot('bot-timing', 'Timing');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'before\n');
+
+    let clock = 1_800_000_000_000;
+    const events: string[] = [];
+    const concurrentCalls: Array<{ startedAt: number; untilMs: number }> = [];
+    const coordinator = createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: () => ownerRoot,
+      assertCurrent: () => {},
+      listLocalTeammates: async () => [bot],
+      countHumanMessages: async () => 50,
+      now: () => {
+        clock += 100;
+        return clock;
+      },
+      executeTidyPrompt: async () => {
+        events.push('execute');
+        await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'after\n');
+        return { ok: true, output: 'Updated MEMORY.md' };
+      },
+      snapshotTeammate: async () => {
+        events.push('snapshotTeammate');
+        await fs.writeFile(path.join(memDir, 'late-buddy-note.md'), 'written after tidy finished\n');
+      },
+      hasConcurrentActivity: async (_botId, _workspace, startedAt, untilMs) => {
+        events.push('hasConcurrentActivity');
+        concurrentCalls.push({ startedAt, untilMs });
+        return false;
+      },
+    });
+
+    await coordinator.run({ manual: true });
+    const status = await coordinator.getStatus();
+    const run = status.recentRuns?.[0]!;
+    const detail = await coordinator.getRunChangeDetail(run.id!);
+
+    expect(detail?.bots[0]?.files.map((f) => f.relativePath)).toEqual(['.cindy/memory/MEMORY.md']);
+    expect(concurrentCalls).toHaveLength(1);
+    expect(concurrentCalls[0]!.untilMs).toBeGreaterThan(run.finishedAt);
+
+    const stateOnDisk = JSON.parse(
+      await fs.readFile(path.join(ownerRoot, GLOBAL_MEMORY_TIDY_STATE_FILE), 'utf8'),
+    ) as { bots: Record<string, { filesSince: number }> };
+    expect(stateOnDisk.bots[bot.botId]?.filesSince).toBe(run.finishedAt);
+  });
+
+  it('preserves POSIX permissions when undoing modified and deleted files and writes detail files as 0600', async () => {
+    if (process.platform === 'win32') return;
+    const bot = await makeBot('bot-perms', 'Perms');
+    const skillDir = path.join(bot.workspace, '.agents', 'skills', 'runner');
+    await fs.mkdir(skillDir, { recursive: true });
+    const modScript = path.join(skillDir, 'run.sh');
+    const delScript = path.join(skillDir, 'cleanup.sh');
+    await fs.writeFile(modScript, 'echo v1\n');
+    await fs.chmod(modScript, 0o755);
+    await fs.writeFile(delScript, 'echo old\n');
+    await fs.chmod(delScript, 0o755);
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(modScript, 'echo v2\n');
+        await fs.chmod(modScript, 0o755);
+        await fs.unlink(delScript);
+        return { ok: true, output: 'Tidied scripts.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id!;
+    const detailStat = await fs.lstat(tidyChangeDetailPath(ownerRoot, runId), { bigint: true });
+    expect(Number(detailStat.mode & 0o777n)).toBe(0o600);
+    const detailView = await coordinator.getRunChangeDetail(runId);
+    expect(detailView?.bots[0]?.files.every((file) => !('beforeMode' in file))).toBe(true);
+
+    const undo = await coordinator.undoRun(runId);
+    expect(undo.status).toBe('undone');
+    expect(undo.restoredCount).toBe(2);
+
+    const modStat = await fs.lstat(modScript, { bigint: true });
+    const delStat = await fs.lstat(delScript, { bigint: true });
+    expect(Number(modStat.mode & 0o777n)).toBe(0o755);
+    expect(Number(delStat.mode & 0o777n)).toBe(0o755);
+    expect(await fs.readFile(modScript, 'utf8')).toBe('echo v1\n');
+    expect(await fs.readFile(delScript, 'utf8')).toBe('echo old\n');
+  });
+
+  it('does not mark overflow files as deleted when post-tidy snapshot is truncated', async () => {
+    const bot = await makeBot('bot-after-trunc', 'AfterTrunc');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    for (let i = 1; i <= TIDY_CHANGE_MAX_FILES_PER_BOT; i += 1) {
+      await fs.writeFile(path.join(memDir, `note-${String(i).padStart(3, '0')}.md`), `content ${i}\n`);
+    }
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(path.join(memDir, 'note-000.md'), 'newly added\n');
+        return { ok: true, output: 'Added note-000.md' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id!;
+    const detail = await coordinator.getRunChangeDetail(runId);
+    expect(detail?.bots[0]?.files.map((f) => [f.relativePath, f.status, f.undoable])).toEqual([
+      ['.cindy/memory/note-000.md', 'added', true],
+    ]);
+  });
+
+  it('captures post-tidy snapshot and extends concurrent cutoff even when executeTidyPrompt throws', async () => {
+    const bot = await makeBot('bot-throw', 'ThrowTiming');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'before\n');
+
+    let clock = 1_800_000_000_000;
+    const concurrentCalls: Array<{ startedAt: number; untilMs: number }> = [];
+    const coordinator = createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: () => ownerRoot,
+      assertCurrent: () => {},
+      listLocalTeammates: async () => [bot],
+      countHumanMessages: async () => 50,
+      now: () => {
+        clock += 100;
+        return clock;
+      },
+      executeTidyPrompt: async () => {
+        await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'partial write\n');
+        throw new Error('boom');
+      },
+      hasConcurrentActivity: async (_botId, _workspace, startedAt, untilMs) => {
+        concurrentCalls.push({ startedAt, untilMs });
+        return false;
+      },
+    });
+
+    const res = await coordinator.run({ manual: true });
+    expect(res.outcome).toBe('error');
+    const run = (await coordinator.getStatus()).recentRuns?.[0]!;
+    expect(run.changeStatus).toBe('recorded');
+    expect(concurrentCalls).toHaveLength(1);
+    expect(concurrentCalls[0]!.untilMs).toBeGreaterThan(run.finishedAt);
+    const detail = await coordinator.getRunChangeDetail(run.id!);
+    expect(detail?.bots[0]?.files.map((f) => f.relativePath)).toEqual(['.cindy/memory/MEMORY.md']);
+  });
+
+  it('records and restores UTF-8 BOM files with exact original bytes', async () => {
+    const bot = await makeBot('bot-bom', 'Bom');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const bomPath = path.join(memDir, 'MEMORY.md');
+    const beforeBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('# Core\n- before\n', 'utf8')]);
+    const afterBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('# Core\n- after\n', 'utf8')]);
+    await fs.writeFile(bomPath, beforeBytes);
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(bomPath, afterBytes);
+        return { ok: true, output: 'Updated BOM memory.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id!;
+
+    const undo = await coordinator.undoRun(runId);
+    expect(undo.status).toBe('undone');
+    expect(undo.restoredCount).toBe(1);
+    expect(undo.skippedCount).toBe(0);
+
+    const restoredBytes = await fs.readFile(bomPath);
+    expect(Buffer.compare(restoredBytes, beforeBytes)).toBe(0);
   });
 });

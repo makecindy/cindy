@@ -6856,6 +6856,7 @@
           "changesUnavailable": "No change record available",
           "concurrentActivityReason": "This buddy was active during tidying, so changes can’t be separated and undo isn’t available",
           "fileTooLarge": "Too large to record; undo isn’t available",
+          "fileUnrecorded": "Content wasn’t recorded (binary, non-UTF-8, or symbolic link); undo isn’t available",
           "fileStatus": {
             "added": "Added",
             "modified": "Modified",
@@ -6887,6 +6888,7 @@
             "symlink": "Skipped symbolic link",
             "invalidPath": "Path outside allowed folders",
             "tooLarge": "Too large to record",
+            "unrecorded": "Original content wasn’t recorded",
             "concurrentActivity": "Buddy was active during tidying",
             "botMissing": "Buddy was deleted",
             "workspaceMissing": "Buddy project folder missing or moved",

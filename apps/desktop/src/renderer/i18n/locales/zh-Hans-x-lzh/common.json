@@ -6795,6 +6795,7 @@
           "changesUnavailable": "无可察之更易录",
           "concurrentActivityReason": "理辑之际，此伴另有动作，莫辨谁所更易，不可复旧",
           "fileTooLarge": "卷帙过大，未录其文，不可复旧",
+          "fileUnrecorded": "原容未录（非纯文或符号链），不可复原",
           "fileStatus": {
             "added": "新增",
             "modified": "更易",
@@ -6826,6 +6827,7 @@
             "symlink": "遇符号链接，已略",
             "invalidPath": "路径逾界",
             "tooLarge": "卷帙过大，未录",
+            "unrecorded": "原容未录",
             "concurrentActivity": "理辑之际此伴另有动作",
             "botMissing": "伴已删去",
             "workspaceMissing": "伴之目录亡佚或已迁",

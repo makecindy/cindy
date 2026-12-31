@@ -6936,6 +6936,7 @@
           "changesUnavailable": "Nenhum registro de alterações disponível",
           "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem desfazer",
           "fileTooLarge": "Grande demais para registrar; não é possível desfazer",
+          "fileUnrecorded": "Conteúdo não registrado (binário, não UTF-8 ou link simbólico); não é possível desfazer",
           "fileStatus": {
             "added": "Adicionado",
             "modified": "Modificado",
@@ -6967,6 +6968,7 @@
             "symlink": "Link simbólico ignorado",
             "invalidPath": "Caminho fora das pastas permitidas",
             "tooLarge": "Grande demais para registrar",
+            "unrecorded": "Conteúdo original não registrado",
             "concurrentActivity": "Amigo ativo durante a organização",
             "botMissing": "Amigo excluído",
             "workspaceMissing": "Pasta do projeto ausente ou movida",
