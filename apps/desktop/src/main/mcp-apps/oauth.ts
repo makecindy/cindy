@@ -113,7 +113,10 @@ export async function login(server: URL, ports: McpOAuth, challenge: ReturnType<
   const metadata = await discoverAuthorizationServerMetadata(issuer, { fetchFn });
   checkActive(ports, signal);
   requireValid(metadata && new URL(metadata.issuer).href === new URL(issuer).href);
-  for (const address of [metadata.authorization_endpoint, metadata.token_endpoint, metadata.registration_endpoint]) {
+  const useCimd = metadata.client_id_metadata_document_supported === true;
+  const endpoints: (string | undefined)[] = [metadata.authorization_endpoint, metadata.token_endpoint];
+  if (!useCimd) endpoints.push(metadata.registration_endpoint);
+  for (const address of endpoints) {
     requireValid(address && endpoint(server, address).origin === new URL(issuer).origin);
   }
   const state = randomBytes(32).toString('base64url');
@@ -154,6 +157,7 @@ export async function login(server: URL, ports: McpOAuth, challenge: ReturnType<
     let client: Grant['client'] | undefined;
     const provider: OAuthClientProvider = {
       redirectUrl, state: () => state,
+      clientMetadataUrl: useCimd ? 'https://cindy.app/oauth/mcp-client.json' : undefined,
       clientMetadata: { client_name: 'Cindy', redirect_uris: [redirectUrl], token_endpoint_auth_method: 'none',
         grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] },
       discoveryState: () => ({ authorizationServerUrl: issuer, authorizationServerMetadata: metadata, resourceMetadata }),
