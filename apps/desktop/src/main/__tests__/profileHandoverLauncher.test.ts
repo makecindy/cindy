@@ -683,7 +683,7 @@ posix('replaces an idle macOS Host from a previous login session inside runManag
       oldServer.server.close();
       oldServer.server.closeAllConnections();
       rmSync(join(f.target, 'host-endpoint.json'), { force: true });
-      return { status: 'stopped', reason: 'stopped' };
+      return { status: 'stopped', alreadyStopped: false };
     },
     async start() {
       starts += 1;
@@ -751,7 +751,7 @@ posix.each([
     async readLoginSession() { return currentSession; },
     async stopStaleSessionHost() {
       stops += 1;
-      return { status: 'stopped', reason: 'stopped' };
+      return { status: 'stopped', alreadyStopped: false };
     },
     async start() {
       starts += 1;
