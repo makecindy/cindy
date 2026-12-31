@@ -125,7 +125,7 @@ function hold(server: Server, call: string) {
   return server.hold;
 }
 
-test('the owner write assembly is dormant: no production importer and no host IPC entry', () => {
+test('the owner write assembly is loaded only by the share command', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')

@@ -4,7 +4,7 @@ import type { createGrokOAuthService } from '../../../../desktop/src/main/maker-
 import { subscriptionUsageFingerprint } from '../../../../desktop/src/main/subscription-accounts/usageFingerprint.js';
 import type { SubscriptionProvider } from '../../../../desktop/src/shared/subscriptionAccounts.js';
 import type { HostSubscriptionAccountFactsSource, SubscriptionAccountUsageInput } from './providerGroup/subscriptionAccountFactsCore.js';
-import type { SharePoolPlacement } from './providerShareQuotaInputsCore.js';
+import type { SharePoolPlacement, StandaloneShareLogin } from './providerShareQuotaInputsCore.js';
 
 export const PROVIDER_SHARE_QUOTA_LOGIN_NOTES = {
   source: '额度动作的登录事实只取自 #24139 订阅账号事实来源，不另读凭据。同步判断只看已知值（known）；未知、未登录、正在登录或不可达时回 null，不拿旧值顶上。事实来源必须与分组调度是同一个实例，否则同一账号会被读两遍。',
@@ -12,7 +12,7 @@ export const PROVIDER_SHARE_QUOTA_LOGIN_NOTES = {
   fingerprint: '用量指纹与桌面落盘额度用的是同一条规则（subscriptionUsageFingerprint）：openai 取 accountKey，anthropic 取归一身份的摘要。',
   usage: '池成员的用量优先取同一条事实里的实读用量，并要求登录仍是取池名单时的那一份；Host 不落盘 Claude 池成员的用量，只靠落盘快照冷启动后永远没有额度。',
   generation: '代次单调递增：事实来源每发一次账号变化就加一；换属主或 hold 代次变化时也加一，旧代次绑定的额度读取随之作废。quotaGeneration 与两项订阅登录事实共用这一份代次。',
-  standalone: '没有订阅池的供应商按其默认账号位取登录事实；不是订阅供应商或只用 API 密钥的回 not-applicable，订阅用量读取没有登录戳仍一律拒绝。',
+  standalone: '没有订阅池的供应商按其默认账号位取登录事实，用量也优先用同一条事实里的实读值，和来宾的保留额度判断同源；不是订阅供应商或只用 API 密钥的回 not-applicable，订阅用量读取没有登录戳仍一律拒绝。',
   xai: 'xAI 不在事实来源覆盖范围内，登录戳取自 xAI 登录服务：归一账号的摘要，加上每次换登录都递增的代次。登录、退出和重置都会推进登录服务的凭据代次，令牌续期不会；登录服务实例、属主或 hold 换过也算新登录。用量快照里的指纹来自 xAI 的用户编号，登录里存的是邮箱或名字，两者对不上，因此靠读取前后凭据代次不变来绑定，不比较指纹；登录里没有账号身份时指纹是固定值，换登录只靠代次识别。hold 期间或已关闭时回 null；没有 xAI 登录时回 not-applicable。login 必须始终给同一个登录服务对象，每次给新对象会被当成换过登录。',
   xaiStored: 'hold 期间桌面可以换掉或移除落盘的 xAI 登录，而 Host 登录服务仍握着旧令牌，凭据代次也不变。因此每份新登录戳先核对一次落盘令牌（stored）与内存令牌是否相同，不同就回 null，直到登录服务重读凭据。这里只拒绝，不替登录服务重置缓存。',
 } as const;
@@ -101,9 +101,13 @@ export function createShareQuotaLogins(sources: ShareQuotaLoginSources) {
       const now = known(kind, accountId);
       return now?.login.usageFingerprint === login.usageFingerprint && now.login.generation === login.generation ? now.usage : undefined;
     },
-    standaloneLogin(providerId: string): Login | null | 'not-applicable' {
+    standaloneLogin(providerId: string): StandaloneShareLogin | null | 'not-applicable' {
       const ref = sources.resolve(providerId);
-      if (ref && !ref.apiKey) return known(ref.kind, ref.ownAccount ?? 'default')?.login ?? null;
+      if (ref && !ref.apiKey) {
+        const id = ref.ownAccount ?? 'default';
+        const now = known(ref.kind, id);
+        return now && { ...now.login, ...(now.usage ? { live: { kind: ref.kind, id, usage: now.usage } } : {}) };
+      }
       return !ref && sources.xai.owns(providerId) ? xaiLogin(providerId) : 'not-applicable';
     },
     close(): void {

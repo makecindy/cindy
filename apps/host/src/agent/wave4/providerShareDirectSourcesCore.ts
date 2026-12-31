@@ -14,12 +14,12 @@ import type { DirectSwitchPorts } from './providerShareDirectSwitchCore.js';
 import type { createShareDelegationCore } from './providerShareDelegationCore.js';
 
 export const PROVIDER_SHARE_DIRECT_SOURCES_NOTES = {
-  dormant: '属主一侧直接执行的真实来源：把分组、设备设置、模型权限、委托授权和执行设备的请求接到已有的日志、分配和切换 Core。休眠，不注册通道、不进 main.ts。',
   unreadable: '分组或设备设置读不到时抛“不可用”，不回答“没有成员”或“已撤销”。日志对账遇到它会整轮失败并按退避重试，旧授权保持原样；分配和切换当场拒绝。',
   unsourced: '桌面版写下的直接执行记录没有授权来源。撤销这种记录时按普通授权请服务端撤，加密分享的留到到期，不猜它走的是哪条路。',
   target: '目标电脑必须是分组里同一账号、没有暂停的电脑，成员编号、设备和模型来源三者都要对上；属主撤掉的电脑和关闭远程控制后一律不可用。',
   verify: '授权之后重新读一次属主名单，只认授权之后才开始并完整成功的读取。成员不在、停用或重新加入过都拒绝；名单读不全按不可用处理。',
   policy: '快速模式按每一次授权的路由对象绑定。恢复旧授权时没有经过分配步骤，发送前在这里补读能力并绑定；执行设备不再支持备用时，普通授权照常恢复但不带备用，只作备用的授权拒绝恢复。',
+  link: '去执行设备的请求可以现建连接，所以不传“写出前取消”信号：设备链路把它当成“只许用已就绪的连接”，第一次分配就会失败。取消改在发出前后各查一次。',
 } as const;
 
 type Guard = { check(): void; signal: AbortSignal };
@@ -37,7 +37,7 @@ export interface ShareDirectSourcePorts {
   settings(): { remoteControlEnabled: boolean; agentNetEnabled: boolean; revokedControllers: readonly string[] } | null;
   readGroup(providerId: string): ProviderGroupConfig | null;
   relay(): Relay | null;
-  providerAllowed(providerId: string): boolean;
+  providerAllowed(providerId: string, shareId: string): boolean;
   delegatedExecution(providerId: string, model: string, memberId: string): boolean;
   delegation: Pick<ReturnType<typeof createShareDelegationCore>, 'authorize' | 'revoke'>;
   revokeUnsourced(route: Readonly<Route>, guard: Guard): Promise<void>;
@@ -84,14 +84,13 @@ export function createShareDirectSources(ports: ShareDirectSourcePorts) {
   }
 
   function connect(device: string, guard: Guard) {
-    guard.check();
+    const check = () => { guard.signal.throwIfAborted(); guard.check(); };
+    check();
     const { invoke } = relay().connect(device);
     return async (args: unknown[]) => {
-      guard.check();
-      const result = await invoke(args, {
-        preSend: () => guard.check(), beforeDispatch: () => guard.check(), cancelBeforeWrite: guard.signal,
-      });
-      guard.check();
+      check();
+      const result = await invoke(args, { preSend: check, beforeDispatch: check });
+      check();
       return result;
     };
   }
@@ -142,7 +141,7 @@ export function createShareDirectSources(ports: ShareDirectSourcePorts) {
       const { remoteControlEnabled, revokedControllers } = settings();
       return !!device && device !== ports.device && remoteControlEnabled && !revokedControllers.includes(device);
     },
-    targetAllowed: route => ports.providerAllowed(route.providerId)
+    targetAllowed: route => ports.providerAllowed(route.providerId, route.shareId)
       && ports.delegatedExecution(route.providerId, route.model, route.memberId) && !!memberOf(route),
     standbyLimit(route) {
       const member = memberOf(route);
@@ -194,7 +193,7 @@ export function createShareDirectSources(ports: ShareDirectSourcePorts) {
   const allocation: DirectAllocationPorts = {
     delegated(controller, providerId, model) {
       const peer = parseProviderSharePeer(controller);
-      return peer?.role === 'guest' && ports.providerAllowed(providerId)
+      return peer?.role === 'guest' && ports.providerAllowed(providerId, peer.shareId)
         && ports.delegatedExecution(providerId, model, peer.memberId);
     },
     group(providerId) {

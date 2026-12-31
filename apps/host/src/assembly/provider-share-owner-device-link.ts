@@ -1,7 +1,5 @@
-import type { InboundDispatchPorts, ProviderShareAccessPort, RemoteAgentHandler } from '../../../desktop/src/main/device-link/dispatch.js';
-import type { RemoteAgentHost, RemoteAgentHostDeps } from '../../../desktop/src/main/remote-agent/host/runHost.js';
+import type { RemoteAgentHost } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { HostBuiltinRemoteHosting } from '../agent/remote-agent-builtin-hosting.js';
 import type { HostDeviceLinkPorts } from '../device-link.js';
 
 export const HOST_PROVIDER_SHARE_OWNER_DEVICE_LINK_NOTES = {
@@ -9,36 +7,9 @@ export const HOST_PROVIDER_SHARE_OWNER_DEVICE_LINK_NOTES = {
   rebuild: '设备链路断连重建或交叠重连时，新代次接管前先安全退役旧绑定并解除旧代次对属主控制器的挂载；构造回滚或关闭后严格 fail-closed。',
 } as const;
 
-type DelegationPort = 'delegatedProviderShareGuestAccess' | 'locallyProvenProviderShareDelegation'
-  | 'delegatedProviderShareLeases' | 'invalidateProviderShareDelegation';
-
-export interface HostDeviceLinkGuestInboundHostPorts {
-  current(): boolean;
-  assertCurrent(): void;
-  refuseWhileHeld(): void;
-  businessWriteHold(): boolean;
-  assertAccepting?(): void;
-  isNormalControllerAuthorized(controller: string): boolean;
-  readonly pluginEngines: NonNullable<HostDeviceLinkPorts['remoteAgentPluginEngines']>;
-  readonly builtin?: HostBuiltinRemoteHosting;
-}
-
-export interface HostDeviceLinkGuestInboundBinding {
-  readonly providerShareAccess: ProviderShareAccessPort;
-  readonly dispatchDelegationPorts: Required<Pick<InboundDispatchPorts, DelegationPort>>;
-  readonly delegationPortHoldClasses: Readonly<Record<DelegationPort, 'read'>>;
-  readonly remoteAgentHostDeps: Pick<RemoteAgentHostDeps,
-    | 'isAgentAvailable' | 'startHosted' | 'forkHosted' | 'pluginEngines' | 'managedSkills' | 'isControllerAuthorized' | 'controllerTrust'
-    | 'withPollAuthorizationSnapshot' | 'providerAccess' | 'bindGuestProviderRoute' | 'captureGuestExecution' | 'reshare' | 'groupRelay'
-    | 'canSwitchLocalAccount' | 'directGuestExecution' | 'bindOwnerProviderRoute' | 'ownerModelAllowed' | 'readHostedSessionProvider'
-    | 'purgeHostedTranscripts' | 'settleContextWindowBudget'>;
-  createRemoteAgentHandler(host: RemoteAgentHost): RemoteAgentHandler;
-  attachRunHost(host: RemoteAgentHost | null): void;
-  onAccessChanged?(): void;
-  dispose?(): void;
-}
-
-export type HostDeviceLinkGuestInboundSeam = (host: HostDeviceLinkGuestInboundHostPorts) => HostDeviceLinkGuestInboundBinding | null;
+export type HostDeviceLinkGuestInboundSeam = NonNullable<HostDeviceLinkPorts['providerShareGuestInbound']>;
+export type HostDeviceLinkGuestInboundHostPorts = Parameters<HostDeviceLinkGuestInboundSeam>[0];
+export type HostDeviceLinkGuestInboundBinding = NonNullable<ReturnType<HostDeviceLinkGuestInboundSeam>>;
 
 export interface HostOwnerDeviceLinkController<TDeviceLink = unknown> {
   readonly deviceLink: TDeviceLink;

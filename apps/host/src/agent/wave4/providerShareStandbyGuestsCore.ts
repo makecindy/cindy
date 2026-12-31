@@ -14,7 +14,7 @@ type Approval = { active: true; generation: string; ownerDeviceId: string; expir
 type Member = { joinedAt: number; pendingCleanup?: boolean };
 type Snapshot = { version: string; member: Member | null; size: number };
 type Assignment = Pick<Grant, 'shareId' | 'memberId' | 'guestDeviceId' | 'sessionId' | 'model' | 'providerId'> &
-  { executorDeviceId: string; generation: string; expiresAt: number };
+  { executorDeviceId: string; generation: string; expiresAt: number; reshare?: unknown };
 type Preparation = { joinedAt: number | null; ownerDeviceId?: string; groupProviderId?: string;
   allowFast?: boolean; revision?: number; assignments: Assignment[] };
 type Options = { beforeSend(): void; signal: AbortSignal; expectedErrors?: readonly { status: number }[] };
@@ -70,6 +70,7 @@ function validated(data: Preparation, peer: ReturnType<typeof guest>, owner: str
     requireValue(row.shareId === peer.shareId && row.memberId === peer.memberId && row.guestDeviceId === peer.deviceId &&
       row.executorDeviceId === device && !jobs.has(row.sessionId) && identifier(row.generation) &&
       Number.isSafeInteger(row.expiresAt) && row.expiresAt > now);
+    if (row.reshare !== undefined) continue;
     requireValue(identifier(groupProviderId) && typeof allowFast === 'boolean' && typeof revision === 'number' &&
       Number.isSafeInteger(revision) && revision >= 0);
     const request = parseRemoteAgentRequest({

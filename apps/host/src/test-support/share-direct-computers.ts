@@ -246,7 +246,7 @@ export async function shareComputer(space: Space, server: ShareServer, network: 
   const dir = path.join(space.dir, device);
   fs.mkdirSync(dir, { recursive: true });
   const state = {
-    owner: 'u1', held: false, policy: 0, writer: 1, relay: true, delegated: true, delegationReady: true, encryptedShare: false,
+    withdrawing: '', owner: 'u1', held: false, policy: 0, writer: 1, relay: true, delegated: true, delegationReady: true, encryptedShare: false,
     group: (options.group ? groupOf(...options.group) : null) as ProviderGroupConfig | null | 'unreadable',
     joined: { [MEMBER]: JOINED, [OTHER_MEMBER]: JOINED } as Record<string, string>,
     rosterReadable: true, running: new Map<string, number>(),
@@ -323,9 +323,9 @@ export async function shareComputer(space: Space, server: ShareServer, network: 
       },
       connect, trackRun: (_providerId, memberKey) => load(memberKey) as never,
     }),
-    providerAllowed: () => true, delegatedExecution: (provider, model, member) => state.delegated && models.allowsDelegatedExecution(provider, model, member),
+    providerAllowed: (provider, shareId) => provider === GROUP && shareId !== state.withdrawing, delegatedExecution: (provider, model, member) => state.delegated && models.allowsDelegatedExecution(provider, model, member),
     delegation: session.delegation, revokeUnsourced: executor.revokeUnsourced, retryUsage: executor.retryUsage,
-    sharing: { route: () => false, linked: () => false },
+    sharing: { route: () => state.encryptedShare, linked: () => false },
     roster: { readSequence: () => reads.started, refresh: reason => gate.refresh(reason), lastReadFinished: () => reads.finished, complete: () => lifecycle.complete() },
     fastPolicy: { forGrant: async group => ({ group, revision: 1, allowFast: true }), async bind() {} },
     async invokeDevice() { return null; }, availableAgents: () => ['codex'], issueSwitch: () => randomUUID(),

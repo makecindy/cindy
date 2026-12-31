@@ -61,6 +61,7 @@ import {
   type RemotePluginCallServiceDeps,
 } from '../../desktop/src/main/device-link/remotePluginCallService.js';
 import { hostedStartOptions } from '../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
+import { readRemoteAgentLimitsState } from '../../desktop/src/main/remote-agent/host/limitsStore.js';
 import type { HostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import type { SshAccessTarget } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
 import type { SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
@@ -90,7 +91,7 @@ import {
 import type { TaskTagRequest } from '@cindy/maker-shared';
 import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { MAKER_MEMORY_REMOTE_ACTION } from '@cindy/maker-shared/maker-memory-remote';
-import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
+import { createInboundDispatch, type InboundDispatchPorts, type ProviderShareAccessPort, type RemoteAgentHandler } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { registerDeviceFileBrowser } from './assembly/device-file-browser.js';
 import { registerDeviceGitReview } from './assembly/device-git-review.js';
@@ -369,8 +370,28 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
 type UnboundDispatchPort = { [K in keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD]:
   (typeof HOST_DISPATCH_PORTS_WHILE_HELD)[K] extends 'unbound' ? K : never }[keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD];
 
-function assertDispatchPortsClassified(ports: object): void {
-  const kinds: Record<string, string> = HOST_DISPATCH_PORTS_WHILE_HELD;
+const SHARE_DELEGATION_DISPATCH_PORT_NAMES = Object.freeze([
+  'delegatedProviderShareGuestAccess',
+  'locallyProvenProviderShareDelegation',
+  'delegatedProviderShareLeases',
+  'invalidateProviderShareDelegation',
+] as const);
+
+type ShareDelegationDispatchPortName = (typeof SHARE_DELEGATION_DISPATCH_PORT_NAMES)[number];
+
+function assertDispatchPortsClassified(
+  ports: object,
+  delegationHoldClasses?: Readonly<Record<ShareDelegationDispatchPortName, 'read'>>,
+): void {
+  const kinds: Record<string, string> = { ...HOST_DISPATCH_PORTS_WHILE_HELD };
+  if (delegationHoldClasses) {
+    for (const name of SHARE_DELEGATION_DISPATCH_PORT_NAMES) {
+      if (delegationHoldClasses[name] !== 'read') {
+        throw new Error(`Host dispatch share delegation port has invalid hold class: ${name}`);
+      }
+      kinds[name] = 'read';
+    }
+  }
   const wrong = Object.entries(ports).filter(([name, value]) => !Object.hasOwn(kinds, name)
     || (kinds[name] === 'unbound') !== (value === undefined)).map(([name]) => name);
   if (wrong.length) throw new Error(`Host dispatch ports without a matching hold class: ${wrong.join(', ')}`);
@@ -509,6 +530,50 @@ export interface HostDeviceLinkPorts {
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
   remoteAgentBuiltinHosting?: HostBuiltinRemoteHosting;
+  providerShareGuestInbound?: (host: {
+    current(): boolean;
+    assertCurrent(): void;
+    refuseWhileHeld(): void;
+    businessWriteHold(): boolean;
+    assertAccepting?(): void;
+    isNormalControllerAuthorized(controller: string): boolean;
+    readonly pluginEngines: NonNullable<HostDeviceLinkPorts['remoteAgentPluginEngines']>;
+    readonly builtin?: HostBuiltinRemoteHosting;
+  }) => {
+    readonly providerShareAccess: ProviderShareAccessPort;
+    readonly dispatchDelegationPorts: Required<Pick<InboundDispatchPorts, ShareDelegationDispatchPortName>>;
+    readonly delegationPortHoldClasses: Readonly<Record<ShareDelegationDispatchPortName, 'read'>>;
+    readonly remoteAgentHostDeps: Pick<
+      RemoteAgentHostDeps,
+      | 'isAgentAvailable'
+      | 'startHosted'
+      | 'forkHosted'
+      | 'pluginEngines'
+      | 'managedSkills'
+      | 'isControllerAuthorized'
+      | 'controllerTrust'
+      | 'withPollAuthorizationSnapshot'
+      | 'providerAccess'
+      | 'bindGuestProviderRoute'
+      | 'captureGuestExecution'
+      | 'reshare'
+      | 'groupRelay'
+      | 'canSwitchLocalAccount'
+      | 'directGuestExecution'
+      | 'bindOwnerProviderRoute'
+      | 'ownerModelAllowed'
+      | 'readHostedSessionProvider'
+      | 'purgeHostedTranscripts'
+      | 'settleContextWindowBudget'
+      | 'getTextGenerator'
+      | 'textAdmission'
+      | 'textReservePercent'
+    >;
+    createRemoteAgentHandler(host: RemoteAgentHost): RemoteAgentHandler;
+    attachRunHost(host: RemoteAgentHost | null): void;
+    onAccessChanged?(): void;
+    dispose?(): void;
+  } | null;
   companionEntry?: RemoteResourceProvider & {
     dispose(): void;
     invokeSettingsAction?: ReturnType<typeof import('./agent/companion-entry.js').createHostCompanionEntry>['invokeSettingsAction'];
@@ -2216,10 +2281,32 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let taskCopyPeerAttachments: ReturnType<typeof createHostTaskCopyPeerAttachmentTransport> | null = null;
   let taskCopyInbound: ReturnType<typeof createTaskMigrationInboundHandler> | null = null;
   const taskMigrationActivity = new Set<object>();
+  const normalRemoteAgentControllerAuthorized = (controller: string): boolean => {
+    if (!current() || isProviderSharePeer(controller)) return false;
+    return settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(controller);
+  };
+  const shareGuestInbound = deps.providerShareGuestInbound && deps.remoteAgentPluginEngines
+    ? deps.providerShareGuestInbound({
+      current,
+      assertCurrent,
+      refuseWhileHeld,
+      businessWriteHold: () => Boolean(businessWriteHold?.()),
+      ...(deps.maintenance ? { assertAccepting: () => deps.maintenance!.assertAccepting() } : {}),
+      isNormalControllerAuthorized: normalRemoteAgentControllerAuthorized,
+      pluginEngines: deps.remoteAgentPluginEngines,
+      ...(deps.remoteAgentBuiltinHosting ? { builtin: deps.remoteAgentBuiltinHosting } : {}),
+    })
+    : null;
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
     allowBotGroupViewTopics: !!groupEntry,
     supportsOwnedWorkerWorktree: false,
     ...(unboundPorts as Record<UnboundDispatchPort, undefined>),
+    ...(shareGuestInbound ? {
+      delegatedProviderShareGuestAccess: shareGuestInbound.dispatchDelegationPorts.delegatedProviderShareGuestAccess,
+      locallyProvenProviderShareDelegation: shareGuestInbound.dispatchDelegationPorts.locallyProvenProviderShareDelegation,
+      delegatedProviderShareLeases: shareGuestInbound.dispatchDelegationPorts.delegatedProviderShareLeases,
+      invalidateProviderShareDelegation: shareGuestInbound.dispatchDelegationPorts.invalidateProviderShareDelegation,
+    } : {}),
     captureMemberAccess: (peer, write) => {
       const generation = deps.getOrca?.();
       const check = captureControllerAccess(peer, write);
@@ -2362,7 +2449,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       };
     },
   });
-  assertDispatchPortsClassified(dispatchPorts);
+  try {
+    assertDispatchPortsClassified(dispatchPorts, shareGuestInbound?.delegationPortHoldClasses);
+  } catch (error) {
+    try { shareGuestInbound?.dispose?.(); } catch { }
+    throw error;
+  }
   const dispatch = createInboundDispatch(dispatchPorts);
   const inboundDispatchPort = Object.freeze({
     captureInboundController: dispatch.captureInboundController,
@@ -3001,78 +3093,107 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let offRemoteAgentAccess: (() => void) | null = null;
   if (deps.remoteAgentPluginEngines) {
     const pluginHost = deps.remoteAgentPluginEngines;
-    const isControllerAuthorized = (controller: string): boolean => {
-      if (!current() || isProviderSharePeer(controller)) return false;
-      return settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(controller);
-    };
-    const builtin = deps.remoteAgentBuiltinHosting;
-    remoteAgentHost = createRemoteAgentHost({
-      ...(builtin ? {
-        ...builtin,
-        runtimeSelectionDeviceId: () => (current() && deps.canRegister() ? client.getSelfDeviceId() ?? null : null),
-        startHosted: async (input) => {
-          refuseWhileHeld();
+    if (shareGuestInbound) {
+      try {
+        remoteAgentHost = createRemoteAgentHost({
+          ...shareGuestInbound.remoteAgentHostDeps,
+          runtimeSelectionDeviceId: () => (current() && deps.canRegister() ? client.getSelfDeviceId() ?? null : null),
+          checkHostedReserve: input => pluginHost.checkHostedReserve(input),
+          captureOwner: () => broadcastTap.captureDataOwnerBroadcastScope(),
+          isOwnerCurrent: (scope) =>
+            current() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope as ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>),
+          runsRoot: path.join(deps.profileDir, 'remote-agent'),
+          readLimits: () => readRemoteAgentLimitsState().value,
+          log,
+        });
+        const host = remoteAgentHost;
+        dispatch.setProviderShareAccess(shareGuestInbound.providerShareAccess);
+        dispatch.setRemoteAgentHandler(shareGuestInbound.createRemoteAgentHandler(host));
+        shareGuestInbound.attachRunHost(host);
+        offRemoteAgentAccess = pluginHost.onAccessChanged?.(() => {
+          shareGuestInbound.onAccessChanged?.();
+          void host.revalidateModelAccess();
+        }) ?? null;
+      } catch (error) {
+        dispatch.setProviderShareAccess(null);
+        dispatch.setRemoteAgentHandler(null);
+        try { shareGuestInbound.attachRunHost(null); } catch { }
+        try { shareGuestInbound.dispose?.(); } catch { }
+        void remoteAgentHost?.dispose().catch(() => undefined);
+        remoteAgentHost = null;
+        throw error;
+      }
+    } else {
+      const isControllerAuthorized = normalRemoteAgentControllerAuthorized;
+      const builtin = deps.remoteAgentBuiltinHosting;
+      remoteAgentHost = createRemoteAgentHost({
+        ...(builtin ? {
+          ...builtin,
+          runtimeSelectionDeviceId: () => (current() && deps.canRegister() ? client.getSelfDeviceId() ?? null : null),
+          startHosted: async (input) => {
+            refuseWhileHeld();
+            assertCurrent();
+            return builtin.startHosted(input);
+          },
+          forkHosted: async (kind, options) => {
+            refuseWhileHeld();
+            assertCurrent();
+            return builtin.forkHosted(kind, options);
+          },
+        } : {
+          isAgentAvailable: () => false,
+          startHosted: async () => {
+            throw new Error('[REMOTE_AGENT_UNSUPPORTED] Built-in remote agent hosting is not available on Node Host');
+          },
+          checkHostedReserve: input => pluginHost.checkHostedReserve(input),
+        }),
+        pluginEngines: {
+          canUse: (controller) => !isProviderSharePeer(controller) && isControllerAuthorized(controller),
+          supportsHostToolsOnly: providerId => pluginHost.supportsHostToolsOnly(providerId),
+          isOffered: (providerId, controller, model) =>
+            !isProviderSharePeer(controller)
+            && !businessWriteHold?.()
+            && isControllerAuthorized(controller)
+            && pluginHost.isOffered(providerId, model),
+          start: (input) => {
+            refuseWhileHeld();
+            assertCurrent();
+            const maker = pluginHost.getMaker();
+            if (!maker) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Agent runtime is unavailable');
+            return maker.startHostedAgentSession(REMOTE_AGENT_PLUGIN_ENGINE_KIND, hostedStartOptions(input));
+          },
+        },
+        ...(pluginHost.managedSkills ? { managedSkills: pluginHost.managedSkills } : {}),
+        isControllerAuthorized,
+        controllerTrust: (controller) => (isProviderSharePeer(controller) ? 'guest' : 'owner'),
+        captureOwner: () => broadcastTap.captureDataOwnerBroadcastScope(),
+        isOwnerCurrent: (scope) =>
+          current() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope as ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>),
+        runsRoot: path.join(deps.profileDir, 'remote-agent'),
+        log,
+      });
+      const host = remoteAgentHost;
+      dispatch.setRemoteAgentHandler({
+        handle: async (controller, raw) => {
           assertCurrent();
-          return builtin.startHosted(input);
+          const request = raw && typeof raw === 'object' ? raw as { op?: unknown; action?: unknown } : undefined;
+          const op = request?.op;
+          const textDelivery = op === 'text' && (request?.action === 'read' || request?.action === 'release');
+          if (op !== 'poll' && op !== 'push' && op !== 'close' && op !== 'reply' && !textDelivery) deps.maintenance?.assertAccepting();
+          if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') refuseWhileHeld();
+          return host.handle(controller, raw);
         },
-        forkHosted: async (kind, options) => {
-          refuseWhileHeld();
-          assertCurrent();
-          return builtin.forkHosted(kind, options);
-        },
-      } : {
-        isAgentAvailable: () => false,
-        startHosted: async () => {
-          throw new Error('[REMOTE_AGENT_UNSUPPORTED] Built-in remote agent hosting is not available on Node Host');
-        },
-        checkHostedReserve: input => pluginHost.checkHostedReserve(input),
-      }),
-      pluginEngines: {
-        canUse: (controller) => !isProviderSharePeer(controller) && isControllerAuthorized(controller),
-        supportsHostToolsOnly: providerId => pluginHost.supportsHostToolsOnly(providerId),
-        isOffered: (providerId, controller, model) =>
-          !isProviderSharePeer(controller)
-          && !businessWriteHold?.()
-          && isControllerAuthorized(controller)
-          && pluginHost.isOffered(providerId, model),
-        start: (input) => {
-          refuseWhileHeld();
-          assertCurrent();
-          const maker = pluginHost.getMaker();
-          if (!maker) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Agent runtime is unavailable');
-          return maker.startHostedAgentSession(REMOTE_AGENT_PLUGIN_ENGINE_KIND, hostedStartOptions(input));
-        },
-      },
-      ...(pluginHost.managedSkills ? { managedSkills: pluginHost.managedSkills } : {}),
-      isControllerAuthorized,
-      controllerTrust: (controller) => (isProviderSharePeer(controller) ? 'guest' : 'owner'),
-      captureOwner: () => broadcastTap.captureDataOwnerBroadcastScope(),
-      isOwnerCurrent: (scope) =>
-        current() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope as ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>),
-      runsRoot: path.join(deps.profileDir, 'remote-agent'),
-      log,
-    });
-    const host = remoteAgentHost;
-    dispatch.setRemoteAgentHandler({
-      handle: async (controller, raw) => {
-        assertCurrent();
-        const request = raw && typeof raw === 'object' ? raw as { op?: unknown; action?: unknown } : undefined;
-        const op = request?.op;
-        const textDelivery = op === 'text' && (request?.action === 'read' || request?.action === 'release');
-        if (op !== 'poll' && op !== 'push' && op !== 'close' && op !== 'reply' && !textDelivery) deps.maintenance?.assertAccepting();
-        if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') refuseWhileHeld();
-        return host.handle(controller, raw);
-      },
-      abortAll: (reason) => { void host.abortAll(reason); },
-      abortControllers: (match) => host.abortControllers(match),
-      revalidateModelAccess: () => host.revalidateModelAccess(),
-      activeControllers: () => host.activeControllers(),
-      limitUsage: () => host.limitUsage(),
-      turnRunningControllers: () => host.turnRunningControllers(),
-    });
-    offRemoteAgentAccess = pluginHost.onAccessChanged?.(() => {
-      void host.revalidateModelAccess();
-    }) ?? null;
+        abortAll: (reason) => { void host.abortAll(reason); },
+        abortControllers: (match) => host.abortControllers(match),
+        revalidateModelAccess: () => host.revalidateModelAccess(),
+        activeControllers: () => host.activeControllers(),
+        limitUsage: () => host.limitUsage(),
+        turnRunningControllers: () => host.turnRunningControllers(),
+      });
+      offRemoteAgentAccess = pluginHost.onAccessChanged?.(() => {
+        void host.revalidateModelAccess();
+      }) ?? null;
+    }
   }
   const captureRemoteAgentAccess = (peer: string, readOnly = false) => captureSameAccountDeviceAccess(peer, true, readOnly);
   const deviceFiles = registerDeviceFileBrowser({
@@ -4506,6 +4627,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (host && current()) await host.revalidateModelAccess();
       },
     },
+    remoteControlAccessGeneration: (): number => access.remoteControlAccessGeneration(),
+    async revokeProviderShareGuests(match: (controller: string) => boolean, options: { purge: boolean; preservePendingOpen?: boolean }): Promise<void> {
+      assertCurrent();
+      await dispatch.revokeProviderShareControllers(match, options.purge, options.purge, options.preservePendingOpen);
+    },
     async abortProviderShareReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {
       assertCurrent();
       const host = remoteAgentHost;
@@ -4912,6 +5038,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async stop() {
       if (closed) return;
       closed = true;
+      dispatch.setProviderShareAccess(null);
       remotePluginCallService.onAccountChanged();
       sshControllerLife.abort();
       await Promise.allSettled([...sshControllerDrains].map(close => close()));
@@ -4945,6 +5072,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           return [];
         }
       })();
+      dispatch.setProviderShareAccess(null);
       dispatch.setRemoteAgentHandler(null);
       dispatch.setDeviceRemoteSettingsRemoteHandler(null);
       offWolAccess();
@@ -4965,6 +5093,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); deviceFiles.dispose(); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
       await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose()]);
       remoteAgentHost = null;
+      try { shareGuestInbound?.attachRunHost(null); } catch { }
+      try { shareGuestInbound?.dispose?.(); } catch { }
       await Promise.allSettled([
         ...pending, ...guardedReads.works(), ...(sharePeerOpens?.works() ?? []),
         dispatch.drainInboundExecutions(), packagePeer?.drain(), taskCopyPeerAttachments?.drain(), pluginManagement?.drain(),

@@ -1956,7 +1956,7 @@ describe('Desktop provider writers', () => {
   }
 
   const HOST_SHARE_BOUNDARY_USERS: Record<string, readonly string[]> = {
-    'provider-share-boundary': [],
+    'provider-share-boundary': ['assembly/provider-share-cutover-execution.ts'],
     createHostProviderShareBoundary: ['assembly/provider-share-boundary.ts'],
     providerShareBoundaryCore: ['assembly/provider-share-boundary.ts'],
     onDesktopSettingsCommitted: [

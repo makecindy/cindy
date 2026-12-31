@@ -268,7 +268,7 @@ test('bridge fails closed before bind, after dispose, and after close, and enfor
   assert.equal(seam(createFakeHostPorts().host), null);
 });
 
-test('bridge validates options and delegation hold classes and remains strictly dormant', () => {
+test('bridge validates options and delegation hold classes and is loaded only by its assembly', () => {
   assert.throws(() => createHostProviderShareDeviceLinkInboundBridge({} as never), /requires valid pluginRemoteUse ports/);
   const bridge = createHostProviderShareDeviceLinkInboundBridge({
     pluginRemoteUse: { isOfferedToGuests: () => true, isModelTurnedOff: () => false },

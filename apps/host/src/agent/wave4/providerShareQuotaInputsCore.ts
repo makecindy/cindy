@@ -35,6 +35,12 @@ export interface SharePoolPlacement {
   login(kind: SubscriptionProvider, id: string): { usageFingerprint: string; generation: number } | null;
 }
 
+export interface StandaloneShareLogin {
+  usageFingerprint: string;
+  generation: number;
+  live?: { kind: SubscriptionProvider; id: string; usage: SubscriptionAccountUsageInput };
+}
+
 type PoolRows = Omit<SharePoolPlacement, 'login'>;
 
 function poolRows(ref: NonNullable<ReturnType<PoolRows['resolve']>>, inputs: PoolRows): { poolId: string; ids: string[] } | undefined {
@@ -78,7 +84,7 @@ export interface ShareQuotaInputs extends Pick<SharePolicyInputs, 'lifecycle' | 
   deviceLinkApiBaseUrl(): string;
   quotaGeneration(): number;
   prepareLogins(providerId: string, check: () => void, options?: ProviderShareQuotaReadOptions): Promise<void>;
-  standaloneLogin(providerId: string): ReturnType<SharePoolPlacement['login']> | 'not-applicable';
+  standaloneLogin(providerId: string): StandaloneShareLogin | null | 'not-applicable';
   pluginEngineSuspended: ProviderShareQuotaAccountPorts['pluginEngineSuspended'];
   pluginEnginePoolUsages: ProviderShareQuotaAccountPorts['pluginEnginePoolUsages'];
   pool(providerId: string): ShareQuotaPool | undefined;
@@ -140,10 +146,27 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
       return value;
     }
 
+    async function accountUsage(kind: SubscriptionProvider, { id, identity }: Pick<ShareQuotaPool['accounts'][number], 'id' | 'identity'>, live: SubscriptionAccountUsageInput | undefined) {
+      if (kind === 'openai' && live?.codexUsage) return { kind, usage: { codexUsage: live.codexUsage } };
+      const legacy = kind === 'openai' && id !== 'default' ? inputs.legacyCodexProvider(id) : undefined;
+      const fallback = id === 'default' ? [kind === 'openai' ? 'codex' : 'claude-code'] : legacy ? ['codex:' + legacy] : [];
+      const value = await guarded(() => inputs.readUsage(kind, id, fallback).catch(() => null));
+      const stored = value?.accountFingerprint === identity ? value : null;
+      if (kind === 'anthropic' && live?.claudeUsage) return { kind, usage: { claudeUsage: withStoredPlan(live.claudeUsage, stored) } };
+      if (!stored) return { kind, usage: undefined };
+      return { kind, usage: kind === 'anthropic' ? { claudeUsage: stored } : { codexUsage: providerGroupCodexUsageSnapshot(stored) } };
+    }
+
     const subscriptionPoolUsages: ProviderShareQuotaAccountPorts['subscriptionPoolUsages'] = async providerId => {
       assertCurrent();
       const pool = inputs.pool(providerId);
-      if (!pool) return standalone ? undefined : [];
+      if (!pool) {
+        if (!standalone) return [];
+        const login = inputs.standaloneLogin(providerId);
+        const live = login && login !== 'not-applicable' ? login.live : undefined;
+        if (!login || login === 'not-applicable' || !(live?.usage.claudeUsage || live?.usage.codexUsage)) return undefined;
+        return [await accountUsage(live.kind, { id: live.id, identity: login.usageFingerprint }, live.usage)];
+      }
       if (!pool.accounts.length) return [];
       const seen = new Set<string>();
       const unique = pool.accounts.filter(account => {
@@ -151,21 +174,7 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
         seen.add(account.identity);
         return true;
       });
-      const entries = await Promise.all(unique.map(async account => {
-        const { id, identity } = account;
-        const live = inputs.liveUsage(pool.kind, account);
-        if (pool.kind === 'openai' && live?.codexUsage) return { kind: pool.kind, usage: { codexUsage: live.codexUsage } };
-        const legacy = pool.kind === 'openai' && id !== 'default' ? inputs.legacyCodexProvider(id) : undefined;
-        const fallback = id === 'default' ? [pool.kind === 'openai' ? 'codex' : 'claude-code'] : legacy ? ['codex:' + legacy] : [];
-        const value = await guarded(() => inputs.readUsage(pool.kind, id, fallback).catch(() => null));
-        const stored = value?.accountFingerprint === identity ? value : null;
-        if (pool.kind === 'anthropic' && live?.claudeUsage) return { kind: pool.kind, usage: { claudeUsage: withStoredPlan(live.claudeUsage, stored) } };
-        if (!stored) return { kind: pool.kind, usage: undefined };
-        const usage = pool.kind === 'anthropic'
-          ? { claudeUsage: stored }
-          : { codexUsage: providerGroupCodexUsageSnapshot(stored) };
-        return { kind: pool.kind, usage };
-      }));
+      const entries = await Promise.all(unique.map(account => accountUsage(pool.kind, account, inputs.liveUsage(pool.kind, account))));
       assertCurrent();
       return JSON.stringify(inputs.pool(providerId)) === JSON.stringify(pool) ? entries : [];
     };

@@ -30,7 +30,6 @@ import { createHostProviderShareOwnerGate } from './provider-share-owner-gate.js
 import { createHostProviderShareOwnerState } from './provider-share-owner-state.js';
 
 export const HOST_PROVIDER_SHARE_LOCAL_PORTS_NOTES = {
-  dormant: 'B14b 本机端口的休眠生产组装：只导出工厂，不被生产模块加载、不注册通道、不起计时器、不开写者；由 assembly/provider-share-local-domain.ts 创建并把结果交给 wireHostShares。',
   sources: '模块级的真实存储在这里直接接（成员备注、转分享记录、免打扰窗口、远程模型权限、运行限额）；需要进程实例的来源列为必填端口，由切换单传入，不给默认值。',
   session: '分享会话由参数传入：session 给当前挂接的分享命令，events 给挂在同一会话上的那一个事件实例。属主视图的生命周期、免打扰请求、关注请求、本人用量和属主变更推送都只读它们，没接上或会话已结束时报不可用，不另建会话或状态，也不用空值顶上；属主变更推送是写后通知，会话已摘时不推，也不让已落盘的写报错，与桌面一致。设备链路没起时在跑来宾按空列表算，与桌面一致。',
   sessionHooks: '快速策略的读写与保存后的通知、已收分享的额度与用量由必填的 sessionHooks 提供，即分享会话附属装配的结果：底下是同一份存储和同一个会话，推送、分组通知和同区跨区分流都在那边，这里不另写一份。',
@@ -74,6 +73,7 @@ export interface HostShareLocalPortsSources {
     remoteModelAccess: HostShareAttributionPolicyInputs['remoteModelAccess'];
   };
   remoteInvocationAllowed(providerId: string): boolean;
+  shareLinkAllowed?(providerId: string): boolean;
   beforeShareLink?(providerId: string, loadRoute: () => Promise<void>): Promise<void>;
   pricing: { getGatewayModelPricing(): Promise<ModelPricingCatalog | null> };
   usageService(): Pick<HostUsageService, 'readCodexRateLimits'> & HostShareAttributionPolicyInputs['usageService'] | null;
@@ -185,7 +185,7 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
     ownerWrite: {
       authEndpoint: () => sources.endpoints().authApiBaseUrl,
       deviceId: () => sources.selfDeviceId(),
-      link,
+      link: { ...link, remoteInvocationAllowed: sources.shareLinkAllowed ?? link.remoteInvocationAllowed },
       ...(sources.beforeShareLink ? { beforeCreate: sources.beforeShareLink } : {}),
     },
     guestRequest: {

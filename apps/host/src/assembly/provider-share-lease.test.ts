@@ -103,14 +103,15 @@ function fixture() {
   return { controller, state, scope, guard, api, direct, send, revoke, admit, forget, begin, release, receipt, allowed, available };
 }
 
-test('lease assembly is dormant and has no global writer or polling', () => {
+test('lease assembly is loaded only by the shared execution, and has no global writer or polling', () => {
   const root = path.join(import.meta.dirname, '..');
   const files = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-lease|providerShareLeaseCore|createShareLeaseCore|createHostShareLease/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerShareExecutorGuestCore.ts', 'agent/wave4/providerShareExecutorSourcesCore.ts',
-    'agent/wave4/providerShareLeaseCore.ts', 'assembly/provider-share-executor-guest.ts', 'assembly/provider-share-lease.ts']
+    'agent/wave4/providerShareLeaseCore.ts', 'assembly/provider-share-cutover-execution.ts', 'assembly/provider-share-executor-guest.ts',
+    'assembly/provider-share-lease.ts']
     .map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|registerHost|hostIpcEntries|hostIpcDomains/);

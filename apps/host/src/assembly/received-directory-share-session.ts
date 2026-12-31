@@ -12,7 +12,6 @@ import {
 } from './wiring/provider-directory.js';
 
 export const HOST_RECEIVED_DIRECTORY_SHARE_SESSION_NOTES = {
-  dormant: '已收分享目录与分享会话的独立休眠组合装配：只导出工厂，不被生产模块加载、不注册通道、不起计时器、不修改 main.ts 或既有分享会话本体。',
   wiring: '将 wireProviderDirectory 所需的 services、device-link 的 providerDirectory 配置与可选 shareSession 组合在一起；切换单直接传入本机分享域导出的 session（结构化匹配 ReceivedShareHostSession），再将返回的 providerDirectory 交给 createHostDeviceLink，将 directory 绑定到 providerDirectoryFamily。',
   isolation: '未启动、hold、换号、失权或 close() 后 shareSession 立即返回 null，已捕获的会话视图在 authority.current()、access.receivedShares()、ownerStamp() 与 passportId() 同步失效，绝不沿用过期会话；停机时应先停 deviceLink/摘除通道再调用 close()；跨区与同区路由分流仍完全由分享会话与 #25473 既有逻辑负责。',
 } as const;

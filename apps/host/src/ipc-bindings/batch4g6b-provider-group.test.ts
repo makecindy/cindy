@@ -51,7 +51,7 @@ test('provider-group:command 的读写由生产 Host 一起承接，只有命名
     }
     return groupWiring.test(source) || (file !== guestCatalog && guestWiring.test(source));
   });
-  assert.deepEqual(users.sort(), [path.join('assembly', 'domains', 'index.ts'), path.join('assembly', 'domains', 'provider-group.ts'), path.join('assembly', 'provider-group.ts'), path.join('assembly', 'wiring', 'index.ts'), path.join('assembly', 'wiring', 'provider-group.ts')], '分组只由通道装配接入；分享轮询在 7b 之前不得启动，仅来宾目录内部可引用轮询器');
+  assert.deepEqual(users.sort(), [path.join('assembly', 'domains', 'index.ts'), path.join('assembly', 'domains', 'provider-group.ts'), path.join('assembly', 'provider-group.ts'), path.join('assembly', 'provider-share-cutover-execution.ts'), path.join('assembly', 'wiring', 'index.ts'), path.join('assembly', 'wiring', 'provider-group.ts')], '分组只由通道装配接入；已发分享快照只有来宾任务的执行装配可以引用，仅来宾目录内部可引用轮询器');
   const jointCore = path.join('agent', 'wave4', 'providerShareGuestJointCore.ts');
   const liveImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && file !== liveAssembly && file !== jointAssembly && file !== jointCore)

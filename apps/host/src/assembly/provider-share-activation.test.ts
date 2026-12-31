@@ -413,12 +413,12 @@ test('closing is final and safe to repeat, even while the first read is still ru
   assert.deepEqual(f.files(), {});
 });
 
-test('the share activation is loaded only by its sources and startup, and it alone loads the parts it starts', () => {
+test('the share activation is loaded only by its sources, startup and the guest execution, and it alone loads the parts it starts', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = (pattern: RegExp) => fs.readdirSync(root, { recursive: true }).map(String)
     .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') && file !== 'desktop-module-setters.ts' && pattern.test(fs.readFileSync(path.join(root, file), 'utf8'))).sort();
   const own = [path.join('agent', 'wave4', 'providerShareActivationCore.ts'), path.join('assembly', 'provider-share-activation.ts')];
-  const beside = ['provider-share-host-sources.ts', 'provider-share-startup.ts'].map(file => path.join('assembly', file));
+  const beside = ['provider-share-cutover-execution.ts', 'provider-share-host-sources.ts', 'provider-share-startup.ts'].map(file => path.join('assembly', file));
   assert.deepEqual(users(/provider-share-activation|providerShareActivationCore|createHostProviderShareActivation/), [...own.slice(1), ...beside]);
   assert.deepEqual(users(/createShareActivation\b/), own);
   for (const factory of ['wireHostShares', 'createHostProviderShareLocalDomain', 'createHostProviderShareEntry', 'createHostProviderShareDirectory']) {

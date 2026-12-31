@@ -8,7 +8,7 @@ import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/
 import { PROVIDER_SHARE_GATED_ACTIONS, type ShareGateLocal, type ShareGateReceipt } from './providerShareOwnerGateCore.js';
 
 export const PROVIDER_SHARE_INBOUND_MANAGE_NOTES = {
-  scope: '7b B10 休眠前置：同账号另一台设备经分组远控通道发来的 manage-share 入站处理。只认 manage-share；manage-group、receive-share 等其他请求返回 undefined，交给分组入站（另一单）处理。',
+  scope: '同账号另一台设备经分组远控通道发来的 manage-share 入站处理。只认 manage-share；manage-group、receive-share 等其他请求返回 undefined，交给分组入站处理。',
   allowed: '允许的属主动作与桌面 parseProviderManagementRequest 的清单逐项一致（类型上与 ProviderShareManagementCommand 互相穷尽），来宾动作和本机专属动作一律 PERMISSION_DENIED。',
   peer: '对端必须不是分享或共享任务的受限对端、远控已开启、控制者未被撤销，且设备链路关闭代次不变；这些在入口、提交前的每次核对和回包前都核，不放宽身份或写权。',
   sameChain: '所有动作经与本机窗口同一条本地端口链（同一份钉住的授权、同一个写闸实例和同一份免打扰窗口服务）执行，本机会拒绝的请求入站同样被拒绝；每个入站请求用一份独立的合成请求文档和写闸视图，请求结束即释放，与本机窗口的视图互不影响。',

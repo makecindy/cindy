@@ -13,11 +13,10 @@ import type { createHostProviderShareGuestCrossRegionLive } from './provider-sha
 import { createHostProviderShareWatch, type HostProviderShareWatchBaseDeps } from './provider-share-watch.js';
 
 export const HOST_PROVIDER_SHARE_SESSION_HOOKS_NOTES = {
-  dormant: 'B14b 分享会话附属端口的休眠装配：只导出工厂，不被生产模块加载、不注册通道、不起计时器；切换单在建好分享会话后把 events.attach 接上，把 remoteManage、ownerView、guestRead 分别交给分组远程管理、属主本地端口和来宾只读端口。',
   oneLifetime: '事件实例、关注请求和分享会话同生同灭：挂接先接事件再开关注读取，摘除先停关注读取再摘事件。会话内部断线重连只换代次，不重新订阅；停掉重开时旧订阅已全部撤掉，仍在时限内的关注从免打扰窗口文件恢复。hold、代次、上线状态和属主戳都读交给分享会话的那一份 lifecycle 与 relay。',
   insights: '已收分享的额度与用量按归属分流：跨区走本次会话自己的跨区实例，不另建链路；同区走 sameRegionInsights 给的受控读取。去向在每次读取开始时定一次，跨区停止、hold、失权、换账号或晚到都报错，不改走同区。没有跨区实例时跨区分享一律拒绝。',
   crossRegion: '跨区实例经 openCrossRegion 建立，每个会话在挂接前打开一次，随后的 events.attach 把它归入该会话；openCrossRegion 可直接作为分享装配的 cross 入口。',
-  fastPolicy: 'ownerView.fastPolicy 换掉属主本地端口直接写存储的保存口，底下仍是唯一的 providerFastPolicy：保存确实改变了生效值才通知分组一次。本机推送与桌面一致，每次保存成功都推；任何一处推送或分组通知失败只记日志，不让已落盘的保存变成报错，也不重写、不重放。',
+  fastPolicy: 'ownerView.fastPolicy 换掉属主本地端口直接写存储的保存口，底下仍是唯一的 providerFastPolicy：保存确实改变了生效值才通知分组一次。本机推送与桌面一致，每次保存成功都推；任何一处推送或分组通知失败只记日志，不让已落盘的保存变成报错，也不重写、不重放。分组在落盘之后、通知之前换掉或消失时没人能收到，和写入途中换掉一样报错：值已在盘上，后来打开的分组直接读到新值，重试会成功。',
   wiring: 'remoteManage() 要给出分组远程管理的 captureConnection，给不出时关注读取一律跳过。groupOwner() 要给已经就绪的属主，不能在这里现开，否则一次保存前后读到的属主不同，保存会被拒绝；identity 用随分组属主一起重建的那个对象，不用寿命更长的外层对象。events 可以是目录接线包装过 attach 的同一实例。',
   closing: '先摘通道，再停分享会话，最后 close()；close() 先于会话停止也安全，之后不再接受挂接，快速策略的保存会被拒绝而不是绕过通知。',
 } as const;
@@ -160,19 +159,33 @@ export function createHostProviderShareSessionHooks<C extends SessionCommand = H
     },
   });
 
+  const groupOwner = createStableShareGroupOwner(() => sources.groupOwner());
   const notifier = createHostProviderGroupFastPolicyNotify({
     ...(sources.fastPolicyStore ? { store: sources.fastPolicyStore } : {}),
     isProfileHeld: held,
     holdGeneration,
-    groupOwner: createStableShareGroupOwner(() => sources.groupOwner()),
+    groupOwner,
     onNotifyError: failed('group-fast-policy'),
   });
 
+  const savedUnder = new WeakMap<() => void, { readonly group: ReturnType<typeof groupOwner> }>();
+  const fastPolicy: typeof notifier.fastPolicy = {
+    allows: notifier.fastPolicy.allows,
+    async save(providerId, allowFast, assertScope) {
+      const group = groupOwner();
+      await notifier.fastPolicy.save(providerId, allowFast, assertScope);
+      savedUnder.set(assertScope, { group });
+    },
+  };
+
   async function fastPolicyChanged(providerId: string, assertScope: () => void): Promise<void> {
     assertScope();
+    const saved = savedUnder.get(assertScope);
+    savedUnder.delete(assertScope);
     if (slot.current()) quietly('owned-changed', () => sources.events.reshare.changed());
     quietly('provider-changed', () => sources.pushes.providerChanged());
     quietly('catalog-changed', () => sources.pushes.catalogChanged(providerId));
+    if (saved && groupOwner() !== saved.group) throwIpcError('PRECONDITION_FAILED', 'Subscription Fast policy scope changed');
     await notifier.fastPolicyChanged(providerId, assertScope);
   }
 
@@ -193,7 +206,7 @@ export function createHostProviderShareSessionHooks<C extends SessionCommand = H
     openCrossRegion,
     crossRegion: (): CrossRegion | null => slot.current()?.state.crossRegion ?? null,
     remoteManage,
-    ownerView: { fastPolicy: notifier.fastPolicy, fastPolicyChanged } satisfies Pick<NonNullable<HostProviderShareCommandDeps['ownerView']>, 'fastPolicy' | 'fastPolicyChanged'>,
+    ownerView: { fastPolicy, fastPolicyChanged } satisfies Pick<NonNullable<HostProviderShareCommandDeps['ownerView']>, 'fastPolicy' | 'fastPolicyChanged'>,
     guestRead: { invokeShare: () => slot.current()?.state.insights(sources.sameRegionInsights) ?? null } satisfies HostProviderShareCommandDeps['guestRead'],
     watching: () => slot.current()?.state.watch.activeHosts() ?? [],
     close(): void {
