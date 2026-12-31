@@ -54,7 +54,7 @@ import { desktopCredentialKey } from './desktopCredentialKey.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
 import { linuxDesktopLaunchPaths, linuxDesktopTarget, type LinuxPaths } from './linuxCutoverBinding.js';
 import { launchDesktop, showStartupErrorBox } from './desktopStartupLifecycle.js';
-import { createMainI18n } from './i18n.js';
+import { createMainI18n, resolveDisplayLanguages } from './i18n.js';
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
 import { usesDefaultDesktop } from './unattendedHostCore.js';
 import {
@@ -284,6 +284,10 @@ async function startDesktop(): Promise<void> {
   const findService = (diagnostic: StartupDiagnostic) => defaultDesktop
     ? installedService(process.platform, CURRENT_CINDY_REGION, undefined, diagnostic) : null;
   let service: ReturnType<typeof installedService> = null;
+  const startupI18n = (extraProfileDir?: string | null) => createMainI18n(() => resolveDisplayLanguages({
+    app,
+    profileDirs: [extraProfileDir, service?.profile, businessProfileDir, source],
+  }));
   try {
     const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
     let managedAttach = false;
@@ -450,7 +454,7 @@ async function startDesktop(): Promise<void> {
                   return () => originalFs.rmSync(promptDir, { recursive: true, force: true });
                 },
                 promptChoice: async () => {
-                  const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+                  const { t } = startupI18n();
                   return promptAttachedWindowDataCopyFailure(dialog, t);
                 },
                 createEmptyTarget: () => {
@@ -460,7 +464,7 @@ async function startDesktop(): Promise<void> {
             }
           } catch (error) {
             if (error instanceof AdmissionError) throw error;
-            const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+            const { t } = startupI18n();
             await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
             abort(1);
           }
@@ -482,7 +486,7 @@ async function startDesktop(): Promise<void> {
         } catch (error) {
           if (error instanceof AdmissionError) throw error;
           if (!service) {
-            const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+            const { t } = startupI18n();
             await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
             abort(1);
           }
@@ -523,7 +527,7 @@ async function startDesktop(): Promise<void> {
   } catch (error) {
     if (!(error instanceof AdmissionError)) throw error;
     handover.reject(error);
-    const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+    const { t } = startupI18n();
     const message = service && recoveryStage(error) === 'UPDATE'
       ? t('profileHandover.SERVICE_UPDATE')
       : recoveryMessage(await resolveRestart(error, linuxPaths), t, recoveryStage(error) === 'REBOOT' && isHostProfileAdopted(source));
@@ -551,7 +555,7 @@ async function startDesktop(): Promise<void> {
     } catch (error) {
       if (!(error instanceof AdmissionError)) throw error;
       admission.reject(error);
-      const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+      const { t } = startupI18n(directory);
       const message = recoveryMessage(error, t);
       stderr.write(`[cindy] ${message}\n`);
       dialog.showErrorBox('Cindy', message);
@@ -815,7 +819,7 @@ async function startDesktop(): Promise<void> {
       } catch (error) {
         if (!(error instanceof AdmissionError)) throw error;
         recheck.reject(error);
-        const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+        const { t } = startupI18n();
         await showStartupErrorBox(app, dialog, recoveryMessage(error, t));
         abort(1);
       }

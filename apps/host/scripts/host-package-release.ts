@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, createReadStream, lstatSync, readdirSync } from 'node:fs';
 import { copyFile, readdir, readFile, readlink, realpath, writeFile } from 'node:fs/promises';
@@ -86,4 +87,9 @@ export function renderHostLauncher(platform: NodeJS.Platform): string {
     return '@echo off\r\nif "%NODE_USE_SYSTEM_CA%"=="0" goto :no_system_ca\r\n"%~dp0bin\\node.exe" --use-system-ca "%~dp0bin\\host.mjs" %*\r\nexit /b %ERRORLEVEL%\r\n:no_system_ca\r\n"%~dp0bin\\node.exe" "%~dp0bin\\host.mjs" %*\r\n';
   }
   return '#!/bin/sh\nset -eu\nHOST_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nif [ "${NODE_USE_SYSTEM_CA:-}" = "0" ]; then\n  exec "$HOST_ROOT/bin/node" "$HOST_ROOT/bin/host.mjs" "$@"\nfi\nexec "$HOST_ROOT/bin/node" --use-system-ca "$HOST_ROOT/bin/host.mjs" "$@"\n';
+}
+
+export function hideMacBundleFromDock(app: string) {
+  assert(app.endsWith('.app'), `Expected macOS app bundle: ${app}`);
+  execFileSync('/usr/bin/plutil', ['-replace', 'LSUIElement', '-bool', 'YES', path.join(app, 'Contents/Info.plist')]);
 }

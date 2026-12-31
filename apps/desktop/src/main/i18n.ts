@@ -10,8 +10,10 @@ import {
 
 import {
   DEFAULT_LOCALE,
+  isLocalePreference,
   resolvePreferredSystemLocale,
   SUPPORTED_LOCALES,
+  type LocalePreference,
   type SupportedLocale,
 } from '../shared/locale.js';
 import {
@@ -104,6 +106,91 @@ const FALLBACK_CHAIN: Record<SupportedLocale, readonly SupportedLocale[]> = {
   ja: ['ja', 'en'],
   ko: ['ko', 'en'],
 };
+
+const DISPLAY_LANGUAGE_FILE = 'display-language.json';
+const DISPLAY_LANGUAGE_MAX_BYTES = 1024;
+
+export interface DisplayLanguageApp {
+  getPreferredSystemLanguages?: () => string[];
+  getLocale?: () => string;
+}
+
+export interface ResolveDisplayLanguagesOptions {
+  profileDirs?: readonly (string | null | undefined)[];
+  app?: DisplayLanguageApp | null;
+}
+
+function readSavedDisplayLanguage(profileDir: string): LocalePreference | null {
+  let fd: number | undefined;
+  try {
+    const filePath = path.join(profileDir, DISPLAY_LANGUAGE_FILE);
+    const linkStat = fs.lstatSync(filePath, { bigint: true });
+    if (!linkStat.isFile() || linkStat.size <= 0n || linkStat.size > BigInt(DISPLAY_LANGUAGE_MAX_BYTES)) {
+      return null;
+    }
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.size <= 0n || stat.size > BigInt(DISPLAY_LANGUAGE_MAX_BYTES)) {
+      return null;
+    }
+    const size = Number(stat.size);
+    const buffer = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const read = fs.readSync(fd, buffer, offset, size - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    const raw = buffer.subarray(0, offset).toString('utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw) as unknown;
+    const language = parsed && typeof parsed === 'object' && 'language' in parsed
+      ? (parsed as { language?: unknown }).language
+      : null;
+    return isLocalePreference(language) ? language : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+      }
+    }
+  }
+}
+
+export function resolveDisplayLanguages(options: ResolveDisplayLanguagesOptions = {}): string[] {
+  const seen = new Set<string>();
+  for (const dir of options.profileDirs ?? []) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    const saved = readSavedDisplayLanguage(dir);
+    if (saved === 'system') break;
+    if (saved) return [saved];
+  }
+  const activeApp = options.app ?? null;
+  const preferred: string[] = [];
+  try {
+    for (const lang of activeApp?.getPreferredSystemLanguages?.() ?? []) {
+      if (typeof lang === 'string' && lang.trim()) preferred.push(lang);
+    }
+  } catch {
+  }
+  if (preferred.length) return preferred;
+  try {
+    const locale = activeApp?.getLocale?.();
+    if (typeof locale === 'string' && locale.trim()) return [locale];
+  } catch {
+  }
+  if (!activeApp) {
+    try {
+      const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+      if (intlLocale) return [intlLocale];
+    } catch {
+    }
+  }
+  return [];
+}
 
 export function createMainI18n(resolveSystemLanguages: () => string[]) {
   let cachedLocale: SupportedLocale | null = null;
