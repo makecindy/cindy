@@ -247,6 +247,16 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
     if (inspectJournal().key !== k) refuse();
     return ledger;
   }
+  function readUnlockedLedger(): Ledger {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const fd = fs.openSync(journal, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+        try { return readLedger(fd); } finally { fs.closeSync(fd); }
+      } catch (error) {
+        if (attempt >= 1) throw error;
+      }
+    }
+  }
   function writeLedgerRow(fd: number, ledger: Ledger, row: RegionalReceipt, checkWrite: () => void) {
     if (!ledger.legacy) {
       checkWrite();
@@ -313,9 +323,7 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
       if (inspectEntry(anchor) || inspectEntry(lockFile)) refuse();
       return null;
     }
-    const fd = fs.openSync(journal, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    let found: RegionalReceipt | undefined;
-    try { found = readLedger(fd).rows.get(operationId); } finally { fs.closeSync(fd); }
+    const found = readUnlockedLedger().rows.get(operationId);
     assertRegionalDelivery(control); deliver();
     if (!found) return null;
     assertAudience(control, found);
@@ -337,11 +345,10 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
         catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
       }
     }
-    const binding = journalKey();
     held = exclusive(lockFile, () => request(control));
-    liveJournal = binding;
     try {
       settlePendingUpgrade(() => { request(control); held!.current(); });
+      liveJournal = journalKey();
     } catch (error) {
       release();
       throw error;
@@ -533,9 +540,7 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
       request(control);
       return { epoch: 0, previous: null };
     }
-    const fd = fs.openSync(journal, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    let ledger: Ledger;
-    try { ledger = readLedger(fd); } finally { fs.closeSync(fd); }
+    const ledger = readUnlockedLedger();
     if (ledger.bytes === 0) {
       if (side !== 'desktop') refuse();
       sync(evidence.assertRecovery(null));
@@ -627,8 +632,7 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
       if (inspectEntry(anchor) || inspectEntry(lockFile)) refuse();
       return null;
     }
-    const fd = fs.openSync(journal, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    try { return readLedger(fd).last ?? null; } finally { fs.closeSync(fd); }
+    return readUnlockedLedger().last ?? null;
   }
   function abortDrained(op: string, epoch: number): Readonly<RegionalReceipt> | null {
     if (writing || held || local) refuse();

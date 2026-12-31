@@ -446,3 +446,175 @@ it.skipIf(process.platform === 'win32')('recovers cleanly when legacy regional l
   expect(finalAnchor.nlink).toBe(2n);
   expect(finalJournal.ino).toBe(finalAnchor.ino);
 });
+
+it.skipIf(process.platform === 'win32')('acquires the lock cleanly when another owner completes legacy ledger migration before lock acquisition', () => {
+  const { desktop, d, state, profile, identity, guard, proof } = fixture();
+  const hash = (...values: string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
+  const partition = hash(identity.realm, identity.dataOwnerId);
+  const root = fs.realpathSync.native(profile);
+  const prefix = join(root, `regional-im-${partition}`);
+  const lockFile = `${prefix}.lock.sqlite`;
+  const journal = `${prefix}.receipts`;
+  const anchor = `${prefix}.binding`;
+  fs.writeFileSync(lockFile, '', { mode: 0o600 });
+  fs.writeFileSync(journal, '', { mode: 0o600 });
+  fs.linkSync(journal, anchor);
+  const legacyKey = (s: fs.BigIntStats) => [s.dev, s.ino, s.birthtimeNs].join('/');
+  const seed = hash(
+    partition,
+    legacyKey(fs.lstatSync(root, { bigint: true })),
+    legacyKey(fs.lstatSync(lockFile, { bigint: true })),
+    legacyKey(fs.lstatSync(journal, { bigint: true })),
+  );
+  const row1 = {
+    operationId: 'legacy-boot',
+    epoch: 1,
+    phase: 'take',
+    generation: identity.ownerGeneration,
+    source: d.peerInstance,
+    target: identity.instance,
+    holder: 'desktop',
+    connection: hash(d.connectionId),
+  };
+  const h1 = hash(seed, JSON.stringify(row1));
+  const row2 = { ...row1, phase: 'abort' };
+  const h2 = hash(h1, JSON.stringify(row2));
+  fs.writeFileSync(journal, `${JSON.stringify([row1, h1])}\n${JSON.stringify([row2, h2])}\n`, 'utf8');
+
+  const contender = createRegionalOwnership('desktop', { ...identity, instance: 'desktop-contender' }, guard, proof);
+  const preUpgradeIno = fs.lstatSync(journal, { bigint: true }).ino;
+  let migratedBeforeLock = false;
+  let assertCount = 0;
+  const contenderControl = {
+    peerInstance: 'host-contender',
+    connectionId: 'conn-contender',
+    assertCurrent() {
+      assertCount += 1;
+      if (!migratedBeforeLock && assertCount === 6) {
+        migratedBeforeLock = true;
+        desktop.recover(d, 'winner-upgrades', 1);
+        desktop.active(d, 'winner-upgrades', 2);
+        state.drained = true;
+        desktop.retireCleanly();
+        expect(fs.lstatSync(journal, { bigint: true }).ino).not.toBe(preUpgradeIno);
+      }
+    },
+    assertConnectionCurrent() {},
+  };
+
+  const result = contender.recover(contenderControl, 'contender-after-upgrade', 2);
+  expect(migratedBeforeLock).toBe(true);
+  expect(result.receipt).toMatchObject({ operationId: 'contender-after-upgrade', epoch: 3, phase: 'take', holder: 'desktop' });
+  contender.active(contenderControl, 'contender-after-upgrade', 3);
+  state.drained = true;
+  contender.retireCleanly();
+});
+
+it.skipIf(process.platform === 'win32')('retries unlocked reads once across both legacy migration renames without repeating evidence checks and still rejects corrupt ledgers', () => {
+  const hash = (...values: string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
+
+  const setupLegacyAndStage = () => {
+    const ctx = fixture();
+    const { d, profile, identity } = ctx;
+    const partition = hash(identity.realm, identity.dataOwnerId);
+    const root = fs.realpathSync.native(profile);
+    const prefix = join(root, `regional-im-${partition}`);
+    const lockFile = `${prefix}.lock.sqlite`;
+    const journal = `${prefix}.receipts`;
+    const anchor = `${prefix}.binding`;
+    const stage = `${prefix}.receipts.upgrade`;
+    const stageAnchor = `${prefix}.binding.upgrade`;
+    fs.writeFileSync(lockFile, '', { mode: 0o600 });
+    fs.writeFileSync(journal, '', { mode: 0o600 });
+    fs.linkSync(journal, anchor);
+    const legacyKey = (s: fs.BigIntStats) => [s.dev, s.ino, s.birthtimeNs].join('/');
+    const seed = hash(
+      partition,
+      legacyKey(fs.lstatSync(root, { bigint: true })),
+      legacyKey(fs.lstatSync(lockFile, { bigint: true })),
+      legacyKey(fs.lstatSync(journal, { bigint: true })),
+    );
+    const row1 = {
+      operationId: 'legacy-op',
+      epoch: 1,
+      phase: 'take',
+      generation: identity.ownerGeneration,
+      source: d.peerInstance,
+      target: identity.instance,
+      holder: 'desktop',
+      connection: hash(d.connectionId),
+    };
+    const h1 = hash(seed, JSON.stringify(row1));
+    const row2 = { ...row1, phase: 'abort' };
+    const h2 = hash(h1, JSON.stringify(row2));
+    fs.writeFileSync(journal, `${JSON.stringify([row1, h1])}\n${JSON.stringify([row2, h2])}\n`, 'utf8');
+
+    const realRename = fs.renameSync.bind(fs);
+    const stopBeforeJournalSwap = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === journal) throw new Error('pause-before-rename-1');
+      return realRename(from, to);
+    });
+    const fakeUnlink = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => {});
+    expect(() => ctx.desktop.recover(d, 'upgraded-op', 1)).toThrow('pause-before-rename-1');
+    stopBeforeJournalSwap.mockRestore();
+    fakeUnlink.mockRestore();
+    return { ...ctx, journal, anchor, stage, stageAnchor, realRename };
+  };
+
+  for (const method of ['tail', 'query', 'inspectRecovery'] as const) {
+    for (const hitRename of [1, 2] as const) {
+      const { d, profile, identity, guard, journal, anchor, stage, stageAnchor, realRename } = setupLegacyAndStage();
+      if (hitRename === 2) {
+        realRename(stage, journal);
+      }
+      const preflight = vi.fn();
+      const assertRecovery = vi.fn();
+      const reader = createRegionalOwnership('desktop', { ...identity, profile }, guard, {
+        preflight,
+        assertDrained() {},
+        assertActive() {},
+        assertRecovery,
+      });
+
+      let triggered = false;
+      if (hitRename === 1) {
+        const realOpen = fs.openSync.bind(fs);
+        vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+          const fd = realOpen(file, flags, mode);
+          if (!triggered && String(file) === journal) {
+            triggered = true;
+            realRename(stage, journal);
+          }
+          return fd;
+        });
+      } else {
+        const realLstat = fs.lstatSync.bind(fs);
+        vi.spyOn(fs, 'lstatSync').mockImplementation((...args: Parameters<typeof fs.lstatSync>) => {
+          if (!triggered && String(args[0]) === stageAnchor) {
+            triggered = true;
+            realRename(stageAnchor, anchor);
+          }
+          return realLstat(...args);
+        });
+      }
+
+      if (method === 'tail') {
+        expect(reader.tail()).toMatchObject({ operationId: 'upgraded-op', epoch: 2, phase: 'take' });
+      } else if (method === 'query') {
+        expect(reader.query(d, 'upgraded-op')).toMatchObject({ operationId: 'upgraded-op', epoch: 2, phase: 'take' });
+      } else {
+        expect(reader.inspectRecovery(d).epoch).toBe(2);
+        expect(preflight).toHaveBeenCalledTimes(1);
+        expect(assertRecovery).toHaveBeenCalledTimes(1);
+      }
+      expect(triggered).toBe(true);
+      vi.restoreAllMocks();
+    }
+  }
+
+  const { desktop, d, journal } = setupLegacyAndStage();
+  fs.writeFileSync(journal, 'corrupted-json-line\n', 'utf8');
+  expect(() => desktop.tail()).toThrow(/Regional IM ownership could not be verified/);
+  expect(() => desktop.query(d, 'legacy-op')).toThrow(/Regional IM ownership could not be verified/);
+  expect(() => desktop.inspectRecovery(d)).toThrow(/Regional IM ownership could not be verified/);
+});
