@@ -109,6 +109,9 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
   - "apps/desktop/src/shared/appShortcuts.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
   - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
@@ -161,6 +164,8 @@ The desktop and mobile apps each remember your choice for the project. For remot
 With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
 
 **Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry. If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
+
+After archiving a group or multiple selected sessions in the desktop sidebar, the notice offers an **Undo** button for 8 seconds to restore only the sessions archived in that batch; sessions already restored, deleted, or archived again stay unchanged.
 
 If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
 
@@ -280,6 +285,10 @@ After the first reply finishes in your main one-to-one chat with a buddy, use **
 ## Merge queued messages
 
 In a local task on desktop, open a queued message’s menu and choose **Merge into previous message**. This option appears only when adjacent messages can be sent together. Replies to async questions stay queued separately, and consecutive merges do not cross them.
+
+## Edit the latest queued message with Up Arrow
+
+In a desktop task, press `↑` when the input box is completely empty (no text, chips, quotes or attachments) and you are not browsing history or editing another queued message. Cindy opens the latest editable queued message for editing with the caret at the end, matching **Edit** in the message menu. When no queued message is editable, `↑` browses input history as before. Pressing `↑` while editing a queued message leaves your edit in place.
 
 ## Collapse a long update
 

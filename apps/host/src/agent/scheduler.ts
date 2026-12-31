@@ -33,6 +33,7 @@ import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/pr
 import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, settleMovedSchedule, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { getSessionRuntimeStartOverride, resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
+import type { ScheduledGroupRecovery } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
 import type { ModelGroupSessionStart, ModelGroupStartRoute } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -118,7 +119,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   prepareBoundTaskForSend?(sessionId: string, options: {
     signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
   }): Promise<void>;
-  recoverBoundModelGroup?(sessionId: string, modelGroupId: string, options: {
+  recoverBoundModelGroup?(sessionId: string, recovery: ScheduledGroupRecovery, options: {
     signal?: AbortSignal; assertCurrent(): void;
   }): Promise<boolean>;
   scriptBroker: ScriptCapabilityBroker;
@@ -348,9 +349,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           commitBoundModelGroupDecision: (decisionId) => ports.commitBoundModelGroupDecision(decisionId),
           remoteSourceName: (agentDeviceId) => ports.remoteSourceName(agentDeviceId),
           ...(ports.recoverBoundModelGroup ? {
-            recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {
+            recoverBoundModelGroup: (sessionId: string, recovery: ScheduledGroupRecovery, signal?: AbortSignal) => {
               assertFireWritable();
-              return ports.recoverBoundModelGroup!(sessionId, modelGroupId, { signal, assertCurrent: assertFireWritable });
+              return ports.recoverBoundModelGroup!(sessionId, recovery, { signal, assertCurrent: assertFireWritable });
             },
           } : {}),
           async applyPiModelSelectionUnderLock(...args) {

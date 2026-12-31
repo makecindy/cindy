@@ -9,6 +9,7 @@
     "directories": "Pastas de trabalho (a primeira é a predefinida)",
     "remove": "Remover",
     "add": "Adicionar pasta",
+    "enterPath": "Introduzir caminho",
     "permissions": "Limite de permissões",
     "plan": "Só de leitura",
     "ask": "O convidado confirma escritas e comandos",
@@ -729,10 +730,10 @@
         "title": "Reserva mínima de quota para uso remoto e partilhado",
         "followRouting": "Seguir Roteamento inteligente",
         "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
-        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
-        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
+        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). Ao selecionar um modelo diretamente neste computador, aplica-se a reserva do Roteamento inteligente.",
+        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). Ao selecionar um modelo diretamente neste computador, aplica-se a reserva do Roteamento inteligente.",
         "hintOff": "Definido para 0% (desativado). As chamadas remotas e partilhadas não são bloqueadas e podem usar toda a quota.",
-        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
+        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). Ao selecionar um modelo diretamente neste computador, aplica-se a reserva do Roteamento inteligente.",
         "presetsAria": "Predefinições de reserva mínima de quota partilhada"
       }
     },
@@ -5538,6 +5539,7 @@
           "antigravityHydrogenDescription": "Concebido para programação diária e execução rápida.",
           "contextLimitRoute": "Atual: {{tokens}} tokens",
           "contextLimitOverWindow": "Acima da janela declarada pelo fornecedor; os pedidos podem falhar.",
+          "contextLimitOllamaNote": "Este valor aplica-se apenas ao Cindy e não aumenta a janela de contexto do servidor Ollama. Se precisar de mais contexto, verifique as definições do Ollama ou OLLAMA_CONTEXT_LENGTH na configuração de arranque.",
           "restoreDefault": "Repor predefinição",
           "engines": "Suporte do motor",
           "enginesHint": "O modo de compatibilidade converte os pedidos localmente na Cindy. Está desativado por predefinição e pode ser ativado quando necessário.",
@@ -21182,6 +21184,7 @@
       "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.",
       "companionDefaultModelHint": "{{message}} Se acabou de alterar o modelo predefinido dos amigos, pode voltar ao anterior em Fornecedores → Roteamento inteligente. Se a mudança continuar a falhar, abra as definições dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico de conversas e as mensagens pendentes são mantidos e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e volte a enviar.",
+      "codexLocalRequestBodyLimit": "O pedido do Codex ({{observed}} bytes) excedeu o limite do proxy local ({{limit}} bytes). Envie uma mensagem de texto curta para continuar.",
       "codexCompactProxyLimit": "O pedido de compactação do Codex ({{observed}} bytes) excedeu o limite do proxy local ({{limit}} bytes). Ao continuar, a Cindy reconstruirá o contexto a partir do histórico guardado.",
       "companionRequestTooLarge": "Esta conversa com o seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",
       "requestStillTooLarge": "O pedido ainda excede o limite de tamanho após compactação ou reconstrução. Nada foi reenviado; reduza a mensagem ou remova anexos grandes antes de tentar novamente.",
@@ -23520,7 +23523,8 @@
         "unarchived_other": "{{count}} tarefas restauradas",
         "partialFailure": "{{ok}} restauradas, {{fail}} falharam. Tente novamente.",
         "empty": "Não há tarefas arquivadas para restaurar neste projeto",
-        "unarchived_many": "{{count}} tarefas restauradas"
+        "unarchived_many": "{{count}} tarefas restauradas",
+        "nothingToRestore": "Não há tarefas arquivadas para restaurar"
       },
       "bulkSelection": {
         "selected": "{{count}} selecionadas",
@@ -30846,7 +30850,7 @@
       "limitedUntil": "Sem quota até {{reset}}",
       "belowReserve": "Atingiu a reserva mínima de quota",
       "belowReservePercent": "Atingiu a reserva mínima de quota de {{percent}}%",
-      "quotaUnreadable": "Não é possível ler a quota do Claude agora; nada foi enviado para proteger a reserva mínima de quota. Tente mais tarde",
+      "quotaUnreadable": "Não é possível ler a quota deste modelo agora; nada foi enviado para proteger a reserva mínima de quota. Tente mais tarde",
       "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",
       "cheapest": "Preço de tabela mais baixo",
       "cheapestFree": "Ainda há quota de subscrição, sem custo adicional",

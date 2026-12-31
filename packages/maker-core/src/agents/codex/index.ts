@@ -289,7 +289,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
-import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
+import { codexCompactProxyLimit, codexLocalRequestBodyLimitReceipt } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
@@ -5080,6 +5080,15 @@ assertRouteCurrent();
       !opts.remoteHostId && errorThread === threadId
       && this.deps.hasCodexUpstreamServerError?.(sid, errorThread, turnId) === true;
 
+    const observedUsageReset = (errorThread: string, turnId: string, data: { codexErrorInfo?: unknown; message?: unknown }) => {
+      if (opts.remoteHostId || errorThread !== threadId || !turnId || data.codexErrorInfo !== 'usageLimitExceeded'
+        || typeof data.message !== 'string') return {};
+      const usageResetAt = this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.usageResetAt;
+      if (usageResetAt === undefined) return {};
+      const message = data.message.replace(/(try again at )\d{1,2}:\d{2}\s*[ap]m\b/i, `$1${new Date(usageResetAt).toISOString()}`);
+      return { usageResetAt, message };
+    };
+
     const observedRequestBudgetExceeded = (
       errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
     ): boolean => {
@@ -5092,6 +5101,16 @@ assertRouteCurrent();
         || !('responseTooManyFailedAttempts' in info) || info.responseTooManyFailedAttempts?.httpStatusCode !== 429) return false;
       const requestId = /, request id: ([A-Za-z0-9_.:-]{1,128})$/.exec(error?.message ?? '')?.[1];
       return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.requestId === (requestId ?? null);
+    };
+
+    const observedLocalRequestBodyLimit = (
+      errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
+    ) => {
+      if (opts.remoteHostId || !hostUsesCodexProxy || errorThread !== threadId || !turnId || !error?.message
+        || codexErrorHttpStatus(error.codexErrorInfo) !== 413
+        || !turnOriginByTurnId.has(turnId) || producedOutputTurnIds.has(turnId) || subagentLiveCards.hasRunning) return;
+      const receipt = codexLocalRequestBodyLimitReceipt(error.message);
+      return receipt ? this.deps.getCodexLocalRequestBodyLimit?.(sid, errorThread, turnId, receipt) : undefined;
     };
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
@@ -12160,11 +12179,13 @@ assertRouteCurrent();
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
             turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
-            turn.status === 'failed', wasCompacting);
+            turn.status === 'failed', wasCompacting,
+            turn.status === 'failed' ? observedLocalRequestBodyLimit(params.threadId, turn.id, turn.error) : undefined);
           eventQueue.push({
             type: 'error',
             data: {
               ...classified.data,
+              ...(turn.status === 'failed' ? observedUsageReset(params.threadId, turn.id, classified.data) : {}),
               ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}),
               isTerminal: true,
             },
@@ -13777,13 +13798,14 @@ assertRouteCurrent();
           ...eventQueue,
           push(ev: AgentEvent): boolean {
             if (ev.type === 'error' && isTerminalAgentErrorEvent(ev)) {
-              const data = ev.data as { reason?: unknown; message?: unknown };
+              const data = ev.data as { reason?: unknown; message?: unknown; codexErrorInfo?: unknown };
+              const reset = observedUsageReset(params.threadId, params.turnId, data);
               recordRejectedContext(data?.reason, data?.message);
               const unsettledUsage = takeUnsettledTurnUsage(effectiveParams.turnId || currentTurnId || undefined);
-              if (unsettledUsage && ev.data && typeof ev.data === 'object') {
+              if (unsettledUsage || reset.usageResetAt !== undefined) {
                 return eventQueue.push({
                   ...ev,
-                  data: { ...(ev.data as Record<string, unknown>), usage: unsettledUsage },
+                  data: { ...data, ...reset, ...(unsettledUsage ? { usage: unsettledUsage } : {}) },
                 });
               }
             }
@@ -13798,6 +13820,8 @@ assertRouteCurrent();
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
             && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),
+          observedLocalRequestBodyLimit: !effectiveParams.willRetry && !isTransportError
+            ? observedLocalRequestBodyLimit(params.threadId, params.turnId, effectiveParams.error) : undefined,
           previousCompactionModelRejection: downshiftRejection,
           onSamplingAttemptFailed: () => assistantReplyByTurn.delete(effectiveParams.turnId),
           onCapacityRetry: ({ errorStatus, turnId: retryTurnId }) => {

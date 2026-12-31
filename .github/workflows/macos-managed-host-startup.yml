@@ -18,10 +18,13 @@ on:
       - 'apps/desktop/src/main/releaseHandoverCore.ts'
       - 'apps/desktop/src/main/windowsPhysicalPathCore.ts'
       - 'apps/host/scripts/host-package-release.ts'
+      - 'apps/host/scripts/profile-singleton.cts'
+      - 'apps/host/src/agent/platform-startup-barrier.ts'
       - 'apps/remote-daemon/scripts/release-digest.mjs'
       - 'scripts/__tests__/desktop-credential-key-electron.test.mts'
       - 'scripts/__tests__/managed-host-pre-ready-gpu.test.mts'
       - 'scripts/__tests__/managed-host-startup.test.mts'
+      - 'scripts/__tests__/profile-singleton-electron.test.mts'
       - 'scripts/shared/oss.mjs'
       - 'scripts/shared/packaged-env.mts'
       - 'scripts/shared/release-env.mjs'
@@ -63,6 +66,10 @@ jobs:
         env:
           CINDY_REQUIRE_REAL_ELECTRON: '1'
         run: node --import tsx --test scripts/__tests__/managed-host-exit-fallthrough.test.mts
+      - name: Shutdown check for the process that holds the profile (macOS real Electron)
+        env:
+          CINDY_REQUIRE_REAL_ELECTRON: '1'
+        run: node --import tsx --test scripts/__tests__/profile-singleton-electron.test.mts
 
   pre-ready-electron-windows:
     name: Pre-ready GPU & profile isolation check (Windows)
