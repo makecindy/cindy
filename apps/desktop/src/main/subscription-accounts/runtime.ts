@@ -168,7 +168,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolQuotaCurrent, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -305,6 +305,7 @@ interface OwnerRuntime {
   storedLoginReadSeq: number;
   codexRetryCredentialLogAt: Map<string, number>;
   claudeUsageThrottle: Map<string, ClaudeUsageThrottle>;
+  codexReserveRetriedAt: Map<string, number>;
   quotaCooling: Map<string, Record<string, number>>;
   quotaCoolingLoadedAt: number;
   quotaCoolingMeta: Map<string, Record<string, CoolingScopeMeta>>;
@@ -439,6 +440,7 @@ function currentRuntime(): OwnerRuntime {
       storedLoginReadSeq: 0,
       codexRetryCredentialLogAt: new Map(),
       claudeUsageThrottle: new Map(),
+      codexReserveRetriedAt: new Map(),
       quotaCooling: loadCooling(),
       quotaCoolingLoadedAt: Date.now(),
       quotaCoolingMeta: new Map(),
@@ -2693,10 +2695,21 @@ async function reserveSnapshot(
   state: OwnerRuntime, provider: SubscriptionProvider, id: string, reservePercent: number,
   forceUsage: ForceUsageMode = false, verifyLogin = forceUsage === true, quota: CodexSelectionQuota = 'read',
 ): Promise<AccountSnapshot> {
-  const info = await snapshot(state, provider, id, verifyLogin, forceUsage, quota, undefined, false, false, false, reservePercent);
-  if (provider !== 'anthropic' || reservePercent <= 0 || forceUsage || !info.auth.authenticated || info.unavailable
-    || providerGroupUsageSnapshot(info.usage?.claudeUsage, Date.now())) return info;
-  const throttle = state.claudeUsageThrottle.get(keyOf(provider, id));
+  let info = await snapshot(state, provider, id, verifyLogin, forceUsage, quota, undefined, false, false, false, reservePercent);
+  const settled = () => !info.auth.authenticated || info.unavailable === true || poolQuotaCurrent(provider, info.usage, Date.now());
+  if (reservePercent <= 0 || forceUsage === true || settled()) return info;
+  const key = keyOf(provider, id);
+  if (provider === 'openai') {
+    if (info.quotaPending) {
+      info = await snapshot(state, provider, id, false, false, 'read', undefined, false, false, false, reservePercent);
+      if (settled()) return info;
+    }
+    if (Date.now() - (state.codexReserveRetriedAt.get(key) ?? 0) < ACCOUNT_SNAPSHOT_FAILURE_TTL_MS) return info;
+    info = await snapshot(state, provider, id, false, true);
+    state.codexReserveRetriedAt.set(key, Date.now());
+    return info;
+  }
+  const throttle = state.claudeUsageThrottle.get(key);
   if (throttle && claudeUsageEffectiveFailedRetryAt(throttle) > Date.now()) return info;
   return snapshot(state, provider, id, false, true);
 }
@@ -2729,7 +2742,7 @@ export async function readSubscriptionTaskUsage(
     if (!current()) return null;
     const info = await reserveSnapshot(state, provider, binding.accountId, options.nearReservePercent ?? 0, fresh);
     assertOwner(state);
-    const heldWithoutUsage = options.boundOnly === true && provider === 'anthropic';
+    const heldWithoutUsage = options.boundOnly === true && !(provider === 'openai' && apiKeyPoolMember(binding.accountId));
     if (heldWithoutUsage && current() && info.unavailable) return {};
     if (!current() || !info.auth.authenticated) return null;
     return info.usage ?? (heldWithoutUsage ? {} : null);
@@ -2788,14 +2801,19 @@ export async function readBoundSubscriptionReserveHold(
   return below === true ? 'belowReserve' : below;
 }
 
+function usesCodexApiKeyLogin(info: AccountSnapshot): boolean {
+  return (info.codexErrorReason ?? info.auth.errorReason) === 'codex_auth_mode_apikey';
+}
+
 export async function readSubscriptionAccountReserveHold(
   provider: SubscriptionProvider, accountId: string, model: string | undefined, reservePercent: number,
 ): Promise<PoolReserveHold | null> {
-  if (reservePercent <= 0) return null;
+  if (reservePercent <= 0 || (provider === 'openai' && apiKeyPoolMember(accountId))) return null;
   const state = currentRuntime();
   const info = await reserveSnapshot(state, provider, accountId, reservePercent);
   assertOwner(state);
-  if (provider === 'anthropic' && info.unavailable) return 'quotaUnreadable';
+  if (usesCodexApiKeyLogin(info)) return null;
+  if (info.unavailable) return 'quotaUnreadable';
   if (!info.auth.authenticated) return null;
   return poolReserveHold(provider, info.usage, model, reservePercent, Date.now());
 }
@@ -2810,7 +2828,9 @@ export async function readLegacySubscriptionBelowReserve(
   assertOwner(state);
   const info = await reserveSnapshot(state, provider, 'default', reservePercent);
   assertOwner(state);
-  if (!info.auth.authenticated || (!info.usage && provider !== 'anthropic')) return undefined;
+  if (usesCodexApiKeyLogin(info)) return undefined;
+  if (info.unavailable) return true;
+  if (!info.auth.authenticated) return undefined;
   return poolBoundBelowReserve(provider, info.usage ?? {}, model ?? '', reservePercent, Date.now());
 }
 
@@ -4034,6 +4054,12 @@ export async function acquireSubscriptionAccount(
   const pausedBinding = options.resuming === false && !options.accountId && !!binding
     && (!boundConfig || boundConfig.paused);
   if (pinnedTarget && !pausedBinding) await prepareAccount(pinnedTarget, 'known');
+  const holdsReserve = (accountId: string): boolean => {
+    if (provider === 'openai' && apiKeyPoolMember(accountId)) return false;
+    const info = snapshots.has(accountId) ? state.cache.get(keyOf(provider, accountId)) : undefined;
+    return !!info?.auth.authenticated && !info.unavailable
+      && poolReserveHold(provider, info.usage, model, options.reservePercent ?? 0, Date.now()) !== null;
+  };
   const boundFreshUnusable = (account: { id: string } | undefined): boolean => {
     if (!account || control || options.resuming !== false || options.accountId) return false;
     if (options.exclude?.has(account.id)) return true;
@@ -4048,13 +4074,7 @@ export async function acquireSubscriptionAccount(
     if (imported && legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
       remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
     }) !== true) return true;
-    const boundReserve = options.reservePercent ?? 0;
-    if (provider === 'anthropic') return poolReserveHold(provider, info.usage, model, boundReserve, Date.now()) !== null;
-    if (boundReserve > 0 && info.usage) {
-      const usage = providerGroupMemberUsageState(info.usage, model?.replace(/^chatgpt\//, ''), Date.now(), agent);
-      if (usage.limited || (usage.minWindowLeft != null && usage.minWindowLeft <= boundReserve)) return true;
-    }
-    return false;
+    return holdsReserve(account.id);
   };
   const currentBoundConfig = binding && accountsFor(readPool(provider)?.accounts ?? [], selectionProvider)
     .find(account => account.id === binding.accountId);
@@ -4099,7 +4119,8 @@ export async function acquireSubscriptionAccount(
       && !!boundAccount && !options.accountId && options.exclude?.has(boundAccount.id) === true;
     const freshBlockedBinding = !freshPausedBinding
       && (freshBlockReason !== null || freshExcludedBinding || boundFreshUnusable(boundAccount));
-    const planQuotaOnly = options.planQuotaOnly === true || freshBlockReason === 'plan-exhausted';
+    const planQuotaOnly = options.planQuotaOnly === true || freshBlockReason === 'plan-exhausted'
+      || (provider === 'openai' && freshBlockedBinding && !!boundAccount && holdsReserve(boundAccount.id));
     const buildMembers = (rebind: boolean, credits: boolean) => {
       const now = Date.now();
       return group.map((a) => {

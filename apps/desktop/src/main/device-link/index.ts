@@ -748,7 +748,7 @@ onProviderDirectoryDenied(() => {
 });
 onProviderMetadataDenied(target => {
   const share = parseProviderSharePeer(target);
-  const deviceId = share?.role === 'host' ? `share:${share.shareId}` : target;
+  const deviceId = share?.role === 'host' ? `share:${logicalPoolShare(share.shareId)}` : target;
   broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed',
     payload: { providerContinuity: { stale: true, remainingMs: 0 } } });
   if (!parseModelCatalogKey(target)) tapRemoteModelCatalogChange(target, 'maker:provider:changed', false);
@@ -2527,15 +2527,16 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     }
     const sharePeer = parseProviderSharePeer(env.src);
     const activeShareHost = sharePeer?.role === 'host' && getReceivedShares().some(share => receivedHostPeer(share) === env.src && share.status === 'active');
-    const activeSameRegionCatalogPush = activeShareHost && p?.channel === 'maker:provider:changed';
-    if (activeSameRegionCatalogPush) {
-      notifyReceivedShareCatalogChanged(`share:${logicalPoolShare(sharePeer.shareId)}`);
+    const shareDeviceId = sharePeer && activeShareHost && p?.channel === 'maker:provider:changed'
+      ? `share:${logicalPoolShare(sharePeer.shareId)}`
+      : null;
+    if (shareDeviceId) {
+      notifyReceivedShareCatalogChanged(shareDeviceId);
     }
     tapRemoteModelCatalogChange(env.src, p?.channel, isDeviceRevoked(env.src), activeShareHost);
     if (typeof p?.channel === 'string' && !isDeviceRevoked(env.src)) notifyRemotePushChannel(env.src, p.channel, p.payload);
     if (sharePeer && p?.channel === 'maker:provider:changed') {
-      if (!activeShareHost) return;
-      const shareDeviceId = `share:${sharePeer.shareId}`;
+      if (!shareDeviceId) return;
       broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: shareDeviceId, channel: p.channel, payload: {} });
       return;
     }

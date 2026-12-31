@@ -23807,7 +23807,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : modelGroupBinding !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), modelGroupBinding.selection),
       };
     },
-    setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
+    setSessionPermissionMode: ({ sessionId, mode, beforeMutation, reportUnsupportedPiPermissionMode }) =>
+      commitSessionPermissionMode(sessionId, mode, false, beforeMutation, reportUnsupportedPiPermissionMode),
     setSessionRuntime: createSessionControlRuntimeWriter({
       agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
       keepSessionTaskChoice, readSessionRuntimeProfiles,
@@ -30395,12 +30396,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   );
 
-  async function commitSessionPermissionMode(sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) {
+  async function commitSessionPermissionMode(
+    sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>, reportUnsupportedPiPermissionMode?: true,
+  ) {
     return commitSessionPermissionModeWith({
       maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
       onBotPermissionChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
       markRemoteSettingPersistedInsideHandler, log,
-    }, sessionId, mode, remote, beforeMutation);
+    }, sessionId, mode, remote, beforeMutation, reportUnsupportedPiPermissionMode);
   }
 
   const handleSetSessionPermissionMode = createSetSessionPermissionMode({ commitSessionPermissionMode });

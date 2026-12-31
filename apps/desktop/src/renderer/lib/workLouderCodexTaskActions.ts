@@ -1,4 +1,5 @@
 import { stripStrictGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
+import type { Message } from '@/lib/ccAgent.types';
 import { ApiError } from '@/lib/httpClient';
 import { toast } from '@/lib/toast';
 import { forkAtMessage } from '@/lib/sessionService';
@@ -66,38 +67,58 @@ async function listRecentMessages(
   return listMessagesFor(sessionId, { limit: MESSAGE_PAGE_LIMIT });
 }
 
-async function listMarkdownSectionsNewestFirst(sessionId: string): Promise<string[]> {
+export type GoalVerdictMode = 'hide' | 'preserve';
+
+export interface GoalVerdictMarkdownTracker {
+  observe(message: Message): GoalVerdictMode;
+  record(section: string | null, hiddenSection?: string | null): void;
+  finish(): string[];
+}
+
+export function createGoalVerdictMarkdownTracker(): GoalVerdictMarkdownTracker {
   const sections: string[] = [];
   const pendingVerdicts: { index: number; visible: string }[] = [];
   let olderMessagesInGoal = false;
-  const seenCursors = new Set<string>();
-  let cursor: { before?: string; beforeTs?: number } = {};
-  for (;;) {
-    const page = await listMessagesFor(sessionId, { limit: MESSAGE_PAGE_LIMIT, ...cursor });
-    for (const message of page) {
+
+  return {
+    observe(message: Message): GoalVerdictMode {
       const meta = message.agentMeta;
       if (message.role === 'assistant' && meta?.goalCompletion) {
         pendingVerdicts.length = 0;
         olderMessagesInGoal = true;
       }
-      if ((message.role === 'user' && meta?.goalObjective) || (message.role === 'assistant' && meta?.goalNotice)) {
+      if (
+        (message.role === 'user' && meta?.goalObjective) ||
+        (message.role === 'assistant' && meta?.goalNotice)
+      ) {
         for (const { index, visible } of pendingVerdicts) sections[index] = visible;
         pendingVerdicts.length = 0;
         olderMessagesInGoal = meta.goalObjective?.updated ?? true;
       }
-      const heading =
-        message.role === 'user' ? 'User' : message.role === 'assistant' ? 'Cindy' : null;
-      if (!heading) continue;
-      const text = sessionMessageDisplayText(message, 'markdown', olderMessagesInGoal ? 'hide' : 'preserve');
-      if (!text) continue;
-      if (!olderMessagesInGoal && message.role === 'assistant') {
-        const visible = stripStrictGoalVerdictBlock(text);
-        if (visible !== text) {
-          pendingVerdicts.push({ index: sections.length, visible: visible ? `## Cindy\n\n${visible}` : '' });
-        }
+      return olderMessagesInGoal ? 'hide' : 'preserve';
+    },
+    record(section: string | null, hiddenSection?: string | null): void {
+      if (!section) return;
+      if (!olderMessagesInGoal && hiddenSection !== undefined && hiddenSection !== section) {
+        pendingVerdicts.push({ index: sections.length, visible: hiddenSection ?? '' });
       }
-      sections.push(`## ${heading}\n\n${text}`);
-    }
+      sections.push(section);
+    },
+    finish(): string[] {
+      return sections.filter(Boolean);
+    },
+  };
+}
+
+export async function forEachTaskMessagePageNewestFirst(
+  sessionId: string,
+  visit: (page: Message[]) => boolean | void | Promise<boolean | void>,
+): Promise<boolean> {
+  const seenCursors = new Set<string>();
+  let cursor: { before?: string; beforeTs?: number } = {};
+  for (;;) {
+    const page = await listMessagesFor(sessionId, { limit: MESSAGE_PAGE_LIMIT, ...cursor });
+    if ((await visit(page)) === false) return false;
     const hasMore =
       page.length >= MESSAGE_PAGE_LIMIT || page.some((row) => row.agentMeta?.remoteRowsTrimmed === true);
     if (!hasMore) break;
@@ -112,7 +133,30 @@ async function listMarkdownSectionsNewestFirst(sessionId: string): Promise<strin
       ...(Number.isFinite(nextBeforeTs) ? { beforeTs: nextBeforeTs } : {}),
     };
   }
-  return sections.filter(Boolean);
+  return true;
+}
+
+async function listMarkdownSectionsNewestFirst(sessionId: string): Promise<string[]> {
+  const tracker = createGoalVerdictMarkdownTracker();
+  await forEachTaskMessagePageNewestFirst(sessionId, (page) => {
+    for (const message of page) {
+      const goalVerdicts = tracker.observe(message);
+      const heading =
+        message.role === 'user' ? 'User' : message.role === 'assistant' ? 'Cindy' : null;
+      if (!heading) continue;
+      const text = sessionMessageDisplayText(message, 'markdown', goalVerdicts);
+      if (!text) continue;
+      let hiddenSection: string | null | undefined;
+      if (goalVerdicts === 'preserve' && message.role === 'assistant') {
+        const visible = stripStrictGoalVerdictBlock(text);
+        if (visible !== text) {
+          hiddenSection = visible ? `## Cindy\n\n${visible}` : '';
+        }
+      }
+      tracker.record(`## ${heading}\n\n${text}`, hiddenSection);
+    }
+  });
+  return tracker.finish();
 }
 
 function forkErrorMessage(error: unknown, t: (key: string) => string): string {

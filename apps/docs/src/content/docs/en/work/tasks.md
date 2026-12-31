@@ -21,9 +21,15 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
+  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
+  - "apps/desktop/src/main/maker-ipc/memoryTidyChangesCore.ts"
+  - "apps/desktop/src/main/maker-ipc/globalMemoryTidy.ts"
+  - "apps/desktop/src/renderer/components/settings/MemorySection.tsx"
+  - "apps/desktop/src/renderer/components/settings/MemoryTidyRunDiff.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -112,12 +118,12 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
-  - "apps/desktop/src/main/maker-ipc/memoryTidyChangesCore.ts"
-  - "apps/desktop/src/main/maker-ipc/globalMemoryTidy.ts"
-  - "apps/desktop/src/renderer/components/settings/MemorySection.tsx"
-  - "apps/desktop/src/renderer/components/settings/MemoryTidyRunDiff.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
+  - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
+  - "apps/desktop/src/main/sessionMarkdownSave.ts"
+  - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: 32a538faa56d68d1261580f6d318648a487105d5
+verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -268,6 +274,10 @@ In desktop branch review for a local worktree task, select a local target indepe
 
 If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
 
+## Hand off a failed commit to the Agent
+
+When a commit from the desktop Review tab is rejected by a pre-commit check or Git hook, the failure notice shows the reason and offers **Fix with Agent**. Selecting it adds the condensed, redacted output to the current task’s composer without sending it, keeping any existing draft and attachments so you can review before sending.
+
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
@@ -379,18 +389,6 @@ In the desktop sidebar, click **Switch view style** next to the buddies heading 
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.
 
-## Remove empty local projects
-
-Open any local project’s settings in the sidebar and choose **Remove empty local projects**. Each entry shows **No sessions** or **Archived sessions only**. Active sessions hidden by filters still count.
-
-Select projects and choose **Review selection**. Check the folder paths and choose **Remove project**. This clears each selected project’s alias, icon, pin and recent folder entry. Sessions and files are kept. If any projects remain listed after removal, check them for new active sessions and review their settings before trying again.
-
-## Adjust Buddy main chat rotation
-
-Open Settings → General → Collaboration → Buddy main chat rotation. Enter a current context token limit and save. Leave it blank to disable this condition. When the underlying session has no current reading, message count, size and age still apply. Rotation preserves the chat, history, schedules and bindings.
-
-Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.
-
 ## Review and undo buddy memory tidying changes
 
 Open **Settings → Personalization → Memory** and expand **Recent runs** under **Memory & skill tidying**. When a run changed text files inside a buddy’s `.cindy/memory/` or `.agents/skills/` folders, choose **View changes (N)** to inspect file-by-file diffs grouped by buddy. To revert that run, select **Undo** and confirm with **Undo tidying**: edited files return to their prior content, deleted files are restored, and newly added files are removed.
@@ -404,3 +402,19 @@ Cindy keeps detailed change records for the **5 most recent** runs that modified
 - Each run can be undone only once, and tidying and undo can’t run at the same time.
 - If a buddy was deleted, its project folder is missing or moved, or a path hits a symbolic link, undo stops or skips those files rather than writing elsewhere.
 - When connected to an older Host that doesn’t support change records, view and undo buttons are hidden.
+
+## Remove empty local projects
+
+Open any local project’s settings in the sidebar and choose **Remove empty local projects**. Each entry shows **No sessions** or **Archived sessions only**. Active sessions hidden by filters still count.
+
+Select projects and choose **Review selection**. Check the folder paths and choose **Remove project**. This clears each selected project’s alias, icon, pin and recent folder entry. Sessions and files are kept. If any projects remain listed after removal, check them for new active sessions and review their settings before trying again.
+
+## Adjust Buddy main chat rotation
+
+Open Settings → General → Collaboration → Buddy main chat rotation. Enter a current context token limit and save. Leave it blank to disable this condition. When the underlying session has no current reading, message count, size and age still apply. Rotation preserves the chat, history, schedules and bindings.
+
+Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.
+
+## Export a session
+
+Open a local session’s menu on desktop and choose **Export session…**. Keep **Session bundle** to save a `.cshare` package for another Cindy desktop, or switch to **Markdown text** to save your messages and AI replies as a `.md` file without tool logs, reasoning, or image files.

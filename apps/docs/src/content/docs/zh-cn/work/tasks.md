@@ -21,9 +21,15 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
+  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
+  - "apps/desktop/src/main/maker-ipc/memoryTidyChangesCore.ts"
+  - "apps/desktop/src/main/maker-ipc/globalMemoryTidy.ts"
+  - "apps/desktop/src/renderer/components/settings/MemorySection.tsx"
+  - "apps/desktop/src/renderer/components/settings/MemoryTidyRunDiff.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -112,12 +118,12 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
-  - "apps/desktop/src/main/maker-ipc/memoryTidyChangesCore.ts"
-  - "apps/desktop/src/main/maker-ipc/globalMemoryTidy.ts"
-  - "apps/desktop/src/renderer/components/settings/MemorySection.tsx"
-  - "apps/desktop/src/renderer/components/settings/MemoryTidyRunDiff.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
+  - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
+  - "apps/desktop/src/main/sessionMarkdownSave.ts"
+  - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: 32a538faa56d68d1261580f6d318648a487105d5
+verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -268,6 +274,10 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 
 如果目标工作区有改动或 Git 操作尚未结束，请先处理后重新预览。分支已经分叉时，需要手动合并或变基。
 
+## 提交失败后交给 Agent 处理
+
+在桌面端审查面板提交代码时，如果被提交前检查或 Git 钩子拒绝，失败提示会显示原因并提供 **交给 Agent 处理**。点击后，Cindy 会把整理并脱敏后的失败输出填入当前任务的输入框，保留已有草稿和附件，不会自动发送，方便你确认后再发送给 Agent 排查修复。
+
 ## 恢复已归档任务的 worktree
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
@@ -379,18 +389,6 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 
 在桌面左侧的伙伴列表，右键点击伙伴并选择 **置顶**。本机和另一台电脑上的伙伴都可以置顶，其他同账号设备会在连上伙伴所在的电脑后显示相同的状态。在任意已连接的设备取消置顶，其他设备也会更新。
 
-## 批量移除本机空项目
-
-在侧栏打开任一本机项目的设置，点击「批量移除本机空项目」。列表会标明「无任务」或「仅有归档任务」。筛选隐藏的活动任务仍算在内。
-
-勾选项目，点击「核对所选项目」，按目录核对后点击「移除项目」。这会清除所选项目的别名、图标、置顶和最近目录记录，保留任务和磁盘文件。若有项目未完成，请检查列出的项目是否新增了活动任务，核对设置后再试。
-
-## 调整伙伴主聊轮换
-
-打开「设置」→「通用」→「协同」→「伙伴主聊轮换」。要按当前上下文占用轮换，填入 Token 数并保存。留空关闭此条件。缺少当前底层会话的读数时，仍按消息数、字节数和年龄检查。轮换保留主聊、历史、定时任务和绑定。
-
-点「重置主聊轮换」可单独恢复默认值。默认每 60 分钟检查，空闲 30 分钟后，达到 800 条消息、8 MiB，或满 30 天且至少 40 条消息即可轮换。达到 2000 条或 16 MiB 无需等空闲。
-
 ## 查看伙伴记忆整理的改动并撤销
 
 打开 **设置 → 个性化 → 记忆**，在 **记忆与技能整理** 下方展开 **最近运行记录**。如果某次整理改过伙伴的 `.cindy/memory/` 或 `.agents/skills/` 里的文本文件，可以点 **查看改动（N 个文件）** 按伙伴展开逐个文件的整理前后差异；也可以点 **撤销**，在确认框里点 **撤销整理**，把修改过的文件恢复原文、删掉的文件放回、新增的文件移走。
@@ -404,3 +402,19 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 - 每次整理只能撤销一次；正在整理记忆或正在撤销另一次整理时不能并发执行。
 - 伙伴已删除、项目目录已移动或路径遇到符号链接时，撤销会停下或跳过对应文件，不会写到其他位置。
 - 连接到尚不支持变动记录的旧版 Host 时，界面不显示查看改动和撤销按钮。
+
+## 批量移除本机空项目
+
+在侧栏打开任一本机项目的设置，点击「批量移除本机空项目」。列表会标明「无任务」或「仅有归档任务」。筛选隐藏的活动任务仍算在内。
+
+勾选项目，点击「核对所选项目」，按目录核对后点击「移除项目」。这会清除所选项目的别名、图标、置顶和最近目录记录，保留任务和磁盘文件。若有项目未完成，请检查列出的项目是否新增了活动任务，核对设置后再试。
+
+## 调整伙伴主聊轮换
+
+打开「设置」→「通用」→「协同」→「伙伴主聊轮换」。要按当前上下文占用轮换，填入 Token 数并保存。留空关闭此条件。缺少当前底层会话的读数时，仍按消息数、字节数和年龄检查。轮换保留主聊、历史、定时任务和绑定。
+
+点「重置主聊轮换」可单独恢复默认值。默认每 60 分钟检查，空闲 30 分钟后，达到 800 条消息、8 MiB，或满 30 天且至少 40 条消息即可轮换。达到 2000 条或 16 MiB 无需等空闲。
+
+## 导出任务
+
+在桌面端打开本机任务的菜单并选择**导出任务…**。默认保持**任务包**可生成用于另一台 Cindy 导入的 `.cshare` 文件；切换到**Markdown 文本**可将你和 AI 的对话文字保存为 `.md` 文件，不含工具记录、思考过程和图片文件。
