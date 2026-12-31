@@ -8,6 +8,8 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createBetterSqliteDatabase } from '../../../desktop/src/main/localDb/betterSqliteFactory.js';
+import { shellQuotePath, stabilizeHookCommand } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
+import { executePreRunHook } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { withTeammateHomeGuard } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import {
@@ -136,6 +138,90 @@ function makeCoordinator(
 
 function localMarkerPath(profileDir: string): string {
   return path.join(profileDir, `cindy-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
+}
+
+for (const kind of ['copied', 'excluded', 'partners omitted', 'target collision', 'compound command', 'external alias'] as const) {
+  test(`guest adoption handles a retained workspace pre-run hook: ${kind}`, async (t) => {
+    const profileDir = makeTempDir(t, 'cindy-host-adoption-hook-');
+    const { localDbPath } = seedLocalProfileData(profileDir);
+    const ownerId = 'cloud-owner-hook';
+    const workspace = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots', 'bot-local-1', 'workspace');
+    const copied = ownerScopedPath(profileDir, ownerId, 'bots', 'bot-local-1', 'workspace');
+    const relative = path.join(kind === 'excluded' ? 'checks.tmp' : 'check scripts', 'fixture.cjs');
+    const guestScript = path.join(workspace, relative);
+    fs.mkdirSync(path.dirname(guestScript), { recursive: true });
+    fs.writeFileSync(guestScript, "process.stdout.write('guest fixture')");
+    const savedCommand = stabilizeHookCommand(`node ${shellQuotePath(relative)}`, workspace);
+    assert.equal(savedCommand, `node ${shellQuotePath(guestScript)}`);
+    let command = kind === 'compound command' ? `${savedCommand} && echo fixture` : savedCommand;
+    if (kind === 'external alias') {
+      const alias = path.join(profileDir, 'workspace-alias');
+      fs.symlinkSync(workspace, alias, 'junction');
+      command = `node ${shellQuotePath(path.join(alias, relative))}`;
+    }
+    const targetScript = path.join(copied, relative);
+    if (kind === 'target collision') {
+      fs.mkdirSync(path.dirname(targetScript), { recursive: true });
+      fs.writeFileSync(targetScript, 'pre-existing content');
+    }
+    const source = createBetterSqliteDatabase(localDbPath);
+    source.exec(`
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY);
+      INSERT INTO bot_profiles VALUES ('bot-local-1');
+      CREATE TABLE schedules (id TEXT PRIMARY KEY, source TEXT, working_dir TEXT, pre_run_hook_command TEXT, remote_host_id TEXT);
+    `);
+    source.prepare("INSERT INTO schedules VALUES ('routine', 'user', ?, ?, NULL)").run(workspace, command);
+    source.close();
+    const sourceBytes = fs.readFileSync(localDbPath);
+    const targetDb = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
+    const existing = createBetterSqliteDatabase(targetDb);
+    existing.exec("CREATE TABLE fixture_only (marker TEXT); INSERT INTO fixture_only VALUES ('empty target')");
+    existing.close();
+    const targetBytes = fs.readFileSync(targetDb);
+    const { coordinator, setState } = makeCoordinator(profileDir, ownerId);
+    setState('awaiting');
+    const selection = { ...ALL_TRUE_SELECTION, partners: kind !== 'partners omitted' };
+    const result = await coordinator.ensureReadyForClient(ownerId, { accept: true, selection });
+    if (kind === 'copied') {
+      assert.equal(result.ready, true);
+      fs.writeFileSync(targetScript, "process.stdout.write('account fixture')");
+      const target = createBetterSqliteDatabase(targetDb, { readonly: true });
+      const row = target.prepare('SELECT working_dir, pre_run_hook_command FROM schedules').get() as {
+        working_dir: string; pre_run_hook_command: string;
+      };
+      target.close();
+      assert.equal(row.working_dir, copied);
+      assert.ok([savedCommand, `node ${shellQuotePath(targetScript)}`].includes(row.pre_run_hook_command));
+      const run = await executePreRunHook({
+        command: row.pre_run_hook_command, cwd: row.working_dir, timeoutMs: 5_000,
+        env: {
+          PATH: path.dirname(process.execPath), HOME: profileDir, USERPROFILE: profileDir,
+          XDG_CONFIG_HOME: profileDir, SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec,
+        },
+        stdinPayload: {
+          event: 'schedule-pre-run', scheduleId: 'routine', scheduleName: 'Fixture routine',
+          runId: 'fixture-run', firedAt: 1, workingDir: row.working_dir,
+        },
+      });
+      assert.equal(run.stdout, 'account fixture');
+      assert.equal(row.pre_run_hook_command, `node ${shellQuotePath(targetScript)}`);
+    } else {
+      assert.ok(!result.ready && 'guestAdoption' in result);
+      assert.ok(result.guestAdoption.reselection);
+      assert.deepEqual(fs.readFileSync(targetDb), targetBytes);
+      assert.equal(fs.existsSync(localMarkerPath(profileDir)), false);
+      const retry = await coordinator.ensureReadyForClient(ownerId, {
+        accept: true, selection: { ...selection, schedules: false },
+      });
+      assert.equal(retry.ready, true);
+      const target = createBetterSqliteDatabase(targetDb, { readonly: true });
+      assert.deepEqual(target.prepare('SELECT id FROM schedules').all(), []);
+      target.close();
+      if (kind === 'target collision') assert.equal(fs.readFileSync(targetScript, 'utf8'), 'pre-existing content');
+    }
+    assert.equal(fs.readFileSync(guestScript, 'utf8'), "process.stdout.write('guest fixture')");
+    assert.deepEqual(fs.readFileSync(localDbPath), sourceBytes);
+  });
 }
 
 for (const binding of ['session', 'directory Git config', 'schedule alias', 'deleted without reference', 'deleted schedule target', 'pruned schedule target']) {

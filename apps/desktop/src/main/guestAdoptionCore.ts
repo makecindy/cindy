@@ -390,11 +390,11 @@ async function applyAdoption(
         }),
       );
       const confirm = selectionPending ? () => writeRecord(deps, ownerId, 'adopting', selection) : undefined;
-      const validateCheckout = workspaces?.some(({ linkedCheckouts }) => linkedCheckouts?.length);
-      if (!validateCheckout) confirm?.();
+      const validateWorkspaceBindings = selection.schedules || workspaces?.some(({ linkedCheckouts }) => linkedCheckouts?.length);
+      if (!validateWorkspaceBindings) confirm?.();
       await atStep('database', () =>
         adoptDatabase(deps, ownerId, selection, {
-          ...(validateCheckout && confirm ? { confirmSelection: confirm } : {}),
+          ...(validateWorkspaceBindings && confirm ? { confirmSelection: confirm } : {}),
           ...(workspaces?.length ? { workspaces } : {}),
           replaceEmptyTarget: (targetDb) => !deps.isOwnerDbOpen(ownerId) && deps.isDbEmpty(targetDb),
           onProgress: (phase, fraction) => {
@@ -408,7 +408,7 @@ async function applyAdoption(
           ambiguousFailureCode = state.code;
           return;
         }
-        canReselect = !!validateCheckout && !!confirm && error instanceof GuestAdoptionStepError
+        canReselect = !!validateWorkspaceBindings && !!confirm && error instanceof GuestAdoptionStepError
           && error.code === 'unmigrated-checkout';
         throw error;
       });
@@ -491,8 +491,9 @@ export async function resolveGuestAdoption(
       const inspection = inspectAdoptionCandidate(deps, ownerId, true);
       if (inspection.kind !== 'offer') return { kind: inspection.kind };
       const selection = normalizeSelection(decision.selection, inspection.inspected);
-      writeRecord(deps, ownerId, 'adopting', selection, false, selection.partners);
-      return applyAdoption(deps, ownerId, selection, true, listener, false, selection.partners);
+      const selectionPending = selection.partners || selection.schedules;
+      writeRecord(deps, ownerId, 'adopting', selection, false, selectionPending);
+      return applyAdoption(deps, ownerId, selection, true, listener, false, selectionPending);
     }
     return applyAdoption(
       deps,
@@ -524,6 +525,7 @@ export async function resolveGuestAdoption(
   }
   if (!decision) return { kind: 'decision-required', offer: inspection.inspected.offer };
   const selection = normalizeSelection(decision.selection, inspection.inspected);
-  writeRecord(deps, ownerId, 'adopting', selection, false, selection.partners);
-  return applyAdoption(deps, ownerId, selection, false, listener, false, selection.partners);
+  const selectionPending = selection.partners || selection.schedules;
+  writeRecord(deps, ownerId, 'adopting', selection, false, selectionPending);
+  return applyAdoption(deps, ownerId, selection, false, listener, false, selectionPending);
 }

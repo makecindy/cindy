@@ -116,9 +116,9 @@ export function wrapMigrationFs(
     },
     ...(base.pruneDatabase
       ? {
-          pruneDatabase: async (file, selection, onProgress, workspaces) => {
+          pruneDatabase: async (file, selection, onProgress, workspaces, guestPartnerRoot) => {
             assertWritable();
-            await base.pruneDatabase!(file, selection, onProgress, workspaces);
+            await base.pruneDatabase!(file, selection, onProgress, workspaces, guestPartnerRoot);
             assertWritable();
           },
         }

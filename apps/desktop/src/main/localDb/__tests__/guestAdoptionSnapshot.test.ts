@@ -11,6 +11,7 @@ import { teammateWorkspaceDir } from '../../maker-ipc/botProjectMemory.js';
 import { prepareBotWorkspaceRuntime } from '../../maker-ipc/botWorkspaceRuntime.js';
 import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest.js';
 import { ownTeammateProjectState, readOwnTeammateProject } from '../../scheduler-host/ownTeammateProject.js';
+import { shellQuotePath } from '../../scheduler-host/hookCommandCore.js';
 import { withTeammateHomeGuard } from '../../scheduler-host/teammateHomeGuard.js';
 import { scheduleToCamel } from '../mapper.js';
 import { schedules } from '../schema.js';
@@ -219,6 +220,66 @@ afterAll(() => {
 });
 
 describe('guest adoption snapshot', () => {
+  it('rebinds only the script operand of retained local user hooks', async () => {
+    const userData = path.join(dir, 'hook-accounts');
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
+    const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
+    const relative = path.join('check scripts', 'fixture.cjs');
+    const script = path.join(guest, relative);
+    mkdirSync(path.dirname(script), { recursive: true });
+    writeFileSync(script, 'fixture');
+    const outside = ownerScopedPath(userData, 'local-v1', 'bots-outside', 'bot-1', 'workspace', relative);
+    const suffix = `  --literal ${shellQuotePath(script)}  "two words"`;
+    const absoluteCommand = `node ${shellQuotePath(script)}${suffix}`;
+    const relativeCommand = `node ${shellQuotePath(relative)}${suffix}`;
+    const externalCommand = `node ${shellQuotePath(outside)}${suffix}`;
+    const managedCommand = `cindy-node-script "${script}"`;
+    const source = freshDb();
+    const target = path.join(dir, 'adopted-hooks.db');
+    const prunedTarget = path.join(dir, 'adopted-without-hooks.db');
+    const guestDb = createBetterSqliteDatabase(source);
+    const fixtures = [
+      ['absolute', 'user', absoluteCommand],
+      ['relative', 'user', relativeCommand],
+      ['outside', 'user', externalCommand],
+      ['managed', 'user', managedCommand],
+      ['project', 'project', absoluteCommand],
+    ] as const;
+    try {
+      const insert = guestDb.prepare(`INSERT INTO schedules
+        (id, name, prompt, cron_expr, timezone, agent_kind, status, source, working_dir, pre_run_hook_command, created_at, updated_at)
+        VALUES (?, 'Fixture', 'Fixture', '0 9 * * *', 'UTC', 'codex', 'active', ?, ?, ?, 1, 1)`);
+      for (const [id, type, command] of fixtures) insert.run(id, type, guest, command);
+      await guestDb.backup(target);
+      await guestDb.backup(prunedTarget);
+    } finally {
+      guestDb.close();
+    }
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: true, memory: false, partners: true,
+    });
+    const commands = (dbFile: string) => {
+      const db = createBetterSqliteDatabase(dbFile, { readonly: true });
+      try {
+        return db.prepare('SELECT id, pre_run_hook_command AS command FROM schedules ORDER BY id').all();
+      } finally {
+        db.close();
+      }
+    };
+    await pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
+    expect(commands(target)).toEqual([
+      { id: 'absolute', command: `node ${shellQuotePath(path.join(owner, relative))}${suffix}` },
+      { id: 'managed', command: `cindy-node-script "${path.join(owner, relative)}"` },
+      { id: 'outside', command: externalCommand },
+      { id: 'project', command: absoluteCommand },
+      { id: 'relative', command: relativeCommand },
+    ]);
+    await pruneGuestAdoptionSnapshot(prunedTarget, { ...ALL, schedules: false }, undefined, workspaces);
+    expect(commands(prunedTarget)).toEqual([]);
+    expect(commands(source)).toEqual([...fixtures].sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, , command]) => ({ id, command })));
+  });
+
   it('continues chat and dispatches both schedule sources on the adopted buddy workspace', async () => {
     const userData = path.join(dir, 'two-accounts');
     const guest = ownerScopedPath(userData, 'local-v1');

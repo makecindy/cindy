@@ -173,7 +173,7 @@ async function removeIfStill(file: string, created: fs.BigIntStats): Promise<voi
   if (current && current.dev === created.dev && current.ino === created.ino) await removeIfPresent(file);
 }
 
-async function copyExclusively(stage: string, target: string, journal: CopyJournal): Promise<void> {
+async function copyExclusively(stage: string, target: string, journal: CopyJournal): Promise<boolean> {
   journal.checkWritable();
   await journal.record({ copy: target, stage, mode: 'creating' });
   journal.checkWritable();
@@ -181,7 +181,7 @@ async function copyExclusively(stage: string, target: string, journal: CopyJourn
   try {
     handle = await fs.promises.open(target, 'wx');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') return;
+    if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') return false;
     throw error;
   }
   let unrecorded: fs.BigIntStats | null = null;
@@ -192,6 +192,7 @@ async function copyExclusively(stage: string, target: string, journal: CopyJourn
     journal.checkWritable();
     await handle.writeFile(await fs.promises.readFile(stage));
     await handle.datasync();
+    return true;
   } finally {
     await handle.close();
     if (unrecorded) {
@@ -204,15 +205,15 @@ async function copyExclusively(stage: string, target: string, journal: CopyJourn
   }
 }
 
-async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal, transform?: (raw: string) => string): Promise<void> {
+async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal, transform?: (raw: string) => string): Promise<boolean> {
   journal.checkWritable();
-  if (!(await pathExists(source)) || (await pathExists(target))) return;
+  if (!(await pathExists(source)) || (await pathExists(target))) return false;
   const stage = journal.nextStage();
   journal.checkWritable();
   try {
     await fs.promises.copyFile(source, stage, fs.constants.COPYFILE_EXCL);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
     throw error;
   }
   await flushFile(stage, journal, transform);
@@ -222,11 +223,12 @@ async function copyFileIfAbsent(source: string, target: string, journal: CopyJou
   journal.checkWritable();
   try {
     await fs.promises.link(stage, target);
+    return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code ?? '';
-    if (code === 'EEXIST') return;
+    if (code === 'EEXIST') return false;
     if (!HARD_LINK_UNSUPPORTED.includes(code)) throw error;
-    await copyExclusively(stage, target, journal);
+    return copyExclusively(stage, target, journal);
   }
 }
 
@@ -272,6 +274,7 @@ type WorkspaceCopy = {
   deferredMetadata: Array<{ source: string; target: string }>;
   excluded: string[];
   linkedCheckouts: string[];
+  uncopiedFiles: string[];
 };
 
 async function readGitText(file: string): Promise<string | null> {
@@ -430,7 +433,8 @@ async function copyDirectoryIfPresent(
           return raw;
         });
       } else {
-        await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
+        const copied = await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
+        if (!copied) workspace?.uncopiedFiles.push(from);
       }
     } else {
       workspace?.excluded.push(from);
@@ -559,10 +563,14 @@ export async function copyGuestOwnerFiles(
           if (entry.isDirectory()) {
             const excluded: string[] = [];
             const linkedCheckouts: string[] = [];
+            const uncopiedFiles: string[] = [];
             await copyDirectoryIfPresent(source, target, journal, {
               sourceRoot: source, freshTarget: !(await pathExists(target)), deferredMetadata, excluded, linkedCheckouts,
+              uncopiedFiles,
             });
-            workspaces.push({ source, target, excluded, linkedCheckouts });
+            workspaces.push({ source, target, excluded, linkedCheckouts,
+              ...(uncopiedFiles.length ? { uncopiedFiles } : {}),
+            });
           } else if (entry.isFile()) await copyFileIfAbsent(source, target, journal);
         }
       }

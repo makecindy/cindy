@@ -309,6 +309,36 @@ export function shellQuotePath(p: string): string {
   return process.platform === 'win32' ? `"${p}"` : `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
+export function rebindPreRunHookScript(
+  command: string,
+  rebind: (scriptPath: string, canRewrite: boolean) => string,
+): string {
+  const managed = parseCindyNodeScriptPath(command);
+  if (managed) {
+    const binding = rebind(managed, true);
+    if (binding === managed) return command;
+    const start = command.indexOf('"') + 1;
+    return command.slice(0, start) + binding + command.slice(start + managed.length);
+  }
+  let tokenIndex = 0;
+  for (const token of command.matchAll(SHELL_TOKEN_RE)) {
+    if (tokenIndex >= 5) break;
+    const index = tokenIndex++;
+    const prefix = command.slice(0, token.index);
+    const shape = parseSingleFileHookCommand(prefix + 'hook-script');
+    if (!shape || (index && !/\s$/.test(prefix))) continue;
+    const scriptPath = shellTokenPath(token[1], token[2], token[3]);
+    const extension = path.extname(scriptPath).toLowerCase();
+    if (!extension || (!shape.prefix && !scriptPath.includes('/') && !scriptPath.includes('\\'))) continue;
+    const supported = shape.extensions.has(extension) ||
+      (process.platform !== 'win32' && !shape.prefix && extension === '.mjs');
+    const binding = rebind(scriptPath, supported && tokenizeSimpleHookCommand(command)?.[index] === scriptPath);
+    if (binding === scriptPath) return command;
+    return prefix + shellQuotePath(binding) + command.slice(token.index + token[0].length);
+  }
+  return command;
+}
+
 const PR_GATE_URL_RE = /^https:\/\/github\.com\/([a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100})\/pull\/([1-9]\d*)\/?$/i;
 const PR_GATE_REPO_RE = /^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i;
 const PR_GATE_POSITIVE_INT_RE = /^[1-9]\d*$/;

@@ -11,6 +11,7 @@ import {
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
 import { UnmigratedGuestCheckoutError, type GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
+import { ownerScopedPath } from './dataOwnerPath.js';
 import { createLogger } from './logger.js';
 import {
   discardUnpublishedProviderKeys,
@@ -49,6 +50,7 @@ export interface LocalProfileDataMigrationFs {
     selection: GuestAdoptionDbSelection,
     onProgress?: (fraction: number) => void,
     workspaces?: readonly GuestAdoptionWorkspace[],
+    guestPartnerRoot?: string,
   ): Promise<void>;
   consolidateDatabase?(file: string): Promise<void>;
   rename?(source: string, target: string): Promise<void>;
@@ -1061,7 +1063,10 @@ async function copyDatabaseAtomically(
     if (selection) {
       if (!deps.fs.pruneDatabase) throw new Error('guest adoption snapshot pruning is unavailable');
       const reportPruning = (fraction: number) => onProgress?.('pruning', fraction);
-      if (options.workspaces?.length) await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces);
+      if (selection.schedules) {
+        const guestPartnerRoot = ownerScopedPath(deps.userDataDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots');
+        await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces, guestPartnerRoot);
+      } else if (options.workspaces?.length) await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces);
       else await deps.fs.pruneDatabase(dbTmp, selection, reportPruning);
     }
     await preparePublication?.();
