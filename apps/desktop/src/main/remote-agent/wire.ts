@@ -77,6 +77,8 @@ function prune<T extends Record<string, unknown>>(value: T): T {
 }
 
 export interface RemoteAgentWireWorkspace {
+  projectContext?: string;
+  piReadRanges?: true;
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
@@ -389,6 +391,8 @@ function decodeWorkspace(value: unknown): RemoteAgentWireWorkspace {
     ...(optString(value.osVersion, 256) ? { osVersion: optString(value.osVersion, 256) } : {}),
     ...(optString(value.homeDir, 4096) ? { homeDir: optString(value.homeDir, 4096) } : {}),
     ...(optString(value.homeDirRealPath, 4096) ? { homeDirRealPath: optString(value.homeDirRealPath, 4096) } : {}),
+    ...(value.piReadRanges === true ? { piReadRanges: true as const } : {}),
+    ...(optString(value.projectContext, 256 * 1024) ? { projectContext: optString(value.projectContext, 256 * 1024) } : {}),
     isGitRepo: value.isGitRepo === true,
   };
 }

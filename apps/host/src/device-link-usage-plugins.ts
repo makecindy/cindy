@@ -866,7 +866,7 @@ export async function readHostBoundSubscriptionBelowReserve(
 ): Promise<boolean | undefined> {
   if (reservePercent <= 0) return false;
   const ref = resolveSubscriptionPoolProvider(providerId);
-  if (!ref) return undefined;
+  if (!ref) return await activeHostSubscriptionAccounts()?.readStandaloneReserveHold(providerId, model, reservePercent) ? true : undefined;
   if (ref.apiKey) return false;
   const pool = readPool(ref.kind) ?? defaultPool();
   if (pool.disconnected && ref.providerId === ref.kind) return undefined;

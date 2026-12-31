@@ -3795,6 +3795,7 @@ interface ElectronAPI {
         | 'close-tab'
         | 'right-tab-prev'
         | 'right-tab-next'
+        | 'reopen-closed-tab'
         | 'app-shortcut';
       shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
@@ -5213,6 +5214,9 @@ interface ElectronAPI {
     /** Main 本地投影:单个 peer 的恢复作废旧内容就绪证据，不代表 relay 离线。 */
     onPeerLinkReopened?: (cb: (payload: { deviceId: string }) => void) => () => void;
     onPeerLinkReset?: (cb: (payload: { deviceId: string; offline?: boolean }) => void) => () => void;
+    onSharedTaskHostSession?: (
+      cb: (payload: import('../shared/deviceLinkIpc').SharedTaskHostSessionState) => void,
+    ) => () => void;
     /** 控制端:目标设备「无响应」熔断状态翻转(弱网 / 对端卡死;presence 可能仍在线) */
     onResponsivenessChanged: (
       cb: (payload: { deviceId: string; unresponsive: boolean; recovered?: boolean }) => void,
@@ -6771,6 +6775,13 @@ interface ElectronAPI {
       path: string | null;
       kind: 'file' | 'directory' | null;
     }>;
+    saveMarkdownFile: (params: {
+      sessionId: string;
+      defaultFileName?: string;
+      content: string;
+    }) => Promise<{
+      status: 'ok' | 'canceled' | 'aborted';
+    }>;
   };
 
   // electronAPI.codex 已退役 —— auth / binary status / usage / OAuth 登录进度 全部
@@ -8089,17 +8100,23 @@ interface ElectronAPI {
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;
       running: boolean;
+      undoing?: boolean;
       lastRunAt: number | null;
       lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
       recentRuns?: Array<{
+        id?: string;
         trigger: 'manual' | 'scheduled';
         startedAt: number;
         finishedAt: number;
         outcome: 'idle' | 'updated' | 'error';
         reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+        changeStatus?: 'recorded' | 'unavailable';
+        changedFileCount?: number;
+        undoableFileCount?: number;
+        undoneAt?: number;
       }>;
     }>;
     memoryTidySetCadence: (
@@ -8108,23 +8125,104 @@ interface ElectronAPI {
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;
       running: boolean;
+      undoing?: boolean;
       lastRunAt: number | null;
       lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
       recentRuns?: Array<{
+        id?: string;
         trigger: 'manual' | 'scheduled';
         startedAt: number;
         finishedAt: number;
         outcome: 'idle' | 'updated' | 'error';
         reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+        changeStatus?: 'recorded' | 'unavailable';
+        changedFileCount?: number;
+        undoableFileCount?: number;
+        undoneAt?: number;
       }>;
     }>;
     memoryTidyRun: () => Promise<{
       outcome: 'idle' | 'updated' | 'skipped' | 'error';
       summary: string;
       touchedBots: string[];
+    }>;
+    memoryTidyRunDetail?: (runId: string) => Promise<{
+      runId: string;
+      startedAt: number;
+      finishedAt: number;
+      bots: Array<{
+        botId: string;
+        displayName: string;
+        concurrentActivity: boolean;
+        files: Array<{
+          relativePath: string;
+          status: 'added' | 'modified' | 'deleted';
+          beforeContent?: string;
+          afterContent?: string;
+          tooLarge?: boolean;
+          unrecorded?: boolean;
+          undoable: boolean;
+        }>;
+      }>;
+      undo?: {
+        undoneAt: number;
+        restoredCount: number;
+        skippedCount: number;
+        skippedFiles: Array<{
+          botId: string;
+          displayName: string;
+          relativePath: string;
+          reason:
+            | 'modified-after-tidy'
+            | 'missing-after-tidy'
+            | 'exists-after-delete'
+            | 'symlink'
+            | 'invalid-path'
+            | 'too-large'
+            | 'unrecorded'
+            | 'concurrent-activity'
+            | 'bot-missing'
+            | 'workspace-missing'
+            | 'write-failed'
+            | 'rollback-preserved';
+        }>;
+      };
+    } | null>;
+    memoryTidyRunUndo?: (runId: string) => Promise<{
+      runId: string;
+      status: 'undone' | 'already-undone' | 'none-restored' | 'not-found' | 'not-undoable' | 'busy';
+      undoneAt: number | null;
+      restoredCount: number;
+      skippedCount: number;
+      skippedFiles: Array<{
+        botId: string;
+        displayName: string;
+        relativePath: string;
+        reason:
+          | 'modified-after-tidy'
+          | 'missing-after-tidy'
+          | 'exists-after-delete'
+          | 'symlink'
+          | 'invalid-path'
+          | 'too-large'
+          | 'unrecorded'
+          | 'concurrent-activity'
+          | 'bot-missing'
+          | 'workspace-missing'
+          | 'write-failed'
+          | 'rollback-preserved';
+      }>;
+      blockedReason?:
+        | 'bot-missing'
+        | 'workspace-missing'
+        | 'concurrent-activity'
+        | 'too-large'
+        | 'unrecorded'
+        | 'tidy-running'
+        | 'undo-running';
     }>;
 
     /** IM 新会话默认 agent/model/effort/provider。传 channel 时按渠道独立读写。 */

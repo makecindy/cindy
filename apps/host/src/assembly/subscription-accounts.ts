@@ -6,6 +6,9 @@ import type { CodexLoginRenewalPorts } from '../../../desktop/src/main/maker-hos
 import { readModelDisableOverrides, setProviderDisabled } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { setProfileHandoverEpoch } from '../../../desktop/src/main/profileHandoverEpoch.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
+import { providerGroupCodexUsageFromReads } from '../../../desktop/src/main/provider-group/usage.js';
+import { createStandaloneCodexReserve, type ReportReserveFailure,
+  type StandaloneCodexReservePorts } from '../../../desktop/src/main/subscription-accounts/standaloneCodexReserveCore.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { createHostChatgptAccounts } from '../agent/chatgptAccountsCore.js';
 import { createHostSubscriptionAccountCommands } from '../agent/subscriptionAccountCommandsCore.js';
@@ -22,6 +25,7 @@ export interface HostSubscriptionAccountsDeps
   Pick<HostSubscriptionAccountFactsDeps, 'codexHome' | 'legacyCodexProvider'>, Pick<CodexLoginRenewalPorts, 'outboundFetch'>,
   Omit<HostAccountSignInDeps, 'claude' | 'mainCodex'> {
   claude: HostSubscriptionAccountFactsDeps['claude'] & HostAccountSignInDeps['claude'];
+  codexLogins?: Omit<StandaloneCodexReservePorts, 'readUsage'>;
   assertWritable(): void;
   remoteInvocationAllowed(providerId: string): boolean;
   republish(): Promise<unknown>;
@@ -29,22 +33,42 @@ export interface HostSubscriptionAccountsDeps
 
 type CodexEngine = Pick<CodexAgent, 'refreshLocalModels' | 'disposeAccountHosts' | 'readAccountRateLimits'>;
 
-export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexProvider, outboundFetch, assertWritable, remoteInvocationAllowed, codexAccounts, codexBinary,
+const RESERVE_FAILURE_LOG_INTERVAL_MS = 60_000;
+const log = createLogger('host-subscription-accounts');
+
+function createReserveFailureLog(): ReportReserveFailure {
+  const loggedAt = new Map<string, number>();
+  return (stage, code) => {
+    const key = `${stage}:${code}`;
+    const now = Date.now();
+    const last = loggedAt.get(key);
+    if (last !== undefined && now >= last && now - last < RESERVE_FAILURE_LOG_INTERVAL_MS) return;
+    loggedAt.set(key, now);
+    log.warn('hosted reserve check could not read the quota', { stage, code });
+  };
+}
+
+export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexProvider, codexLogins, outboundFetch, assertWritable, remoteInvocationAllowed, codexAccounts, codexBinary,
   profileDir, republish, ...ports }: HostSubscriptionAccountsDeps) {
   setProfileHandoverEpoch(() => `:${ports.holdGeneration()}:${ports.held()}`);
   let codex: CodexEngine | null = null;
   let mainCodex: HostMainCodexLogin | null = null;
-  const log = createLogger('host-subscription-accounts');
   const captureCheck = (): (() => void) => accounts.captureCheck();
   const chatgpt = createHostChatgptAccounts({
     codexHome, engine: () => codex, outboundFetch, captureCheck,
   });
+  async function readRateLimits(providerId?: string): Promise<AccountRateLimitsResponse> {
+    if (!codex) throw new Error('Codex is not ready');
+    return codex.readAccountRateLimits(providerId);
+  }
+  const standalone = codexLogins && createStandaloneCodexReserve({
+    ...codexLogins,
+    readUsage: async ({ providerId }) => ({ codexUsage: providerGroupCodexUsageFromReads(null, await readRateLimits(providerId), Date.now()) }),
+  });
+  const reportReserveFailure = createReserveFailureLog();
   const facts = createHostSubscriptionAccountFactsSource({
     owner: activeOwnerScopeKey, held: ports.held, holdGeneration: ports.holdGeneration, claude, codexHome, legacyCodexProvider,
-    codexRateLimits: { async readRateLimits(providerId): Promise<AccountRateLimitsResponse> {
-      if (!codex) throw new Error('Codex is not ready');
-      return codex.readAccountRateLimits(providerId);
-    } },
+    codexRateLimits: { readRateLimits },
     discoverModels: chatgpt.discoverModels, signingIn: (kind, accountId) => commands.signingIn(kind, accountId),
   });
   const coolingStore = createHostSubscriptionCoolingStore(ports.holdGeneration);
@@ -72,7 +96,9 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
   const accounts = {
     ...createHostSubscriptionAccountsCore({ ...ports, facts, allocators, chatgpt,
       readLegacySubscriptionBelowReserve: (provider, model, reservePercent) =>
-        readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent) }),
+        readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent),
+      readStandaloneReserveHold: async (providerId, model, reservePercent) =>
+        await standalone?.readStandaloneCodexReserveHold(providerId, model, reservePercent, reportReserveFailure) ?? null }),
     change: commands.run, signingIn: commands.signingIn,
   };
   const retire = setActiveHostSubscriptionAccounts(accounts);

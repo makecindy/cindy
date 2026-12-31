@@ -27,11 +27,14 @@ const deviceSharePolicy = object({
   worktree: choice('optional', 'required', 'disabled'),
   maxPermissionMode: choice('plan', 'ask', 'bypassPermissions'),
 });
+const deviceSharePrepare = {
+  op: choice('prepare'), shareId: id, workingDir: { ...text, nonBlank: true, maxLength: 4096 }, useWorktree: flag,
+  permissionMode: choice('plan', 'ask', 'bypassPermissions'), clientId: id,
+};
 const deviceShareManagement = either(
   object({ op: choice('list', 'received') }),
   object({ op: choice('join'), invitation: { ...text, maxLength: 16384, nonBlank: true } }),
-  object({ op: choice('prepare'), shareId: id, workingDir: { ...text, nonBlank: true, maxLength: 4096 }, useWorktree: flag,
-    permissionMode: choice('plan', 'ask', 'bypassPermissions'), clientId: id }),
+  object(deviceSharePrepare),
   object({ op: choice('create'), policy: deviceSharePolicy }),
   object({ op: choice('update'), shareId: id, policy: deviceSharePolicy }),
   object({ op: choice('revoke'), shareId: id }),
@@ -96,6 +99,9 @@ const createProjectFromTaskResult = object({
 export const WAVE4_TASK_SHARING_IPC = [
   { ...native, channel: 'create-project-from-task:create', params: [createProjectFromTaskInput], result: createProjectFromTaskResult },
   { ...native, channel: 'device-share:manage', params: [deviceShareManagement], result: json },
+  { ...native, channel: 'device-share:prepare-project', params: [
+    object({ ...deviceSharePrepare, projectRoot: { ...text, nonBlank: true, maxLength: 4096 } }),
+  ], result: json },
   { ...native, channel: 'maker:session:enable-orca', params: [id, optional(enableOrcaInput)], result: json },
   { ...native, timeoutMs: 60_000, channel: 'maker:shared-task', params: [sharedTaskHostInput], result: json },
   { ...native, timeoutMs: 60_000, channel: 'shared-task:account', params: [sharedTaskAccountInput], result: json },

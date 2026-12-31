@@ -4,7 +4,7 @@ import { isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { ensureManagedOllamaReadyForSession } from '../local-model-runtime/preflight.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { getSessionProvider } from '../maker-host/session-provider-store.js';
+import { getSessionProvider, reconcileSessionProvider } from '../maker-host/session-provider-store.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { verdictForModelRoute } from '../maker-host/model-route-guard-live.js';
 import { describeModelRouteRejection } from '../maker-host/model-route-guard.js';
@@ -33,6 +33,10 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
   usage?: { reserve(generation: number): (dispatched: boolean) => void; dispatch(generation: number): void }) {
   let assertPermissionDispatch: (() => void) | undefined;
   const channelTurn = createChannelTurnObserver(session);
+  const disposeRouteReconcile = session.onModelRouteReconciled?.((route) => {
+    if (session.remoteHostId || session.agentDeviceId) return;
+    reconcileSessionProvider(session.id, route.providerId);
+  });
   session.setTurnLifecycleObserver({
     onTurnReserved: (generation) => {
       channelTurn.onTurnReserved();
@@ -159,6 +163,7 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
     },
   });
   return () => {
+    disposeRouteReconcile?.();
     session.setTurnLifecycleObserver(null);
     deps.silentStopTurnLeaseGate.supersedeOwnedBy(session.id, `${session.instanceId}:`);
     void deps.sessionTurnLeaseTracker.markTurnEnded(session.id);

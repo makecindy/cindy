@@ -885,6 +885,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const codex = resolveCodexBinaryPath && codexModelResolvers
     ? new CodexAgent(explicitPorts<AgentDeps>({
         codexReconnectSleepGate: undefined,
+        getCodexLocalRequestBodyLimit: undefined,
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_PI_READS,
         ...PORTS_ONLY_CLAUDE_AND_PI_READ,

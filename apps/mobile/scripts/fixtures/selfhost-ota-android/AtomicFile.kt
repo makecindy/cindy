@@ -2,6 +2,8 @@ package android.util
 
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 class AtomicFile(private val file: File) {
   private val pending = File(file.path + ".new")
@@ -12,7 +14,7 @@ class AtomicFile(private val file: File) {
   }
   fun finishWrite(stream: FileOutputStream) {
     stream.close()
-    check(pending.renameTo(file))
+    Files.move(pending.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
   }
   fun failWrite(stream: FileOutputStream) { stream.close(); pending.delete() }
 }

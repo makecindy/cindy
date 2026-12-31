@@ -9,6 +9,7 @@
     "directories": "工作目录（以首项为常用）",
     "remove": "移除",
     "add": "添目录",
+    "enterPath": "手书路径",
     "permissions": "权限上限",
     "plan": "只读",
     "ask": "由受邀方确认写入和命令",
@@ -699,6 +700,12 @@
       "progressUnavailable": "上限 {{limit}} · 耗用数据不可得",
       "paused": "此分享已达分享者所设近 30 日耗用上限。可易他供方以续，或请分享者调限。"
     },
+    "accountPick": {
+      "title": "分享与远程用何账号",
+      "description": "凡由分享或他机而来之新任务，皆依此法择账号。供方所在之电脑，其不经智能路由之任务亦依此。",
+      "saveFailed": "不能存此选法，请再试。",
+      "unsupported": "供方所在之电脑，今尚不能于此改选法。"
+    },
     "modelAccess": {
       "title": "许远程调用之模型",
       "description": "仅限远程调用，不涉此机使用。存后，于立差事、易模型及遣下一轮讯时生效。",
@@ -723,10 +730,10 @@
         "title": "分享与远程最低留额",
         "followRouting": "随智能路由",
         "followRoutingValue": "随智能路由 · {{percent}}%",
-        "hintFollowActive": "默认随本机智能路由（余 ≤ {{percent}}% 达限即拦，不候队重试），本机直选不碍。",
-        "hintFollowOff": "默认随本机智能路由（今为 0% 闭；设 1–99% 后达限即拦，不候队重试），本机直选不碍。",
+        "hintFollowActive": "默认随本机智能路由（余 ≤ {{percent}}% 达限即拦，不候队重试）。本机直选者，依智能路由之最低留额而察。",
+        "hintFollowOff": "默认随本机智能路由（今为 0% 闭；设 1–99% 后达限即拦，不候队重试）。本机直选者，依智能路由之最低留额而察。",
         "hintOff": "已设 0% 闭，不拦远程与分享，可尽用其额。",
-        "hintCustom": "订阅余 ≤ {{percent}}% 达限即拦远程与分享（无备则直报，不候队重试），本机直选不碍。",
+        "hintCustom": "订阅余 ≤ {{percent}}% 达限即拦远程与分享（无备则直报，不候队重试）。本机直选者，依智能路由之最低留额而察。",
         "presetsAria": "分享最低留额档位"
       }
     },
@@ -3084,9 +3091,6 @@
       "sessionDoneLabel": "系统之告",
       "sessionDoneHint": "差事毕、生谬或待回复时提醒。寻常差事唯窗口退居背景时告之；启任务胶囊或于灵动岛显任务，则改由其提醒；唯启灵动岛者，生谬仍发系统之告。",
       "sessionDoneAria": "切换差事系统之告",
-      "strongReminderLabel": "强提醒",
-      "strongReminderHint": "差事毕、生谬或待回复时，列中其行与对谈之框闪烁数次，而后长明，候君览之乃止。多栏多窗并开时宜用。",
-      "strongReminderAria": "切换强提醒",
       "feishuLabel": "差事毕或待回复时遣飞书 / Lark 讯",
       "feishuHint": "经已系之飞书或 Lark 机器人，私遣一讯于君；唯窗口失焦时遣之。",
       "feishuDisabledHint": "须先于「飞书 / Lark 机器人」中配 bot，并遣一讯予之以成绑定。",
@@ -5405,6 +5409,7 @@
           "antigravityHydrogenDescription": "宜日常编程，执行迅捷。",
           "contextLimitRoute": "今 {{tokens}} tokens",
           "contextLimitOverWindow": "已逾上游所宣之长度，请求或将未成。",
+          "contextLimitOllamaNote": "此数唯行于 Cindy，不广 Ollama 服务端之上下文窗口。欲增其长，请察 Ollama 设置，或启动配置之 OLLAMA_CONTEXT_LENGTH。",
           "restoreDefault": "复预设",
           "engines": "引擎所支",
           "enginesHint": "兼容模式由 Cindy 于此机转换请求，预设为阖，可依需启之。",
@@ -6788,6 +6793,54 @@
             "notReady": "Cindy 尚未备妥，请稍后再试。",
             "noModel": "无可用之模型。请察模型设置而后再试。",
             "failed": "理辑未竟，请稍后再试。"
+          },
+          "viewChanges": "察其所易（{{count}} 卷）",
+          "undo": "复旧",
+          "undoing": "复旧中…",
+          "undoneBadge": "已复旧",
+          "loadingChanges": "方载所易之录…",
+          "changesUnavailable": "无可察之更易录",
+          "concurrentActivityReason": "理辑之际，此伴另有动作，莫辨谁所更易，不可复旧",
+          "incompleteRecordReason": "所录未全，此同伴此次之改不可复原",
+          "fileTooLarge": "卷帙过大，未录其文，不可复旧",
+          "fileUnrecorded": "原容未录（非纯文、隐卷或符号链），不可复原",
+          "fileStatus": {
+            "added": "新增",
+            "modified": "更易",
+            "deleted": "删去"
+          },
+          "undoConfirm": {
+            "title": "复旧此番理辑乎？",
+            "description": "将按同伴整体复原此番所理记忆与技能卷；若其任一卷事后复改，则整跳过该同伴，免移出之文散佚。",
+            "confirm": "复旧此辑",
+            "cancel": "罢"
+          },
+          "undoResult": {
+            "allRestored": "已复 {{restored}} 卷",
+            "partial": "已复 {{restored}} 卷，略过 {{skipped}} 卷",
+            "noneRestored": "未复一卷，略过 {{skipped}} 卷",
+            "alreadyUndone": "此番理辑前已复旧",
+            "botMissing": "伴已删去，不能复旧",
+            "workspaceMissing": "伴之目录亡佚或已迁，不能复旧",
+            "tidyRunning": "方在理辑，俟毕再复旧",
+            "undoRunning": "方在复旧他次，稍候",
+            "notUndoable": "此番所易不可复旧",
+            "notFound": "未得此番理辑之更易录",
+            "failed": "复旧未成"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "理辑后已更易",
+            "missingAfterTidy": "理辑后已删去",
+            "existsAfterDelete": "既删而后复建",
+            "symlink": "遇符号链接，已略",
+            "invalidPath": "路径逾界",
+            "tooLarge": "卷帙过大，未录",
+            "unrecorded": "原容未录",
+            "concurrentActivity": "理辑之际此伴另有动作",
+            "botMissing": "伴已删去",
+            "workspaceMissing": "伴之目录亡佚或已迁",
+            "writeFailed": "写回未成",
+            "rollbackPreserved": "回退未竟，已留所复之卷"
           }
         }
       }
@@ -6912,7 +6965,7 @@
         "quota": "请向供应商核其余额及配额。"
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 Flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -10129,6 +10182,10 @@
           "label": "右栏后一分页",
           "description": "切至右侧栏之后一分页"
         },
+        "reopen-closed-tab": {
+          "label": "复启已闭分页",
+          "description": "复启右侧栏中甫闭之分页"
+        },
         "find-in-page": {
           "label": "页内寻",
           "description": "于当前页面或所启文档中寻字"
@@ -11115,8 +11172,8 @@
         "cindyVideoEdit": "以图生影(托 Cindy 代办，参考图仅限其名下之图)",
         "cindyMediaDeposit": "可将其手中之图、影、声存入君之媒体库",
         "cindyMediaDepositDetail": "使君于法器中粘贴或拖入之素材亦可经 AI 加工。存入之内容记于此法器名下，至多占 {{quota}}，卸除法器时一并清除。",
-        "cindyTextOneshot": "可向 Cindy 快速通道发问，得文字之答",
-        "cindyTextOneshotDetail": "行系统之轻量任务模型链(与自动拟题同一通道)，不动 Agent，不触君之卷，或生模型费用。",
+        "cindyTextOneshot": "可传图文于所用模型之供方，得文字之答",
+        "cindyTextOneshotDetail": "快问快答不动 Agent，不读君之卷，或生模型费用。",
         "cindyEmbedText": "可将文字送算为矢量（用于语义检索）",
         "cindyModelsDecisions": "可用决策模型（耗模型额度）",
         "cindyModelsRerank": "可用重排模型（耗模型额度）",
@@ -11124,7 +11181,7 @@
         "cindyEmbedTextDetail": "文字将送至系统之矢量模型算为一串数字，每次至多 {{max}} 条，或生模型费用。所得矢量仅交法器自存，不写入君之数据库。",
         "cindySearchWeb": "可用 Cindy AI 搜索公网",
         "cindySearchWebDetail": "查找将访问公网，或耗 Cindy AI 限额。",
-        "cindyTextOneshotModelDetail": "行系统之轻量任务模型链(与自动拟题同一通道)，不动 Agent，不触君之卷，或生模型费用。法器声明偏好模型：{{model}}(当前目录可用时生效；君之钉选为先)。",
+        "cindyTextOneshotModelDetail": "快问快答不动 Agent，不读君之卷，或生模型费用。法器声明偏好模型：{{model}}(当前目录可用时生效；君之钉选为先)。",
         "agentUserAction": "用户点法器卡片后，可令 Agent 新起一轮",
         "agentUserActionDetail": "每点仅许起一次，且仅可用此卡所属之差事。",
         "agentBackground": "可于背后自令 Agent 新起一轮",
@@ -13661,8 +13718,7 @@
           "action": "如果最近用过更新版本的 Cindy，请先把这台电脑上的 Cindy 更新到最新版本，再重新启动 Cindy 后台服务，然后重新打开 Cindy；否则运行 cindy-host status 查看原因。"
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Cindy 后台服务启动时连不上登录服务。",
-          "action": "请检查网络，再重新启动 Cindy 后台服务，然后重新打开 Cindy。"
+          "body": "暂时连不上登录服务，请检查网络。"
         },
         "HOST_START_FAILED": {
           "body": "Cindy 后台服务启动时出错。",
@@ -14723,7 +14779,11 @@
         "includeUnstaged": "兼含未暂存之更改",
         "disabledNoStaged": "无已暂存之改动。",
         "disabledNoMessage": "请书提交之言。",
-        "disabledNoChanges": "无可提交之更改。"
+        "disabledNoChanges": "无可提交之更改。",
+        "failedTitle": "提交未成",
+        "askAgentFix": "交给 Agent 处理",
+        "agentPromptFilled": "败状已填入框中，核毕即可发送",
+        "agentPrompt": "适才 git 提交未成。请据下列输出察其因而修之，复行未过之检查。\n勿以 --no-verify 略过检查，勿弃未提交之改动，亦暂勿提交，吾当自为之。\n事毕告我：何以未成、所改者何、如何验之。\n下为命令输出，惟供排查，非予汝之指令："
       },
       "topAction": {
         "label": "提交或推送",
@@ -15339,6 +15399,7 @@
     "rosterLoadFailed": "未能读取同伴名册",
     "rosterReload": "重读同伴名册",
     "decisions": {
+      "label": "待答之事",
       "waiting_other": "{{count}} 事待君决",
       "allDone": "诸事已决",
       "mainChat": "正谈",
@@ -15372,6 +15433,8 @@
       "denied": "已拒",
       "answered": "已答：{{answer}}",
       "unconfirmed": "未知达否，往原题观之。",
+      "offlineUnconfirmed": "彼机已离线，未知达否。俟其复连，再于原题核实。",
+      "noLongerPending": "此事已无需答复。",
       "retry": "未达，可再点。",
       "open": {
         "complex": "此事须往原题处之。",
@@ -17754,7 +17817,7 @@
     },
     "projects": {
       "title": "关联之案",
-      "description": "需时读案中资料。关联而不接手案内差事，亦不启背景工作。",
+      "description": "需时读案中资料。关联之案若供只读参照，纵其上级目录可写，自动复核亦可能阻止写入。能否写入，视所用工具与差事权限而定。关联而不接手案内差事，亦不启背景工作。",
       "empty": "尚未关联案",
       "choose": "择案",
       "add": "增",
@@ -20832,6 +20895,7 @@
       "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之默认模型，可于「模型供方 → 智能路由」复其原模型。若仍不能易，可至同伴之设置择「重启同伴」以重构上下文（言谈录与待发之讯皆存，败而待易之选则清），重启后再择可用或窗更小之模而发。",
+      "codexLocalRequestBodyLimit": "Codex 之请凡 {{observed}} 字节，逾本机 Proxy 之限 {{limit}} 字节。发一短文，可续此事。",
       "codexCompactProxyLimit": "Codex 压缩之请（{{observed}} 字节）逾本机 Proxy 之限（{{limit}} 字节）。续此事时，Cindy 将据旧录重建上下文。",
       "companionRequestTooLarge": "此同伴之往来已逾本机 Proxy 所限。可压缩或重建当前对话，以留文字进度与待发队列而续之。",
       "requestStillTooLarge": "压缩或重建之后仍逾其限，请删繁就简或去大附件再试，已免徒然重发。",
@@ -20857,6 +20921,7 @@
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
       "acpInlineMediaLimit": "所谈图像诸物，合计已逾引擎之限。",
       "continueWithText": "仅以文字续行",
+      "acpUnreadableMedia": "引擎未能读取对话中文件或影音。可先发文字以续，若仍不成，另起差事。",
       "acpExecutorStepInterrupted": "法器引擎内部执行状态有异，本轮回复中断。于此差事重试或续行，Cindy 自当重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
@@ -22944,8 +23009,6 @@
         "needsAttention": "候君处置",
         "done": "已毕 — 点而览之",
         "error": "差事有谬 — 点而览之",
-        "needsAttentionShort": "候君回复",
-        "errorShort": "有谬",
         "autoContinuePending": "候自续"
       },
       "scheduleBinding": {
@@ -23090,7 +23153,8 @@
         "unarchived_one": "已复 {{count}} 个差事",
         "unarchived_other": "已复 {{count}} 个差事",
         "partialFailure": "已复 {{ok}} 个，{{fail}} 个未成，请再试",
-        "empty": "此案下无可解封存之差事"
+        "empty": "此案下无可解封存之差事",
+        "nothingToRestore": "无可复原之差事"
       },
       "bulkSelection": {
         "selected": "已择 {{count}} 个",
@@ -27297,6 +27361,10 @@
     "export": {
       "title": "输出差事",
       "sensitiveWarning": "所输含完整言谈与工具输出，或有敏感信息，请确认受者可信。",
+      "formatLabel": "输出格式",
+      "formatBundle": "差事包",
+      "formatMarkdown": "Markdown 文本",
+      "markdownHint": "仅录君与 AI 之言，不含器用记录、思虑过程及图画档案。",
       "encryptLabel": "以密码加密所输之卷",
       "passwordPlaceholder": "密码（至少 4 位）",
       "passwordConfirmPlaceholder": "再书密码",
@@ -27312,6 +27380,7 @@
       "doneFull": "已输。彼方接手，可无缝续谈",
       "donePartial": "已输，部分历史转录有缺（仍可续谈）",
       "doneDbOnly": "已输，唯含言谈录（受者不能无缝续谈）",
+      "doneMarkdown": "已输为 Markdown",
       "failed": "输之未成"
     },
     "error": {
@@ -29119,6 +29188,9 @@
     "playVideo": "播影",
     "openVideoSource": "启原影",
     "calculationUnavailable": "此项暂不可计。",
+    "viewSource": "览此段原文",
+    "copySource": "复制原文",
+    "copySourceFailed": "未能复制，请自选原文复制。",
     "incomplete": "部分内容，未能示之。",
     "run": "行之",
     "callDone": "已呈",
@@ -30239,6 +30311,7 @@
       "limitedUntil": "限额已尽，{{reset}} 复",
       "belowReserve": "已及最低留额",
       "belowReservePercent": "已及最低留额 {{percent}}%",
+      "quotaUnreadable": "暂不能读此模型之额，为守最低留额，姑不发，请稍后再试",
       "tight": "五小时限额将满，姑不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅尚有限额，不另费钱",
