@@ -2153,7 +2153,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
           isCurrent: () => { assertCurrent(); return true; },
           get: (sharedTaskId) => sharedTaskApi.get(sharedTaskId),
           openLink: () => probeClient.isLinkReady(deviceId) ? Promise.resolve() : openRemoteLink(deviceId, { observed: false }),
-          invoke: (probeChannel, probeArgs) => probeClient.invoke(deviceId, { channel: probeChannel, args: probeArgs }),
+          invoke: (probeChannel, probeArgs) => probeClient.invoke(deviceId, { channel: probeChannel, args: probeArgs }, undefined, { preSend: assertCurrent }),
         });
       }
       await ensureInvokeLinkReady(

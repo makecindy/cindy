@@ -69,6 +69,7 @@ import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubs
 import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineReserveHold } from '../../plugin-engine-accounts/runtime.js';
 import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionReserveHold } from '../../subscription-accounts/runtime.js';
 import { resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
+import { readStandaloneCodexReserveHold } from '../../subscription-accounts/standaloneCodexReserve.js';
 import { readHostProviderShareReserve, resolveDesktopHostedReservePercent } from '../../device-link/providerShareReserveRuntime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
@@ -1246,11 +1247,21 @@ export function installRemoteAgentHost(options: {
         if (pluginHold === 'quotaUnreadable') return 'quota-unreadable';
         return pluginHold ? 'below-reserve' : 'ok';
       }
-      const hold = await readBoundSubscriptionReserveHold(
-        providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
-      ).catch(() => resolveSubscriptionPoolProvider(providerId) ? 'quotaUnreadable' as const : undefined);
-      if (hold === 'quotaUnreadable') return 'quota-unreadable';
-      return hold ? 'below-reserve' : 'ok';
+      const reportFailure = (stage: string, code: string) =>
+        warnCapacity(`hosted_reserve:${stage}:${code}`, 'hosted reserve check could not read the quota', { stage, code });
+      let stage = 'account-pool-lookup';
+      try {
+        const pooled = resolveSubscriptionPoolProvider(providerId);
+        stage = pooled ? 'pool-account' : 'separate-login';
+        const hold = await (pooled
+          ? readBoundSubscriptionReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId)
+          : readStandaloneCodexReserveHold(providerId, model, effectiveReserve, reportFailure));
+        if (hold === 'quotaUnreadable') return 'quota-unreadable';
+        return hold ? 'below-reserve' : 'ok';
+      } catch {
+        reportFailure(stage, 'FAILED');
+        return 'quota-unreadable';
+      }
     },
     groupContinuity: hasProviderGroupContinuityHandler,
     directGuestExecution: {
