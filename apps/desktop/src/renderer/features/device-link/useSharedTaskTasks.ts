@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import {
   isDeterministicRemoteRefusalError,
+  isPeerOfflineError,
   isTransientPeerUnreachableError,
   parseSharedTaskPeer,
   sharedTaskHostPeer,
@@ -63,6 +64,7 @@ export function useSharedTaskTasks(): void {
     };
     vaultRetryRef.current = vaultRetry;
     const linked = new Map<string, string>();
+    const lostHostSessions = new Set<string>();
     let bypassNextPoll = false;
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!currentOwner()) return null;
@@ -81,6 +83,7 @@ export function useSharedTaskTasks(): void {
         for (const id of remoteProjectsStore.getAllDeviceIds()) {
           if (!parseSharedTaskPeer(id) || current.has(id)) continue;
           linked.delete(id);
+          lostHostSessions.delete(id);
           resetRemoteDataOwnerPushFence(id);
           remoteProjectsStore.removeDevice(id);
           void window.electronAPI.deviceLink.closeLink(id);
@@ -110,6 +113,7 @@ export function useSharedTaskTasks(): void {
             const session = await window.electronAPI.deviceLink.invoke(peer, 'local-db:sessions:get', [sharedTask.sessionId]) as Session;
             if (!currentOwner()) return null;
             if (session?.id !== sharedTask.sessionId) throw new Error('SharedTask task mismatch');
+            lostHostSessions.delete(peer);
             clearSharedTaskPeerRemoteDisabled(peer);
             if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
               await leaveHiddenSharedTask(sharedTask, currentOwner);
@@ -123,6 +127,8 @@ export function useSharedTaskTasks(): void {
               linked.delete(peer);
               recordSharedTaskPeerRemoteDisabled(peer);
             } else if (isTransientPeerUnreachableError(error)) {
+              recordSharedTaskPeerUnreachable(peer);
+            } else if (lostHostSessions.has(peer) && isPeerOfflineError(error)) {
               recordSharedTaskPeerUnreachable(peer);
             }
             remoteProjectsStore.markDeviceDisconnected(peer);
@@ -166,8 +172,18 @@ export function useSharedTaskTasks(): void {
     const handlePeerReopened = ({ deviceId }: { deviceId: string }) => {
       if (!currentOwner()) return;
       forgetLegacySharedTaskCompletions(deviceId);
+      lostHostSessions.delete(deviceId);
       clearSharedTaskHostRemoteDisabled(deviceId);
     };
+    const offHostSession = window.electronAPI.deviceLink.onSharedTaskHostSession?.(({ deviceId, connected }) => {
+      if (!currentOwner()) return;
+      if (!connected) {
+        lostHostSessions.add(deviceId);
+        return;
+      }
+      lostHostSessions.delete(deviceId);
+      clearSharedTaskHostRemoteDisabled(deviceId);
+    });
     const offPeerReset = window.electronAPI.deviceLink.onPeerLinkReset?.(forgetReadCompletion);
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(handlePeerReopened);
     return () => {
@@ -183,8 +199,10 @@ export function useSharedTaskTasks(): void {
       offPresence?.();
       offPeerReset?.();
       offPeerReopened?.();
+      offHostSession?.();
       for (const [peer, sessionId] of linked) {
         if (!isDataOwnerGenerationCurrent(owner)) break;
+        clearSharedTaskPeerRemoteDisabled(peer);
         void window.electronAPI.deviceLink.unsubscribe(peer, ['session:' + sessionId]).catch(() => undefined);
         remoteProjectsStore.removeDevice(peer);
         resetRemoteDataOwnerPushFence(peer);

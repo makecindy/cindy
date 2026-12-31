@@ -18,6 +18,8 @@ const DETERMINISTIC_REMOTE_REFUSAL_CODES = new Set([
 ]);
 const DETERMINISTIC_REMOTE_REFUSAL_MESSAGE_RE =
   /\[(?:DEVICE_LINK_)?(?:REMOTE_DISABLED|ACCESS_REVOKED|CONTROL_DISABLED)\]/;
+const PEER_OFFLINE_CODES = new Set(['DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_OFFLINE']);
+const PEER_OFFLINE_MESSAGE_RE = /\[(?:DEVICE_LINK_)?DEVICE_OFFLINE\]/;
 const TRANSIENT_PEER_UNREACHABLE_CODES = new Set([
   'NOT_CONNECTED',
   'DEVICE_LINK_NOT_CONNECTED',
@@ -46,6 +48,10 @@ export function isDeterministicRemoteRefusalError(error: unknown): boolean {
 
 export function isTransientPeerUnreachableError(error: unknown): boolean {
   return matchesErrorCode(error, TRANSIENT_PEER_UNREACHABLE_CODES, TRANSIENT_PEER_UNREACHABLE_MESSAGE_RE);
+}
+
+export function isPeerOfflineError(error: unknown): boolean {
+  return matchesErrorCode(error, PEER_OFFLINE_CODES, PEER_OFFLINE_MESSAGE_RE);
 }
 
 interface CooldownEntry {
