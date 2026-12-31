@@ -11,6 +11,11 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+} from '@/contexts/dataOwnerGeneration';
 
 import type {
   ModelPriceOverrideDesiredQuote,
@@ -356,8 +361,16 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     const api = maker();
     try {
       if (inline) {
-        const latest = await api.getModelPriceOverride(target);
+        const owner = getDataOwnerGeneration();
+        const latest = await api.getModelPriceOverride(target).catch((error: unknown) => {
+          if (isDataOwnerGenerationCurrent(owner)) throw error;
+          return null;
+        });
         const live = mutationEpochRef.current === epoch;
+        if (!latest || !isDataOwnerGenerationCurrent(owner)) {
+          if (live && isDataOwnerIdCurrent(owner)) toast.error(t('settings.providers.models.priceOverride.saveFailed'));
+          return false;
+        }
         const before = formFromView(view);
         const merged = mergeDraft(view, latest, activeForm);
         const relabels = activeForm.currency !== before.currency || (activeForm.timeOfUseEnabled && !before.timeOfUseEnabled);

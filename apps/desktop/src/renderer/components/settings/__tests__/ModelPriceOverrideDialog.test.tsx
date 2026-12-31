@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 import { toast } from '@/lib/toast';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { ModelPriceOverrideView } from '../../../../shared/modelPriceOverride';
 import { ModelPriceOverrideDialog } from '../ModelPriceOverrideDialog';
 import { ModelSettingsSourceContext, type ModelSettingsSource } from '../modelSettingsSource';
@@ -1178,6 +1179,88 @@ describe('ModelPriceOverrideDialog', () => {
         }
       },
     );
+
+    describe('account changes while the pre-save read is pending', () => {
+      const failingRead = () => {
+        let reject!: (error: Error) => void;
+        getModelPriceOverride.mockReturnValueOnce(new Promise<ModelPriceOverrideView>((_, no) => { reject = no; }));
+        return { fail: () => act(async () => { reject(new Error('offline')); }) };
+      };
+      const switchTo = (id: string, generation: number) => act(() => setDataOwnerGeneration(id, generation));
+      const saveStarted = async () => {
+        setDataOwnerGeneration('account-a', 1);
+        const editor = await editing();
+        setModelPriceOverride.mockResolvedValue(priceQuote(7, 5));
+        return editor;
+      };
+
+      it.each(['unmounted by the account switch', 'still on screen'] as const)(
+        'drops the draft without a message when another account took over, editor %s', async how => {
+          const { result, leave } = await saveStarted();
+          const read = reading();
+          await leave();
+          switchTo('account-b', 2);
+          if (how === 'unmounted by the account switch') result.unmount();
+          await read.finish(priceQuote(3, 5));
+          noWrite();
+          expect(toast.error).not.toHaveBeenCalled();
+          expect(toast.success).not.toHaveBeenCalled();
+        },
+      );
+
+      it('drops the draft after switching away and back', async () => {
+        const { result, leave } = await saveStarted();
+        const read = reading();
+        await leave();
+        switchTo('account-b', 2);
+        switchTo('account-a', 3);
+        result.unmount();
+        await read.finish(priceQuote(3, 5));
+        noWrite();
+        expect(toast.error).not.toHaveBeenCalled();
+      });
+
+      it('reports a failed save when the same account got a new generation, and saves on the next exit', async () => {
+        const { user, input, output, leave, onPendingChange } = await saveStarted();
+        const read = reading();
+        await leave();
+        switchTo('account-a', 2);
+        await read.finish(priceQuote(3, 5));
+        noWrite();
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(saveFailed);
+        expect(onPendingChange).toHaveBeenLastCalledWith(false);
+        expect(input().value).toBe('7');
+        expect(output().value).toBe('4');
+        getModelPriceOverride.mockResolvedValueOnce(priceQuote(3, 5));
+        await user.click(input());
+        await leave();
+        await waitFor(() => wrote(7, 5));
+      });
+
+      it.each([['account-b', 0], ['account-a', 1]] as const)(
+        'handles a failed read after the generation moved to %s', async (id, messages) => {
+          const { input, leave, onPendingChange } = await saveStarted();
+          const read = failingRead();
+          await leave();
+          switchTo(id, 2);
+          await read.fail();
+          noWrite();
+          expect(toast.error).toHaveBeenCalledTimes(messages);
+          expect(onPendingChange).toHaveBeenLastCalledWith(false);
+          expect(input().value).toBe('7');
+        },
+      );
+
+      it('still saves after unmount while the account is unchanged', async () => {
+        const { result, leave } = await saveStarted();
+        const read = reading();
+        await leave();
+        switchTo('account-a', 1);
+        result.unmount();
+        await read.finish(priceQuote(3, 5));
+        wrote(7, 5);
+      });
+    });
 
     it('reads and writes on the device that started the save', async () => {
       const first = { maker: { getModelPriceOverride: vi.fn(), setModelPriceOverride: vi.fn(),
