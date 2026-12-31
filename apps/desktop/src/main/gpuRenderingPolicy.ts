@@ -35,7 +35,47 @@ export interface ConfigureGpuRenderingPolicyOptions {
   disableHardwareAcceleration: () => void;
   repairBackup?: boolean;
   userDataDir?: string;
+  userDataDirs?: readonly (string | undefined | null)[];
   appVersion?: string;
+}
+
+export interface CollectPreReadyGpuPolicyDirsInput {
+  sourceDir: string;
+  serviceProfileDir?: string | null;
+  linuxTargetDir?: string | null;
+  includeAttachedSource?: boolean;
+  peekAttachedRoot: (profileDir: string, unattendedService: boolean) => string | null;
+}
+
+function isRealDirectory(dir: string): boolean {
+  try {
+    const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    return Boolean(stat && stat.isDirectory() && !stat.isSymbolicLink());
+  } catch {
+    return false;
+  }
+}
+
+export function collectPreReadyGpuPolicyDirs(input: CollectPreReadyGpuPolicyDirsInput): string[] {
+  const dirs: string[] = [];
+  const add = (dir: string | null | undefined) => {
+    if (dir && !dirs.includes(dir)) dirs.push(dir);
+  };
+  if (input.serviceProfileDir) {
+    add(input.serviceProfileDir);
+    add(input.peekAttachedRoot(input.serviceProfileDir, true));
+    return dirs;
+  }
+  if (input.linuxTargetDir && isRealDirectory(input.linuxTargetDir)) {
+    add(input.linuxTargetDir);
+    add(input.sourceDir);
+    return dirs;
+  }
+  add(input.sourceDir);
+  if (input.includeAttachedSource !== false) {
+    add(input.peekAttachedRoot(input.sourceDir, false));
+  }
+  return dirs;
 }
 
 export interface GpuRenderingPolicyResult {
@@ -152,23 +192,38 @@ export function recordGpuCrashLoopFallback(options: {
 export function configureGpuRenderingPolicy(
   options: ConfigureGpuRenderingPolicyOptions,
 ): GpuRenderingPolicyResult {
-  const { platform, env, commandLine, disableHardwareAcceleration, userDataDir, appVersion } =
+  const { platform, env, commandLine, disableHardwareAcceleration, userDataDir, userDataDirs, appVersion } =
     options;
 
   let hardwareAccelerationDisabled = false;
   let fallbackReason: GpuFallbackReason | null = null;
+
+  const candidateDirs: string[] = [];
+  const seenDirs = new Set<string>();
+  const addCandidateDir = (dir: string | undefined | null) => {
+    if (!dir || seenDirs.has(dir)) return;
+    seenDirs.add(dir);
+    candidateDirs.push(dir);
+  };
+  addCandidateDir(userDataDir);
+  if (userDataDirs) {
+    for (const dir of userDataDirs) addCandidateDir(dir);
+  }
 
   const envDisableHw = env.XDT_DISABLE_HARDWARE_ACCELERATION?.trim();
   if (envDisableHw === '1') {
     hardwareAccelerationDisabled = true;
     fallbackReason = 'env';
   } else if (envDisableHw !== '0') {
-    const persisted = readPersistedGpuRenderingPolicy(userDataDir, options.repairBackup);
-    if (persisted?.disableHardwareAcceleration) {
+    for (const dir of candidateDirs) {
+      const persisted = readPersistedGpuRenderingPolicy(dir, options.repairBackup);
+      if (!persisted?.disableHardwareAcceleration) continue;
       if (persisted.reason === 'user') {
         hardwareAccelerationDisabled = true;
         fallbackReason = 'user';
-      } else if (
+        break;
+      }
+      if (
         persisted.reason === 'gpu-crash-loop' &&
         (!appVersion || !persisted.appVersion || persisted.appVersion === appVersion)
       ) {

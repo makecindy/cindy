@@ -16,5 +16,7 @@
   - macOS：需要已登录的桌面会话。Apple 芯片机器打 x64 要装 Rosetta（`softwareupdate --install-rosetta --agree-to-license`）；Intel 机器启动不了 arm64 包，要分机检查。
   - Linux：不需要桌面，自动使用虚拟显示和独立 D-Bus 会话，`sudo apt-get install -y xvfb xauth dbus dpkg coreutils`。单次启动最多 2 分钟，整个检查最多 5 分半，到点强制结束整组进程，不会卡住打包机。用 root 打包，或系统禁止普通用户使用 user namespace（Ubuntu 24.04 默认如此）时，只在检查时关闭 Chromium 沙箱。
   - Windows：在能运行桌面程序的会话里打包；检查用与安装包同一份内容的热更 ZIP，不在打包机上运行安装程序，也不改文件关联和右键菜单。「应用数据」文件夹被系统策略重定向到固定位置的机器不能做这项检查，打包前会报错。
-  - 内置 Host 的包（`--managed-host`）：第二次启动会把数据交给后台 Host 并由它重新打开 App，检查还不支持。产物会保留，但一直标为未通过，不能发布。
+  - 内置 Host 的包（`--managed-host`）：macOS 已支持发版启动检查——校验最终包内 `cindy-host` 完整性与桌面 pin 后，以隔离临时资料目录和 `--use-mock-keychain` / `--no-protocol-registration` 真实启动两次（首次传统桌面进入工作区 + 启动包内 Host 后第二次以客户端附着 Host 确认窗口打开与连接成功，结束前干净停掉 Host）。跨真实系统重启的首次托管交接不在本检查中绕过重启门禁，留给隔离 Mac 真机验收。Windows / Linux 的内置 Host 包暂仍标为未通过，不能发布。
+  - macOS / Linux 的 Host 包里，每个目录和文件都要让其他用户能读，安装的人和使用的人可能不同，Linux deb 装完归 root。构建时会补上缺的读权限，构建 Host 包和放进 Desktop 后都会检查，不满足就停下并列出路径。
+  - 内置 Host 的包默认不切换：`--managed-host-switch off|on|stop` 决定还没开始切换的电脑怎么做，不传就是 `off`，结果写进 `build-info.json` 的 `managedHostSwitch`。`off`：用户在「设置 → 通用 → 实验性功能」打开后才切；`on`：默认切，用户可以关；`stop`：都不切，也不显示开关。已经切换和切到一半的电脑不看这个值，照常走完。`--handover-to-host` 只让这一次启动开始切换，给隔离测试机用。切换没能开始（包内 Host 核对不过、交接凭证没写成）时，开关自动关回，Cindy 照常打开。
 - 不要用 `--no-sandbox` 绕过 Linux Electron SUID sandbox；Mobile 编译需 Rust >= 1.88。

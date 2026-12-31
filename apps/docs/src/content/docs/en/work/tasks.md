@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionCard.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionPanel.tsx"
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
@@ -343,6 +345,12 @@ To give a thread a clearer name, right-click it in the thread list and choose **
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
 
 If your buddy hands work to another session, click the title after **Handed to**, or expand the reply and click **Open session**. The session opens in a new window and your thread stays in the sidebar. You can also press Tab to focus the title, then press Enter to open it.
+
+## Handle decisions from the main chat
+
+In a buddy’s main chat on desktop, you’ll see **N waiting for you** above the message box when one of its topics or tasks needs an answer or permission. If a task fails, the same place shows **N failed**. Open it to pick an answer, add a condition, or choose **Allow once** or **Don't allow**. When you need to see images or read something long, choose **View images to choose** or **Open topic** to handle it there.
+
+If the computer running the task is offline, you can still open the original topic and see content that has already loaded. Reconnect that computer to Cindy before checking the result. If delivery is still unconfirmed, wait for Cindy to check or look for the latest status in the topic. Submit again only if the original request is still waiting for your decision.
 
 ## Change a buddy’s main computer
 

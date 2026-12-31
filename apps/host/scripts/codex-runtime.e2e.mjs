@@ -179,7 +179,7 @@ try {
   memory = createHostMemoryManager({ userDataDir: profile, ownerId });
   if (memory.isEnabled()) await memory.enable({ skipAgentSync: true });
   mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
-  runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: binary, config, modelAccess, mcp,
+  runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => binary, config, modelAccess, mcp,
     groupStorage: createHostGroupStorage(() => null), publish: () => {},
   });
   const realPrepare = runtime.deps.prepareCodexExtraSpawnConfig;
@@ -204,7 +204,7 @@ try {
     threadRegistrations.push(args);
   };
   graph = createHostAgentGraph({ userDataDir: profile, providerConfig: config, gateway: modelAccess.gateway,
-    codexBinaryPath: binary, codexRuntime: runtime, mcpRuntime: mcp, makerMemory: memory,
+    codexBinaryPath: () => binary, codexRuntime: runtime, mcpRuntime: mcp, makerMemory: memory,
     mcpProviders: createHostMemoryMcpProviders(memory, { readsAccountHistory: async () => false, deviceId: () => '' }),
     storage: new OwnerSessionStorage({ db: () => database }),
   });

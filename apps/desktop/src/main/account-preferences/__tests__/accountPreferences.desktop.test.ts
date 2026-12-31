@@ -12,7 +12,7 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => h.e
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: h.fetch }));
 
-import { createDesktopAccountPreferences } from '../accountPreferences.desktop.js';
+import { createDesktopAccountPreferences, requestDesktopChatAccount } from '../accountPreferences.desktop.js';
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
@@ -60,6 +60,20 @@ describe('desktop account preferences', () => {
     });
     const assertCurrent = () => { if (!current) throw new Error('CALLER_CHANGED'); };
     await expect(createDesktopAccountPreferences('test').write('k', 1, 0, assertCurrent)).rejects.toThrow('CALLER_CHANGED');
+  });
+
+  it('refuses a successful read whose body cannot be parsed', async () => {
+    const preferences = createDesktopAccountPreferences('test');
+    h.fetch.mockImplementation(async () => new Response('[{"key":"k","value":', { status: 200 }));
+    await expect(preferences.read('k')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+    await expect(preferences.update('k', () => [])).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+    await expect(requestDesktopChatAccount('/inbox/settings', { method: 'GET' })).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+    expect(h.fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET', 'GET']);
+  });
+
+  it('does not report an accepted write as failed when its receipt has no body', async () => {
+    h.fetch.mockResolvedValueOnce(new Response('', { status: 200 }));
+    await expect(createDesktopAccountPreferences('test').write('k', 1, 4)).resolves.toBe(5);
   });
 
   it('does not refresh the new account token when an expired account request gets 401', async () => {

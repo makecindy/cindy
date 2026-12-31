@@ -1,4 +1,4 @@
-import { botGroupThreadShareOperationId, resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { botGroupThreadShareOperationId, groupPluginMessage, resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import {
   persistDurableUploadResult,
   type DurableOutboxRecord,
@@ -154,7 +154,8 @@ export function pendingChatMessage(record: DurableOutboxRecord): BotGroupMessage
   return { id: `local:${record.item.clientId}`, sequence: record.chat!.after, kind: 'message',
     authorKind: 'user', authorBotId: null, authorName: '', isSelf: true,
     ...(record.chat!.input.title ? { title: record.chat!.input.title } : {}),
-    content: record.chat!.input.text, mentions: record.chat!.input.mentions,
+    content: groupPluginMessage(record.chat!.input.text, record.chat!.input.pluginCard?.fallback),
+    pluginCard: record.chat!.input.pluginCard, mentions: record.chat!.input.mentions,
     quote: record.chat!.quote, threadRootId: record.chat!.input.threadRootId,
     noticeCode: null, planId: null, files: [], attachments, createdAt: record.createdAt };
 }

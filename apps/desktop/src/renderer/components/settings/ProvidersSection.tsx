@@ -46,6 +46,7 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { vertexCatalogUnavailable } from '@/lib/providerModelFetch';
 import { withSubscriptionDisplayModels } from '@/lib/localCatalogSnapshot';
 import { LocalModelCatalogNotice } from '@/components/new-chat/LocalModelCatalogNotice';
 import { isChatGptConnectionConnected } from '@/hooks/useCodexAuth';
@@ -139,6 +140,8 @@ import {
 import { ProviderListEntry } from './ProviderListEntry';
 import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { providerTaskKey, type ProviderTaskRouteIndex } from './providerTaskRows';
+import type { RemoteAgentLimitsDrafts } from '@/features/provider-share/RemoteAgentLimitsSection';
+import { ProviderShareUnavailablePane } from '@/features/provider-share/ProviderSharePaneHeader';
 import { ProviderAccountHeader, ConnectedPill, PROVIDER_PANE_HEADER_HEIGHT } from './ProviderAccountHeader';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { ProviderImportDialog, ProviderImportBatchDialog, ProviderImportFileButton } from './ProviderImportDialog';
@@ -147,6 +150,7 @@ import { SettingsTextInput } from './SettingsTextInput';
 import { buildUnionRows, UnifiedModelList } from './UnifiedModelList';
 import { AnthropicMark } from '@/components/icons/AnthropicMark';
 import { OpenAIMark } from '@/components/icons/OpenAIMark';
+import { pluginEngineProviderIconDataUrl } from '@cindy/maker-shared/branding';
 import { CindyMark } from '@/components/icons/CindyMark';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
@@ -2546,6 +2550,12 @@ function getOwnerSubscriptionPoolViews(owner: DataOwnerGeneration, scopeKey: str
   return map;
 }
 
+type ShareManageTarget =
+  | { kind: 'local'; providerId: string }
+  | { kind: 'remote'; entry: OwnRemoteProvider }
+  | { kind: 'remote-engine'; entry: OwnRemotePluginEngine }
+  | { kind: 'selection' };
+
 export function ProvidersSection({ routing = false, onRoutingChange, routingFallback }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
@@ -2598,18 +2608,18 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     ]),
     [pendingShareRequests, pendingReshares],
   );
-  const [shareManageProviderId, setShareManageProviderId] = useState<string | null>(null);
-  const [shareManageRemote, setShareManageRemote] = useState<OwnRemoteProvider | null>(null);
-  const [shareManageRemoteEngine, setShareManageRemoteEngine] = useState<OwnRemotePluginEngine | null>(null);
+  const [shareTarget, setShareTarget] = useState<ShareManageTarget | null>(null);
+  const sharing = shareTarget !== null;
+  const shareLimitsDrafts = useState<RemoteAgentLimitsDrafts>({});
+  const [, setShareLimitsDrafts] = shareLimitsDrafts;
+  useEffect(() => setShareLimitsDrafts({}), [dataOwnerId, setShareLimitsDrafts, sharing]);
   const railId = useId();
   const [railOpen, setRailOpen] = useState(false);
   const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
   useEffect(() => {
     if (searchEntry?.tab === 'providers') {
       setRailOpen(searchEntry.id === providersSettings.addProvider.id || searchEntry.id === providersSettings.localImport.id);
-      setShareManageProviderId(null);
-      setShareManageRemote(null);
-      setShareManageRemoteEngine(null);
+      setShareTarget(null);
     }
   }, [searchEntry, searchActivation]);
   const openaiReconnectRequired = codexAuth.state.kind === 'reconnect-required';
@@ -2650,7 +2660,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     devices: controllableDevices,
     catalogs: remoteTaskCatalogs, groups: taskGroups,
   } = pageHooks.useOwnRemoteProviderList();
-  const offeredRemotePluginEngines = pageHooks.useOwnRemotePluginEngines(controllableDevices, can('otherDevices') && shareManageProviderId === null);
+  const offeredRemotePluginEngines = pageHooks.useOwnRemotePluginEngines(controllableDevices, can('otherDevices'));
   const remoteDisable = pageHooks.useRemoteProviderDisable();
   const ownRemoteProviders = useMemo(() => offeredRemoteProviders.map(entry => remoteDisable.isDisabled(entry.deviceId, entry.provider.id)
     ? { ...entry, provider: { ...entry.provider, suspended: true } } : entry), [offeredRemoteProviders, remoteDisable]);
@@ -2682,6 +2692,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     || selectedRemoteEngine !== null;
   const selectProvider = useCallback((providerId: string) => {
     selectionEpochRef.current += 1;
+    setShareTarget(null);
     setRailOpen(false);
     setSelectedShareId(null);
     setSelectedInvitationId(null);
@@ -2693,6 +2704,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
   }, []);
   const selectShare = useCallback((shareId: string) => {
     selectionEpochRef.current += 1;
+    setShareTarget(null);
     setRailOpen(false);
     setSelectedInvitationId(null);
     setRetainingInvitation(null);
@@ -2703,6 +2715,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
   }, []);
   const selectInvitation = useCallback((memberId: string) => {
     selectionEpochRef.current += 1;
+    setShareTarget(null);
     setRailOpen(false);
     setSelectedShareId(null);
     setRetainingInvitation(null);
@@ -2713,6 +2726,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
   }, []);
   const selectRemote = useCallback((key: string) => {
     selectionEpochRef.current += 1;
+    setShareTarget(null);
     setRailOpen(false);
     setSelectedShareId(null);
     setSelectedInvitationId(null);
@@ -2723,6 +2737,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
   }, []);
   const selectEngine = useCallback((key: string) => {
     selectionEpochRef.current += 1;
+    setShareTarget(null);
     setRailOpen(false);
     setSelectedShareId(null);
     setSelectedInvitationId(null);
@@ -3038,17 +3053,22 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     [byId, listProviders, persistVisibleProviderOrder, t],
   );
 
+  useEffect(() => {
+    if (routing) setShareTarget(null);
+  }, [routing]);
   const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_MANAGE_PARAM);
     if (!target) return;
-    setShareManageProviderId(target);
-    setShareManageRemote(null);
-    setShareManageRemoteEngine(null);
+    const engineKey = pluginEngineKeyFromProviderId(target);
+    if (engineKey) selectEngine(engineKey);
+    else selectProvider(target);
+    setOpenOnRouting(false);
+    setShareTarget({ kind: 'local', providerId: target });
     const next = new URLSearchParams(searchParams);
     next.delete(PROVIDER_SHARE_MANAGE_PARAM);
     replaceSearchParams(next);
-  }, [searchParams, replaceSearchParams]);
+  }, [searchParams, replaceSearchParams, selectEngine, selectProvider]);
   useEffect(() => {
     if (!searchParams.has('route')) return;
     const routeId = searchParams.get('route')?.trim() ?? '';
@@ -3079,9 +3099,9 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     loaded: openRoutingLoaded,
     loadFailed: openRoutingFailed = false,
   } = pageHooks.useModelGroups(openOnRouting);
-  const autoOpenRouting = openOnRouting && openRoutingLoaded && hasSmartRoutes(openRoutingConfig);
-  const awaitingOpenRouting = openOnRouting && !openRoutingLoaded && !openRoutingFailed;
-  const effectiveRouting = smartRouting && (routing || autoOpenRouting);
+  const autoOpenRouting = !sharing && openOnRouting && openRoutingLoaded && hasSmartRoutes(openRoutingConfig);
+  const awaitingOpenRouting = !sharing && openOnRouting && !openRoutingLoaded && !openRoutingFailed;
+  const effectiveRouting = smartRouting && !sharing && (routing || autoOpenRouting);
   const [hideAccounts, setHideAccounts] = useState(false);
   const privateRouting = effectiveRouting && hideAccounts;
   const hideProviderSelection = effectiveRouting || awaitingOpenRouting;
@@ -3171,9 +3191,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     }
     receivedShareWaitRef.current = null;
     if (!userMoved && receivedShares.some((share) => share.shareId === target)) {
-      setShareManageProviderId(null);
-      setShareManageRemote(null);
-      setShareManageRemoteEngine(null);
+      setShareTarget(null);
       setFocusedModel(null);
       selectShare(target);
     }
@@ -3197,7 +3215,6 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     }
     pluginEngineWaitRef.current = null;
     if (!userMoved && pluginEngines.some((engine) => engine.key === target)) {
-      setShareManageProviderId(null);
       setFocusedModel(null);
       selectEngine(target);
     }
@@ -3217,9 +3234,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
         : undefined;
     const importId = searchParams.get('import');
     if (!connect && !wizardFlag && !importId) return;
-    setShareManageProviderId(null);
-    setShareManageRemote(null);
-    setShareManageRemoteEngine(null);
+    setShareTarget(null);
     if (importId) {
       setProviderImportId(importId);
     } else if (connect) {
@@ -3337,6 +3352,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
         const config = providerViewToCustomProviderConfig(p);
         let added = 0;
         let failureCode: ProviderErrorCode | undefined;
+        let vertexUnavailable = false;
         let flashAccessRevoked = false;
         const refreshedAgents = new Set<AgentKind>();
         const loopbackNoAuth = p.auth.method === 'none' && p.agents.length > 0 && p.agents.every((agent) => {
@@ -3378,7 +3394,10 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
             flashAccessRevoked = true;
           }
           if (!r.ok || !r.models) {
-            if (!failureCode || failureCode === 'UNKNOWN' || r.code === 'AUTH_INVALID') failureCode = r.code;
+            if (!failureCode || failureCode === 'UNKNOWN' || r.code === 'AUTH_INVALID') {
+              failureCode = r.code;
+              vertexUnavailable = vertexCatalogUnavailable(rt, authMethod, r.code);
+            }
             catalogsComplete = false;
             continue;
           }
@@ -3416,7 +3435,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
             if (!saved) return;
             refetch();
           }
-          toast.error(t(failureCode === 'AUTH_INVALID' && p.auth.method === 'oauth'
+          toast.error(t(vertexUnavailable ? 'settings.providers.models.vertexCatalogUnavailable'
+            : failureCode === 'AUTH_INVALID' && p.auth.method === 'oauth'
             ? 'settings.providers.models.refreshReconnect'
             : failureCode && failureCode !== 'UNKNOWN'
               ? `providerError.${failureCode}`
@@ -3663,6 +3683,46 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     );
   };
 
+  const localSharePending = (providerId: string) =>
+    ownedShares.get(null)?.has(providerId) === true || (pendingShareCounts.get(providerId) ?? 0) > 0;
+  const providerShareEntryAvailable = (provider: ProviderView) => {
+    if (!can('remoteAccess')) return false;
+    const supported = supportsRemoteProviderInvocation(provider.id);
+    if (!provider.suspended && provider.connected && provider.agents.length > 0
+      && provider.remoteInvocationEnabled !== undefined && (supported || target.kind === 'remote')) return true;
+    if (provider.subscriptionPoolAlias && ownedShares.get(null)?.has(provider.id)) return true;
+    return !supported && (provider.remoteInvocationEnabled === true || localSharePending(provider.id)
+      || Boolean(providerGroups.groups[provider.id]));
+  };
+  const remoteEngineShareManageable = (entry: OwnRemotePluginEngine) =>
+    entry.engine.remoteUse?.shareSupported === true
+    || ownedShares.get(entry.deviceId)?.has(entry.engine.providerId) === true;
+  const selectionShareTarget = (): ShareManageTarget => {
+    const local = (providerId: string, available: boolean): ShareManageTarget =>
+      available || localSharePending(providerId) ? { kind: 'local', providerId } : { kind: 'selection' };
+    if (selectedInvitation || selectedShare || retryCatalogShareId !== null) return { kind: 'selection' };
+    if (selectedRemote) return { kind: 'remote', entry: selectedRemote };
+    if (selectedEngine) return local(selectedEngine.providerId, !selectedEngine.suspended && can('remoteAccess')
+      && selectedEngine.remoteUse?.supported === true && selectedEngine.remoteUse.shareSupported === true);
+    if (selectedRemoteEngine) return remoteEngineShareManageable(selectedRemoteEngine)
+      ? { kind: 'remote-engine', entry: selectedRemoteEngine } : { kind: 'selection' };
+    if (cindySigninActive || !effectiveSelected) return { kind: 'selection' };
+    return local(effectiveSelected.id, providerShareEntryAvailable(effectiveSelected));
+  };
+  if (shareTarget?.kind === 'selection') {
+    const resolved = selectionShareTarget();
+    if (resolved.kind !== 'selection') setShareTarget(resolved);
+  }
+  const selectFromRail = (select: () => void) => {
+    setFocusedModel(null);
+    select();
+    if (sharing) setShareTarget({ kind: 'selection' });
+  };
+
+  const shareManageRemote = shareTarget?.kind === 'remote' ? shareTarget.entry : null;
+  const shareManageRemoteEngine = shareTarget?.kind === 'remote-engine' ? shareTarget.entry : null;
+  const shareManageProviderId = shareTarget?.kind === 'local' ? shareTarget.providerId
+    : shareManageRemote?.provider.id ?? shareManageRemoteEngine?.engine.providerId ?? null;
   const shareManageIsPluginEngine = Boolean(shareManageProviderId && pluginEngineKeyFromProviderId(shareManageProviderId));
   const shareManagePluginEngine = shareManageIsPluginEngine && shareManageProviderId
     ? shareManageRemoteEngine?.engine ?? pluginEngines.find((engine) => engine.providerId === shareManageProviderId) ?? null
@@ -3671,16 +3731,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
   const pageDevice = target.kind === 'remote' ? target : null;
   const shareManageDeviceId = shareManageRemoteEngine?.deviceId ?? shareManageRemote?.deviceId ?? pageDevice?.deviceId;
   const shareManageDeviceName = shareManageRemoteEngine?.deviceName ?? shareManageRemote?.deviceName ?? pageDevice?.deviceName;
-  const backFromSharing = () => {
-    if (shareManageRemote) setSelectedRemoteKey(shareManageRemote.key);
-    else if (shareManageRemoteEngine) selectEngine(shareManageRemoteEngine.key);
-    else if (shareManagePluginEngine) selectEngine(shareManagePluginEngine.key);
-    else if (!shareManageIsPluginEngine) setSelectedId(shareManageProviderId);
-    setShareManageProviderId(null);
-    setShareManageRemote(null);
-    setShareManageRemoteEngine(null);
-  };
-  useSettingsSubpageBack(shareManageProviderId ? backFromSharing : routingReturnShown ? backToRouting : null);
+  const backFromSharing = () => setShareTarget(null);
+  useSettingsSubpageBack(sharing ? backFromSharing : routingReturnShown ? backToRouting : null);
   const shareManagePage = shareManageProviderId ? (
     <Suspense fallback={<div role="status" className="px-4 py-6 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
     <ProviderShareManagePage
@@ -3708,10 +3760,13 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
               : (!shareManagePluginEngine || shareManagePluginEngine.remoteUse?.enabled === true))
           : (!shareManageProvider || shareManageProvider.remoteInvocationEnabled === true),
       })}
+      limitsDrafts={shareLimitsDrafts}
       onBack={backFromSharing}
     />
     </Suspense>
   ) : null;
+
+  const railLocalId = shareTarget?.kind === 'local' ? shareTarget.providerId : effectiveSelected?.id ?? '';
 
   const remoteHidden = (entry: OwnRemoteProvider) =>
     !entry.provider.suspended && remoteDisable.isHidden(entry.deviceId, entry.provider.id);
@@ -3747,6 +3802,31 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
   const taskShareNames = useProviderShareDisplayNames(receivedShares, t,
     can('shareReceived') && receivedShares.length > 0 && !hideProviderSelection);
   const taskDeviceNames = useMemo(() => new Map(controllableDevices.map(device => [device.deviceId, device.name] as const)), [controllableDevices]);
+
+  const unavailableReceived = selectedInvitation ?? selectedShare;
+  const unavailableShareName = selectedInvitation?.providerLabel
+    ?? (selectedShare ? taskShareNames.get(selectedShare.shareId) ?? selectedShare.providerLabel : null)
+    ?? selectedEngine?.name ?? selectedRemoteEngine?.engine.name
+    ?? (cindySigninActive || !effectiveSelected ? t('settings.providers.xd.title') : providerDisplayName(effectiveSelected, t));
+  const unavailableShareEngine = selectedEngine ?? selectedRemoteEngine?.engine ?? null;
+  const sharePane = shareTarget?.kind === 'selection' ? (
+    <ProviderShareUnavailablePane
+      received={unavailableReceived !== null}
+      name={unavailableShareName}
+      deviceName={selectedRemoteEngine?.deviceName}
+      icon={unavailableShareEngine
+        ? <PluginEngineIcon size={18} iconDataUrl={unavailableShareEngine.iconDataUrl} />
+        : unavailableReceived ? (
+          pluginEngineKeyFromProviderId(unavailableReceived.providerId)
+            ? <PluginEngineIcon size={18} iconDataUrl={pluginEngineProviderIconDataUrl({ providerId: unavailableReceived.providerId, name: unavailableReceived.providerLabel })} />
+            : hasProviderLogo(unavailableReceived.providerId)
+              ? <ProviderLogoMark providerId={unavailableReceived.providerId} size={18} />
+              : <span className="text-15 font-medium leading-none">{providerMonogram(unavailableReceived.providerLabel)}</span>
+        )
+          : cindySigninActive || !effectiveSelected ? <CindyMark size={18} /> : providerIcon(effectiveSelected, 18)}
+      onBack={backFromSharing}
+    />
+  ) : shareManagePage;
 
   const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
   const taskAccountProviderIds = useMemo(() => [
@@ -3858,15 +3938,12 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
       renderItem={(provider, index) => (
         <ListRow
           provider={provider}
-          selected={!hideProviderSelection && !otherDeviceSelected && !cindySigninActive && (effectiveSelected?.id === provider.id || localDuplicates.get(effectiveSelected?.id ?? '') === provider.id)}
+          selected={!hideProviderSelection && !otherDeviceSelected && !cindySigninActive && (railLocalId === provider.id || localDuplicates.get(railLocalId) === provider.id)}
           reconnectRequired={
             (provider.id === 'openai' && openaiReconnectRequired) ||
             provider.openAiAccount?.reconnectRequired === true
           }
-          onSelect={() => {
-            setFocusedModel(null);
-            selectProvider(provider.id);
-          }}
+          onSelect={() => selectFromRail(() => selectProvider(provider.id))}
           position={index + 1}
           total={sectionProviders.length}
           onMove={delta => moveProviderWithKeyboard(provider.id, delta, sectionProviders.map(item => item.id))}
@@ -3886,10 +3963,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     <OwnRemoteProviderRows
       entries={entries}
       selectedKey={hideProviderSelection ? null : selectedRemote?.key ?? null}
-      onSelect={key => {
-        setFocusedModel(null);
-        selectRemote(key);
-      }}
+      onSelect={key => selectFromRail(() => selectRemote(key))}
     />
   );
 
@@ -3897,10 +3971,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     <PluginEngineProviderRows
       engines={engines}
       selectedKey={hideProviderSelection ? null : selectedEngine?.key ?? null}
-      onSelect={key => {
-        setFocusedModel(null);
-        selectEngine(key);
-      }}
+      onSelect={key => selectFromRail(() => selectEngine(key))}
     />
   );
 
@@ -3908,10 +3979,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     <OwnRemotePluginEngineRows
       entries={entries}
       selectedKey={hideProviderSelection ? null : selectedRemoteEngine?.key ?? null}
-      onSelect={key => {
-        setFocusedModel(null);
-        selectEngine(key);
-      }}
+      onSelect={key => selectFromRail(() => selectEngine(key))}
     />
   );
 
@@ -3955,8 +4023,6 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     <SubscriptionPoolViewCache.Provider value={subscriptionPoolViews}>
     <div className="flex h-full min-h-0 flex-col gap-6 [container-type:inline-size]" onPointerDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}
       onKeyDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}>
-      {shareManagePage}
-      <Activity mode={shareManagePage ? 'hidden' : 'visible'}>
       <div className="shrink-0">
         <SettingsPageHeader
           title={t('settings.providers.title')}
@@ -4011,6 +4077,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                 aria-current={effectiveRouting ? 'true' : undefined}
                 onClick={() => {
                   setRailOpen(false);
+                  setShareTarget(null);
                   setOpenOnRouting(false);
                   onRoutingChange?.(true);
                 }}
@@ -4049,9 +4116,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
               {showCindySignin && (
                 <CindySigninRow
                   selected={!hideProviderSelection && cindySigninActive && !otherDeviceSelected}
-                  onSelect={() => {
-                    selectProvider(CINDY_SIGNIN_ID);
-                  }}
+                  onSelect={() => selectFromRail(() => selectProvider(CINDY_SIGNIN_ID))}
                 />
               )}
               {can('order') && (activeLocalProviders.length > 1 || sharedLocalProviders.length > 1) && (
@@ -4091,14 +4156,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                 hiddenShareIds={groupedShareIds}
                 invitations={receivedInvitations}
                 selectedInvitationId={hideProviderSelection ? null : selectedInvitation?.memberId ?? null}
-                onSelect={(shareId) => {
-                  setFocusedModel(null);
-                  selectShare(shareId);
-                }}
-                onSelectInvitation={(memberId) => {
-                  setFocusedModel(null);
-                  selectInvitation(memberId);
-                }}
+                onSelect={(shareId) => selectFromRail(() => selectShare(shareId))}
+                onSelectInvitation={(memberId) => selectFromRail(() => selectInvitation(memberId))}
               />}
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
               {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}
@@ -4152,7 +4211,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
               {t('ccAgent.common.loading')}
             </div>
           )}
-          <Activity mode={hideProviderSelection ? 'hidden' : 'visible'}>
+          {sharePane && <div className="flex min-h-0 min-w-0 flex-1 flex-col">{sharePane}</div>}
+          <Activity mode={hideProviderSelection || sharing ? 'hidden' : 'visible'}>
           <div
             key={
               selectedInvitation
@@ -4197,9 +4257,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                 pendingShareRequests={pendingShareRequests.filter((item) =>
                   item.hostDeviceId === selectedRemote.deviceId && item.share.providerId === selectedRemote.provider.id).length}
                 onManage={() => {
-                  setShareManageRemoteEngine(null);
-                  setShareManageRemote(selectedRemote);
-                  setShareManageProviderId(selectedRemote.provider.id);
+                  setShareTarget({ kind: 'remote', entry: selectedRemote });
                 }}
               />
             ) : selectedEngine ? (
@@ -4209,9 +4267,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                 remoteControlEnabled={remoteControlEnabled}
                 pendingShareRequests={pendingShareCounts.get(selectedEngine.providerId) ?? 0}
                 onManageShare={() => {
-                  setShareManageRemote(null);
-                  setShareManageRemoteEngine(null);
-                  setShareManageProviderId(selectedEngine.providerId);
+                  setShareTarget({ kind: 'local', providerId: selectedEngine.providerId });
                 }}
               />
             ) : selectedRemoteEngine ? (
@@ -4221,13 +4277,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                 pendingShareRequests={pendingShareRequests.filter((item) =>
                   item.hostDeviceId === selectedRemoteEngine.deviceId && item.share.providerId === selectedRemoteEngine.engine.providerId).length}
                 onManage={
-                  selectedRemoteEngine.engine.remoteUse?.shareSupported === true
-                    || ownedShares.get(selectedRemoteEngine.deviceId)?.has(selectedRemoteEngine.engine.providerId)
-                    ? () => {
-                        setShareManageRemote(null);
-                        setShareManageRemoteEngine(selectedRemoteEngine);
-                        setShareManageProviderId(selectedRemoteEngine.engine.providerId);
-                      }
+                  remoteEngineShareManageable(selectedRemoteEngine)
+                    ? () => setShareTarget({ kind: 'remote-engine', entry: selectedRemoteEngine })
                     : undefined
                 }
               />
@@ -4394,18 +4445,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                         }
                       />
                     )}
-                  {can('remoteAccess') && remoteControlEnabled !== null &&
-                    ((!effectiveSelected.suspended &&
-                    effectiveSelected.connected &&
-                    effectiveSelected.agents.length > 0 &&
-                    effectiveSelected.remoteInvocationEnabled !== undefined &&
-                    (supportsRemoteProviderInvocation(effectiveSelected.id) || target.kind === 'remote')) ||
-                    (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id)) ||
-                    (!supportsRemoteProviderInvocation(effectiveSelected.id) &&
-                      (effectiveSelected.remoteInvocationEnabled === true ||
-                        ownedShares.get(null)?.has(effectiveSelected.id) ||
-                        (pendingShareCounts.get(effectiveSelected.id) ?? 0) > 0 ||
-                        Boolean(providerGroups.groups[effectiveSelected.id])))) && (
+                  {remoteControlEnabled !== null && providerShareEntryAvailable(effectiveSelected) && (
                       <RemoteProviderAccessRow
                         key={effectiveSelected.id}
                         provider={effectiveSelected}
@@ -4413,9 +4453,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                         pendingShareRequests={pendingShareCounts.get(effectiveSelected.id) ?? 0}
                         onManageShare={() => {
                           setFocusedModel(null);
-                          setShareManageRemote(null);
-                          setShareManageRemoteEngine(null);
-                          setShareManageProviderId(effectiveSelected.id);
+                          setShareTarget({ kind: 'local', providerId: effectiveSelected.id });
                         }}
                         {...(effectiveSelected.subscriptionPoolAlias ? { poolName: providers.find(p => p.id === (effectiveSelected.subscriptionPoolTarget ?? 'openai'))?.name ?? 'OpenAI' } : {})}
                       />
@@ -4590,8 +4628,6 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
           </OpenSmartRoutingContext.Provider>
         </div>
       )}
-
-      </Activity>
 
       <WithdrawnModelsDialog
         review={withdrawnReview && withdrawnReview.dataOwnerId === dataOwnerId

@@ -130,6 +130,7 @@ import {
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
+import { collectSidebarNotificationIds } from './lib/sidebarNotificationIds';
 import { useSidebarProjectFocus } from './hooks/useSidebarProjectFocus';
 import {
   requestConversationSearch,
@@ -1341,13 +1342,6 @@ function ExpandedView({
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const urgentSet = useSessionAttentionUrgencySet();
-  const unreadScheduleSessionIds = useMemo(() => {
-    const next = new Set<string>();
-    for (const [sessionId, info] of [...scheduleSessionIndex, ...remoteScheduleIndex]) {
-      if (info.hasUnreadRun) next.add(sessionId);
-    }
-    return next;
-  }, [scheduleSessionIndex, remoteScheduleIndex]);
   const automationGroupingIndex = useMemo(
     () =>
       remoteScheduleIndex.size === 0
@@ -1355,11 +1349,16 @@ function ExpandedView({
         : new Map([...remoteScheduleIndex, ...scheduleSessionIndex]),
     [scheduleSessionIndex, remoteScheduleIndex],
   );
-  const sidebarNotifications = useMemo(() => {
-    const withOrcaLeads = mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention);
-    if (unreadScheduleSessionIds.size === 0 && !unreadPluginPageIds.length) return withOrcaLeads;
-    return new Set([...withOrcaLeads, ...unreadScheduleSessionIds, ...unreadPluginPageIds]);
-  }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, unreadPluginPageIds]);
+  const sidebarNotifications = useMemo(
+    () =>
+      collectSidebarNotificationIds({
+        notifications,
+        orcaLeadWorkerAttention,
+        scheduleIndexes: [scheduleSessionIndex, remoteScheduleIndex],
+        unreadPluginPageIds,
+      }),
+    [notifications, orcaLeadWorkerAttention, scheduleSessionIndex, remoteScheduleIndex, unreadPluginPageIds],
+  );
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
 
   const markAutomationSessionRunsRead = useStableCallback(
@@ -2634,7 +2633,7 @@ function ExpandedView({
         if (targetDeviceId) {
           clearSystemSessionAttention(id, 'passive', targetDeviceId);
         } else {
-          clearSystemSessionAttention(id);
+          clearSystemSessionAttention(id, 'passive', undefined, { dismissReadCompletions: true });
         }
       }
       if (target?.orcaRole === 'lead') {

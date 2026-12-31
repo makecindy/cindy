@@ -11,6 +11,7 @@ export interface SocketUplink {
   readonly delegationRequests?: DelegationRequest[];
   readonly udp?: { session: Uint8Array; key: Uint8Array; probe?: boolean } | null;
   readonly reconnectRequested?: boolean;
+  setDatagramGuard?(guard: (deviceId: string) => boolean): void;
   send(deviceId: string, data: Uint8Array): void;
   presence(enabled: boolean, capabilities: readonly string[], metadata?: import('@cindy/agent-net-protocol').DeviceMetadata): void;
   onDatagram(receive: (deviceId: string, data: Uint8Array) => void): void;
@@ -27,6 +28,7 @@ export interface SocketClient {
   readonly certificate: DeviceCertificate;
   readonly identity: { deviceId: string; signingKey: string; transportKey: string };
   readonly delegation?: Delegation;
+  proofNow?(): number;
   connect(options?: UplinkOptions): Promise<SocketUplink>;
   directory?(signal?: AbortSignal): Promise<DeviceView[]>;
   directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;

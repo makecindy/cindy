@@ -4,7 +4,6 @@ import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../maker-ipc/orcaSavedTeamsTools.js';
 import { getDesktopOrcaSavedTeamsService, supportsDesktopOrcaSavedTeamsTools } from '../maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { getActiveTeamByLead, listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
-import { feishuLaneIdentityOf } from '../hook-control/providerRouting.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -96,7 +95,6 @@ import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { executeTaskTags } from '../localDb/ipc/taskTags.js';
 import { getPluginMarketService } from '../plugin-market/service.js';
-import { preparePluginShare } from '../plugin-market/sharing.js';
 import { resolveHelperSurface } from './helperSurface.js';
 import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor.js';
 import { createProject } from './createProject.js';
@@ -150,11 +148,14 @@ import {
   type CindyGhostsHostDeps,
 } from './ghost.desktop.js';
 import { createGroupHistoryMcpServer } from './groupHistoryMcpServer.js';
+import { readGroupHistoryImage } from '../im/shared/groupHistoryImages.desktop.js';
 import {
   createImOutboundCallerAuthorizer,
   createImOutboundMcpServer,
+  IM_OUTBOUND_CAPABILITY,
 } from './imOutboundMcpServer.js';
-import { createDesktopImOutboundAdapter } from './imOutboundAdapters.js';
+import { feishuOutboundPlacementOf } from './feishuOutboundPlacementCore.js';
+import { createDesktopImOutboundAdapter } from './imOutboundAdapters.desktop.js';
 import { readDesktopPeerInbox } from '../peer-inbox/peerInbox.desktop.js';
 import { createPeerOutbound } from '../peer-inbox/peerInboxOutboundCore.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
@@ -1581,9 +1582,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         pluginMarket: {
           async lookup(id) {
             const item = await getPluginMarketService().detail(id, { usage: 'none' });
-            return item.pluginId === id && item.sourceType === 'server' ? item.scope : null;
+            return item.pluginId === id && item.sourceType === 'server' ? { scope: item.scope, name: item.name } : null;
           },
-          share: async id => (await preparePluginShare(id, { includeAttribution: false })).url,
         },
         withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
         authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
@@ -3156,6 +3156,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       name: 'cindy_group_history',
       instance: createGroupHistoryMcpServer({
         getSessionContext: () => resolveLiziMcpSessionContext(ctx),
+        readImage: readGroupHistoryImage,
       }),
     }),
   });
@@ -3319,11 +3320,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
   const peerOutbound = createPeerOutbound(readDesktopPeerInbox);
   gated.push({
     name: 'cindy_im',
-    capability: {
-      title: 'IM Messaging',
-      description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat) and Cindy messages to other people\'s Cindy: list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
-      source: 'builtin',
-    },
+    capability: IM_OUTBOUND_CAPABILITY,
     isEnabled: () => true,
     toClaudeSdkConfig: (ctx) => ({
       type: 'sdk',
@@ -3339,15 +3336,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           getSessionInstanceId: (sessionId) => getTaskActionSession(sessionId)?.instanceId,
           getInputState: getTaskActionInputState,
           readChannelScope: (context) => readChannelToolScope(context),
-          resolveFeishuPlacement(context) {
-            const scope = readChannelToolScope(context);
-            if (scope?.channel !== 'hook' || scope.hookSource !== 'feishu' || !scope.feishuPlacementRequestId || !scope.feishuPlacementChatId) return;
-            const identity = feishuLaneIdentityOf(scope.laneUserId);
-            if (identity) return {
-              appId: identity.appId, openId: identity.openId,
-              requestId: scope.feishuPlacementRequestId, chatId: scope.feishuPlacementChatId,
-            };
-          },
+          resolveFeishuPlacement: (context) => feishuOutboundPlacementOf(readChannelToolScope(context)),
           isSharedGuestTurnActive,
           isActiveInputAccountScoped,
           loadSessionRow: async (db, sessionId) =>

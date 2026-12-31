@@ -12,6 +12,8 @@ import { clearCodexAccountUltrafast, getCustomProvider, mergeDiscoveredModelsInt
 import type { GenericOAuthDeviceCodeProgress } from '../../../../desktop/src/main/maker-host/generic-oauth.js';
 import { beginProviderRouteMutation, getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../../../../desktop/src/main/maker-host/provider-route.js';
 import { subscriptionAccountKind, CLAUDE_ACCOUNT_RETIRED_REASON } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
+import { withPiGoogleAiUltra } from '../../../../desktop/src/main/maker-host/pi-google-ai-ultra-catalog.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../../desktop/src/shared/piGoogleAiUltra.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { requireHostWindowBinding } from '../../ipc/document-lifetime.js';
 import type { HostCodexCustomProviderHostChange, HostProviderAdmin } from '../provider-admin.js';
@@ -28,7 +30,7 @@ type Ports = {
   authority: HostTaskWriteAdmissionDeps;
   changed(): void;
 };
-type Start = { id: string; ownerId?: string; method?: LoginMethod };
+type Start = { id: string; ownerId?: string; method?: LoginMethod | 'local' };
 type Login = Start | { ticket: string; step: 'run' | 'observe' | 'ack' | 'commit' };
 type Logout = { id: string; owner?: HostIpcOwnerStamp; interrupt?: true };
 type Progress = GenericOAuthDeviceCodeProgress | { phase: 'browser-url'; url: string };
@@ -86,7 +88,7 @@ function pending(input: Start, origin: Wave4Scope, admit: () => void) {
 }
 
 function resolve(id: string) {
-  const provider = getActiveCatalog().providers.find(p => p.id === id) ?? deny();
+  const provider = withPiGoogleAiUltra(getActiveCatalog()).providers.find(p => p.id === id) ?? deny();
   if (isOrganizationManagedProvider(provider) || provider.auth.method !== 'oauth' ||
       (provider.auth.native && provider.source !== 'user') || !/^[a-z0-9_-]{1,100}$/.test(id)) deny();
   return provider;
@@ -104,6 +106,25 @@ async function authorize(ports: Ports, entry: Entry, check: () => void): Promise
   const open = (url: string) => present({ phase: 'browser-url', url });
   const device = (code: GenericOAuthDeviceCodeProgress) => present(code);
   if (method === 'device' && subscription !== 'xai') deny();
+  if (id === PI_GOOGLE_AI_ULTRA_PROVIDER) {
+    const ultra = config.piGoogleAiUltra;
+    signal.addEventListener('abort', ultra.cancelLogin, { once: true });
+    try {
+      let shown: Promise<void> | undefined;
+      const result = await ultra.login(() => current(check), url => {
+        shown = open(url);
+        void shown.catch(() => entry.stop.abort());
+      }, method === 'local' ? 'local' : 'browser', async () => { await shown; await beforeCommit(); check(); });
+      if (!result.ok) return { ok: false, reason: signal.aborted ? 'login_cancelled' : result.reason };
+      if (!current(check)) {
+        if (!result.rollbackCredentials?.()) throwIpcError('INTERNAL', 'Provider authorization rollback failed');
+        return { ok: false, reason: 'login_cancelled' };
+      }
+      await result.afterCommit?.();
+      return { ok: true };
+    } finally { signal.removeEventListener('abort', ultra.cancelLogin); }
+  }
+  if (method === 'local') deny();
   if (subscription === 'claude') return { ok: false, reason: CLAUDE_ACCOUNT_RETIRED_REASON };
   if (subscription === 'xai') {
     let shown: Promise<void> | undefined;
@@ -197,7 +218,8 @@ async function disconnect(ports: Ports, id: string, check: () => void) {
   const { config } = ports;
   const provider = resolve(id);
   check();
-  if (subscriptionAccountKind(id) === 'xai') config.grok.logoutGrok(id, check);
+  if (id === PI_GOOGLE_AI_ULTRA_PROVIDER) config.piGoogleAiUltra.logout();
+  else if (subscriptionAccountKind(id) === 'xai') config.grok.logoutGrok(id, check);
   else if (provider.auth.native === 'codex') await config.codexAccounts.logoutCodexAccount(id, check);
   else if (!config.oauth.logoutGenericOAuth(storedCustomProviderId(id), check)) deny();
 }
@@ -277,6 +299,7 @@ export function createProviderAuthorization(ports: Ports) {
                 clearSubscriptionCache(id, guard);
               }
               if (source.auth.native === 'codex' && current(guard)) await config.list({ migrate: false });
+              if (entry && id === PI_GOOGLE_AI_ULTRA_PROVIDER) await config.piGoogleAiUltra.refreshModels().catch(() => undefined);
               if (entry && current(guard)) await discover(config, source, guard).catch(() => undefined);
             }
           } finally {
@@ -302,6 +325,7 @@ export function createProviderAuthorization(ports: Ports) {
     if ('id' in input) {
       if (tickets.size >= 64 || pendingIds.has(input.id) || changing.has(input.id) ||
           (input.method === 'device' && !input.ownerId) ||
+          (input.method === 'local' && (!input.ownerId || input.id !== PI_GOOGLE_AI_ULTRA_PROVIDER)) ||
           (input.ownerId && (!/^[A-Za-z0-9._:-]{1,128}$/.test(input.ownerId) ||
             [...tickets.values()].some(e => e.input.ownerId === input.ownerId)))) deny();
       const revision = getProviderRouteCredentialRevision(input.id);
