@@ -717,3 +717,50 @@ test('Linux import preserves allowed profile, plugin-skill, and codex links, rew
   await assert.rejects(importLinuxProfileOnce(badSource, badTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
   assert.deepEqual(await fs.readdir(badTarget), []);
 });
+
+test('Linux import copies dialogue/workspace hard links as independent files and skips stale crashed Chromium singletons', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'cutover-linux-hardlinks-singleton-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = join(root, 'CindyGlobal');
+  const target = join(root, 'CindyHost', 'global');
+  const externalStore = join(root, 'pnpm-store');
+  await fs.mkdir(source, { recursive: true, mode: 0o700 });
+  await fs.mkdir(target, { recursive: true, mode: 0o700 });
+  await fs.mkdir(externalStore, { recursive: true, mode: 0o700 });
+
+  const storeFile = join(externalStore, 'dep.js');
+  await fs.writeFile(storeFile, 'export const v = 1;\n');
+  const dialogueDep = join(source, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'node_modules', 'dep', 'index.js');
+  await fs.mkdir(join(source, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'node_modules', 'dep'), { recursive: true });
+  await fs.link(storeFile, dialogueDep);
+
+  const deadChild = await promisify(execFile)(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
+  const deadPid = Number(deadChild.stdout.trim());
+  await fs.symlink(`crashed-host-${deadPid}`, join(source, 'SingletonLock'));
+  await fs.symlink('9876543210987654321', join(source, 'SingletonCookie'));
+  await fs.symlink(join(root, 'gone-tmp', 'SingletonSocket'), join(source, 'SingletonSocket'));
+  await fs.writeFile(join(source, 'settings.json'), '{"ok":true}\n');
+
+  const imported = await importLinuxProfileOnce(source, target, () => {});
+  imported.finish();
+
+  const copiedDep = join(target, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'node_modules', 'dep', 'index.js');
+  const copiedStat = await fs.lstat(copiedDep, { bigint: true });
+  assert.equal(copiedStat.nlink, 1n);
+  assert.notEqual(copiedStat.ino, (await fs.lstat(dialogueDep, { bigint: true })).ino);
+  await fs.writeFile(storeFile, 'mutated-after-import');
+  assert.equal(await fs.readFile(copiedDep, 'utf8'), 'export const v = 1;\n');
+  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+    await assert.rejects(fs.lstat(join(target, name)), { code: 'ENOENT' });
+  }
+
+  const liveSource = join(root, 'live-source');
+  const liveTarget = join(root, 'live-target');
+  await fs.mkdir(liveSource, { recursive: true, mode: 0o700 });
+  await fs.mkdir(liveTarget, { recursive: true, mode: 0o700 });
+  await fs.symlink(`live-host-${process.pid}`, join(liveSource, 'SingletonLock'));
+  await assert.rejects(importLinuxProfileOnce(liveSource, liveTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(await fs.readdir(liveTarget), []);
+});

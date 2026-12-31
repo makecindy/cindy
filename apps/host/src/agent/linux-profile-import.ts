@@ -20,6 +20,71 @@ const sourceTransient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCo
   'cindy-host-service.lock.db', 'dev-single-instance-lock', 'cindy-versions']);
 const marker = '.host-profile-import';
 
+export type ChromiumSingletonName = 'SingletonLock' | 'SingletonCookie' | 'SingletonSocket';
+
+function isChromiumSingletonName(name: string): name is ChromiumSingletonName {
+  return name === 'SingletonLock' || name === 'SingletonCookie' || name === 'SingletonSocket';
+}
+
+async function readLinuxBootStartNs(): Promise<bigint | null> {
+  if (process.platform !== 'linux') return null;
+  try {
+    const statText = await readFile('/proc/stat', 'utf8');
+    const match = /^btime (\d+)$/m.exec(statText);
+    return match ? BigInt(match[1]) * 1_000_000_000n : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultIsPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+export async function verifyStaleChromiumSingleton(
+  entryPath: string,
+  name: ChromiumSingletonName,
+  beforeStat: import('node:fs').BigIntStats,
+  options?: {
+    bootStartNs?: bigint | null;
+    isPidAlive?: (pid: number) => boolean;
+    readCmdline?: (pid: number) => Promise<string | null>;
+  },
+): Promise<void> {
+  if (!beforeStat.isSymbolicLink()) return refuse();
+  const beforeKey = physicalKey(beforeStat);
+  const beforeRevision = [beforeStat.dev, beforeStat.size, beforeStat.mtimeNs, beforeStat.ctimeNs].join('/');
+  const target = await readlink(entryPath);
+  if (!target || target.includes('\0')) return refuse();
+  if (name === 'SingletonLock') {
+    const match = /^[^/]+-([1-9]\d{0,9})$/.exec(target);
+    if (!match) return refuse();
+    const pid = Number(match[1]);
+    if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff) return refuse();
+    const alive = (options?.isPidAlive ?? defaultIsPidAlive)(pid);
+    if (alive) {
+      const bootStartNs = options?.bootStartNs !== undefined ? options.bootStartNs : await readLinuxBootStartNs();
+      if (bootStartNs === null || beforeStat.mtimeNs >= bootStartNs) return refuse();
+      const cmdline = await (options?.readCmdline
+        ? options.readCmdline(pid)
+        : readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => null));
+      if (cmdline === null || cmdline.includes(dirname(entryPath))) return refuse();
+    }
+  } else if (name === 'SingletonCookie') {
+    if (!/^\d{1,24}$/.test(target)) return refuse();
+  } else {
+    if (!isAbsolute(target) || target.split('/').includes('..') || basename(target) !== 'SingletonSocket') return refuse();
+    if (await maybeIdentity(target) !== null) return refuse();
+  }
+  const after = await identity(entryPath);
+  if (after.key !== beforeKey || after.revision !== beforeRevision) return refuse();
+}
+
 function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
 function inside(parent: string, child: string) {
   const part = relative(parent, child);
@@ -401,17 +466,29 @@ export async function snapshotLinuxImportEntry(
     } finally { await handle.close(); }
   } else if (before.stat.isFile()) {
     hash.update('file:');
+    const allowHardLink = Boolean(
+      destination && !sourceLogRoot && profileRoot && profileLinkKind(profileRoot, logicalPath) === 'recorded',
+    );
     const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let fileDigest: string;
     try {
       const pinned = await input.stat({ bigint: true });
-      if (!pinned.isFile() || pinned.nlink !== 1n || pinned.dev !== before.stat.dev || pinned.ino !== before.stat.ino) return refuse();
+      if (
+        !pinned.isFile() ||
+        pinned.nlink < 1n ||
+        (!allowHardLink && pinned.nlink !== 1n) ||
+        pinned.dev !== before.stat.dev ||
+        pinned.ino !== before.stat.ino
+      ) return refuse();
       const output = destination ? await open(destination, 'wx', 0o600) : undefined;
       try {
         const bytes = Buffer.allocUnsafe(256 * 1024);
+        let copiedBytes = 0n;
         for (;;) {
           const { bytesRead } = await input.read(bytes, 0, bytes.length, null);
           if (!bytesRead) break;
           check();
+          copiedBytes += BigInt(bytesRead);
           hash.update(bytes.subarray(0, bytesRead));
           let offset = 0;
           while (output && offset < bytesRead) {
@@ -420,13 +497,40 @@ export async function snapshotLinuxImportEntry(
             offset += written.bytesWritten;
           }
         }
+        if (copiedBytes !== pinned.size) return refuse();
         if (output) {
           if ((await output.stat({ bigint: true })).size !== pinned.size) return refuse();
           await output.chmod(Number(pinned.mode & 0o700n) | 0o600);
           await output.sync();
         }
       } finally { await output?.close(); }
+      fileDigest = hash.digest('hex');
+      if (allowHardLink && pinned.nlink > 1n) {
+        const pinnedAfter = await input.stat({ bigint: true });
+        if (
+          !pinnedAfter.isFile() ||
+          pinnedAfter.size !== pinned.size ||
+          pinnedAfter.mtimeNs !== pinned.mtimeNs ||
+          pinnedAfter.ctimeNs !== pinned.ctimeNs
+        ) return refuse();
+        const recheck = createHash('sha256').update('file:');
+        const verifyBuf = Buffer.allocUnsafe(256 * 1024);
+        let pos = 0;
+        let verifiedBytes = 0n;
+        for (;;) {
+          const { bytesRead } = await input.read(verifyBuf, 0, verifyBuf.length, pos);
+          if (!bytesRead) break;
+          check();
+          recheck.update(verifyBuf.subarray(0, bytesRead));
+          pos += bytesRead;
+          verifiedBytes += BigInt(bytesRead);
+        }
+        if (verifiedBytes !== pinned.size || recheck.digest('hex') !== fileDigest) return refuse();
+      }
     } finally { await input.close(); }
+    const after = await identity(source);
+    if (after.key !== before.key || after.revision !== before.revision) return refuse();
+    return fileDigest;
   } else if (before.stat.isSymbolicLink()) {
     if (managedLinks && await managedLinks.verify(source, before.stat) !== null) {
       const after = await identity(source);
@@ -644,6 +748,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
           const stat = await lstat(transientPath, { bigint: true });
           if (name === 'cindy-versions' && stat.isDirectory()) await verifySourceCustomVersionsDirectory(transientPath, check);
           else if (stat.isDirectory()) await snapshotEntry(transientPath, undefined, check);
+          else if (isChromiumSingletonName(name) && stat.isSymbolicLink()) await verifyStaleChromiumSingleton(transientPath, name, stat);
           else if (!stat.isFile() || stat.nlink !== 1n) return refuse();
           continue;
         }
