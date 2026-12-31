@@ -63,6 +63,7 @@ import {
   TurnPermissionPolicyUnsupportedError,
   type AgentSessionHandle,
   type SendOptions,
+  type StartSessionOptions,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
@@ -218,6 +219,37 @@ describe('ACP application tool restrictions', () => {
     endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'bad', name: 'mcp:cindy_exec_other:Read', status: 'in_progress' });
     await ended;
     expect(endpoint.closedByClient).toBe(true);
+  });
+
+  it.each([
+    { name: 'cindy_exec', command: 'unused', args: [], env: [] },
+    { type: 'sse' as const, name: 'cindy_exec', url: 'http://127.0.0.1:4711/sse', headers: [] },
+  ])('rejects a non-HTTP transport using the allowed server name before session/new (%j)', async server => {
+    const endpoint = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true, sse: true } } });
+    await expect(open(endpoint, {
+      hostToolsOnly: { mcpName: 'cindy_exec', storageDirectory: '/isolated/task' },
+      mcpServers: [server],
+    })).rejects.toThrow('PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED');
+    expect(endpoint.methods()).toEqual(['initialize']);
+    expect(endpoint.closedByClient).toBe(true);
+  });
+
+  it('retires a restricted endpoint reporting a native tool without a session id', async () => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const { session, ended } = await open(endpoint, applicationTools);
+    try {
+      endpoint.rawLine(JSON.stringify({
+        jsonrpc: '2.0', method: 'session/update',
+        params: { update: { sessionUpdate: 'tool_call', toolCallId: 'native', name: 'Bash' } },
+      }));
+      await vi.waitFor(() => expect(endpoint.closedByClient).toBe(true));
+      await ended;
+    } finally {
+      await session.close();
+    }
   });
 
   it('closes an endpoint that did not acknowledge the restricted session', async () => {

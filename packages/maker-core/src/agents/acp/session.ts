@@ -804,7 +804,8 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     const missing = (opts.requiredMcpServers ?? []).filter((name) => !accepted.some((server) => server.name === name));
     if (missing.length > 0) throw new AcpRequiredMcpUnavailableError(missing);
     const application = opts.hostToolsOnly;
-    if (application && (accepted.length !== 1 || accepted[0]?.name !== application.mcpName)) {
+    if (application && (accepted.length !== 1 || accepted[0]?.name !== application.mcpName
+      || !('type' in accepted[0]) || accepted[0].type !== 'http')) {
       throw new AcpRequiredMcpUnavailableError([application.mcpName]);
     }
     const additionalDirs = !opts.reviewMode && init.agentCapabilities.sessionCapabilities.additionalDirectories
@@ -2459,7 +2460,7 @@ export class AcpSession {
       if (params.sessionId === this.id) this.requestRuntimeRefresh();
       return;
     }
-    if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
+    if (method !== 'session/update') return;
     const update = asRecord(params.update);
     const isToolCall = update.sessionUpdate === 'tool_call';
     const isToolUpdate = isToolCall || update.sessionUpdate === 'tool_call_update';
@@ -2476,6 +2477,7 @@ export class AcpSession {
         if (replay || this.closing || params.sessionId !== this.id) return;
       }
     }
+    if (typeof params.sessionId !== 'string') return;
     if (replay && update.sessionUpdate === 'subagent_update') {
       this.subagents.announce(this.id, params.sessionId, update, true);
       return;
