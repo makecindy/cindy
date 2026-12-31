@@ -246,6 +246,20 @@ describe('pastedTableToMarkdown', () => {
     );
   });
 
+  it('does not treat print-only stylesheet rules as hidden screen content', () => {
+    const html = [
+      '<style>@media print { .screen-cell { display: none; } } td { border: 1px solid #ccc; }</style>',
+      '<table>',
+      '<tr><th>Col A</th><th>Col B</th></tr>',
+      '<tr><td class="screen-cell">Visible</td><td>Ok</td></tr>',
+      '</table>',
+    ].join('');
+
+    expect(pastedTableToMarkdown(html)).toBe(
+      ['| Col A | Col B |', '| --- | --- |', '| Visible | Ok |'].join('\n'),
+    );
+  });
+
   it('does not execute scripts or attach parsed HTML to the active document', () => {
     const markerKey = '__cindyTablePasteScriptExecuted__';
     const win = window as unknown as Record<string, unknown>;
@@ -286,6 +300,16 @@ describe('pastedTableToMarkdown', () => {
     ['table containing standalone svg', '<table><tr><th>Icon</th><th>Label</th></tr><tr><td><svg><rect width="8" height="8"></rect></svg></td><td>Done</td></tr></table>', ''],
     ['table containing canvas', '<table><tr><th>Chart</th><th>Label</th></tr><tr><td><canvas></canvas></td><td>Trend</td></tr></table>', ''],
     ['table containing preformatted code', '<table><tr><th>Lang</th><th>Snippet</th></tr><tr><td>Py</td><td><pre>print("a  b")</pre></td></tr></table>', ''],
+    ['table cell with hidden attribute child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span hidden>extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell with display none child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="display: none">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell with visibility hidden child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="visibility: hidden !important">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell with opacity zero child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="opacity: 0">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell with zero font-size child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="font-size: 0px">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via stylesheet rule', '<style>.is-hidden { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="is-hidden">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['hidden table row', '<table><tr><th>Item</th><th>Qty</th></tr><tr hidden><td>Apple</td><td>3</td></tr><tr><td>Pear</td><td>5</td></tr></table>', 'Item\tQty\nPear\t5'],
+    ['hidden table cell', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td style="display:none">Apple</td><td>3</td></tr></table>', 'Item\tQty\n3'],
+    ['hidden table element', '<table style="visibility:hidden"><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['hidden wrapper ancestor around table', '<div hidden><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td>3</td></tr></table></div>', 'Item\tQty\nApple\t3'],
     ['table with non-empty caption', '<table><caption>Title</caption><tr><td>A</td><td>B</td></tr></table>', ''],
     ['single cell 1x1', '<table><tr><td>Only</td></tr></table>', 'Only'],
     ['single merged cell', '<table><tr><td colspan="2">Only merged</td></tr></table>', 'Only merged'],

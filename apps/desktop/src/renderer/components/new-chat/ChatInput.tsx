@@ -441,6 +441,7 @@ import {
 import { createComposerFrameScheduler } from './composerFrameScheduler';
 import {
   serializeEditorContent,
+  serializeComposerDocumentPrefix,
   serializeEditorSlice,
   transformComposerCopiedSlice,
   type SerializedComposerContent,
@@ -2283,7 +2284,12 @@ export function ChatInput({
         }
 
         const markdownTable =
-          html && !isOwnSignedChips && !isSelectionInListOrCodeBlock(view)
+          html &&
+          !isOwnSignedChips &&
+          !isSelectionInListOrCodeBlock(
+            view,
+            serializeComposerDocumentPrefix(view.state.doc, view.state.selection.from),
+          )
             ? pastedTableToMarkdown(html, text)
             : null;
         if (markdownTable) {

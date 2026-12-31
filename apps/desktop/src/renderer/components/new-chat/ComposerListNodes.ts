@@ -62,15 +62,23 @@ function scanFenceState(text: string, initialFence: FenceState | null): FenceSta
   return fence;
 }
 
+function paragraphFenceText(paragraph: PMNode, to = paragraph.content.size): string {
+  return paragraph.textBetween(0, to, '\n', (node) => {
+    if (node.type.name === 'hardBreak') return '\n';
+    if (node.type.name === 'pastedTextChip') return String(node.attrs.text ?? '');
+    return ' ';
+  });
+}
+
 function paragraphOffsetIsInsideFence(paragraph: PMNode, offset: number): boolean {
-  return scanFenceState(paragraph.textBetween(0, offset, '\n', '\n'), null) !== null;
+  return scanFenceState(paragraphFenceText(paragraph, offset), null) !== null;
 }
 
 function documentFenceStateBefore(doc: PMNode, position: number): FenceState | null {
   let fence: FenceState | null = null;
   doc.forEach((node, nodeOffset) => {
     if (nodeOffset >= position || node.type.name !== 'paragraph') return;
-    fence = scanFenceState(node.textBetween(0, node.content.size, '\n', '\n'), fence);
+    fence = scanFenceState(paragraphFenceText(node), fence);
   });
   return fence;
 }
@@ -652,15 +660,19 @@ function hasListItemAncestor($pos: EditorState['selection']['$from']): boolean {
   return false;
 }
 
-export function isSelectionInListOrCodeBlock(view: EditorView): boolean {
+export function isSelectionInListOrCodeBlock(
+  view: EditorView,
+  serializedPrefix?: string,
+): boolean {
   const { state } = view;
   const { $from, $to } = state.selection;
   if (hasListItemAncestor($from) || hasListItemAncestor($to)) return true;
   if ($from.parent.type.spec.code || $to.parent.type.spec.code) return true;
+  if (serializedPrefix !== undefined) {
+    return scanFenceState(serializedPrefix, null) !== null;
+  }
   if ($from.depth === 1 && $from.parent.type.name === 'paragraph') {
-    const prefix = $from.parent.textBetween(0, $from.parentOffset, '\n', (node) =>
-      node.type.name === 'hardBreak' ? '\n' : ' ',
-    );
+    const prefix = paragraphFenceText($from.parent, $from.parentOffset);
     if (scanFenceState(prefix, documentFenceStateBefore(state.doc, $from.before(1))) !== null) {
       return true;
     }

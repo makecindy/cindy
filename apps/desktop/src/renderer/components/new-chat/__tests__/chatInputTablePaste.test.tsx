@@ -607,6 +607,91 @@ describe('ChatInput table paste integration', () => {
       text: prePlainText,
     });
     expect(serializeEditorContent(h.editor!).text).toBe(prePlainText);
+
+    await act(async () => {
+      h.editor!.commands.clearContent();
+    });
+    const hiddenCellHtml =
+      '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span hidden>extra</span>3</td></tr></table>';
+    await dispatchPaste(h.editor!, {
+      html: hiddenCellHtml,
+      text: SAMPLE_TABLE_TSV,
+    });
+    expect(serializeEditorContent(h.editor!).text).toBe(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('extra');
+  });
+
+  it('respects unclosed and closed code fences inside folded pastedTextChip nodes', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    const openFenceText = '```ts\nconst x = 1;';
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'pastedTextChip',
+                attrs: { text: openFenceText, display: 'Pasted (2)' },
+              },
+              { type: 'hardBreak' },
+            ],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(3);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toBe(`${openFenceText}\n${SAMPLE_TABLE_TSV}`);
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'pastedTextChip',
+                attrs: { text: openFenceText, display: 'Pasted (2)' },
+              },
+            ],
+          },
+          { type: 'paragraph', content: [] },
+        ],
+      });
+      h.editor!.commands.setTextSelection(4);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toBe(`${openFenceText}\n${SAMPLE_TABLE_TSV}`);
+
+    const closedFenceText = '```ts\nconst x = 1;\n```';
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'pastedTextChip',
+                attrs: { text: closedFenceText, display: 'Pasted (3)' },
+              },
+            ],
+          },
+          { type: 'paragraph', content: [] },
+        ],
+      });
+      h.editor!.commands.setTextSelection(4);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toBe(
+      `${closedFenceText}\n\n${SAMPLE_TABLE_MD}`,
+    );
   });
 
   it('breaks out of an indented blank line before inserting a table header', async () => {

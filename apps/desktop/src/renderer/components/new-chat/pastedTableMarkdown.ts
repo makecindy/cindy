@@ -152,6 +152,96 @@ function extractTableCellText(cell: Element): string {
   return escapeMarkdownTableCell(normalizeCellWhitespace(parts.join('')));
 }
 
+function isHidingStyleDeclaration(declarationBlock: string): boolean {
+  const cleaned = declarationBlock.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const part of cleaned.split(';')) {
+    const colonIndex = part.indexOf(':');
+    if (colonIndex === -1) continue;
+    const prop = part.slice(0, colonIndex).trim().toLowerCase();
+    const value = part
+      .slice(colonIndex + 1)
+      .replace(/!important\s*$/i, '')
+      .trim()
+      .toLowerCase();
+    if (!value) continue;
+    if (prop === 'display' && value === 'none') return true;
+    if (prop === 'visibility' && (value === 'hidden' || value === 'collapse')) return true;
+    if (prop === 'opacity' && /^0+(?:\.0+)?%?$/.test(value)) return true;
+    if (
+      prop === 'font-size' &&
+      /^0+(?:\.0+)?(?:px|em|rem|pt|pc|in|cm|mm|ex|ch|vw|vh|vmin|vmax|%)?$/.test(value)
+    ) {
+      return true;
+    }
+    if (prop === 'content-visibility' && value === 'hidden') return true;
+    if (
+      prop === 'clip' &&
+      /^rect\(\s*0+(?:\.0+)?[a-z%]*\s*,?\s*0+(?:\.0+)?[a-z%]*\s*,?\s*0+(?:\.0+)?[a-z%]*\s*,?\s*0+(?:\.0+)?[a-z%]*\s*\)$/.test(
+        value,
+      )
+    ) {
+      return true;
+    }
+    if (prop === 'clip-path' && /^inset\(\s*(?:50|100)%\s*\)$/.test(value)) return true;
+  }
+  return false;
+}
+
+function collectHiddenSelectorsFromStyles(doc: Document): string[] {
+  const selectors: string[] = [];
+  for (const styleEl of Array.from(doc.querySelectorAll('style'))) {
+    const css = (styleEl.textContent ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+    let index = 0;
+    while (index < css.length) {
+      const open = css.indexOf('{', index);
+      if (open === -1) break;
+      const rawHeader = css.slice(index, open).trim();
+      const lastSemi = rawHeader.lastIndexOf(';');
+      const header = (lastSemi === -1 ? rawHeader : rawHeader.slice(lastSemi + 1)).trim();
+      let depth = 1;
+      let cursor = open + 1;
+      while (cursor < css.length && depth > 0) {
+        if (css[cursor] === '{') depth += 1;
+        else if (css[cursor] === '}') depth -= 1;
+        cursor += 1;
+      }
+      const body = css.slice(open + 1, cursor - 1);
+      index = cursor;
+      if (!header || header.startsWith('@') || !isHidingStyleDeclaration(body)) continue;
+      for (const selector of header.split(',')) {
+        const trimmed = selector.trim();
+        if (trimmed) selectors.push(trimmed);
+      }
+    }
+  }
+  return selectors;
+}
+
+function isHiddenElement(element: Element, hiddenSelectors: readonly string[]): boolean {
+  if (element.hasAttribute('hidden')) return true;
+  const styleAttr = element.getAttribute('style');
+  if (styleAttr && isHidingStyleDeclaration(styleAttr)) return true;
+  for (const selector of hiddenSelectors) {
+    try {
+      if (element.matches(selector)) return true;
+    } catch {
+    }
+  }
+  return false;
+}
+
+function hasHiddenTableContent(doc: Document, table: Element): boolean {
+  const hiddenSelectors = collectHiddenSelectorsFromStyles(doc);
+  for (let current: Element | null = table; current; current = current.parentElement) {
+    if (isHiddenElement(current, hiddenSelectors)) return true;
+  }
+  for (const descendant of Array.from(table.querySelectorAll('*'))) {
+    if (IGNORED_TAGS.has(descendant.tagName.toUpperCase())) continue;
+    if (isHiddenElement(descendant, hiddenSelectors)) return true;
+  }
+  return false;
+}
+
 function hasDisallowedTableDescendant(table: Element): boolean {
   if (table.querySelector(DISALLOWED_TABLE_DESCENDANT_SELECTOR) !== null) return true;
   for (const svg of Array.from(table.querySelectorAll('svg'))) {
@@ -252,6 +342,7 @@ export function pastedTableToMarkdown(html: string, _plainText?: string): string
   const table = tables[0];
   const role = table.getAttribute('role')?.trim().toLowerCase();
   if (role === 'presentation' || role === 'none') return null;
+  if (hasHiddenTableContent(doc, table)) return null;
   if (hasDisallowedTableDescendant(table)) return null;
 
   for (const caption of Array.from(table.querySelectorAll('caption'))) {
