@@ -49,7 +49,9 @@ import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
 import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { inspectUpdateChannelSettings } from './updateChannelStore.js';
-import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
+import {
+  createProfileStartupDiagnostics, keepStartupRecord, startupRecordFile, type StartupDiagnostic,
+} from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
 import { desktopCredentialKey } from './desktopCredentialKey.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
@@ -280,7 +282,12 @@ async function startDesktop(): Promise<void> {
     packaged: app.isPackaged, customInstance: !!instanceConfig, platform: process.platform,
     region: CURRENT_CINDY_REGION, env: process.env, argv: process.argv,
   });
-  const profileDiagnostics = createProfileStartupDiagnostics(line => { stderr.write(line); });
+  const startupRecord = app.isPackaged && !instanceConfig
+    ? startupRecordFile(app.getPath('appData'), CURRENT_CINDY_REGION) : null;
+  const profileDiagnostics = createProfileStartupDiagnostics(line => {
+    stderr.write(line);
+    if (startupRecord) keepStartupRecord(startupRecord, line);
+  });
   const handover = profileDiagnostics('handover', 'discovery', 'linux-target');
   const findService = (diagnostic: StartupDiagnostic) => defaultDesktop
     ? installedService(process.platform, CURRENT_CINDY_REGION, undefined, diagnostic) : null;
