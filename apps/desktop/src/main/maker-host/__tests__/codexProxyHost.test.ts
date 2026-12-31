@@ -12707,6 +12707,7 @@ describe('Codex HTTP 429 budget responses', () => {
       const rewrite = proxy.rewriteErrorResponse({ reqId: 1, method: 'POST', url: '/v1/responses', upstreamBase: upstream,
         status: 429, requestHeaders: headers, responseHeaders: { 'content-type': 'application/json' }, requestBody: Buffer.alloc(0) });
       const cases: Array<{ now: number; message: string; seconds?: unknown; absolute?: number; expected?: number }> = [
+        { now: now - 5_000, message: 'Try again at 7:50 PM.', seconds: 25, expected: (now + 20_000) / 1000 },
         { now, message: 'Try again at 7:50 PM.', seconds: 25, expected: (now + 25_000) / 1000 },
         { now, message: 'Try again at 7:50 PM.', seconds: 0 },
         { now, message: 'Try again at 7:50 PM.' },

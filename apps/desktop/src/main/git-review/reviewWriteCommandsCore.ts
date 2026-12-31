@@ -81,6 +81,9 @@ function mapWriteError(err: unknown): never {
     if (err instanceof GitReviewStageError && err.kind === 'stale') {
       throwIpcError('STALE_DIFF', message);
     }
+    if (err instanceof GitReviewCommitError && err.kind === 'commit-failed') {
+      throwIpcError('COMMIT_FAILED', message);
+    }
     if (err instanceof GitReviewPushError && err.kind === 'lease-expired') {
       throwIpcError('PUSH_LEASE_EXPIRED', message);
     }
@@ -96,7 +99,7 @@ function mapWriteError(err: unknown): never {
 function isForwardableReviewIpcError(err: unknown): err is Error {
   return (
     err instanceof Error &&
-    /\[(INVALID_PARAMS|PRECONDITION_FAILED|STALE_DIFF|PUSH_LEASE_EXPIRED|PUSH_NO_REMOTE|SESSION_RUNNING|SSH_[A-Z_]+)\]/.test(
+    /\[(INVALID_PARAMS|PRECONDITION_FAILED|STALE_DIFF|COMMIT_FAILED|PUSH_LEASE_EXPIRED|PUSH_NO_REMOTE|SESSION_RUNNING|SSH_[A-Z_]+)\]/.test(
       err.message,
     )
   );

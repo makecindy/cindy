@@ -21,6 +21,7 @@ import {
 import { BOT_PROJECT_GITIGNORE, ensureTeammateProjectIgnored, isTeammateProjectIgnoreReady } from './botProjectGitignore.js';
 import { setBotProjectSkillsDir } from './botSkillStore.js';
 import { TEAMMATE_TEMPLATE_VERSION, applyTeammateTemplate, type ReadPreviousTemplate } from './botProjectTemplate.js';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 import type { ProjectScheduleConfig } from '../scheduler-host/project-automation-loader.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import type { BotProjectRepositoryStatus } from '../../shared/botProjectMode.js';
@@ -212,7 +213,8 @@ export async function moveTeammateMemoryIntoProject(input: {
   const receipt = path.join(botProfileDir(input.ownerRoot, input.botId), TEAMMATE_MEMORY_MOVE_RECEIPT_FILE);
   if (await fs.lstat(receipt).then(() => true, () => false)) return null;
   const target = unlinkedTeammateProjectMemoryDir(input.workspace);
-  const copied = await copyMemoryRecords(await legacyTeammateProjectMemoryDir(input.ownerRoot, input.workspace), target, input.assertWritable);
+  const copied = await trackManualTeammateWrite({ botId: input.botId, workspace: input.workspace }, async () =>
+    copyMemoryRecords(await legacyTeammateProjectMemoryDir(input.ownerRoot, input.workspace), target, input.assertWritable));
   input.assertWritable?.();
   await fs.mkdir(target, { recursive: true });
   input.assertWritable?.();
@@ -416,7 +418,8 @@ export async function prepareBotProjectWorkspace(
   const ignore = await ensureTeammateProjectIgnored({ botId: input.botId, workspace, assertWritable });
   const moved = await moveTeammateMemoryIntoProject({ botId: input.botId, ownerRoot: input.ownerRoot, workspace, assertWritable });
   const alreadyUpgraded = await hasTeammateUpgraded(input.ownerRoot, input.botId);
-  const v1Copied = alreadyUpgraded ? 0 : await copyMemoryRecords(botProfileMemoryDir(input.ownerRoot, input.botId), teammateProjectMemoryDir(workspace), assertWritable);
+  const v1Copied = alreadyUpgraded ? 0 : await trackManualTeammateWrite({ botId: input.botId, workspace }, () =>
+    copyMemoryRecords(botProfileMemoryDir(input.ownerRoot, input.botId), teammateProjectMemoryDir(workspace), assertWritable));
   const memoriesCopied = (moved ?? 0) + v1Copied;
   const skills = alreadyUpgraded
     ? { copied: 0, targetDir: path.join(workspace, '.agents', 'skills'), skippedLinks: [] }

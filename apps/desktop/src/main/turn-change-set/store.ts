@@ -32,6 +32,7 @@ import type { FileDiff } from '../../shared/gitReviewWire.js';
 import { parseGitDiffs } from '../git-review/diffParser.js';
 import { GitRunError, runGit, withGitReviewDispatchCheck, checkGitReviewDispatch } from '../git-review/gitRunner.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { userDataPath } from '../userDataPath.js';
 import { createLogger } from '../logger.js';
 import { detectSensitivePath } from '../security/sensitivePath.js';
@@ -1465,14 +1466,21 @@ async function applyRecordedPatch(
 ): Promise<void> {
   const directed = directionalPatch(value, revert);
   const extraEnv = gitApplyExtraEnv(value.cwd);
+  const targetPaths = value.files.flatMap((file) => [
+    path.resolve(value.cwd, ...file.path.split('/')),
+    ...(file.oldPath ? [path.resolve(value.cwd, ...file.oldPath.split('/'))] : []),
+  ]);
   try {
-    await runGit(patchApplyArgs(directed.useReverseFlag, false), {
-      cwd: value.cwd,
-      stdin: directed.patch,
-      timeoutMs: 30_000,
-      extraEnv,
-      settleAfterExit: true,
-    });
+    await trackManualTeammateWrite(
+      { paths: targetPaths.length > 0 ? targetPaths : [value.cwd] },
+      () => runGit(patchApplyArgs(directed.useReverseFlag, false), {
+        cwd: value.cwd,
+        stdin: directed.patch,
+        timeoutMs: 30_000,
+        extraEnv,
+        settleAfterExit: true,
+      }),
+    );
   } catch (error) {
     if (isGitMissingError(error)) {
       throw new TurnChangeSetActionError(

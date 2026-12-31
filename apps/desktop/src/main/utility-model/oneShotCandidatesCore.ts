@@ -33,6 +33,7 @@ import { withProviderAppAttribution } from '../maker-host/provider-app-attributi
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { parseAuxiliaryModelRef, type ParsedAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
+import { CodexAccountReadDeferred, isAccountServiceUnreachable } from '../subscription-accounts/accountServiceError.js';
 import { requestUtilityTextWithinTimeout } from './utilityTextTimeout.js';
 import {
   isRemoteUtilityRoute,
@@ -989,7 +990,8 @@ async function requestDefaultUtilityText(
     reportAuxiliaryChainOutcome?.(
       result.ok || predictionAnswered
         ? 'success'
-        : result.attempts.some((attempt) => attempt.status === 'failed') ? 'failed' : 'no_candidate',
+        : result.attempts.some((attempt) => attempt.status === 'failed' || attempt.reason === 'auth_probe_failed')
+          ? 'failed' : 'no_candidate',
     );
     return result;
   };
@@ -1568,8 +1570,12 @@ async function requestBuiltinProviderText(
           } else {
             creds = await (input.provider.id === 'openai' ? getChatgptBridgeAuth() : getChatgptBridgeAuth(input.provider.id));
           }
-        } catch {
-          return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+        } catch (error) {
+          const temporary = error instanceof CodexAccountReadDeferred || isAccountServiceUnreachable(error);
+          return {
+            ok: false, reason: 'no_candidate',
+            attempts: [skippedAttempt(profile, temporary ? 'auth_probe_failed' : 'not_authenticated')],
+          };
         }
         if (signal.aborted) return cancelledUtilityTextResult(profile);
         if (!creds.accountId) {
@@ -2468,8 +2474,13 @@ function responseStructure(wire: ProviderWire, raw: string): unknown {
   return terminal;
 }
 
+function isSseResponse(raw: string): boolean {
+  const trimmed = raw.trimStart();
+  return trimmed.startsWith('data:') || trimmed.startsWith('event:') || trimmed.startsWith(':');
+}
+
 function wireResponseText(wire: ProviderWire, raw: string): string {
-  if (raw.trimStart().startsWith('data:') || raw.trimStart().startsWith('event:')) {
+  if (isSseResponse(raw)) {
     const streamed = streamTextResult(raw);
     if (streamed) return streamed.trim();
   }
@@ -2715,7 +2726,7 @@ function parseCodexResponseText(raw: string): string {
 }
 
 function parseAnthropicResponseText(raw: string): string {
-  if (raw.trimStart().startsWith('data:') || raw.includes('\nevent:')) return streamTextResult(raw).trim();
+  if (isSseResponse(raw) || raw.includes('\nevent:')) return streamTextResult(raw).trim();
   try {
     const json = JSON.parse(raw) as { content?: Array<{ type?: string; text?: unknown }> };
     return (json.content ?? [])

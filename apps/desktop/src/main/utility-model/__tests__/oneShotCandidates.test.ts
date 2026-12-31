@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPromptRecommendationCore } from '../../maker-ipc/promptRecommendationCore.js';
 import { generatePromptPredictionCore } from '../../maker-ipc/promptPredictionCore.js';
+import { AccountServiceUnreachableError, CodexAccountReadDeferred } from '../../subscription-accounts/accountServiceError.js';
 
 let predictionRow: Record<string, unknown>;
 vi.mock('../../localDb/client/current.js', () => ({
@@ -56,7 +57,7 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
 }));
 vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
-  return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };
+  return { getDesktopAuxiliaryRoutingCatalog: () => projectedCatalog() ?? getActiveCatalog() };
 });
 vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaReadyForSession: localReady }));
 
@@ -631,6 +632,77 @@ describe('utility one-shot candidates', () => {
       auth.mockResolvedValue({ authenticated: true });
       expect((await run()).ok).toBe(true);
       expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
+    });
+
+    describe('OpenAI subscription account preparation', () => {
+      const run = () => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId: 'chat' });
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        chainState.refs = ['cat:pool-a:codex:gpt-5.5'];
+        projectedCatalog.mockReturnValue({ providers: [{
+          id: 'pool-a', name: 'Subscription', source: 'builtin', subscriptionPool: 'openai',
+          agents: ['codex'], auth: { method: 'oauth' },
+          routing: { codex: { upstream: 'https://chatgpt.example/api/v1', authStrategy: 'oauth-passthrough' } },
+          models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 272_000 }] },
+        }] } as never);
+      });
+
+      afterEach(() => { acquireAccount.mockReset().mockResolvedValue(null); });
+
+      it.each([
+        ['deferred read', () => new CodexAccountReadDeferred(undefined)],
+        ['unreachable service', () => new AccountServiceUnreachableError('fixture')],
+      ] as const)('debounces a temporary %s and recovers', async (_name, failure) => {
+        acquireAccount.mockImplementation(async () => { throw failure(); });
+        for (let n = 1; n <= 5; n++) {
+          expect(await run()).toMatchObject({ ok: false, attempts: [{ status: 'skipped', reason: 'auth_probe_failed' }] });
+          expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason: 'auth_probe_failed', failureCount: n });
+          expect(getAuxiliaryModelHealthSnapshot('chat').map(row => row.status)).toEqual(n < 3 ? [] : [n === 5 ? 'isolated' : 'warning']);
+        }
+        await run();
+        expect(acquireAccount).toHaveBeenCalledTimes(5);
+        expect(fetchMock).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(60_001);
+        acquireAccount.mockReset().mockResolvedValue(null);
+        readCodexDispatchAuth.mockResolvedValue({ accessToken: 'test-token', accountId: 'pool-account', canDispatch: () => true });
+        fetchMock.mockResolvedValueOnce({ ok: true, text: async () => 'data: {"type":"response.output_text.delta","delta":"Title"}\ndata: [DONE]\n' } as never);
+        expect((await run()).ok).toBe(true);
+        expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
+      });
+
+      it.each([
+        ['temporary', () => new CodexAccountReadDeferred(undefined), 'failed'],
+        ['login required', () => new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'), 'no_candidate'],
+      ] as const)('classifies a %s account failure for the chain health', async (_name, failure, outcome) => {
+        acquireAccount.mockImplementation(async () => { throw failure(); });
+        const tracker = createAuxiliaryModelHealthTracker({
+          evaluate: () => [{ ref: chainState.refs[0], label: 'GPT-5.5', issue: 'no_credential' }],
+          notify: vi.fn(), now: Date.now, ownerKey: () => ownerState.key,
+        });
+        const report = vi.fn(tracker.reportChainOutcome);
+        setAuxiliaryChainOutcomeListener(report);
+        try {
+          await run();
+          expect(report.mock.calls).toEqual([[outcome]]);
+          expect(tracker.get()).toMatchObject(outcome === 'failed' ? { status: 'ok' } : { status: 'unavailable', kind: 'config' });
+          if (outcome !== 'failed') return;
+          await run();
+          expect(tracker.get()).toEqual({ status: 'ok' });
+          await run();
+          expect(tracker.get()).toMatchObject({ status: 'unavailable', kind: 'runtime' });
+        } finally {
+          setAuxiliaryChainOutcomeListener(null);
+        }
+      });
+
+      it('still pauses immediately when the account requires login', async () => {
+        acquireAccount.mockRejectedValue(new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'));
+        expect(await run()).toMatchObject({ ok: false, attempts: [{ status: 'skipped', reason: 'not_authenticated' }] });
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason: 'not_authenticated', status: 'isolated', failureCount: 0 });
+        await run();
+        expect(acquireAccount).toHaveBeenCalledOnce();
+      });
     });
 
     it.each(['auto', 'custom'] as const)('keeps %s fallback success silent when the preferred auth probe fails', async source => {
@@ -5898,7 +5970,7 @@ describe('utility one-shot candidates', () => {
       });
     });
 
-    const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
+    const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy4-flash', 'qwen/qwen3.8-flash'];
     function predictionCore(source: string) {
       predictionRow = {
         source, agentKind: 'codex', status: 'active', workingDir: source === 'bot' ? null : 'C:\\work',
@@ -7004,6 +7076,185 @@ describe('utility one-shot candidates', () => {
           route: expect.objectContaining({ providerId: 'custom-chat', model: 'metered-model', source: 'decisions' }),
         },
       ]);
+    });
+  });
+
+  describe('SSE keepalive comment streams', () => {
+    const sseResponse = (raw: string) =>
+      new Response(raw, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+
+    const setupWireProvider = (
+      agentKind: 'codex' | 'claude-code',
+      wireProtocol: 'openai-chat' | 'openai-responses' | 'anthropic-messages',
+    ) => {
+      const provider = buildUserProvider({
+        id: `sse-${wireProtocol}`,
+        name: `SSE ${wireProtocol}`,
+        runtimes: {
+          [agentKind]: {
+            baseUrl: 'https://openrouter.example/v1',
+            wireProtocol,
+            models: [{ id: 'stream-model', name: 'Stream Model', contextWindow: 100_000, reasoning: false }],
+          },
+        },
+      });
+      activeCatalog.mockReturnValue({ providers: [provider] } as never);
+      readCustomKey.mockReturnValue('test-provider-key');
+      return provider.id;
+    };
+
+    it.each([
+      {
+        label: 'chat-completions',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-chat' as const,
+        raw: [
+          ': OPENROUTER PROCESSING',
+          '',
+          'data: {"choices":[{"delta":{"content":"Hello"}}]}',
+          '',
+          'data: {"choices":[{"delta":{"content":" world"}}]}',
+          '',
+          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+          '',
+          'data: [DONE]',
+          '',
+          '',
+        ].join('\n'),
+      },
+      {
+        label: 'responses',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-responses' as const,
+        raw: [
+          ': OPENROUTER PROCESSING',
+          '',
+          'data: {"type":"response.output_text.delta","delta":"Hello"}',
+          '',
+          'data: {"type":"response.output_text.delta","delta":" world"}',
+          '',
+          'data: {"type":"response.completed","response":{"id":"resp-1"}}',
+          '',
+          '',
+        ].join('\n'),
+      },
+      {
+        label: 'anthropic-messages',
+        agentKind: 'claude-code' as const,
+        wireProtocol: 'anthropic-messages' as const,
+        raw: [
+          ': OPENROUTER PROCESSING',
+          '',
+          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}',
+          '',
+          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":" world"}}',
+          '',
+          'data: {"type":"message_stop"}',
+          '',
+          '',
+        ].join('\n'),
+      },
+    ])('parses $label SSE streams that begin with a keepalive comment line', async ({
+      agentKind,
+      wireProtocol,
+      raw,
+    }) => {
+      const providerId = setupWireProvider(agentKind, wireProtocol);
+      fetchMock.mockResolvedValueOnce(sseResponse(raw) as never);
+      const onText = vi.fn();
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        providerId,
+        agentKind,
+        model: 'stream-model',
+        onText,
+      });
+
+      expect(result).toMatchObject({ ok: true, text: 'Hello world' });
+      expect(onText).toHaveBeenLastCalledWith('Hello world');
+    });
+
+    it('continues to parse data-prefixed SSE streams, event-prefixed SSE streams, and non-streaming JSON responses', async () => {
+      const chatProviderId = setupWireProvider('codex', 'openai-chat');
+      const onChatText = vi.fn();
+      fetchMock.mockResolvedValueOnce(sseResponse(
+        'data: {"choices":[{"delta":{"content":"Streamed"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      ) as never);
+
+      const streamed = await requestUtilityText(makerMock(false), 'hello', {
+        providerId: chatProviderId,
+        agentKind: 'codex',
+        model: 'stream-model',
+        onText: onChatText,
+      });
+      expect(streamed).toMatchObject({ ok: true, text: 'Streamed' });
+      expect(onChatText).toHaveBeenLastCalledWith('Streamed');
+
+      fetchMock.mockResolvedValueOnce(new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Plain JSON' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ) as never);
+
+      const plain = await requestUtilityText(makerMock(false), 'hello', {
+        providerId: chatProviderId,
+        agentKind: 'codex',
+        model: 'stream-model',
+      });
+      expect(plain).toMatchObject({ ok: true, text: 'Plain JSON' });
+
+      const anthropicProviderId = setupWireProvider('claude-code', 'anthropic-messages');
+      const onAnthropicText = vi.fn();
+      fetchMock.mockResolvedValueOnce(sseResponse(
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Event stream"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ) as never);
+
+      const eventStreamed = await requestUtilityText(makerMock(false), 'hello', {
+        providerId: anthropicProviderId,
+        agentKind: 'claude-code',
+        model: 'stream-model',
+        onText: onAnthropicText,
+      });
+      expect(eventStreamed).toMatchObject({ ok: true, text: 'Event stream' });
+      expect(onAnthropicText).toHaveBeenLastCalledWith('Event stream');
+    });
+
+    it.each([
+      {
+        label: 'chat-completions',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-chat' as const,
+      },
+      {
+        label: 'responses',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-responses' as const,
+      },
+      {
+        label: 'anthropic-messages',
+        agentKind: 'claude-code' as const,
+        wireProtocol: 'anthropic-messages' as const,
+      },
+    ])('still returns empty_response for comment-only $label streams with no text', async ({
+      agentKind,
+      wireProtocol,
+    }) => {
+      const providerId = setupWireProvider(agentKind, wireProtocol);
+      fetchMock.mockResolvedValueOnce(sseResponse(': OPENROUTER PROCESSING\n\n') as never);
+      const onText = vi.fn();
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        providerId,
+        agentKind,
+        model: 'stream-model',
+        onText,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'empty_response',
+        attempts: [expect.objectContaining({ status: 'failed', reason: 'empty_response' })],
+      });
+      expect(onText).not.toHaveBeenCalled();
     });
   });
 });

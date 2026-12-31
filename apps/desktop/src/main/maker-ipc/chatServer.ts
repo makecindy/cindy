@@ -1007,9 +1007,15 @@ function createChatServer(
   };
   const pendingChanges = new Map<string, ReturnType<typeof setTimeout>>();
   const notificationBaselines = new Map<string, bigint>();
-  const chatNotifications = deps.onChatMessageNotification ? createChatMessageNotifications<Message>({
+  const chatNotifications = deps.onChatMessageNotification ? createChatMessageNotifications<Message, Snapshot>({
     current, selfId: () => selfId,
     message: (groupId, messageId) => api<Message>(`/conversations/${groupId}/messages/${messageId}`),
+    cachedSnapshot: groupId => {
+      const roomCache = history();
+      if (!roomCache || personalList.hidden(groupId) || roomCache.metadataStale(groupId)) return undefined;
+      const cached = roomCache.committedSnapshot<Snapshot>(groupId);
+      return cached?.room.kind === 'direct' || notificationBaselines.has(groupId) ? cached : undefined;
+    },
     snapshot: async groupId => {
       const version = generation(groupId);
       const connection = snapshotConnection;
@@ -1022,8 +1028,7 @@ function createChatServer(
       || (BigInt(message.seq) > (notificationBaselines.get(groupId) ?? BigInt(message.seq))
         && (readBotGroupAssistantNotice(message)?.requesterId ?? selfId) === selfId),
     revision: groupId => `${snapshotConnection}:${generation(groupId)}:${personalList.hidden(groupId)}`,
-    present: async (groupId, message) => {
-      const snapshot = await recentSnapshot(groupId);
+    present: async (groupId, message, snapshot) => {
       const member = snapshot.members.find(member => member.id === message.authorId);
       const view = messageView(message, snapshot.members, snapshot.room.kind === 'direct' ? [] : activeOwnerMembers(snapshot.room, snapshot.members));
       const words = (key: string) => t(`settings.notifications.chat.${key}`);
@@ -2281,7 +2286,7 @@ function createChatServer(
       backgroundGate.check();
       const roomCache = history();
       const value = roomCache
-        ? await roomCache.snapshot<Snapshot>(roomId)
+        ? await roomCache.metadataSnapshot<Snapshot>(roomId)
         : (reusableSnapshot(roomId) ?? await readSnapshot(roomId, { syncBaselineOnly: baselinePending }));
       optimisticReads.reconcileReads(roomId, value.reads);
       if (roomCache) {
@@ -3297,7 +3302,7 @@ function createChatServer(
     };
   }
   async function detail(roomId: string, options?: unknown, summaryOnly = false, attempt = 0,
-    readAssistantSessionIds: (id: string) => string[] = assistantSessionIdsForRoom): Promise<BotGroupDetail> {
+    readAssistantSessionIds: (id: string) => string[] = assistantSessionIdsForRoom, listHead?: string): Promise<BotGroupDetail> {
     id.parse(roomId);
     const attentionGeneration = generation(roomId);
     const attentionConnection = snapshotConnection;
@@ -3314,13 +3319,15 @@ function createChatServer(
     const direct = o.conversationKind === 'direct';
     const useHistory = Boolean(deps.chatHistoryStore && canWriteRoom(roomId));
     const detailHistory = () => (useHistory ? writableHistory(roomId) : undefined);
-    if (!direct && othersRead.stale(roomId, OTHERS_READ_RECHECK_MS)) detailHistory()?.invalidate(roomId, true);
+    if (!direct && !summaryOnly && othersRead.stale(roomId, OTHERS_READ_RECHECK_MS)) detailHistory()?.invalidate(roomId, true);
     let cacheGeneration: string | undefined;
     const snapshotRead = useHistory ? (async () => {
       await ensureRegistered();
       const roomCache = detailHistory();
       if (!roomCache) return direct ? directSnapshot(roomId) : groupSnapshot(roomId, !summaryOnly);
-      const value = await roomCache.snapshot<Snapshot>(roomId);
+      const value = summaryOnly
+        ? await roomCache.metadataSnapshot<Snapshot>(roomId, listHead)
+        : await roomCache.snapshot<Snapshot>(roomId);
       if (canWriteRoom(roomId)) optimisticReads.reconcileReads(roomId, value.reads);
       cacheGeneration = value.cacheGeneration;
       if (direct ? value.room.kind !== 'direct' : !isGroupRoom(value.room)) throw new Error('NOT_A_GROUP');
@@ -3486,7 +3493,7 @@ function createChatServer(
     }
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
-      return detail(roomId, options, summaryOnly, attempt + 1, readAssistantSessionIds);
+      return detail(roomId, options, summaryOnly, attempt + 1, readAssistantSessionIds, listHead);
     }
     if (hasPreviewInPage && rowMainChat.has(roomId) && canWriteRoom(roomId)) {
       rowMainChat.set(roomId, { historyGeneration: cacheGeneration, page: Promise.resolve(fullPage) });
@@ -4224,7 +4231,7 @@ function createChatServer(
       && !(known.value.metadataRetryAt && Date.now() >= known.value.metadataRetryAt)) return known.value;
     const loadSummary = async (): Promise<BotGroupDetail> => {
       backgroundGate.check();
-      const value = await detail(room.id, undefined, true, 0, readAssistantSessionIds).catch(error => {
+      const value = await detail(room.id, undefined, true, 0, readAssistantSessionIds, head ?? undefined).catch(error => {
         backgroundGate.observe(error);
         throw error;
       });
