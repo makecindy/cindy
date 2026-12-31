@@ -1,4 +1,6 @@
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { convergeFastMode, offersFastMode, type FastMode, type ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
+import { ACP_SPEED_UNAVAILABLE_CODE } from '@cindy/maker-shared/error-redaction';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import {
@@ -22,6 +24,7 @@ import {
   pluginEngineKeyFromProviderId,
   supportsPluginEngineHostModel,
   supportsPluginEngineHostProvider,
+  xaiSubscriptionModelAliases,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionModeId,
@@ -36,6 +39,36 @@ function pluginEngineModelOffMessage(name: string): string {
   return `${name} 的这个模型已在「设置 → 模型供应商」中关闭。请重新选择模型。`;
 }
 
+function admitPluginEngineFastMode(
+  name: string,
+  speeds: readonly ModelSpeed[] | undefined,
+  requested: unknown,
+  carried?: unknown,
+): FastMode {
+  if ((requested === true || requested === 'ultrafast') && !offersFastMode(speeds, requested)) {
+    throwIpcError('INVALID_PARAMS', `${ACP_SPEED_UNAVAILABLE_CODE} ${name} 的这个模型不支持${requested === true ? '快速' : '超快'}档位。请重新选择速度。`);
+  }
+  return convergeFastMode(speeds, requested ?? carried);
+}
+
+export function assertStandardSpeedHonored(requested: unknown, admitted: FastMode): void {
+  if (requested !== false || admitted === false) return;
+  throwIpcError('INVALID_PARAMS', `${ACP_SPEED_UNAVAILABLE_CODE} 这个模型不支持标准档位。请重新选择速度。`);
+}
+
+export function pluginEngineSelectionSpeed(input: {
+  selection: { fastMode: FastMode; taskChoice?: true } | undefined;
+  stored: FastMode;
+  sameModel: boolean;
+  explicit: boolean | undefined;
+}): { explicit: boolean; fastMode: FastMode } {
+  const { selection, stored, sameModel } = input;
+  if (!selection) return { explicit: false, fastMode: stored };
+  if (input.explicit !== undefined) return { explicit: input.explicit, fastMode: selection.fastMode };
+  if (selection.fastMode) return { explicit: !sameModel || selection.fastMode !== stored, fastMode: selection.fastMode };
+  return { explicit: false, fastMode: selection.taskChoice && sameModel ? stored : false };
+}
+
 function assertHostRoutedModelEnabled(
   hostProviderId: string,
   modelId: string,
@@ -45,15 +78,8 @@ function assertHostRoutedModelEnabled(
   if (isProviderDisabled(hostModelAccess, hostProviderId)) {
     throw new SessionModelUnavailableError('所选模型供应商已在「设置 → 模型供应商」中停用。启用后才能用它运行任务。');
   }
-  const modelIds = [modelId];
-  if (modelId.startsWith('xai/') && modelId.length > 'xai/'.length) {
-    modelIds.push(modelId.slice('xai/'.length));
-  } else if (
-    !modelId.includes('/')
-    && (hostProviderId === 'xai' || hostProviderId.startsWith('xai-') || hostProviderId.startsWith('xai~'))
-  ) {
-    modelIds.push(`xai/${modelId}`);
-  }
+  const modelIds = isXaiSubscriptionProviderId(hostProviderId)
+    ? xaiSubscriptionModelAliases(modelId, hostProviderId) : [modelId];
   for (const mid of modelIds) {
     if (isModelDisabled(hostModelAccess, hostProviderId, mid)) {
       throw new SessionModelUnavailableError('所选模型已在「设置 → 模型供应商」中关闭。请重新选择模型。');
@@ -117,17 +143,18 @@ export function admitPluginEngineSession(
     if (!supportsPluginEngineHostModel(harness, hostProviderId, model, isXaiSubscriptionProviderId)) throw new SessionModelUnavailableError("The selected model is not bound to this plugin engine.");
     assertHostRoutedModelEnabled(hostProviderId, model, hostModelAccess);
     const effort = isPluginEngineEffort(body.effort) ? body.effort : '';
-    return { ...body, model, effort, fastMode: false };
+    return { ...body, model, effort, fastMode: admitPluginEngineFastMode(harness.name, undefined, body.fastMode, body.carriedFastMode) };
   }
   if (harness.boundByokModels !== undefined) throw new SessionModelUnavailableError("This plugin engine requires its bound supplier.");
   const model = typeof body.model === 'string' && body.model.trim() ? body.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   if (isPluginEngineModelDisabled(model, settings?.disabledModels)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(harness.name));
   const requested = body.effort;
-  const offered = models.find((item) => item.id === model)?.efforts ?? [];
+  const listed = models.find((item) => item.id === model);
+  const offered = listed?.efforts ?? [];
   const saved = settings?.modelEfforts?.[model];
   const effort = isPluginEngineEffort(requested) && offered.includes(requested) ? requested
     : saved && offered.includes(saved) ? saved : '';
-  return { ...body, model, effort, fastMode: false };
+  return { ...body, model, effort, fastMode: admitPluginEngineFastMode(harness.name, listed?.speeds, body.fastMode, body.carriedFastMode) };
 }
 
 export function isDisallowedPluginEngineDeviceId(deviceId: string | null | undefined): boolean {
@@ -150,18 +177,19 @@ function admitPluginEngineSessionElsewhere(
     throw new SessionModelUnavailableError(pluginEngineSuspendedMessage('该插件引擎'));
   }
   const model = typeof body.model === 'string' && body.model.trim() ? body.model : PLUGIN_ENGINE_DEFAULT_MODEL;
-  return { ...body, model, effort: isPluginEngineEffort(body.effort) ? body.effort : '', fastMode: false };
+  return { ...body, model, effort: isPluginEngineEffort(body.effort) ? body.effort : '', fastMode: body.fastMode ?? body.carriedFastMode ?? false };
 }
 
 export interface PluginEngineSwitchTarget {
   model: string;
   effort: PluginEngineEffort | '';
+  fastMode: FastMode;
   permissionMode: PluginEnginePermissionModeId;
   engineName: string;
 }
 
 export function admitDispatchedPluginEngineTarget(
-  target: { providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null },
+  target: { providerId?: string | null; model?: string; effort?: unknown; fastMode?: unknown; carriedFastMode?: unknown; permissionMode?: string | null },
   engines: readonly PluginEngineView[],
   hostModelAccess?: ModelDisableOverrides,
 ): PluginEngineSwitchTarget {
@@ -204,7 +232,7 @@ export async function admitRemotePluginEngineSwitchTarget(
 }
 
 export function admitPluginEngineSwitchTarget(
-  target: { providerId: string | null | undefined; model: string; effort?: unknown; permissionMode?: string | null },
+  target: { providerId: string | null | undefined; model: string; effort?: unknown; fastMode?: unknown; carriedFastMode?: unknown; permissionMode?: string | null },
   engines: readonly PluginEngineView[],
   hostModelAccess?: ModelDisableOverrides,
   localBoundSettingsOf?: (provider: Pick<PluginHarness, 'key'>) => { disabledModels?: readonly string[] },
@@ -237,6 +265,7 @@ export function admitPluginEngineSwitchTarget(
     return {
       model: model.trim(),
       effort: isPluginEngineEffort(target.effort) ? target.effort : '',
+      fastMode: admitPluginEngineFastMode(engine.name, undefined, target.fastMode, target.carriedFastMode),
       permissionMode,
       engineName: engine.name,
     };
@@ -254,7 +283,8 @@ export function admitPluginEngineSwitchTarget(
     }
     throw new SessionModelUnavailableError(`${engine.name} 当前没有开放这个模型。请重新选择模型。`);
   }
-  const offered = engine.models.find((item) => item.id === model)?.efforts ?? [];
+  const listed = engine.models.find((item) => item.id === model);
+  const offered = listed?.efforts ?? [];
   const saved = engine.modelEfforts?.[model];
   const effort = isPluginEngineEffort(target.effort) && offered.includes(target.effort) ? target.effort
     : saved && offered.includes(saved) ? saved : '';
@@ -263,5 +293,6 @@ export function admitPluginEngineSwitchTarget(
     engine.permissionModes.map((mode) => mode.id),
     engine.defaultPermissionMode,
   ) as PluginEnginePermissionModeId;
-  return { model, effort, permissionMode, engineName: pluginEngineHarnessName(engine) };
+  const fastMode = admitPluginEngineFastMode(engine.name, listed?.speeds, target.fastMode, target.carriedFastMode);
+  return { model, effort, fastMode, permissionMode, engineName: pluginEngineHarnessName(engine) };
 }

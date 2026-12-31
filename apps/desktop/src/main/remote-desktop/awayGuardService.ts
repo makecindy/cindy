@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { release as osRelease } from 'node:os';
-import { app, BrowserWindow, ipcMain, powerMonitor, powerSaveBlocker, screen } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, screen } from 'electron';
 import type { DesktopPermissionStatus } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
@@ -24,14 +24,28 @@ import { installAwayGuardShortcut, type AwayGuardShortcut } from './awayGuardSho
 import { answerLockKey, installAwayGuardLockKeys, type AwayGuardLockKeys } from './awayGuardLockKeys';
 import { holdSystemLockShortcut } from './systemLockShortcut';
 import { privacyScreenHtml } from './privacyScreenHtml';
+import {
+  importAwayGuardCustomImage,
+  readAwayGuardCustomImageDataUrl,
+  removeAwayGuardCustomImage,
+  resolveAwayGuardCover,
+} from '../awayGuardImage';
+import { isIpcError } from '../../shared/ipc-errors';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
+  AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL,
+  AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL,
+  AWAY_GUARD_CUSTOM_IMAGE_FILE,
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_SET_APPEARANCE_CHANNEL,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  isAwayGuardAppearance,
   isAwayGuardDelaySeconds,
   isAwayGuardSupportedPlatform,
+  type AwayGuardAppearance,
+  type AwayGuardCover,
   type AwayGuardDelaySeconds,
   type AwayGuardFailure,
   type AwayGuardPreviewResult,
@@ -50,6 +64,7 @@ export interface AwayGuardServiceDeps {
   notifyFailure(reason: AwayGuardFailure): void;
   enabled(): boolean;
   delaySeconds(): AwayGuardDelaySeconds | null;
+  cover(): AwayGuardCover | Promise<AwayGuardCover>;
   screenLocked(): boolean;
   seedScreenLocked(locked: boolean): void;
   msSinceOwnerInput(): number | null;
@@ -73,13 +88,38 @@ export function supportsRemoteExitPrivacy(): boolean {
 
 let linuxPrivacyReady = false;
 let linuxPrivacyLock: (() => Promise<void>) | null = null;
+let linuxPrivacyCheck: (() => Promise<void>) | null = null;
+let linuxBackgroundFailure: AwayGuardFailure | undefined;
+let linuxFailureNotifier: ((reason: AwayGuardFailure) => void) | null = null;
+
+function syncKeepAwakePrivacyScreen(): void {
+  keepAwakeController.setPrivacyScreen(
+    privacyScreenEnabled() &&
+      !(process.platform === 'linux' && linuxBackgroundFailure !== undefined),
+  );
+}
+
+export function setLinuxAwayBackgroundFailure(reason: AwayGuardFailure | undefined): void {
+  linuxBackgroundFailure = reason;
+  syncKeepAwakePrivacyScreen();
+}
+
+export function notifyLinuxAwayFailure(reason: AwayGuardFailure): void {
+  linuxBackgroundFailure = reason;
+  syncKeepAwakePrivacyScreen();
+  linuxFailureNotifier?.(reason);
+}
+
 export function setLinuxPrivacyAvailable(
   available: boolean,
   lockCover: (() => Promise<void>) | null = null,
+  checkAvailable: (() => Promise<void>) | null = null,
 ): void {
   linuxPrivacyReady = available && process.platform === 'linux';
   linuxPrivacyLock = linuxPrivacyReady ? lockCover : null;
-  keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
+  linuxPrivacyCheck = linuxPrivacyReady ? checkAvailable : null;
+  if (!linuxPrivacyReady) linuxBackgroundFailure = undefined;
+  syncKeepAwakePrivacyScreen();
 }
 
 export function privacyScreenAvailable(): boolean {
@@ -139,12 +179,19 @@ export async function coverDesktopLockFailure(): Promise<void> {
 export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   if (controller || hostPolicy) return;
   if (process.platform === 'linux') {
-    hostPolicy = {
+    const linuxHostPolicy = {
       enabled: deps.enabled,
       awayAfterMs: () => (deps.delaySeconds() ?? DEFAULT_AWAY_MS / 1000) * 1000,
       needsDisplay: deps.needsDisplay,
     };
-    keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
+    hostPolicy = linuxHostPolicy;
+    linuxFailureNotifier = deps.notifyFailure;
+    syncKeepAwakePrivacyScreen();
+    onQuit('away-guard', () => {
+      if (hostPolicy === linuxHostPolicy) hostPolicy = null;
+      if (linuxFailureNotifier === deps.notifyFailure) linuxFailureNotifier = null;
+      syncKeepAwakePrivacyScreen();
+    });
     return;
   }
   if (!supportsRemoteExitPrivacy()) return;
@@ -391,10 +438,15 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       return watched;
     },
     {
-      html: () => privacyScreenHtml(
-        t('awayGuard.status'),
-        t(process.platform === 'win32' ? 'awayGuard.hintWindows' : 'awayGuard.hint'),
-      ),
+      html: async () => {
+        const cover = await deps.cover();
+        return privacyScreenHtml(
+          t('awayGuard.status'),
+          t(process.platform === 'win32' ? 'awayGuard.hintWindows' : 'awayGuard.hint'),
+          cover.appearance,
+          cover.customImageDataUrl,
+        );
+      },
       nonActivating: true,
       heldInput: () => {
         if (verifying || !heldUntilLocked) return;
@@ -627,9 +679,11 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   });
 }
 
-interface AwayGuardSettings {
+export interface AwayGuardSettings {
   enabled: boolean;
   delaySeconds: AwayGuardDelaySeconds | null;
+  appearance: AwayGuardAppearance;
+  customImage?: string | null;
 }
 
 export async function readAwayGuardState(
@@ -637,14 +691,22 @@ export async function readAwayGuardState(
   knownPermission?: DesktopPermissionStatus,
 ): Promise<AwayGuardState> {
   if (!privacyScreenAvailable())
-    return { available: false, enabled: false, delaySeconds: null, permission: 'unknown' };
+    return { available: false, enabled: false, delaySeconds: null, appearance: 'default', permission: 'unknown' };
   const status = knownPermission ?? await readDesktopInputPermission();
+  const cover = await resolveAwayGuardCover({
+    awayGuardAppearance: settings.appearance,
+    awayGuardCustomImage: settings.customImage ?? null,
+  });
   return {
     available: true,
     enabled: settings.enabled,
     permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
-    backgroundFailure: settings.enabled ? controller?.backgroundFailure : undefined,
+    backgroundFailure: settings.enabled
+      ? (process.platform === 'linux' ? linuxBackgroundFailure : controller?.backgroundFailure)
+      : undefined,
     delaySeconds: settings.delaySeconds,
+    appearance: cover.appearance,
+    ...(cover.customImageDataUrl ? { customImageDataUrl: cover.customImageDataUrl } : {}),
     permission:
       status === 'granted' || status === 'notRequired'
         ? 'granted'
@@ -667,7 +729,10 @@ export function registerAwayGuardIpc(settings: {
   read(): AwayGuardSettings;
   writeEnabled(enabled: boolean): void;
   writeDelay(delaySeconds: AwayGuardDelaySeconds | null): void;
+  writeAppearance(appearance: AwayGuardAppearance): void;
+  writeCustomImage(customImage: string | null, appearance: AwayGuardAppearance): void;
 }): void {
+  let appearanceRevision = 0;
   ipcMain.handle(AWAY_GUARD_GET_STATE_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
     return readAwayGuardState(settings.read());
@@ -678,18 +743,23 @@ export function registerAwayGuardIpc(settings: {
     if (!privacyScreenAvailable()) return readAwayGuardState(settings.read());
     const permission = next && supportsAwayGuard() ? await prepareAwayGuardPermission() : undefined;
     settings.writeEnabled(next);
-    keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
     if (!next) {
       if (controller?.masked) {
         void controller
           .lockCover('disabled')
           .catch((error) => log.warn('privacy disable lock failed', error));
       } else if (process.platform === 'linux') {
+        linuxBackgroundFailure = undefined;
         void linuxPrivacyLock?.().catch((error) =>
           log.warn('privacy disable lock failed', error),
         );
       }
+    } else if (process.platform === 'linux' && linuxPrivacyCheck) {
+      await linuxPrivacyCheck().catch((error) =>
+        log.warn('linux privacy availability check failed', error),
+      );
     }
+    syncKeepAwakePrivacyScreen();
     void controller?.tick();
     shortcut?.sync();
     lockKeys?.sync();
@@ -700,6 +770,61 @@ export function registerAwayGuardIpc(settings: {
     if (delaySeconds !== null && !isAwayGuardDelaySeconds(delaySeconds))
       throwIpcError('INVALID_PARAMS', 'delaySeconds must be one of the offered choices or null');
     settings.writeDelay(delaySeconds);
+    return readAwayGuardState(settings.read());
+  });
+  ipcMain.handle(AWAY_GUARD_SET_APPEARANCE_CHANNEL, async (event, appearance: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!isAwayGuardAppearance(appearance))
+      throwIpcError('INVALID_PARAMS', 'appearance must be one of the offered choices');
+    const revision = ++appearanceRevision;
+    if (appearance === 'custom') {
+      const current = settings.read();
+      const customImage = current.customImage ?? null;
+      const dataUrl = await readAwayGuardCustomImageDataUrl(customImage);
+      const latest = settings.read();
+      if (revision !== appearanceRevision || !dataUrl || (latest.customImage ?? null) !== customImage) {
+        return readAwayGuardState(latest);
+      }
+    }
+    settings.writeAppearance(appearance);
+    return readAwayGuardState(settings.read());
+  });
+  ipcMain.handle(AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const owner = BrowserWindow.fromWebContents?.(event.sender) ?? null;
+    const options: Electron.OpenDialogOptions = {
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+    };
+    const picked = owner
+      ? await dialog.showOpenDialog(owner, options)
+      : await dialog.showOpenDialog(options);
+    const selected = picked.canceled ? undefined : picked.filePaths[0];
+    if (!selected) return readAwayGuardState(settings.read());
+    try {
+      await importAwayGuardCustomImage(selected);
+    } catch (error) {
+      log.warn('away guard custom image rejected', {
+        code: isIpcError(error) ? error.code : undefined,
+      });
+      if (isIpcError(error)) throw error;
+      throwIpcError('INTERNAL', 'Could not save the privacy screen image');
+    }
+    ++appearanceRevision;
+    settings.writeCustomImage(AWAY_GUARD_CUSTOM_IMAGE_FILE, 'custom');
+    return readAwayGuardState(settings.read());
+  });
+  ipcMain.handle(AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    ++appearanceRevision;
+    settings.writeCustomImage(null, 'default');
+    try {
+      removeAwayGuardCustomImage();
+    } catch (error) {
+      log.warn('away guard custom image removal failed', {
+        code: (error as NodeJS.ErrnoException)?.code,
+      });
+    }
     return readAwayGuardState(settings.read());
   });
   ipcMain.handle(AWAY_GUARD_PREVIEW_CHANNEL, async (event): Promise<AwayGuardPreviewResult> => {

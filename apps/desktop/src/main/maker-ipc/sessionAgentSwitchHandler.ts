@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { AgentSwitchWriteAdmission } from '../localDb/agentSwitchRows.js';
 import { parseSessionModelChoice, type createSessionModelChoiceStore, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { clearCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
@@ -13,7 +14,8 @@ import {
   parseProviderSharePeer,
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
-import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
+import { modelSwitchNamesSuffix, readModelSwitchNames } from '../../shared/modelSwitchNames.js';
+import { modelGroupCandidateAccountId, modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
@@ -38,7 +40,7 @@ import {
   type HandoffSourceMessage,
 } from './agentHandoff.js';
 import {
-  cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
+  bindModelGroupSession, cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
   targetMatchesPickedKey, unbindModelGroupSession, type PendingModelGroupTarget,
 } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -55,7 +57,9 @@ import {
   type DbEngineKind,
 } from '../../shared/agentKindConversion.js';
 import {
+  cancelPendingSessionRuntimeMutation,
   captureSessionRuntimeOverrideCleanup,
+  getPendingSessionRuntimeMutation,
   recordSessionRuntimeRouteChange,
   sanitizeRouteChangeReason,
   type SessionRuntimeRouteChangeActor,
@@ -160,6 +164,17 @@ function resolveTargetHasCindyHelper(
   return runtimeAnswer !== false;
 }
 
+export const GROUP_RELOCATION_COMMIT_NOTES = Object.freeze({
+  port: 'Only provider-group relocations use groupRelocationCommit; without it the row and boundary keep their separate desktop writes.',
+  atomic: 'The route row and the agent_switch boundary commit together, so a failed boundary write fails the move and leaves the source member in place.',
+  reload: 'The pending handoff cache is reloaded right after the commit attempt, even when it throws, so an earlier empty peek cannot hide the committed handoff.',
+  probe: 'The quota native-resume probe writes the row before the boundary and restores it later, so the atomic path does not use it.',
+  modelChoice: 'Provider group relocation with an atomic boundary does not take a model choice commit',
+  generationReader: 'Provider group relocation with an atomic boundary needs the pending handoff generation reader',
+  history: 'Session history changed during agent relocation',
+  clear: 'The commit checks the history generation before the transaction and inside it, and reloads the handoff cache only while that generation still holds, so a clear during the move keeps its seal and the old summary does not come back.',
+});
+
 export function toDbAgentKind(kind: AgentKind): DbAgentKind {
   return makerToDbAgentKind(kind);
 }
@@ -240,6 +255,7 @@ export interface AgentSwitchSessionRow {
   source?: string | null;
   agentDeviceId?: string | null;
   permissionMode?: string | null;
+  fastMode?: boolean | 'ultrafast' | null;
   scheduledModelBaseline?: string | null;
 }
 
@@ -248,11 +264,13 @@ const AGENT_DEVICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 interface AdmittedPluginEngineTarget {
   model: string;
   effort: string;
+  fastMode: boolean | 'ultrafast';
   permissionMode: string;
   engineName: string;
 }
 
 export interface MakerSessionAgentSwitchHandlerDeps {
+  enableFailedSwitchWithdrawal?: boolean;
   resolveBuiltinPermissionMode?(agent: AgentKind, mode: ScheduledBaselinePermissionMode): ScheduledBaselinePermissionMode;
   resolveProviderGroupTarget?(
     sessionId: string,
@@ -305,6 +323,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     providerId: string;
     model: string;
     effort?: unknown;
+    fastMode?: unknown;
+    carriedFastMode?: unknown;
     permissionMode?: string | null;
   }): AdmittedPluginEngineTarget | Promise<AdmittedPluginEngineTarget>;
   admitRemotePluginEngineTarget?(
@@ -313,6 +333,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       providerId: string;
       model: string;
       effort?: unknown;
+      fastMode?: unknown;
+      carriedFastMode?: unknown;
       permissionMode?: string | null;
     },
   ): Promise<AdmittedPluginEngineTarget>;
@@ -358,6 +380,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       model: string;
       providerId: string | null | undefined;
       sdkSessionId?: string | null;
+      contextTokens?: number;
       effort?: string;
       fastMode?: boolean | 'ultrafast';
       agentDeviceId?: string | null;
@@ -379,6 +402,15 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     content: AgentSwitchBoundaryContent,
     admission?: AgentSwitchWriteAdmission,
   ): Promise<void>;
+  groupRelocationCommit?: {
+    apply(
+      sessionId: string,
+      patch: Parameters<MakerSessionAgentSwitchHandlerDeps['applyAgentSwitchToDb']>[1],
+      content: AgentSwitchBoundaryContent,
+      admission?: AgentSwitchWriteAdmission,
+    ): Promise<string>;
+    reloadPendingHandoff(sessionId: string): void;
+  };
   setPendingHandoff(
     sessionId: string,
     handoff: string,
@@ -401,6 +433,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   onPendingSwitchChanged?(
     sessionId: string,
     intent: PublicAgentSwitchIntent | null,
+    runtimeOptions?: { preserveEffective?: boolean },
   ): void;
   onUserRouteSelectionLanded?(sessionId: string): void | Promise<void>;
   log: {
@@ -437,6 +470,7 @@ export interface PendingAgentSwitchIntent {
   sameAgentSelection?: boolean;
   reselectBuiltinCodexSource?: true;
   requiresModelReselection?: true;
+  reselectionModelNames?: ReturnType<typeof readModelSwitchNames>;
   reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_CONTEXT_USAGE_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
   credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
   localAutomationSwitch?: true;
@@ -449,6 +483,7 @@ export interface PendingAgentSwitchIntent {
   providerId: string | null | undefined;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  fastModeCarried?: true;
   confirmedContextWindow?: number;
   targetAgentDeviceId?: string | null;
   thinking?: boolean;
@@ -486,6 +521,7 @@ export function rememberExplicitAgentSelection(
 }
 
 export interface PublicAgentSwitchIntent {
+  withdrawalToken?: string;
   preparation?: 'preparing' | 'failed';
   preparationError?: string;
   targetAgentKind: EngineKind;
@@ -508,6 +544,7 @@ export interface PendingAgentSwitchRegistry {
   clearDeferredRoute?(sessionId: string): Promise<boolean>;
   forget?(sessionId: string): void;
   restore?(sessionId: string): Promise<void>;
+  canRememberLocalModel?(task: Pick<AgentSwitchSessionRow, 'source' | 'orcaRole' | 'scheduledModelBaseline'>): boolean;
   canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
   clearIfRevision?(sessionId: string, expectedRevision: number): number | null | Promise<number | null>;
@@ -557,11 +594,38 @@ export async function clearPendingAgentSwitchIfUnchanged(
   return typeof cleared === 'number' && !pending.get(sessionId);
 }
 
+const agentSwitchWithdrawals = new WeakMap<PendingAgentSwitchIntent, {
+  token: string;
+  revision: number;
+  preparation?: 'failed';
+}>();
+
+export async function withdrawFailedAgentSwitch(
+  pending: PendingAgentSwitchRegistry,
+  sessionId: string,
+  token: string,
+  publish: (sessionId: string) => void,
+): Promise<boolean> {
+  const intent = pending.get(sessionId);
+  const withdrawal = intent && agentSwitchWithdrawals.get(intent);
+  if (!withdrawal || withdrawal.token !== token || intent?.preparation !== withdrawal.preparation
+    || pendingAgentSwitchApplyInFlight.has(sessionId) || pending.revision?.(sessionId) !== withdrawal.revision) return false;
+  const cleared = await pending.clearIfRevision?.(sessionId, withdrawal.revision);
+  if (typeof cleared !== 'number') return false;
+  if (pending.revision?.(sessionId) === cleared && !pending.get(sessionId)) publish(sessionId);
+  return true;
+}
+
 export function projectPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
+  includeRestoredWithdrawal = false,
 ): PublicAgentSwitchIntent | null {
   if (!intent) return null;
+  const withdrawal = agentSwitchWithdrawals.get(intent);
+  const canWithdraw = withdrawal && withdrawal.preparation === intent.preparation
+    && (withdrawal.preparation === 'failed' || includeRestoredWithdrawal);
   return {
+    ...(canWithdraw ? { withdrawalToken: withdrawal.token } : {}),
     targetAgentKind: intent.targetAgentKind,
     ...(intent.preparation ? { preparation: intent.preparation } : {}),
     ...(intent.preparationError ? { preparationError: intent.preparationError } : {}),
@@ -602,12 +666,14 @@ function linkPendingModelGroupPick(sessionId: string, intent: PendingAgentSwitch
 export function createPendingAgentSwitchRegistry(
   persistence?: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'write' | 'clear'> & {
     scopeKey(): string | null;
+    limitToLocalModels?: PendingAgentSwitchRegistry['canRememberLocalModel'];
     onDeferredRouteCleared?(sessionId: string): void;
   },
 ): PendingAgentSwitchRegistry & {
   markModelGroupPick(sessionId: string, pickedKey: string): void;
   forget(sessionId: string): void;
 } {
+  const supportsRemotePersistence = !!persistence && !persistence.limitToLocalModels;
   const newState = (scope: string | null) => ({
     scope,
     pending: new Map<string, PendingAgentSwitchIntent>(),
@@ -635,15 +701,21 @@ export function createPendingAgentSwitchRegistry(
     const current = snapshot.pending.get(sessionId);
     if (stored?.choice.kind === 'manual') {
       if (current?.persistedModelChoice !== stored.raw) {
-        const intent = stored.choice.intent;
+        const storedIntent = stored.choice.intent;
         const binding = readModelGroupSessionBinding(sessionId, { repair: false });
-        snapshot.pending.set(sessionId, { ...intent, persistedModelChoice: stored.raw,
-          ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(intent))
+        const intent: PendingAgentSwitchIntent = { ...storedIntent, persistedModelChoice: stored.raw,
+          ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(storedIntent))
             ? { modelGroupPickedKey: binding.pickedKey } : {}),
-          ...(isExplicitAgentSwitchIntent(intent)
-            ? { rememberAgentSelection: { targetAgentDeviceId: intent.targetAgentDeviceId ?? null } }
-            : intent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) });
-        snapshot.revisions.set(sessionId, (revision ?? 0) + 1);
+          ...(isExplicitAgentSwitchIntent(storedIntent)
+            ? { rememberAgentSelection: { targetAgentDeviceId: storedIntent.targetAgentDeviceId ?? null } }
+            : storedIntent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) };
+        const restoredRevision = (revision ?? 0) + 1;
+        snapshot.pending.set(sessionId, intent);
+        snapshot.revisions.set(sessionId, restoredRevision);
+        if (supportsRemotePersistence && intent.rememberLocalSelection && !intent.sameAgentSelection
+          && !intent.blockedLocalInputClientId && isUserPendingAgentSwitchIntent(intent)) {
+          agentSwitchWithdrawals.set(intent, { token: randomUUID(), revision: restoredRevision });
+        }
       }
     } else if (current?.persistedModelChoice) {
       if (stored?.choice.kind === 'applied' && current.preparation === 'preparing' &&
@@ -678,12 +750,11 @@ export function createPendingAgentSwitchRegistry(
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
       const current = snapshot.pending.get(sessionId);
       let clearedDeferredRoute = false;
-      if (intent?.rememberRemoteSelection || intent?.rememberLocalSelection || intent?.rememberAgentSelection) {
+      if (intent?.rememberLocalSelection ||
+          (supportsRemotePersistence && (intent?.rememberRemoteSelection || intent?.rememberAgentSelection))) {
         const previous = !intent.persistedModelChoice ? await persistence.read(sessionId) : null;
-        if (intent.rememberAgentSelection) {
-          if (guard?.beforeMutation) await guard.beforeMutation();
-          guard?.assertSelectionCurrent?.();
-        }
+        if (intent.rememberAgentSelection && guard?.beforeMutation) await guard.beforeMutation();
+        guard?.assertSelectionCurrent?.();
         assertCurrent();
         clearedDeferredRoute = previous?.choice.kind === 'route';
         intent.persistedModelChoice = await persistence.write(
@@ -757,7 +828,8 @@ export function createPendingAgentSwitchRegistry(
   };
   return {
     restore: persistence ? restore : undefined,
-    canRememberRemoteSelection: persistence ? () => !!state().scope : undefined,
+    canRememberLocalModel: persistence ? task => !!state().scope && (persistence.limitToLocalModels?.(task) ?? true) : undefined,
+    canRememberRemoteSelection: supportsRemotePersistence ? () => !!state().scope : undefined,
     set: (sessionId, intent, guard) => { const result = change(sessionId, intent, undefined, guard); if (result instanceof Promise) return result.then(() => undefined); },
     get: (sessionId) => state().pending.get(sessionId),
     forget,
@@ -1096,6 +1168,7 @@ export async function performSessionAgentSwitch(
     providerId?: unknown;
     effort?: unknown;
     fastMode?: unknown;
+    fastModeCarried?: true;
     confirmedContextWindow?: unknown;
     agentDeviceId?: unknown;
     thinking?: unknown;
@@ -1261,6 +1334,9 @@ export async function performSessionAgentSwitch(
       providerId: normalizedProviderId as string,
       model,
       effort: admitBoundByok() ?? params.effort,
+      ...(params.fastMode === undefined || params.fastModeCarried || params.configStaged === true
+        ? { carriedFastMode: params.fastMode ?? (isPluginEngineKind(row.agentKind) ? row.fastMode ?? false : false) }
+        : { fastMode: params.fastMode }),
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
     const admission = pluginTargetDeviceId
@@ -1294,6 +1370,13 @@ export async function performSessionAgentSwitch(
   let groupResolvedToCurrentPosition = false;
   let commitProviderGroupBinding: (() => Promise<void>) | undefined;
   const switchWriteAdmission = params.switchOfferAdmission;
+  const groupRelocationCommit = params.providerGroupRelocation === true ? deps.groupRelocationCommit : undefined;
+  if (groupRelocationCommit && modelChoiceCommit) {
+    throw new Error(GROUP_RELOCATION_COMMIT_NOTES.modelChoice);
+  }
+  if (groupRelocationCommit && !deps.readPendingHandoffGeneration) {
+    throw new Error(GROUP_RELOCATION_COMMIT_NOTES.generationReader);
+  }
   const assertSwitchCurrent = () => {
     params.assertSelectionCurrent?.();
     switchWriteAdmission?.assertCurrent?.();
@@ -1487,7 +1570,7 @@ export async function performSessionAgentSwitch(
         model: pluginTarget?.model ?? model,
         providerId: normalizedProviderId,
         ...(typeof stagedEffort === 'string' && stagedEffort ? { effort: stagedEffort } : {}),
-        fastMode: false,
+        fastMode: pluginTarget?.fastMode ?? (params.fastMode === 'ultrafast' ? 'ultrafast' : params.fastMode === true),
         ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
       };
       rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
@@ -1792,7 +1875,8 @@ export async function performSessionAgentSwitch(
     const probeQuotaNativeResume = params.providerGroupSwitchReason === 'quota-rebalance'
       && rebuildingRoute && fromDbKind === toDbKind && !forcedRelocation && !cleanSafetyRebuild
       && !isProviderShareAgentDeviceId(currentAgentDeviceId)
-      && !isProviderShareAgentDeviceId(targetAgentDeviceId);
+      && !isProviderShareAgentDeviceId(targetAgentDeviceId)
+      && !groupRelocationCommit;
     const assertTransferCurrent = () => {
       if (deps.readOwnerGeneration?.() !== ownerGeneration) throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
       throwIfAgentSwitchAborted(signal);
@@ -1899,6 +1983,94 @@ export async function performSessionAgentSwitch(
       await params.beforeMutation?.();
     }
     if (rebuildingRoute) assertTransferCurrent();
+    const switchAttributionFor = () => {
+      const committedProviderId =
+        normalizedProviderId === undefined ? row.providerId : normalizedProviderId;
+      const switchActor: SessionRuntimeRouteChangeActor =
+        params.routeChangeAttribution?.by ??
+        (params.providerGroupRelocation
+          ? 'provider-group'
+          : params.scheduledModelSwitch
+            ? 'scheduler'
+            : params.runtimeSource === 'agent'
+              ? 'agent'
+              : params.configStaged
+                ? 'config-sync'
+                : 'user');
+      const switchReason = sanitizeRouteChangeReason(
+        params.routeChangeAttribution?.reason ??
+          (params.providerGroupSwitchReason ??
+            (params.providerGroupRelocation
+              ? 'unavailable'
+              : params.scheduledModelSwitch
+                ? 'scheduled'
+                : params.configStaged
+                  ? 'config-sync'
+                  : 'explicit')),
+      );
+      const switchAttribution = {
+        at: new Date().toISOString(),
+        by: switchActor,
+        reason: switchReason,
+      };
+      return { committedProviderId, switchAttribution };
+    };
+    const boundaryFor = ({ committedProviderId, switchAttribution }: ReturnType<typeof switchAttributionFor>) => {
+      const retry = !relocatedNativeId
+        ? (parked
+          ? parkedDeltaReplay
+          : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget))
+        : undefined;
+      const boundaryContent: AgentSwitchBoundaryContent = {
+        fromAgentKind: fromDbKind,
+        toAgentKind: toDbKind,
+        fromModel: row.model,
+        toModel: model,
+        fromProviderId: row.providerId,
+        toProviderId: committedProviderId,
+        fromSdkSessionId: row.sdkSessionId,
+        ...(fromContextTokens !== null ? { fromContextTokens } : {}),
+        ...(typeof fromNativeResumeSupported === 'boolean' ? { fromNativeResumeSupported } : {}),
+        ...(parked && !relocatedNativeId && handoff.length > 0 ? {
+          parkedReplayWatermark: {
+            sdkSessionId: parked.sdkSessionId,
+            createdAt: parked.watermarkCreatedAt,
+            rowid: parked.watermarkRowid,
+            contextTokens: parked.parkedContextTokens,
+          },
+        } : {}),
+        handoff,
+        ...(retry && typeof replayTarget === 'object' ? { accountReplay: retry } : {}),
+        ...(!relocatedNativeId ? {
+          handoffCoverage: replay.handoffCoverage,
+          handoffChars: replay.handoff.length,
+          handoffTokens: replay.handoffTokens,
+          handoffWorkLedgerCount: replay.workLedgerCount,
+        } : {}),
+        ...(parkedDowngradedToFresh ? { parkedDowngradedToFresh: true } : {}),
+        resumed: !!(relocatedNativeId || parked),
+        ...(relocating && fromDbKind === toDbKind ? { nativeHistory: relocatedNativeId ? 'restored' as const : 'fallback' as const } : {}),
+        ...(relocatedNativeId ? { toSdkSessionId: relocatedNativeId } : {}),
+        consumed: handoff.length === 0,
+        fromAgentDeviceId: currentAgentDeviceId,
+        ...(relocating
+          ? {
+              toAgentDeviceId: targetAgentDeviceId,
+              fromAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(currentAgentDeviceId) ?? null,
+              toAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(targetAgentDeviceId) ?? null,
+              ...(params.providerGroupSwitchReason ? { switchReason: params.providerGroupSwitchReason } : {}),
+            }
+          : {}),
+        ...(fromDbKind === 'acp' ? { fromEngineName: deps.describePluginEngine?.(row.providerId) ?? undefined } : {}),
+        ...(pluginTarget ? { toEngineName: pluginTarget.engineName } : {}),
+        ...(stripAfterRefusedUserClientId[0] ? { refusedTurnClientId: stripAfterRefusedUserClientId[0] } : {}),
+        attribution: switchAttribution,
+      };
+      return { retry, boundaryContent };
+    };
+    let preparedAttribution: ReturnType<typeof switchAttributionFor> | undefined;
+    let preparedBoundary: ReturnType<typeof boundaryFor> | undefined;
+    let boundaryClientId: string | null = null;
     assertSwitchCurrent();
     params.onRelocationMutationStart?.();
     const rollbackAccount = await params.localSubscriptionAccount?.prepare?.();
@@ -1914,7 +2086,7 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId,
             sdkSessionId: parked?.sdkSessionId ?? null,
             effort: pluginTarget.effort,
-            fastMode: false,
+            fastMode: pluginTarget.fastMode,
             permissionMode: pluginTarget.permissionMode,
             ...(agentDeviceChanges ? { agentDeviceId: targetAgentDeviceId } : {}),
           }
@@ -1924,13 +2096,36 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId,
             sdkSessionId: relocatedNativeId ?? parked?.sdkSessionId ?? null,
             ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
-            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
+            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast')
+              ? { fastMode: params.fastMode } : isPluginEngineKind(row.agentKind) ? { fastMode: false } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
               ? { agentDeviceId: targetAgentDeviceId }
               : {}),
           };
-      if (switchWriteAdmission) {
+      if (parked && !relocatedNativeId) {
+        const parkedTokens = parked.parkedContextTokens ?? 0;
+        switchPatch.contextTokens = Number.isFinite(parkedTokens) && parkedTokens > 0 ? parkedTokens : 0;
+      }
+      if (groupRelocationCommit) {
+        preparedAttribution = switchAttributionFor();
+        preparedBoundary = boundaryFor(preparedAttribution);
+        const historyUnchanged = () => deps.readPendingHandoffGeneration?.(sessionId) === handoffGeneration;
+        const groupAdmission: AgentSwitchWriteAdmission = {
+          assertCurrent: () => {
+            switchWriteAdmission?.assertCurrent?.();
+            if (!historyUnchanged()) throw new Error(GROUP_RELOCATION_COMMIT_NOTES.history);
+          },
+          assertDeliveryCurrent: switchWriteAdmission?.assertDeliveryCurrent ?? switchWriteAdmission?.assertCurrent ?? (() => {}),
+        };
+        try {
+          boundaryClientId = await groupRelocationCommit.apply(
+            sessionId, switchPatch, preparedBoundary.boundaryContent, groupAdmission,
+          );
+        } finally {
+          if (historyUnchanged()) groupRelocationCommit.reloadPendingHandoff(sessionId);
+        }
+      } else if (switchWriteAdmission) {
         await deps.applyAgentSwitchToDb(sessionId, switchPatch, modelChoiceCommit, switchWriteAdmission);
       } else if (modelChoiceCommit) {
         await deps.applyAgentSwitchToDb(sessionId, switchPatch, modelChoiceCommit);
@@ -1992,39 +2187,24 @@ export async function performSessionAgentSwitch(
         });
       }
     }
+    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
+    } else if (params.providerGroupRelocation && committedProviderId) {
+      const existingBinding = readModelGroupSessionBinding(sessionId, { repair: false });
+      if (existingBinding) {
+        bindModelGroupSession(
+          sessionId,
+          existingBinding.selection,
+          modelGroupCandidateKey({
+            agentKind: toDbKind,
+            model,
+            providerId: committedProviderId,
+            agentDeviceId: targetAgentDeviceId ?? undefined,
+          }),
+        );
+      }
     }
-
-    const committedProviderId =
-      normalizedProviderId === undefined ? row.providerId : normalizedProviderId;
-    const switchActor: SessionRuntimeRouteChangeActor =
-      params.routeChangeAttribution?.by ??
-      (params.providerGroupRelocation
-        ? 'provider-group'
-        : params.scheduledModelSwitch
-          ? 'scheduler'
-          : params.runtimeSource === 'agent'
-            ? 'agent'
-            : params.configStaged
-              ? 'config-sync'
-              : 'user');
-    const switchReason = sanitizeRouteChangeReason(
-      params.routeChangeAttribution?.reason ??
-        (params.providerGroupSwitchReason ??
-          (params.providerGroupRelocation
-            ? 'unavailable'
-            : params.scheduledModelSwitch
-              ? 'scheduled'
-              : params.configStaged
-                ? 'config-sync'
-                : 'explicit')),
-    );
-    const switchAttribution = {
-      at: new Date().toISOString(),
-      by: switchActor,
-      reason: switchReason,
-    };
     recordSessionRuntimeRouteChange(
       sessionId,
       {
@@ -2047,68 +2227,20 @@ export async function performSessionAgentSwitch(
       { force: forcedRelocation },
     );
 
-    const retry = !relocatedNativeId
-      ? (parked
-        ? parkedDeltaReplay
-        : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget))
-      : undefined;
-    const boundaryContent: AgentSwitchBoundaryContent = {
-      fromAgentKind: fromDbKind,
-      toAgentKind: toDbKind,
-      fromModel: row.model,
-      toModel: model,
-      fromProviderId: row.providerId,
-      toProviderId: committedProviderId,
-      fromSdkSessionId: row.sdkSessionId,
-      ...(fromContextTokens !== null ? { fromContextTokens } : {}),
-      ...(typeof fromNativeResumeSupported === 'boolean' ? { fromNativeResumeSupported } : {}),
-      ...(parked && !relocatedNativeId && handoff.length > 0 ? {
-        parkedReplayWatermark: {
-          sdkSessionId: parked.sdkSessionId,
-          createdAt: parked.watermarkCreatedAt,
-          rowid: parked.watermarkRowid,
-          contextTokens: parked.parkedContextTokens,
-        },
-      } : {}),
-      handoff,
-      ...(retry && typeof replayTarget === 'object' ? { accountReplay: retry } : {}),
-      ...(!relocatedNativeId ? {
-        handoffCoverage: replay.handoffCoverage,
-        handoffChars: replay.handoff.length,
-        handoffTokens: replay.handoffTokens,
-        handoffWorkLedgerCount: replay.workLedgerCount,
-      } : {}),
-      ...(parkedDowngradedToFresh ? { parkedDowngradedToFresh: true } : {}),
-      resumed: !!(relocatedNativeId || parked),
-      ...(relocating && fromDbKind === toDbKind ? { nativeHistory: relocatedNativeId ? 'restored' as const : 'fallback' as const } : {}),
-      ...(relocatedNativeId ? { toSdkSessionId: relocatedNativeId } : {}),
-      consumed: handoff.length === 0,
-      fromAgentDeviceId: currentAgentDeviceId,
-      ...(relocating
-        ? {
-            toAgentDeviceId: targetAgentDeviceId,
-            fromAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(currentAgentDeviceId) ?? null,
-            toAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(targetAgentDeviceId) ?? null,
-            ...(params.providerGroupSwitchReason ? { switchReason: params.providerGroupSwitchReason } : {}),
-          }
-        : {}),
-      ...(fromDbKind === 'acp' ? { fromEngineName: deps.describePluginEngine?.(row.providerId) ?? undefined } : {}),
-      ...(pluginTarget ? { toEngineName: pluginTarget.engineName } : {}),
-      ...(stripAfterRefusedUserClientId[0] ? { refusedTurnClientId: stripAfterRefusedUserClientId[0] } : {}),
-      attribution: switchAttribution,
-    };
+    const { retry, boundaryContent } = preparedBoundary ?? boundaryFor({ committedProviderId, switchAttribution });
     assertSwitchCurrent();
-    let boundaryClientId: string | null = null;
-    try {
-      boundaryClientId = switchWriteAdmission
-        ? await deps.insertBoundaryMessage(sessionId, boundaryContent, undefined, switchWriteAdmission)
-        : await deps.insertBoundaryMessage(sessionId, boundaryContent);
-    } catch (err) {
-      assertSwitchCurrent();
-      deps.log.warn('agent-switch: boundary message insert failed (degraded)', {
-        sessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
+    if (!groupRelocationCommit) {
+      try {
+        boundaryClientId = switchWriteAdmission
+          ? await deps.insertBoundaryMessage(sessionId, boundaryContent, undefined, switchWriteAdmission)
+          : await deps.insertBoundaryMessage(sessionId, boundaryContent);
+      } catch (err) {
+        assertSwitchCurrent();
+        deps.log.warn('agent-switch: boundary message insert failed (degraded)', {
+          sessionId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
     assertSwitchCurrent();
     if (cleanSafetyRebuild) {
@@ -2386,6 +2518,16 @@ export function applyPendingAgentSwitchIfIdle(
     throwIfAgentSwitchAborted(opts?.signal);
     const intent = deps.pendingSwitches?.get(sessionId);
     if (!intent) return;
+    const intentRevision = deps.pendingSwitches?.revision?.(sessionId);
+    const runtimePending = intent.rememberAgentSelection ? getPendingSessionRuntimeMutation(sessionId) : null;
+    const cancelRejectedRuntimePending = () => {
+      if (runtimePending?.source === 'agent' && runtimePending.profile.agentKind === intent.targetAgentKind
+        && runtimePending.profile.model === intent.model
+        && (runtimePending.profile.providerId ?? null) === (intent.providerId ?? null)
+        && getPendingSessionRuntimeMutation(sessionId) === runtimePending) {
+        cancelPendingSessionRuntimeMutation(sessionId, runtimePending.generation);
+      }
+    };
     const live = deps.getLiveSession(sessionId);
     if (live?.isTurnRunning()) return;
     const preparation = new AbortController();
@@ -2442,7 +2584,9 @@ export function applyPendingAgentSwitchIfIdle(
         if (intent.requiresModelReselection) {
           const reselectionCode = intent.reselectionFailureCode ?? 'MODEL_SELECTION_UNAVAILABLE';
           if (reselectionCode === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
-            throwIpcError(reselectionCode, 'Current context usage cannot be verified; choose the model again');
+            const names = intent.reselectionModelNames;
+            throwIpcError(reselectionCode, 'Current context usage cannot be verified; choose the model again'
+              + modelSwitchNamesSuffix(names?.current ?? undefined, names?.target ?? undefined));
           }
           throwIpcError(reselectionCode, reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
             ? 'The target context window cannot be verified; choose the model again'
@@ -2554,16 +2698,30 @@ export function applyPendingAgentSwitchIfIdle(
       }
       throwIfAgentSwitchAborted(opts?.signal);
     } catch (err) {
-      publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
-      const automaticContextUsageUnknown = intent.configStaged === true
-        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err));
+      const rejectedToolSelection = intent.sameAgentSelection && isExplicitAgentSwitchIntent(intent)
+        && !isDeviceLinkInvoke() && !opts?.signal?.aborted && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN';
+      const clearRejectedSelection = rejectedToolSelection || (intent.configStaged === true
+        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err)));
+      const withdrawableContextFailure = deps.enableFailedSwitchWithdrawal && !opts?.signal?.aborted
+        && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent);
+      if (withdrawableContextFailure && intentRevision !== undefined
+        && deps.pendingSwitches?.get(sessionId) === intent
+        && deps.pendingSwitches.revision?.(sessionId) === intentRevision) {
+        agentSwitchWithdrawals.set(intent, { token: randomUUID(), revision: intentRevision, preparation: 'failed' });
+      } else {
+        agentSwitchWithdrawals.delete(intent);
+      }
+      publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const requiresReselection = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
         || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE'
         || (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent));
       if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent) && requiresReselection) {
         intent.requiresModelReselection = true;
         intent.reselectionFailureCode = applyFailureCode;
+        if (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && err instanceof Error) {
+          intent.reselectionModelNames = readModelSwitchNames(err.message);
+        }
       }
       if (isUserPendingAgentSwitchIntent(intent) && intent.rememberLocalSelection && !opts?.scheduled
         && !opts?.signal?.aborted && opts?.inputClientId && applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE') {
@@ -2573,19 +2731,21 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (intent.sameAgentSelection && (requiresReselection || automaticContextUsageUnknown)) {
+      if (clearRejectedSelection || (intent.sameAgentSelection && requiresReselection)) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
-          const revision = deps.pendingSwitches.revision?.(sessionId);
-          if (automaticContextUsageUnknown && deps.pendingSwitches.clearIfRevision && revision !== undefined) {
+          if (clearRejectedSelection && deps.pendingSwitches.clearIfRevision && intentRevision !== undefined) {
             try {
-              const cleared = await deps.pendingSwitches.clearIfRevision(sessionId, revision);
-              if (cleared !== null && !deps.pendingSwitches.get(sessionId)) deps.onPendingSwitchChanged?.(sessionId, null);
+              if (await clearPendingAgentSwitchIfUnchanged(deps.pendingSwitches, sessionId, { intent, revision: intentRevision })) {
+                cancelRejectedRuntimePending();
+                deps.onPendingSwitchChanged?.(sessionId, null);
+              }
             } catch {
-              deps.log.warn('agent-switch: could not clear the rejected automatic selection', { sessionId });
+              deps.log.warn('agent-switch: could not clear the rejected model selection', { sessionId });
             }
           } else {
             try {
               await deps.pendingSwitches.clear(sessionId);
+              cancelRejectedRuntimePending();
               deps.onPendingSwitchChanged?.(sessionId, null);
             } catch {
               deps.log.warn('agent-switch: could not clear the unavailable selection', { sessionId });
@@ -2607,6 +2767,7 @@ export function applyPendingAgentSwitchIfIdle(
       if (
         opts?.signal?.aborted ||
         err instanceof UserRouteSelectionMarkerError ||
+        withdrawableContextFailure ||
         intent.sameAgentSelection ||
         intent.runtimeSource === 'agent' ||
         intent.targetAgentDeviceId !== undefined ||
@@ -2769,7 +2930,9 @@ export function registerMakerSessionAgentSwitchHandler(
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
       await deps.pendingSwitches?.restore?.(sessionId);
-      const intent = projectPendingAgentSwitchIntent(deps.pendingSwitches?.get(sessionId))
+      const includeRestoredWithdrawal = deps.enableFailedSwitchWithdrawal === true
+        && !isDeviceLinkInvoke() && !pendingAgentSwitchApplyInFlight.has(sessionId);
+      const intent = projectPendingAgentSwitchIntent(deps.pendingSwitches?.get(sessionId), includeRestoredWithdrawal)
         ?? deps.projectDeferredCredentialSwitchIntent?.(sessionId) ?? null;
       if (intent?.targetAgentKind === 'acp' && isDeviceLinkInvoke()
         && !deviceLinkInvokeControllerSupports(CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1)) {

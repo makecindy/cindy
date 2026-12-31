@@ -4,12 +4,28 @@ import { promisify } from 'node:util';
 
 import WebSocket from 'ws';
 
+import { isDefaultProfileMacBrowserRunning } from './open-extension-store.js';
 import { commandLineHasExactArgument, fetchBrowserWebSocketUrl } from './proxy-auth.js';
 
 const execFileAsync = promisify(execFile);
 
 const COMMAND_TIMEOUT_MS = 10_000;
 const CANDIDATE_TTL_MS = 10_000;
+const REOPEN_PENDING_TTL_MS = 2_000;
+
+const NON_WINDOW_PAGE_PREFIXES = [
+  'chrome-extension://',
+  'devtools://',
+  'chrome-untrusted://',
+] as const;
+
+const NEW_TAB_HOSTS_BY_PROTOCOL: Readonly<Record<string, ReadonlySet<string>>> = {
+  'chrome:': new Set(['newtab', 'new-tab-page', 'new-tab-page-third-party']),
+  'edge:': new Set(['newtab']),
+  'brave:': new Set(['newtab']),
+  'vivaldi:': new Set(['newtab']),
+  'opera:': new Set(['startpage']),
+};
 
 type CdpMessage = {
   id?: number;
@@ -33,6 +49,8 @@ export interface ExternalLinkHandoffOptions {
   isAgentOpeningTab: () => boolean;
   logger: { warn(message: string, ...args: unknown[]): void };
   openInUserBrowser?: (appPath: string, url: string) => Promise<void>;
+  reopenUserBrowser?: (appPath: string) => Promise<void>;
+  isUserBrowserRunning?: (executablePath: string) => Promise<boolean | undefined>;
   appExists?: (appPath: string) => boolean;
 }
 
@@ -42,15 +60,51 @@ async function openWithDefaultProfile(appPath: string, url: string): Promise<voi
   });
 }
 
-function appPathFromCommandLine(commandLine: unknown): string | undefined {
+async function reopenWithDefaultProfile(appPath: string): Promise<void> {
+  await execFileAsync('/usr/bin/open', ['-n', '-a', appPath], {
+    timeout: COMMAND_TIMEOUT_MS,
+  });
+}
+
+function executablePathFromCommandLine(commandLine: unknown): string | undefined {
   if (typeof commandLine !== 'string') return undefined;
-  return /^(\/.+?\.app)\/Contents\/MacOS\//.exec(commandLine)?.[1];
+  const trimmed = commandLine.trim();
+  if (trimmed.startsWith('"')) {
+    const end = trimmed.indexOf('"', 1);
+    if (end > 1) {
+      const quoted = trimmed.slice(1, end);
+      return /^\/.+?\.app\/Contents\/MacOS\/.+$/.test(quoted) ? quoted : undefined;
+    }
+    return undefined;
+  }
+  return /^(\/.+?\.app\/Contents\/MacOS\/.+?)(?=\s+--|$)/.exec(trimmed)?.[1];
+}
+
+function appPathFromCommandLine(commandLine: unknown): string | undefined {
+  const executablePath = executablePathFromCommandLine(commandLine);
+  if (!executablePath) return undefined;
+  return /^(\/.+?\.app)\/Contents\/MacOS\//.exec(executablePath)?.[1];
 }
 
 function isWebUrl(value: string): boolean {
   try {
     const { protocol } = new URL(value);
     return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isWindowPageUrl(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return !NON_WINDOW_PAGE_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+function isNewTabUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    const hosts = NEW_TAB_HOSTS_BY_PROTOCOL[parsed.protocol];
+    return Boolean(hosts?.has(parsed.hostname) && (parsed.pathname === '' || parsed.pathname === '/'));
   } catch {
     return false;
   }
@@ -69,20 +123,40 @@ export class ExternalLinkHandoff {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private readonly candidates = new Map<string, { url: string; expiresAt: number }>();
+  private readonly pageTargets = new Set<string>();
+  private readonly targetUrls = new Map<string, string>();
+  private readonly pendingReopenTargets = new Map<string, number>();
   private discoverCommandId: number | undefined;
   private live = false;
   private appPath: string | undefined;
+  private executablePath: string | undefined;
+  private connectedCdpHttpUrl: string | undefined;
+  private connectedUserDataDir: string | undefined;
+  private reopenInFlight = false;
   private epoch = 0;
 
   constructor(private readonly options: ExternalLinkHandoffOptions) {}
 
   ensure(): void {
+    const nextCdpHttpUrl = this.options.cdpHttpUrl();
+    const nextUserDataDir = this.options.managedUserDataDir();
+    if (
+      (this.socket || this.connecting)
+      && (this.connectedCdpHttpUrl !== nextCdpHttpUrl || this.connectedUserDataDir !== nextUserDataDir)
+    ) {
+      this.reset();
+    }
     if (this.socket || this.connecting) return;
+    this.connectedCdpHttpUrl = nextCdpHttpUrl;
+    this.connectedUserDataDir = nextUserDataDir;
     this.connecting = true;
-    void this.connect()
-      .catch(() => this.reset())
+    const epoch = this.epoch;
+    void this.connect(epoch, nextCdpHttpUrl, nextUserDataDir)
+      .catch(() => {
+        if (this.epoch === epoch) this.reset();
+      })
       .finally(() => {
-        this.connecting = false;
+        if (this.epoch === epoch) this.connecting = false;
       });
   }
 
@@ -90,10 +164,13 @@ export class ExternalLinkHandoff {
     this.reset();
   }
 
-  private async connect(): Promise<void> {
-    const epoch = this.epoch;
-    const cdpHttpUrl = this.options.cdpHttpUrl();
+  private async connect(
+    epoch: number,
+    cdpHttpUrl: string,
+    userDataDir: string | undefined,
+  ): Promise<void> {
     const wsUrl = await fetchBrowserWebSocketUrl(cdpHttpUrl);
+    if (this.epoch !== epoch) return;
     const socket = new WebSocket(wsUrl, { handshakeTimeout: COMMAND_TIMEOUT_MS });
     socket.on('message', (data) => {
       if (this.socket === socket) this.handleMessage(data);
@@ -116,11 +193,11 @@ export class ExternalLinkHandoff {
     this.socket = socket;
 
     const info = (await this.command('SystemInfo.getInfo')) as { commandLine?: unknown };
+    const executablePath = executablePathFromCommandLine(info.commandLine);
     const appPath = appPathFromCommandLine(info.commandLine);
-    if (!appPath || !(this.options.appExists ?? existsSync)(appPath)) {
+    if (!executablePath || !appPath || !(this.options.appExists ?? existsSync)(appPath)) {
       throw new Error('managed browser app bundle is unknown');
     }
-    const userDataDir = this.options.managedUserDataDir();
     const commandLine = info.commandLine as string;
     const port = new URL(cdpHttpUrl).port || '80';
     if (
@@ -131,6 +208,7 @@ export class ExternalLinkHandoff {
       throw new Error('browser on the CDP port is not the managed browser');
     }
     this.appPath = appPath;
+    this.executablePath = executablePath;
     this.discoverCommandId = this.nextId;
     await this.command('Target.setDiscoverTargets', { discover: true });
     await this.command('Fetch.enable', {
@@ -142,10 +220,18 @@ export class ExternalLinkHandoff {
     this.epoch += 1;
     const socket = this.socket;
     this.socket = undefined;
+    this.connecting = false;
     this.live = false;
     this.discoverCommandId = undefined;
     this.appPath = undefined;
+    this.executablePath = undefined;
+    this.connectedCdpHttpUrl = undefined;
+    this.connectedUserDataDir = undefined;
+    this.reopenInFlight = false;
     this.candidates.clear();
+    this.pageTargets.clear();
+    this.targetUrls.clear();
+    this.pendingReopenTargets.clear();
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
       pending.reject(new Error('link handoff channel closed'));
@@ -174,18 +260,113 @@ export class ExternalLinkHandoff {
     const params = message.params ?? {};
     if (message.method === 'Target.targetCreated') {
       this.noteCreatedTarget(params.targetInfo as TargetInfo | undefined);
+    } else if (message.method === 'Target.targetInfoChanged') {
+      this.noteChangedTarget(params.targetInfo as TargetInfo | undefined);
     } else if (message.method === 'Target.targetDestroyed') {
-      if (typeof params.targetId === 'string') this.candidates.delete(params.targetId);
+      if (typeof params.targetId === 'string') {
+        this.candidates.delete(params.targetId);
+        this.pageTargets.delete(params.targetId);
+        this.targetUrls.delete(params.targetId);
+        this.pendingReopenTargets.delete(params.targetId);
+      }
     } else if (message.method === 'Fetch.requestPaused') {
       this.handlePausedRequest(params);
     }
   }
 
   private noteCreatedTarget(info: TargetInfo | undefined): void {
-    if (!this.live || !info || info.type !== 'page' || info.openerId) return;
-    if (typeof info.targetId !== 'string' || typeof info.url !== 'string') return;
-    if (!isWebUrl(info.url) || this.options.isAgentOpeningTab()) return;
-    this.candidates.set(info.targetId, { url: info.url, expiresAt: Date.now() + CANDIDATE_TTL_MS });
+    if (!info || info.type !== 'page' || typeof info.targetId !== 'string') return;
+    const url = typeof info.url === 'string' ? info.url : '';
+    const isWindowPage = isWindowPageUrl(url);
+    const hadExistingPages = this.pageTargets.size > 0;
+    if (isWindowPage) {
+      this.pageTargets.add(info.targetId);
+      this.targetUrls.set(info.targetId, url);
+    }
+    if (!this.live || info.openerId || this.options.isAgentOpeningTab()) return;
+    if (isWebUrl(url)) {
+      this.candidates.set(info.targetId, { url, expiresAt: Date.now() + CANDIDATE_TTL_MS });
+      return;
+    }
+    if (!isWindowPage || hadExistingPages) return;
+    if (isNewTabUrl(url)) {
+      this.scheduleReopenHandoff(info.targetId);
+    } else if (url === '') {
+      this.pendingReopenTargets.set(info.targetId, Date.now() + REOPEN_PENDING_TTL_MS);
+    }
+  }
+
+  private noteChangedTarget(info: TargetInfo | undefined): void {
+    if (!info || info.type !== 'page' || typeof info.targetId !== 'string') return;
+    const url = typeof info.url === 'string' ? info.url : '';
+    if (isWindowPageUrl(url)) {
+      this.pageTargets.add(info.targetId);
+      this.targetUrls.set(info.targetId, url);
+    } else {
+      this.pageTargets.delete(info.targetId);
+      this.targetUrls.delete(info.targetId);
+      this.pendingReopenTargets.delete(info.targetId);
+      return;
+    }
+    const pendingExpiresAt = this.pendingReopenTargets.get(info.targetId);
+    if (pendingExpiresAt === undefined || url === '') return;
+    this.pendingReopenTargets.delete(info.targetId);
+    if (
+      !this.live
+      || pendingExpiresAt < Date.now()
+      || info.openerId
+      || this.options.isAgentOpeningTab()
+      || !isNewTabUrl(url)
+      || this.pageTargets.size !== 1
+    ) {
+      return;
+    }
+    this.scheduleReopenHandoff(info.targetId);
+  }
+
+  private scheduleReopenHandoff(targetId: string): void {
+    const appPath = this.appPath;
+    const executablePath = this.executablePath;
+    if (!appPath || !executablePath || this.reopenInFlight) return;
+    this.reopenInFlight = true;
+    void this.handOffReopen(targetId, appPath, executablePath, this.epoch);
+  }
+
+  private async handOffReopen(
+    targetId: string,
+    appPath: string,
+    executablePath: string,
+    epoch: number,
+  ): Promise<void> {
+    try {
+      const running = await (this.options.isUserBrowserRunning ?? isDefaultProfileMacBrowserRunning)(
+        executablePath,
+      ).catch(() => undefined);
+      if (
+        this.epoch !== epoch
+        || running !== false
+        || !this.pageTargets.has(targetId)
+        || !isNewTabUrl(this.targetUrls.get(targetId) ?? '')
+      ) {
+        return;
+      }
+      try {
+        await (this.options.reopenUserBrowser ?? reopenWithDefaultProfile)(appPath);
+      } catch {
+        this.options.logger.warn('could not hand a browser reopen to the user browser; keeping it in the managed browser');
+        return;
+      }
+      if (
+        this.epoch !== epoch
+        || !this.pageTargets.has(targetId)
+        || !isNewTabUrl(this.targetUrls.get(targetId) ?? '')
+      ) {
+        return;
+      }
+      await this.command('Target.closeTarget', { targetId }).catch(() => {});
+    } finally {
+      if (this.epoch === epoch) this.reopenInFlight = false;
+    }
   }
 
   private handlePausedRequest(params: Record<string, unknown>): void {

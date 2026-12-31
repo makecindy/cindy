@@ -178,7 +178,7 @@ export async function resolveDraftWorktreeBeforeSend({
     };
   }
 
-  const baseRepo = detectData.repoRoot?.trim() || null;
+  const baseRepo = detectData.repoRoot?.trim() ? detectData.repoRoot : null;
   if (!baseRepo) {
     return { ok: false, errorKey: 'ccAgent.draft.worktreeMissingRepo' };
   }

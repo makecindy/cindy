@@ -47,6 +47,7 @@ vi.mock('@/session/incomingShare', () => ({
   watchIncomingShareAccount: () => mock.stop,
 }));
 vi.mock('@/session/incomingShareNative', () => ({
+  consumeOpenFileFailure: () => false,
   subscribeIncomingShareUpdates: (listener: () => void) => {
     mock.nativeUpdated = listener;
     return mock.nativeUnsubscribe;

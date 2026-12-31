@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
-import { act, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BackgroundTaskOutputTailResult } from '../../../../shared/backgroundTaskOutput';
+import type { OpenBackgroundTasksTabOptions } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -11,30 +13,65 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-const { expandedState } = vi.hoisted(() => ({ expandedState: { value: true } }));
+const { expandedState, setExpandedMock } = vi.hoisted(() => ({
+  expandedState: { value: true },
+  setExpandedMock: vi.fn(),
+}));
 vi.mock('@/hooks/useExpandedBlockMemory', () => ({
-  useExpandedBlockMemory: () => ({ expanded: expandedState.value, setExpanded: vi.fn() }),
+  useExpandedBlockMemory: () => ({ expanded: expandedState.value, setExpanded: setExpandedMock }),
 }));
 
-const { readTailMock, remoteState } = vi.hoisted(() => ({
-  readTailMock: vi.fn(),
+const {
+  readTailMock,
+  remoteState,
+  stopBackgroundTaskMock,
+  openBackgroundTasksTabMock,
+  panelReachableState,
+  storeRows,
+  toastErrorMock,
+} = vi.hoisted(() => ({
+  readTailMock: vi.fn<
+    (sessionId: string, taskId: string) => Promise<BackgroundTaskOutputTailResult>
+  >(),
   remoteState: { value: false },
+  stopBackgroundTaskMock: vi.fn<(sessionId: string, taskId: string) => Promise<void>>(
+    async () => {},
+  ),
+  openBackgroundTasksTabMock: vi.fn<
+    (sessionId: string, opts?: OpenBackgroundTasksTabOptions) => Promise<void>
+  >(async () => {}),
+  panelReachableState: { value: false },
+  storeRows: { value: [] as unknown[] },
+  toastErrorMock: vi.fn<(message: string) => void>(),
 }));
-vi.mock('@/lib/makerTransport', () => ({
+vi.mock('@/lib/makerTransport', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/makerTransport')>()),
+  getSessionFor: vi.fn(async () => ({ agentKind: 'cc', remoteHostId: null, sdkSessionId: null })),
+  listMessagesFor: vi.fn(async () => structuredClone(storeRows.value)),
   getWorkflowProgressFor: vi.fn(async () => null),
+  isRemoteSession: () => remoteState.value,
   isRemoteSessionSticky: () => remoteState.value,
   readBackgroundTaskOutputTailFor: readTailMock,
 }));
 vi.mock('@/lib/backgroundTaskStop', () => ({
   canManageBackgroundTasks: () => true,
-  stopBackgroundTask: vi.fn(async () => {}),
+  stopBackgroundTask: stopBackgroundTaskMock,
+}));
+vi.mock('@/lib/toast', () => ({
+  toast: { error: toastErrorMock },
+}));
+vi.mock('@/i18n', () => ({
+  i18n: { t: (key: string) => key },
 }));
 
 vi.mock('@/features/right-sidebar/lib/openBackgroundTasksTab', () => ({
-  openBackgroundTasksTab: vi.fn(),
+  openBackgroundTasksTab: openBackgroundTasksTabMock,
 }));
 
-vi.mock('@/features/right-sidebar/plugins/background-tasks/listSessionTasks', () => ({
+vi.mock('@/features/right-sidebar/plugins/background-tasks/listSessionTasks', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@/features/right-sidebar/plugins/background-tasks/listSessionTasks')
+  >()),
   extractWorkflowTaskId: () => undefined,
 }));
 
@@ -43,7 +80,7 @@ vi.mock('@/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip', 
 }));
 
 vi.mock('@/features/cc-agent/embeddedSessionNavigation', () => ({
-  useSidebarPanelReachable: () => false,
+  useSidebarPanelReachable: () => panelReachableState.value,
 }));
 
 vi.mock('@/components/ui/collapse', () => ({
@@ -53,6 +90,7 @@ vi.mock('@/components/ui/collapse', () => ({
 import { AgentTaskCard } from '../AgentTaskCard';
 import { formatTaskElapsed, tailOutputLines } from '../AgentTaskLiveDetails';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
+import { makerChatStore } from '@/lib/makerChatStore';
 
 const START = Date.parse('2026-09-26T10:00:00.000Z');
 
@@ -97,6 +135,14 @@ beforeEach(() => {
   vi.setSystemTime(START + 65_000);
   expandedState.value = true;
   remoteState.value = false;
+  panelReachableState.value = false;
+  storeRows.value = [];
+  setExpandedMock.mockReset();
+  stopBackgroundTaskMock.mockReset();
+  stopBackgroundTaskMock.mockResolvedValue(undefined);
+  openBackgroundTasksTabMock.mockReset();
+  openBackgroundTasksTabMock.mockResolvedValue(undefined);
+  toastErrorMock.mockReset();
   readTailMock.mockReset();
   readTailMock.mockResolvedValue({
     ok: true,
@@ -105,10 +151,18 @@ beforeEach(() => {
     ageMs: 3_000,
     truncated: false,
   });
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    maker: { getPendingInteractions: async () => [] },
+    deviceLink: {},
+    localDb: {},
+  };
 });
 
 afterEach(() => {
+  cleanup();
+  makerChatStore.purgeSession('s-1');
   vi.useRealTimers();
+  delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
 describe('AgentTaskCard background command', () => {
@@ -237,5 +291,310 @@ describe('background command formatting', () => {
     expect(lines).toHaveLength(12);
     expect(lines[0]).toBe('line 19');
     expect(lines[11]).toBe('line 30');
+  });
+});
+
+function seedLiveBashUpdate(
+  status: AgentTaskUpdate['status'],
+  overrides: Partial<AgentTaskUpdate> = {},
+) {
+  const update = bashUpdate({ status, ...overrides });
+  makerChatStore.__applyStreamEventForTest('s-1', {
+    sessionId: 's-1',
+    type: 'agent_task_update',
+    source: 'claude-code',
+    data: update,
+  } as CCAgentStreamEvent);
+  return update;
+}
+
+async function seedHistoryMessages(rows: unknown[]) {
+  storeRows.value = rows;
+  makerChatStore.ensureInitialMessages('s-1');
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(20);
+  });
+}
+
+function historyLaunchRow(
+  id: string,
+  agentMeta?: { agentTaskStatus?: string; backgroundBashResult?: { taskId: string; summary?: string } },
+) {
+  return {
+    id: `call-${id}`,
+    clientId: `call-${id}`,
+    sessionId: 's-1',
+    role: 'tool_use',
+    toolUseId: `tu-${id}`,
+    createdAt: new Date(START).toISOString(),
+    content: {
+      toolName: 'Bash',
+      toolUseId: `tu-${id}`,
+      input: { command: 'pnpm test:unit', description: 'Run desktop unit tests directly', run_in_background: true },
+    },
+    ...(agentMeta ? { agentMeta } : {}),
+  };
+}
+
+function historyReceiptRow(id: string, taskId: string) {
+  return {
+    id: `res-${id}`,
+    clientId: `res-${id}`,
+    sessionId: 's-1',
+    role: 'tool_result',
+    toolUseId: `tu-${id}`,
+    createdAt: new Date(START + 1_000).toISOString(),
+    content: `Command running in background with ID: ${taskId}. Output is being written to: /tmp/${taskId}.output`,
+  };
+}
+
+describe('AgentTaskCard background command panel navigation', () => {
+  it.each(['running', 'completed', 'failed', 'stopped'] as const)(
+    'opens the right sidebar focused on the %s command and keeps inline expand on the chevron',
+    async (status) => {
+      panelReachableState.value = true;
+      const update = seedLiveBashUpdate(status);
+      const { container } = render(
+        <AgentTaskCard sessionId="s-1" toolCall={bashToolCall()} update={update} />,
+      );
+      await flush();
+
+      const mainButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="chat.agentTask.openInPanel"]',
+      );
+      const expandButton = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+      expect(mainButton).not.toBeNull();
+      expect(expandButton).not.toBeNull();
+      expect(mainButton).not.toBe(expandButton);
+      expect(mainButton!.hasAttribute('aria-expanded')).toBe(false);
+      expect(expandButton!.getAttribute('aria-expanded')).toBe('true');
+      expect(expandButton!.getAttribute('aria-label')).toBe('chat.agentTask.hideDetails');
+      expect(mainButton!.hasAttribute('data-agent-task-open-subagents')).toBe(false);
+
+      fireEvent.click(mainButton!);
+      expect(openBackgroundTasksTabMock).toHaveBeenCalledTimes(1);
+      expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', {
+        focusTaskId: 'b-1',
+        focusTaskKind: 'bash',
+        focusTaskTitle: 'Run desktop unit tests directly',
+        focusTaskCommand: 'pnpm test:unit',
+      });
+      expect(setExpandedMock).not.toHaveBeenCalled();
+
+      openBackgroundTasksTabMock.mockClear();
+      fireEvent.click(expandButton!);
+      expect(setExpandedMock).toHaveBeenCalledTimes(1);
+      expect(openBackgroundTasksTabMock).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-background-command-details="true"]')?.textContent).toContain(
+        'pnpm test:unit',
+      );
+    },
+  );
+
+  it('keeps the stop button independent from opening the right sidebar', async () => {
+    panelReachableState.value = true;
+    const update = seedLiveBashUpdate('running');
+    const { container } = render(
+      <AgentTaskCard sessionId="s-1" toolCall={bashToolCall()} update={update} />,
+    );
+    await flush();
+
+    const stopBtn = container.querySelector<HTMLButtonElement>('[data-agent-task-stop="true"]');
+    expect(stopBtn).not.toBeNull();
+    fireEvent.click(stopBtn!);
+    await flush();
+
+    expect(stopBackgroundTaskMock).toHaveBeenCalledWith('s-1', 'b-1');
+    expect(openBackgroundTasksTabMock).not.toHaveBeenCalled();
+    expect(setExpandedMock).not.toHaveBeenCalled();
+  });
+
+  it('falls back to whole-row inline expand when panel is unreachable, sessionId is missing, or taskId is blank', async () => {
+    expandedState.value = false;
+    seedLiveBashUpdate('running');
+
+    const cases = [
+      { reachable: false, sessionId: 's-1', update: bashUpdate() },
+      { reachable: true, sessionId: undefined, update: bashUpdate() },
+      { reachable: true, sessionId: 's-1', update: bashUpdate({ taskId: '' }) },
+      { reachable: true, sessionId: 's-1', update: bashUpdate({ taskId: '   ' }) },
+    ];
+
+    for (const c of cases) {
+      panelReachableState.value = c.reachable;
+      setExpandedMock.mockClear();
+      openBackgroundTasksTabMock.mockClear();
+      const { container, unmount } = render(
+        <AgentTaskCard
+          {...(c.sessionId ? { sessionId: c.sessionId } : {})}
+          toolCall={bashToolCall()}
+          update={c.update}
+        />,
+      );
+      await flush();
+
+      expect(container.querySelector('button[aria-label="chat.agentTask.openInPanel"]')).toBeNull();
+      const rowButton = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+      expect(rowButton).not.toBeNull();
+      expect(rowButton!.getAttribute('aria-expanded')).toBe('false');
+      expect(rowButton!.getAttribute('aria-label')).toBe('chat.agentTask.showDetails');
+
+      fireEvent.click(rowButton!);
+      expect(setExpandedMock).toHaveBeenCalledTimes(1);
+      expect(openBackgroundTasksTabMock).not.toHaveBeenCalled();
+      unmount();
+    }
+  });
+
+  it('opens the panel on history replay when persisted backgroundBashResult locates the command', async () => {
+    panelReachableState.value = true;
+    await seedHistoryMessages([
+      historyLaunchRow('a', {
+        agentTaskStatus: 'failed',
+        backgroundBashResult: { taskId: 'b-1', summary: 'exit code 1' },
+      }),
+      historyReceiptRow('a', 'b-1'),
+    ]);
+
+    const { container } = render(
+      <AgentTaskCard
+        sessionId="s-1"
+        toolCall={bashToolCall()}
+        update={bashUpdate({ status: 'failed' })}
+      />,
+    );
+    await flush();
+
+    const mainButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="chat.agentTask.openInPanel"]',
+    );
+    expect(mainButton).not.toBeNull();
+    fireEvent.click(mainButton!);
+    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', {
+      focusTaskId: 'b-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: 'Run desktop unit tests directly',
+      focusTaskCommand: 'pnpm test:unit',
+    });
+  });
+
+  it('opens the panel on chat-only history replay when a unique launch receipt locates the command', async () => {
+    panelReachableState.value = true;
+    await seedHistoryMessages([historyLaunchRow('a'), historyReceiptRow('a', 'b-1')]);
+
+    const { container } = render(
+      <AgentTaskCard
+        sessionId="s-1"
+        toolCall={bashToolCall()}
+        update={bashUpdate({ status: 'completed' })}
+      />,
+    );
+    await flush();
+
+    const mainButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="chat.agentTask.openInPanel"]',
+    );
+    expect(mainButton).not.toBeNull();
+    fireEvent.click(mainButton!);
+    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', {
+      focusTaskId: 'b-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: 'Run desktop unit tests directly',
+      focusTaskCommand: 'pnpm test:unit',
+    });
+  });
+
+  it('falls back to inline expand when background records are cleared and no chat record locates the command', async () => {
+    panelReachableState.value = true;
+    await seedHistoryMessages([]);
+
+    const { container } = render(
+      <AgentTaskCard
+        sessionId="s-1"
+        toolCall={bashToolCall()}
+        update={bashUpdate({ status: 'completed' })}
+      />,
+    );
+    await flush();
+
+    expect(container.querySelector('button[aria-label="chat.agentTask.openInPanel"]')).toBeNull();
+    const rowButton = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+    expect(rowButton).not.toBeNull();
+    fireEvent.click(rowButton!);
+    expect(setExpandedMock).toHaveBeenCalledTimes(1);
+    expect(openBackgroundTasksTabMock).not.toHaveBeenCalled();
+  });
+
+  it('falls back to inline expand when two chat launches share the same receipt taskId', async () => {
+    panelReachableState.value = true;
+    await seedHistoryMessages([
+      historyLaunchRow('a'),
+      historyReceiptRow('a', 'b-1'),
+      historyLaunchRow('b'),
+      historyReceiptRow('b', 'b-1'),
+    ]);
+
+    const { container } = render(
+      <AgentTaskCard
+        sessionId="s-1"
+        toolCall={bashToolCall()}
+        update={bashUpdate({ status: 'completed' })}
+      />,
+    );
+    await flush();
+
+    expect(container.querySelector('button[aria-label="chat.agentTask.openInPanel"]')).toBeNull();
+    const rowButton = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+    expect(rowButton).not.toBeNull();
+    fireEvent.click(rowButton!);
+    expect(setExpandedMock).toHaveBeenCalledTimes(1);
+    expect(openBackgroundTasksTabMock).not.toHaveBeenCalled();
+  });
+
+  it('routes sidebar tab limit errors through settleUserSidebarOpen', async () => {
+    panelReachableState.value = true;
+    const update = seedLiveBashUpdate('running');
+    openBackgroundTasksTabMock.mockRejectedValueOnce(
+      new Error('[RIGHT_SIDEBAR_TOO_MANY_TABS] Tab limit reached'),
+    );
+
+    const { container } = render(
+      <AgentTaskCard sessionId="s-1" toolCall={bashToolCall()} update={update} />,
+    );
+    await flush();
+
+    const mainButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="chat.agentTask.openInPanel"]',
+    );
+    expect(mainButton).not.toBeNull();
+    fireEvent.click(mainButton!);
+    await flush();
+
+    expect(toastErrorMock).toHaveBeenCalledWith('ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS');
+  });
+
+  it('opens the panel for a remote session background command', async () => {
+    panelReachableState.value = true;
+    remoteState.value = true;
+    const update = seedLiveBashUpdate('running', {
+      createdAt: new Date(START + 60_000).toISOString(),
+    });
+
+    const { container } = render(
+      <AgentTaskCard sessionId="s-1" toolCall={bashToolCall()} update={update} />,
+    );
+    await flush();
+
+    const mainButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="chat.agentTask.openInPanel"]',
+    );
+    expect(mainButton).not.toBeNull();
+    fireEvent.click(mainButton!);
+    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', {
+      focusTaskId: 'b-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: 'Run desktop unit tests directly',
+      focusTaskCommand: 'pnpm test:unit',
+    });
   });
 });

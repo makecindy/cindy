@@ -153,6 +153,7 @@ export interface IMMessageEvent {
     unavailableAttachments?: string[];
   };
   imessageReplyGuid?: string;
+  feishuTopicParentId?: string;
   feishuReplyAttachments?: AttachmentRef[];
   replyThread?: { rootMessageId: string; threadId: string; parentMessageId?: string };
   raw?: unknown;
@@ -198,6 +199,12 @@ export interface InteractiveCardSpec {
   body: string;
   buttons: InteractiveCardButton[];
   buttonLayout?: 'row' | 'list';
+  verbatim?: InteractiveCardVerbatim;
+}
+
+export interface InteractiveCardVerbatim {
+  text: string;
+  full: string;
 }
 
 export type StreamingPlanItemStatus = 'pending' | 'in_progress' | 'completed';
@@ -248,6 +255,7 @@ export interface SendFileResult {
     | 'TOO_LARGE'
     | 'UPLOAD_FAIL'
     | 'SEND_FAIL'
+    | 'FILE_ACCESS_DENIED'
     | 'SEND_REJECTED'
     | `SEND_REJECTED:${number}`;
   messageId?: string;

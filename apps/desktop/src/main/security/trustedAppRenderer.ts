@@ -44,6 +44,10 @@ function currentRendererUrlOptions(): TrustedRendererUrlOptions {
   };
 }
 
+export function isCurrentAppRendererUrl(rawUrl: string): boolean {
+  return isTrustedAppRendererUrl(rawUrl, currentRendererUrlOptions());
+}
+
 export function isTrustedAppRendererEvent(event: MainIpcEvent): boolean {
   return isTrustedAppRendererEventForLocation(event, currentRendererUrlOptions());
 }

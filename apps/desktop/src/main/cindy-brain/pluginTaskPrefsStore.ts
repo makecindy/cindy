@@ -136,6 +136,7 @@ function createStore() {
     log,
     label: 'ghost-errand-prefs',
     preserveUnreadableFile: true,
+    assertWritable: () => desktopTaskWriter.assertOpen(),
   });
 }
 

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "companion-import:open-grok-bot",
+  "row": "| `companion-import:open-grok-bot` | invoke | C-窗口本地（在本机打开用户装好的另一个应用：窗口直接处理，客户端模式下照常注册） | 两次快照都未注册（按需注册或未走到） | 0 | `bot-import/registration.ts` |",
+  "retiredDebt": false
+}

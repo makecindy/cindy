@@ -1,8 +1,14 @@
 import {
   CONTROLLER_COALESCIBLE_LISTING_CHANNELS,
+  isSubscriptionAccountsRead,
   normalizeRemoteListingArgsKey,
   type InvokePriority,
 } from './invokePolicy.js';
+import {
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
+  COMPOSER_DRAFT_GET_CHANNEL,
+  COMPOSER_DRAFT_MUTATE_CHANNEL,
+} from './composerDraft.js';
 import {
   DeviceLinkError,
   DeviceLinkUnsentInvokeError,
@@ -19,10 +25,26 @@ import {
 
 const MAX_FLIGHT_SLOTS = 256;
 const MAX_QUEUED_WAITERS = 128;
+const SUBSCRIPTION_ACCOUNTS_CHANNEL = 'maker:subscription-accounts';
+const SUBSCRIPTION_ACCOUNTS_CHANGED_CHANNEL = 'subscription-accounts:changed';
+const PENDING_INTERACTIONS_CHANNEL = 'maker:get-pending-interactions';
+const INTERACTION_INVALIDATION_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:interaction-request',
+  'maker:interaction-dismissed',
+]);
+const INTERACTION_INVALIDATION_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:resolve-interaction',
+  'maker:send',
+  'maker:abort-session',
+  'maker:input:enqueue',
+  'maker:input:steer',
+  'maker:input:stop',
+]);
 const CATALOG_INVALIDATION_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   ...CATALOG_SOURCE_PUSH_CHANNELS,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  SUBSCRIPTION_ACCOUNTS_CHANGED_CHANNEL,
 ]);
 const CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'maker:provider:list',
@@ -32,6 +54,13 @@ const CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'maker:list-plugin-engines',
   'maker:list-agent-commands',
   'maker:list-agent-skills',
+  SUBSCRIPTION_ACCOUNTS_CHANNEL,
+]);
+const DRAFT_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  COMPOSER_DRAFT_GET_CHANNEL,
+]);
+const INTERACTION_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  PENDING_INTERACTIONS_CHANNEL,
 ]);
 const RESOURCE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'ghosts:composer-list',
@@ -111,16 +140,30 @@ function cloneInvokeResult(result: InvokeResultPayload): InvokeResultPayload {
   return JSON.parse(JSON.stringify(result)) as InvokeResultPayload;
 }
 
-function cloneFlightFailureForWaiter(error: unknown): unknown {
+function cloneFlightFailureForWaiter(error: unknown, waiterTimeoutMs: number): unknown {
   if (error instanceof DeviceLinkUnsentInvokeError) {
     return new DeviceLinkUnsentInvokeError();
   }
   if (error instanceof DeviceLinkError) {
     return Object.assign(new DeviceLinkError(error.code, error.message), {
       ...(error.inFlight !== undefined ? { inFlight: error.inFlight } : {}),
+      ...(error.awaitingPeerAckMs !== undefined && error.awaitingPeerAckMs >= waiterTimeoutMs
+        ? { awaitingPeerAckMs: error.awaitingPeerAckMs, sharedFailure: error.sharedFailure ?? error } : {}),
     });
   }
   return error;
+}
+
+function mergeFreshRead(flight: ListingFlight, incoming: InvokePayload): void {
+  flight.requireFresh = true;
+  const payload = flight.basePayload;
+  if (payload.channel !== 'maker:list-agent-skills' && payload.channel !== 'maker:list-agent-commands') return;
+  const options = payload.args[1] as Record<string, unknown> | undefined;
+  const next = incoming.args[1] as Record<string, unknown> | undefined;
+  if (!options?.paletteRefreshId || options.paletteRefreshId === next?.paletteRefreshId) return;
+  const merged = { ...options };
+  delete merged.paletteRefreshId;
+  flight.basePayload = { ...payload, args: [payload.args[0], merged] };
 }
 
 function ensureFreshListingPayload(payload: InvokePayload, requireFresh: boolean): InvokePayload {
@@ -177,6 +220,8 @@ export class RemoteListingReadCoalescer {
   private readonly slots = new Map<string, ListingSlot>();
   private readonly peerCatalogEpochs = new Map<string, number>();
   private readonly peerResourceEpochs = new Map<string, number>();
+  private readonly peerDraftEpochs = new Map<string, number>();
+  private readonly peerInteractionEpochs = new Map<string, number>();
 
   constructor(private readonly now: () => number = () => globalThis.performance?.now?.() ?? Date.now()) {}
 
@@ -203,20 +248,41 @@ export class RemoteListingReadCoalescer {
     const resourceEpoch = RESOURCE_LISTING_CHANNELS.has(payload.channel)
       ? (this.peerResourceEpochs.get(dst) ?? 0)
       : 0;
-    const epochKey = resourceEpoch ? `${catalogEpoch}:${resourceEpoch}` : `${catalogEpoch}`;
+    const draftEpoch = DRAFT_LISTING_CHANNELS.has(payload.channel)
+      ? (this.peerDraftEpochs.get(dst) ?? 0)
+      : 0;
+    const interactionEpoch = INTERACTION_LISTING_CHANNELS.has(payload.channel)
+      ? (this.peerInteractionEpochs.get(dst) ?? 0)
+      : 0;
+    const epochKey = draftEpoch
+      ? `d:${draftEpoch}`
+      : interactionEpoch
+        ? `i:${interactionEpoch}`
+        : resourceEpoch
+          ? `${catalogEpoch}:${resourceEpoch}`
+          : `${catalogEpoch}`;
     const baseKey = `${scopeKey}\u0000${dst}\u0000${rerouteMode}\u0000${epochKey}\u0000${normalized.key}`;
     const fgKey = `${baseKey}\u0000foreground`;
     const bgKey = `${baseKey}\u0000background`;
 
+    const bgDispatchedSlot =
+      priority !== 'background' && !normalized.fresh
+        ? (() => {
+            const candidate = this.slots.get(bgKey);
+            return candidate && !candidate.active.settled && candidate.active.dispatched && !candidate.followUp
+              ? candidate
+              : undefined;
+          })()
+        : undefined;
     const existingSlot =
       priority === 'background'
         ? (this.slots.get(fgKey) ?? this.slots.get(bgKey))
-        : this.slots.get(fgKey);
+        : (this.slots.get(fgKey) ?? bgDispatchedSlot);
 
     if (existingSlot && !existingSlot.active.settled) {
       if (!existingSlot.active.dispatched) {
         if (existingSlot.active.waiters.length >= MAX_QUEUED_WAITERS) return null;
-        if (normalized.fresh) existingSlot.active.requireFresh = true;
+        if (normalized.fresh) mergeFreshRead(existingSlot.active, payload);
         return this.attachWaiter(existingSlot, existingSlot.active, effectiveTimeoutMs, options, false);
       }
       if (!normalized.fresh && !existingSlot.followUp) {
@@ -233,7 +299,7 @@ export class RemoteListingReadCoalescer {
           runWire,
         );
       } else if (normalized.fresh) {
-        existingSlot.followUp.requireFresh = true;
+        mergeFreshRead(existingSlot.followUp, payload);
       }
       return this.attachWaiter(existingSlot, existingSlot.followUp, effectiveTimeoutMs, options, true);
     }
@@ -259,9 +325,18 @@ export class RemoteListingReadCoalescer {
     return waiterPromise;
   }
 
-  onInvokeSettled(dst: string, channel: string): void {
+  onInvokeSettled(dst: string, channel: string, args?: readonly unknown[]): void {
     if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
       this.bumpPeerEpoch(dst, this.peerResourceEpochs, RESOURCE_LISTING_CHANNELS);
+    }
+    if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+      this.bumpPeerEpoch(dst, this.peerDraftEpochs, DRAFT_LISTING_CHANNELS);
+    }
+    if (INTERACTION_INVALIDATION_INVOKE_CHANNELS.has(channel)) {
+      this.bumpPeerEpoch(dst, this.peerInteractionEpochs, INTERACTION_LISTING_CHANNELS);
+    }
+    if (channel === SUBSCRIPTION_ACCOUNTS_CHANNEL && !isSubscriptionAccountsRead(args)) {
+      this.bumpPeerEpoch(dst, this.peerCatalogEpochs, CATALOG_LISTING_CHANNELS);
     }
   }
 
@@ -271,6 +346,12 @@ export class RemoteListingReadCoalescer {
     }
     if (pushChannel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
       this.bumpPeerEpoch(dst, this.peerResourceEpochs, RESOURCE_LISTING_CHANNELS);
+    }
+    if (pushChannel === COMPOSER_DRAFT_CHANGED_CHANNEL) {
+      this.bumpPeerEpoch(dst, this.peerDraftEpochs, DRAFT_LISTING_CHANNELS);
+    }
+    if (INTERACTION_INVALIDATION_PUSH_CHANNELS.has(pushChannel)) {
+      this.bumpPeerEpoch(dst, this.peerInteractionEpochs, INTERACTION_LISTING_CHANNELS);
     }
   }
 
@@ -295,6 +376,8 @@ export class RemoteListingReadCoalescer {
   cancelPeer(dst: string, error: DeviceLinkError): void {
     let hasRemainingCatalogSlot = false;
     let hasRemainingResourceSlot = false;
+    let hasRemainingDraftSlot = false;
+    let hasRemainingInteractionSlot = false;
     for (const [key, slot] of this.slots) {
       if (slot.dst !== dst) continue;
       if (slot.followUp) {
@@ -305,12 +388,17 @@ export class RemoteListingReadCoalescer {
         this.rejectFlightWaiters(slot.active, error);
         this.slots.delete(key);
       } else {
-        if (CATALOG_LISTING_CHANNELS.has(slot.active.basePayload.channel)) hasRemainingCatalogSlot = true;
-        if (RESOURCE_LISTING_CHANNELS.has(slot.active.basePayload.channel)) hasRemainingResourceSlot = true;
+        const channel = slot.active.basePayload.channel;
+        if (CATALOG_LISTING_CHANNELS.has(channel)) hasRemainingCatalogSlot = true;
+        if (RESOURCE_LISTING_CHANNELS.has(channel)) hasRemainingResourceSlot = true;
+        if (DRAFT_LISTING_CHANNELS.has(channel)) hasRemainingDraftSlot = true;
+        if (INTERACTION_LISTING_CHANNELS.has(channel)) hasRemainingInteractionSlot = true;
       }
     }
     if (!hasRemainingCatalogSlot) this.peerCatalogEpochs.delete(dst);
     if (!hasRemainingResourceSlot) this.peerResourceEpochs.delete(dst);
+    if (!hasRemainingDraftSlot) this.peerDraftEpochs.delete(dst);
+    if (!hasRemainingInteractionSlot) this.peerInteractionEpochs.delete(dst);
   }
 
   clear(error: DeviceLinkError): void {
@@ -321,6 +409,8 @@ export class RemoteListingReadCoalescer {
     this.slots.clear();
     this.peerCatalogEpochs.clear();
     this.peerResourceEpochs.clear();
+    this.peerDraftEpochs.clear();
+    this.peerInteractionEpochs.clear();
   }
 
   private createFlight(
@@ -448,7 +538,7 @@ export class RemoteListingReadCoalescer {
               continue;
             }
             waiter.settled = true;
-            waiter.reject(cloneFlightFailureForWaiter(error));
+            waiter.reject(cloneFlightFailureForWaiter(error, waiter.timeoutMs));
           }
         }
         this.advanceSlot(slot, flight);

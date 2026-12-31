@@ -2,9 +2,16 @@ import type { InteractionDecision } from '@cindy/maker-core';
 import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
 import { registerPendingExternal } from './pendingInteractions';
 
+export function failedInteractionDecision(kind: InteractionDecision['kind'], reason: string): InteractionDecision {
+  if (kind === 'ask_user_question') return { kind, answers: {}, dismissed: true };
+  if (kind === 'plan_review') return { kind, behavior: 'deny', reason, dismissed: true };
+  return { kind, behavior: 'deny', reason };
+}
+
 export function resolveMigratedFailure(kind: InteractionDecision['kind'], reason: string, resolve: MigratedDecisionResolver) {
-  if (kind === 'plan_review') resolve({ kind, behavior: 'deny', reason }, 'system');
-  else resolve(kind === 'ask_user_question' ? { kind, answers: {} } : { kind, behavior: 'deny', reason });
+  const decision = failedInteractionDecision(kind, reason);
+  if (kind === 'plan_review') resolve(decision, 'system');
+  else resolve(decision);
 }
 
 export async function publishMigratedCard(requestId: string, kind: InteractionDecision['kind'], resolve: MigratedDecisionResolver,

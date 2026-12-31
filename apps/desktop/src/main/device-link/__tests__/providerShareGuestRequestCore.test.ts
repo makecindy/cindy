@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import type { ProviderShareGuestPendingRequest, ProviderShareGuestSession } from '../providerShareGuestCore.js';
 import {
+  createProviderShareGuestRemoteStatuses,
   createProviderShareGuestRequests,
   isProviderShareGuestRequestAction,
+  parseProviderShareAcceptInvitationCommand,
   parseProviderShareGuestRequestCommand,
   type ProviderShareGuestRequestSources,
 } from '../providerShareGuestRequestCore.js';
@@ -745,4 +747,56 @@ describe('remote status of a repeated same-ID request', () => {
       expect(h.session.pending.size).toBe(0);
     },
   );
+
+  it('shares remote statuses across request instances per pending session map and isolates switches', async () => {
+    vi.useFakeTimers();
+    const remoteStatuses = createProviderShareGuestRemoteStatuses();
+    const h = remoteHarness({ remoteStatuses });
+    let active = h.session;
+    h.sources.session = () => active;
+    await expect(h.accept('phone')).resolves.toMatchObject({ status: 'pending', requestId: 'request-1' });
+    const sibling = createProviderShareGuestRequests({ ...h.sources, remoteStatuses, session: () => active });
+    await expect(sibling.receiveRemote({ operation: 'status', requestId: 'request-1' }, 'phone')).resolves.toEqual({ status: 'pending' });
+    await expect(sibling.receiveRemote({ operation: 'status', requestId: 'request-1' }, 'other')).resolves.toEqual({ status: 'unknown' });
+    await sibling.withdraw('request-1');
+    await expect(h.read('phone')).resolves.toBe('withdrawn');
+    active = { ...h.session, pending: new Map<string, ProviderShareGuestPendingRequest>() };
+    await expect(sibling.receiveRemote({ operation: 'status', requestId: 'request-1' }, 'phone')).resolves.toEqual({ status: 'unknown' });
+  });
+
+  it('runs the per-call guard before remote preview and accept dispatch', async () => {
+    const h = remoteHarness();
+    const preview = vi.fn(async () => ({ shareId: share.shareId, state: 'unused', providerLabel: 'P', owner: { displayName: 'O' } }) as never);
+    h.sources.api.preview = preview;
+    const stop = () => { throw createIpcError('PRECONDITION_FAILED', 'stopped'); };
+    await expect(h.requests.receiveRemote({ operation: 'preview', link }, 'phone', stop)).rejects.toMatchObject({ code: 'SHARE_UNAVAILABLE' });
+    await expect(h.requests.receiveRemote({ operation: 'accept', link }, 'phone', stop)).rejects.toMatchObject({ code: 'SHARE_UNAVAILABLE' });
+    expect(preview).not.toHaveBeenCalled();
+    expect(h.sendRequest).not.toHaveBeenCalled();
+  });
+
+  it('parses accept-invitation, calls accept API, drops invitation, and refreshes received after current', async () => {
+    expect(parseProviderShareAcceptInvitationCommand({ action: 'accept-invitation', memberId: 'mem-inv' }))
+      .toEqual({ action: 'accept-invitation', memberId: 'mem-inv' });
+    expect(() => parseProviderShareAcceptInvitationCommand({ action: 'accept-invitation', memberId: '' })).toThrow();
+
+    const h = harness({
+      api: {
+        ...harness().sources.api,
+        acceptInvitation: async memberId => {
+          h.log.push(`accept:${memberId}`);
+          return { shareId: 'share-inv', memberId, status: 'active', ownerPaused: false };
+        },
+      },
+    });
+    h.session.dropInvitation = memberId => { h.log.push(`dropInvitation:${memberId}`); };
+
+    await expect(h.requests.acceptInvitation('mem-inv')).resolves.toEqual({
+      shareId: 'share-inv',
+      memberId: 'mem-inv',
+      status: 'active',
+      ownerPaused: false,
+    });
+    expect(h.log).toEqual(['accept:mem-inv', 'dropInvitation:mem-inv', 'refreshAfter:accepted-invitation']);
+  });
 });

@@ -1202,16 +1202,19 @@ describe('wiring contract', () => {
     expect(css).toContain('.ProseMirror .composer-list-block-indent');
     expect(css).toContain('.ProseMirror .composer-list-prefix-indent');
     expect(css).toContain('.ProseMirror .composer-list-line-indent');
+    expect(css).toContain('padding-inline-start: min(50%, var(--composer-list-fallback-offset));');
+    expect(css).toContain('width: calc(100% + min(100%, var(--composer-list-fallback-offset)));');
     expect(css).toContain(
-      'width: calc(100% + 1em + var(--composer-list-fallback-indent, 1.25em));',
-    );
-    expect(css).toContain(
-      'margin-inline-start: calc(-1em - var(--composer-list-fallback-indent, 1.25em));',
+      'margin-inline-start: calc(0px - min(100%, var(--composer-list-fallback-offset)));',
     );
     expect(css).toContain('display: inline-block;');
     expect(css).toContain('width: 100%;');
-    expect(css).toContain('padding-inline-start: calc(1em + var(--composer-list-hang, 1.25em));');
-    expect(css).toContain('text-indent: var(--composer-list-hang-negative, -1.25em);');
+    expect(css).toMatch(/--composer-list-offset: min\(\s*50%,/);
+    expect(css).toContain('padding-inline-start: var(--composer-list-offset);');
+    expect(css).toMatch(
+      /text-indent: max\(\s*var\(--composer-list-gutter, 1em\) - 100%,\s*var\(--composer-list-hang-negative, -1.25em\)/,
+    );
+    expect(css).toContain('width: calc(100% - var(--composer-list-offset));');
     expect(css).toContain('overflow-wrap: anywhere;');
     expect(css).toContain('.ProseMirror .composer-list-long-run-marker');
     expect(css).toContain('.ProseMirror .composer-list-long-run-body');
@@ -1257,15 +1260,13 @@ describe('wiring contract', () => {
     ) as { dependencies?: Record<string, string> };
     expect(desktopPackage.dependencies?.['harmonyos-sans-sc-webfont-splitted']).toBe('1.1.0');
     expect(css).toContain('tab-size: 8ch;');
-    expect(css).toContain('white-space: pre;');
     const fallbackPrefixRule = css.match(
       /\.ProseMirror \.composer-list-fallback-prefix \{([\s\S]*?)\n\}/,
     )?.[1];
+    expect(fallbackPrefixRule).toContain('white-space: pre-wrap;');
+    expect(fallbackPrefixRule).toContain('width: var(--composer-list-prefix-width);');
     expect(fallbackPrefixRule).toContain(
-      'width: var(--composer-list-fallback-indent, 1.25em);',
-    );
-    expect(fallbackPrefixRule).toContain(
-      'margin-inline-start: calc(0px - var(--composer-list-fallback-indent, 1.25em));',
+      'margin-inline-start: calc(0px - var(--composer-list-prefix-width));',
     );
     expect(fallbackPrefixRule).not.toContain('width: calc(1em +');
     expect(fallbackPrefixRule).not.toContain('margin-inline-start: calc(-1em -');

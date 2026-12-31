@@ -1,6 +1,7 @@
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import ts from 'typescript';
-import { buildMobileHomeFilterIndex, buildMobileHomePresentation } from '@/session/mobileHome';
+import * as mobileHome from '@/session/mobileHome';
+const { buildMobileHomeFilterIndex, buildMobileHomePresentation } = mobileHome;
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,8 +60,18 @@ function item(
     daysAgo?: number;
     agentKind?: string;
     providerId?: string;
+    source?: string;
+    companion?: { id: string; role: string };
     createdDaysAgo?: number;
-    createdBySession?: { sessionId: string; title?: string };
+    createdBySession?: {
+      kind?: 'session';
+      sessionId: string;
+      title?: string;
+      botId?: string;
+      botName?: string;
+      groupId?: string;
+      groupName?: string;
+    };
   } = {},
 ): RemoteSessionListItem {
   const activity = new Date(NOW - (options.daysAgo ?? 0) * DAY).toISOString();
@@ -70,6 +81,8 @@ function item(
     session: {
       agentKind: options.agentKind ?? 'cc',
       ...(options.providerId ? { providerId: options.providerId } : {}),
+      ...(options.source ? { source: options.source } : {}),
+      ...(options.companion ? { companion: options.companion } : {}),
       ...(options.createdBySession ? { createdBySession: options.createdBySession } : {}),
       createdAt: new Date(NOW - (options.createdDaysAgo ?? options.daysAgo ?? 0) * DAY).toISOString(),
       id,
@@ -369,6 +382,44 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(filterSharedHomeRows(sharedRows, hide, NOW).map(row => row.item)).toEqual([unknownOrigin]);
   });
 
+  it('hides group bot and group Cindy tasks with hideGroupChat while preserving private buddy and shared tasks', () => {
+    const groupBotLane = item('group-bot-lane', {
+      source: 'bot',
+      companion: { id: 'b1', role: 'group' },
+    });
+    const groupBotChild = item('group-bot-child', {
+      createdBySession: { kind: 'session', sessionId: 'group-bot-lane', botId: 'b1', groupName: 'Product' },
+    });
+    const unownedGrandchild = item('group-bot-grandchild', {
+      createdBySession: { kind: 'session', sessionId: 'group-bot-child' },
+    });
+    const groupCindyMain = item('group-cindy-main');
+    const groupCindyChild = item('group-cindy-child', {
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1', groupName: 'Product' },
+    });
+    const groupCindyGrandchild = item('group-cindy-grandchild', {
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-child', groupId: 'group-1' },
+    });
+    const privateBuddyChild = item('private-buddy-child', {
+      createdBySession: { kind: 'session', sessionId: 'dm-1', botId: 'b1', botName: 'Mimi' },
+    });
+    const regular = item('regular');
+    const input = home({
+      chats: [groupCindyMain, regular],
+      projects: [project('p', [groupBotLane, groupBotChild, unownedGrandchild, groupCindyChild, groupCindyGrandchild, privateBuddyChild])],
+    });
+    const filters: HomeContentFilters = {
+      ...NO_FILTERS,
+      hideGroupChat: true,
+      isGroupAssistantSession: (row) => row.session.id === 'group-cindy-main',
+    };
+    const filtered = applyHomeContentFilters(input, filters, NOW);
+    expect(filtered.chats.map((row) => row.session.id)).toEqual(['regular']);
+    expect(filtered.projects[0]?.sessions.map((row) => row.session.id)).toEqual(['group-bot-grandchild', 'private-buddy-child']);
+    expect(activeHideCount({ hideGroupChat: true })).toBe(1);
+    expect(activeNarrowFilterCount(filters)).toBe(0);
+  });
+
   it('normalizes, serializes and toggles multi-select harness filters compatibly', () => {
     expect(normalizeVendorFilter('all')).toBe('all');
     expect(normalizeVendorFilter('codex')).toEqual(['codex']);
@@ -588,7 +639,7 @@ describe('task info and retained Home behavior', () => {
       workspaceKind: 'project', status: 'active', deviceLinkDeviceId: 'd', deviceLinkDeviceName: 'Computer',
       pinnedAt: name === 'A' ? new Date(NOW).toISOString() : null }));
     const result = surfaceValue('projectFilterUniverse', { useMemo, buildMobileHomeFilterIndex,
-      deviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
+      listDeviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
       projectAliases: new Map([['device:d:/A', 'Customer Portal']]),
       t: (key: string) => key, searchQuery: 'no match', statusFilter: 'running', taskListMode: 'inbox' });
     expect(result.projects.map((project: { workingDir: string }) => project.workingDir).sort()).toEqual(['/A', '/B']);
@@ -602,10 +653,63 @@ describe('task info and retained Home behavior', () => {
         useHomeFilterClock: (active: boolean) => active })).toBe(enabled);
     }
     const input = home({ chats: [item('recent', { daysAgo: 0.5 })] });
-    const scope = { useMemo, sharedGroup: { home: input }, applyHomeContentFilters,
+    const scope = { listVisible: true, useVisibleMemo: (_visible: boolean, create: () => unknown) => create(),
+      sharedGroup: { home: input }, applyHomeContentFilters,
       contentFilters: { ...NO_FILTERS, lastActivity: '1d' } };
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW }).chats).toHaveLength(1);
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW + DAY }).chats).toHaveLength(0);
+  });
+
+  it('keeps new-task primary device current when devices change while Home is hidden', () => {
+    const held = new Map<string, { value: unknown; deps: readonly unknown[] }>();
+    const useVisibleMemo = (visible: boolean, create: () => unknown, deps: readonly unknown[]) => {
+      const prev = held.get('listDeviceModels');
+      const same = prev && prev.deps.length === deps.length && prev.deps.every((v, i) => Object.is(v, deps[i]));
+      if (!prev || (visible && !same)) {
+        const next = { value: create(), deps };
+        held.set('listDeviceModels', next);
+        return next.value;
+      }
+      return prev.value;
+    };
+    const render = (
+      listVisible: boolean,
+      deviceModels: Array<{ deviceId: string; name: string; canOpen: boolean; state: string }>,
+      selectedDeviceId: string | null = null,
+    ) => {
+      const listDeviceModels = surfaceValue('listDeviceModels', { listVisible, useVisibleMemo, deviceModels });
+      const home = buildMobileHomePresentation({ devices: listDeviceModels, sessions: [], selectedDeviceId });
+      const newSessionDeviceOptions = surfaceValue('newSessionDeviceOptions', { useMemo, deviceModels });
+      const ref = surfaceValue('newSessionTargetRef', {
+        useRef: (current: unknown) => ({ current }),
+        home,
+        listVisible,
+        deviceModels,
+        homeSessions: [],
+        newSessionDeviceOptions,
+        selectedDeviceId,
+        resolveMobileHomePrimaryDevice: mobileHome.resolveMobileHomePrimaryDevice,
+      });
+      return ref.current as { primaryDevice: { deviceId: string | null } | null; newSessionDeviceOptions: Array<{ deviceId: string }> };
+    };
+    const initial = render(true, [
+      { deviceId: 'mac-a', name: 'Mac A', canOpen: true, state: 'online' },
+      { deviceId: 'mac-b', name: 'Mac B', canOpen: false, state: 'offline' },
+    ]);
+    expect(initial.primaryDevice?.deviceId).toBe('mac-a');
+    const hiddenUpdated = render(false, [
+      { deviceId: 'mac-a', name: 'Mac A', canOpen: false, state: 'offline' },
+      { deviceId: 'mac-b', name: 'Mac B', canOpen: true, state: 'online' },
+    ]);
+    expect(hiddenUpdated.newSessionDeviceOptions.map((d) => d.deviceId)).toEqual(['mac-b']);
+    expect(hiddenUpdated.primaryDevice?.deviceId).toBe('mac-b');
+    expect(render(false, [
+      { deviceId: 'mac-a', name: 'Mac A', canOpen: false, state: 'offline' },
+      { deviceId: 'mac-b', name: 'Mac B', canOpen: true, state: 'online' },
+    ], 'mac-a').primaryDevice).toBeNull();
+    held.clear();
+    expect(render(true, [{ deviceId: 'mac-b', name: 'Mac B', canOpen: false, state: 'offline' }]).primaryDevice).toBeNull();
+    expect(render(false, [{ deviceId: 'mac-b', name: 'Mac B', canOpen: true, state: 'online' }]).primaryDevice?.deviceId).toBe('mac-b');
   });
 
   it('pauses PR polling under another page and refreshes on resume, with cleanup', () => {

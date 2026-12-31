@@ -4,11 +4,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
+import { saveFileBrowserPrefs } from '@/session/fileBrowserPrefs';
+import { i18n } from '@/i18n';
 
 type GridProps = {
   data: Array<{ key: string; name: string }>;
   directoryKey: string;
   ListEmptyComponent?: ReactNode;
+  refreshControl?: ReactNode;
 };
 
 const state = vi.hoisted(() => {
@@ -42,6 +45,15 @@ const state = vi.hoisted(() => {
     scopeHolder,
     focused: true,
     grid: null as GridProps | null,
+    gridCommitTexts: [] as string[],
+    renderRows: false,
+    saveFileAs: undefined as undefined | ((...args: unknown[]) => Promise<string>),
+    deleted: [] as string[],
+    exportFile: vi.fn(async (..._args: unknown[]) => ''),
+    downloadShare: vi.fn(async (..._args: unknown[]) => ''),
+    lightboxProps: null as null | Record<string, unknown>,
+    captureBanner: false,
+    banner: null as { error: string | null; onSync: () => void } | null,
     syncActive: false,
     searchInput: { onChange: (_next: string) => {}, value: '' },
     listDir,
@@ -65,18 +77,21 @@ vi.mock('react-native', async () => {
     AccessibilityInfo: { announceForAccessibility: () => {} },
     ActivityIndicator: () => createElement('div', { 'data-testid': 'files.activityIndicator' }),
     AppState: { addEventListener: () => ({ remove: () => {} }) },
-    FlatList: () => null,
+    FlatList: ({ data, ListEmptyComponent, refreshControl }: { data: unknown[]; ListEmptyComponent?: ReactNode; refreshControl?: ReactNode }) =>
+      createElement('div', { 'data-testid': 'files.listFixture' }, data.length === 0 ? ListEmptyComponent : null, refreshControl),
     Image: () => null,
     Keyboard: { addListener: () => ({ remove: () => {} }), removeListener: () => {} },
     LayoutAnimation: {},
-    Modal: () => null,
+    Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => visible ? createElement('div', null, children) : null,
     Platform: { OS: 'android', select: (options: { android?: unknown }) => options.android },
-    Pressable: ({ children, disabled, onPress, accessibilityLabel, testID }: {
-      children?: ReactNode; disabled?: boolean; onPress?: () => void; accessibilityLabel?: string; testID?: string;
+    Pressable: ({ children, disabled, onPress, onLongPress, accessibilityLabel, testID }: {
+      children?: ReactNode; disabled?: boolean; onPress?: () => void; onLongPress?: () => void; accessibilityLabel?: string; testID?: string;
     }) => createElement('div', {
       'aria-label': accessibilityLabel, 'data-testid': testID, onClick: disabled ? undefined : onPress,
+      onContextMenu: (event: { preventDefault(): void }) => { event.preventDefault(); if (!disabled) onLongPress?.(); },
     }, children),
-    RefreshControl: () => null,
+    RefreshControl: ({ onRefresh, refreshing }: { onRefresh?: () => void; refreshing: boolean }) =>
+      createElement('button', { 'data-testid': 'files.refreshFixture', 'data-refreshing': refreshing, onClick: onRefresh }),
     ScrollView: ({ children }: { children: ReactNode }) => createElement('div', null, children),
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Text: view,
@@ -124,20 +139,25 @@ vi.mock('expo-router/react-navigation', async () => {
   return { HeaderHeightContext: createContext(null) };
 });
 vi.mock('@legendapp/list/react-native', async () => {
-  const { createElement } = await import('react');
+  const { createElement, useLayoutEffect, useRef } = await import('react');
   return {
-    LegendList: (props: GridProps) => {
+    LegendList: (props: GridProps & { renderItem?: (row: { item: { key: string; name: string }; index: number }) => ReactNode }) => {
       state.grid = props;
-      return createElement('div', { 'data-testid': 'files.grid' },
+      const grid = useRef<HTMLDivElement>(null);
+      useLayoutEffect(() => { state.gridCommitTexts.push(grid.current?.textContent ?? ''); });
+      return createElement('div', { 'data-testid': 'files.grid', ref: grid },
         props.data.length === 0 ? props.ListEmptyComponent : null,
-        props.data.map(item => createElement('div', { key: item.key }, item.name)));
+        props.data.map((item, index) => state.renderRows && props.renderItem
+          ? createElement('div', { key: item.key }, props.renderItem({ item, index }))
+          : createElement('div', { key: item.key }, item.name)),
+        props.refreshControl);
     },
   };
 });
 vi.mock('lucide-react-native', () => ({
   ...Object.fromEntries([
     'ArrowDownAZ', 'ArrowDownWideNarrow', 'Check', 'ChevronDown', 'ChevronLeft', 'ChevronRight', 'Copy', 'Database',
-    'Ellipsis', 'Eye', 'File', 'FileArchive', 'FileAudio', 'FileChartColumn', 'FileCode', 'FileImage',
+    'Download', 'Ellipsis', 'Eye', 'File', 'FileArchive', 'FileAudio', 'FileChartColumn', 'FileCode', 'FileImage',
     'FileSpreadsheet', 'FileText', 'FileVideo', 'Folder', 'History', 'LayoutGrid', 'List', 'MessageSquarePlus',
     'Search', 'Share', 'X',
   ].map(key => [key, () => null])),
@@ -148,6 +168,7 @@ vi.mock('expo-clipboard', () => ({
 vi.mock('@/platform/chrome/SystemNavigationBack', () => ({
   SystemNavigationBack: () => null, useSystemNavigationBack: () => false,
 }));
+vi.mock('@/platform/ModalContentArea', async () => ({ ModalContentArea: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({
   useAdaptiveWindow: () => ({ width: 390, insets: { left: 0, right: 0 } }),
 }));
@@ -156,7 +177,11 @@ vi.mock('@/components/MobilePrimitives', async importOriginal => ({
   ScreenBackButton: () => null,
 }));
 vi.mock('@/components/ConnectionBanner', () => ({
-  ConnectionBanner: () => null, useShowConnectionBanner: () => false,
+  ConnectionBanner: (props: { error: string | null; onSync: () => void }) => {
+    state.banner = props;
+    return null;
+  },
+  useShowConnectionBanner: (_status: string, error: string | null) => state.captureBanner && error !== null,
 }));
 vi.mock('@/components/QuietSyncIndicator', () => ({
   QuietSyncIndicator: ({ active }: { active: boolean }) => {
@@ -187,19 +212,42 @@ vi.mock('@/session/CindyMakeSessionGate', () => ({
 }));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({ FileBrowserSegmentedControl: () => null }));
-vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
+vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: (props: Record<string, unknown>) => { state.lightboxProps = props; return null; } }));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
 vi.mock('@/session/fileBrowserGallery', () => ({
-  buildFileBrowserGalleryImages: () => [],
-  remoteFileMediaUrl: () => '',
+  buildFileBrowserGalleryImages: vi.fn(() => []),
+  remoteFileMediaUrl: vi.fn(() => ''),
 }));
 vi.mock('@/session/useFileBrowserMedia', () => ({ useFileBrowserMedia: () => async () => ({}) }));
 vi.mock('@/session/attachments', () => ({ buildMobileRemoteFileAttachment: () => null }));
 vi.mock('@/session/composerAttachmentInbox', () => ({
   queueComposerAnnotationSubmission: async () => {}, queueComposerAttachment: async () => {},
 }));
-vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: async () => '' }));
-vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: async () => '' }));
+vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: (...args: unknown[]) => state.exportFile(...args) }));
+vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: (...args: unknown[]) => state.downloadShare(...args) }));
+vi.mock('@/session/nativeFileSave', () => ({
+  nativeFileSave: () => state.saveFileAs,
+  safeSaveFileName: (name: string) => name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || 'file',
+}));
+vi.mock('expo-file-system', () => ({
+  File: class {
+    uri: string;
+    parentDirectory: { name: string; exists: boolean; list(): unknown[]; delete(): void };
+    constructor(uri: string) {
+      this.uri = uri;
+      const slash = uri.lastIndexOf('/');
+      const parentUri = slash >= 0 ? uri.slice(0, slash) : '';
+      this.parentDirectory = {
+        name: parentUri.split('/').pop() ?? '',
+        exists: true,
+        list: () => [],
+        delete: () => { state.deleted.push(parentUri); },
+      };
+    }
+    get exists() { return !state.deleted.includes(this.uri); }
+    delete() { state.deleted.push(this.uri); }
+  },
+}));
 vi.mock('@/session/remoteMediaDiskCache', () => ({ imageMimeFromUrl: () => null }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -269,12 +317,22 @@ beforeEach(() => {
   state.scopeHolder.scope += 'next';
   state.focused = true;
   state.grid = null;
+  state.gridCommitTexts = [];
+  state.captureBanner = false;
+  state.banner = null;
   state.syncActive = false;
   state.searchInput = { onChange: () => {}, value: '' };
   state.params = { sessionId: 'task', deviceId: 'device', deviceName: 'Dev', relPath: '' };
+  state.auth = { accountGeneration: 1 };
   state.sessions = [{ id: 'task', workingDir: '/repo' }];
   state.resolvers = [];
   state.rejecters = [];
+  state.renderRows = false;
+  state.saveFileAs = undefined;
+  state.deleted = [];
+  state.exportFile = vi.fn(async () => '');
+  state.downloadShare = vi.fn(async () => '');
+  state.lightboxProps = null;
   state.listDir.mockReset();
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => {
     state.resolvers.push(resolve);
@@ -370,6 +428,7 @@ describe('files screen refocus revalidation', () => {
     await renderScreen();
     await rejectListing(0, new Error('offline'));
     expect(state.listDir).toHaveBeenCalledTimes(1);
+    expect(names()).toEqual(namesA);
     await refocusAfter(11_000);
     expect(state.listDir).toHaveBeenCalledTimes(2);
     expect(state.syncActive).toBe(false);
@@ -402,5 +461,258 @@ describe('files screen refocus revalidation', () => {
     expect(node('files.searchInput')).not.toBeNull();
     expect(node('files.searchCancel')).not.toBeNull();
     expect(node('files.grid')).toBeNull();
+  });
+});
+
+async function renderDirectoryView(view: 'grid' | 'list', label: string) {
+  const workdir = `/repo-empty-${view}-${label}`;
+  state.sessions = [{ id: 'task', workingDir: workdir }];
+  saveFileBrowserPrefs(workdir, { view, sort: 'name' });
+  await renderScreen();
+  expect(node(view === 'grid' ? 'files.grid' : 'files.listFixture')).not.toBeNull();
+}
+
+const emptyFolderText = () => i18n.t('files.browser.folderEmpty');
+const emptySummaryText = () => i18n.t('files.presentation.grid.empty');
+
+function expectNoEmptyClaim() {
+  expect(host.textContent).not.toContain(emptyFolderText());
+  expect(host.textContent).not.toContain(emptySummaryText());
+}
+
+function expectEmptyClaim() {
+  expect(host.textContent).toContain(emptyFolderText());
+  expect(node('files.summary')?.textContent).toBe(emptySummaryText());
+}
+
+describe('file directory empty-state accuracy', () => {
+  it.each(['grid', 'list'] as const)('does not present a failed first listing as an empty folder in %s view', async view => {
+    await renderDirectoryView(view, 'failure');
+    expect(node('files.activityIndicator')).not.toBeNull();
+    expectNoEmptyClaim();
+    await rejectListing(0, new Error('directory unavailable'));
+    expect(node('files.activityIndicator')).toBeNull();
+    expectNoEmptyClaim();
+    expect(state.listDir).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['grid', 'list'] as const)('shows an empty folder in %s view only after the manual retry returns an empty listing', async view => {
+    await renderDirectoryView(view, 'retry');
+    await rejectListing(0, new Error('directory unavailable'));
+    await act(async () => { node('files.refreshFixture')!.click(); });
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(node('files.refreshFixture')!.getAttribute('data-refreshing')).toBe('true');
+    expectNoEmptyClaim();
+    await resolveListing(1, { entries: [] });
+    expect(node('files.refreshFixture')!.getAttribute('data-refreshing')).toBe('false');
+    expectEmptyClaim();
+  });
+
+  it('keeps a confirmed empty snapshot during silent refocus and clears the empty claim if revalidation fails', async () => {
+    await renderDirectoryView('grid', 'revalidation');
+    await resolveListing(0, { entries: [] });
+    expectEmptyClaim();
+    await refocusAfter(11_000);
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expectEmptyClaim();
+    expect(node('files.activityIndicator')).toBeNull();
+    await rejectListing(1, new Error('directory unavailable'));
+    expectNoEmptyClaim();
+    await act(async () => { node('files.refreshFixture')!.click(); });
+    expectNoEmptyClaim();
+    await resolveListing(2, { entries: entriesA });
+    expect(names()).toEqual(namesA);
+    expectNoEmptyClaim();
+  });
+
+  it('does not let a late empty listing from the old directory confirm the new directory', async () => {
+    await renderDirectoryView('grid', 'directory-change');
+    state.params = { ...state.params, relPath: 'docs' };
+    await renderScreen();
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    await resolveListing(0, { entries: [] });
+    expect(node('files.activityIndicator')).not.toBeNull();
+    expectNoEmptyClaim();
+    await rejectListing(1, new Error('directory unavailable'));
+    expectNoEmptyClaim();
+    await act(async () => { node('files.refreshFixture')!.click(); });
+    await resolveListing(2, { entries: [] });
+    expectEmptyClaim();
+  });
+
+  it('keeps an empty cached snapshot unconfirmed until the current directory read succeeds', async () => {
+    const workdir = '/repo-empty-grid-cache';
+    storeCachedListing(state.scopeHolder.scope, workdir, '', []);
+    await renderDirectoryView('grid', 'cache');
+    expect(node('files.activityIndicator')).not.toBeNull();
+    expectNoEmptyClaim();
+    await rejectListing(0, new Error('directory unavailable'));
+    expectNoEmptyClaim();
+    await act(async () => { node('files.refreshFixture')!.click(); });
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+  });
+
+
+  it.each(['manual', 'refocus'] as const)('keeps empty unconfirmed during %s retry after failed revalidation until a new empty response', async mode => {
+    await renderDirectoryView('grid', `after-confirmed-${mode}`);
+    await resolveListing(0, { entries: [] });
+    expectEmptyClaim();
+    await refocusAfter(11_000);
+    expectEmptyClaim();
+    await rejectListing(1, new Error('directory unavailable'));
+    expectNoEmptyClaim();
+    if (mode === 'manual') {
+      await act(async () => { node('files.refreshFixture')!.click(); });
+      expect(node('files.refreshFixture')!.getAttribute('data-refreshing')).toBe('true');
+    } else {
+      await refocusAfter(11_000);
+      expect(node('files.activityIndicator')).toBeNull();
+    }
+    expect(state.listDir).toHaveBeenCalledTimes(3);
+    expectNoEmptyClaim();
+    await resolveListing(2, { entries: [] });
+    expectEmptyClaim();
+  });
+
+  it('does not clear a newer confirmed empty directory when the older directory fails late', async () => {
+    await renderDirectoryView('grid', 'late-failure');
+    state.params = { ...state.params, relPath: 'docs' };
+    await renderScreen();
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+    await rejectListing(0, new Error('old directory unavailable'));
+    expectEmptyClaim();
+  });
+
+  it('does not reuse an old empty confirmation after the account-keyed screen remounts', async () => {
+    await renderDirectoryView('grid', 'account-remount');
+    await resolveListing(0, { entries: [] });
+    expectEmptyClaim();
+    state.auth = { accountGeneration: 2 };
+    state.scopeHolder.scope += 'account';
+    await act(async () => { root.render(<Screen key={state.auth.accountGeneration} />); });
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(node('files.activityIndicator')).not.toBeNull();
+    expectNoEmptyClaim();
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+  });
+
+
+  it.each(['account', 'cache-scope'] as const)('never commits the previous empty confirmation during a retained %s change', async boundary => {
+    await renderDirectoryView('grid', `retained-${boundary}`);
+    await resolveListing(0, { entries: [] });
+    expectEmptyClaim();
+    state.gridCommitTexts = [];
+    if (boundary === 'account') state.auth = { accountGeneration: 2 };
+    else state.scopeHolder.scope += 'replacement';
+    state.maker = { ...state.maker as object };
+    await renderScreen();
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(state.gridCommitTexts.length).toBeGreaterThan(0);
+    expect(state.gridCommitTexts.every(text => !text.includes(emptyFolderText()))).toBe(true);
+    expectNoEmptyClaim();
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+  });
+
+
+  it('preserves the directory error and sync callback passed to the existing banner', async () => {
+    state.captureBanner = true;
+    await renderDirectoryView('grid', 'banner-error');
+    await rejectListing(0, new Error('directory unavailable'));
+    expect(state.banner?.error).toContain('directory unavailable');
+    expectNoEmptyClaim();
+    await act(async () => { state.banner!.onSync(); });
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expectNoEmptyClaim();
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+  });
+
+  it('does not promote an optimistic transient error to a visible banner or an empty claim', async () => {
+    state.captureBanner = true;
+    await renderDirectoryView('grid', 'transient-error');
+    await rejectListing(0, new Error('[INVOKE_TIMEOUT] timed out'));
+    expect(state.banner).toBeNull();
+    expectNoEmptyClaim();
+  });
+
+});
+
+
+describe('Android files screen save to phone', () => {
+  it('offers Save to Phone in the file context menu and writes the exported original with cleanup', async () => {
+    state.renderRows = true;
+    state.saveFileAs = vi.fn().mockResolvedValue('saved');
+    state.exportFile.mockResolvedValueOnce('https://oss.example.invalid/a.txt');
+    state.downloadShare.mockResolvedValueOnce('file:///cache/share/tmp/a.txt');
+    await showCachedListing();
+    const cell = node('files.cell.a.txt');
+    expect(cell).not.toBeNull();
+    await act(async () => {
+      cell!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    const save = node('files.context.save');
+    expect(save).not.toBeNull();
+    expect(node('files.context.share')).not.toBeNull();
+    await act(async () => {
+      save!.click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(state.exportFile).toHaveBeenCalledOnce();
+    expect(state.downloadShare).toHaveBeenCalledWith(
+      'https://oss.example.invalid/a.txt', 'text/plain', 'a.txt', expect.any(AbortSignal),
+    );
+    expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith(
+      'file:///cache/share/tmp/a.txt', 'a.txt', 'text/plain',
+    );
+    expect(state.deleted).toEqual(['file:///cache/share/tmp/a.txt', 'file:///cache/share/tmp']);
+  });
+
+  it('hides the context menu save action without the native bridge while keeping sharing', async () => {
+    state.renderRows = true;
+    await showCachedListing();
+    const cell = node('files.cell.a.txt');
+    await act(async () => {
+      cell!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(node('files.context.save')).toBeNull();
+    expect(node('files.context.share')).not.toBeNull();
+  });
+
+  it('offers and performs image Save to Phone in the file browser lightbox', async () => {
+    state.renderRows = true;
+    state.saveFileAs = vi.fn().mockResolvedValue('saved');
+    state.downloadShare.mockResolvedValueOnce('file:///cache/share/img/pic.png');
+    storeCachedListing(state.scopeHolder.scope, '/repo', '', [
+      { name: 'pic.png', relPath: 'pic.png', type: 'file', size: 1200, mtimeMs: 1 },
+    ]);
+    await renderScreen();
+    await resolveListing(0, { entries: [{ name: 'pic.png', relPath: 'pic.png', type: 'file', size: 1200, mtimeMs: 1 }] });
+    const { buildFileBrowserGalleryImages } = await import('@/session/fileBrowserGallery');
+    vi.mocked(buildFileBrowserGalleryImages).mockReturnValue([{
+      key: 'file:pic.png', title: 'pic.png', url: '',
+      payload: { kind: 'media', media: { kind: 'image', url: 'xdt-file://open?path=pic.png', previewable: false } },
+    }] as never);
+    const cell = node('files.cell.pic.png');
+    expect(cell).not.toBeNull();
+    await act(async () => { cell!.click(); });
+    const props = state.lightboxProps as { onSaveFile?: (...args: unknown[]) => Promise<void> } | null;
+    expect(props?.onSaveFile).toBeDefined();
+    const { signal } = new AbortController();
+    await act(async () => {
+      await props!.onSaveFile!(
+        { kind: 'image', url: 'xdt-file://open?path=pic.png', title: 'pic.png', previewable: false },
+        'file:///cache/pic.png',
+        'image/png',
+        signal,
+      );
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    expect(state.downloadShare).toHaveBeenCalledExactlyOnceWith('file:///cache/pic.png', 'image/png', 'pic.png', signal);
+    expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/img/pic.png', 'pic.png', 'image/png');
   });
 });

@@ -237,16 +237,24 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           { queuedCount: null },
         ),
       ]);
+      const listUnavailable = listed === null && recoverFromQueue && !queueState.queuePaused;
       const checkIdle = !facts.shared && !watched && !!args.callerSessionId
-        && listed?.phase === 'idle' && !listed.currentTurnActive && !listed.currentActionSummary;
+        && (listed
+          ? listed.phase === 'idle' && !listed.currentTurnActive
+          : listUnavailable);
       const checkQueue = !facts.shared && !queueState.queuePaused && !!queueState.queuedCount;
       const runtime = checkIdle || checkQueue
         ? await settle(() => remote.readRuntime?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(null), null)
         : null;
-      const reused = checkQueue && runtime && !watched && args.callerSessionId && recoverFromQueue
+      const reused = recoverFromQueue && runtime && !watched && args.callerSessionId && (checkQueue || checkIdle)
         ? reusableRuntimeActivity(runtime, facts)
         : null;
-      const activity = checkIdle && runtime ? runtime : listed ?? reused;
+      const runtimeActivity = checkIdle && runtime
+        ? runtime.phase === 'idle' && !runtime.currentActionSummary && listed?.currentActionSummary
+          ? { ...runtime, currentActionSummary: listed.currentActionSummary }
+          : runtime
+        : null;
+      const activity = listed ? (runtimeActivity ?? listed) : reused;
       const phase = watched?.phase ?? fallbackDigestPhase(activity);
       const error = !facts.shared && !reused && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
         ? await settle(() => remote.readError?.(deviceId, sessionId, activity, facts) ?? Promise.resolve(null), null)

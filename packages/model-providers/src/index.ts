@@ -4,7 +4,7 @@ export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
 export { remoteInvocationModels, withEffectiveModelContextWindows } from './remoteModels.js';
 export { discoveredVideoModelMaxOutput } from './videoModelLimits.js';
-export { isLegacyMiniMaxPlanSeed, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
+export { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
 
 export {
   BYOK_CREDENTIALS_PATH,
@@ -348,7 +348,7 @@ export { copilotModelsUrl, openAiSpecializedModelDefaults, parseModelsListRespon
 
 export type { ProviderModelRecord } from "./providerModelCatalog.js";
 
-export { providerEndpointBindings, bindProviderEndpoint, bindProviderPresetRuntime, canonicalProviderEndpoint } from "./providerEndpointTemplate.js";
+export { providerEndpointBindings, bindProviderEndpoint, bindProviderPresetRuntime, canonicalProviderEndpoint, vertexPublisherModelsUrl } from "./providerEndpointTemplate.js";
 
 export { providerSetupLink } from './providerSetupLinks.js';
 export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract, githubCopilotOAuth, githubCopilotDomain, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from './providerPresetOAuth.js';

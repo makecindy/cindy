@@ -94,7 +94,7 @@ export async function closeMobileSideChat(
   const finalizeClosed = async (status: 'deleted' | 'archived') => {
     await removePendingId(shardId, parentId, childId).catch(() => {});
     if (status === 'deleted' && cancelOutbox) {
-      await cancelOutbox(childId, shardId).catch(() => {});
+      await cancelOutbox(childId, shardId);
     }
     clearDraft(childId);
     if (!isCurrent()) return 'cancelled' as const;
@@ -109,7 +109,7 @@ export async function closeMobileSideChat(
     if (row.pendingLocalCreation) {
       await discardPending(row, shardId, { applyStoreRemoval: false });
       if (!isCurrent()) return 'cancelled';
-      if (cancelOutbox) await cancelOutbox(childId, shardId).catch(() => {});
+      if (cancelOutbox) await cancelOutbox(childId, shardId);
       if (!isCurrent()) return 'cancelled';
       clearDraft(childId);
       commitStoreStatus('deleted');

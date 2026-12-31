@@ -154,6 +154,8 @@ async function readDepositedFile(
   }
 }
 
+export const DIR_DEPOSIT_PATH_CHANGED_MESSAGE = '路径在授权后发生变化，请重新确认';
+
 export class DirDepositVault {
   private readonly entries = new Map<string, VaultEntry>();
   constructor(private readonly now: () => number = Date.now) {}
@@ -180,7 +182,7 @@ export class DirDepositVault {
       return { ok: false, message: `目录不存在:${dirAbs}` };
     }
     if (expectedRealPath && !sameRealPath(realDir, expectedRealPath)) {
-      return { ok: false, message: '路径在授权后发生变化，请重新确认' };
+      return { ok: false, message: DIR_DEPOSIT_PATH_CHANGED_MESSAGE };
     }
     let realWorkdir: string | null = null;
     if (workdirAbs) {

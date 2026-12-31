@@ -1,6 +1,7 @@
 {
   "nativeOwnerPush": [
     "maker:bot-read-state:changed",
+    "maker:bot-workbench:changed",
     {"channel": "maker:bot-lifecycle:changed", "stampedOnly": true}
   ],
   "replyChannels": [

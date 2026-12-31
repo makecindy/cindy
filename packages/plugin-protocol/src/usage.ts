@@ -57,7 +57,9 @@ export function parsePluginUsageAck(
 
 export const PLUGIN_USAGE_BUCKET_FORMAT = "usage-buckets-v1";
 export const PLUGIN_USAGE_BUCKET_FORMAT_V2 = "usage-buckets-v2";
+export const PLUGIN_USAGE_BUCKET_FORMAT_V3 = "usage-buckets-v3";
 export type PluginUsageBucketFormat =
+  | typeof PLUGIN_USAGE_BUCKET_FORMAT_V3
   | typeof PLUGIN_USAGE_BUCKET_FORMAT
   | typeof PLUGIN_USAGE_BUCKET_FORMAT_V2;
 export const PLUGIN_USAGE_BUCKET_MS = 600_000;
@@ -85,28 +87,43 @@ export interface PluginUsageBucketV2 extends PluginUsageBucket {
   failedCount?: number;
 }
 
+export type PluginCallPurpose = "functional" | "unclassified";
+export type PluginCallKind = PluginUsageKind | "interaction";
+
+export interface PluginUsageBucketV3 extends PluginUsageBucket {
+  kind: PluginCallKind;
+  source: PluginUsageSource;
+  purpose: PluginCallPurpose;
+  projection?: "market" | "legacy";
+  failedCount?: number;
+}
+
 export interface PluginUsageCapabilities {
+  callBucketFormat?: typeof PLUGIN_USAGE_BUCKET_FORMAT_V3;
   schemaVersion: 1;
   bucketFormat?: typeof PLUGIN_USAGE_BUCKET_FORMAT_V2;
   authorUsageSchemaVersion?: 2;
   operationsSchemaVersion?: 1;
   installAttributionSchemaVersion?: 1;
   failedCountSchemaVersion?: 1;
+  batchUsageVersion?: 1;
 }
 
 export function parsePluginUsageCapabilities(value: unknown): PluginUsageCapabilities | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { schemaVersion, bucketFormat, authorUsageSchemaVersion, operationsSchemaVersion,
-    installAttributionSchemaVersion, failedCountSchemaVersion } = value as Record<string, unknown>;
-  if (schemaVersion !== 1 || (bucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V2 &&
+  const { schemaVersion, callBucketFormat, bucketFormat, authorUsageSchemaVersion, operationsSchemaVersion,
+    installAttributionSchemaVersion, failedCountSchemaVersion, batchUsageVersion } = value as Record<string, unknown>;
+  if (schemaVersion !== 1 || (callBucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V3 && bucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V2 &&
       authorUsageSchemaVersion !== 2 && operationsSchemaVersion !== 1 && failedCountSchemaVersion !== 1)) return undefined;
   return {
     schemaVersion,
+    ...(callBucketFormat === PLUGIN_USAGE_BUCKET_FORMAT_V3 ? { callBucketFormat } : {}),
     ...(bucketFormat === PLUGIN_USAGE_BUCKET_FORMAT_V2 ? { bucketFormat } : {}),
     ...(authorUsageSchemaVersion === 2 ? { authorUsageSchemaVersion } : {}),
     ...(operationsSchemaVersion === 1 ? { operationsSchemaVersion } : {}),
     ...(operationsSchemaVersion === 1 && installAttributionSchemaVersion === 1 ? { installAttributionSchemaVersion } : {}),
     ...(failedCountSchemaVersion === 1 ? { failedCountSchemaVersion } : {}),
+    ...(batchUsageVersion === 1 && operationsSchemaVersion === 1 && bucketFormat === PLUGIN_USAGE_BUCKET_FORMAT_V2 ? { batchUsageVersion } : {}),
   };
 }
 
@@ -180,6 +197,37 @@ export function parsePluginUsageOperationsAck(
     return { ...row, code };
   });
   return { format: PLUGIN_USAGE_OPERATIONS_FORMAT, ...ack, rejected };
+}
+
+export const PLUGIN_USAGE_BATCH_FORMAT = "usage-batch-v1";
+export const PLUGIN_USAGE_MAX_AGE_MS = 30 * 60 * 1000;
+export type PluginUsageBatchFamily = "operation" | "usage";
+export type PluginUsageBatchOperation = { eventId: string; pluginId: string; releaseId: string; occurredAt: string } &
+  PluginUsageOperationFact;
+export type PluginUsageBatchItem = PluginUsageBucketV2 & { pluginId: string; firstAt: string };
+export type PluginUsageBatch = { format: typeof PLUGIN_USAGE_BATCH_FORMAT } & (
+  { family: "operation"; items: PluginUsageBatchOperation[] } | { family: "usage"; items: PluginUsageBatchItem[] }
+);
+export interface PluginUsageBatchAck extends Omit<PluginUsageOperationsAck, "format"> {
+  format: typeof PLUGIN_USAGE_BATCH_FORMAT;
+  family: PluginUsageBatchFamily;
+}
+
+export function parsePluginUsageBatchAck(value: unknown, batch: PluginUsageBatch): PluginUsageBatchAck {
+  const raw = object(value, "batchAck");
+  if (raw.format !== PLUGIN_USAGE_BATCH_FORMAT || raw.family !== batch.family ||
+      Object.keys(raw).some(key => !["format", "family", "accepted", "duplicate", "rejected"].includes(key))) {
+    throw new PluginProtocolError("Invalid plugin usage batch format");
+  }
+  const events = batch.items;
+  const { accepted, duplicate, rejected } = parsePluginUsageOperationsAck(
+    { ...raw, format: PLUGIN_USAGE_OPERATIONS_FORMAT }, events,
+  );
+  if (accepted.length + duplicate.length + rejected.length !== new Set(events.map(event => event.eventId)).size ||
+      (raw.rejected as Record<string, unknown>[]).some(row => Object.keys(row).length !== 2)) {
+    throw new PluginProtocolError("Incomplete plugin usage batch acknowledgement");
+  }
+  return { format: PLUGIN_USAGE_BATCH_FORMAT, family: batch.family, accepted, duplicate, rejected };
 }
 
 export interface PluginUsageBucketAck {

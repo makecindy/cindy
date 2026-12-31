@@ -9,11 +9,11 @@ import { parseIsoMs } from './_history_time.js';
 import { stringArrayParam } from './_array-param.js';
 import { resolveHistoryScope } from './_history_scope.js';
 import { containsManagedImageReference, HISTORY_IMAGE_VIEW_HINT } from './historyImageHint.js';
-import { historyDeviceShape, HISTORY_DEVICE_DESCRIPTION, queryHistoryDevices } from './_history_devices.js';
+import { historyDeviceShape, historyDeviceDescription, queryHistoryDevices } from './_history_devices.js';
 
-const DESCRIPTION = [
+const describe = (history: XdtHelperHistoryDeps): string => [
   'sessions 元数据中的 sessionUrl 是可直接引用的任务链接；用 [任务标题](sessionUrl) 返回给用户。',
-  HISTORY_DEVICE_DESCRIPTION,
+  historyDeviceDescription(history),
   '跨所有 session 用自然语言语义检索历史聊天记录, 返回相关命中 + 上下文窗口的原始数据。',
   '',
   '【何时调用】用户"我之前聊过 X / 上次怎么解决那个 bug / 关于 Y 我们讨论过啥"等',
@@ -36,7 +36,8 @@ const DESCRIPTION = [
   '  - vector_used / vector_skip_reason / pool_size / pool_capped 诊断字段。',
   '',
   '【云端伙伴】伙伴查自己的历史时，首页自动补充自己云端房间里本机尚未收录的记录（自动与本机去重，换机后不丢）；具备全局历史权限的调用方还会附带主力电脑在别处的伙伴的云端对话（那台电脑离线也能查）。首页另带 cloud_hits、cloud_failed（没查到的伙伴）和 cloud_incomplete（还可能有更多，用 teammate_id、from、to 或更具体的关键词缩小范围，不要当成已经全部列出）。有 cloud_continue_to 时，把它作为 to 再查一次可读后面的云端结果。',
-  '云端只做关键词子串匹配，自然语言整句通常搜不到，没结果时换短关键词再试。支持 teammate_id、from、to、roles 过滤（以及伙伴自己主对话 session_ids）；用了 workdir / agent_kind / source 时不查云端。device=all 且那台电脑在线时，可能与该电脑的结果重复。',
+  '云端只做关键词子串匹配，自然语言整句通常搜不到，没结果时换短关键词再试。支持 teammate_id、from、to、roles 过滤（以及伙伴自己主对话 session_ids）；用了 workdir / agent_kind / source 时不查云端。' +
+    (history.remote ? 'device=all 且那台电脑在线时，可能与该电脑的结果重复。' : ''),
   '',
   '【分页】游标分页, 默认 limit=10(最大 50)。hasMore=true 时用 nextCursor 再调拿下一页。',
   '源设备可按完整命中及其上下文的 64 KiB 软预算提前分页；不截断单个命中，单条超大命中仍完整返回。limit 是上限，结束以 hasMore 为准。',
@@ -55,9 +56,9 @@ export function registerSearchChatHistoryTool(
   registry.register({
     name: 'search_chat_history',
     category: 'history',
-    description: DESCRIPTION,
+    description: describe(deps.history),
     inputShape: {
-      ...historyDeviceShape,
+      ...historyDeviceShape(deps.history),
       teammate_id: z.string().min(1).max(256).optional().describe('限定已保存归属的伙伴聊天（含历史、话题、渠道专线），使用 get_teammate_state 的 profile.id。不限制当前 workdir；未关联的旧 IM 记录不自动认领。'),
       source: z.string().min(1).max(64).optional().describe('精确匹配任务原始 source，如 telegram（旧独立机器人）或 bot（伙伴）。不指定则跨来源搜索。'),
       query: z.string().min(1).max(256).describe('自然语言查询(必填, 最长 256)。例: "上次怎么修的语音输入授权问题"。'),

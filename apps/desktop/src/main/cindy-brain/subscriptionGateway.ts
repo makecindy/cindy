@@ -47,9 +47,11 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
-import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope, type NewTaskPluginScope } from './runtimeControl.js';
+import { markRuntimePluginResultLogged, RUNTIME_PLUGIN_SCOPE_CHANGED, RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope, type NewTaskPluginScope } from './runtimeControl.js';
 
 const BLOCK_REASON_MAX_CHARS = 200;
+
+const scopeChangedVerdict = { action: 'allow' } as const;
 
 type HookVerdict = {
   action: 'allow' | 'block' | 'rewrite' | 'render' | 'skip' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
@@ -111,7 +113,15 @@ export type GhostScreenResult =
 export type GhostAssistantScreenResult =
   | { action: 'allow' }
   | { action: 'rewrite'; ghostId: string; ghostName: string; text: string }
-  | { action: 'render'; ghostId: string; ghostName: string; html: string; height?: number; text: string };
+  | {
+      action: 'render';
+      ghostId: string;
+      ghostName: string;
+      html: string;
+      height?: number;
+      text: string;
+      rewriteBy?: { ghostId: string; ghostName: string };
+    };
 
 export interface GhostSubscriptionGatewayDeps {
   listGhosts(): InstalledGhost[];
@@ -530,6 +540,10 @@ export class GhostSubscriptionGateway {
         this.deps.log?.info('ghost hook rendered assistant message', { ghostId, sessionId: input.sessionId });
       }
     }
+    const rewriteBy = lastRewriteGhost && {
+      ghostId: installedGhostStoragePart(lastRewriteGhost),
+      ghostName: lastRewriteGhost.manifest.name,
+    };
     if (renderGhost) {
       return {
         action: 'render',
@@ -538,15 +552,11 @@ export class GhostSubscriptionGateway {
         html: renderHtml,
         height: renderHeight,
         text: currentText,
+        ...(rewriteBy && currentText !== input.text ? { rewriteBy } : {}),
       };
     }
-    if (lastRewriteGhost) {
-      return {
-        action: 'rewrite',
-        ghostId: installedGhostStoragePart(lastRewriteGhost),
-        ghostName: lastRewriteGhost.manifest.name,
-        text: currentText,
-      };
+    if (rewriteBy) {
+      return { action: 'rewrite', ...rewriteBy, text: currentText };
     }
     return { action: 'allow' };
   }
@@ -566,10 +576,10 @@ export class GhostSubscriptionGateway {
       ? this.deps.findGhostForDelivery(target.pluginId)
       : findInstalledGhostByInstanceId(this.deps.listGhosts(), target.pluginId);
     const ghost = findTarget();
-    const failed = (ghostId: string, ghostName: string, why: string): GhostRuntimeControlPointResult => {
+    const failed = (ghostId: string, ghostName: string, why: string): RuntimePluginControlResult => {
       this.deps.onControlPointFailure?.('rejected');
       this.deps.log?.warn('control point unanswered', { ghostId, point, onFailure: target.onFailure, why });
-      if (target.onFailure === 'allow') return { action: 'allow' };
+      if (target.onFailure === 'allow') return markRuntimePluginResultLogged({ action: 'allow' });
       return { action: target.onFailure, ghostId, ghostName, reason: '', failure: true };
     };
     if (!ghost || !ghostControlPointActive(ghost, point)) {
@@ -648,7 +658,9 @@ export class GhostSubscriptionGateway {
     }
     if (runtimePoint && verdict.action !== 'allow') return failed(ghostId, ghost.manifest.name, 'invalid-verdict');
     if (verdict.action !== 'allow') this.deps.onControlPointFailure?.('rejected');
-    return checked({ action: 'allow' });
+    const allow = checked({ action: 'allow' });
+    if (verdict === scopeChangedVerdict) Object.defineProperty(allow, RUNTIME_PLUGIN_SCOPE_CHANGED, { value: true });
+    return allow;
   }
 
   private watchHookDeliveryPause(
@@ -693,14 +705,14 @@ export class GhostSubscriptionGateway {
         }
         void payloadScope.isConversationCurrent().then(current => {
           if (!current || !payloadScope.isGrantCurrent() || pause?.aborted) {
-            resolveVerdict({ action: 'allow' });
+            resolveVerdict(scopeChangedVerdict);
             return;
           }
           resolveVerdict({
             ...verdict,
             request: verdict.request && delivery ? delivery.restoreRequest(verdict.request) : verdict.request,
           });
-        }).catch(() => resolveVerdict({ action: 'allow' }));
+        }).catch(() => resolveVerdict(scopeChangedVerdict));
       },
     });
     const stopWatchingPause = pause && this.watchHookDeliveryPause(pause, hookId, resolveVerdict);
@@ -729,7 +741,7 @@ export class GhostSubscriptionGateway {
       if (payloadScope) {
         if (!await payloadScope.isConversationCurrent() || !payloadScope.isGrantCurrent()
           || !payloadScope.installationCurrent()) {
-          if (this.pendingHooks.delete(hookId)) resolveVerdict({ action: 'allow' });
+          if (this.pendingHooks.delete(hookId)) resolveVerdict(scopeChangedVerdict);
           return;
         }
         if (!this.pendingHooks.has(hookId)) return;
@@ -927,6 +939,13 @@ export class GhostSubscriptionGateway {
       ...(p.action === 'context' ? { blocks: parseGhostContextBlocks(p.blocks) } : {}),
       ...(p.action === 'memories' ? { entries: parseGhostMemoryEntries(p.entries) } : {}),
     });
+  }
+
+  hasPendingHook(ghostId: string): boolean {
+    for (const pending of this.pendingHooks.values()) {
+      if (pending.ghostId === ghostId) return true;
+    }
+    return false;
   }
 
   dropGhost(ghostId: string): void {

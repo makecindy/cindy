@@ -84,6 +84,23 @@ it.each([
   expect(rebuilds).toBe(1);
 });
 
+it('gathers updates for longer just after returning to the app, then goes back to the usual pace', () => {
+  remoteSessionStore.settleHomeListAfterResume();
+  for (const deviceId of COMPUTERS) {
+    patchFromComputer(deviceId, `${deviceId}-1`, { title: `${deviceId} caught up` });
+    act(() => { vi.advanceTimersByTime(250); });
+  }
+  expect(rebuilds).toBe(0);
+  act(() => { vi.advanceTimersByTime(50); });
+  expect(container.textContent).toBe('cloud caught up,cloud-2,mac caught up,mac-2,studio caught up,studio-2|');
+  expect(rebuilds).toBe(1);
+  act(() => { vi.advanceTimersByTime(4_000); });
+  patchFromComputer('mac', 'mac-1', { title: 'later' });
+  act(() => { vi.advanceTimersByTime(200); });
+  expect(container.textContent).toContain('later');
+  expect(rebuilds).toBe(2);
+});
+
 it('drops gathered updates when the account is cleared', () => {
   act(() => remoteSessionStore.updateWithHomeList(() => setFollowed(() => ['previous account'])));
   act(() => {

@@ -591,7 +591,12 @@ async function runRealHostRegionalFlow(context: TestContext, windowKey: WindowKe
   assert.equal(winA.delivered.some(d => d.channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL), false);
   assert.equal(winB.delivered.some(d => d.channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL), false);
   await assert.rejects(() => winB.invoke('wechatBot:cancel-authorization'), /PERMISSION_DENIED/);
+  const deliveredBeforeCancel = winA.delivered.length;
   await winA.invoke('wechatBot:cancel-authorization');
+  await waitUntil(() => winA.delivered.slice(deliveredBeforeCancel).some(
+    d => d.channel === 'wechatBot:state-changed'
+      && (d.payload as { phase?: string }).phase === 'disconnected',
+  ));
   assert.equal(wechatAuthDelivery.size(), 0);
 
   await writeBoundaryControl(profile, { failWecomClose: true });

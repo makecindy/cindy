@@ -790,6 +790,74 @@ it('measures relayRttMs from relay-probe to relay-pong and ignores unsolicited p
   }
 });
 
+it('waits longer for a probe answer once the relay round trip is known to be slow', async () => {
+  vi.useFakeTimers();
+  try {
+    const identity = generateIdentity('portable-slow-rtt');
+    const { bootstrap } = createPrivateNetwork('Slow relay client', identity);
+    let receive: BinarySocket['onmessage'] = null;
+    const send = vi.fn();
+    const ws: BinarySocket = {
+      readyState: 1,
+      bufferedAmount: 0,
+      binaryType: '',
+      onerror: null,
+      onclose: null,
+      get onmessage() { return receive; },
+      set onmessage(cb) { receive = cb; },
+      send,
+      close() {},
+    };
+    const api = new PortableAgentNetClient('https://relay.example.test', {
+      identity,
+      sign: async (text) => signature(identity.signingPrivateKey, text),
+      random: async () => Buffer.alloc(32, 29).toString('base64url'),
+    }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+      verifyCertificate,
+      assertCurrent() {},
+      sha256: (value) => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket: () => ws,
+    });
+    const pending = api.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    ws.onmessage!({ data: JSON.stringify({
+      type: 'hello',
+      deviceId: identity.deviceId,
+      protocolVersion: 2,
+      relayProbe: true,
+      devices: [{ certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] }],
+      delegations: [],
+    }) });
+    const uplink = await pending;
+    const closed = vi.fn();
+    uplink.once('close', closed);
+    try {
+      expect(uplink.relayProbeAgeMs?.()).toBeNull();
+      uplink.probeRelay?.();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(uplink.relayProbeAgeMs?.()).toBe(9_000);
+      ws.onmessage!({ data: '{"type":"relay-pong"}' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(uplink.relayProbeAgeMs?.()).toBeNull();
+      expect(uplink.relayRttMs).toBe(9_000);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      const probes = send.mock.calls.length;
+      uplink.probeRelay?.();
+      expect(send.mock.calls.length).toBeGreaterThanOrEqual(probes);
+      const age = uplink.relayProbeAgeMs?.() ?? 0;
+      await vi.advanceTimersByTimeAsync(35_900 - age);
+      expect(closed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(closed).toHaveBeenCalledExactlyOnceWith(1006);
+    } finally {
+      uplink.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each(['portable', 'node'] as const)('syncs clock offset from Date header and retries once on %s 401 PROOF_INVALID', async kind => {
   const serverSkewMs = 180_000;
   const timestamps: number[] = [];
@@ -1435,4 +1503,47 @@ it.each([
     verifySignature,
   })).rejects.toMatchObject({ status: is401 ? 401 : 400 });
   expect(attempts).toBe(2);
+});
+
+it.each(['portable', 'node'] as const)('names the running %s client to the relay and reports its reconnect notice', async kind => {
+  const identity = generateIdentity('switching-client'), { bootstrap } = createPrivateNetwork('Reconnect notice', identity);
+  const hello = JSON.stringify({ type: 'hello', deviceId: identity.deviceId, protocolVersion: 2, devices: [], delegations: [] });
+  const notice = JSON.stringify({ type: 'reconnect' });
+  const headers: Array<Record<string, string>> = [];
+  const open = async (options: { instance?: string } | undefined, messages: string[]) => {
+    if (kind === 'node') {
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, send() {}, close() {}, terminate() {} });
+      const pending = new AgentNetClient('https://relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, {
+        createWebSocket: (_url, socketOptions) => { headers.push(socketOptions.headers as Record<string, string>); return ws as never; },
+      }).connect(options);
+      queueMicrotask(() => { for (const message of messages) ws.emit('message', Buffer.from(message), false); });
+      return { uplink: await pending, receive: (message: string) => { ws.emit('message', Buffer.from(message), false); } };
+    }
+    const ws: BinarySocket = { readyState: 1, bufferedAmount: 0, binaryType: '', onmessage: null, onerror: null, onclose: null, send() {}, close() {} };
+    const pending = new PortableAgentNetClient('https://relay.example.test', { identity,
+      sign: async text => signature(identity.signingPrivateKey, text), random: async () => Buffer.alloc(32, 7).toString('base64url') },
+    bootstrap.ownerCertificate, bootstrap.rootPublicKey, { verifyCertificate, assertCurrent() {},
+      sha256: value => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket: (_url, socketHeaders) => { headers.push(socketHeaders); return ws; } }).connect(options);
+    await vi.waitFor(() => expect(ws.onmessage).not.toBeNull());
+    for (const message of messages) ws.onmessage!({ data: message });
+    return { uplink: await pending, receive: (message: string) => { ws.onmessage!({ data: message }); } };
+  };
+
+  const { uplink, receive } = await open({ instance: 'running-client-0001' }, [hello]);
+  const reconnect = vi.fn(), closed = vi.fn();
+  uplink.on('reconnect', reconnect);
+  uplink.once('close', closed);
+  expect(uplink.reconnectRequested).toBe(false);
+  receive(notice);
+  await vi.waitFor(() => expect(reconnect).toHaveBeenCalledOnce());
+  expect(uplink.reconnectRequested).toBe(true);
+  expect(closed).not.toHaveBeenCalled();
+  uplink.close();
+
+  const early = await open(undefined, [hello, notice]);
+  await vi.waitFor(() => expect(early.uplink.reconnectRequested).toBe(true));
+  early.uplink.close();
+  await expect(open(undefined, [notice, hello])).rejects.toThrow(/^(UNTRUSTED_DIRECTORY|INVALID_CONTROL)$/);
+  expect(headers.map(sent => sent['x-agent-net-instance'])).toEqual(['running-client-0001', undefined, undefined]);
 });

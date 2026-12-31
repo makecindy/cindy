@@ -69,4 +69,17 @@ export function safeAttachmentDisplayName(value: unknown): string | undefined {
     : undefined;
 }
 
+const SOURCE_UNAVAILABLE_TRANSFER = 'Attachment transfer failed (source_unavailable)';
+
+export function parseAttachmentSourceUnavailable(
+  ipcError: { code: string; message: string } | null | undefined,
+): { name?: string } | null {
+  if (ipcError?.code === 'ATTACHMENT_SOURCE_UNAVAILABLE') {
+    const name = safeAttachmentDisplayName(ipcError.message);
+    return name ? { name } : {};
+  }
+  return ipcError?.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED'
+    && ipcError.message.trim() === SOURCE_UNAVAILABLE_TRANSFER ? {} : null;
+}
+
 export const __attachmentSafetyTesting = { DANGEROUS_ATTACHMENT_EXTS };

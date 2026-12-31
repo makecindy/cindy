@@ -415,6 +415,19 @@ describe('cross-device send_to_session sender', () => {
     expect(await validateRemoteTaskActionReceipt('mbp', { ...receipt, operation: creationOperation({ ...create, baseRef: 'main' }) })).toBe(false);
   });
 
+  it.each([undefined, 0, true])('requires explicit sparse creation support before sending (%s)', async capability => {
+    const invoke = vi.fn(async () => ({ ok: true as const, result: {
+      taskActionVersion: 1, ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1, ordinaryCreateSparseProfile: capability,
+    } }));
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} });
+    expect(await send({ deviceId: 'peer', sessionId: 'new-id' }, {
+      message: 'Fix docs', sender: async () => ({ sessionId: 'me' }),
+      create: async () => ({ permissionMode: 'ask', useWorktree: true, sparseProfile: 'docs' }),
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith('peer', expect.any(String), [expect.objectContaining({ action: 'task-action-capability' })], expect.anything());
+  });
+
   it('leaves the provider computer unknown when an older destination does not report it', async () => {
     const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       const wire = args[0] as { action?: string; taskActionReceipt: string };
@@ -518,6 +531,29 @@ describe('cross-device send_to_session sender', () => {
     });
     expect(await validateRemoteTaskActionReceipt('mbp', { receiptId: issued.at(-1)!, sessionId: 'me', targetSessionId: 's9', message: 'hi' }))
       .toBe(false);
+  });
+
+  it('marks an existing-task append from a host-verified group session as not replyable to the group', async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability')
+        return { ok: true, result: { taskActionVersion: 1, ordinaryCreateVersion: 1 } };
+      issued.push((args[0] as { taskActionReceipt: string }).taskActionReceipt);
+      return { ok: true, result: { ...accepted, wakeKind: (args[0] as { action?: string }).action === 'create' ? 'created' : 'queued',
+        targetSessionId: 's9' } };
+    });
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} });
+    const wireSender = (call: number) => (invoke.mock.calls[call]![2][0] as { sender: Record<string, unknown> }).sender;
+    await send({ deviceId: 'mbp', sessionId: 's9' }, { message: 'hi',
+      sender: async () => ({ sessionId: 'group-lane', sessionRole: 'group' }) });
+    expect(wireSender(1)).toMatchObject({ sessionId: 'group-lane', groupReplyUnavailable: true });
+    expect(wireSender(1)).not.toHaveProperty('sessionRole');
+    await send({ deviceId: 'mbp', sessionId: 's9' }, { message: 'hi',
+      sender: async () => ({ sessionId: 'me' }) });
+    expect(wireSender(3)).not.toHaveProperty('groupReplyUnavailable');
+    await send({ deviceId: 'mbp', sessionId: 's9' }, { message: 'hi',
+      sender: async () => ({ sessionId: 'group-lane', sessionRole: 'group' }),
+      create: async () => ({ permissionMode: 'ask' }) });
+    expect(wireSender(5)).not.toHaveProperty('groupReplyUnavailable');
   });
 
   it('stops before sending to an older target that would have to call this computer back', async () => {

@@ -11,8 +11,8 @@ describe('device-link ownership account source wiring', () => {
 
     expect(resolverStart).toBeGreaterThanOrEqual(0);
     expect(resolverEnd).toBeGreaterThan(resolverStart);
-    expect(source).toContain(
-      "import { getCurrentDbClientUserId } from '../localDb/client/current';",
+    expect(source).toMatch(
+      /^import \{[^}]*\bgetCurrentDbClientUserId(?=\s*[,}])[^}]*\} from '\.\.\/localDb\/client\/current';$/m,
     );
     expect(resolver).toContain('getCurrentDbClientUserId()');
     expect(resolver).not.toContain('const userId = getCurrentUserId();');

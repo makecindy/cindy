@@ -377,6 +377,26 @@ describe('complete_sessions tool', () => {
     expect(remote.changed.map((c: any) => c.session_id)).toEqual(['studio::r1', 'studio::r2']);
   });
 
+  it('keeps the batch receipt when the local database is not ready', async () => {
+    const s = setup();
+    s.completeSessions.mockResolvedValueOnce({
+      ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready',
+      changed: [], failedSessionId: 's1', remainingSessionIds: ['s2'],
+    });
+    const res = parse(await s.registry.call('complete_sessions', { session_ids: ['local::s1', 's2'] }));
+    expect(res).toMatchObject({
+      ok: false,
+      errorCode: 'HOST_NOT_READY',
+      data: {
+        hint: expect.stringContaining('请稍等几秒后重试'),
+        partial: false,
+        changed: [],
+        failed_session_id: 's1',
+        remaining_session_ids: ['s2'],
+      },
+    });
+  });
+
   it('reports partial failure and REMOTE_RESULT_UNKNOWN without dropping changed items', async () => {
     const s = setup();
     s.completeSessions.mockResolvedValueOnce({
