@@ -998,4 +998,100 @@ describe("formatConversationShareMarkdown", () => {
       { text: "Report", href: "https://second.example/report" },
     ]);
   });
+
+  it("blocks percent-encoded sensitive query or hash parameter names and malformed percent encoding", () => {
+    const body = [
+      "Enc query: ![enc-q](https://cdn.example.com/a.png?%74oken=placeholder-token)",
+      "Enc amz: ![enc-amz](https://cdn.example.com/b.png?x-amz%2Dsignature=placeholder-sig)",
+      "Enc hash: ![enc-hash](https://cdn.example.com/c.png#%74oken=placeholder-token)",
+      "Enc hash query: ![enc-hash-q](https://cdn.example.com/d.png#view?%73ig=placeholder-sig)",
+      "Bad query enc: ![bad-q](https://cdn.example.com/e.png?%E0%A4%A=1)",
+      "Bad hash enc: ![bad-hash](https://cdn.example.com/f.png#%ZZ=1)",
+      'Enc html: <img src="https://cdn.example.com/g.png?%74oken=placeholder-token" alt="EncHtml">',
+      "Benign enc: ![ok-enc](https://example.com/ok.png?w=100&%66mt=png)",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "pct-params", kind: "assistant", body }],
+      { title: "PctParams", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Enc query: [enc-q]");
+    expect(markdown).toContain("Enc amz: [enc-amz]");
+    expect(markdown).toContain("Enc hash: [enc-hash]");
+    expect(markdown).toContain("Enc hash query: [enc-hash-q]");
+    expect(markdown).toContain("Bad query enc: [bad-q]");
+    expect(markdown).toContain("Bad hash enc: [bad-hash]");
+    expect(markdown).toContain("Enc html: [EncHtml]");
+    expect(markdown).toContain("Benign enc: ![ok-enc](https://example.com/ok.png?w=100&%66mt=png)");
+    expect(markdown).not.toContain("placeholder-token");
+    expect(markdown).not.toContain("placeholder-sig");
+    expect(markdown).not.toContain("%E0%A4%A");
+    expect(markdown).not.toContain("%ZZ");
+  });
+
+  it("collects and removes unsafe image reference definitions inside list containers without deleting list body text", () => {
+    const body = [
+      "Refs: ![list-one][l1] ![list-two][l2] ![list-four][l4] ![list-five][l5] ![list-pub][lpub]",
+      "",
+      "- [l1]: https://cdn.example.com/l1.png?token=placeholder-token",
+      "  Keep list item body.",
+      "1. [l2]:",
+      "   https://cdn.example.com/l2.png?sig=placeholder-sig",
+      '   "Ordered title"',
+      "   Keep ordered item body.",
+      "- outer",
+      "  - inner ![nested][l3]",
+      "",
+      "    [l3]: cindy-media://blobs/l3.png",
+      "    Keep nested item body.",
+      "- code-outer",
+      "  - code-inner",
+      "    ```ts",
+      "    const n = 1;",
+      "    ```",
+      "",
+      "    [l4]: xdt-image://l4.png",
+      "    Keep after fence.",
+      "> - [l5]:",
+      ">   cindy-media://blobs/l5.png",
+      ">   Keep quote list body.",
+      "- [lpub]: https://example.com/lpub.png",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "list-refs", kind: "assistant", body }],
+      { title: "ListRefs", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("[list-one]");
+    expect(markdown).toContain("[list-two]");
+    expect(markdown).toContain("[nested]");
+    expect(markdown).toContain("[list-four]");
+    expect(markdown).toContain("[list-five]");
+
+    expect(markdown).not.toContain("placeholder-token");
+    expect(markdown).not.toContain("placeholder-sig");
+    expect(markdown).not.toContain("Ordered title");
+    expect(markdown).not.toContain("cindy-media://blobs/l3.png");
+    expect(markdown).not.toContain("xdt-image://l4.png");
+    expect(markdown).not.toContain("cindy-media://blobs/l5.png");
+
+    expect(markdown).toContain("Keep list item body.");
+    expect(markdown).toContain("Keep ordered item body.");
+    expect(markdown).toContain("Keep nested item body.");
+    expect(markdown).toContain("Keep after fence.");
+    expect(markdown).toContain(">   Keep quote list body.");
+
+    const parsedImages: Array<{ text: string; href: string }> = [];
+    marked.walkTokens(marked.lexer(markdown), (token: Token) => {
+      if (token.type === "image") {
+        const img = token as Tokens.Image;
+        parsedImages.push({ text: img.text, href: img.href });
+      }
+    });
+    expect(parsedImages).toEqual([
+      { text: "list-pub", href: "https://example.com/lpub.png" },
+    ]);
+  });
 });

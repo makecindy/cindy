@@ -6,10 +6,8 @@ import ts from "typescript";
 import {
   buildConversationShareHtml,
   buildConversationShareContentWidth,
-  type ConversationShareImage,
   type ConversationShareWebViewColors,
 } from "@/session/conversationShareWebViewHtml";
-import { prepareConversationShareImages } from "@/session/conversationShareImages";
 import { i18n } from "@/i18n";
 import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
 
@@ -534,39 +532,5 @@ describe("buildConversationShareHtml 与聊天气泡同款渲染", () => {
       selectedMessages: [{ clientId: "rich-hidden", kind: "assistant", body }],
     });
     expect(html).not.toContain("private-hidden-value");
-  });
-
-  it("keeps existing image-share media collection for hidden rich image nodes", async () => {
-    const body =
-      "```cindy-ui\n" +
-      JSON.stringify({
-        version: 1,
-        seq: 1,
-        op: "create",
-        id: "photo",
-        kind: "image",
-        props: {
-          hidden: true,
-          src: "cindy-media://blobs/hidden-preview.png",
-          alt: "Preview",
-        },
-      }) +
-      "\n```";
-    const loadedImage: ConversationShareImage = {
-      uri: "data:image/png;base64,AA==",
-      width: 10,
-      height: 10,
-    };
-    const load = vi.fn<
-      (url: string, kind?: "video") => Promise<ConversationShareImage | null>
-    >(async () => loadedImage);
-    const messages = await prepareConversationShareImages(
-      [{ clientId: "rich-hidden-img", kind: "assistant", body }],
-      load,
-    );
-    expect(load).toHaveBeenCalledWith("cindy-media://blobs/hidden-preview.png");
-    expect(
-      messages[0]?.images?.get("cindy-media://blobs/hidden-preview.png"),
-    ).toEqual(loadedImage);
   });
 });

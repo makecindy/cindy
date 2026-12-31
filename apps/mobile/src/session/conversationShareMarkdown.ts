@@ -10,9 +10,17 @@ const MAX_FILENAME_CODE_POINTS = 60;
 const MAX_FILENAME_UTF8_BYTES = 180;
 const FALLBACK_FILENAME_BASE = "conversation";
 
-const AUTH_QUERY_PARAM_RE =
-  /(?:^|[?&])(?:x-amz-(?:signature|credential|security-token)|x-oss-(?:signature|security-token|credential)|x-goog-(?:signature|credential)|ossaccesskeyid|signature|sig|token|access_token|auth|api[_-]?key|apikey|secret|expires|se|sp|sv|sr)=/i;
-const REF_DEF_LINE_RE = /^((?: {0,3}>[ \t]?)*)( {0,3})\[([^\]\n]+)\]:([ \t]*.*)$/;
+const AUTH_QUERY_PARAM_NAME_PATTERN =
+  "x-amz-(?:signature|credential|security-token)|x-oss-(?:signature|security-token|credential)|x-goog-(?:signature|credential)|ossaccesskeyid|signature|sig|token|access_token|auth|api[_-]?key|apikey|secret|expires|se|sp|sv|sr";
+const AUTH_QUERY_PARAM_RE = new RegExp(
+  `(?:^|[?&])(?:${AUTH_QUERY_PARAM_NAME_PATTERN})=`,
+  "i",
+);
+const AUTH_QUERY_PARAM_NAME_RE = new RegExp(
+  `^(?:${AUTH_QUERY_PARAM_NAME_PATTERN})$`,
+  "i",
+);
+const CONTENT_REF_DEF_RE = /^( {0,3})\[([^\]\n]+)\]:([ \t]*.*)$/;
 const HTML_IMG_ATTR_RE =
   /([A-Za-z_:][A-Za-z0-9:._-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+)))?/g;
 
@@ -266,18 +274,28 @@ function containerClosingPrefix(containers: readonly ContainerFrame[]): string {
     .join("");
 }
 
+interface MarkdownScannedChunk {
+  kind: "fence" | "text";
+  lines: string[];
+  initialContainers: readonly ContainerFrame[];
+}
+
 function scanMarkdownFencedLines(normalized: string): {
-  chunks: Array<{ kind: "fence" | "text"; lines: string[] }>;
+  chunks: MarkdownScannedChunk[];
   openFence: OpenCodeFence | null;
 } {
-  const chunks: Array<{ kind: "fence" | "text"; lines: string[] }> = [];
+  const chunks: MarkdownScannedChunk[] = [];
   const containers: ContainerFrame[] = [];
   let openFence: OpenCodeFence | null = null;
-  let current: { kind: "fence" | "text"; lines: string[] } | null = null;
+  let current: MarkdownScannedChunk | null = null;
 
-  const pushLine = (kind: "fence" | "text", line: string) => {
+  const pushLine = (
+    kind: "fence" | "text",
+    line: string,
+    lineStartContainers: readonly ContainerFrame[],
+  ) => {
     if (!current || current.kind !== kind) {
-      current = { kind, lines: [line] };
+      current = { kind, lines: [line], initialContainers: lineStartContainers };
       chunks.push(current);
       return;
     }
@@ -285,6 +303,7 @@ function scanMarkdownFencedLines(normalized: string): {
   };
 
   for (const line of normalized.split("\n")) {
+    const lineStartContainers = [...containers];
     const { matched, rest, col } = matchExistingContainers(line, containers);
     if (matched < containers.length) {
       containers.length = matched;
@@ -294,7 +313,7 @@ function scanMarkdownFencedLines(normalized: string): {
     }
 
     if (openFence) {
-      pushLine("fence", line);
+      pushLine("fence", line, lineStartContainers);
       const closeMatch = rest.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
       if (
         closeMatch
@@ -319,12 +338,12 @@ function scanMarkdownFencedLines(normalized: string): {
           containers: [...containers],
           closingPrefix: containerClosingPrefix(containers),
         };
-        pushLine("fence", line);
+        pushLine("fence", line, lineStartContainers);
         continue;
       }
     }
 
-    pushLine("text", line);
+    pushLine("text", line, lineStartContainers);
   }
 
   return { chunks, openFence };
@@ -346,6 +365,29 @@ function safeAttachmentDisplayName(raw: string): string {
   return (parts[parts.length - 1] ?? normalized).trim();
 }
 
+function hasSensitiveQueryParams(rawPart: string): boolean {
+  if (!rawPart) return false;
+  if (AUTH_QUERY_PARAM_RE.test(`?${rawPart}`)) return true;
+  for (const entry of rawPart.split("&")) {
+    const eqIndex = entry.indexOf("=");
+    if (eqIndex < 0) continue;
+    const rawKey = entry.slice(0, eqIndex);
+    const questionIndex = rawKey.lastIndexOf("?");
+    const candidates =
+      questionIndex >= 0 ? [rawKey, rawKey.slice(questionIndex + 1)] : [rawKey];
+    for (const candidate of candidates) {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(candidate.replace(/\+/g, " "));
+      } catch {
+        return true;
+      }
+      if (AUTH_QUERY_PARAM_NAME_RE.test(decoded.trim())) return true;
+    }
+  }
+  return false;
+}
+
 function isPortableHttpImageUrl(rawDestination: string): boolean {
   let target = rawDestination.trim();
   if (!target) return false;
@@ -361,10 +403,8 @@ function isPortableHttpImageUrl(rawDestination: string): boolean {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   if (parsed.username || parsed.password) return false;
-  if (parsed.search && AUTH_QUERY_PARAM_RE.test(parsed.search)) return false;
-  if (parsed.hash && AUTH_QUERY_PARAM_RE.test(parsed.hash.replace(/^#/, "?"))) {
-    return false;
-  }
+  if (parsed.search && hasSensitiveQueryParams(parsed.search.slice(1))) return false;
+  if (parsed.hash && hasSensitiveQueryParams(parsed.hash.slice(1))) return false;
   return true;
 }
 
@@ -809,24 +849,39 @@ function consumeRefTitle(
 
 function parseLinkRefDefinitions(
   lines: readonly string[],
+  initialContainers: readonly ContainerFrame[] = [],
 ): ParsedLinkRefDefinition[] {
   const definitions: ParsedLinkRefDefinition[] = [];
+  const containers: ContainerFrame[] = [...initialContainers];
+
   for (let i = 0; i < lines.length; i += 1) {
-    const match = lines[i].match(REF_DEF_LINE_RE);
+    const { matched, rest: afterExisting, col } = matchExistingContainers(
+      lines[i],
+      containers,
+    );
+    containers.length = matched;
+    const contentRest = consumeNewContainers(afterExisting, col, containers);
+    const match = contentRest.match(CONTENT_REF_DEF_RE);
     if (!match) continue;
-    const label = match[3];
+    const label = match[2];
     if (label.startsWith("^")) continue;
     const key = normalizeRefLabel(label);
     if (!key) continue;
-    const bqDepth = (match[1].match(/>/g) ?? []).length;
+    const bqDepth = containers.filter((frame) => frame.kind === "blockquote").length;
     let endLine = i;
-    let rest = match[4].trim();
+    let rest = match[3].trim();
     if (!rest) {
       if (i + 1 >= lines.length) continue;
       const nextStripped = stripBlockquotePrefix(lines[i + 1], bqDepth);
-      if (nextStripped === null) continue;
+      if (nextStripped === null || /^ {0,3}>/.test(nextStripped)) continue;
       const nextTrimmed = nextStripped.trim();
-      if (!nextTrimmed || REF_DEF_LINE_RE.test(lines[i + 1])) continue;
+      if (
+        !nextTrimmed
+        || CONTENT_REF_DEF_RE.test(nextTrimmed)
+        || /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(nextTrimmed)
+      ) {
+        continue;
+      }
       endLine = i + 1;
       rest = nextTrimmed;
     }
@@ -839,7 +894,7 @@ function parseLinkRefDefinitions(
       endLine = titleEnd;
     } else if (endLine + 1 < lines.length) {
       const nextStripped = stripBlockquotePrefix(lines[endLine + 1], bqDepth);
-      if (nextStripped !== null) {
+      if (nextStripped !== null && !/^ {0,3}>/.test(nextStripped)) {
         const nextTrimmed = nextStripped.trim();
         if (
           nextTrimmed
@@ -851,15 +906,22 @@ function parseLinkRefDefinitions(
       }
     }
 
+    const bracketIndex = lines[i].indexOf(`[${label}]:`);
+    const prefix = bracketIndex >= 0 ? lines[i].slice(0, bracketIndex) : "";
+
     definitions.push({
       startLine: i,
       endLine,
-      prefix: `${match[1]}${match[2]}`,
+      prefix,
       label,
       key,
       destination: parsedDest.destination,
-      afterColon: match[4],
+      afterColon: match[3],
     });
+    for (let cont = i + 1; cont <= endLine; cont += 1) {
+      const { matched: contMatched } = matchExistingContainers(lines[cont], containers);
+      containers.length = contMatched;
+    }
     i = endLine;
   }
   return definitions;
@@ -993,7 +1055,7 @@ function sanitizeUnsafeInlineMedia(input: string): string {
   const refDefs = new Map<string, string>();
   for (const chunk of chunks) {
     if (chunk.kind !== "text") continue;
-    for (const def of parseLinkRefDefinitions(chunk.lines)) {
+    for (const def of parseLinkRefDefinitions(chunk.lines, chunk.initialContainers)) {
       if (!refDefs.has(def.key)) refDefs.set(def.key, def.destination);
     }
   }
@@ -1004,14 +1066,18 @@ function sanitizeUnsafeInlineMedia(input: string): string {
     const text = chunk.lines.join("\n");
     if (!text.includes("![") && !/<img(?=[\s/>])/i.test(text)) return chunk;
     const rewritten = sanitizeImagesInText(text, refDefs, strippedRefKeys);
-    return { kind: chunk.kind, lines: rewritten.split("\n") };
+    return {
+      kind: chunk.kind,
+      lines: rewritten.split("\n"),
+      initialContainers: chunk.initialContainers,
+    };
   });
 
   return sanitizedChunks
     .flatMap((chunk) => {
       if (chunk.kind !== "text" || strippedRefKeys.size === 0) return chunk.lines;
       const removedLines = new Set<number>();
-      for (const def of parseLinkRefDefinitions(chunk.lines)) {
+      for (const def of parseLinkRefDefinitions(chunk.lines, chunk.initialContainers)) {
         if (!strippedRefKeys.has(def.key)) continue;
         for (let lineIdx = def.startLine; lineIdx <= def.endLine; lineIdx += 1) {
           removedLines.add(lineIdx);
@@ -1103,7 +1169,9 @@ function rewriteReferencesInSegment(
 function isolateReferenceDefinitions(input: string, scopeId: number): string {
   const { chunks } = scanMarkdownFencedLines(input);
   const chunkDefs = chunks.map((chunk) =>
-    chunk.kind === "text" ? parseLinkRefDefinitions(chunk.lines) : [],
+    chunk.kind === "text"
+      ? parseLinkRefDefinitions(chunk.lines, chunk.initialContainers)
+      : [],
   );
   const refKeys = new Set<string>();
   for (const defs of chunkDefs) {
