@@ -125,7 +125,6 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
     if (existing && target) throwIpcError('ALREADY_EXISTS', 'Update the plugin from its settings');
     const reviewed = share && existing && runtime.localUpdateSource(existing, probe);
     if (!reviewed) rejectLocalBroker(probe.canonicalManifest);
-    if (reviewed && existing) runtime.assertRestartNotRequired(installedGhostStoragePart(existing));
     const decision = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', origin: 'local-file',
       prompt: share && existing ? Object.assign((request: Parameters<GhostInstallConsentPrompt>[0]) =>
         prompt({ ...request, purpose: 'share-replace' }), prompt) : prompt,
