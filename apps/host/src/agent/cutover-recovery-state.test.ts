@@ -248,7 +248,7 @@ test('a proxy helper that writes at every Host start neither repeats the restart
   };
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   await assert.rejects(startWithHelper(), { code: 'WRITER_RESTART_REQUIRED' });
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   t.mock.timers.tick(60_000);
   f.state.started = Date.now() - 1_000;
 
