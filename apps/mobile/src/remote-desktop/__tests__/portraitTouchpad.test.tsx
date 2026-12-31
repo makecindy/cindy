@@ -287,6 +287,52 @@ describe("useStandaloneTouchpadPreference", () => {
     await act(async () => root.render(createElement(Probe)));
     expect(current).toBe(true);
   });
+
+  it("logs safe diagnostic warnings on read and write failures while keeping fallback behavior", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const readError = Object.assign(new Error("raw-storage-path"), {
+        code: "EIO",
+      });
+      mockState.storage.getItem.mockRejectedValueOnce(readError);
+
+      let current = false;
+      let update: (value: boolean) => void = () => {};
+
+      function Probe() {
+        const [enabled, setEnabled] = useStandaloneTouchpadPreference();
+        current = enabled;
+        update = setEnabled;
+        return createElement("div", { "data-enabled": String(enabled) });
+      }
+
+      await act(async () => root.render(createElement(Probe)));
+      expect(current).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        "[remote-desktop] standalone touchpad preference read failed",
+        { code: "EIO" },
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("raw-storage-path");
+
+      warn.mockClear();
+      const writeError = new RangeError("raw-quota-detail");
+      mockState.storage.setItem.mockRejectedValueOnce(writeError);
+      await act(async () => update(true));
+      expect(current).toBe(true);
+      expect(warn).toHaveBeenCalledWith(
+        "[remote-desktop] standalone touchpad preference write failed",
+        { code: "RangeError" },
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("raw-quota-detail");
+
+      await act(async () => update(false));
+      expect(
+        mockState.items.get("cindy.mobile.remote-desktop.standalone-touchpad.v1"),
+      ).toBe("false");
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe("PortraitTouchpad and FoldTouchpad", () => {
@@ -502,30 +548,44 @@ describe("PortraitTouchpad and FoldTouchpad", () => {
       onResponderStart?: (e: unknown) => void;
       onResponderEnd?: (e: unknown) => void;
       onResponderRelease: (e?: unknown) => void;
+      onTouchStart?: (e: unknown) => void;
+      onTouchEnd?: (e: unknown) => void;
     };
     const f1 = { identifier: "1", pageX: 40, pageY: 60, target: "surface" };
     const f2 = { identifier: "2", pageX: 90, pageY: 60, target: "surface" };
 
-    act(() =>
+    act(() => {
       surface.onResponderGrant({
         nativeEvent: { ...f1, touches: [f1], changedTouches: [f1] },
-      }),
-    );
-    act(() =>
+      });
+      surface.onTouchStart?.({
+        nativeEvent: { ...f1, touches: [f1], changedTouches: [f1] },
+      });
+    });
+    act(() => {
       surface.onResponderStart?.({
         nativeEvent: { ...f2, touches: [f1, f2], changedTouches: [f2] },
-      }),
-    );
-    act(() =>
+      });
+      surface.onTouchStart?.({
+        nativeEvent: { ...f2, touches: [f1, f2], changedTouches: [f2] },
+      });
+    });
+    act(() => {
       surface.onResponderEnd?.({
         nativeEvent: { ...f1, touches: [f2], changedTouches: [f1] },
-      }),
-    );
-    act(() =>
+      });
+      surface.onTouchEnd?.({
+        nativeEvent: { ...f1, touches: [f2], changedTouches: [f1] },
+      });
+    });
+    act(() => {
       surface.onResponderRelease({
         nativeEvent: { ...f2, touches: [], changedTouches: [f2] },
-      }),
-    );
+      });
+      surface.onTouchEnd?.({
+        nativeEvent: { ...f2, touches: [], changedTouches: [f2] },
+      });
+    });
 
     expect(sent).toEqual([
       { type: "nativeTouchpad", phase: "start" },
@@ -545,6 +605,8 @@ describe("PortraitTouchpad and FoldTouchpad", () => {
       onResponderMove: (e: unknown) => void;
       onResponderEnd?: (e: unknown) => void;
       onResponderRelease: (e?: unknown) => void;
+      onTouchStart?: (e: unknown) => void;
+      onTouchEnd?: (e: unknown) => void;
     };
     const f1Start = { identifier: "1", pageX: 40, pageY: 100, target: "label" };
     const f1Moved = { identifier: "1", pageX: 60, pageY: 110, target: "label" };
@@ -553,25 +615,35 @@ describe("PortraitTouchpad and FoldTouchpad", () => {
     const f2Scroll = { identifier: "2", pageX: 120, pageY: 90, target: "surface" };
     const f1AfterLift = { identifier: "1", pageX: 95, pageY: 130, target: "label" };
 
-    act(() =>
+    act(() => {
       surface.onResponderGrant({
         nativeEvent: { ...f1Start, touches: [f1Start], changedTouches: [f1Start] },
-      }),
-    );
+      });
+      surface.onTouchStart?.({
+        nativeEvent: { ...f1Start, touches: [f1Start], changedTouches: [f1Start] },
+      });
+    });
     act(() =>
       surface.onResponderMove({
         nativeEvent: { ...f1Moved, touches: [f1Moved], changedTouches: [f1Moved] },
       }),
     );
-    act(() =>
+    act(() => {
       surface.onResponderStart?.({
         nativeEvent: {
           ...f2Land,
           touches: [f1Moved, f2Land],
           changedTouches: [f2Land],
         },
-      }),
-    );
+      });
+      surface.onTouchStart?.({
+        nativeEvent: {
+          ...f2Land,
+          touches: [f1Moved, f2Land],
+          changedTouches: [f2Land],
+        },
+      });
+    });
     act(() =>
       surface.onResponderMove({
         nativeEvent: {
@@ -581,11 +653,14 @@ describe("PortraitTouchpad and FoldTouchpad", () => {
         },
       }),
     );
-    act(() =>
+    act(() => {
       surface.onResponderEnd?.({
         nativeEvent: { ...f2Scroll, touches: [f1Scroll], changedTouches: [f2Scroll] },
-      }),
-    );
+      });
+      surface.onTouchEnd?.({
+        nativeEvent: { ...f2Scroll, touches: [f1Scroll], changedTouches: [f2Scroll] },
+      });
+    });
     act(() =>
       surface.onResponderMove({
         nativeEvent: {
@@ -595,15 +670,22 @@ describe("PortraitTouchpad and FoldTouchpad", () => {
         },
       }),
     );
-    act(() =>
+    act(() => {
       surface.onResponderRelease({
         nativeEvent: {
           ...f1AfterLift,
           touches: [],
           changedTouches: [f1AfterLift],
         },
-      }),
-    );
+      });
+      surface.onTouchEnd?.({
+        nativeEvent: {
+          ...f1AfterLift,
+          touches: [],
+          changedTouches: [f1AfterLift],
+        },
+      });
+    });
 
     expect(sent).toEqual([
       { type: "nativeTouchpad", phase: "start" },
@@ -612,6 +694,128 @@ describe("PortraitTouchpad and FoldTouchpad", () => {
       { type: "nativeTouchpad", phase: "end" },
     ]);
   });
+
+  it.each([
+    ["left", "remoteDesktop.portraitTouchpadLeft", 0],
+    ["right", "remoteDesktop.portraitTouchpadRight", 2],
+  ] as const)(
+    "keeps pointer moving and avoids spurious right-click when %s button is pressed after a finger is already on the touchpad",
+    (_name, buttonTestId, buttonCode) => {
+      const sent: object[] = [];
+      const send = (message: object) => sent.push(message);
+      act(() => root.render(createElement(PortraitTouchpad, { send, enabled: true })));
+
+      const surface = mockState.views["remoteDesktop.portraitTouchpadSurface"] as {
+        onResponderGrant: (e: unknown) => void;
+        onResponderStart?: (e: unknown) => void;
+        onResponderMove: (e: unknown) => void;
+        onResponderEnd?: (e: unknown) => void;
+        onResponderRelease: (e?: unknown) => void;
+        onTouchStart?: (e: unknown) => void;
+        onTouchEnd?: (e: unknown) => void;
+      };
+      const btnView = mockState.views[buttonTestId] as {
+        onTouchStart: (e?: unknown) => void;
+        onTouchEnd: (e?: unknown) => void;
+      };
+
+      const pad0 = { identifier: "pad1", pageX: 40, pageY: 60, target: "surface" };
+      const btn = { identifier: "btn1", pageX: 20, pageY: 240, target: buttonTestId };
+      const pad1 = { identifier: "pad1", pageX: 65, pageY: 75, target: "surface" };
+      const pad2 = { identifier: "pad1", pageX: 90, pageY: 95, target: "surface" };
+
+      act(() => {
+        surface.onResponderGrant({
+          nativeEvent: { ...pad0, touches: [pad0], changedTouches: [pad0] },
+        });
+        surface.onTouchStart?.({
+          nativeEvent: { ...pad0, touches: [pad0], changedTouches: [pad0] },
+        });
+      });
+      act(() => {
+        surface.onResponderStart?.({
+          nativeEvent: { ...btn, touches: [pad0, btn], changedTouches: [btn] },
+        });
+        btnView.onTouchStart({
+          nativeEvent: { ...btn, touches: [pad0, btn], changedTouches: [btn] },
+        });
+      });
+      act(() =>
+        surface.onResponderMove({
+          nativeEvent: { ...pad1, touches: [pad1, btn], changedTouches: [pad1] },
+        }),
+      );
+      act(() => {
+        surface.onResponderEnd?.({
+          nativeEvent: { ...btn, touches: [pad1], changedTouches: [btn] },
+        });
+        btnView.onTouchEnd({
+          nativeEvent: { ...btn, touches: [pad1], changedTouches: [btn] },
+        });
+      });
+      act(() =>
+        surface.onResponderMove({
+          nativeEvent: { ...pad2, touches: [pad2], changedTouches: [pad2] },
+        }),
+      );
+      act(() => {
+        surface.onResponderRelease({
+          nativeEvent: { ...pad2, touches: [], changedTouches: [pad2] },
+        });
+        surface.onTouchEnd?.({
+          nativeEvent: { ...pad2, touches: [], changedTouches: [pad2] },
+        });
+      });
+
+      expect(sent).toEqual([
+        { type: "nativeTouchpad", phase: "start" },
+        { type: "nativeTouchpad", button: buttonCode, down: true },
+        { type: "nativeTouchpad", dx: 25, dy: 15 },
+        { type: "nativeTouchpad", button: buttonCode, down: false },
+        { type: "nativeTouchpad", dx: 25, dy: 20 },
+        { type: "nativeTouchpad", phase: "end" },
+      ]);
+
+      sent.length = 0;
+      act(() => {
+        surface.onResponderGrant({
+          nativeEvent: { ...pad0, touches: [pad0], changedTouches: [pad0] },
+        });
+        surface.onTouchStart?.({
+          nativeEvent: { ...pad0, touches: [pad0], changedTouches: [pad0] },
+        });
+      });
+      act(() => {
+        surface.onResponderStart?.({
+          nativeEvent: { ...btn, touches: [pad0, btn], changedTouches: [btn] },
+        });
+        btnView.onTouchStart({
+          nativeEvent: { ...btn, touches: [pad0, btn], changedTouches: [btn] },
+        });
+      });
+      act(() => {
+        surface.onResponderEnd?.({
+          nativeEvent: { ...btn, touches: [pad0], changedTouches: [btn] },
+        });
+        btnView.onTouchEnd({
+          nativeEvent: { ...btn, touches: [pad0], changedTouches: [btn] },
+        });
+      });
+      act(() => {
+        surface.onResponderRelease({
+          nativeEvent: { ...pad0, touches: [], changedTouches: [pad0] },
+        });
+        surface.onTouchEnd?.({
+          nativeEvent: { ...pad0, touches: [], changedTouches: [pad0] },
+        });
+      });
+      expect(sent).not.toContainEqual({
+        type: "nativeTouchpad",
+        tap: true,
+        button: 2,
+      });
+    },
+  );
 
   it("keeps dragging normally while holding the left button and excludes the button finger from touchpad gestures", () => {
     const sent: object[] = [];

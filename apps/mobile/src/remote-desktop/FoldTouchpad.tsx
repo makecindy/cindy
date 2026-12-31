@@ -17,36 +17,17 @@ function isValidPoint(t: unknown): t is TouchPoint {
   return Number.isFinite(p.pageX) && Number.isFinite(p.pageY);
 }
 
-function isExcluded(
-  t: TouchPoint,
-  excluded?: ReadonlySet<string | number>,
-): boolean {
-  return (
-    excluded !== undefined &&
-    t.identifier !== undefined &&
-    excluded.has(t.identifier)
-  );
-}
-
-function readList(
-  list: unknown,
-  excluded?: ReadonlySet<string | number>,
-): TouchPoint[] {
+function readList(list: unknown): TouchPoint[] {
   if (!Array.isArray(list)) return [];
-  return list.filter(
-    (t): t is TouchPoint => isValidPoint(t) && !isExcluded(t, excluded),
-  );
+  return list.filter((t): t is TouchPoint => isValidPoint(t));
 }
 
-function readStartingTouches(
-  e?: GestureResponderEvent,
-  excluded?: ReadonlySet<string | number>,
-): TouchPoint[] {
+function readStartingTouches(e?: GestureResponderEvent): TouchPoint[] {
   const ne = e?.nativeEvent;
   if (!ne) return [];
-  const changed = readList(ne.changedTouches, excluded);
+  const changed = readList(ne.changedTouches);
   if (changed.length > 0) return changed;
-  const touches = readList(ne.touches, excluded);
+  const touches = readList(ne.touches);
   if (ne.identifier !== undefined) {
     const matched = touches.filter((t) => t.identifier === ne.identifier);
     if (matched.length > 0) return matched;
@@ -57,26 +38,39 @@ function readStartingTouches(
     pageY: ne.pageY,
     identifier: ne.identifier,
   };
-  if (isValidPoint(fallback) && !isExcluded(fallback, excluded)) {
-    return [fallback];
-  }
-  return [];
+  return isValidPoint(fallback) ? [fallback] : [];
 }
 
 function readTrackedTouches(
   e: GestureResponderEvent | undefined,
   activeIds: ReadonlySet<string | number>,
-  excluded?: ReadonlySet<string | number>,
+  usesIds: boolean,
 ): TouchPoint[] {
   const ne = e?.nativeEvent;
   if (!ne) return [];
-  const touches = readList(ne.touches, excluded);
-  if (activeIds.size > 0 && touches.length > 0) {
-    const matched = touches.filter(
-      (t) => t.identifier !== undefined && activeIds.has(t.identifier),
-    );
-    if (matched.length > 0) return matched;
-    if (touches.some((t) => t.identifier !== undefined)) return [];
+  const touches = readList(ne.touches);
+  if (usesIds) {
+    if (activeIds.size === 0) return [];
+    if (touches.length > 0) {
+      const matched = touches.filter(
+        (t) => t.identifier !== undefined && activeIds.has(t.identifier),
+      );
+      if (matched.length > 0) return matched;
+      if (touches.some((t) => t.identifier !== undefined)) return [];
+    }
+    const fallback: TouchPoint = {
+      pageX: ne.pageX,
+      pageY: ne.pageY,
+      identifier: ne.identifier,
+    };
+    if (
+      isValidPoint(fallback) &&
+      ne.identifier !== undefined &&
+      activeIds.has(ne.identifier)
+    ) {
+      return [fallback];
+    }
+    return [];
   }
   if (touches.length > 0) return touches;
   const fallback: TouchPoint = {
@@ -84,17 +78,7 @@ function readTrackedTouches(
     pageY: ne.pageY,
     identifier: ne.identifier,
   };
-  if (isValidPoint(fallback) && !isExcluded(fallback, excluded)) {
-    if (
-      activeIds.size > 0 &&
-      ne.identifier !== undefined &&
-      !activeIds.has(ne.identifier)
-    ) {
-      return [];
-    }
-    return [fallback];
-  }
-  return [];
+  return isValidPoint(fallback) ? [fallback] : [];
 }
 
 function readEndedIds(e?: GestureResponderEvent): Array<string | number> {
@@ -128,7 +112,6 @@ export function FoldTouchpad({
   bare = false,
   showLabel,
   multiTouch = false,
-  excludedTouchIds,
   testID = "remoteDesktop.foldTouchpad",
   accessibilityLabel,
   accessibilityHint,
@@ -138,7 +121,6 @@ export function FoldTouchpad({
   bare?: boolean;
   showLabel?: boolean;
   multiTouch?: boolean;
-  excludedTouchIds?: { readonly current: ReadonlySet<string | number> };
   testID?: string;
   accessibilityLabel?: string;
   accessibilityHint?: string;
@@ -156,6 +138,7 @@ export function FoldTouchpad({
     scrollRestX: number;
     scrollRestY: number;
     activeIds: Set<string | number>;
+    usesIds: boolean;
   } | null>(null);
   useEffect(
     () => () => {
@@ -165,6 +148,17 @@ export function FoldTouchpad({
     [enabled, send],
   );
   const labelVisible = showLabel ?? !bare;
+  const endSurfaceTouches = (e: GestureResponderEvent) => {
+    if (!multiTouch) return;
+    const last = touch.current;
+    if (!last) return;
+    for (const id of readEndedIds(e)) {
+      last.activeIds.delete(id);
+    }
+    if (last.usesIds) {
+      last.fingers = last.activeIds.size;
+    }
+  };
   return (
     <View
       testID={testID}
@@ -185,20 +179,20 @@ export function FoldTouchpad({
             scrollRestX: 0,
             scrollRestY: 0,
             activeIds: new Set(),
+            usesIds: false,
           };
           send({ type: "nativeTouchpad", phase: "start" });
           return;
         }
-        const excluded = excludedTouchIds?.current;
-        const started = readStartingTouches(e, excluded);
+        const started = readStartingTouches(e);
         const activeIds = new Set<string | number>();
         for (const pt of started) {
           if (pt.identifier !== undefined) activeIds.add(pt.identifier);
         }
-        const pts =
-          activeIds.size > 0
-            ? readTrackedTouches(e, activeIds, excluded)
-            : started;
+        const usesIds = activeIds.size > 0;
+        const pts = usesIds
+          ? readTrackedTouches(e, activeIds, true)
+          : started;
         const fingers = pts.length >= 2 ? 2 : 1;
         const center = midpoint(pts);
         touch.current = {
@@ -212,23 +206,25 @@ export function FoldTouchpad({
           scrollRestX: 0,
           scrollRestY: 0,
           activeIds,
+          usesIds,
         };
         send({ type: "nativeTouchpad", phase: "start" });
       }}
-      onResponderStart={(e) => {
+      onTouchStart={(e) => {
         if (!multiTouch || !enabled) return;
         const last = touch.current;
         if (!last) return;
-        const excluded = excludedTouchIds?.current;
-        if (excluded) {
-          for (const id of excluded) last.activeIds.delete(id);
-        }
-        const started = readStartingTouches(e, excluded);
+        const started = readStartingTouches(e);
+        let added = false;
         for (const pt of started) {
-          if (pt.identifier !== undefined) last.activeIds.add(pt.identifier);
+          if (pt.identifier !== undefined) {
+            if (!last.activeIds.has(pt.identifier)) added = true;
+            last.activeIds.add(pt.identifier);
+            last.usesIds = true;
+          }
         }
-        const pts = readTrackedTouches(e, last.activeIds, excluded);
-        if (pts.length >= 2) {
+        const pts = readTrackedTouches(e, last.activeIds, last.usesIds);
+        if (pts.length >= 2 && (last.fingers < 2 || added)) {
           const center = midpoint(pts);
           last.fingers = 2;
           last.maxFingers = 2;
@@ -251,11 +247,7 @@ export function FoldTouchpad({
           send({ type: "nativeTouchpad", dx, dy });
           return;
         }
-        const excluded = excludedTouchIds?.current;
-        if (excluded) {
-          for (const id of excluded) last.activeIds.delete(id);
-        }
-        const pts = readTrackedTouches(e, last.activeIds, excluded);
+        const pts = readTrackedTouches(e, last.activeIds, last.usesIds);
         if (pts.length >= 2) {
           const center = midpoint(pts);
           if (last.fingers < 2) {
@@ -301,15 +293,8 @@ export function FoldTouchpad({
         last.distance += Math.abs(dx) + Math.abs(dy);
         send({ type: "nativeTouchpad", dx, dy });
       }}
-      onResponderEnd={(e) => {
-        if (!multiTouch) return;
-        const last = touch.current;
-        if (!last) return;
-        for (const id of readEndedIds(e)) {
-          last.activeIds.delete(id);
-        }
-        last.fingers = last.activeIds.size;
-      }}
+      onTouchEnd={endSurfaceTouches}
+      onTouchCancel={endSurfaceTouches}
       onResponderRelease={() => {
         const last = touch.current;
         touch.current = null;
