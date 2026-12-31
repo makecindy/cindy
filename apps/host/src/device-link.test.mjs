@@ -5293,6 +5293,7 @@ test('Host runs built-in engines for a same-account computer only on providers o
     { kind: 'pi', available: false },
   ]);
   assert.equal(caps.result.nativeFork, true);
+  assert.equal(caps.result.runtimeSelectionReceipt, true);
 
   await t.test('maintenance drains accepted text but rejects a new start', async () => {
     const requestId = randomUUID();
@@ -5355,6 +5356,259 @@ test('Host runs built-in engines for a same-account computer only on providers o
   assert.equal(host.resolveRemoteAgentClaudeSessionId('claude-sdk-unknown'), null);
   await host.stop();
   assert.equal(host.resolveRemoteAgentClaudeSessionId(`claude-sdk-${hostSessionId}`), null);
+});
+
+test('Host confirms mid-task remote model, effort and fastMode switches for same-account controllers while rejecting shared guests', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-runtime-selection-receipt-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-runtime-selection-owner' });
+  const sockets = new Map();
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let controller;
+  let guest;
+  t.after(async () => {
+    controller?.stop();
+    guest?.stop();
+    await host?.stop().catch(() => {});
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise(resolve => wss.close(resolve));
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: id === 'guest' ? 'synthetic-other-user' : 'synthetic-same-user',
+            capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        const source = id === 'guest' ? { role: 'guest', memberId: 'member-fixture' } : { role: 'host' };
+        const providerShare = frame.providerShare && { ...frame.providerShare, source };
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id, ...(providerShare ? { providerShare } : {}) }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  const starts = [];
+  const models = [
+    { id: 'model-a', name: 'Model A', efforts: ['medium', 'high'], supportsFastMode: true },
+    { id: 'model-b', name: 'Model B', efforts: ['medium', 'high'], supportsFastMode: true },
+  ];
+  const provider = {
+    id: 'provider-open',
+    name: 'provider-open',
+    source: 'builtin',
+    agents: ['claude-code'],
+    auth: { method: 'apiKey' },
+    routing: { 'claude-code': { baseUrl: 'https://example.invalid' } },
+    connected: true,
+    models: { 'claude-code': models },
+  };
+  const maker = {
+    listAvailableAgents: () => ['claude-code'],
+    startHostedAgentSession: async (kind, options) => {
+      starts.push({ kind, options });
+      const end = Promise.withResolvers();
+      let currentModel = options.model;
+      let currentEffort = options.effort ?? null;
+      let currentFastMode = options.fastMode ?? false;
+      return {
+        id: options.sessionId,
+        agentKind: kind,
+        requestSessionId: `claude-sdk-${options.sessionId}`,
+        get model() { return currentModel; },
+        getEffort: () => currentEffort,
+        getFastMode: () => currentFastMode,
+        setModel: async next => { currentModel = next; },
+        setEffort: async next => { currentEffort = next; },
+        setFastMode: async next => { currentFastMode = next; },
+        applyHostedRuntimeSelection: async (nextModel, { effort, fastMode }) => {
+          currentModel = nextModel;
+          currentEffort = effort;
+          currentFastMode = fastMode;
+          return { model: currentModel, effort: currentEffort, fastMode: currentFastMode };
+        },
+        onEvent: () => () => {},
+        events: () => ({ async *[Symbol.asyncIterator]() { await end.promise; } }),
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        setInteractionResolver() {},
+        send: async () => {},
+        steer: async () => {},
+        abort: async () => {},
+        close: async () => { end.resolve(); },
+      };
+    },
+    forkSdkSession: async () => { throw new Error('unused'); },
+  };
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+    remoteAgentPluginEngines: {
+      isOffered: () => false,
+      supportsHostToolsOnly: () => false,
+      checkHostedReserve: async () => 'ok',
+      getMaker: () => maker,
+    },
+    remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
+      getMaker: () => maker,
+      readProviders: async () => [provider],
+      isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-open',
+      modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null }) }),
+      readInheritedReserve: () => 0,
+      readBoundSubscriptionBelowReserve: async () => undefined,
+      readBoundPluginEngineBelowReserve: async () => undefined,
+      piAgentHome: () => path.join(profile, 'pi-agent-home'),
+      purge: { claudeTranscripts: async () => {}, claudeArtifacts: async () => {}, piSubagentRuns: async () => {} },
+    }),
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
+  controller = new DeviceLinkClient({
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-same-account-ctrl',
+    getHello: () => ({ deviceName: 'same-account-ctrl', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  controller.start();
+  await waitFor(() => controller.getStatus() === 'online');
+  await controller.openLink('host', { controllerName: 'same-account-ctrl', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+
+  const caps = await controller.invoke('host', { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'caps' }] });
+  assert.equal(caps.ok, true, JSON.stringify(caps));
+  assert.equal(caps.result.runtimeSelectionReceipt, true);
+
+  const runId = randomUUID();
+  let cursor = 0;
+  let buffered = '';
+  const pendingEvents = [];
+  const pollUntil = async match => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const existingIndex = pendingEvents.findIndex(match);
+      if (existingIndex >= 0) return pendingEvents.splice(existingIndex, 1)[0];
+      const polled = await controller.invoke('host', {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'poll', runs: [{ runId, cursor }], waitMs: 50 }],
+      });
+      assert.equal(polled.ok, true, JSON.stringify(polled));
+      const run = polled.result.runs[0];
+      if (!run) continue;
+      assert.ok(!run.missing, JSON.stringify(polled));
+      cursor = run.cursor;
+      if (run.data) {
+        buffered += Buffer.from(run.data, 'base64').toString('utf8');
+        const lines = buffered.split('\n');
+        buffered = lines.pop() ?? '';
+        for (const line of lines) {
+          if (line.trim()) pendingEvents.push(JSON.parse(line));
+        }
+      }
+    }
+    throw new Error(`timed out waiting for remote agent event: ${JSON.stringify(pendingEvents)}`);
+  };
+
+  const opened = await controller.invoke('host', {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{
+      op: 'open',
+      runId,
+      agentKind: 'claude-code',
+      payload: {
+        json: {
+          sessionId: 'sess-runtime-selection',
+          virtualWorkspace: true,
+          requireRuntimeSelection: true,
+          workspace: { workingDir: profile, platform: process.platform },
+          options: { providerId: 'provider-open', model: 'model-a', effort: 'medium', fastMode: false, permissionMode: 'ask', workingDir: profile },
+        },
+      },
+    }],
+  });
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  const started = await pollUntil(event => event.t === 'started');
+  assert.deepEqual(started.handle.runtimeSelectionReceipt, {
+    deviceId: 'host',
+    providerId: 'provider-open',
+    requestedModel: 'model-a',
+    model: 'model-a',
+    effort: 'medium',
+    fastMode: false,
+  });
+
+  const applySelection = async (model, effort, fastMode) => {
+    const callId = randomUUID();
+    const called = await controller.invoke('host', {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{
+        op: 'call',
+        runId,
+        callId,
+        method: 'setModel',
+        payload: { json: [model, { providerId: 'provider-open', remoteRuntimeAxes: { effort, fastMode } }] },
+      }],
+    });
+    assert.equal(called.ok, true, JSON.stringify(called));
+    const result = await pollUntil(event => event.t === 'result' && event.callId === callId);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(result.value, {
+      deviceId: 'host',
+      providerId: 'provider-open',
+      requestedModel: model,
+      model,
+      effort,
+      fastMode,
+    });
+  };
+
+  await applySelection('model-b', 'medium', false);
+  await applySelection('model-b', 'high', false);
+  await applySelection('model-b', 'high', true);
+  await applySelection('model-b', 'high', false);
+
+  guest = new DeviceLinkClient({
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-guest',
+    getHello: () => ({ deviceName: 'guest', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  guest.start();
+  await waitFor(() => guest.getStatus() === 'online');
+  const hostSharePeer = providerShareHostPeer('share-fixture', 'host');
+  await assert.rejects(
+    guest.openLink(hostSharePeer, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] }),
+    /closed|revoked|denied|rejected/i,
+  );
+  const guestCaps = await guest.invoke(hostSharePeer, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'caps' }] }).catch(error => ({ ok: false, error }));
+  assert.equal(guestCaps.ok, false);
+  assert.equal(starts.length, 1);
+
+  await controller.invoke('host', { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId, mode: 'close', reason: 'navigation' }] });
+  await host.stop();
 });
 
 test('Host syncs online peer WOL profile on connect and persists it to profileDir registry', async t => {
