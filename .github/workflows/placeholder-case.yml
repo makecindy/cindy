@@ -1,0 +1,28 @@
+name: Placeholder shutdown case (temporary)
+on:
+  push:
+    branches: ['test/host-placeholder-case-1231']
+permissions:
+  contents: read
+jobs:
+  case:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+      CINDY_REQUIRE_REAL_ELECTRON: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node --import tsx --test scripts/__tests__/profile-singleton-electron.test.mts
+      - name: The same case with the code before the change
+        run: |
+          git show HEAD~2:apps/host/scripts/profile-singleton.cts > apps/host/scripts/profile-singleton.cts
+          ! node --import tsx --test scripts/__tests__/profile-singleton-electron.test.mts
