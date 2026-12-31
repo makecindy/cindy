@@ -14877,7 +14877,12 @@
         "changedCount": "{{count}} 个改动文件",
         "detached": "游离 HEAD",
         "truncatedNotice": "已达上限，仅列出前 {{count}} 个仓库。",
-        "disabledWhileWriting": "当前 Git 操作进行中，完成后再切换仓库。"
+        "disabledWhileWriting": "当前 Git 操作进行中，完成后再切换仓库。",
+        "currentTaskRepo": "当前任务仓库",
+        "currentTaskBadge": "当前任务",
+        "currentTaskAriaLabel": "当前任务仓库：{{name}}",
+        "currentTaskTooltip": "当前任务所在仓库 {{name}}",
+        "currentTaskTooltipWithBranch": "当前任务所在仓库 {{name}}（{{branch}}）"
       }
     },
     "subagents": {

@@ -15130,7 +15130,12 @@
         "changedCount": "{{count}} fichiers modifiés",
         "detached": "HEAD détaché",
         "truncatedNotice": "Affichage des {{count}} premiers dépôts ; certains n’ont pas été listés.",
-        "disabledWhileWriting": "Attends la fin de l’opération Git en cours avant de changer de dépôt."
+        "disabledWhileWriting": "Attends la fin de l’opération Git en cours avant de changer de dépôt.",
+        "currentTaskRepo": "Dépôt de la tâche actuelle",
+        "currentTaskBadge": "Actuel",
+        "currentTaskAriaLabel": "Dépôt de la tâche actuelle : {{name}}",
+        "currentTaskTooltip": "Dépôt de la tâche actuelle {{name}}",
+        "currentTaskTooltipWithBranch": "Dépôt de la tâche actuelle {{name}} ({{branch}})"
       }
     },
     "subagents": {

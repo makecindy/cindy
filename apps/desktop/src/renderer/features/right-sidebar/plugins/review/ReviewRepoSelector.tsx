@@ -13,7 +13,11 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SearchInput } from '@/components/ui/search-input';
 import { Tip } from '@/components/ui/tooltip';
 import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import type { ReviewRepoEntry, ReviewReposResult } from '@/lib/gitReview.types';
+import type {
+  ReviewActiveAutoRepo,
+  ReviewRepoEntry,
+  ReviewReposResult,
+} from '@/lib/gitReview.types';
 import { cn } from '@/lib/utils';
 
 const MAX_RETAINED_REPO_SELECTIONS = 64;
@@ -85,13 +89,16 @@ export function resolveEffectiveReviewRepoPath(
   reposResult: ReviewReposResult | null,
   rememberedRepoPath: string | null,
 ): string | null {
-  if (!reposResult?.eligible || reposResult.repos.length === 0) return null;
-  if (
-    rememberedRepoPath &&
-    reposResult.repos.some((repo) => repo.relativePath === rememberedRepoPath)
-  ) {
-    return rememberedRepoPath;
+  if (!reposResult?.eligible) return null;
+  if (rememberedRepoPath) {
+    if (reposResult.repos.some((repo) => repo.relativePath === rememberedRepoPath)) {
+      return rememberedRepoPath;
+    }
+    if (reposResult.truncated) {
+      return rememberedRepoPath;
+    }
   }
+  if (reposResult.activeAutoRepo) return null;
   if (
     reposResult.defaultRepoPath &&
     reposResult.repos.some((repo) => repo.relativePath === reposResult.defaultRepoPath)
@@ -101,17 +108,39 @@ export function resolveEffectiveReviewRepoPath(
   return reposResult.repos[0]?.relativePath ?? null;
 }
 
+type SelectorOption =
+  | {
+      kind: 'auto';
+      key: string;
+      value: null;
+      displayName: string;
+      branch: string | null;
+      isDetached: boolean;
+      changedFiles: number | null;
+    }
+  | {
+      kind: 'repo';
+      key: string;
+      value: string;
+      displayName: string;
+      branch: string | null;
+      isDetached: boolean;
+      changedFiles: number | null;
+    };
+
 export interface ReviewRepoSelectorProps {
   repos: readonly ReviewRepoEntry[];
+  activeAutoRepo?: ReviewActiveAutoRepo | null;
   selectedRepoPath: string | null;
   truncated?: boolean;
   disabled?: boolean;
   disabledReason?: string;
-  onSelectRepo: (repoPath: string) => void;
+  onSelectRepo: (repoPath: string | null) => void;
 }
 
 export function ReviewRepoSelector({
   repos,
+  activeAutoRepo = null,
   selectedRepoPath,
   truncated = false,
   disabled = false,
@@ -126,7 +155,33 @@ export function ReviewRepoSelector({
   const inputRef = useRef<HTMLInputElement>(null);
   const listboxRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const showSearch = repos.length >= SEARCH_THRESHOLD;
+
+  const allOptions: SelectorOption[] = [
+    ...(activeAutoRepo
+      ? [
+          {
+            kind: 'auto' as const,
+            key: '\0auto',
+            value: null,
+            displayName: activeAutoRepo.name,
+            branch: activeAutoRepo.branch,
+            isDetached: activeAutoRepo.isDetached,
+            changedFiles: activeAutoRepo.changedFiles,
+          },
+        ]
+      : []),
+    ...repos.map((repo) => ({
+      kind: 'repo' as const,
+      key: repo.relativePath,
+      value: repo.relativePath,
+      displayName: repo.relativePath,
+      branch: repo.branch,
+      isDetached: repo.isDetached,
+      changedFiles: repo.changedFiles,
+    })),
+  ];
+
+  const showSearch = allOptions.length >= SEARCH_THRESHOLD;
   const panelRef = useMenuPanel<HTMLDivElement>(undefined, {
     lockWidth: false,
     options: {
@@ -140,39 +195,59 @@ export function ReviewRepoSelector({
     if (disabled && open) setOpen(false);
   }, [disabled, open]);
 
-  if (repos.length < 2) return null;
+  if (allOptions.length === 0) return null;
+  if (allOptions.length < 2 && !(truncated && selectedRepoPath !== null)) return null;
 
   const selected =
-    repos.find((repo) => repo.relativePath === selectedRepoPath) ?? repos[0];
-  const normalizedQuery = query.trim().toLowerCase();
-  const visibleRepos = normalizedQuery
-    ? repos.filter(
-        (repo) =>
-          repo.relativePath.toLowerCase().includes(normalizedQuery) ||
-          (repo.branch?.toLowerCase().includes(normalizedQuery) ?? false),
-      )
-    : repos;
-  const currentIndex =
-    visibleRepos.length > 0 ? Math.max(0, Math.min(activeIndex, visibleRepos.length - 1)) : -1;
+    selectedRepoPath === null
+      ? (allOptions.find((option) => option.kind === 'auto') ?? allOptions[0])
+      : (allOptions.find((option) => option.value === selectedRepoPath) ?? allOptions[0]);
 
-  const branchDisplay = (repo: ReviewRepoEntry) =>
-    repo.branch ?? (repo.isDetached ? t('rightSidebar.review.repoSelector.detached') : null);
+  const currentTaskRepoLabel = t('rightSidebar.review.repoSelector.currentTaskRepo');
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleOptions = normalizedQuery
+    ? allOptions.filter(
+        (option) =>
+          option.displayName.toLowerCase().includes(normalizedQuery) ||
+          (option.branch?.toLowerCase().includes(normalizedQuery) ?? false) ||
+          (option.kind === 'auto' && currentTaskRepoLabel.toLowerCase().includes(normalizedQuery)),
+      )
+    : allOptions;
+  const currentIndex =
+    visibleOptions.length > 0 ? Math.max(0, Math.min(activeIndex, visibleOptions.length - 1)) : -1;
+
+  const branchDisplay = (option: SelectorOption) =>
+    option.branch ?? (option.isDetached ? t('rightSidebar.review.repoSelector.detached') : null);
 
   const selectedBranch = branchDisplay(selected);
-  const triggerTooltip = disabled && disabledReason
-    ? disabledReason
-    : selectedBranch
-      ? t('rightSidebar.review.repoSelector.tooltipWithBranch', {
-          path: selected.relativePath,
-          branch: selectedBranch,
-        })
-      : t('rightSidebar.review.repoSelector.tooltip', { path: selected.relativePath });
+  const triggerAriaLabel =
+    selected.kind === 'auto'
+      ? t('rightSidebar.review.repoSelector.currentTaskAriaLabel', { name: selected.displayName })
+      : t('rightSidebar.review.repoSelector.ariaLabel', { path: selected.displayName });
+  const triggerTooltip =
+    disabled && disabledReason
+      ? disabledReason
+      : selected.kind === 'auto'
+        ? selectedBranch
+          ? t('rightSidebar.review.repoSelector.currentTaskTooltipWithBranch', {
+              name: selected.displayName,
+              branch: selectedBranch,
+            })
+          : t('rightSidebar.review.repoSelector.currentTaskTooltip', {
+              name: selected.displayName,
+            })
+        : selectedBranch
+          ? t('rightSidebar.review.repoSelector.tooltipWithBranch', {
+              path: selected.displayName,
+              branch: selectedBranch,
+            })
+          : t('rightSidebar.review.repoSelector.tooltip', { path: selected.displayName });
 
-  const pickRepo = (repoPath: string) => {
+  const pickOption = (option: SelectorOption) => {
     if (disabled) return;
     setOpen(false);
-    if (repoPath !== selected.relativePath) {
-      onSelectRepo(repoPath);
+    if (option.value !== selected.value) {
+      onSelectRepo(option.value);
     }
   };
 
@@ -180,20 +255,20 @@ export function ReviewRepoSelector({
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      if (visibleRepos.length > 0) {
+      if (visibleOptions.length > 0) {
         const step = event.key === 'ArrowDown' ? 1 : -1;
-        setActiveIndex((currentIndex + step + visibleRepos.length) % visibleRepos.length);
+        setActiveIndex((currentIndex + step + visibleOptions.length) % visibleOptions.length);
       }
     } else if (event.key === 'Home') {
       event.preventDefault();
-      if (visibleRepos.length > 0) setActiveIndex(0);
+      if (visibleOptions.length > 0) setActiveIndex(0);
     } else if (event.key === 'End') {
       event.preventDefault();
-      if (visibleRepos.length > 0) setActiveIndex(visibleRepos.length - 1);
+      if (visibleOptions.length > 0) setActiveIndex(visibleOptions.length - 1);
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      const chosen = visibleRepos[currentIndex];
-      if (chosen) pickRepo(chosen.relativePath);
+      const chosen = visibleOptions[currentIndex];
+      if (chosen) pickOption(chosen);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       setOpen(false);
@@ -212,7 +287,7 @@ export function ReviewRepoSelector({
             setActiveIndex(
               Math.max(
                 0,
-                repos.findIndex((repo) => repo.relativePath === selected.relativePath),
+                allOptions.findIndex((option) => option.key === selected.key),
               ),
             );
           }
@@ -225,15 +300,17 @@ export function ReviewRepoSelector({
               disabled={disabled}
               aria-haspopup="listbox"
               aria-expanded={open}
-              aria-label={t('rightSidebar.review.repoSelector.ariaLabel', {
-                path: selected.relativePath,
-              })}
-              title={selected.relativePath}
-              className="flex h-7 min-w-0 max-w-full flex-1 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-left text-12 text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+              aria-label={triggerAriaLabel}
+              className="flex h-7 min-w-0 max-w-full flex-1 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 text-left text-12 text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-60"
             >
               <FolderGit2 size={13} className="shrink-0 text-[var(--text-tertiary)]" />
+              {selected.kind === 'auto' && (
+                <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 leading-none text-[var(--text-secondary)]">
+                  {t('rightSidebar.review.repoSelector.currentTaskBadge')}
+                </span>
+              )}
               <span className="min-w-0 flex-1 truncate font-mono text-12">
-                {selected.relativePath}
+                {selected.displayName}
               </span>
               {selectedBranch && (
                 <span className="hidden max-w-[38%] shrink-0 items-center gap-1 text-11 text-[var(--text-secondary)] @[260px]:inline-flex sm:inline-flex">
@@ -308,26 +385,26 @@ export function ReviewRepoSelector({
             className="relative min-h-0 overflow-y-auto focus:outline-none"
           >
             <MenuHighlightLayer />
-            {visibleRepos.map((repo, index) => {
-              const isSelected = repo.relativePath === selected.relativePath;
-              const repoBranch = branchDisplay(repo);
+            {visibleOptions.map((option, index) => {
+              const isSelected = option.key === selected.key;
+              const optionBranch = branchDisplay(option);
               return (
                 <div
-                  key={repo.relativePath}
+                  key={option.key}
                   ref={(element) => {
                     optionRefs.current[index] = element;
                   }}
                   id={`${listboxId}-${index}`}
                   role="option"
                   aria-selected={isSelected}
-                  title={repo.relativePath}
+                  title={option.displayName}
                   {...menuRowAttrs({
                     checked: isSelected,
                     current: index === currentIndex,
                   })}
                   onMouseMove={() => setActiveIndex(index)}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => pickRepo(repo.relativePath)}
+                  onClick={() => pickOption(option)}
                   className={cn(
                     COMPOSER_MENU_ROW,
                     'flex cursor-pointer items-center gap-2 px-2 py-1.5',
@@ -341,30 +418,41 @@ export function ReviewRepoSelector({
                     )}
                   />
                   <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate font-mono text-12 text-[var(--text-primary)]">
-                      {repo.relativePath}
-                    </span>
-                    {repoBranch && (
+                    {option.kind === 'auto' ? (
+                      <>
+                        <span className="truncate text-12 font-medium text-[var(--text-primary)]">
+                          {currentTaskRepoLabel}
+                        </span>
+                        <span className="truncate font-mono text-11 text-[var(--text-secondary)]">
+                          {option.displayName}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="truncate font-mono text-12 text-[var(--text-primary)]">
+                        {option.displayName}
+                      </span>
+                    )}
+                    {optionBranch && (
                       <span className="flex min-w-0 items-center gap-1 text-11 text-[var(--text-secondary)]">
                         <GitBranch size={10} className="shrink-0 text-[var(--text-tertiary)]" />
-                        <span className="truncate font-mono">{repoBranch}</span>
+                        <span className="truncate font-mono">{optionBranch}</span>
                       </span>
                     )}
                   </div>
-                  {repo.changedFiles !== null && repo.changedFiles > 0 && (
+                  {option.changedFiles !== null && option.changedFiles > 0 && (
                     <span
                       className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 leading-none tabular-nums text-[var(--text-secondary)]"
                       aria-label={t('rightSidebar.review.repoSelector.changedCount', {
-                        count: repo.changedFiles,
+                        count: option.changedFiles,
                       })}
                     >
-                      {repo.changedFiles}
+                      {option.changedFiles}
                     </span>
                   )}
                 </div>
               );
             })}
-            {visibleRepos.length === 0 && (
+            {visibleOptions.length === 0 && (
               <div className="px-2 py-3 text-center text-12 text-[var(--text-secondary)]">
                 {t('rightSidebar.review.repoSelector.emptySearch')}
               </div>

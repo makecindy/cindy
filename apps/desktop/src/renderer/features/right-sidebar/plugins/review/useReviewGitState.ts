@@ -290,6 +290,7 @@ export function useReviewRepos(
         eligible: false,
         repos: [],
         defaultRepoPath: null,
+        activeAutoRepo: null,
         truncated: false,
         truncatedReason: null,
       });

@@ -13,6 +13,7 @@ import type {
   ReviewStageOperationResult,
 } from '@/lib/gitReview.types';
 import { parseGitDiffs } from '../../../../../../main/git-review/diffParser';
+import type { TabKindHostContext } from '../../../types';
 import type { ReviewState } from '..';
 import {
   resetSelectedReviewReposForTests,
@@ -139,13 +140,15 @@ function baseReviewState(patch: Partial<ReviewState> = {}): ReviewState {
   };
 }
 
-function baseCtx(overrides: Partial<{
-  sessionId: string;
-  workdir: string;
-  remoteHostId: string | null;
-  deviceLinkDeviceId: string | null;
-  patchState: (patch: Record<string, unknown>) => void;
-}> = {}) {
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function baseCtx(overrides: Partial<TabKindHostContext> = {}): TabKindHostContext {
   return {
     tabId: 'review',
     sessionId: overrides.sessionId ?? 'session-1',
@@ -153,8 +156,8 @@ function baseCtx(overrides: Partial<{
     remoteHostId: overrides.remoteHostId ?? null,
     deviceLinkDeviceId: overrides.deviceLinkDeviceId ?? null,
     patchState: overrides.patchState ?? vi.fn(),
-    onVisibilityChange: vi.fn(),
-    setCloseInterceptor: () => vi.fn(),
+    onVisibilityChange: overrides.onVisibilityChange ?? vi.fn(),
+    setCloseInterceptor: overrides.setCloseInterceptor ?? (() => vi.fn()),
   };
 }
 
@@ -177,7 +180,7 @@ function makeMakerStub() {
 describe('ReviewTabBody multi-repository selection', () => {
   it('uses default repo, remembers per task, switches repos, and discards stale responses on rapid switch', async () => {
     stubResizeObserver();
-    let resolveBackend: ((data: ReviewData) => void) | null = null;
+    const backendDeferred = createDeferred<ReviewData>();
     const reposResult: ReviewReposResult = {
       eligible: true,
       repos: [
@@ -185,6 +188,7 @@ describe('ReviewTabBody multi-repository selection', () => {
         { relativePath: 'frontend', branch: 'web', isDetached: false, changedFiles: 2 },
       ],
       defaultRepoPath: 'frontend',
+      activeAutoRepo: null,
       truncated: true,
       truncatedReason: 'repo-limit',
     };
@@ -193,9 +197,7 @@ describe('ReviewTabBody multi-repository selection', () => {
 
     const get = vi.fn((params: { sessionId: string; repoPath?: string | null }) => {
       if (params.repoPath === 'backend') {
-        return new Promise<ReviewData>((resolve) => {
-          resolveBackend = resolve;
-        });
+        return backendDeferred.promise;
       }
       return Promise.resolve(frontendData);
     });
@@ -210,7 +212,7 @@ describe('ReviewTabBody multi-repository selection', () => {
     });
 
     const patchState = vi.fn();
-    const { rerender } = render(
+    render(
       <ConfirmDialogProvider>
         <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-switch', patchState })} />
       </ConfirmDialogProvider>,
@@ -245,28 +247,12 @@ describe('ReviewTabBody multi-repository selection', () => {
     );
     fireEvent.click(await screen.findByRole('option', { name: /frontend/ }));
 
-    resolveBackend?.(backendData);
+    backendDeferred.resolve(backendData);
     await waitFor(() => {
       expect(screen.getAllByText('web.tsx').length).toBeGreaterThan(0);
     });
     expect(screen.queryAllByText('server.ts')).toHaveLength(0);
     expect(patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedRepoPath: 'backend' }));
-
-    rerender(
-      <ConfirmDialogProvider>
-        <ReviewTabBody
-          state={baseReviewState({ selectedRepoPath: 'deleted-repo' })}
-          ctx={baseCtx({ sessionId: 's-deleted', patchState })}
-        />
-      </ConfirmDialogProvider>,
-    );
-    await waitFor(() => {
-      expect(get).toHaveBeenCalledWith({
-        sessionId: 's-deleted',
-        ignoreWhitespace: false,
-        repoPath: 'frontend',
-      });
-    });
   });
 
   it('opens the single discovered repo directly without rendering a selector', async () => {
@@ -275,6 +261,7 @@ describe('ReviewTabBody multi-repository selection', () => {
       eligible: true,
       repos: [{ relativePath: 'only-app', branch: 'main', isDetached: false, changedFiles: 1 }],
       defaultRepoPath: 'only-app',
+      activeAutoRepo: null,
       truncated: false,
       truncatedReason: null,
     }));
@@ -310,6 +297,7 @@ describe('ReviewTabBody multi-repository selection', () => {
         { relativePath: 'beta', branch: 'main', isDetached: false, changedFiles: 1 },
       ],
       defaultRepoPath: 'alpha',
+      activeAutoRepo: null,
       truncated: false,
       truncatedReason: null,
     }));
@@ -360,7 +348,7 @@ describe('ReviewTabBody multi-repository selection', () => {
 
   it('disables repo switching while a git write operation is in progress', async () => {
     stubResizeObserver();
-    let resolveStage: ((value: ReviewStageOperationResult) => void) | null = null;
+    const stageDeferred = createDeferred<ReviewStageOperationResult>();
     const alphaData = makeReviewData('s-write', 'alpha', 'main', 'alpha.ts');
     const repos = vi.fn(async (): Promise<ReviewReposResult> => ({
       eligible: true,
@@ -369,17 +357,13 @@ describe('ReviewTabBody multi-repository selection', () => {
         { relativePath: 'beta', branch: 'main', isDetached: false, changedFiles: 1 },
       ],
       defaultRepoPath: 'alpha',
+      activeAutoRepo: null,
       truncated: false,
       truncatedReason: null,
     }));
     const get = vi.fn(async () => alphaData);
     const commits = vi.fn(async () => makeCommitsData('s-write', '/workspace/alpha', 'main'));
-    const stageFile = vi.fn(
-      () =>
-        new Promise<ReviewStageOperationResult>((resolve) => {
-          resolveStage = resolve;
-        }),
-    );
+    const stageFile = vi.fn(() => stageDeferred.promise);
 
     vi.stubGlobal('electronAPI', {
       maker: makeMakerStub(),
@@ -403,7 +387,7 @@ describe('ReviewTabBody multi-repository selection', () => {
       expect(trigger.disabled).toBe(true);
     });
 
-    resolveStage?.({
+    stageDeferred.resolve({
       data: alphaData,
       operation: { action: 'stage', succeeded: ['alpha.ts'], failed: [], partial: false },
     });
@@ -421,6 +405,7 @@ describe('ReviewTabBody multi-repository selection', () => {
         { relativePath: 'b', branch: 'main', isDetached: false, changedFiles: 0 },
       ],
       defaultRepoPath: 'a',
+      activeAutoRepo: null,
       truncated: false,
       truncatedReason: null,
     }));
@@ -492,5 +477,288 @@ describe('ReviewTabBody multi-repository selection', () => {
     fireEvent.keyDown(listbox, { key: 'ArrowDown' });
     fireEvent.keyDown(listbox, { key: 'Enter' });
     expect(onSelectRepo).toHaveBeenCalledWith('beta');
+  });
+
+  it('defaults to auto-resolved task repo outside scan list, lets user switch away and back, and works with 1 subrepo', async () => {
+    stubResizeObserver();
+    const autoData = makeReviewData('s-auto-ui', 'alpha/.cindy-worktrees/feat-wt', 'feat-wt', 'wt.ts');
+    const betaData = makeReviewData('s-auto-ui', 'beta', 'main', 'beta.ts');
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: true,
+      repos: [
+        { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 0 },
+        { relativePath: 'beta', branch: 'main', isDetached: false, changedFiles: 2 },
+      ],
+      defaultRepoPath: null,
+      activeAutoRepo: {
+        name: 'alpha/.cindy-worktrees/feat-wt',
+        branch: 'feat-wt',
+        isDetached: false,
+        changedFiles: 1,
+      },
+      truncated: false,
+      truncatedReason: null,
+    }));
+    const get = vi.fn(async (params: { sessionId: string; repoPath?: string | null }) =>
+      params.repoPath === 'beta' ? betaData : autoData,
+    );
+    const commits = vi.fn(async (params: { sessionId: string; repoPath?: string | null }) =>
+      makeCommitsData(
+        params.sessionId,
+        `/workspace/${params.repoPath ?? 'alpha/.cindy-worktrees/feat-wt'}`,
+        'feat-wt',
+      ),
+    );
+    const patchState = vi.fn();
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-auto-ui', patchState })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('wt.ts')).length).toBeGreaterThan(0);
+    expect(get).toHaveBeenCalledWith({
+      sessionId: 's-auto-ui',
+      ignoreWhitespace: false,
+    });
+
+    const autoTrigger = screen.getByRole('button', {
+      name: 'rightSidebar.review.repoSelector.currentTaskAriaLabel:{"name":"alpha/.cindy-worktrees/feat-wt"}',
+    });
+    fireEvent.click(autoTrigger);
+    fireEvent.click(await screen.findByRole('option', { name: /beta/ }));
+
+    expect((await screen.findAllByText('beta.ts')).length).toBeGreaterThan(0);
+    expect(get).toHaveBeenCalledWith({
+      sessionId: 's-auto-ui',
+      ignoreWhitespace: false,
+      repoPath: 'beta',
+    });
+
+    const betaTrigger = screen.getByRole('button', {
+      name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"beta"}',
+    });
+    fireEvent.click(betaTrigger);
+    fireEvent.click(
+      await screen.findByRole('option', { name: /rightSidebar\.review\.repoSelector\.currentTaskRepo/ }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText('wt.ts').length).toBeGreaterThan(0);
+    });
+    expect(patchState).toHaveBeenLastCalledWith(expect.objectContaining({ selectedRepoPath: null }));
+
+    cleanup();
+
+    const singleAutoRepos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: true,
+      repos: [{ relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 0 }],
+      defaultRepoPath: null,
+      activeAutoRepo: {
+        name: 'alpha/.cindy-worktrees/feat-only',
+        branch: 'feat-only',
+        isDetached: false,
+        changedFiles: 1,
+      },
+      truncated: false,
+      truncatedReason: null,
+    }));
+    const singleGet = vi.fn(async () =>
+      makeReviewData('s-auto-single-ui', 'alpha/.cindy-worktrees/feat-only', 'feat-only', 'only-wt.ts'),
+    );
+    const singleCommits = vi.fn(async () =>
+      makeCommitsData('s-auto-single-ui', '/workspace/alpha/.cindy-worktrees/feat-only', 'feat-only'),
+    );
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos: singleAutoRepos, get: singleGet, commits: singleCommits },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-auto-single-ui' })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('only-wt.ts')).length).toBeGreaterThan(0);
+    expect(singleGet).toHaveBeenCalledWith({
+      sessionId: 's-auto-single-ui',
+      ignoreWhitespace: false,
+    });
+    expect(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.currentTaskAriaLabel:{"name":"alpha/.cindy-worktrees/feat-only"}',
+      }),
+    ).toBeTruthy();
+  });
+
+  it('guards auto-resolved discard with expectedRepoRoot and aborts if auto-resolved repoRoot changes during confirm', async () => {
+    stubResizeObserver();
+    let currentAutoData = makeReviewData('s-auto-discard', 'alpha/.cindy-worktrees/wt-1', 'wt-1', 'a.ts');
+    const switchedAutoData = makeReviewData('s-auto-discard', 'alpha/.cindy-worktrees/wt-2', 'wt-2', 'b.ts');
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: true,
+      repos: [
+        { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 0 },
+        { relativePath: 'beta', branch: 'main', isDetached: false, changedFiles: 0 },
+      ],
+      defaultRepoPath: null,
+      activeAutoRepo: {
+        name: 'alpha/.cindy-worktrees/wt-1',
+        branch: 'wt-1',
+        isDetached: false,
+        changedFiles: 1,
+      },
+      truncated: false,
+      truncatedReason: null,
+    }));
+    const get = vi.fn(async () => currentAutoData);
+    const commits = vi.fn(async () =>
+      makeCommitsData('s-auto-discard', currentAutoData.scope.repoRoot ?? '/workspace/wt-1', 'wt-1'),
+    );
+    const discardAll = vi.fn(async () => ({
+      data: currentAutoData,
+      operation: { action: 'discard' as const, succeeded: ['a.ts'], failed: [], partial: false },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, discardAll },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-auto-discard' })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('a.ts')).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discardAll' }));
+    const confirmBtn = await screen.findByRole('button', {
+      name: 'rightSidebar.review.discard.confirm.confirm',
+    });
+
+    currentAutoData = switchedAutoData;
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => {
+      expect(screen.getAllByText('b.ts').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(discardAll).not.toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discardAll' }));
+    const secondConfirmBtn = await screen.findByRole('button', {
+      name: 'rightSidebar.review.discard.confirm.confirm',
+    });
+    fireEvent.click(secondConfirmBtn);
+    await waitFor(() => {
+      expect(discardAll).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: 's-auto-discard',
+          expectedRepoRoot: '/workspace/alpha/.cindy-worktrees/wt-2',
+        }),
+      );
+    });
+    expect(discardAll.mock.calls[0]?.[0]).not.toHaveProperty('repoPath');
+  });
+
+  it('keeps selected repo on truncated refresh and falls back only when non-truncated refresh confirms removal', async () => {
+    stubResizeObserver();
+    let repoPhase: 'initial' | 'truncated' | 'deleted' = 'initial';
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => {
+      if (repoPhase === 'truncated') {
+        return {
+          eligible: true,
+          repos: [{ relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 1 }],
+          defaultRepoPath: 'alpha',
+          activeAutoRepo: null,
+          truncated: true,
+          truncatedReason: 'timeout',
+        };
+      }
+      if (repoPhase === 'deleted') {
+        return {
+          eligible: true,
+          repos: [{ relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 1 }],
+          defaultRepoPath: 'alpha',
+          activeAutoRepo: null,
+          truncated: false,
+          truncatedReason: null,
+        };
+      }
+      return {
+        eligible: true,
+        repos: [
+          { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 1 },
+          { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 },
+        ],
+        defaultRepoPath: 'alpha',
+        activeAutoRepo: null,
+        truncated: false,
+        truncatedReason: null,
+      };
+    });
+    const alphaData = makeReviewData('s-trunc', 'alpha', 'main', 'alpha.ts');
+    const betaData = makeReviewData('s-trunc', 'beta', 'dev', 'beta.ts');
+    const get = vi.fn(async (params: { repoPath?: string | null }) =>
+      params.repoPath === 'beta' ? betaData : alphaData,
+    );
+    const commits = vi.fn(async (params: { sessionId: string; repoPath?: string | null }) =>
+      makeCommitsData(params.sessionId, `/workspace/${params.repoPath ?? 'alpha'}`, 'main'),
+    );
+    const patchState = vi.fn();
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-trunc', patchState })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('alpha.ts')).length).toBeGreaterThan(0);
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    );
+    fireEvent.click(await screen.findByRole('option', { name: /beta/ }));
+    expect((await screen.findAllByText('beta.ts')).length).toBeGreaterThan(0);
+
+    patchState.mockClear();
+    repoPhase = 'truncated';
+    fireEvent(window, new Event('focus'));
+
+    await waitFor(() => {
+      expect(repos).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"beta"}',
+      }),
+    ).toBeTruthy();
+    expect(screen.getAllByText('beta.ts').length).toBeGreaterThan(0);
+    expect(patchState).not.toHaveBeenCalledWith({ selectedRepoPath: null });
+
+    repoPhase = 'deleted';
+    fireEvent(window, new Event('focus'));
+
+    await waitFor(() => {
+      expect(screen.getAllByText('alpha.ts').length).toBeGreaterThan(0);
+    });
+    expect(get).toHaveBeenLastCalledWith({
+      sessionId: 's-trunc',
+      ignoreWhitespace: false,
+      repoPath: 'alpha',
+    });
   });
 });

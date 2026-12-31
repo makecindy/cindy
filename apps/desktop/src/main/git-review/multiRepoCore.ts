@@ -17,6 +17,7 @@ import {
 } from './scopeResolverCore.js';
 import { probeSvnWorkingCopy } from './svnReader.js';
 import type {
+  ReviewActiveAutoRepo,
   ReviewRepoEntry,
   ReviewReposResult,
   ReviewReposTruncatedReason,
@@ -44,6 +45,7 @@ export const INELIGIBLE_REVIEW_REPOS_RESULT: ReviewReposResult = {
   eligible: false,
   repos: [],
   defaultRepoPath: null,
+  activeAutoRepo: null,
   truncated: false,
   truncatedReason: null,
 };
@@ -53,6 +55,13 @@ function isGitUnavailable(err: unknown): boolean {
     err.exitCode === 127 ||
     (err.exitCode === null && (err.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT')
   );
+}
+
+function isGitTimeoutError(err: unknown): boolean {
+  if (err instanceof GitRunError) {
+    return err.timeoutMs !== undefined || err.aborted === true;
+  }
+  return (err as { code?: unknown } | null)?.code === 'ETIMEDOUT';
 }
 
 export function isSafeReviewRepoPath(repoPath: string): boolean {
@@ -107,7 +116,7 @@ async function probeRepoRoot(
   dir: string,
   git: typeof runGit,
   timeoutMs: number,
-): Promise<{ repoRoot: string | null; gitUnavailable: boolean }> {
+): Promise<{ repoRoot: string | null; gitUnavailable: boolean; timedOut: boolean }> {
   try {
     const { stdout } = await git(['rev-parse', '--show-toplevel'], {
       cwd: dir,
@@ -115,24 +124,44 @@ async function probeRepoRoot(
       timeoutMs,
     });
     const root = stdout.trim();
-    if (!root) return { repoRoot: null, gitUnavailable: false };
+    if (!root) return { repoRoot: null, gitUnavailable: false, timedOut: false };
     const real = await fs.realpath(root).catch(() => path.resolve(root));
-    return { repoRoot: real, gitUnavailable: false };
+    return { repoRoot: real, gitUnavailable: false, timedOut: false };
   } catch (err) {
-    return { repoRoot: null, gitUnavailable: isGitUnavailable(err) };
+    return {
+      repoRoot: null,
+      gitUnavailable: isGitUnavailable(err),
+      timedOut: isGitTimeoutError(err),
+    };
   }
 }
 
-async function isVerifiedGitRepoRoot(
+type RepoRootVerifyStatus = 'verified' | 'not-repo' | 'timed-out';
+
+async function verifyGitRepoRoot(
   candidateReal: string,
   git: typeof runGit,
   timeoutMs: number,
-): Promise<boolean> {
+): Promise<RepoRootVerifyStatus> {
   const dotGitStat = await fs.lstat(path.join(candidateReal, '.git')).catch(() => null);
-  if (!dotGitStat || dotGitStat.isSymbolicLink()) return false;
-  if (!dotGitStat.isDirectory() && !dotGitStat.isFile()) return false;
+  if (!dotGitStat || dotGitStat.isSymbolicLink()) return 'not-repo';
+  if (!dotGitStat.isDirectory() && !dotGitStat.isFile()) return 'not-repo';
   const probe = await probeRepoRoot(candidateReal, git, timeoutMs);
-  return probe.repoRoot === candidateReal;
+  if (probe.timedOut) return 'timed-out';
+  return probe.repoRoot === candidateReal ? 'verified' : 'not-repo';
+}
+
+function formatActiveAutoRepoName(repoRootReal: string, workingDirReal: string): string {
+  if (
+    isPathInside(workingDirReal, repoRootReal) &&
+    !isReviewSensitiveCredentialPathWithinRoot(repoRootReal, workingDirReal)
+  ) {
+    const relative = path.relative(workingDirReal, repoRootReal).split(path.sep).join('/');
+    if (relative && !relative.startsWith('..')) {
+      return relative;
+    }
+  }
+  return path.basename(repoRootReal) || repoRootReal;
 }
 
 function parsePorcelainV2BranchAndCount(stdout: string): {
@@ -290,6 +319,9 @@ async function checkMultiRepoEligibility(
   if (rootProbe.gitUnavailable) {
     return { eligible: false, reason: 'Git is not available on this computer' };
   }
+  if (rootProbe.timedOut) {
+    return { eligible: false, reason: 'Timed out while inspecting working directory' };
+  }
   if (rootProbe.repoRoot) {
     return { eligible: false, reason: 'Repository selection is unavailable when working directory is a repository' };
   }
@@ -409,12 +441,17 @@ export async function discoverReviewReposInDir(
       if (!truncatedReason) truncatedReason = 'timeout';
       return null;
     }
-    const valid = await isVerifiedGitRepoRoot(
+    const status = await verifyGitRepoRoot(
       candidate.realPath,
       options.git,
       Math.min(PER_REPO_GIT_TIMEOUT_MS, Math.max(50, budget)),
     );
-    if (!valid) return null;
+    if (status === 'timed-out') {
+      truncated = true;
+      if (!truncatedReason) truncatedReason = 'timeout';
+      return null;
+    }
+    if (status !== 'verified') return null;
     const metadata = await probeRepoMetadata(candidate.realPath, options.git, remainingMs());
     return {
       realPath: candidate.realPath,
@@ -465,26 +502,9 @@ export async function listReviewRepos(
     ...options,
     git: deps.git,
   });
-  if (discovered.repos.length === 0) {
-    return {
-      eligible: true,
-      repos: [],
-      defaultRepoPath: null,
-      truncated: discovered.truncated,
-      truncatedReason: discovered.truncatedReason,
-    };
-  }
-  if (discovered.repos.length === 1) {
-    return {
-      eligible: true,
-      repos: discovered.repos,
-      defaultRepoPath: discovered.repos[0].relativePath,
-      truncated: discovered.truncated,
-      truncatedReason: discovered.truncatedReason,
-    };
-  }
 
-  let defaultRepoPath: string | null = null;
+  let matchedAutoRelativePath: string | null = null;
+  let activeAutoRepo: ReviewActiveAutoRepo | null = null;
   try {
     const resolved = await deps.resolveSessionDir({
       sessionId,
@@ -492,21 +512,40 @@ export async function listReviewRepos(
       fallbackWorkingDir: eligibility.row.workingDir,
     });
     if (resolved.workdir && resolved.source !== 'remote') {
-      const autoProbe = await probeRepoRoot(resolved.workdir, deps.git, PER_REPO_GIT_TIMEOUT_MS);
+      const autoProbe = await probeRepoRoot(resolved.workdir, deps.git, PER_REPO_GIT_TIMEOUT_MS * 2);
       if (autoProbe.repoRoot) {
         for (const [relativePath, realPath] of discovered.realPathByRelative) {
           if (realPath === autoProbe.repoRoot) {
-            defaultRepoPath = relativePath;
+            matchedAutoRelativePath = relativePath;
             break;
           }
+        }
+        if (!matchedAutoRelativePath) {
+          const metadata = await probeRepoMetadata(
+            autoProbe.repoRoot,
+            deps.git,
+            PER_REPO_GIT_TIMEOUT_MS,
+          );
+          activeAutoRepo = {
+            name: formatActiveAutoRepoName(autoProbe.repoRoot, eligibility.workingDirReal),
+            branch: metadata.branch,
+            isDetached: metadata.isDetached,
+            changedFiles: metadata.changedFiles,
+          };
         }
       }
     }
   } catch {
-    defaultRepoPath = null;
+    matchedAutoRelativePath = null;
+    activeAutoRepo = null;
   }
 
-  if (!defaultRepoPath) {
+  let defaultRepoPath: string | null = null;
+  if (matchedAutoRelativePath) {
+    defaultRepoPath = matchedAutoRelativePath;
+  } else if (activeAutoRepo) {
+    defaultRepoPath = null;
+  } else if (discovered.repos.length > 0) {
     const firstDirty = discovered.repos.find(
       (repo) => repo.changedFiles !== null && repo.changedFiles > 0,
     );
@@ -517,6 +556,7 @@ export async function listReviewRepos(
     eligible: true,
     repos: discovered.repos,
     defaultRepoPath,
+    activeAutoRepo,
     truncated: discovered.truncated,
     truncatedReason: discovered.truncatedReason,
   };
@@ -566,7 +606,11 @@ export async function resolveValidatedReviewRepoRoot(
   ) {
     throwIpcError('PRECONDITION_FAILED', 'Selected repository path is not allowed');
   }
-  if (!(await isVerifiedGitRepoRoot(candidateReal, deps.git, VALIDATE_GIT_TIMEOUT_MS))) {
+  const verified = await verifyGitRepoRoot(candidateReal, deps.git, VALIDATE_GIT_TIMEOUT_MS);
+  if (verified === 'timed-out') {
+    throwIpcError('INTERNAL_ERROR', 'Timed out while verifying selected git repository');
+  }
+  if (verified !== 'verified') {
     throwIpcError('PRECONDITION_FAILED', 'Selected path is not a git repository root');
   }
   return candidateReal;

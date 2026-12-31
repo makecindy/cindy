@@ -14877,7 +14877,12 @@
         "changedCount": "{{count}} 個變更檔案",
         "detached": "分離 HEAD",
         "truncatedNotice": "已達上限，僅列出前 {{count}} 個儲存庫。",
-        "disabledWhileWriting": "目前 Git 操作進行中，完成後再切換儲存庫。"
+        "disabledWhileWriting": "目前 Git 操作進行中，完成後再切換儲存庫。",
+        "currentTaskRepo": "目前任務儲存庫",
+        "currentTaskBadge": "目前任務",
+        "currentTaskAriaLabel": "目前任務儲存庫：{{name}}",
+        "currentTaskTooltip": "目前任務所在儲存庫 {{name}}",
+        "currentTaskTooltipWithBranch": "目前任務所在儲存庫 {{name}}（{{branch}}）"
       }
     },
     "subagents": {

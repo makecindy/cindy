@@ -121,7 +121,8 @@ export function useReviewSource(
     hideWhitespace,
     gitDeviceLinkDeviceId,
     workdir,
-    ...(repoPath ? ([enabled, repoPath] as const) : enabled ? ([] as const) : ([false] as const)),
+    enabled,
+    repoPath,
   );
   const commitState = useReviewCommitDiff(
     gitSessionId,
@@ -129,7 +130,8 @@ export function useReviewSource(
     hideWhitespace,
     gitDeviceLinkDeviceId,
     workdir,
-    ...(repoPath ? ([enabled, repoPath] as const) : enabled ? ([] as const) : ([false] as const)),
+    enabled,
+    repoPath,
   );
   const branchState = useReviewBranchDiff(
     gitSessionId,
@@ -138,7 +140,7 @@ export function useReviewSource(
     descriptor.kind === 'branch' && enabled,
     gitDeviceLinkDeviceId,
     workdir,
-    ...(repoPath ? ([repoPath] as const) : ([] as const)),
+    repoPath,
   );
   const currentBranchData = getCurrentBranchDiffData(branchState.data, branchBaseRef);
   const lastTurnFilter = useLastTurnFilter(
@@ -214,7 +216,8 @@ export function useReviewSource(
     lastTurnHydrationRequests,
     gitDeviceLinkDeviceId,
     workdir,
-    ...(repoPath ? ([enabled, repoPath] as const) : enabled ? ([] as const) : ([false] as const)),
+    enabled,
+    repoPath,
   );
   const hydratedLastTurnDiffs = useMemo(
     () =>

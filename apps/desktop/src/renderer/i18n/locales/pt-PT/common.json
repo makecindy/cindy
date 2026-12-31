@@ -15130,7 +15130,12 @@
         "changedCount": "{{count}} ficheiros alterados",
         "detached": "HEAD destacado",
         "truncatedNotice": "A mostrar os primeiros {{count}} repositórios; alguns não foram listados.",
-        "disabledWhileWriting": "Aguarda que a operação Git atual termine antes de mudar de repositório."
+        "disabledWhileWriting": "Aguarda que a operação Git atual termine antes de mudar de repositório.",
+        "currentTaskRepo": "Repositório da tarefa atual",
+        "currentTaskBadge": "Atual",
+        "currentTaskAriaLabel": "Repositório da tarefa atual: {{name}}",
+        "currentTaskTooltip": "Repositório da tarefa atual {{name}}",
+        "currentTaskTooltipWithBranch": "Repositório da tarefa atual {{name}} ({{branch}})"
       }
     },
     "subagents": {

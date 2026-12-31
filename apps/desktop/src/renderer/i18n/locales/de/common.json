@@ -14977,7 +14977,12 @@
         "changedCount": "{{count}} geänderte Dateien",
         "detached": "Losgelöster HEAD",
         "truncatedNotice": "Nur die ersten {{count}} Repositories werden angezeigt; weitere wurden ausgelassen.",
-        "disabledWhileWriting": "Warte, bis der laufende Git-Vorgang abgeschlossen ist, bevor du das Repository wechselst."
+        "disabledWhileWriting": "Warte, bis der laufende Git-Vorgang abgeschlossen ist, bevor du das Repository wechselst.",
+        "currentTaskRepo": "Repository der aktuellen Aufgabe",
+        "currentTaskBadge": "Aktuell",
+        "currentTaskAriaLabel": "Repository der aktuellen Aufgabe: {{name}}",
+        "currentTaskTooltip": "Repository der aktuellen Aufgabe {{name}}",
+        "currentTaskTooltipWithBranch": "Repository der aktuellen Aufgabe {{name}} ({{branch}})"
       }
     },
     "subagents": {

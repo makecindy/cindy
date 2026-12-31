@@ -30,6 +30,8 @@ const sessionRows = vi.hoisted(
     >(),
 );
 
+const sessionAutoDirs = vi.hoisted(() => new Map<string, string>());
+
 vi.mock('electron', () => ({
   app: { getPath: () => '/nonexistent-cindy-test-profile', isPackaged: true, getVersion: () => '0.0.0' },
   ipcMain: ipc.ipcMain,
@@ -48,11 +50,21 @@ vi.mock('../scopeResolver.js', async () => {
     getSessionRow: async (sessionId: string) =>
       core.readSessionReviewRowSnapshot(sessionId) ?? sessionRows.get(sessionId) ?? null,
     getManagedWorktreePath: () => null,
-    resolveSessionDir: async (input: { fallbackWorkingDir: string | null }) => ({
-      workdir: input.fallbackWorkingDir,
-      head: null,
-      source: 'workingDir' as const,
-    }),
+    resolveSessionDir: async (input: { sessionId: string; fallbackWorkingDir: string | null }) => {
+      const autoDir = sessionAutoDirs.get(input.sessionId);
+      if (autoDir) {
+        return {
+          workdir: autoDir,
+          head: null,
+          source: 'telemetry' as const,
+        };
+      }
+      return {
+        workdir: input.fallbackWorkingDir,
+        head: null,
+        source: 'workingDir' as const,
+      };
+    },
     git: runGit,
   });
   return {
@@ -81,7 +93,7 @@ vi.mock('../sshReviewBackend.js', async () => {
 
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { __gitReviewDeviceOpTesting } from '../device-op';
-import { runGit } from '../gitRunner';
+import { GitRunError, runGit } from '../gitRunner';
 import { runHostClientOpenFile } from '../hostClientOpenFile';
 import { GIT_REVIEW_INVOKE, registerGitReviewIpc } from '../ipc';
 import {
@@ -194,6 +206,7 @@ afterEach(async () => {
     await fs.chmod(entry.target, entry.mode).catch(() => {});
   }
   sessionRows.clear();
+  sessionAutoDirs.clear();
   ipc.handlers.clear();
 });
 
@@ -214,6 +227,7 @@ describe('multiRepoCore discovery', () => {
       eligible: true,
       repos: [],
       defaultRepoPath: null,
+      activeAutoRepo: null,
       truncated: false,
       truncatedReason: null,
     });
@@ -338,7 +352,7 @@ describe('multiRepoCore discovery', () => {
       makeDeps(row, {
         resolveSessionDir: async () => ({
           workdir: gamma,
-          head: { kind: 'branch', branch: 'main' },
+          head: { kind: 'branch', branch: 'main', shortSha: null },
           source: 'telemetry',
         }),
       }),
@@ -718,5 +732,135 @@ describe('multi-repo IPC read and write isolation', () => {
         },
       ),
     ).rejects.toThrow(/\[UNSUPPORTED_CAPABILITY\]/);
+  });
+
+  it('follows auto-resolved worktree repo outside scan list in both multi-repo and single-subrepo folders', async () => {
+    const root = await makeTempDir('cindy-mr-auto-wt-');
+    const alpha = await initTempRepo(path.join(root, 'alpha'), 'main');
+    const beta = await initTempRepo(path.join(root, 'beta'), 'main');
+    const wtDir = path.join(alpha, '.cindy-worktrees', 'feat-wt');
+    await fs.mkdir(path.dirname(wtDir), { recursive: true });
+    await gitIn(alpha, ['worktree', 'add', '-b', 'feat-wt', wtDir]);
+    const wtReal = await fs.realpath(wtDir);
+    await fs.writeFile(path.join(wtReal, 'README.md'), 'worktree edit\n');
+    await fs.writeFile(path.join(beta, 'README.md'), 'dirty beta edit\n');
+
+    const multiSession = 's-auto-wt-multi';
+    const multiRow: SessionReviewRow = {
+      id: multiSession,
+      workingDir: root,
+      worktreePath: null,
+      remoteHostId: null,
+    };
+    sessionRows.set(multiSession, multiRow);
+    sessionAutoDirs.set(multiSession, wtReal);
+
+    const multiRepos = await listReviewRepos(
+      multiSession,
+      makeDeps(multiRow, {
+        resolveSessionDir: async () => ({
+          workdir: wtReal,
+          head: { kind: 'branch', branch: 'feat-wt', shortSha: null },
+          source: 'telemetry',
+        }),
+      }),
+    );
+    expect(multiRepos.eligible).toBe(true);
+    expect(multiRepos.repos.map((r) => r.relativePath)).toEqual(['alpha', 'beta']);
+    expect(multiRepos.defaultRepoPath).toBeNull();
+    expect(multiRepos.activeAutoRepo).toEqual({
+      name: 'alpha/.cindy-worktrees/feat-wt',
+      branch: 'feat-wt',
+      isDetached: false,
+      changedFiles: 1,
+    });
+    expect(isSafeReviewRepoPath('alpha/.cindy-worktrees/feat-wt')).toBe(false);
+
+    registerGitReviewIpc();
+    const autoData = await invokeIpc<ReviewData>(GIT_REVIEW_INVOKE.GET, { sessionId: multiSession });
+    expect(await fs.realpath(autoData.scope.repoRoot!)).toBe(wtReal);
+    expect(autoData.scope.branch).toBe('feat-wt');
+
+    sessionAutoDirs.set(multiSession, beta);
+    await expect(
+      invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.DISCARD_FILE, {
+        sessionId: multiSession,
+        targets: [{ path: 'README.md', oldPath: null, source: 'unstaged' }],
+        expectedRepoRoot: wtReal,
+      }),
+    ).rejects.toThrow(/\[STALE_DIFF\]/);
+    expect(await fs.readFile(path.join(beta, 'README.md'), 'utf8')).toBe('dirty beta edit\n');
+    expect(await fs.readFile(path.join(wtReal, 'README.md'), 'utf8')).toBe('worktree edit\n');
+
+    const singleRoot = await makeTempDir('cindy-mr-auto-single-');
+    const onlyAlpha = await initTempRepo(path.join(singleRoot, 'alpha'), 'main');
+    const onlyWtDir = path.join(onlyAlpha, '.cindy-worktrees', 'feat-only');
+    await fs.mkdir(path.dirname(onlyWtDir), { recursive: true });
+    await gitIn(onlyAlpha, ['worktree', 'add', '-b', 'feat-only', onlyWtDir]);
+    const onlyWtReal = await fs.realpath(onlyWtDir);
+    await fs.writeFile(path.join(onlyWtReal, 'README.md'), 'only worktree edit\n');
+
+    const singleRow: SessionReviewRow = {
+      id: 's-auto-wt-single',
+      workingDir: singleRoot,
+      worktreePath: null,
+      remoteHostId: null,
+    };
+    const singleRepos = await listReviewRepos(
+      's-auto-wt-single',
+      makeDeps(singleRow, {
+        resolveSessionDir: async () => ({
+          workdir: onlyWtReal,
+          head: { kind: 'branch', branch: 'feat-only', shortSha: null },
+          source: 'telemetry',
+        }),
+      }),
+    );
+    expect(singleRepos.eligible).toBe(true);
+    expect(singleRepos.repos.map((r) => r.relativePath)).toEqual(['alpha']);
+    expect(singleRepos.defaultRepoPath).toBeNull();
+    expect(singleRepos.activeAutoRepo).toEqual({
+      name: 'alpha/.cindy-worktrees/feat-only',
+      branch: 'feat-only',
+      isDetached: false,
+      changedFiles: 1,
+    });
+  });
+
+  it('marks discovery as truncated when verifying a candidate repo times out', async () => {
+    const root = await makeTempDir('cindy-mr-probe-timeout-');
+    const alpha = await initTempRepo(path.join(root, 'alpha'));
+    const beta = await initTempRepo(path.join(root, 'beta'));
+    const row: SessionReviewRow = {
+      id: 's-probe-timeout',
+      workingDir: root,
+      worktreePath: null,
+      remoteHostId: null,
+    };
+
+    const res = await listReviewRepos(
+      's-probe-timeout',
+      makeDeps(row, {
+        git: async (args, opts) => {
+          if (opts?.cwd && path.resolve(opts.cwd) === beta && args[0] === 'rev-parse') {
+            throw new GitRunError({
+              args,
+              cwd: opts.cwd,
+              exitCode: null,
+              stdout: '',
+              stderr: '',
+              timeoutMs: 500,
+              message: 'git rev-parse timed out after 500ms',
+            });
+          }
+          return runGit(args, { ...opts, extraEnv: { ...ISOLATED_GIT_ENV, ...opts?.extraEnv } });
+        },
+      }),
+    );
+    expect(res.eligible).toBe(true);
+    expect(res.repos.map((r) => r.relativePath)).toEqual(['alpha']);
+    expect(res.truncated).toBe(true);
+    expect(res.truncatedReason).toBe('timeout');
+    expect(alpha).toBeTruthy();
   });
 });

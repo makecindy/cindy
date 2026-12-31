@@ -14976,7 +14976,12 @@
         "changedCount": "{{count}} changed files",
         "detached": "Detached HEAD",
         "truncatedNotice": "Showing the first {{count}} repositories; some were not listed.",
-        "disabledWhileWriting": "Wait for the current Git operation to finish before switching repositories."
+        "disabledWhileWriting": "Wait for the current Git operation to finish before switching repositories.",
+        "currentTaskRepo": "Current session repository",
+        "currentTaskBadge": "Current",
+        "currentTaskAriaLabel": "Current session repository: {{name}}",
+        "currentTaskTooltip": "Current session repository {{name}}",
+        "currentTaskTooltipWithBranch": "Current session repository {{name}} ({{branch}})"
       }
     },
     "subagents": {

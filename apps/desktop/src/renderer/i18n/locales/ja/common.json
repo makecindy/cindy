@@ -14877,7 +14877,12 @@
         "changedCount": "{{count}} 件の変更ファイル",
         "detached": "切り離された HEAD",
         "truncatedNotice": "上限に達したため、最初の {{count}} 件のみ表示しています。",
-        "disabledWhileWriting": "実行中の Git 操作が完了してからリポジトリを切り替えてください。"
+        "disabledWhileWriting": "実行中の Git 操作が完了してからリポジトリを切り替えてください。",
+        "currentTaskRepo": "現在のタスクのリポジトリ",
+        "currentTaskBadge": "現在",
+        "currentTaskAriaLabel": "現在のタスクのリポジトリ：{{name}}",
+        "currentTaskTooltip": "現在のタスクのリポジトリ {{name}}",
+        "currentTaskTooltipWithBranch": "現在のタスクのリポジトリ {{name}}（{{branch}}）"
       }
     },
     "subagents": {

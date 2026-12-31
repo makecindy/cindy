@@ -58,6 +58,7 @@ import type {
   ReviewImagePreviewData,
   ReviewImagePreviewSide,
   ReviewMarkdownPreviewData,
+  ReviewActiveAutoRepo,
   ReviewRepoEntry,
   ReviewReposResult,
   ReviewScope,
@@ -237,6 +238,7 @@ export const GIT_REVIEW_RESULT_FIELDS = {
       eligible: 'required',
       repos: 'required',
       defaultRepoPath: 'required',
+      activeAutoRepo: 'required',
       truncated: 'required',
       truncatedReason: 'required',
     } satisfies ResultFields<ReviewReposResult>,
@@ -246,6 +248,12 @@ export const GIT_REVIEW_RESULT_FIELDS = {
       isDetached: 'required',
       changedFiles: 'required',
     } satisfies ResultFields<ReviewRepoEntry>,
+    'result.activeAutoRepo': {
+      name: 'required',
+      branch: 'required',
+      isDetached: 'required',
+      changedFiles: 'required',
+    } satisfies ResultFields<ReviewActiveAutoRepo>,
   },
   'git-review:summary': { result: SUMMARY },
 };

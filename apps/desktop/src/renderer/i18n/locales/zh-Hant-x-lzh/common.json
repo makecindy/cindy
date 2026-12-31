@@ -14877,7 +14877,12 @@
         "changedCount": "{{count}} 處改易",
         "detached": "離枝 HEAD",
         "truncatedNotice": "已及限數，僅列前 {{count}} 倉。",
-        "disabledWhileWriting": "Git 役方行，俟畢乃易倉。"
+        "disabledWhileWriting": "Git 役方行，俟畢乃易倉。",
+        "currentTaskRepo": "今役之庫",
+        "currentTaskBadge": "今役",
+        "currentTaskAriaLabel": "今役之庫：{{name}}",
+        "currentTaskTooltip": "今役所在之庫 {{name}}",
+        "currentTaskTooltipWithBranch": "今役所在之庫 {{name}}（{{branch}}）"
       }
     },
     "subagents": {

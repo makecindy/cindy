@@ -223,6 +223,12 @@ const reviewRepos = object({
     changedFiles: nullableNumber,
   })),
   defaultRepoPath: nullableText,
+  activeAutoRepo: nullable(object({
+    name: text,
+    branch: nullableText,
+    isDetached: boolean,
+    changedFiles: nullableNumber,
+  })),
   truncated: boolean,
   truncatedReason: nullableEnum('repo-limit', 'dir-limit', 'timeout'),
 });

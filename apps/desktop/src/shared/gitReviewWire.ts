@@ -388,12 +388,20 @@ export interface ReviewRepoEntry {
   changedFiles: number | null;
 }
 
+export interface ReviewActiveAutoRepo {
+  name: string;
+  branch: string | null;
+  isDetached: boolean;
+  changedFiles: number | null;
+}
+
 export type ReviewReposTruncatedReason = 'repo-limit' | 'dir-limit' | 'timeout';
 
 export interface ReviewReposResult {
   eligible: boolean;
   repos: ReviewRepoEntry[];
   defaultRepoPath: string | null;
+  activeAutoRepo: ReviewActiveAutoRepo | null;
   truncated: boolean;
   truncatedReason: ReviewReposTruncatedReason | null;
 }

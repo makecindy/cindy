@@ -14928,7 +14928,12 @@
         "changedCount": "{{count}} berkas berubah",
         "detached": "HEAD terpisah",
         "truncatedNotice": "Menampilkan {{count}} repositori pertama; sebagian tidak ditampilkan.",
-        "disabledWhileWriting": "Tunggu operasi Git saat ini selesai sebelum berpindah repositori."
+        "disabledWhileWriting": "Tunggu operasi Git saat ini selesai sebelum berpindah repositori.",
+        "currentTaskRepo": "Repositori tugas saat ini",
+        "currentTaskBadge": "Saat ini",
+        "currentTaskAriaLabel": "Repositori tugas saat ini: {{name}}",
+        "currentTaskTooltip": "Repositori tugas saat ini {{name}}",
+        "currentTaskTooltipWithBranch": "Repositori tugas saat ini {{name}} ({{branch}})"
       }
     },
     "subagents": {

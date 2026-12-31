@@ -14877,7 +14877,12 @@
         "changedCount": "변경된 파일 {{count}}개",
         "detached": "분리된 HEAD",
         "truncatedNotice": "제한에 도달해 처음 {{count}}개 저장소만 표시했습니다.",
-        "disabledWhileWriting": "현재 Git 작업이 끝난 뒤 저장소를 전환할 수 있습니다."
+        "disabledWhileWriting": "현재 Git 작업이 끝난 뒤 저장소를 전환할 수 있습니다.",
+        "currentTaskRepo": "현재 작업 저장소",
+        "currentTaskBadge": "현재 작업",
+        "currentTaskAriaLabel": "현재 작업 저장소: {{name}}",
+        "currentTaskTooltip": "현재 작업 저장소 {{name}}",
+        "currentTaskTooltipWithBranch": "현재 작업 저장소 {{name}} ({{branch}})"
       }
     },
     "subagents": {

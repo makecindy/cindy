@@ -68,14 +68,15 @@ function createDraft() {
 const drafts = new Map<string, ReturnType<typeof createDraft>>();
 subscribeDataOwnerGeneration(() => drafts.clear());
 
-export function ReviewComments({ sessionId, deviceId, repoPath = null, children }: {
+export function ReviewComments({ sessionId, deviceId, repoPath = null, draftScopeKey = repoPath, children }: {
   sessionId: string;
   deviceId: string | null;
   repoPath?: string | null;
+  draftScopeKey?: string | null;
   children: ReactNode;
 }) {
   const senderKey = useReviewKey(sessionId, deviceId);
-  const draftKey = repoPath ? `${senderKey}\0${repoPath}` : senderKey;
+  const draftKey = draftScopeKey ? `${senderKey}\0${draftScopeKey}` : senderKey;
   const send = useRegisteredReviewSender(senderKey);
   const draft = drafts.get(draftKey) ?? createDraft();
   if (send && !drafts.has(draftKey)) drafts.set(draftKey, draft);
