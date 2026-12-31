@@ -348,10 +348,21 @@ function hasSize(slot: HTMLElement): boolean {
   return slot.clientWidth > 0 && slot.clientHeight > 0;
 }
 
+function fitAndSyncViewport(entry: XtermEntry): void {
+  const { terminal, fitAddon } = entry;
+  const { cols, rows } = terminal;
+  fitAddon.fit();
+  if (terminal.cols !== cols || terminal.rows !== rows) return;
+  const { _core } = terminal as typeof terminal & {
+    _core?: { viewport?: { syncScrollArea?(immediate: boolean): void } };
+  };
+  _core?.viewport?.syncScrollArea?.(true);
+}
+
 function fitNow(entry: XtermEntry, slot: HTMLElement): void {
   if (entry.restored || !hasSize(slot)) return;
   try {
-    entry.fitAddon.fit();
+    fitAndSyncViewport(entry);
     entry.lastSize = { cols: entry.terminal.cols, rows: entry.terminal.rows };
   } catch {
   }
@@ -373,7 +384,7 @@ function reconcilePtySize(
 function fitAndPushSize(entry: XtermEntry, tabId: string, slot: HTMLElement): void {
   if (entry.restored || !hasSize(slot)) return;
   try {
-    entry.fitAddon.fit();
+    fitAndSyncViewport(entry);
   } catch {
     return;
   }
