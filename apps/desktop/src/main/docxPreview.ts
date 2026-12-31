@@ -191,6 +191,7 @@ export async function parseDocxBufferInWorker(
           fail('INTERNAL', 'invalid document preview response');
           return;
         }
+        logInflateFailure(response.diagnostic);
         finish(() => resolve(response.data!));
       });
 

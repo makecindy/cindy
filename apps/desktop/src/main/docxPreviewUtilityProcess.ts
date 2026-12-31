@@ -45,8 +45,8 @@ const OPC_RELATIONSHIPS_NAMESPACE = 'http://schemas.openxmlformats.org/package/2
 const TRANSITIONAL_RELATIONSHIP_NAMESPACE =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const STRICT_RELATIONSHIP_NAMESPACE = 'http://purl.oclc.org/ooxml/officeDocument/relationships';
-const DOCUMENT_PART_NAME = 'word/document.xml';
-const DOCUMENT_RELATIONSHIPS_PART = 'word/_rels/document.xml.rels';
+const DEFAULT_DOCUMENT_PART_NAME = 'word/document.xml';
+const PACKAGE_RELATIONSHIPS_PART = '_rels/.rels';
 const STYLES_RELATIONSHIP_TYPES = new Set([
   `${TRANSITIONAL_RELATIONSHIP_NAMESPACE}/styles`,
   `${STRICT_RELATIONSHIP_NAMESPACE}/styles`,
@@ -54,6 +54,14 @@ const STYLES_RELATIONSHIP_TYPES = new Set([
 const NUMBERING_RELATIONSHIP_TYPES = new Set([
   `${TRANSITIONAL_RELATIONSHIP_NAMESPACE}/numbering`,
   `${STRICT_RELATIONSHIP_NAMESPACE}/numbering`,
+]);
+const OFFICE_DOCUMENT_RELATIONSHIP_TYPES = new Set([
+  `${TRANSITIONAL_RELATIONSHIP_NAMESPACE}/officeDocument`,
+  `${STRICT_RELATIONSHIP_NAMESPACE}/officeDocument`,
+]);
+const METADATA_RELATIONSHIP_TYPES = new Set([
+  ...STYLES_RELATIONSHIP_TYPES,
+  ...NUMBERING_RELATIONSHIP_TYPES,
 ]);
 const SUPPORTED_NAMESPACES = new Set([
   WORD_NAMESPACE,
@@ -242,11 +250,9 @@ function inspectZipDirectory(bytes: Uint8Array): ZipEntryInfo[] {
   return entries;
 }
 
-function validateArchiveEntries(entries: ZipEntryInfo[]): ZipEntryInfo {
+function validateArchiveEntries(entries: ZipEntryInfo[]): void {
   let compressedBytes = 0;
   let uncompressedBytes = 0;
-  let documentEntry: ZipEntryInfo | null = null;
-  let documentEntries = 0;
   for (const entry of entries) {
     if (isUnsafeZipEntryName(entry.name)) {
       throwIpcError('INVALID_PARAMS', 'Document archive contains an unsafe path');
@@ -256,13 +262,6 @@ function validateArchiveEntries(entries: ZipEntryInfo[]): ZipEntryInfo {
     if (!Number.isSafeInteger(uncompressedBytes) || uncompressedBytes > MAX_DOCX_UNCOMPRESSED_BYTES) {
       throwIpcError('PRECONDITION_FAILED', 'Document archive exceeds the uncompressed size limit');
     }
-    if (entry.name.toLowerCase() === 'word/document.xml') {
-      documentEntries += 1;
-      if (entry.uncompressedSize > MAX_DOCUMENT_XML_BYTES) {
-        throwIpcError('PRECONDITION_FAILED', 'Document content exceeds the size limit');
-      }
-      documentEntry = entry;
-    }
   }
   if (
     uncompressedBytes > MIN_DOCX_RATIO_CHECK_BYTES &&
@@ -271,6 +270,20 @@ function validateArchiveEntries(entries: ZipEntryInfo[]): ZipEntryInfo {
   ) {
     throwIpcError('PRECONDITION_FAILED', 'Document archive compression ratio exceeds the safety limit');
   }
+}
+
+function findMainDocumentEntry(entries: ZipEntryInfo[], partName: string): ZipEntryInfo {
+  let documentEntry: ZipEntryInfo | null = null;
+  let documentEntries = 0;
+  const lowerPartName = partName.toLowerCase();
+  for (const entry of entries) {
+    if (entry.name.toLowerCase() !== lowerPartName) continue;
+    documentEntries += 1;
+    if (entry.uncompressedSize > MAX_DOCUMENT_XML_BYTES) {
+      throwIpcError('PRECONDITION_FAILED', 'Document content exceeds the size limit');
+    }
+    documentEntry = entry;
+  }
   if (documentEntries === 0) {
     throwIpcError('INVALID_PARAMS', 'Document archive does not contain a main document');
   }
@@ -278,6 +291,18 @@ function validateArchiveEntries(entries: ZipEntryInfo[]): ZipEntryInfo {
     throwIpcError('INVALID_PARAMS', 'Document archive contains duplicate main documents');
   }
   return documentEntry;
+}
+
+function relationshipsPartFor(sourcePartName: string): string {
+  const slash = sourcePartName.lastIndexOf('/');
+  const directory = slash < 0 ? '' : sourcePartName.slice(0, slash + 1);
+  const fileName = slash < 0 ? sourcePartName : sourcePartName.slice(slash + 1);
+  return `${directory}_rels/${fileName}.rels`;
+}
+
+function defaultMetadataPartFor(mainPartName: string, fileName: string): string {
+  const slash = mainPartName.lastIndexOf('/');
+  return slash < 0 ? fileName : `${mainPartName.slice(0, slash + 1)}${fileName}`;
 }
 
 function readZipEntryBytes(
@@ -641,11 +666,11 @@ function readXmlTokenAt(xml: string, start: number): XmlTagToken | null {
   };
 }
 
-function hasRootElement(xml: string, name: string): boolean {
+function hasRootElement(xml: string, name: string, prefix = 'w'): boolean {
   const start = xml.indexOf('<');
   if (start < 0) return false;
   const token = readXmlTokenAt(xml, start);
-  return token !== null && !token.closing && token.name === `w:${name}`;
+  return token !== null && !token.closing && token.name === `${prefix}:${name}`;
 }
 
 function readAttr(openTag: string, name: string): string | null {
@@ -812,13 +837,14 @@ function resolveRelationshipTarget(sourcePartName: string, target: string): stri
   return isUnsafeZipEntryName(resolved) ? null : resolved;
 }
 
-function parseDocumentRelationships(
+function parseRelationships(
   xml: string,
+  relationshipTypes: ReadonlySet<string>,
   deadline: number,
 ): DocumentRelationship[] | null {
-  const root = findOpenTagToken(xml, 'Relationships', 'rel');
-  if (!root) return null;
-  const range = findElementRange(xml, root.index, 'Relationships', 'rel');
+  if (!hasRootElement(xml, 'Relationships', 'rel')) return null;
+  const rootStart = xml.indexOf('<');
+  const range = findElementRange(xml, rootStart, 'Relationships', 'rel');
   if (!range) return null;
   const relationships: DocumentRelationship[] = [];
   iterateElements(
@@ -827,13 +853,7 @@ function parseDocumentRelationships(
     (openTag) => {
       checkDeadline(deadline);
       const type = readAttr(openTag, 'Type');
-      if (type === null) return;
-      if (
-        !STYLES_RELATIONSHIP_TYPES.has(type) &&
-        !NUMBERING_RELATIONSHIP_TYPES.has(type)
-      ) {
-        return;
-      }
+      if (type === null || !relationshipTypes.has(type)) return;
       relationships.push({
         type,
         target: readAttr(openTag, 'Target'),
@@ -846,6 +866,7 @@ function parseDocumentRelationships(
 }
 
 function resolveMetadataRelationship(
+  sourcePartName: string,
   relationships: DocumentRelationships,
   relationshipTypes: ReadonlySet<string>,
 ): MetadataPartResolution {
@@ -861,7 +882,7 @@ function resolveMetadataRelationship(
     return { kind: 'unavailable' };
   }
   if (relationship.target === null) return { kind: 'unavailable' };
-  const resolved = resolveRelationshipTarget(DOCUMENT_PART_NAME, relationship.target);
+  const resolved = resolveRelationshipTarget(sourcePartName, relationship.target);
   if (resolved === null) return { kind: 'unavailable' };
   return { kind: 'target', name: resolved };
 }
@@ -1593,8 +1614,8 @@ function parseTableGridBefore(rawRowXml: string): number {
   const raw = readElementAttr(trPr, 'gridBefore', 'val');
   if (!raw || !/^\d+$/.test(raw)) return 0;
   const value = Number(raw);
-  if (!Number.isFinite(value) || value >= MAX_DOCX_TABLE_COLUMNS) {
-    return MAX_DOCX_TABLE_COLUMNS - 1;
+  if (!Number.isFinite(value) || value > MAX_DOCX_TABLE_COLUMNS) {
+    return MAX_DOCX_TABLE_COLUMNS + 1;
   }
   if (!Number.isInteger(value) || value <= 0) return 0;
   return value;
@@ -1607,8 +1628,8 @@ function parseTableCellGridSpan(cellXml: string): number {
   const raw = readElementAttr(tcPr, 'gridSpan', 'val');
   if (!raw || !/^\d+$/.test(raw)) return 1;
   const value = Number(raw);
-  if (!Number.isFinite(value) || value >= MAX_DOCX_TABLE_COLUMNS) {
-    return MAX_DOCX_TABLE_COLUMNS;
+  if (!Number.isFinite(value) || value > MAX_DOCX_TABLE_COLUMNS) {
+    return MAX_DOCX_TABLE_COLUMNS + 1;
   }
   if (!Number.isInteger(value) || value <= 1) return 1;
   return value;
@@ -1640,18 +1661,22 @@ function parseTable(
     const rowXml = stripIgnoredElements(removeDeletedTableRowsAndCells(rawRowXml), true);
     const leading = parseTableGridBefore(rawRowXml);
     const remainingCells = Math.max(0, ctx.tableCellLimit - ctx.tableCells);
-    const leadingCount = Math.min(leading, remainingCells);
+    const leadingCount = Math.min(leading, remainingCells, MAX_DOCX_TABLE_COLUMNS);
     if (leadingCount < leading) ctx.truncated = true;
     ctx.tableCells += leadingCount;
     const cells: string[] = Array(leadingCount).fill('');
     const spans: number[] = Array(leadingCount).fill(1);
+    let projectedColumns = leadingCount;
     const cellPattern = /<w:tc(?=[\s/>])/g;
     let cellCursor = 0;
     let cellMatch: RegExpExecArray | null;
     if (!ctx.truncated) {
       while ((cellMatch = cellPattern.exec(rowXml))) {
         if (cellMatch.index < cellCursor) continue;
-        if (cells.length >= MAX_DOCX_TABLE_COLUMNS || ctx.tableCells >= ctx.tableCellLimit) {
+        if (
+          projectedColumns >= MAX_DOCX_TABLE_COLUMNS ||
+          ctx.tableCells >= ctx.tableCellLimit
+        ) {
           ctx.truncated = true;
           break;
         }
@@ -1661,10 +1686,17 @@ function parseTable(
         cellPattern.lastIndex = cellRange.end;
         const cellXml = rowXml.slice(cellRange.contentStart, cellRange.contentEnd);
         const span = parseTableCellGridSpan(cellXml);
+        const remainingColumns = MAX_DOCX_TABLE_COLUMNS - projectedColumns;
+        const projectedSpan = Math.min(span, remainingColumns);
         ctx.tableCells += 1;
         cells.push(extractCellText(cellXml, ctx));
-        spans.push(span);
-        if (span > 1) hasColumnSpan = true;
+        spans.push(projectedSpan);
+        projectedColumns += projectedSpan;
+        if (projectedSpan > 1) hasColumnSpan = true;
+        if (span > remainingColumns) {
+          ctx.truncated = true;
+          break;
+        }
         if (ctx.truncated) break;
       }
     }
@@ -1678,7 +1710,7 @@ function parseTable(
 }
 
 function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[] {
-  if (!/<w:document(?=[\s>])/.test(documentXml)) {
+  if (!hasRootElement(documentXml, 'document')) {
     throwIpcError('INVALID_PARAMS', 'Invalid document XML');
   }
   const bodyOpen = findOpenTagToken(documentXml, 'body');
@@ -1731,15 +1763,22 @@ function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[]
   return blocks;
 }
 
-export async function parseDocxBuffer(
+interface DocxPreviewParseOptions {
+  timeoutMs?: number;
+  tableCellLimit?: number;
+  metadataXmlLimit?: number;
+  textLengthLimit?: number;
+}
+
+interface ParsedDocxPreviewResult {
+  data: DocxPreviewData;
+  diagnostic?: DocxPreviewProcessErrorDiagnostic;
+}
+
+async function parseDocxBufferResult(
   bytes: Uint8Array,
-  options: {
-    timeoutMs?: number;
-    tableCellLimit?: number;
-    metadataXmlLimit?: number;
-    textLengthLimit?: number;
-  } = {},
-): Promise<DocxPreviewData> {
+  options: DocxPreviewParseOptions = {},
+): Promise<ParsedDocxPreviewResult> {
   const timeoutMs = options.timeoutMs ?? DOCX_READ_TIMEOUT_MS;
   const requestedCellLimit = options.tableCellLimit;
   const tableCellLimit =
@@ -1763,30 +1802,74 @@ export async function parseDocxBuffer(
       ? Math.min(requestedTextLimit, MAX_DOCX_TEXT_LENGTH)
       : MAX_DOCX_TEXT_LENGTH;
   const deadline = Date.now() + timeoutMs;
+  let successDiagnostic: DocxPreviewProcessErrorDiagnostic | undefined;
+  const captureInflateDiagnostic = (error: unknown): void => {
+    if (successDiagnostic !== undefined || !(error instanceof Error)) return;
+    const stored = inflateDiagnostics.get(error);
+    const diagnostic = stored ? parseDocxPreviewErrorDiagnostic(stored) : null;
+    if (diagnostic) successDiagnostic = diagnostic;
+  };
   try {
     const entries = inspectZipDirectory(bytes);
-    const documentEntry = validateArchiveEntries(entries);
-    checkDeadline(deadline);
-    const documentBytes = readZipEntryBytes(bytes, documentEntry, MAX_DOCUMENT_XML_BYTES);
+    validateArchiveEntries(entries);
     checkDeadline(deadline);
     const entriesByName = new Map<string, ZipEntryInfo>();
     for (const entry of entries) {
       const name = entry.name.toLowerCase();
       if (!entriesByName.has(name)) entriesByName.set(name, entry);
     }
-    function readDocumentRelationships(): DocumentRelationships {
-      const entry = entriesByName.get(DOCUMENT_RELATIONSHIPS_PART);
+    function resolveMainDocumentPart(): string {
+      const entry = entriesByName.get(PACKAGE_RELATIONSHIPS_PART);
+      if (!entry) return DEFAULT_DOCUMENT_PART_NAME;
+      if (entry.uncompressedSize > metadataXmlLimit) {
+        throwIpcError('PRECONDITION_FAILED', 'Document content exceeds the size limit');
+      }
+      const xml = decodePreviewXml(readZipEntryBytes(bytes, entry, metadataXmlLimit), deadline);
+      checkDeadline(deadline);
+      const relationships = parseRelationships(
+        xml,
+        OFFICE_DOCUMENT_RELATIONSHIP_TYPES,
+        deadline,
+      );
+      if (relationships === null) {
+        throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive');
+      }
+      if (relationships.length === 0) return DEFAULT_DOCUMENT_PART_NAME;
+      if (relationships.length > 1) {
+        throwIpcError('INVALID_PARAMS', 'Document archive contains duplicate main documents');
+      }
+      const relationship = relationships[0];
+      if (relationship.targetMode !== null && relationship.targetMode !== 'Internal') {
+        throwIpcError('INVALID_PARAMS', 'Document archive does not contain a main document');
+      }
+      if (relationship.target === null) {
+        throwIpcError('INVALID_PARAMS', 'Document archive does not contain a main document');
+      }
+      const resolved = resolveRelationshipTarget('', relationship.target);
+      if (resolved === null) {
+        throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive');
+      }
+      return resolved;
+    }
+    const mainPartName = resolveMainDocumentPart();
+    const documentEntry = findMainDocumentEntry(entries, mainPartName);
+    checkDeadline(deadline);
+    const documentBytes = readZipEntryBytes(bytes, documentEntry, MAX_DOCUMENT_XML_BYTES);
+    checkDeadline(deadline);
+    function readDocumentRelationships(partName: string): DocumentRelationships {
+      const entry = entriesByName.get(partName.toLowerCase());
       if (!entry) return { kind: 'missing' };
       if (entry.uncompressedSize > metadataXmlLimit) return { kind: 'unreadable' };
       try {
         const xml = decodePreviewXml(readZipEntryBytes(bytes, entry, metadataXmlLimit), deadline);
         checkDeadline(deadline);
-        const relationships = parseDocumentRelationships(xml, deadline);
+        const relationships = parseRelationships(xml, METADATA_RELATIONSHIP_TYPES, deadline);
         return relationships === null
           ? { kind: 'unreadable' }
           : { kind: 'parsed', relationships };
       } catch (error) {
         if (isPreviewTimeout(error)) throw error;
+        captureInflateDiagnostic(error);
         return { kind: 'unreadable' };
       }
     }
@@ -1809,23 +1892,36 @@ export async function parseDocxBuffer(
         return { xml, skipped: false };
       } catch (error) {
         if (resolution.kind === 'target' && !isPreviewTimeout(error)) {
+          captureInflateDiagnostic(error);
           return { xml: '', skipped: true };
         }
         throw error;
       }
     }
-    const documentRelationships = readDocumentRelationships();
+    const documentRelationships = readDocumentRelationships(
+      relationshipsPartFor(mainPartName),
+    );
     const numberingResolution = resolveMetadataRelationship(
+      mainPartName,
       documentRelationships,
       NUMBERING_RELATIONSHIP_TYPES,
     );
     const stylesResolution = resolveMetadataRelationship(
+      mainPartName,
       documentRelationships,
       STYLES_RELATIONSHIP_TYPES,
     );
-    const numberingMeta = readMetadata('word/numbering.xml', 'numbering', numberingResolution);
+    const numberingMeta = readMetadata(
+      defaultMetadataPartFor(mainPartName, 'numbering.xml'),
+      'numbering',
+      numberingResolution,
+    );
     const numbering = parseNumberingDefinitions(numberingMeta.xml, numberingMeta.skipped);
-    const stylesMeta = readMetadata('word/styles.xml', 'styles', stylesResolution);
+    const stylesMeta = readMetadata(
+      defaultMetadataPartFor(mainPartName, 'styles.xml'),
+      'styles',
+      stylesResolution,
+    );
     const parsedStyles = parseParagraphStyles(stylesMeta.xml, stylesMeta.skipped);
     const documentXml = decodePreviewXml(documentBytes, deadline);
     const ctx: ParseContext = {
@@ -1846,9 +1942,12 @@ export async function parseDocxBuffer(
     };
     const blocks = extractBody(documentXml, ctx);
     return {
-      blocks,
-      truncated: ctx.truncated,
-      ...(ctx.numberingIncomplete ? { numberingIncomplete: true } : {}),
+      data: {
+        blocks,
+        truncated: ctx.truncated,
+        ...(ctx.numberingIncomplete ? { numberingIncomplete: true } : {}),
+      },
+      ...(successDiagnostic ? { diagnostic: successDiagnostic } : {}),
     };
   } catch (error) {
     if (isIpcError(error)) throw error;
@@ -1858,13 +1957,25 @@ export async function parseDocxBuffer(
   }
 }
 
+export async function parseDocxBuffer(
+  bytes: Uint8Array,
+  options: DocxPreviewParseOptions = {},
+): Promise<DocxPreviewData> {
+  return (await parseDocxBufferResult(bytes, options)).data;
+}
+
 export async function respondToDocxPreviewRequest(
   value: unknown,
 ): Promise<DocxPreviewProcessResponse | null> {
   const task = parseDocxPreviewRequest(value);
   if (!task) return null;
   try {
-    return { id: task.id, data: await parseDocxBuffer(task.archive) };
+    const result = await parseDocxBufferResult(task.archive);
+    return {
+      id: task.id,
+      data: result.data,
+      ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
+    };
   } catch (error) {
     const record = error as { code?: unknown; message?: unknown } | null;
     const diagnostic =

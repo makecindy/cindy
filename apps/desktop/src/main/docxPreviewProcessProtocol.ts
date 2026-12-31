@@ -25,6 +25,7 @@ export interface DocxPreviewProcessError {
 export interface DocxPreviewProcessResponse {
   id: number;
   data?: DocxPreviewData;
+  diagnostic?: DocxPreviewProcessErrorDiagnostic;
   error?: DocxPreviewProcessError;
 }
 

@@ -139,6 +139,52 @@ async function buildSampleDocx(): Promise<Buffer> {
   });
 }
 
+function buildZipWithRawDeflatedEntry(
+  files: Record<string, string>,
+  rawEntry: { name: string; compressed: Buffer; declaredUncompressed: number },
+): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  const append = (name: string, data: Buffer, method: number, declaredUncompressed: number) => {
+    const nameBytes = Buffer.from(name, 'utf8');
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt32LE(data.length, 18);
+    localHeader.writeUInt32LE(declaredUncompressed, 22);
+    localHeader.writeUInt16LE(nameBytes.length, 26);
+    const localPart = Buffer.concat([localHeader, nameBytes, data]);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(declaredUncompressed, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    localParts.push(localPart);
+    centralParts.push(Buffer.concat([central, nameBytes]));
+    offset += localPart.length;
+  };
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content, 'utf8');
+    append(name, data, 0, data.length);
+  }
+  append(rawEntry.name, rawEntry.compressed, 8, rawEntry.declaredUncompressed);
+  const centralDirectory = Buffer.concat(centralParts);
+  const totalEntries = localParts.length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(totalEntries, 8);
+  eocd.writeUInt16LE(totalEntries, 10);
+  eocd.writeUInt32LE(centralDirectory.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, centralDirectory, eocd]);
+}
+
 function buildDocxWithRawDeflatedDocument(
   compressed: Buffer,
   declaredUncompressed: number,
@@ -1730,23 +1776,35 @@ describe('readDocxPreview', () => {
   it('bounds malformed and extreme table spans and keeps numeric cell text intact', async () => {
     const cell = (text: string, properties = '') =>
       `<w:tc>${properties ? `<w:tcPr>${properties}</w:tcPr>` : ''}<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
-    const buffer = await buildZip({
+    const spanBuffer = await buildZip({
       'word/document.xml': `<w:document><w:body>
         <w:tbl>
           <w:tr>${cell('00123', '<w:gridSpan w:val="abc"/>')}${cell('Huge', '<w:gridSpan w:val="999999999999999999999"/>')}${cell('999')}</w:tr>
+        </w:tbl>
+      </w:body></w:document>`,
+    });
+    const spanData = await parseDocxBufferInWorker(spanBuffer, { fork: inProcessFork });
+    const spanTable = spanData.blocks[0];
+    expect(spanTable.kind).toBe('table');
+    if (spanTable.kind !== 'table') throw new Error('expected table');
+    expect(spanTable.rows[0]).toEqual(['00123', 'Huge']);
+    expect(spanTable.columnSpans?.[0]).toEqual([1, 49]);
+    expect(spanData.truncated).toBe(true);
+
+    const gridBeforeBuffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:tbl>
           <w:tr><w:trPr><w:gridBefore w:val="999999999999999999999"/></w:trPr>${cell('After')}</w:tr>
         </w:tbl>
       </w:body></w:document>`,
     });
-    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
-    const table = data.blocks[0];
-    expect(table.kind).toBe('table');
-    if (table.kind !== 'table') throw new Error('expected table');
-    expect(table.rows[0]).toEqual(['00123', 'Huge', '999']);
-    expect(table.columnSpans?.[0]).toEqual([1, 50, 1]);
-    expect(table.rows[1]?.length).toBeLessThanOrEqual(50);
-    expect(table.rows[1]?.at(-1)).toBe('After');
-    expect(table.columnSpans?.[1]).toEqual(Array((table.rows[1] ?? []).length).fill(1));
+    const gridBeforeData = await parseDocxBufferInWorker(gridBeforeBuffer, {
+      fork: inProcessFork,
+    });
+    expect(gridBeforeData).toEqual({
+      blocks: [{ kind: 'table', rows: [Array(50).fill('')] }],
+      truncated: true,
+    });
   });
 
   it('counts gridBefore placeholders against a small global cell budget and truncates rows', async () => {
@@ -1794,6 +1852,80 @@ describe('readDocxPreview', () => {
         {
           kind: 'table',
           rows: [['', 'A', 'B']],
+        },
+      ],
+      truncated: true,
+    });
+  });
+
+  it('keeps projected table columns at or under fifty across spans and gridBefore', async () => {
+    const cell = (text: string, span?: number) =>
+      `<w:tc>${span ? `<w:tcPr><w:gridSpan w:val="${span}"/></w:tcPr>` : ''}<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const exactBuffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:tbl>
+          <w:tr>${cell('A', 20)}${cell('B', 30)}</w:tr>
+          <w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>${cell('C', 20)}${cell('D', 29)}</w:tr>
+          <w:tr>${Array.from({ length: 50 }, () => cell('U')).join('')}</w:tr>
+        </w:tbl>
+      </w:body></w:document>`,
+    });
+    const exact = await parseDocxBuffer(exactBuffer);
+    expect(exact.truncated).toBe(false);
+    const exactTable = exact.blocks[0];
+    expect(exactTable.kind).toBe('table');
+    if (exactTable.kind !== 'table') throw new Error('expected table');
+    expect(exactTable.rows).toHaveLength(3);
+    expect(exactTable.columnSpans).toEqual([
+      [20, 30],
+      [1, 20, 29],
+      Array(50).fill(1),
+    ]);
+
+    const overBuffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:tbl>
+          <w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr>${cell('A', 30)}${cell('B', 30)}</w:tr>
+        </w:tbl>
+      </w:body></w:document>`,
+    });
+    expect(await parseDocxBuffer(overBuffer)).toEqual({
+      blocks: [
+        {
+          kind: 'table',
+          rows: [['', '', 'A', 'B']],
+          columnSpans: [[1, 1, 30, 18]],
+        },
+      ],
+      truncated: true,
+    });
+
+    const wideBuffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:tbl><w:tr>${Array.from({ length: 50 }, () => cell('Wide', 50)).join('')}</w:tr></w:tbl>
+      </w:body></w:document>`,
+    });
+    expect(await parseDocxBuffer(wideBuffer)).toEqual({
+      blocks: [
+        {
+          kind: 'table',
+          rows: [['Wide']],
+          columnSpans: [[50]],
+        },
+      ],
+      truncated: true,
+    });
+
+    const unspannedBuffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:tbl><w:tr>${Array.from({ length: 51 }, () => cell('U')).join('')}</w:tr></w:tbl>
+      </w:body></w:document>`,
+    });
+    expect(await parseDocxBuffer(unspannedBuffer)).toEqual({
+      blocks: [
+        {
+          kind: 'table',
+          rows: [Array(50).fill('U')],
         },
       ],
       truncated: true,
@@ -3409,6 +3541,362 @@ describe('readDocxPreview', () => {
         ],
         truncated: false,
         numberingIncomplete: true,
+      });
+    });
+
+    it('reports linked styles inflate diagnostics on successful previews with throttling', async () => {
+      warn.mockClear();
+      _testHooks.resetInflateDiagnosticThrottle();
+      const now = vi.spyOn(Date, 'now').mockReturnValue(6_000_000);
+      try {
+        const archive = buildZipWithRawDeflatedEntry(
+          {
+            'word/_rels/document.xml.rels': relationshipPart(
+              relationship('rIdStyles', stylesRelationshipType, 'linked-styles.xml'),
+            ),
+            'word/numbering.xml': numberingPart('1', 1),
+            'word/document.xml': styledDirectDocument(),
+          },
+          {
+            name: 'word/linked-styles.xml',
+            compressed: Buffer.from([0xff, 0xff, 0xff, 0xff]),
+            declaredUncompressed: 64,
+          },
+        );
+        const expectedData = {
+          blocks: [
+            { kind: 'paragraph', text: 'Styled clause' },
+            { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+          ],
+          truncated: false,
+          numberingIncomplete: true,
+        };
+        const response = await respondToDocxPreviewRequest({
+          id: 31,
+          archive: new Uint8Array(archive),
+        });
+        expect(response).toEqual({
+          id: 31,
+          data: expectedData,
+          diagnostic: { stage: 'inflate', code: 'Z_DATA_ERROR' },
+        });
+        expect(Object.keys(response ?? {}).sort()).toEqual(['data', 'diagnostic', 'id']);
+        expect(Object.keys(response?.data ?? {}).sort()).toEqual([
+          'blocks',
+          'numberingIncomplete',
+          'truncated',
+        ]);
+        expect(JSON.stringify(response?.diagnostic)).not.toContain('linked-styles');
+        expect(JSON.stringify(response?.diagnostic)).not.toContain('Styled clause');
+        expect(JSON.stringify(response?.diagnostic)).not.toContain('Error');
+
+        expect(await parseDocxBufferInWorker(archive, { fork: inProcessFork })).toEqual(
+          expectedData,
+        );
+        expect(warn.mock.calls).toEqual([
+          ['docx preview failed', { stage: 'inflate', code: 'Z_DATA_ERROR' }],
+        ]);
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain('linked-styles.xml');
+        expect(logged).not.toContain('Styled clause');
+
+        now.mockReturnValue(6_059_999);
+        await parseDocxBufferInWorker(archive, { fork: inProcessFork });
+        expect(warn).toHaveBeenCalledTimes(1);
+        now.mockReturnValue(6_060_000);
+        await parseDocxBufferInWorker(archive, { fork: inProcessFork });
+        expect(warn).toHaveBeenCalledTimes(2);
+      } finally {
+        now.mockRestore();
+        _testHooks.resetInflateDiagnosticThrottle();
+      }
+    });
+
+    it('reports linked numbering and relationship-part inflate diagnostics on success', async () => {
+      warn.mockClear();
+      _testHooks.resetInflateDiagnosticThrottle();
+      const corrupt = {
+        compressed: Buffer.from([0xff, 0xff, 0xff, 0xff]),
+        declaredUncompressed: 64,
+      };
+      const numberingArchive = buildZipWithRawDeflatedEntry(
+        {
+          'word/_rels/document.xml.rels': relationshipPart(
+            relationship('rIdNumbering', numberingRelationshipType, 'linked-numbering.xml'),
+          ),
+          'word/styles.xml': stylesPart('1'),
+          'word/document.xml': styledDirectDocument(),
+        },
+        { name: 'word/linked-numbering.xml', ...corrupt },
+      );
+      expect(
+        await respondToDocxPreviewRequest({ id: 32, archive: new Uint8Array(numberingArchive) }),
+      ).toEqual({
+        id: 32,
+        data: {
+          blocks: [
+            { kind: 'listItem', ordered: false, level: 0, text: 'Styled clause' },
+            { kind: 'listItem', ordered: false, level: 0, text: 'Direct clause' },
+          ],
+          truncated: false,
+          numberingIncomplete: true,
+        },
+        diagnostic: { stage: 'inflate', code: 'Z_DATA_ERROR' },
+      });
+
+      _testHooks.resetInflateDiagnosticThrottle();
+      const relsArchive = buildZipWithRawDeflatedEntry(
+        {
+          'word/styles.xml': stylesPart('1'),
+          'word/numbering.xml': numberingPart('1', 1),
+          'word/document.xml': styledDirectDocument(),
+        },
+        { name: 'word/_rels/document.xml.rels', ...corrupt },
+      );
+      expect(
+        await respondToDocxPreviewRequest({ id: 33, archive: new Uint8Array(relsArchive) }),
+      ).toEqual({
+        id: 33,
+        data: {
+          blocks: [
+            { kind: 'paragraph', text: 'Styled clause' },
+            { kind: 'listItem', ordered: false, level: 0, text: 'Direct clause' },
+          ],
+          truncated: false,
+          numberingIncomplete: true,
+        },
+        diagnostic: { stage: 'inflate', code: 'Z_DATA_ERROR' },
+      });
+      await parseDocxBufferInWorker(relsArchive, { fork: inProcessFork });
+      expect(warn.mock.calls).toEqual([
+        ['docx preview failed', { stage: 'inflate', code: 'Z_DATA_ERROR' }],
+      ]);
+      _testHooks.resetInflateDiagnosticThrottle();
+    });
+
+    it('sanitizes success diagnostics at the worker boundary and stays quiet on success', async () => {
+      warn.mockClear();
+      _testHooks.resetInflateDiagnosticThrottle();
+      const normal = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStyles', stylesRelationshipType, 'styles.xml'),
+          relationship('rIdNumbering', numberingRelationshipType, 'numbering.xml'),
+        ),
+        'word/styles.xml': stylesPart('1'),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBufferInWorker(normal, { fork: inProcessFork })).toEqual({
+        blocks: [
+          { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+        ],
+        truncated: false,
+      });
+      expect(warn).not.toHaveBeenCalled();
+
+      const child = new FakeChild(false);
+      const pending = parseDocxBufferInWorker(new Uint8Array(normal), {
+        fork: () => asChild(child),
+      });
+      await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+      const posted = child.posted[0] as { id: number };
+      child.emit('message', {
+        id: posted.id,
+        data: {
+          blocks: [{ kind: 'paragraph', text: 'Visible body' }],
+          truncated: false,
+          numberingIncomplete: true,
+        },
+        diagnostic: {
+          stage: 'inflate',
+          code: 'private-code',
+          path: ABS,
+          message: 'Visible body error',
+          extra: 'private-extra',
+        },
+      });
+      expect(await pending).toEqual({
+        blocks: [{ kind: 'paragraph', text: 'Visible body' }],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+      expect(warn.mock.calls).toEqual([
+        ['docx preview failed', { stage: 'inflate', code: 'UNKNOWN' }],
+      ]);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('private-code');
+      expect(logged).not.toContain('report.docx');
+      expect(logged).not.toContain('Visible body');
+      expect(logged).not.toContain('private-extra');
+    });
+
+    describe('package main document relationships', () => {
+      const packageOfficeDocumentType =
+        'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
+      const strictPackageOfficeDocumentType =
+        'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument';
+
+      it('resolves a package-root main document and its derived metadata relationships', async () => {
+        const buffer = await buildZip({
+          '_rels/.rels': relationshipPart(
+            relationship('rIdMain', packageOfficeDocumentType, 'document.xml'),
+          ),
+          '_rels/document.xml.rels': relationshipPart(
+            relationship('rIdStyles', stylesRelationshipType, 'meta/root-styles.xml'),
+            relationship('rIdNumbering', numberingRelationshipType, 'root-numbering.xml'),
+          ),
+          'document.xml': styledDirectDocument(),
+          'meta/root-styles.xml': stylesPart('1'),
+          'root-numbering.xml': numberingPart('1', 1),
+          'word/_rels/document.xml.rels': relationshipPart(
+            relationship('rIdStyles', stylesRelationshipType, 'decoy-styles.xml'),
+          ),
+          'word/document.xml': `<w:document xmlns:w="${wordNamespace}"><w:body><w:p><w:r><w:t>Decoy</w:t></w:r></w:p></w:body></w:document>`,
+          'word/decoy-styles.xml': stylesPart('1'),
+          'word/styles.xml': stylesPart('1'),
+          'word/numbering.xml': numberingPart('1', 1),
+        });
+        expect(await parseDocxBuffer(buffer)).toEqual({
+          blocks: [
+            { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+            { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+          ],
+          truncated: false,
+        });
+      });
+
+      it('resolves renamed and subdirectory main documents with strict relationships', async () => {
+        const buffer = await buildZip({
+          '_rels/.rels': `<pr:Relationships xmlns:pr="${relationshipsNamespace}"><pr:Relationship Id="rIdMain" Type="${strictPackageOfficeDocumentType}" Target="/word/deep/main.xml" TargetMode="Internal"/><pr:Relationship Id="rIdLink" Type="http://example.invalid/type" Target="https://example.invalid/x" TargetMode="External"/></pr:Relationships>`,
+          'word/deep/main.xml': styledDirectDocument(strictWordNamespace),
+          'word/deep/_rels/main.xml.rels': relationshipPart(
+            relationship('rIdStyles', strictStylesRelationshipType, '../meta/strict-styles.xml'),
+            relationship(
+              'rIdNumbering',
+              strictNumberingRelationshipType,
+              '/shared/strict-numbering.xml',
+            ),
+          ),
+          'word/meta/strict-styles.xml': stylesPart('1', strictWordNamespace),
+          'shared/strict-numbering.xml': numberingPart('1', 1, strictWordNamespace),
+          'word/document.xml': `<w:document xmlns:w="${wordNamespace}"><w:body><w:p><w:r><w:t>Decoy</w:t></w:r></w:p></w:body></w:document>`,
+          'word/styles.xml': stylesPart('1'),
+          'word/numbering.xml': numberingPart('1', 1),
+        });
+        expect(await parseDocxBuffer(buffer)).toEqual({
+          blocks: [
+            { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+            { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+          ],
+          truncated: false,
+        });
+      });
+
+      it('keeps default compatibility and accepts a normal package officeDocument relationship', async () => {
+        const expected = {
+          blocks: [
+            { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+            { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+          ],
+          truncated: false,
+        };
+        const withoutPackageRelationships = await buildZip({
+          'word/styles.xml': stylesPart('1'),
+          'word/numbering.xml': numberingPart('1', 1),
+          'word/document.xml': styledDirectDocument(),
+        });
+        const normalPackageRelationships = await buildZip({
+          '_rels/.rels': relationshipPart(
+            relationship('rIdMain', packageOfficeDocumentType, 'word/document.xml'),
+            relationship(
+              'rIdLink',
+              'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',
+              'https://example.invalid/link',
+              'External',
+            ),
+          ),
+          'word/_rels/document.xml.rels': relationshipPart(
+            relationship('rIdStyles', stylesRelationshipType, 'styles.xml'),
+            relationship('rIdNumbering', numberingRelationshipType, 'numbering.xml'),
+          ),
+          'word/styles.xml': stylesPart('1'),
+          'word/numbering.xml': numberingPart('1', 1),
+          'word/document.xml': styledDirectDocument(),
+        });
+        expect(await parseDocxBuffer(withoutPackageRelationships)).toEqual(expected);
+        expect(await parseDocxBuffer(normalPackageRelationships)).toEqual(expected);
+      });
+
+      it('rejects invalid package main-document relationships with controlled errors', async () => {
+        const packageRelationship = (target: string, targetMode?: string) =>
+          relationshipPart(
+            relationship('rIdMain', packageOfficeDocumentType, target, targetMode),
+          );
+        const wrongRoot = await buildZip({
+          '_rels/.rels': packageRelationship('main.xml'),
+          'main.xml': `<w:settings xmlns:w="${wordNamespace}"><w:document><w:body><w:p><w:r><w:t>Hidden</w:t></w:r></w:p></w:body></w:document></w:settings>`,
+          'word/document.xml': styledDirectDocument(),
+        });
+        expect(await codeOf(parseDocxBuffer(wrongRoot))).toBe('INVALID_PARAMS');
+
+        const foreignNamespace = await buildZip({
+          '_rels/.rels': packageRelationship('main.xml'),
+          'main.xml': '<x:document xmlns:x="urn:not-word"><x:body><x:p><x:r><x:t>Hidden</x:t></x:r></x:p></x:body></x:document>',
+          'word/document.xml': styledDirectDocument(),
+        });
+        expect(await codeOf(parseDocxBuffer(foreignNamespace))).toBe('INVALID_PARAMS');
+
+        const duplicateRelationship = await buildZip({
+          '_rels/.rels': relationshipPart(
+            relationship('rIdA', packageOfficeDocumentType, 'document.xml'),
+            relationship('rIdB', packageOfficeDocumentType, 'document.xml'),
+          ),
+          'document.xml': styledDirectDocument(),
+        });
+        expect(await codeOf(parseDocxBuffer(duplicateRelationship))).toBe('INVALID_PARAMS');
+
+        const external = await buildZip({
+          '_rels/.rels': packageRelationship('main.xml', 'External'),
+          'main.xml': styledDirectDocument(),
+        });
+        expect(await codeOf(parseDocxBuffer(external))).toBe('INVALID_PARAMS');
+
+        const missing = await buildZip({
+          '_rels/.rels': packageRelationship('missing.xml'),
+          'word/document.xml': styledDirectDocument(),
+        });
+        expect(await codeOf(parseDocxBuffer(missing))).toBe('INVALID_PARAMS');
+
+        const wrongPackageNamespace = await buildZip({
+          '_rels/.rels': `<Relationships xmlns="urn:not-opc"><Relationship Id="rIdMain" Type="${packageOfficeDocumentType}" Target="document.xml"/></Relationships>`,
+          'document.xml': styledDirectDocument(),
+          'word/document.xml': styledDirectDocument(),
+        });
+        expect(await codeOf(parseDocxBuffer(wrongPackageNamespace))).toBe('INVALID_PARAMS');
+
+        const duplicateEntry = buildZipWithRawDeflatedEntry(
+          {
+            '_rels/.rels': packageRelationship('word/document.xml'),
+            'word/document.xml': styledDirectDocument(),
+          },
+          {
+            name: 'word/document.xml',
+            compressed: deflateRawSync(Buffer.from(styledDirectDocument())),
+            declaredUncompressed: Buffer.byteLength(styledDirectDocument()),
+          },
+        );
+        expect(await codeOf(parseDocxBuffer(duplicateEntry))).toBe('INVALID_PARAMS');
+
+        const oversizedMain = buildZipWithRawDeflatedEntry(
+          { '_rels/.rels': packageRelationship('document.xml') },
+          {
+            name: 'document.xml',
+            compressed: deflateRawSync(Buffer.from('<w:document><w:body/></w:document>')),
+            declaredUncompressed: 16 * 1024 * 1024 + 1,
+          },
+        );
+        expect(await codeOf(parseDocxBuffer(oversizedMain))).toBe('PRECONDITION_FAILED');
       });
     });
   });
