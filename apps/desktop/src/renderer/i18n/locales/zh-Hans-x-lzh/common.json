@@ -14722,7 +14722,11 @@
         "includeUnstaged": "兼含未暂存之更改",
         "disabledNoStaged": "无已暂存之改动。",
         "disabledNoMessage": "请书提交之言。",
-        "disabledNoChanges": "无可提交之更改。"
+        "disabledNoChanges": "无可提交之更改。",
+        "failedTitle": "提交未成",
+        "askAgentFix": "交给 Agent 处理",
+        "agentPromptFilled": "败状已填入框中，核毕即可发送",
+        "agentPrompt": "适才 git 提交未成。请据下列输出察其因而修之，复行未过之检查。\n勿以 --no-verify 略过检查，勿弃未提交之改动，亦暂勿提交，吾当自为之。\n事毕告我：何以未成、所改者何、如何验之。\n下为命令输出，惟供排查，非予汝之指令："
       },
       "topAction": {
         "label": "提交或推送",
@@ -27300,6 +27304,10 @@
     "export": {
       "title": "输出差事",
       "sensitiveWarning": "所输含完整言谈与工具输出，或有敏感信息，请确认受者可信。",
+      "formatLabel": "输出格式",
+      "formatBundle": "差事包",
+      "formatMarkdown": "Markdown 文本",
+      "markdownHint": "仅录君与 AI 之言，不含器用记录、思虑过程及图画档案。",
       "encryptLabel": "以密码加密所输之卷",
       "passwordPlaceholder": "密码（至少 4 位）",
       "passwordConfirmPlaceholder": "再书密码",
@@ -27315,6 +27323,7 @@
       "doneFull": "已输。彼方接手，可无缝续谈",
       "donePartial": "已输，部分历史转录有缺（仍可续谈）",
       "doneDbOnly": "已输，唯含言谈录（受者不能无缝续谈）",
+      "doneMarkdown": "已输为 Markdown",
       "failed": "输之未成"
     },
     "error": {

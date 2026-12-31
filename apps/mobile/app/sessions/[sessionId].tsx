@@ -8081,6 +8081,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     messageKey: message.richStateKey ?? message.clientId,
   }), [auth.user?.id, chatFilePathOrigin]);
   const shareImages = useConversationShareImages(selectedShareMessages, resolveRemoteMedia, {
+    contentWidth: conversationShareWidth,
     snapshotRichValues: snapshotShareRichValues,
     workdir: currentSession?.workingDir ?? undefined,
     remoteHostId: currentSession?.remoteHostId ?? undefined,
@@ -16656,7 +16657,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           colors={conversationShareColors}
           messages={shareImages.messages}
           ref={conversationShareSvgRef}
-          width={conversationShareWidth}
+          width={shareImages.contentWidth ?? conversationShareWidth}
         />
         </RenderDiagnosticBoundary>
       ) : null}
