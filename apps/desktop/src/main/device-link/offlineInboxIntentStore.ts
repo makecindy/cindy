@@ -11,7 +11,6 @@ import {
   type OfflineInboxIntent,
 } from '@cindy/maker-shared/offline-inbox-intent';
 import { ownerScopedUserDataPath } from '../appSessionState';
-import { ghostUninstallStorageErrorCode } from '../cindy-brain/ghostUninstallDataCore.js';
 import { createLogger, maskPath } from '../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
 import { describeErrorChain } from '../utils/errorChain.js';
@@ -23,6 +22,10 @@ const MAX_STORE_BYTES = 256 * 1024;
 const MAX_CORRUPT_BACKUPS = 3;
 const MAX_TRACKED_FAILURE_PATHS = 64;
 const CORRUPT_BACKUP_COLLISION_CODE = 'CORRUPT_BACKUP_NAME_COLLISION';
+const FILE_ERROR_CODES = new Set([
+  'EACCES', 'EBUSY', 'EEXIST', 'EIO', 'EISDIR', 'ELOOP', 'EMFILE', 'ENAMETOOLONG',
+  'ENFILE', 'ENOENT', 'ENOSPC', 'ENOTDIR', 'EPERM', 'EROFS',
+]);
 const BUSINESS_ERROR_CODES = new Set(['ATOMIC_BACKUP_UNRECOVERABLE', CORRUPT_BACKUP_COLLISION_CODE]);
 let corruptBackupSerial = 0;
 
@@ -39,11 +42,11 @@ function diagnosticCodeFor(error: unknown): string {
   const errnoError = error as NodeJS.ErrnoException | null;
   const code = errnoError?.code;
   if (typeof code === 'string') {
-    if (BUSINESS_ERROR_CODES.has(code)) return code;
-    return ghostUninstallStorageErrorCode(error);
+    if (BUSINESS_ERROR_CODES.has(code) || FILE_ERROR_CODES.has(code)) return code;
+    return 'UNKNOWN';
   }
   const systemCode = getSystemErrorMap().get(errnoError?.errno ?? 0)?.[0];
-  return systemCode ? ghostUninstallStorageErrorCode({ code: systemCode }) : 'UNKNOWN';
+  return systemCode && FILE_ERROR_CODES.has(systemCode) ? systemCode : 'UNKNOWN';
 }
 
 function markFailurePath(paths: Set<string>, filePath: string): boolean {
@@ -81,6 +84,8 @@ export function createOfflineInboxIntentStore(
   const failedReadPaths = new Set<string>();
   const failedBackupPaths = new Set<string>();
   const failedWritePaths = new Set<string>();
+  const failedPrunePaths = new Set<string>();
+  const failedScanPaths = new Set<string>();
 
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
     const next = chain.then(task, task);
@@ -122,30 +127,41 @@ export function createOfflineInboxIntentStore(
     return `${path.basename(filePath)}.corrupt-`;
   }
 
-  function listCorruptBackups(filePath: string): string[] {
+  function listCorruptBackups(filePath: string): string[] | null {
     const dir = path.dirname(filePath);
     const prefix = corruptBackupPrefix(filePath);
     try {
-      return fs.readdirSync(dir, { withFileTypes: true })
+      const backups = fs.readdirSync(dir, { withFileTypes: true })
         .filter((entry) => entry.isFile() && entry.name.startsWith(prefix))
         .map((entry) => path.join(dir, entry.name))
         .sort();
+      if (failedScanPaths.delete(dir)) log.info('offline inbox intent backup scan recovered');
+      return backups;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        log.warn(`offline inbox intent backup scan failed path=${maskPath(dir)}`);
+        if (markFailurePath(failedScanPaths, dir)) {
+          log.warn(`offline inbox intent backup scan failed code=${diagnosticCodeFor(error)} path=${maskPath(dir)}`);
+        }
       }
-      return [];
+      return null;
     }
   }
 
   function pruneCorruptBackups(filePath: string): void {
     const backups = listCorruptBackups(filePath);
+    if (!backups) return;
+    let failure: { target: string; error: unknown } | null = null;
     for (const target of backups.slice(0, Math.max(0, backups.length - MAX_CORRUPT_BACKUPS))) {
       try {
         fs.rmSync(target, { force: true });
-      } catch {
-        log.warn(`offline inbox intent backup cleanup failed path=${maskPath(target)}`);
+      } catch (error) {
+        failure ??= { target, error };
       }
+    }
+    if (!failure) {
+      if (failedPrunePaths.delete(filePath)) log.info('offline inbox intent backup cleanup recovered');
+    } else if (markFailurePath(failedPrunePaths, filePath)) {
+      log.warn(`offline inbox intent backup cleanup failed code=${diagnosticCodeFor(failure.error)} path=${maskPath(failure.target)}`);
     }
   }
 
@@ -161,7 +177,8 @@ export function createOfflineInboxIntentStore(
         if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') continue;
         try {
           fs.rmSync(backupPath, { force: true });
-        } catch {
+        } catch (cleanupError) {
+          void cleanupError;
         }
         throw error;
       }
@@ -282,14 +299,14 @@ export function createOfflineInboxIntentStore(
           }
         } catch (error) {
           if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-            log.warn(`offline inbox intent cleanup scan failed path=${maskPath(dir)}`);
+            log.warn(`offline inbox intent cleanup scan failed code=${diagnosticCodeFor(error)} path=${maskPath(dir)}`);
           }
         }
         await Promise.all(targets.map(async (target) => {
           try {
             await fsp.rm(target, { force: true });
-          } catch {
-            log.warn(`offline inbox intent cleanup failed path=${maskPath(target)}`);
+          } catch (error) {
+            log.warn(`offline inbox intent cleanup failed code=${diagnosticCodeFor(error)} path=${maskPath(target)}`);
           }
         }));
       });

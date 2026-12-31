@@ -178,6 +178,14 @@ describe('createOfflineInboxIntentStore', () => {
     return fs.readdirSync(dir).filter((name) => name.startsWith('offline-inbox-intents.json.corrupt-'));
   }
 
+  async function seedCorruptStoreWithBackups(dir: string, filePath: string) {
+    await fsp.mkdir(dir, { recursive: true });
+    for (let index = 0; index < 4; index += 1) {
+      await fsp.writeFile(`${filePath}.corrupt-000${index}.bak`, `old-${index}`);
+    }
+    await fsp.writeFile(filePath, '{broken');
+  }
+
   function makeOversizeStore(deviceId: string, count = MAX_OFFLINE_INBOX_INTENTS) {
     const cjk = '字'.repeat(200);
     const intents = Array.from({ length: count }, (_, index) => ({
@@ -639,26 +647,291 @@ describe('createOfflineInboxIntentStore', () => {
     expect(await fsp.readFile(fileB, 'utf8')).toContain('dev-b');
   });
 
-  it('logs redacted cleanup failures without rejecting clearAll', async () => {
+  it('logs redacted cleanup failures with a controlled code without rejecting clearAll', async () => {
     const { dir, filePath, store } = makeStore('cleanup-failure');
     await fsp.mkdir(dir, { recursive: true });
     const target = `${filePath}.corrupt-1.bak`;
     await fsp.writeFile(target, 'keep');
     const originalRm = fsp.rm.bind(fsp);
-    const rm = vi.spyOn(fsp, 'rm').mockImplementation(async (file) => {
-      if (String(file) === target) throw new Error(`EPERM ${target}`);
-      return originalRm(file as string);
+    const rm = vi.spyOn(fsp, 'rm').mockImplementation(async (file, options) => {
+      if (String(file) === target) {
+        throw Object.assign(new Error(`EPERM ${target} secret-account secret-inbox`), { code: 'EPERM' });
+      }
+      return originalRm(file as string, options);
     });
     warn.mockClear();
+    info.mockClear();
     try {
       await expect(store.clearAll()).resolves.toBeUndefined();
       expect(fs.existsSync(target)).toBe(true);
-      expect(warn).toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `offline inbox intent cleanup failed code=EPERM path=...${path.sep}cleanup-failure${path.sep}${path.basename(target)}`,
+      );
       const message = String(warn.mock.calls.at(-1)?.[0] ?? '');
-      expect(message).toContain('cleanup failed');
       expect(message).not.toContain(tmpDir);
+      expect(message).not.toContain('secret-account');
+      expect(message).not.toContain('secret-inbox');
+      expect(info).not.toHaveBeenCalled();
     } finally {
       rm.mockRestore();
+    }
+  });
+
+  it('logs controlled codes for clearAll scan failures without rejecting', async () => {
+    const { dir, store } = makeStore('cleanup-scan-failure');
+    await fsp.mkdir(dir, { recursive: true });
+    const readdir = vi.spyOn(fsp, 'readdir').mockImplementation(async () => {
+      throw Object.assign(new Error(`EACCES ${dir} secret-account secret-inbox`), { code: 'EACCES' });
+    });
+    warn.mockClear();
+    info.mockClear();
+    try {
+      await expect(store.clearAll()).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `offline inbox intent cleanup scan failed code=EACCES path=...${path.sep}${path.basename(tmpDir)}${path.sep}cleanup-scan-failure`,
+      );
+      const message = String(warn.mock.calls.at(-1)?.[0] ?? '');
+      expect(message).not.toContain(tmpDir);
+      expect(message).not.toContain('secret-account');
+      expect(message).not.toContain('secret-inbox');
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
+  it('logs controlled codes for corrupt backup scan failures without leaking raw errors', async () => {
+    const { dir, filePath, store } = makeStore('backup-scan-failure');
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(filePath, '{broken');
+    const readdir = vi.spyOn(fs, 'readdirSync').mockImplementation(() => {
+      throw Object.assign(new Error(`EACCES ${dir} secret-account secret-inbox`), { code: 'EACCES' });
+    });
+    warn.mockClear();
+    info.mockClear();
+    try {
+      expect(await store.upsert(makeIntent())).toHaveLength(1);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `offline inbox intent backup scan failed code=EACCES path=...${path.sep}${path.basename(tmpDir)}${path.sep}backup-scan-failure`,
+      );
+      const message = String(warn.mock.calls.at(-1)?.[0] ?? '');
+      expect(message).not.toContain(tmpDir);
+      expect(message).not.toContain('secret-account');
+      expect(message).not.toContain('secret-inbox');
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
+  it('throttles corrupt backup scan failures and records recovery before a new failure', async () => {
+    const { dir, filePath, store } = makeStore('backup-scan-throttle');
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(filePath, '{broken');
+    warn.mockClear();
+    info.mockClear();
+    let readdir = vi.spyOn(fs, 'readdirSync').mockImplementation(() => {
+      throw Object.assign(new Error(`EACCES ${dir} secret-account`), { code: 'EACCES' });
+    });
+    try {
+      await store.upsert(makeIntent('dev-1', 'sess-1'));
+      await fsp.writeFile(filePath, '{broken-again');
+      await store.upsert(makeIntent('dev-2', 'sess-2'));
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `offline inbox intent backup scan failed code=EACCES path=...${path.sep}${path.basename(tmpDir)}${path.sep}backup-scan-throttle`,
+      );
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      readdir.mockRestore();
+    }
+    await fsp.writeFile(filePath, '{broken-recovered');
+    await store.upsert(makeIntent('dev-3', 'sess-3'));
+    expect(info).toHaveBeenCalledExactlyOnceWith('offline inbox intent backup scan recovered');
+    expect(warn).toHaveBeenCalledTimes(1);
+    readdir = vi.spyOn(fs, 'readdirSync').mockImplementation(() => {
+      throw Object.assign(new Error(`EBUSY ${dir} secret-account`), { code: 'EBUSY' });
+    });
+    try {
+      await fsp.writeFile(filePath, '{broken-after-recovery');
+      await store.upsert(makeIntent('dev-4', 'sess-4'));
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls.at(-1)?.[0]).toBe(
+        `offline inbox intent backup scan failed code=EBUSY path=...${path.sep}${path.basename(tmpDir)}${path.sep}backup-scan-throttle`,
+      );
+      expect(info).toHaveBeenCalledTimes(1);
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
+  it('logs controlled codes for prune cleanup failures, throttles repeats, and records recovery', async () => {
+    const { dir, filePath, store } = makeStore('prune-cleanup-log');
+    await seedCorruptStoreWithBackups(dir, filePath);
+    const oldest = `${filePath}.corrupt-0000.bak`;
+    const second = `${filePath}.corrupt-0001.bak`;
+    let failPath: string | null = oldest;
+    let failCode = 'EPERM';
+    const originalRmSync = fs.rmSync.bind(fs);
+    const rmSync = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      if (failPath !== null && String(file) === failPath) {
+        throw Object.assign(new Error(`cleanup failed ${filePath} secret-account secret-inbox`), { code: failCode });
+      }
+      return originalRmSync(file as fs.PathLike, options);
+    });
+    warn.mockClear();
+    info.mockClear();
+    try {
+      await store.upsert(makeIntent('dev-1', 'sess-1'));
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `offline inbox intent backup cleanup failed code=EPERM path=...${path.sep}prune-cleanup-log${path.sep}${path.basename(oldest)}`,
+      );
+      expect(fs.existsSync(oldest)).toBe(true);
+      expect(fs.existsSync(second)).toBe(false);
+      expect(info).not.toHaveBeenCalled();
+      const logged = warn.mock.calls.flat().map(String).join('\n');
+      expect(logged).not.toContain(tmpDir);
+      expect(logged).not.toContain('secret-account');
+      expect(logged).not.toContain('secret-inbox');
+
+      failCode = 'EACCES';
+      await fsp.writeFile(filePath, '{broken-again');
+      await store.upsert(makeIntent('dev-2', 'sess-2'));
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(info).not.toHaveBeenCalled();
+
+      failPath = null;
+      await fsp.writeFile(filePath, '{broken-recovered');
+      await store.upsert(makeIntent('dev-3', 'sess-3'));
+      expect(info).toHaveBeenCalledExactlyOnceWith('offline inbox intent backup cleanup recovered');
+      expect(fs.existsSync(oldest)).toBe(false);
+
+      const nextOldest = path.join(dir, corruptBackups(dir).sort()[0]!);
+      failPath = nextOldest;
+      failCode = 'EACCES';
+      await fsp.writeFile(filePath, '{broken-after-recovery');
+      await store.upsert(makeIntent('dev-4', 'sess-4'));
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls.at(-1)?.[0]).toBe(
+        `offline inbox intent backup cleanup failed code=EACCES path=...${path.sep}prune-cleanup-log${path.sep}${path.basename(nextOldest)}`,
+      );
+      expect(info).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync.mockRestore();
+    }
+  });
+
+  it('throttles prune cleanup per store file and only logs recovery after every excess backup is deleted', async () => {
+    const { dir, filePath, store } = makeStore('prune-per-file');
+    await seedCorruptStoreWithBackups(dir, filePath);
+    const oldest = `${filePath}.corrupt-0000.bak`;
+    const second = `${filePath}.corrupt-0001.bak`;
+    let failPaths = new Set([oldest, second]);
+    let failCode = 'EPERM';
+    const originalRmSync = fs.rmSync.bind(fs);
+    const rmSync = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      if (failPaths.has(String(file))) {
+        throw Object.assign(new Error(`cleanup failed ${filePath} secret-account secret-inbox`), { code: failCode });
+      }
+      return originalRmSync(file as fs.PathLike, options);
+    });
+    warn.mockClear();
+    info.mockClear();
+    try {
+      await store.upsert(makeIntent('dev-1', 'sess-1'));
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `offline inbox intent backup cleanup failed code=EPERM path=...${path.sep}prune-per-file${path.sep}${path.basename(oldest)}`,
+      );
+      expect(fs.existsSync(oldest)).toBe(true);
+      expect(fs.existsSync(second)).toBe(true);
+      expect(info).not.toHaveBeenCalled();
+
+      failPaths = new Set([second]);
+      failCode = 'EACCES';
+      await fsp.writeFile(filePath, '{broken-partial');
+      await store.upsert(makeIntent('dev-2', 'sess-2'));
+      expect(fs.existsSync(oldest)).toBe(false);
+      expect(fs.existsSync(second)).toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(info).not.toHaveBeenCalled();
+
+      failPaths = new Set();
+      await fsp.writeFile(filePath, '{broken-all-deleted');
+      await store.upsert(makeIntent('dev-3', 'sess-3'));
+      expect(fs.existsSync(second)).toBe(false);
+      expect(info).toHaveBeenCalledExactlyOnceWith('offline inbox intent backup cleanup recovered');
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      const nextOldest = path.join(dir, corruptBackups(dir).sort()[0]!);
+      failPaths = new Set([nextOldest]);
+      failCode = 'EACCES';
+      await fsp.writeFile(filePath, '{broken-again');
+      await store.upsert(makeIntent('dev-4', 'sess-4'));
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls.at(-1)?.[0]).toBe(
+        `offline inbox intent backup cleanup failed code=EACCES path=...${path.sep}prune-per-file${path.sep}${path.basename(nextOldest)}`,
+      );
+      expect(info).toHaveBeenCalledTimes(1);
+
+      failPaths = new Set();
+      const readdir = vi.spyOn(fs, 'readdirSync').mockImplementation(() => {
+        throw Object.assign(new Error(`EACCES ${dir} secret-account`), { code: 'EACCES' });
+      });
+      try {
+        await fsp.writeFile(filePath, '{broken-scan-fails');
+        await store.upsert(makeIntent('dev-5', 'sess-5'));
+        expect(warn).toHaveBeenCalledTimes(3);
+        expect(warn.mock.calls.at(-1)?.[0]).toBe(
+          `offline inbox intent backup scan failed code=EACCES path=...${path.sep}${path.basename(tmpDir)}${path.sep}prune-per-file`,
+        );
+        expect(info).toHaveBeenCalledTimes(1);
+        const logged = warn.mock.calls.flat().map(String).join('\n');
+        expect(logged).not.toContain(tmpDir);
+        expect(logged).not.toContain('secret-account');
+        expect(logged).not.toContain('secret-inbox');
+      } finally {
+        readdir.mockRestore();
+      }
+    } finally {
+      rmSync.mockRestore();
+    }
+  });
+
+  it('evicts the oldest tracked prune failure path once the bound is exceeded', async () => {
+    const dirs = Array.from({ length: 65 }, (_, index) => path.join(tmpDir, `prune-bound-${index}`));
+    const paths = dirs.map((dir) => path.join(dir, 'offline-inbox-intents.json'));
+    const oldestPaths = new Set(paths.map((filePath) => `${filePath}.corrupt-0000.bak`));
+    await Promise.all(dirs.map(async (dir, index) => {
+      await seedCorruptStoreWithBackups(dir, paths[index]!);
+    }));
+    let current = paths[0]!;
+    const store = createOfflineInboxIntentStore(() => current);
+    const originalRmSync = fs.rmSync.bind(fs);
+    const rmSync = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      if (oldestPaths.has(String(file))) {
+        throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+      }
+      return originalRmSync(file as fs.PathLike, options);
+    });
+    warn.mockClear();
+    info.mockClear();
+    try {
+      for (const filePath of paths) {
+        current = filePath;
+        await fsp.writeFile(filePath, '{broken');
+        await expect(store.upsert(makeIntent())).resolves.toHaveLength(1);
+      }
+      expect(warn).toHaveBeenCalledTimes(65);
+      current = paths[0]!;
+      await fsp.writeFile(current, '{broken');
+      await expect(store.upsert(makeIntent())).resolves.toHaveLength(1);
+      expect(warn).toHaveBeenCalledTimes(66);
+      current = paths[2]!;
+      await fsp.writeFile(current, '{broken');
+      await expect(store.upsert(makeIntent())).resolves.toHaveLength(1);
+      expect(warn).toHaveBeenCalledTimes(66);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      rmSync.mockRestore();
     }
   });
 });
