@@ -7354,7 +7354,7 @@
       "presets": {
         "full": "Velocidade máxima",
         "balanced": "Automático",
-        "background": "Segundo plano"
+        "background": "Baixo impacto"
       },
       "presetHints": {
         "full": "Sem limites. Os Agents usam a máquina em velocidade máxima; ao voltar de outro perfil, os Agents já em execução só recuperam totalmente o desempenho após serem reiniciados.",
@@ -7376,7 +7376,7 @@
       "delegationDepth": "Limite de profundidade de delegação",
       "delegationDepthHint": "Número máximo de delegações aninhadas de tarefas ao longo da cadeia de origem. Padrão 4; 0 desativa a verificação de profundidade (os limites de concorrência e frequência continuam valendo). As alterações entram em vigor imediatamente.",
       "powerSaving": "Economizar energia quando ela estiver baixa",
-      "powerSavingHint": "No Mac, quando a bateria cai para 20%, continua descarregando na tomada ou o Modo Pouca Energia está ativado, no máximo 2 comandos pesados são executados ao mesmo tempo e os Agents passam para prioridade de segundo plano. Seus ajustes não mudam e voltam a valer quando a energia se recupera.",
+      "powerSavingHint": "No Mac, quando a bateria cai para 20%, continua descarregando na tomada ou o Modo Pouca Energia está ativado, no máximo 2 comandos pesados são executados ao mesmo tempo e os Agents passam para a prioridade mínima. Seus ajustes não mudam e voltam a valer quando a energia se recupera.",
       "powerNotice": {
         "lowBattery": "A bateria está fraca. Os Agents estão mais lentos para economizar energia.",
         "losingCharge": "A bateria está descarregando na tomada. Os Agents estão mais lentos para economizar energia.",

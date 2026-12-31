@@ -7274,7 +7274,7 @@
       "presets": {
         "full": "Full Speed",
         "balanced": "Auto",
-        "background": "Background"
+        "background": "Low Impact"
       },
       "presetHints": {
         "full": "No limits. Agents use the machine at full speed; when switching back from another profile, Agents already running only fully recover after they restart.",
@@ -7296,7 +7296,7 @@
       "delegationDepth": "Delegation Depth Limit",
       "delegationDepthHint": "Maximum number of nested Session delegations along the source chain. Defaults to 4; set 0 to disable the depth check (concurrency and rate limits still apply). Changes take effect immediately.",
       "powerSaving": "Save power when it runs short",
-      "powerSavingHint": "On a Mac, when the battery drops to 20%, keeps draining while plugged in, or Low Power Mode is on, at most 2 heavy commands run at once and Agents move to background priority. Your settings stay as they are and take effect again once power recovers.",
+      "powerSavingHint": "On a Mac, when the battery drops to 20%, keeps draining while plugged in, or Low Power Mode is on, at most 2 heavy commands run at once and Agents drop to the lowest priority. Your settings stay as they are and take effect again once power recovers.",
       "powerNotice": {
         "lowBattery": "Battery is low. Agents are running slower to save power.",
         "losingCharge": "The battery is draining while plugged in. Agents are running slower to save power.",

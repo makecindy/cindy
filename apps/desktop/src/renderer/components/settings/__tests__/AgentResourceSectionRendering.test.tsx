@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { toast } from '@/lib/toast';
@@ -127,6 +127,17 @@ describe('AgentResourceSection', () => {
     await waitFor(() => expect(balanced.getAttribute('aria-disabled') ?? 'false').toBe('false'));
     fireEvent.click(balanced);
     await waitFor(() => expect(api.settingsSet).toHaveBeenCalledWith('maxConcurrentCommands', 23));
+  });
+
+  it('lists auto first, ahead of the two fixed presets', async () => {
+    installElectronApi(DEFAULT_WIRE);
+    render(<AgentResourceSection />);
+    const presets = await screen.findByRole('radiogroup', { name: 'settings.agentResource.preset' });
+    expect(within(presets).getAllByRole('radio').map((option) => option.textContent)).toEqual([
+      'settings.agentResource.presets.balanced',
+      'settings.agentResource.presets.full',
+      'settings.agentResource.presets.background',
+    ]);
   });
 
   it('offers power saving only on a Mac and leaves the preset alone when it is switched off', async () => {

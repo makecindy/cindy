@@ -7354,7 +7354,7 @@
       "presets": {
         "full": "Pleine vitesse",
         "balanced": "Automatique",
-        "background": "Arrière-plan"
+        "background": "Faible impact"
       },
       "presetHints": {
         "full": "Aucune limite. Les Agents utilisent la machine à pleine vitesse ; lors du retour depuis un autre profil, les Agents déjà en cours d'exécution ne retrouvent pleinement leurs capacités qu'après redémarrage.",
@@ -7376,7 +7376,7 @@
       "delegationDepth": "Limite de profondeur de délégation",
       "delegationDepthHint": "Nombre maximal de délégations imbriquées de tâches le long de la chaîne source. Par défaut 4 ; 0 désactive le contrôle de profondeur (les limites de concurrence et de débit restent actifs). Les modifications prennent effet immédiatement.",
       "powerSaving": "Économiser l'énergie quand elle manque",
-      "powerSavingHint": "Sur Mac, lorsque la batterie descend à 20 %, continue de se vider sur secteur ou que le mode économie d'énergie est activé, 2 commandes lourdes au maximum s'exécutent en même temps et les Agents passent en priorité d'arrière-plan. Vos réglages restent inchangés et s'appliquent de nouveau dès que l'alimentation est rétablie.",
+      "powerSavingHint": "Sur Mac, lorsque la batterie descend à 20 %, continue de se vider sur secteur ou que le mode économie d'énergie est activé, 2 commandes lourdes au maximum s'exécutent en même temps et les Agents passent à la priorité la plus basse. Vos réglages restent inchangés et s'appliquent de nouveau dès que l'alimentation est rétablie.",
       "powerNotice": {
         "lowBattery": "La batterie est faible. Les Agents ralentissent pour économiser l'énergie.",
         "losingCharge": "La batterie se vide sur secteur. Les Agents ralentissent pour économiser l'énergie.",

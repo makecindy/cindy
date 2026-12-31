@@ -7260,7 +7260,7 @@
       "presets": {
         "full": "Kecepatan penuh",
         "balanced": "Otomatis",
-        "background": "Latar belakang"
+        "background": "Hemat sumber daya"
       },
       "presetHints": {
         "full": "Tanpa batas; Agent memakai sumber daya sistem dengan kecepatan penuh. Ketika beralih kembali dari profil lain, Agent yang sudah berjalan baru pulih sepenuhnya sesudah dimulai ulang.",
@@ -7282,7 +7282,7 @@
       "delegationDepth": "Batas kedalaman delegasi",
       "delegationDepthHint": "Jumlah maksimum delegasi tugas bertingkat sepanjang rantai sumber. Bawaan 4; 0 menonaktifkan pemeriksaan kedalaman (batas konkurensi dan frekuensi tetap berlaku). Perubahan langsung berlaku.",
       "powerSaving": "Hemat daya saat daya kurang",
-      "powerSavingHint": "Di Mac, saat baterai turun ke 20%, terus berkurang meski tersambung ke listrik, atau Mode Daya Rendah aktif, paling banyak 2 perintah berat berjalan bersamaan dan Agent beralih ke prioritas latar belakang. Pengaturan Anda tidak berubah dan berlaku lagi setelah daya pulih.",
+      "powerSavingHint": "Di Mac, saat baterai turun ke 20%, terus berkurang meski tersambung ke listrik, atau Mode Daya Rendah aktif, paling banyak 2 perintah berat berjalan bersamaan dan Agent beralih ke prioritas terendah. Pengaturan Anda tidak berubah dan berlaku lagi setelah daya pulih.",
       "powerNotice": {
         "lowBattery": "Baterai lemah. Agent diperlambat untuk menghemat daya.",
         "losingCharge": "Baterai terus berkurang meski tersambung ke listrik. Agent diperlambat untuk menghemat daya.",

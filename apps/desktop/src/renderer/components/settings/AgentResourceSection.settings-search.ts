@@ -9,8 +9,8 @@ export const agentResourceSettings = defineSettings({
     titleKey: 'settings.agentResource.preset',
     sectionKey: 'settings.sections.agentResource',
     options: [
-      { value: 'full', labelKey: 'settings.agentResource.presets.full' },
       { value: 'balanced', labelKey: 'settings.agentResource.presets.balanced' },
+      { value: 'full', labelKey: 'settings.agentResource.presets.full' },
       { value: 'background', labelKey: 'settings.agentResource.presets.background' },
     ],
   },

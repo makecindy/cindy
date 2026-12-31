@@ -7275,7 +7275,7 @@
       "presets": {
         "full": "Volle Geschwindigkeit",
         "balanced": "Automatisch",
-        "background": "Hintergrund"
+        "background": "Ressourcenschonend"
       },
       "presetHints": {
         "full": "Keine Begrenzungen. Agents nutzen den Rechner mit voller Geschwindigkeit. Beim Wechsel von einem anderen Profil zurück erreichen bereits laufende Agents ihre volle Leistung erst nach einem Neustart.",
@@ -7297,7 +7297,7 @@
       "delegationDepth": "Begrenzung der Delegationstiefe",
       "delegationDepthHint": "Maximale Anzahl verschachtelter Aufgaben-Delegationen entlang der Quellkette. Standard 4; 0 deaktiviert die Tiefenprüfung (Parallelitäts- und Ratenlimits gelten weiterhin). Änderungen wirken sofort.",
       "powerSaving": "Bei knapper Stromversorgung Energie sparen",
-      "powerSavingHint": "Auf dem Mac laufen höchstens 2 aufwendige Befehle gleichzeitig und Agents erhalten Hintergrundpriorität, wenn der Akku auf 20 % fällt, sich trotz Netzteil weiter entlädt oder der Stromsparmodus aktiv ist. Deine Einstellungen bleiben unverändert und gelten wieder, sobald genug Strom da ist.",
+      "powerSavingHint": "Auf dem Mac laufen höchstens 2 aufwendige Befehle gleichzeitig und Agents erhalten die niedrigste Priorität, wenn der Akku auf 20 % fällt, sich trotz Netzteil weiter entlädt oder der Stromsparmodus aktiv ist. Deine Einstellungen bleiben unverändert und gelten wieder, sobald genug Strom da ist.",
       "powerNotice": {
         "lowBattery": "Der Akku ist schwach. Agents laufen langsamer, um Strom zu sparen.",
         "losingCharge": "Der Akku entlädt sich trotz Netzteil. Agents laufen langsamer, um Strom zu sparen.",

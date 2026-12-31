@@ -7213,7 +7213,7 @@
       "presets": {
         "full": "全速",
         "balanced": "自動",
-        "background": "背景"
+        "background": "低佔用"
       },
       "presetHints": {
         "full": "不限制，Agent 全速使用系統資源；從其他檔位切回時，已在跑的 Agent 重啟後才完全恢復全速。",
@@ -7235,7 +7235,7 @@
       "delegationDepth": "巢狀派單深度上限",
       "delegationDepthHint": "任務沿來源鏈最多可繼續派生多少層新任務，預設 4；設為 0 表示不限制深度校驗（並發和頻次熔斷仍然生效）。調高或關閉後立即生效。",
       "powerSaving": "供電不足時自動省電",
-      "powerSavingHint": "在 Mac 上，電量降到 20%、接上電源仍在掉電，或開啟了低耗電模式時，重量級命令最多同時執行 2 條，Agent 降到背景優先順序。你的設定不會改動，供電恢復後自動還原。",
+      "powerSavingHint": "在 Mac 上，電量降到 20%、接上電源仍在掉電，或開啟了低耗電模式時，重量級命令最多同時執行 2 條，Agent 降到最低優先順序。你的設定不會改動，供電恢復後自動還原。",
       "powerNotice": {
         "lowBattery": "電量不足，Agent 已放慢以省電。",
         "losingCharge": "充電跟不上耗電，Agent 已放慢以省電。",
