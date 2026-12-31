@@ -2,6 +2,7 @@ import { createPublicKey, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CallExpression, Identifier, Node, Program, SourceFile, Symbol as Binding } from 'typescript';
+import { assertOpenToOtherUsers } from '../host/scripts/host-package-release';
 import type { PackagedHandover } from './src/main/hostHandoverSwitchCore';
 import { checksumPin, embeddedHostExclusions, readReleaseFile, verifyHostRelease, type ReleasePin, type ReleaseTarget } from './src/main/releaseHandoverCore';
 
@@ -66,6 +67,7 @@ export async function stageManagedHost(build: ReturnType<typeof managedHostBuild
   const excluded = new Set(embeddedHostExclusions(target.platform).map(name => path.join(root, name)));
   await fs.promises.cp(root, destination, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true,
     filter: source => !excluded.has(source) });
+  assertOpenToOtherUsers(destination);
   await verifyHostRelease(fs, destination, { ...target, embedded: true }, pin);
 }
 

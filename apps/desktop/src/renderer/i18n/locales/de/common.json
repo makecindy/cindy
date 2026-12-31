@@ -70,7 +70,7 @@
     "SERVICE_CONNECTED": "Mit dem lokalen Cindy-Dienst verbunden",
     "SERVICE_HISTORY": "Desktop und Ferngeräte teilen sich jetzt dieselben Aufgaben. Hintergrundaufgaben laufen nach dem Beenden der Desktop-App weiter. Ihr bisheriger Verlauf bleibt separat gespeichert. Deaktivieren Sie den Systemstartdienst und öffnen Sie Cindy erneut, um ihn zu sehen.",
     "SERVICE_UPDATE": "Desktop und Hintergrunddienst verwenden unterschiedliche Builds. Installieren Sie für beide denselben Build für dieselbe Region und öffnen Sie Cindy erneut.",
-    "WRITER_RESTART_REQUIRED": "Der Wechsel hat begonnen. Starte diesen Computer einmal neu und öffne danach zuerst Cindy. Der erste Start kann ein bis zwei Minuten dauern, ohne dass ein Fenster erscheint. Öffne Cindy in dieser Zeit nicht noch einmal. Falls du schon neu gestartet hast, sende den Code unten an den Support, statt noch einmal neu zu starten.",
+    "WRITER_RESTART_REQUIRED": "Der Wechsel hat begonnen. Starte diesen Computer einmal neu und öffne danach zuerst Cindy, bevor du Dateien darin änderst. Der erste Start kann ein bis zwei Minuten dauern, ohne dass ein Fenster erscheint. Öffne Cindy in dieser Zeit nicht noch einmal. Wenn diese Meldung nach dem Neustart wieder erscheint, starte den Computer noch einmal neu. Wenn sie immer wiederkommt, sende den Code unten an den Support.",
     "HOST_RESTART_REQUIRED": "Der Cindy-Hintergrunddienst konnte nicht starten. Dafür muss der Computer einmal neu gestartet werden. Öffne Cindy danach wieder. Falls du schon neu gestartet hast, sende den Code unten an den Support, statt noch einmal neu zu starten.",
     "WRITER_UPGRADE_REQUIRED": "Aktualisiere Cindy und öffne dieses Profil danach erneut.",
     "HOST_PROFILE_ADOPTED": "Dieses Profil nutzt jetzt den Cindy-Hintergrunddienst. Schließe die ältere App und öffne den aktualisierten Cindy-Client.",
@@ -81,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy konnte deine Anmeldung auf diesem Mac nicht lesen und wurde deshalb nicht geöffnet. Anmeldung und Daten sind unverändert. Entsperre den Mac und öffne Cindy erneut. Fragt macOS, ob Cindy den Schlüsselbund verwenden darf, wähle „Erlauben“. Erscheint die Meldung wieder, sende den Code unten an den Support.",
     "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell.",
     "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support.",
+    "SWITCH_POSTPONED": "Der Wechsel zum Hintergrunddienst hat diesmal nicht geklappt. Du kannst Cindy wie gewohnt verwenden. Beim nächsten Öffnen wird es erneut versucht.",
+    "ENTRY_REFUSED": "Cindy kennt diese Datei im Datenordner nicht. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
+    "ENTRY_REFUSED_HELP": "Beende Programme, die die Datei verwenden könnten, verschiebe sie an einen anderen Ort, ohne sie zu löschen, und öffne Cindy erneut. Wenn sich Cindy immer noch nicht öffnet, starte den Computer neu und versuche es noch einmal.",
+    "ENTRY_LINKED": "Diese Datei im Datenordner ist mit einer Datei an einem anderen Ort verknüpft. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
+    "ENTRY_LINKED_HELP": "Beende Programme, die die Datei verwenden könnten, erstelle eine Kopie der Datei, ersetze das Original unter demselben Namen durch die Kopie und öffne Cindy erneut. Wenn sich Cindy immer noch nicht öffnet, starte den Computer neu und versuche es noch einmal.",
     "WINDOW_DATA_COPY_FAILED": "Die bisherigen Fensterdaten (Anmeldungen im integrierten Browser, Oberflächeneinstellungen, Entwürfe und Fensterpositionen) konnten nicht kopiert werden. Die Originaldateien bleiben unverändert. Du kannst es erneut versuchen oder Cindy ohne Kopieren öffnen.",
     "WINDOW_DATA_COPY_RETRY": "Erneut versuchen",
     "WINDOW_DATA_COPY_SKIP": "Ohne Kopieren fortfahren",
@@ -13757,6 +13762,11 @@
         "HOST_START_FAILED": {
           "body": "Beim Start des Cindy-Hintergrunddienstes ist ein Fehler aufgetreten.",
           "action": "Starte den Cindy-Hintergrunddienst neu und öffne Cindy erneut. Wenn es wieder passiert, führe cindy-host status aus, um den Grund zu sehen."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Erneut anmelden",
+          "body": "Die auf diesem Computer gespeicherte Anmeldung konnte nicht gelesen werden. Deine lokalen Daten und Unterhaltungen sind weiterhin vorhanden und können nach der erneuten Anmeldung weiterverwendet werden.",
+          "multipleAccounts": "Andere Konten müssen sich ebenfalls jeweils erneut anmelden."
         }
       }
     },
