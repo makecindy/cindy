@@ -1955,4 +1955,62 @@ describe('orca remote worker runtime', () => {
     expect(listTimes.map((t) => t - start)).toEqual([2_000, 6_000, 14_000]);
     runtime.stop();
   });
+
+  it('notifies worker state and model identity changes even when projection checks keep timing out', async () => {
+    const h = setup({
+      running: false,
+      modelIdentity: { agentKind: 'codex', model: 'gpt-5', effort: 'high', providerId: 'openai' },
+    });
+    let worker2Running = true;
+    const original = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (deviceId, channel, args) => {
+      if (channel === 'maker:list-active') {
+        return {
+          format: 'active-sessions-v2',
+          sessions: [
+            { sessionId: 'remote-1', isTurnRunning: h.state.running, workerModelIdentity: h.state.modelIdentity },
+            { sessionId: 'remote-2', isTurnRunning: worker2Running },
+          ],
+        };
+      }
+      if (channel === 'maker:input:get-projection') {
+        throw new Error('[INVOKE_TIMEOUT] projection timed out');
+      }
+      return original(deviceId, channel, args);
+    });
+    const runtime = createOrcaRemoteWorkerRuntime(h.deps);
+    runtime.track({ ...ref, pendingReport: { clientIds: ['c-1'], baselineMessageId: null } }, { workingDir: '/repo' });
+    runtime.track(
+      {
+        ...ref,
+        workerId: 'worker-2',
+        proxySessionId: 'proxy-2',
+        remoteSessionId: 'remote-2',
+        leadSessionId: 'lead-2',
+        pendingReport: { clientIds: ['c-2'], baselineMessageId: null },
+      },
+      { workingDir: '/repo' },
+    );
+
+    await runtime.pollNow();
+    expect(runtime.isReachable('proxy-1')).toBe(false);
+    expect(runtime.isTurnRunning('proxy-2')).toBe(true);
+
+    vi.mocked(h.deps.onWorkerStateChanged).mockClear();
+    h.state.modelIdentity = {
+      agentKind: 'codex',
+      model: 'gpt-5',
+      effort: 'medium',
+      providerId: 'openai',
+    };
+    worker2Running = false;
+    await runtime.pollNow();
+    expect(runtime.isReachable('proxy-1')).toBe(false);
+    expect(runtime.modelIdentity('proxy-1')).toMatchObject({ effort: 'medium' });
+    expect(runtime.isTurnRunning('proxy-2')).toBe(false);
+    expect(h.deps.onWorkerStateChanged).toHaveBeenCalledWith('lead-1');
+    expect(h.deps.onWorkerStateChanged).toHaveBeenCalledWith('lead-2');
+    expect(h.deps.onWorkerStateChanged).toHaveBeenCalledTimes(2);
+    runtime.stop();
+  });
 });

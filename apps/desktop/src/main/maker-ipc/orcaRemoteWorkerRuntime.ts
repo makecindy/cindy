@@ -322,7 +322,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     ];
   }
 
-  function setReachable(deviceId: string, reachable: boolean): void {
+  function setReachable(deviceId: string, reachable: boolean): boolean {
     const changed = reachable
       ? unreachableDevices.delete(deviceId)
       : !unreachableDevices.has(deviceId);
@@ -331,6 +331,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       deps.log.info('orca remote worker device reachability changed', { deviceId, reachable });
       for (const lead of leadsOnDevice(deviceId)) deps.onWorkerStateChanged(lead);
     }
+    return changed;
   }
 
   function trackedDeviceIds(): string[] {
@@ -773,6 +774,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       const changed = running !== state.inTurn || JSON.stringify(identity) !== JSON.stringify(state.modelIdentity);
       state.modelIdentity = identity;
       state.inTurn = running;
+      let reachabilityNotified = false;
       try {
         await checkAwaiting(state, running);
       } catch (err) {
@@ -780,21 +782,23 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
         if (deviceUnreachable(err)) {
           if (!deviceUnreachableInChecks) {
             deviceUnreachableInChecks = true;
-            setReachable(deviceId, false);
+            reachabilityNotified = setReachable(deviceId, false);
             if (deviceStates.get(deviceId) === ds) {
               recordDevicePollFailure(deviceId, ds, 'report-check', err);
             } else {
               deps.log.warn('orca remote worker: poll failed', { deviceId, stage: 'report-check', code: controlledPollErrorCode(err) });
             }
           }
-          continue;
+        } else {
+          deps.log.warn('orca remote worker: report check failed', {
+            workerId: state.ref.workerId,
+            code: controlledPollErrorCode(err),
+          });
         }
-        deps.log.warn('orca remote worker: report check failed', {
-          workerId: state.ref.workerId,
-          code: controlledPollErrorCode(err),
-        });
       }
-      if (changed && current(state)) deps.onWorkerStateChanged(state.ref.leadSessionId);
+      if (changed && !reachabilityNotified && current(state)) {
+        deps.onWorkerStateChanged(state.ref.leadSessionId);
+      }
     }
     if (!deviceUnreachableInChecks && states.some(current)) {
       setReachable(deviceId, true);
