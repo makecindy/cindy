@@ -7208,7 +7208,7 @@
     "agentResource": {
       "saveFailed": "保存失败，请重试。",
       "title": "Agent 资源占用",
-      "description": "限制 Agent 命令行任务占用的系统资源，避免并行测试或构建拖慢电脑。默认全速，只作用于本机 Agent，不影响远端（SSH）机器。",
+      "description": "限制 Agent 命令行任务占用的系统资源，避免并行测试或构建拖慢电脑。默认均衡，只作用于本机 Agent，不影响远端（SSH）机器。",
       "preset": "档位",
       "presets": {
         "full": "全速",
@@ -7216,8 +7216,8 @@
         "background": "后台"
       },
       "presetHints": {
-        "full": "不限制（默认），Agent 全速使用系统资源；从其他档位切回时，已在跑的 Agent 重启后才完全恢复全速。",
-        "balanced": "自动调节：电脑空闲时照常跑；变卡或内存紧张时少开新的重命令，缓解后逐步恢复。",
+        "full": "不限制，Agent 全速使用系统资源；从其他档位切回时，已在跑的 Agent 重启后才完全恢复全速。",
+        "balanced": "自动调节（默认）：电脑空闲时照常跑；变卡或内存紧张时少开新的重命令，缓解后逐步恢复。",
         "background": "最低优先级 + 严格限并发：机器安静流畅，Agent 明显变慢。",
         "custom": "当前为自定义组合，可直接调节下方各项。"
       },
@@ -7231,7 +7231,7 @@
         "lowest": "最低"
       },
       "capThreads": "限制工具链并行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等环境变量，防止单条测试或构建命令占满全部 CPU 核心；只对新启动的 Agent 生效，你自己设置过的同名变量不会被覆盖。",
+      "capThreadsHint": "注入 CARGO_BUILD_JOBS、GOMAXPROCS 等环境变量，防止单条测试或构建命令占满全部 CPU 核心；只对新启动的 Agent 生效，你自己设置过的同名变量不会被覆盖。",
       "delegationDepth": "嵌套派单深度上限",
       "delegationDepthHint": "任务沿来源链最多可继续派生多少层新任务，默认 4；设为 0 表示不限制深度校验（并发和频次熔断仍然生效）。调高或关闭后立即生效。",
       "powerSaving": "供电不足时自动省电",

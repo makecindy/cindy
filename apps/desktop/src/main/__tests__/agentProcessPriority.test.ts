@@ -32,7 +32,7 @@ const osMock = vi.hoisted(() => ({
 vi.mock('node:os', () => {
   const constants = { priority: { PRIORITY_BELOW_NORMAL: 10, PRIORITY_LOW: 19, PRIORITY_NORMAL: 0 } };
   return {
-    default: { setPriority: osMock.setPriority, getPriority: osMock.getPriority, constants },
+    default: { setPriority: osMock.setPriority, getPriority: osMock.getPriority, availableParallelism: () => 8, constants },
     setPriority: osMock.setPriority,
     getPriority: osMock.getPriority,
     constants,

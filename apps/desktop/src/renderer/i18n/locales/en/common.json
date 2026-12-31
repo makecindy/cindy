@@ -7269,7 +7269,7 @@
     "agentResource": {
       "saveFailed": "Failed to save. Try again.",
       "title": "Agent Resource Usage",
-      "description": "Limit the system resources Agent command-line work can use, so parallel tests or builds don't slow down your computer. Defaults to full speed and applies only to local Agents, not remote (SSH) machines.",
+      "description": "Limit the system resources Agent command-line work can use, so parallel tests or builds don't slow down your computer. Defaults to Balanced and applies only to local Agents, not remote (SSH) machines.",
       "preset": "Profile",
       "presets": {
         "full": "Full Speed",
@@ -7277,8 +7277,8 @@
         "background": "Background"
       },
       "presetHints": {
-        "full": "No limits (default). Agents use the machine at full speed; when switching back from another profile, Agents already running only fully recover after they restart.",
-        "balanced": "Adjusts itself: commands run freely while the computer is idle. When it gets sluggish or memory runs low, fewer new heavy commands start, then the limit recovers step by step.",
+        "full": "No limits. Agents use the machine at full speed; when switching back from another profile, Agents already running only fully recover after they restart.",
+        "balanced": "Adjusts itself (default): commands run freely while the computer is idle. When it gets sluggish or memory runs low, fewer new heavy commands start, then the limit recovers step by step.",
         "background": "Lowest priority + a strict concurrency limit: quiet and responsive, but Agents run noticeably slower.",
         "custom": "Custom combination. Adjust the fields below directly."
       },
@@ -7292,7 +7292,7 @@
         "lowest": "Lowest"
       },
       "capThreads": "Cap Toolchain Parallelism",
-      "capThreadsHint": "Injects environment variables such as VITEST_MAX_FORKS and MAKEFLAGS so a single test or build command can't take every CPU core. Applies only to newly started Agents; variables you set yourself are never overridden.",
+      "capThreadsHint": "Injects environment variables such as CARGO_BUILD_JOBS and GOMAXPROCS so a single test or build command can't take every CPU core. Applies only to newly started Agents; variables you set yourself are never overridden.",
       "delegationDepth": "Delegation Depth Limit",
       "delegationDepthHint": "Maximum number of nested Session delegations along the source chain. Defaults to 4; set 0 to disable the depth check (concurrency and rate limits still apply). Changes take effect immediately.",
       "powerSaving": "Save power when it runs short",

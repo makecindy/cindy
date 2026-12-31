@@ -7,12 +7,17 @@ const STEP_UP_MS = 15_000;
 const FORGET_AFTER_IDLE_MS = 60_000;
 const LAG_HOLD_MS = 60_000;
 
+export interface ThreadCapSettings extends Pick<AgentResourceSettings, 'capToolchainThreads' | 'processPriority'> {
+  keepProjectWorkers?: boolean;
+}
+
 export interface PowerNotice {
   reason: PowerConstraintReason;
 }
 
 export interface ResourceGovernorDeps {
   readSettings: () => AgentResourceSettings;
+  isBalanced: (settings: AgentResourceSettings) => boolean;
   cpuHot: () => boolean;
   memoryTight: () => boolean;
   lagging: () => boolean;
@@ -73,6 +78,7 @@ export function createResourceGovernor(deps: ResourceGovernorDeps) {
   let published = 'null';
 
   function lagHeld(): boolean {
+    if (deps.lagging()) laggedAt = now();
     return now() - laggedAt < LAG_HOLD_MS;
   }
 
@@ -101,8 +107,9 @@ export function createResourceGovernor(deps: ResourceGovernorDeps) {
   return {
     commandLimits(): { total: number; heavy: number } {
       const settings = deps.readSettings();
-      const total = settings.maxConcurrentCommands;
-      const heavy = settings.capToolchainThreads ? adaptiveLimit(total) : total;
+      const limit = settings.maxConcurrentCommands;
+      const total = deps.isBalanced(settings) ? 0 : limit;
+      const heavy = settings.capToolchainThreads ? adaptiveLimit(limit) : limit;
       if (!saving(settings)) return { total, heavy };
       return { total, heavy: Math.min(heavy > 0 ? heavy : Infinity, POWER_CONSTRAINED_HEAVY_COMMANDS) };
     },
@@ -110,14 +117,18 @@ export function createResourceGovernor(deps: ResourceGovernorDeps) {
     processPriority(): AgentProcessPriority {
       const settings = deps.readSettings();
       if (saving(settings)) return 'lowest';
-      if (platform !== 'darwin' || settings.processPriority !== 'low') return settings.processPriority;
-      if (deps.lagging()) laggedAt = now();
-      return lagHeld() ? 'lowest' : 'normal';
+      const onlyWhenSluggish = settings.processPriority === 'low' && (platform === 'darwin' || deps.isBalanced(settings));
+      if (!onlyWhenSluggish) return settings.processPriority;
+      if (!lagHeld()) return 'normal';
+      return platform === 'darwin' ? 'lowest' : 'low';
     },
 
-    commandThreadSettings(): Pick<AgentResourceSettings, 'capToolchainThreads' | 'processPriority'> {
+    commandThreadSettings(): ThreadCapSettings {
       const settings = deps.readSettings();
-      return saving(settings) ? { capToolchainThreads: true, processPriority: 'lowest' } : settings;
+      const keepProjectWorkers = deps.isBalanced(settings);
+      if (saving(settings)) return { capToolchainThreads: true, processPriority: 'lowest', keepProjectWorkers };
+      const { capToolchainThreads, processPriority } = settings;
+      return { capToolchainThreads, processPriority, keepProjectWorkers };
     },
 
     wantsPowerSamples(): boolean {

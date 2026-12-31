@@ -7349,7 +7349,7 @@
     "agentResource": {
       "saveFailed": "Échec de l'enregistrement. Réessayez.",
       "title": "Ressources utilisées par les Agents",
-      "description": "Limitez les ressources système que le travail en ligne de commande des Agents peut utiliser, afin que les tests ou builds parallèles ne ralentissent pas votre ordinateur. Par défaut à pleine vitesse ; s'applique uniquement aux Agents locaux, pas aux machines distantes (SSH).",
+      "description": "Limitez les ressources système que le travail en ligne de commande des Agents peut utiliser, afin que les tests ou builds parallèles ne ralentissent pas votre ordinateur. Par défaut : Équilibré ; s'applique uniquement aux Agents locaux, pas aux machines distantes (SSH).",
       "preset": "Profil",
       "presets": {
         "full": "Pleine vitesse",
@@ -7357,8 +7357,8 @@
         "background": "Arrière-plan"
       },
       "presetHints": {
-        "full": "Aucune limite (par défaut). Les Agents utilisent la machine à pleine vitesse ; lors du retour depuis un autre profil, les Agents déjà en cours d'exécution ne retrouvent pleinement leurs capacités qu'après redémarrage.",
-        "balanced": "S'ajuste automatiquement : les commandes s'exécutent librement quand l'ordinateur est peu sollicité. S'il ralentit ou manque de mémoire, moins de nouvelles commandes lourdes démarrent, puis la limite remonte progressivement.",
+        "full": "Aucune limite. Les Agents utilisent la machine à pleine vitesse ; lors du retour depuis un autre profil, les Agents déjà en cours d'exécution ne retrouvent pleinement leurs capacités qu'après redémarrage.",
+        "balanced": "S'ajuste automatiquement (par défaut) : les commandes s'exécutent librement quand l'ordinateur est peu sollicité. S'il ralentit ou manque de mémoire, moins de nouvelles commandes lourdes démarrent, puis la limite remonte progressivement.",
         "background": "Priorité la plus basse (cœurs d'efficacité sur macOS) + limite de concurrence stricte : silencieux et réactif, mais les Agents s'exécutent nettement plus lentement.",
         "custom": "Combinaison personnalisée. Ajustez directement les champs ci-dessous."
       },
@@ -7372,7 +7372,7 @@
         "lowest": "La plus basse"
       },
       "capThreads": "Plafonner le parallélisme de la chaîne d'outils",
-      "capThreadsHint": "Injecte des variables d'environnement comme VITEST_MAX_FORKS et MAKEFLAGS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées.",
+      "capThreadsHint": "Injecte des variables d'environnement comme CARGO_BUILD_JOBS et GOMAXPROCS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées.",
       "delegationDepth": "Limite de profondeur de délégation",
       "delegationDepthHint": "Nombre maximal de délégations imbriquées de tâches le long de la chaîne source. Par défaut 4 ; 0 désactive le contrôle de profondeur (les limites de concurrence et de débit restent actifs). Les modifications prennent effet immédiatement.",
       "powerSaving": "Économiser l'énergie quand elle manque",

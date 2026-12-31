@@ -7208,7 +7208,7 @@
     "agentResource": {
       "saveFailed": "存之未成，请再试。",
       "title": "Agent 资源之占",
-      "description": "限 Agent 命令行差事所占之系统资源，免并行测试或构建拖慢此机。常例全速，唯施于此机之 Agent，不及远程（SSH）之机。",
+      "description": "限 Agent 命令行差事所占之系统资源，免并行测试或构建拖慢此机。常例中和，唯施于此机之 Agent，不及远程（SSH）之机。",
       "preset": "等第",
       "presets": {
         "full": "疾行",
@@ -7216,8 +7216,8 @@
         "background": "隐行"
       },
       "presetHints": {
-        "full": "不设限（常例），Agent 全速用系统资源；自他档切回时，已在跑之 Agent 须重启方全复全速。",
-        "balanced": "自为调节：机闲则如常而行；机滞或内存告急，则少启繁重之命令，缓则渐复。",
+        "full": "不设限，Agent 全速用系统资源；自他档切回时，已在跑之 Agent 须重启方全复全速。",
+        "balanced": "自为调节（常例）：机闲则如常而行；机滞或内存告急，则少启繁重之命令，缓则渐复。",
         "background": "最低优先级 + 严限并发：机器静如止水，Agent 明显趋缓。",
         "custom": "今为自订之组合，可径调下方各项。"
       },
@@ -7231,7 +7231,7 @@
         "lowest": "至低"
       },
       "capThreads": "限工具链并行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。",
+      "capThreadsHint": "注入 CARGO_BUILD_JOBS、GOMAXPROCS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。",
       "delegationDepth": "嵌套派单深度之限",
       "delegationDepthHint": "任务沿来源链至多可续派生新任务几层，常例 4；设为 0 则不限深度校验（并发与频次熔断仍行）。调高或闭之则立效。",
       "powerSaving": "电力不足时自行节电",

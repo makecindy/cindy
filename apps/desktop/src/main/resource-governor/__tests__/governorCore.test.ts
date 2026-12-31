@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AgentResourceSettings } from '../../maker-host/agent-resource-settings-store';
+import { sameAgentResourceLimits } from '../../../shared/agentResourcePresets';
 import { createResourceGovernor } from '../governorCore';
 import { startPowerConstraintMonitor } from '../powerMonitorCore';
 
@@ -14,6 +15,7 @@ function setup(settings: AgentResourceSettings, platform: NodeJS.Platform = 'dar
   const state = { settings, hot: false, tight: false, lagging: false, at: 0 };
   const governor = createResourceGovernor({
     readSettings: () => state.settings,
+    isBalanced: (current) => sameAgentResourceLimits(current, BALANCED),
     cpuHot: () => state.hot,
     memoryTight: () => state.tight,
     lagging: () => state.lagging,
@@ -32,9 +34,9 @@ function setup(settings: AgentResourceSettings, platform: NodeJS.Platform = 'dar
 }
 
 describe('balanced adjusts itself', () => {
-  it('runs at the chosen limit while the computer is idle', () => {
+  it('only limits heavy work, so light commands never wait', () => {
     const { governor } = setup(BALANCED);
-    expect(governor.commandLimits()).toEqual({ total: 9, heavy: 9 });
+    expect(governor.commandLimits()).toEqual({ total: 0, heavy: 9 });
     expect(governor.processPriority()).toBe('normal');
   });
 
@@ -56,7 +58,7 @@ describe('balanced adjusts itself', () => {
     expect(heavyAfter(31)).toBe(2);
     expect(heavyAfter(31)).toBe(1);
     expect(heavyAfter(120)).toBe(1);
-    expect(governor.commandLimits().total).toBe(9);
+    expect(governor.commandLimits().total).toBe(0);
   });
 
   it('steps back only while the computer is sluggish on macOS', () => {
@@ -70,14 +72,41 @@ describe('balanced adjusts itself', () => {
     expect(governor.processPriority()).toBe('normal');
   });
 
-  it('keeps the plain low priority on other systems', () => {
-    const { state, governor } = setup(BALANCED, 'win32');
+  it.each(['win32', 'linux'] as const)('leaves processes alone on %s until the computer is sluggish', (platform) => {
+    const { state, governor } = setup(BALANCED, platform);
+    expect(governor.processPriority()).toBe('normal');
     state.lagging = true;
     expect(governor.processPriority()).toBe('low');
   });
 });
 
+describe('a sluggish computer runs fewer heavy commands', () => {
+  it.each(['darwin', 'win32', 'linux'] as const)('without the priority being read first on %s', (platform) => {
+    const { state, governor, heavyAfter } = setup(BALANCED, platform);
+    state.lagging = true;
+    expect(governor.commandLimits().heavy).toBe(4);
+    expect(heavyAfter(31)).toBe(2);
+    state.lagging = false;
+    expect(heavyAfter(58)).toBe(1);
+    expect(heavyAfter(180)).toBe(9);
+  });
+
+  it.each(['normal', 'lowest'] as const)('with a hand-picked %s priority', (processPriority) => {
+    const { state, governor } = setup({ ...BALANCED, processPriority });
+    state.lagging = true;
+    expect(governor.commandLimits().heavy).toBe(4);
+    expect(governor.processPriority()).toBe(processPriority);
+  });
+});
+
 describe('the other tiers stay as chosen', () => {
+  it('keeps a hand-picked limit and priority exactly as set', () => {
+    const { governor } = setup({ ...BALANCED, maxConcurrentCommands: 7 }, 'win32');
+    expect(governor.commandLimits()).toEqual({ total: 7, heavy: 7 });
+    expect(governor.processPriority()).toBe('low');
+    expect(governor.commandThreadSettings().keepProjectWorkers).toBe(false);
+  });
+
   it('never slows full speed because of load', () => {
     const { state, governor } = setup(FULL);
     Object.assign(state, { hot: true, tight: true, lagging: true });
@@ -95,15 +124,15 @@ describe('the other tiers stay as chosen', () => {
 });
 
 describe('short on power', () => {
-  it.each([['full speed', FULL, 0], ['balanced', BALANCED, 9]] as const)('slows %s without touching its settings', (_name, settings, total) => {
+  it.each([['full speed', FULL, 0], ['balanced', BALANCED, 9]] as const)('slows %s without touching its settings', (_name, settings, heavy) => {
     const { state, governor } = setup(settings);
     const before = structuredClone(state.settings);
     governor.setPowerReason('losing-charge');
-    expect(governor.commandLimits()).toEqual({ total, heavy: 2 });
+    expect(governor.commandLimits()).toEqual({ total: 0, heavy: 2 });
     expect(governor.processPriority()).toBe('lowest');
-    expect(governor.commandThreadSettings()).toEqual({ capToolchainThreads: true, processPriority: 'lowest' });
+    expect(governor.commandThreadSettings()).toMatchObject({ capToolchainThreads: true, processPriority: 'lowest' });
     governor.setPowerReason(null);
-    expect(governor.commandLimits()).toEqual({ total, heavy: total });
+    expect(governor.commandLimits()).toEqual({ total: 0, heavy });
     expect(governor.processPriority()).toBe('normal');
     expect(state.settings).toEqual(before);
   });

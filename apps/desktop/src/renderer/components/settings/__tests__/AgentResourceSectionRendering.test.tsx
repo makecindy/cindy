@@ -114,6 +114,21 @@ describe('AgentResourceSection', () => {
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
   });
 
+  it('highlights balanced by default, sized by the computer being configured', async () => {
+    const defaults = { maxConcurrentCommands: 23, processPriority: 'low' as const, capToolchainThreads: true, maxDelegationDepth: 4 };
+    const api = installElectronApi({ ...DEFAULT_WIRE, ...defaults, defaults });
+    render(<AgentResourceSection />);
+    const balanced = await screen.findByText('settings.agentResource.presets.balanced');
+    expect(balanced.getAttribute('aria-checked')).toBe('true');
+    expect(visiblePresetHint()).toBe('settings.agentResource.presetHints.balanced');
+
+    fireEvent.click(screen.getByText('settings.agentResource.presets.full'));
+    await waitFor(() => expect(api.settingsSet).toHaveBeenCalledWith('capToolchainThreads', false));
+    await waitFor(() => expect(balanced.getAttribute('aria-disabled') ?? 'false').toBe('false'));
+    fireEvent.click(balanced);
+    await waitFor(() => expect(api.settingsSet).toHaveBeenCalledWith('maxConcurrentCommands', 23));
+  });
+
   it('offers power saving only on a Mac and leaves the preset alone when it is switched off', async () => {
     const wire = { ...DEFAULT_WIRE, saveWhenPowerIsShort: true };
     installElectronApi(wire);

@@ -7270,7 +7270,7 @@
     "agentResource": {
       "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
       "title": "Agent-Ressourcennutzung",
-      "description": "Begrenze die Systemressourcen für die Befehlszeilenarbeit von Agents, damit parallele Tests oder Builds deinen Computer nicht verlangsamen. Standardmäßig wird die volle Geschwindigkeit genutzt. Gilt nur für lokale Agents, nicht für entfernte Rechner (SSH).",
+      "description": "Begrenze die Systemressourcen für die Befehlszeilenarbeit von Agents, damit parallele Tests oder Builds deinen Computer nicht verlangsamen. Standardmäßig ist Ausgewogen eingestellt. Gilt nur für lokale Agents, nicht für entfernte Rechner (SSH).",
       "preset": "Profil",
       "presets": {
         "full": "Volle Geschwindigkeit",
@@ -7278,8 +7278,8 @@
         "background": "Hintergrund"
       },
       "presetHints": {
-        "full": "Keine Begrenzungen (Standard). Agents nutzen den Rechner mit voller Geschwindigkeit. Beim Wechsel von einem anderen Profil zurück erreichen bereits laufende Agents ihre volle Leistung erst nach einem Neustart.",
-        "balanced": "Passt sich an: Solange der Computer nicht ausgelastet ist, laufen Befehle ungebremst. Wird er träge oder der Speicher knapp, starten weniger neue aufwendige Befehle. Danach steigt das Limit schrittweise wieder.",
+        "full": "Keine Begrenzungen. Agents nutzen den Rechner mit voller Geschwindigkeit. Beim Wechsel von einem anderen Profil zurück erreichen bereits laufende Agents ihre volle Leistung erst nach einem Neustart.",
+        "balanced": "Passt sich an (Standard): Solange der Computer nicht ausgelastet ist, laufen Befehle ungebremst. Wird er träge oder der Speicher knapp, starten weniger neue aufwendige Befehle. Danach steigt das Limit schrittweise wieder.",
         "background": "Niedrigste Priorität (Effizienzkerne unter macOS) + striktes Parallelitätslimit: ruhig und reaktionsschnell, aber Agents arbeiten deutlich langsamer.",
         "custom": "Benutzerdefinierte Kombination. Passe die Felder unten direkt an."
       },
@@ -7293,7 +7293,7 @@
         "lowest": "Niedrigste"
       },
       "capThreads": "Toolchain-Parallelität begrenzen",
-      "capThreadsHint": "Setzt Umgebungsvariablen wie VITEST_MAX_FORKS und MAKEFLAGS, damit ein einzelner Test- oder Build-Befehl nicht alle CPU-Kerne belegen kann. Gilt nur für neu gestartete Agents. Variablen, die du selbst gesetzt hast, werden nie überschrieben.",
+      "capThreadsHint": "Setzt Umgebungsvariablen wie CARGO_BUILD_JOBS und GOMAXPROCS, damit ein einzelner Test- oder Build-Befehl nicht alle CPU-Kerne belegen kann. Gilt nur für neu gestartete Agents. Variablen, die du selbst gesetzt hast, werden nie überschrieben.",
       "delegationDepth": "Begrenzung der Delegationstiefe",
       "delegationDepthHint": "Maximale Anzahl verschachtelter Aufgaben-Delegationen entlang der Quellkette. Standard 4; 0 deaktiviert die Tiefenprüfung (Parallelitäts- und Ratenlimits gelten weiterhin). Änderungen wirken sofort.",
       "powerSaving": "Bei knapper Stromversorgung Energie sparen",

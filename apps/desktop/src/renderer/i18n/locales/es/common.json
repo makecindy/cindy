@@ -7349,7 +7349,7 @@
     "agentResource": {
       "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
       "title": "Uso de recursos de los Agents",
-      "description": "Limita los recursos del sistema que puede usar el trabajo de línea de comandos de los Agents, para que las pruebas o compilaciones en paralelo no ralenticen tu computadora. De forma predeterminada se usa la velocidad máxima, y solo se aplica a los Agents locales, no a máquinas remotas (SSH).",
+      "description": "Limita los recursos del sistema que puede usar el trabajo de línea de comandos de los Agents, para que las pruebas o compilaciones en paralelo no ralenticen tu computadora. De forma predeterminada se usa Equilibrado, y solo se aplica a los Agents locales, no a máquinas remotas (SSH).",
       "preset": "Perfil",
       "presets": {
         "full": "Velocidad completa",
@@ -7357,8 +7357,8 @@
         "background": "Segundo plano"
       },
       "presetHints": {
-        "full": "Sin límites (predeterminado). Los Agents usan la máquina a máxima velocidad; al volver desde otro perfil, los Agents que ya están en ejecución solo se recuperan por completo después de reiniciarse.",
-        "balanced": "Se ajusta solo: con el ordenador desocupado, los comandos se ejecutan sin freno. Si se ralentiza o falta memoria, se inician menos comandos pesados nuevos y el límite se recupera poco a poco.",
+        "full": "Sin límites. Los Agents usan la máquina a máxima velocidad; al volver desde otro perfil, los Agents que ya están en ejecución solo se recuperan por completo después de reiniciarse.",
+        "balanced": "Se ajusta solo (predeterminado): con el ordenador desocupado, los comandos se ejecutan sin freno. Si se ralentiza o falta memoria, se inician menos comandos pesados nuevos y el límite se recupera poco a poco.",
         "background": "Prioridad mínima (núcleos de eficiencia en macOS) + un límite de concurrencia estricto: silencioso y fluido, pero los Agents se ejecutan notablemente más lento.",
         "custom": "Combinación personalizada. Ajusta directamente los campos de abajo."
       },
@@ -7372,7 +7372,7 @@
         "lowest": "Mínima"
       },
       "capThreads": "Limitar paralelismo de herramientas",
-      "capThreadsHint": "Inyecta variables de entorno como VITEST_MAX_FORKS y MAKEFLAGS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben.",
+      "capThreadsHint": "Inyecta variables de entorno como CARGO_BUILD_JOBS y GOMAXPROCS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben.",
       "delegationDepth": "Límite de profundidad de delegación",
       "delegationDepthHint": "Número máximo de delegaciones anidadas de tareas a lo largo de la cadena de origen. Por defecto 4; 0 desactiva la comprobación de profundidad (los límites de concurrencia y frecuencia siguen aplicando). Los cambios surten efecto de inmediato.",
       "powerSaving": "Ahorrar energía cuando escasea",

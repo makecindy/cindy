@@ -4,7 +4,7 @@ import {
   readDefaultHostMemory,
   resolveIdleResidentReclaimPolicy,
 } from '../remote-agent/host/idleReclaimPolicy.js';
-import { readAgentResourceSettings } from '../maker-host/agent-resource-settings-store.js';
+import { isBalancedAgentResources, readAgentResourceSettings } from '../maker-host/agent-resource-settings-store.js';
 import { underCpuPressure } from '../maker-host/cpu-pressure.js';
 import { createResourceGovernor, type ResourceGovernor } from './governorCore.js';
 
@@ -32,6 +32,7 @@ let governor: ResourceGovernor | undefined;
 export function resourceGovernor(): ResourceGovernor {
   governor ??= createResourceGovernor({
     readSettings: readAgentResourceSettings,
+    isBalanced: isBalancedAgentResources,
     cpuHot: underCpuPressure,
     memoryTight: createMemoryTightReader(),
     lagging: () => Date.now() - (readLastLagAt() ?? -Infinity) < LAG_WINDOW_MS,

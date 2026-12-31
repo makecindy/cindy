@@ -87,7 +87,7 @@ export const appSettingsSections: AppSettingsSection[] = [{
   update: async patch => writeGoalSettings(patch),
   reset: async () => resetGoalSettings(),
 }, {
-  id: 'agent-resources', title: '运行资源', description: '命令并发、进程优先级、工具链线程限制、供电不足时自动省电（仅 Mac 生效）和嵌套派单深度上限；并发与派单深度 0 为不限。恢复 normal 仅作用于新进程。', effective: 'new-commands-and-processes',
+  id: 'agent-resources', title: '运行资源', description: '命令并发、进程优先级、工具链线程限制、供电不足时自动省电（仅 Mac 生效）和嵌套派单深度上限；默认按本机核心数取「均衡」，并发与派单深度 0 为不限。恢复 normal 仅作用于新进程。', effective: 'new-commands-and-processes',
   schema: z.strictObject({ maxConcurrentCommands: z.number().int().min(0).max(64).optional(),
     processPriority: z.enum(['normal', 'low', 'lowest']).optional(), capToolchainThreads: z.boolean().optional(),
     maxDelegationDepth: z.number().int().min(0).max(16).optional(), saveWhenPowerIsShort: z.boolean().optional() }),
