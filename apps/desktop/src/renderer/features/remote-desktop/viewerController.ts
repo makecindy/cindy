@@ -33,6 +33,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { createLogger } from '@/lib/logger';
 import {
   DesktopHeartbeatHistory,
+  DiagnosticRepeatLimiter,
   desktopDiagnosticCode,
   desktopDiagnosticId,
 } from '../../../shared/remoteDesktopDiagnostics';
@@ -56,6 +57,16 @@ import {
 import { supportsWindowDisplay, windowDisplaySize, type Size } from './displayChoices';
 
 const log = createLogger('remote-desktop:viewer');
+const LATE_REPLY_WAIT_MS = 30_000;
+const TIMER_ROUNDING_MS = 50;
+type TimedOutRequestEnd = 'late-reply' | 'no-reply' | 'connection-ended';
+type ChannelAttempt = {
+  id: string;
+  op: RemoteDesktopRequest['op'];
+  startedAt: number;
+  repliedAt: number | null;
+  timedOut: boolean;
+};
 type FailureSource =
   'connection-timeout' | 'connect' | 'heartbeat' | 'frame' | 'media' | 'input-overflow' | 'input' | 'request';
 
@@ -266,6 +277,9 @@ export class DesktopViewerController {
     string,
     { op: RemoteDesktopRequest['op']; settle(outcome: ChannelOutcome): void }
   >();
+  private channelAttempts = new Map<RemoteDesktopRequest['op'], ChannelAttempt>();
+  private timedOutRequests = new Map<string, (reason: TimedOutRequestEnd) => void>();
+  private readonly timeoutRecords = new DiagnosticRepeatLimiter();
   private hostMode: { lease: string; modeId?: string } | null = null;
   private lastWindowRequest: Size | null = null;
   private windowResizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -413,11 +427,19 @@ export class DesktopViewerController {
   }
   private sendOverChannel(id: string, request: RemoteDesktopRequest): Promise<ChannelOutcome> {
     if (this.channelRequests.has(id)) return Promise.resolve({ kind: 'relay' });
+    const attempt: ChannelAttempt = {
+      id,
+      op: request.op,
+      startedAt: performance.now(),
+      repliedAt: null,
+      timedOut: false,
+    };
+    this.channelAttempts.set(request.op, attempt);
     return new Promise((resolve) => {
-      const timer = setTimeout(
-        () => settle({ kind: 'error', code: 'INVOKE_TIMEOUT' }),
-        remoteDesktopChannelTimeoutMs(request),
-      );
+      const timer = setTimeout(() => {
+        this.trackTimedOutRequest(attempt);
+        settle({ kind: 'error', code: 'INVOKE_TIMEOUT' });
+      }, remoteDesktopChannelTimeoutMs(request));
       const settle = (outcome: ChannelOutcome) => {
         if (this.channelRequests.get(id)?.settle !== settle) return;
         this.channelRequests.delete(id);
@@ -428,7 +450,40 @@ export class DesktopViewerController {
       this.runtime.receive({ type: 'channelRequest', id, request });
     });
   }
+  private trackTimedOutRequest(attempt: ChannelAttempt): void {
+    if (attempt.timedOut) return;
+    attempt.timedOut = true;
+    const { id, op, startedAt, repliedAt } = attempt;
+    const { latency, receiveRate } = this.state;
+    const end = (reason: TimedOutRequestEnd) => {
+      if (!this.timedOutRequests.delete(id)) return;
+      clearTimeout(timer);
+      const endedAt = performance.now();
+      const record = this.timeoutRecords.admit(`${op}:${reason}`, endedAt);
+      if (!record) return;
+      log.info('remote-desktop request timed out', {
+        operation: op,
+        path: 'channel',
+        reason,
+        ...record,
+        elapsedMs: Math.round((repliedAt ?? endedAt) - startedAt),
+        latencyMs: latency === null ? null : Math.round(latency),
+        receivingVideo: receiveRate === null ? null : receiveRate > 0,
+      });
+    };
+    const timer = setTimeout(() => end('no-reply'), LATE_REPLY_WAIT_MS);
+    this.timedOutRequests.set(id, end);
+    if (repliedAt !== null) end('late-reply');
+  }
+  private noteRequestTimeout(request: RemoteDesktopRequest, requestedAt: number): void {
+    if (performance.now() - requestedAt < remoteDesktopChannelTimeoutMs(request) - TIMER_ROUNDING_MS)
+      return;
+    const attempt = this.channelAttempts.get(request.op);
+    if (attempt && attempt.startedAt >= requestedAt) this.trackTimedOutRequest(attempt);
+  }
   private abandonChannelRequests(): void {
+    for (const end of [...this.timedOutRequests.values()]) end('connection-ended');
+    this.channelAttempts.clear();
     for (const pending of [...this.channelRequests.values()])
       pending.settle({ kind: 'error', code: 'INVOKE_TIMEOUT' });
   }
@@ -447,6 +502,7 @@ export class DesktopViewerController {
     const scope = this.scope;
     const epoch = this.epoch;
     if (!scope.active || this.disposed) throw new Error('DESKTOP_STOPPED');
+    const requestedAt = performance.now();
     try {
       return (await this.api.request(
         scope.generation,
@@ -455,6 +511,7 @@ export class DesktopViewerController {
       )) as T;
     } catch (error) {
       const message = viewerFailureCode(error);
+      if (message === 'INVOKE_TIMEOUT') this.noteRequestTimeout(request, requestedAt);
       if (epoch === this.epoch) {
         this.lastRequestFailure = {
           at: Date.now(),
@@ -2132,8 +2189,11 @@ export class DesktopViewerController {
         break;
       case 'channelReply': {
         const reply = parseRemoteDesktopChannelReply({ ...message, type: 'reply' });
+        if (reply) this.timedOutRequests.get(reply.id)?.('late-reply');
         const pending = reply && this.channelRequests.get(reply.id);
         if (!reply || !pending) break;
+        const attempt = this.channelAttempts.get(pending.op);
+        if (attempt?.id === reply.id) attempt.repliedAt = performance.now();
         if (reply.ok) pending.settle({ kind: 'result', value: reply.result });
         else {
           pending.settle(

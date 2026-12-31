@@ -199,6 +199,13 @@ export function parseRememberedViewerResolution(value: unknown): RememberedViewe
     : null;
 }
 
+export type RemoteViewerOutcome<T> = { result: T } | { ended: string };
+
+export function unwrapViewerOutcome<T>(outcome: RemoteViewerOutcome<T>): T {
+  if ('ended' in outcome) throw new Error(`[PRECONDITION_FAILED] ${outcome.ended}`);
+  return outcome.result;
+}
+
 export interface RemoteViewerChannelRequest {
   generation: number;
   id: string;

@@ -226,6 +226,9 @@ export class RemoteViewerConnection {
     )
       throw new Error('DESKTOP_STOPPED');
   }
+  hasEnded(generation: unknown): boolean {
+    return typeof generation === 'number' && generation < this.generation;
+  }
   peer(generation: number): string {
     this.check(generation);
     return this.target!.deviceId;
