@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSharedTasks } from '../device-link/useSharedTasks';
-import { notifySharedTaskMembershipChanged } from '../device-link/sharedTaskMembershipSignal';
+import { noteSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
+import { notifySharedTaskMembershipChanged, refreshSharedTaskList } from '../device-link/sharedTaskMembershipSignal';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { sharedTaskHostPeer, type SharedTaskListItem } from '@cindy/device-link';
 import { presignMobileAttachmentUpload } from '@/session/mobileAttachmentUpload';
@@ -16,6 +17,7 @@ const state = vi.hoisted(() => ({
     readDeviceList: vi.fn<() => Promise<{ devices: { deviceId: string }[]; stale?: boolean; partial?: boolean }>>(async () => ({ devices: [{ deviceId: 'desktop' }] })) },
   api: { list: vi.fn<() => Promise<SharedTaskListItem[]>>(async () => []), leave: vi.fn() },
   revoked: vi.fn(),
+  sessions: new Set<string>(),
   store: { getSessions: vi.fn<() => RemoteSession[]>(() => []), removeDevice: vi.fn(), setDeviceSessions: vi.fn() },
   appState: 'active', appStateListener: undefined as undefined | (() => void),
 }));
@@ -28,6 +30,7 @@ vi.mock('react-native', () => ({ AppState: {
 } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => state.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => state.link }));
+vi.mock('@/device-link/agentNetRuntime', () => ({ mobileAgentNetSession: (peer: string) => state.sessions.has(peer) ? {} : null }));
 vi.mock('@/device-link/useSharedTaskApi', () => ({ useSharedTaskApi: () => state.api }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: state.store }));
 vi.mock('@/device-link/accessRevoked', () => ({ markDeviceAccessRevoked: state.revoked }));
@@ -44,7 +47,7 @@ beforeEach(() => {
   setMobileAuthOwner('owner');
   state.link.status = 'online'; state.link.sharedTaskAvailable = false;
   state.link.readDeviceList.mockResolvedValue({ devices: [{ deviceId: 'desktop' }] });
-  state.appState = 'active';
+  state.appState = 'active'; state.sessions.clear();
   root = createRoot(document.createElement('div'));
 });
 const owned = { sharedTaskId: 'owned', sessionId: 'owned-task', ownerAccountId: 'owner', hostDeviceId: 'desktop', title: 'My share', revision: 1 };
@@ -372,4 +375,138 @@ it('skips uncontrollable owned peers, caches confirmed sources, and honors sessi
   await act(async () => vi.advanceTimersByTimeAsync(30_000));
   expect(state.link.invoke).toHaveBeenCalledTimes(1);
   expect(ownedTasks).toEqual([confirmedOwned, { ...serverTaggedOwned, source: 'desktop' }]);
+});
+
+describe('a joined task whose host computer is offline', () => {
+  const HOUR = 60 * 60_000;
+  const share = (id: string) => ({ sharedTaskId: id, sessionId: `${id}-task`, ownerAccountId: 'other', hostDeviceId: `${id}-desktop`, title: id, revision: 1 });
+  const peerOf = (id: string) => sharedTaskHostPeer(id, `${id}-desktop`);
+  const failure = (code: string) => Object.assign(new Error(`[${code}] synthetic`), { code });
+  const opened = (id: string) => state.link.openLink.mock.calls.filter(([peer]) => peer === peerOf(id)).length;
+  const read = (id: string) => state.link.invoke.mock.calls.filter(([peer]) => peer === peerOf(id)).length;
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const connect = (id: string) => { state.sessions.add(peerOf(id)); noteSharedTaskHostSessionReady(peerOf(id)); };
+  const disconnect = (id: string) => { state.sessions.delete(peerOf(id)); };
+  let offline: Map<string, string>;
+  let failsAt: 'openLink' | 'invoke';
+
+  beforeEach(() => {
+    offline = new Map(); failsAt = 'openLink';
+    state.link.sharedTaskAvailable = true;
+    state.store.getSessions.mockReturnValue([]);
+    const refuse = (peer: string, step: typeof failsAt) => {
+      const code = [...offline].find(([id]) => peerOf(id) === peer)?.[1];
+      if (code && step === failsAt) throw failure(code);
+    };
+    state.link.openLink.mockImplementation(async (peer: string) => { refuse(peer, 'openLink'); });
+    state.link.invoke.mockImplementation(async (peer: string, _channel: string, [id]: [string]) => {
+      refuse(peer, 'invoke');
+      return { id, source: 'desktop' };
+    });
+  });
+
+  async function goOffline(id: string, code = 'DEVICE_OFFLINE') {
+    connect(id);
+    state.api.list.mockResolvedValue([share(id), share('online')]);
+    await render();
+    expect([opened(id), read(id)]).toEqual([1, 1]);
+    disconnect(id);
+    offline.set(id, code);
+    state.link.openLink.mockClear(); state.link.invoke.mockClear();
+  }
+
+  it.each([
+    ['openLink', 'DEVICE_OFFLINE', [14, 0]],
+    ['openLink', 'NOT_CONNECTED', [14, 0]],
+    ['invoke', 'DEVICE_OFFLINE', [14, 14]],
+    ['invoke', 'LINK_NOT_OPEN', [14, 14]],
+  ] as const)('slows down for an hour when %s fails with %s, without slowing an online host', async (step, code, expected) => {
+    failsAt = step;
+    await goOffline('away', code);
+    await advance(HOUR);
+    expect([opened('online'), read('online')]).toEqual([120, 120]);
+    expect([opened('away'), read('away')]).toEqual(expected);
+  });
+
+  it('keeps reading every round when the host never connected here or still has a session', async () => {
+    offline.set('never', 'DEVICE_OFFLINE');
+    connect('live'); offline.set('live', 'DEVICE_OFFLINE');
+    state.api.list.mockResolvedValue([share('never'), share('live')]);
+    await render();
+    await advance(10 * 60_000);
+    expect([opened('never'), opened('live')]).toEqual([21, 21]);
+  });
+
+  it('reads again as soon as the host returns, without retrying other offline hosts', async () => {
+    connect('other'); disconnect('other'); offline.set('other', 'DEVICE_OFFLINE');
+    await goOffline('away');
+    state.api.list.mockResolvedValue([share('away'), share('other')]);
+    await advance(12 * 60_000);
+    const before = opened('other');
+    state.link.openLink.mockClear(); state.link.invoke.mockClear();
+    offline.delete('away');
+    await act(async () => { connect('away'); });
+    expect([opened('away'), read('away'), opened('other')]).toEqual([1, 1, 0]);
+    expect(before).toBeGreaterThan(0);
+    await advance(60_000);
+    expect(read('away')).toBe(3);
+  });
+
+  it.each([
+    ['refreshes the list by hand', refreshSharedTaskList],
+    ['joins or leaves a task', notifySharedTaskMembershipChanged],
+  ] as const)('reads again at once when the user %s', async (_name, action) => {
+    await goOffline('away');
+    await advance(12 * 60_000);
+    offline.delete('away');
+    state.link.openLink.mockClear(); state.link.invoke.mockClear();
+    await act(async () => { action(); });
+    expect([opened('away'), read('away')]).toEqual([1, 1]);
+  });
+
+  it('still retries every offline host when one returns while a manual refresh is queued', async () => {
+    connect('other'); disconnect('other'); offline.set('other', 'DEVICE_OFFLINE');
+    await goOffline('away');
+    state.api.list.mockResolvedValue([share('away'), share('other')]);
+    await advance(12 * 60_000);
+    let finish!: () => void;
+    state.api.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]); }));
+    await advance(30_000);
+    state.link.openLink.mockClear();
+    offline.clear();
+    await act(async () => { refreshSharedTaskList(); connect('away'); finish(); });
+    expect([opened('away'), opened('other')]).toEqual([1, 1]);
+  });
+
+  it('never reads more often than every round when each attempt connects and then drops', async () => {
+    await goOffline('away');
+    state.link.openLink.mockImplementation(async (peer: string) => {
+      if (peer !== peerOf('away')) return;
+      connect('away'); disconnect('away');
+      throw failure('DEVICE_OFFLINE');
+    });
+    await advance(HOUR);
+    expect(opened('away')).toBeLessThanOrEqual(60);
+  });
+
+  it('does not slow down after a late failure once the host is back', async () => {
+    await goOffline('away');
+    let fail!: () => void;
+    state.link.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = () => reject(failure('DEVICE_OFFLINE')); }));
+    await advance(30_000);
+    offline.delete('away');
+    await act(async () => { connect('away'); fail(); });
+    await advance(30_000);
+    expect(read('away')).toBe(1);
+  });
+
+  it('waits for the refusal cooldown when the returning host has turned off remote control', async () => {
+    await goOffline('away');
+    offline.set('away', 'REMOTE_DISABLED');
+    await advance(30_000);
+    expect(opened('away')).toBe(1);
+    await act(async () => { connect('away'); });
+    await advance(4 * 60_000);
+    expect(opened('away')).toBe(1);
+  });
 });

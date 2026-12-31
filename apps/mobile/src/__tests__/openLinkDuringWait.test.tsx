@@ -108,6 +108,7 @@ import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwn
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
+import { isSharedTaskHostSessionLost, onSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
 import { withTransientRemoteRetry } from '../device-link/remoteRetry';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { presignMobileAttachmentUpload } from '../session/mobileAttachmentUpload';
@@ -182,6 +183,37 @@ afterEach(async () => {
   resetDeviceResponsivenessTracking();
   await setMobileAgentNetPreferences({ enabled: false });
   vi.useRealTimers();
+});
+
+describe('a shared task host session becoming ready', () => {
+  beforeEach(mount);
+  const ready = vi.fn();
+  const session = () => ({ closedReason: null, open: vi.fn(async () => accept), request: vi.fn(), close: vi.fn() });
+  let off: () => void;
+  beforeEach(() => { ready.mockClear(); off = onSharedTaskHostSessionReady(ready); });
+  afterEach(() => off());
+
+  it('is announced only for shared task hosts, and is known to be lost once it ends', async () => {
+    const peer = sharedTaskHostPeer('announced', 'host');
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    net.session = session();
+    await act(async () => { net.handlers!('host'); net.handlers!(peer); });
+    expect(ready).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    net.session = null;
+    expect(isSharedTaskHostSessionLost(peer)).toBe(true);
+  });
+
+  it.each([
+    ['the session is already gone', () => { net.session = null; }],
+    ['the account changed', () => { setMobileAuthOwner('owner-b'); }],
+  ] as const)('is not announced when %s', async (_name, change) => {
+    const peer = sharedTaskHostPeer('silent', 'host');
+    net.session = session();
+    await act(async () => { net.handlers!(peer); change(); });
+    expect(ready).not.toHaveBeenCalled();
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+  });
 });
 
 describe('opening a control link while the computer is still being dialed', () => {
