@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
 import type { TestContext } from 'node:test';
 
 export async function installDevRenumbering(t: TestContext, root: string) {
@@ -8,6 +9,8 @@ export async function installDevRenumbering(t: TestContext, root: string) {
   const realDev = rootStat.dev;
   const origStatSync = fs.statSync;
   let shift = 0n;
+  const perPathShift = new Map<string, bigint>();
+  const openFds = new Map<number, string>();
 
   const translatePath = (value: unknown): unknown => {
     if (shift === 0n || process.platform !== 'darwin') return value;
@@ -25,11 +28,27 @@ export async function installDevRenumbering(t: TestContext, root: string) {
     return value;
   };
 
-  const rewriteStat = <T>(stat: T): T => {
-    if (shift === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
+  const origRealpath = fs.realpathSync;
+  const origRealpathNative = fs.realpathSync.native;
+  const extraShiftFor = (target: unknown, follow: boolean): bigint => {
+    if (typeof target !== 'string' || perPathShift.size === 0) return 0n;
+    let resolved = path.resolve(target);
+    if (follow) {
+      try { resolved = origRealpathNative(resolved); } catch {}
+    }
+    let extra = 0n;
+    for (const [prefix, delta] of perPathShift) {
+      if (resolved === prefix || resolved.startsWith(prefix + path.sep)) extra += delta;
+    }
+    return extra;
+  };
+
+  const rewriteStat = <T>(stat: T, target?: unknown, follow = false): T => {
+    const total = shift + extraShiftFor(target, follow);
+    if (total === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
     const entry = stat as { dev: bigint | number };
     if (BigInt(entry.dev) !== realDev) return stat;
-    entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+    entry.dev = typeof entry.dev === 'bigint' ? realDev + total : Number(realDev + total);
     return stat;
   };
 
@@ -47,24 +66,27 @@ export async function installDevRenumbering(t: TestContext, root: string) {
   for (const [owner, name] of [[fs, 'lstatSync'], [fs, 'statSync']] as Array<[object, string]>) {
     patch(owner, name, orig => function (this: unknown, ...args: unknown[]) {
       if (args.length > 0) args[0] = translatePath(args[0]);
-      return rewriteStat(Reflect.apply(orig, this, args));
+      return rewriteStat(Reflect.apply(orig, this, args), args[0], name === 'statSync');
     });
   }
   patch(fs, 'fstatSync', orig => function (this: unknown, ...args: unknown[]) {
-    return rewriteStat(Reflect.apply(orig, this, args));
+    return rewriteStat(Reflect.apply(orig, this, args), typeof args[0] === 'number' ? openFds.get(args[0]) : undefined, false);
+  });
+  patch(fs, 'closeSync', orig => function (this: unknown, ...args: unknown[]) {
+    if (typeof args[0] === 'number') openFds.delete(args[0]);
+    return Reflect.apply(orig, this, args);
   });
   for (const [owner, name] of [[fs.promises, 'lstat'], [fs.promises, 'stat']] as Array<[object, string]>) {
     patch(owner, name, orig => function (this: unknown, ...args: unknown[]) {
       if (args.length > 0) args[0] = translatePath(args[0]);
-      return Promise.resolve(Reflect.apply(orig, this, args)).then(rewriteStat);
+      const target = args[0];
+      return Promise.resolve(Reflect.apply(orig, this, args)).then(stat => rewriteStat(stat, target, name === 'stat'));
     });
   }
   patch(fileHandleProto, 'stat', orig => function (this: unknown, ...args: unknown[]) {
-    return Promise.resolve(Reflect.apply(orig, this, args)).then(rewriteStat);
+    return Promise.resolve(Reflect.apply(orig, this, args)).then(stat => rewriteStat(stat));
   });
 
-  const origRealpath = fs.realpathSync;
-  const origRealpathNative = fs.realpathSync.native;
   originals.push([fs, 'realpathSync', origRealpath]);
   const wrappedRealpath = Object.assign(
     function (this: unknown, ...args: unknown[]) {
@@ -88,7 +110,11 @@ export async function installDevRenumbering(t: TestContext, root: string) {
     patch(owner, name, orig => function (this: unknown, ...args: unknown[]) {
       if (args.length > 0) args[0] = translatePath(args[0]);
       if ((name === 'renameSync' || name === 'linkSync' || name === 'rename') && args.length > 1) args[1] = translatePath(args[1]);
-      return Reflect.apply(orig, this, args);
+      const result = Reflect.apply(orig, this, args);
+      if (name === 'openSync' && typeof result === 'number' && typeof args[0] === 'string') {
+        openFds.set(result, path.resolve(args[0]));
+      }
+      return result;
     });
   }
   syncBuiltinESMExports();
@@ -120,6 +146,15 @@ export async function installDevRenumbering(t: TestContext, root: string) {
         assert.notEqual(after.dev, before[index]!.dev);
         assert.deepEqual([after.ino, after.birthtimeNs], [before[index]!.ino, before[index]!.birthtimeNs]);
       }
+    },
+    bumpPath(prefixes: readonly string[]) {
+      for (const prefix of prefixes) {
+        const key = path.resolve(prefix);
+        perPathShift.set(key, (perPathShift.get(key) ?? 0n) + 11n);
+      }
+    },
+    clearPathShifts() {
+      perPathShift.clear();
     },
   };
 }

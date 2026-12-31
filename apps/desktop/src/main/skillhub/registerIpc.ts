@@ -1189,7 +1189,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       && cleanupGrants.get(key) === grant
       && grant.senderId === event.sender.id && !isAppSessionBoundaryPending();
     if (!canMutate()) throwIpcError('PRECONDITION_FAILED', 'Cleanup is no longer available');
-    const complete = await installService.retryUninstallCleanup(token, canMutate);
+    const complete = await installService.retryUninstallCleanup(token, canMutate, false, false, false, true);
     if (complete) cleanupGrants.delete(key);
     broadcastLocalChange();
     return { complete };

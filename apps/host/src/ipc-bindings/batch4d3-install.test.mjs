@@ -20,6 +20,7 @@ import { createHostWriteAdmission } from '../agent/profile-hold.ts';
 import { createHostProfileCoexistenceMonitor } from '../agent/profile-coexistence.ts';
 import { createEventHub } from '../events.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { installDevRenumbering } from '../test-support/renumber-dev.ts';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
 import { createHostServer } from '../server.mjs';
 import { skillhubIpcBindings } from './skillhub.ts';
@@ -593,4 +594,73 @@ test('Skill installation recovers interrupted updates through the Host route', {
   await assert.rejects(install('6', viaLink), { code: 'PRECONDITION_FAILED' });
   assert.equal(state.archiveRequests, beforeRejected);
   assert.equal(fs.readFileSync(path.join(outsideSkill, 'SKILL.md'), 'utf8'), original);
+});
+
+test('Skill installation recovers interrupted updates after a reboot changes st_dev while rejecting replaced entries', {
+  concurrency: false,
+  skip: process.platform === 'win32',
+  timeout: slowFsScaledTimeout(12_000, 'reboot st_dev drift recovery runs both rollback and committed settlement through the Host route'),
+}, async t => {
+  t = lifoCleanup(t);
+  const { root, profile, project, target, skillMd, journals, state, errors, setHold, recover, install, scan } =
+    await createFixture(t);
+  const dev = await installDevRenumbering(t, root);
+  assert.equal((await install()).success, true);
+  await scan();
+  state.body = await pkg(update);
+
+  function interrupt(when) {
+    const wrappedRename = fs.renameSync;
+    return t.mock.method(fs, 'renameSync', (from, to) => {
+      wrappedRename(from, to);
+      if (!state.held && when(from, to)) setHold(true);
+    });
+  }
+
+  let hook = interrupt((from, to) => from === target('example') && path.basename(to).startsWith('.xdt-replacing-'));
+  await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });
+  hook.mock.restore();
+  assert.equal(fs.existsSync(target('example')), false);
+  assert.equal(fs.readdirSync(journals).length, 1);
+
+  setHold(false);
+  dev.bump([path.dirname(target('example'))]);
+  await recover(getActiveDataOwnerPushStamp());
+  assert.deepEqual(errors, []);
+  assert.equal(skillMd(), original);
+  assert.deepEqual(fs.readdirSync(journals), []);
+  await scan();
+
+  const discoveryLink = path.join(project, '.claude', 'skills', 'example');
+  fs.unlinkSync(discoveryLink);
+  hook = interrupt((from, to) => path.dirname(to) === journals && Boolean(JSON.parse(fs.readFileSync(to, 'utf8')).entry));
+  await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });
+  hook.mock.restore();
+  assert.equal(skillMd(), update);
+  assert.equal(fs.readdirSync(journals).length, 1);
+
+  setHold(false);
+  dev.bump([path.dirname(target('example')), target('example')]);
+
+  const savedTarget = target('example') + '-real';
+  fs.renameSync(target('example'), savedTarget);
+  fs.mkdirSync(target('example'), { recursive: true });
+  fs.writeFileSync(path.join(target('example'), 'SKILL.md'), 'impostor');
+  await recover(getActiveDataOwnerPushStamp());
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]), /Skill install objects changed during recovery/);
+  assert.equal(fs.readdirSync(journals).length, 1);
+  errors.length = 0;
+  fs.rmSync(target('example'), { recursive: true });
+  fs.renameSync(savedTarget, target('example'));
+
+  await recover(getActiveDataOwnerPushStamp());
+  assert.deepEqual(errors, []);
+  assert.equal(skillMd(), update);
+  assert.equal(fs.realpathSync.native(discoveryLink), target('example'));
+  assert.equal((await registryService.getInstall('example', target('example'))).version, '2');
+  const backups = path.join(profile, 'skillhub', 'backups', 'example');
+  const [archived] = fs.readdirSync(backups);
+  assert.equal(fs.readFileSync(path.join(backups, archived, 'SKILL.md'), 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(journals), []);
 });
