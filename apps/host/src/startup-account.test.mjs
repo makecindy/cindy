@@ -45,6 +45,7 @@ test('owner storage closes only after retained auxiliary usage has settled', asy
     setCurrentDbClient() {},
     setHistoryWorkPageReader() {},
     ensureSessionFlagRegistryLoaded: async () => {},
+    hostRestoredQuestions: { hydrateForOwner() {} },
     reconcileDeletedTaskViewState: async () => {},
     configureProvisionalSessions() { throw new Error('storage ready'); },
     clearCurrentDbClient: () => events.push('clear'),
