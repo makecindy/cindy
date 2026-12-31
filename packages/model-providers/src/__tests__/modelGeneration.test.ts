@@ -455,10 +455,10 @@ describe('dated model snapshot inheritance', () => {
   });
 
   it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'])(
-    'resolves %s DeepSeek V4.1 Flash 1214 efforts, Claude Chat interface, and Pi thinking compat across all harnesses',
+    'resolves %s DeepSeek V4.1 Flash 1201 efforts, Claude Chat interface, and Pi thinking compat across all harnesses',
     presetId => {
       const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === presetId)!;
-      const modelId = 'deepseek-v4.1-flash-1214';
+      const modelId = 'deepseek-v4.1-flash-1201';
       const provider = buildUserProvider({
         id: `fixture-${presetId}`,
         name: 'Bailian Token Plan',
@@ -623,6 +623,34 @@ describe('dated model snapshot inheritance', () => {
       expect(model.api, `${presetId}/${agent}`).toBe(expectedApi);
       if (agent === 'pi') expect(model.piApi, `${presetId}/pi`).toBe(expectedApi);
     }
+  });
+
+  it('checks dated Anthropic IDs before inheriting base model capabilities or route defaults', () => {
+    const id = 'claude-opus-5-20261117';
+    const registry: ModelRegistry = {
+      schemaVersion: 6,
+      updatedAt: '2026-12-30T00:00:00Z',
+      baseModels: [{
+        id: 'claude-opus-4-6-20260205',
+        aliases: [],
+        defaults: { efforts: ['low', 'high', 'max'], supportsImageInput: true },
+      }],
+      models: [{
+        id: 'claude-opus-5',
+        name: 'Opus 5',
+        routes: [{ providerId: 'anthropic', modelId: 'claude-opus-5', agents: ['claude-code'], defaults: { maxOutputTokens: 8192 } }],
+      }],
+    };
+    expect(resolveModelMetadata(registry, 'anthropic', id)).toMatchObject({
+      efforts: ['low', 'high', 'max'], supportsImageInput: true, maxOutputTokens: 8192,
+    });
+    const isolated = resolveModelMetadata({
+      ...registry,
+      modelIdentity: { families: [{ id: 'distinct', label: 'Distinct', ids: [id] }] },
+    }, 'anthropic', id);
+    expect(isolated.efforts).toBeUndefined();
+    expect(isolated.supportsImageInput).toBeUndefined();
+    expect(isolated.maxOutputTokens).toBeUndefined();
   });
 
   it('respects published modelIdentity exact IDs during capability inheritance across public, local, and metadata paths', () => {
@@ -799,7 +827,7 @@ describe('dated model snapshot inheritance', () => {
         ...bundledRegistry.modelIdentity,
         families: [
           ...(bundledRegistry.modelIdentity?.families ?? []),
-          { id: 'custom-ds-1214', label: 'Custom DS 1214', ids: ['deepseek-v4.1-flash-1214'] },
+          { id: 'custom-ds-1201', label: 'Custom DS 1201', ids: ['deepseek-v4.1-flash-1201'] },
         ],
       },
     };
@@ -813,7 +841,7 @@ describe('dated model snapshot inheritance', () => {
             {
               ...bailianPreset.runtimes[agent]!,
               catalogPresetId: 'aliyun-bailian-token-plan-cn',
-              models: [{ id: 'deepseek-v4.1-flash-1214', name: 'deepseek-v4.1-flash-1214' }],
+              models: [{ id: 'deepseek-v4.1-flash-1201', name: 'deepseek-v4.1-flash-1201' }],
             },
           ]),
         ),

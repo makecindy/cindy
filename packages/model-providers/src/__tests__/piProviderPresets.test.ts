@@ -39,7 +39,7 @@ describe('Pi supplier connection import', () => {
         const codingWindow = kimiCode && ['k3', 'k3-256k'].includes(row.id);
         const kimiPlatformK3 = preset.id.startsWith('moonshot-kimi-') && !kimiCode && agent === 'codex' && /^kimi-k3/.test(row.id);
         const bailianDeepSeekCc = preset.id === 'aliyun-bailian-token-plan-cn' && agent === 'claude-code'
-          && (row.id === 'deepseek-v4.1-flash' || row.id === 'deepseek-v4.1-flash-1017');
+          && ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-1214'].includes(row.id);
         expect(provider.models[agent]![index], `${preset.id}/${agent}/${row.id}`).toMatchObject({
           id: row.id, api: kimiPlatformK3 ? 'openai-responses' : bailianDeepSeekCc ? 'openai-completions' : nativeApis[preset.id]?.[agent] ?? row.execution.pi.api,
           ...(agent === 'pi' ? { piApi: row.execution.pi.api } : {}),
@@ -98,7 +98,7 @@ it('selects a direct Messages endpoint for a Messages model and carries its cont
 
 it('preserves the serialized bundled preset projection', () => {
   expect(createHash('sha256').update(JSON.stringify(BUNDLED_CATALOG.presets)).digest('hex'))
-    .toBe('cb65a9a41a0505ac56cddce1464f31a2f54351ad1cf26c3f380e66ff4d09b58b');
+    .toBe('87fb11cade875fc66a08897fad4a36a7143e9ad6e0858c014adb585510e63ced');
 });
 
 const baseUrl = 'https://example.org/v1';

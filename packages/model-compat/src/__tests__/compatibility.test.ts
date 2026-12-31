@@ -842,7 +842,7 @@ describe('persistent reasoning effort compatibility', () => {
         toolCallReasoningPlaceholder: true,
       });
       for (const [requested, expected] of [
-        ['low', 'low'],
+        ['low', model.endsWith('-1214') && upstreamBase.includes('cn-beijing') ? 'high' : 'low'],
         ['medium', 'high'],
         ['high', 'high'],
         ['xhigh', 'high'],

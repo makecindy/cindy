@@ -145,7 +145,7 @@ describe('createResponsesChatHandler', () => {
   });
 
   it.each([
-    ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'low', 'low'],
+    ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'low', 'high'],
     ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'medium', 'high'],
     ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'high', 'high'],
     ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'max', 'max'],

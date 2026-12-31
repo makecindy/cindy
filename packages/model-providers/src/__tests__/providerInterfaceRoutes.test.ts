@@ -439,7 +439,7 @@ it('normalizes Google origins with case, whitespace and percent escapes only aft
 
 describe('dated snapshot interface inheritance', () => {
   it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'] as const)(
-    'routes %s deepseek-v4.1-flash-1214 to OpenAI Chat on Claude Code while keeping pinned choices',
+    'routes %s deepseek-v4.1-flash-1201 to OpenAI Chat on Claude Code while keeping pinned choices',
     presetId => {
       const preset = BUNDLED_CATALOG.presets!.find(p => p.id === presetId)!;
       const autoProvider = buildUserProvider({
@@ -449,12 +449,12 @@ describe('dated snapshot interface inheritance', () => {
           'claude-code': {
             ...preset.runtimes['claude-code']!,
             catalogPresetId: presetId,
-            models: [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214' }],
+            models: [{ id: 'deepseek-v4.1-flash-1201', name: 'DeepSeek V4.1 Flash 1201' }],
           },
         },
       }, { presets: BUNDLED_CATALOG.presets });
       expect(autoProvider.models['claude-code']?.[0]).toMatchObject({
-        id: 'deepseek-v4.1-flash-1214',
+        id: 'deepseek-v4.1-flash-1201',
         api: 'openai-completions',
         efforts: ['low', 'high', 'max'],
         defaultEffort: 'high',
@@ -464,7 +464,7 @@ describe('dated snapshot interface inheritance', () => {
         },
         selectedInterface: {
           profileId: `${presetId}-openai-completions`,
-          wireModelId: 'deepseek-v4.1-flash-1214',
+          wireModelId: 'deepseek-v4.1-flash-1201',
           preferred: true,
         },
       });
@@ -477,15 +477,15 @@ describe('dated snapshot interface inheritance', () => {
             ...preset.runtimes['claude-code']!,
             catalogPresetId: presetId,
             models: [{
-              id: 'deepseek-v4.1-flash-1214',
-              name: 'DeepSeek V4.1 Flash 1214',
+              id: 'deepseek-v4.1-flash-1201',
+              name: 'DeepSeek V4.1 Flash 1201',
               interfaceId: `${presetId}-anthropic-messages`,
             }],
           },
         },
       }, { presets: BUNDLED_CATALOG.presets });
       expect(pinnedProvider.models['claude-code']?.[0]).toMatchObject({
-        id: 'deepseek-v4.1-flash-1214',
+        id: 'deepseek-v4.1-flash-1201',
         api: 'anthropic-messages',
         route: {
           baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
@@ -493,7 +493,7 @@ describe('dated snapshot interface inheritance', () => {
         },
         selectedInterface: {
           profileId: `${presetId}-anthropic-messages`,
-          wireModelId: 'deepseek-v4.1-flash-1214',
+          wireModelId: 'deepseek-v4.1-flash-1201',
         },
       });
     },
@@ -504,7 +504,7 @@ describe('dated snapshot interface inheritance', () => {
     const registry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
     const chat = registry.interfaceProfiles!.find(profile => profile.id === `${presetId}-openai-completions`)!;
     chat.retired = true;
-    const id = 'deepseek-v4.1-flash-1214';
+    const id = 'deepseek-v4.1-flash-1201';
     const provider = buildUserProvider({
       id: presetId,
       name: 'Bailian',

@@ -437,7 +437,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned supportsReasoning=false once discovery clears it and manual efforts are set', async () => {
-    const model = 'bailian-unlisted-model-1214';
+    const model = 'unlisted-bailian-reasoning-model';
     const initialCfg = {
       id: 'token-plan-stale-pin', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
@@ -547,7 +547,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned reasoning metadata without reasoningOverride on discovery refresh and user config edits', async () => {
-    const model = 'bailian-unlisted-model-1214';
+    const model = 'unlisted-bailian-reasoning-model';
     const baseCfg = {
       id: 'token-plan-stale-auto', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
@@ -689,10 +689,10 @@ describe('Host and desktop Pi native providers', () => {
     }
   });
 
-  it('resolves Bailian Token Plan deepseek-v4.1-flash-1214 native thinking efforts on Pi and ignores stale low-medium-high override', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+  it('resolves Bailian Token Plan deepseek-v4.1-flash-1201 native thinking efforts on Pi and ignores stale low-medium-high override', async () => {
+    const model = 'deepseek-v4.1-flash-1201';
     const cfg = {
-      id: 'token-plan-deepseek-1214', name: 'Token Plan', auth: { method: 'none' as const },
+      id: 'token-plan-deepseek-1201', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
         catalogPresetId: 'aliyun-bailian-token-plan-cn', wireProtocol: 'openai-chat' as const,
         baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
@@ -720,7 +720,7 @@ describe('Host and desktop Pi native providers', () => {
       expect(canSetReasoning(autoCatalog, 'low-medium-high')).toBe(false);
       expect(canSetReasoning(autoCatalog, 'omit')).toBe(true);
 
-      const autoNative = await resolve('bailian-1214-auto');
+      const autoNative = await resolve('bailian-1201-auto');
       expect(autoNative).toMatchObject({
         reasoning: true,
         compat: { thinkingFormat: 'qwen', supportsReasoningEffort: true },
@@ -736,13 +736,13 @@ describe('Host and desktop Pi native providers', () => {
         efforts: ['low', 'high', 'max'],
         defaultEffort: 'high',
       });
-      expect(piSupportedEfforts(await resolve('bailian-1214-stale-manual'))).toEqual(['low', 'high', 'max']);
+      expect(piSupportedEfforts(await resolve('bailian-1201-stale-manual'))).toEqual(['low', 'high', 'max']);
 
       setLocalCatalogOverrides({
         ...EMPTY_MODEL_CATALOG_OVERRIDES,
         patches: { [`${cfg.id}:${model}`]: { perAgent: { pi: { reasoningOverride: 'omit' } } } },
       });
-      const omitted = await resolve('bailian-1214-omit');
+      const omitted = await resolve('bailian-1201-omit');
       expect(omitted.reasoning).toBe(false);
       expect(piSupportedEfforts(omitted)).toEqual([]);
 
@@ -753,7 +753,7 @@ describe('Host and desktop Pi native providers', () => {
       };
       h.customs = [disabledCfg];
       setCustomProviderConfigs([disabledCfg]);
-      const disabled = await resolve('bailian-1214-disabled');
+      const disabled = await resolve('bailian-1201-disabled');
       expect(disabled.reasoning).toBe(false);
       expect(piSupportedEfforts(disabled)).toEqual([]);
     } finally {
@@ -765,13 +765,13 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('uses published catalog model identity for native Pi generation and adapter lookups', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+    const model = 'deepseek-v4.1-flash-1201';
     const cfg = {
-      id: 'token-plan-exact-1214', name: 'Token Plan', auth: { method: 'none' as const },
+      id: 'token-plan-exact-1201', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
         catalogPresetId: 'aliyun-bailian-token-plan-cn', wireProtocol: 'openai-chat' as const,
         baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
-        models: [{ id: model, name: 'DeepSeek V4.1 Flash 1214', contextWindow: 128_000 }],
+        models: [{ id: model, name: 'DeepSeek V4.1 Flash 1201', contextWindow: 128_000 }],
       } },
     };
     const previous = h.customs;
@@ -784,7 +784,7 @@ describe('Host and desktop Pi native providers', () => {
           ...base.modelRegistry!.modelIdentity,
           families: [
             ...(base.modelRegistry!.modelIdentity?.families ?? []),
-            { id: model, label: 'DeepSeek V4.1 Flash 1214', ids: [model] },
+            { id: model, label: 'DeepSeek V4.1 Flash 1201', ids: [model] },
           ],
         },
       },
@@ -796,7 +796,7 @@ describe('Host and desktop Pi native providers', () => {
       setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
       setActiveCatalog(published);
 
-      const ctx = { workingDir: workingDir(), sessionId: 'bailian-1214-exact-published', providerId: cfg.id, model };
+      const ctx = { workingDir: workingDir(), sessionId: 'bailian-1201-exact-published', providerId: cfg.id, model };
       const desktop = await resolvePiNativeProviders(ctx);
       const hostResult = await host.resolvePiNativeProviders!(ctx);
       const provider = desktop.providers.find(p => p.id === cfg.id)!;

@@ -62,15 +62,19 @@ export function resolveProviderCompatibilityProfile(route: CompatibilityRoute): 
     ? ['cn-beijing', 'ap-southeast-1']
       .map(region => `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`)
       .find(base => servesEndpoint(base, route.upstreamBase)) : undefined;
-  if (bailianBase) return {
-    id: bailianBase.includes('ap-southeast-1')
-      ? 'cindy-alibaba-token-plan-intl-deepseek-v4.1-flash'
-      : 'cindy-alibaba-token-plan-deepseek-v4.1-flash',
-    baseUrl: bailianBase,
-    adapter: 'openai-chat',
-    modelReasoningEffortMap: { [route.model]: BAILIAN_DEEPSEEK_V41_EFFORT_MAP },
-    preserveReasoningContentModels: [route.model],
-  };
+  if (bailianBase) {
+    const profile = (profiles as ProviderCompatibilityProfile[]).find(candidate => candidate.baseUrl === bailianBase);
+    const effortMap = profileModelValue(profile?.modelReasoningEffortMap, route.model.toLowerCase());
+    return {
+      id: bailianBase.includes('ap-southeast-1')
+        ? 'cindy-alibaba-token-plan-intl-deepseek-v4.1-flash'
+        : 'cindy-alibaba-token-plan-deepseek-v4.1-flash',
+      baseUrl: bailianBase,
+      adapter: 'openai-chat',
+      modelReasoningEffortMap: { [route.model]: effortMap ?? BAILIAN_DEEPSEEK_V41_EFFORT_MAP },
+      preserveReasoningContentModels: [route.model],
+    };
+  }
   if (isXaiSchemaTarget({ baseUrl: route.upstreamBase })) {
     return (profiles as ProviderCompatibilityProfile[]).find(profile => profile.id === 'xai') ?? null;
   }

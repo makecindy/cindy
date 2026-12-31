@@ -167,14 +167,14 @@ describe('Pi-owned transport for Cindy harnesses', () => {
   it('threads the published model identity through dated snapshot execution records', () => {
     const presetId = 'aliyun-bailian-token-plan-cn';
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === presetId)!;
-    const model: CatalogModel = { id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214', group: 'custom',
+    const model: CatalogModel = { id: 'deepseek-v4.1-flash-1201', name: 'DeepSeek V4.1 Flash 1201', group: 'custom',
       contextWindow: 128_000, efforts: ['low', 'high'], defaultEffort: 'high', reasoningRequired: false,
       catalogPresetId: presetId, api: 'openai-completions' };
     const upstream = preset.runtimes['claude-code']!.baseUrl;
     const bundledRegistry = BUNDLED_CATALOG.modelRegistry!;
     const publishedRegistry = { ...bundledRegistry, modelIdentity: { ...bundledRegistry.modelIdentity,
       families: [...(bundledRegistry.modelIdentity?.families ?? []),
-        { id: 'deepseek-v4.1-flash-1214', label: 'DeepSeek V4.1 Flash 1214', ids: ['deepseek-v4.1-flash-1214'] }] } };
+        { id: 'deepseek-v4.1-flash-1201', label: 'DeepSeek V4.1 Flash 1201', ids: ['deepseek-v4.1-flash-1201'] }] } };
     const inherited = invocationModelRecord(model, upstream, undefined, bundledRegistry)!;
     expect(inherited.inheritedFrom).toBe('deepseek-v4.1-flash-1017');
     expect(inherited.execution.pi.thinkingLevelMap?.off).toBeNull();

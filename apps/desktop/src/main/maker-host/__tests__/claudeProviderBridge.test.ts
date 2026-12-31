@@ -111,9 +111,12 @@ describe('Claude Code custom provider translation', () => {
     ['aliyun-bailian-token-plan-team-cn', 'low'],
     ['aliyun-bailian-token-plan-team-cn', 'high'],
     ['aliyun-bailian-token-plan-team-cn', 'max'],
-  ] as const)('preserves %s DeepSeek reasoning and tools at %s through the native Chat bridge', async (providerId, effort) => {
+  ].flatMap(([providerId, effort]) =>
+    ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214'].map(modelId => [providerId, effort, modelId] as const),
+  ))('preserves %s reasoning and tools at %s for %s through the native Chat bridge', async (providerId, effort, modelId) => {
+    const wireEffort = modelId === 'deepseek-v4.1-flash-1214' && effort === 'low' ? 'high' : effort;
     const base = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1';
-    const model = providerModelRecord('deepseek-v4.1-flash', base, 'openai-chat')!;
+    const model = providerModelRecord(modelId, base, 'openai-chat')!;
     expect(model.execution.pi.compat).toMatchObject({ thinkingFormat: 'qwen', supportsReasoningEffort: true });
     const extras = {
       url: base + '/chat/completions', model, providerId, nativeUpstream: base,
@@ -157,7 +160,7 @@ describe('Claude Code custom provider translation', () => {
     expect(second.body).toContain('done');
     expect(second.body).toContain('message_stop');
     expect(sent).toHaveLength(2);
-    for (const request of sent) expect(request).toMatchObject({ model: model.id, stream: true, reasoning_effort: effort, enable_thinking: true });
+    for (const request of sent) expect(request).toMatchObject({ model: model.id, stream: true, reasoning_effort: wireEffort, enable_thinking: true });
     expect(sent[1].messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ role: 'assistant', reasoning_content: 'fixture thought', tool_calls: [
         expect.objectContaining({ id: tool.id, function: { name: 'lookup', arguments: '{"key":"demo"}' } }),
@@ -173,7 +176,7 @@ describe('Claude Code custom provider translation', () => {
     ['aliyun-bailian-token-plan-team-cn', 'low'],
     ['aliyun-bailian-token-plan-team-cn', 'high'],
     ['aliyun-bailian-token-plan-team-cn', 'max'],
-  ] as const)('resolves %s deepseek-v4.1-flash-1214 through the native Chat bridge at %s', async (presetId, effort) => {
+  ] as const)('resolves %s deepseek-v4.1-flash-1201 through the native Chat bridge at %s', async (presetId, effort) => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === presetId)!;
     const provider = buildUserProvider({
       id: presetId,
@@ -182,7 +185,7 @@ describe('Claude Code custom provider translation', () => {
         'claude-code': {
           ...preset.runtimes['claude-code']!,
           catalogPresetId: presetId,
-          models: [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214' }],
+          models: [{ id: 'deepseek-v4.1-flash-1201', name: 'DeepSeek V4.1 Flash 1201' }],
         },
       },
     }, { presets: BUNDLED_CATALOG.presets });
@@ -196,9 +199,9 @@ describe('Claude Code custom provider translation', () => {
     });
     expect(model.execution.pi.compat).toMatchObject({ thinkingFormat: 'qwen', supportsReasoningEffort: true });
     const frames = [
-      { id: 'bailian-1214', model: model.id, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'snapshot thought' } }] },
-      { id: 'bailian-1214', model: model.id, choices: [{ index: 0, delta: { content: 'ok' } }] },
-      { id: 'bailian-1214', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 6 } },
+      { id: 'bailian-1201', model: model.id, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'snapshot thought' } }] },
+      { id: 'bailian-1201', model: model.id, choices: [{ index: 0, delta: { content: 'ok' } }] },
+      { id: 'bailian-1201', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 6 } },
     ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n';
     const sent: Record<string, unknown>[] = [];
     const response = await runBridge('openai-chat', false, frames, (url, init) => {
@@ -220,7 +223,7 @@ describe('Claude Code custom provider translation', () => {
     expect(response.status).toBe(200);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
-      model: 'deepseek-v4.1-flash-1214',
+      model: 'deepseek-v4.1-flash-1201',
       stream: true,
       enable_thinking: true,
       reasoning_effort: effort,
