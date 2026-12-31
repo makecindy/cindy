@@ -1911,7 +1911,7 @@ describe('ReviewTabBody multi-repository selection', () => {
     }
 
     const snapshotState = baseReviewState({
-      descriptor: { kind: 'turn-set', changeSetIds: ['set-1'] },
+      descriptor: { kind: 'turn-set', targetSessionId: null, changeSetIds: ['set-1'] },
     });
     const liveGitState = baseReviewState({
       descriptor: { kind: 'unstaged' },
