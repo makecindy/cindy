@@ -22,7 +22,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isStructuredUserContentObject } from '../../shared/messageContentShape.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import {
-  ACCEPTED_ATTACHMENT_REPLAY, applyPersistedAttachments, checkPersistedAttachments, type OnInputPersisted,
+  ACCEPTED_ATTACHMENT_REPLAY, applyPersistedAttachments, persistedAttachmentError, type OnInputPersisted,
 } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
@@ -6182,9 +6182,9 @@ export class AgentInputCoordinator {
         return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
       }
     }
-    const checkFiles = !automatic && !continueItem && retryItem ? checkPersistedAttachments(retryItem) : undefined;
+    const checkFiles = !automatic && !continueItem && retryItem ? persistedAttachmentError(retryItem) : undefined;
+    const attachmentError = checkFiles ? await checkFiles : undefined;
     if (checkFiles || opts?.beforeMutation) {
-      if (checkFiles) await checkFiles;
       if (opts?.beforeMutation) await opts.beforeMutation();
       const latest = this.getState(sessionId);
       if (
@@ -6198,6 +6198,13 @@ export class AgentInputCoordinator {
     if (opts?.expectedTailRecoveryId !== undefined
       && (!this.isTailRecoveryCurrent(sessionId, opts.expectedTailRecoveryId, true) || opts.tailRecoveryVisible?.() === false)) {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
+    if (attachmentError) {
+      state.error = attachmentError;
+      clearErrorProjectionSignals(state);
+      state.stickyError = null;
+      this.emitProjection(sessionId);
+      return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
     }
     const continuation = networkWait?.scheduledContinuation;
     if (continuation) {

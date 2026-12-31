@@ -3,7 +3,7 @@ import { access } from 'node:fs/promises';
 import { createSourceFileAccessError } from '../device-link/sourceFileError.js';
 import { getAgentInputAttachmentBlockType, type AgentInputQueuedMessage, type AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
 import { safeAttachmentDisplayName } from '../../shared/attachmentSafety.js';
-import { throwIpcError } from '../utils/ipcValidate.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 
 export type MaterializedRef = { url: string; absPath: string };
 export type MaterializedAttachments = ReadonlyMap<string, MaterializedRef>;
@@ -48,18 +48,18 @@ export function applyPersistedAttachments(
   item.persistedContent = content;
 }
 
-export function checkPersistedAttachments(item: AgentInputQueuedMessage): Promise<void> | undefined {
+export function persistedAttachmentError(item: AgentInputQueuedMessage): Promise<string | undefined> | undefined {
   const checks = [...(item.files ?? []), ...(item.contextFiles ?? [])].flatMap(file => {
     const path = committedFiles.get(file);
     if (!path) return [];
     return [access(path, constants.R_OK).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
-        throwIpcError('ATTACHMENT_SOURCE_UNAVAILABLE', safeAttachmentDisplayName(file.name) ?? '');
+        return createIpcError('ATTACHMENT_SOURCE_UNAVAILABLE', safeAttachmentDisplayName(file.name) ?? '').message;
       }
-      throw createSourceFileAccessError();
+      return createSourceFileAccessError().message;
     })];
   });
-  if (checks.length) return Promise.all(checks).then(() => {});
+  if (checks.length) return Promise.all(checks).then(errors => errors.find((error): error is string => typeof error === 'string'));
 }
 
 export const ACCEPTED_ATTACHMENT_REPLAY = Symbol('accepted attachment replay');

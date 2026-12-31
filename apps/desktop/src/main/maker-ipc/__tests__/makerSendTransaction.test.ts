@@ -5025,11 +5025,12 @@ describe('maker SEND transaction', () => {
         return { accepted: false, reason: 'cancelled-before-dispatch' };
       });
       const tx = createMakerSendTransaction(deps);
+      const emitProjection = vi.fn<AgentInputCoordinatorDeps['emitProjection']>();
       const queue = new AgentInputCoordinator({
         closeSessionForRebuild: async () => {},
         sendToAgent: async (id, message, opts, sendOpts) => (await tx.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
         isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
-        getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+        getSdkSessionId: async () => undefined, emitProjection, touchUserSend: async () => {},
         steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
       });
       onTestFinished(() => {
@@ -5083,19 +5084,22 @@ describe('maker SEND transaction', () => {
         expect(queue.getProjection(other.id).pendingQueue[0].files?.[0].url).toBe(ref);
         return;
       }
+      const missingError = '[ATTACHMENT_SOURCE_UNAVAILABLE] report.pdf';
+      if (scenario === 'missing' || scenario === 'clear') await attachmentFs.unlink(local.path);
       if (scenario === 'clear') {
         const retry = queue.retryLastErrorWithOutcome(session.id);
         queue.clearSession(session.id);
         await expect(retry).resolves.toMatchObject({ outcome: 'superseded' });
-        expect(projection()).toMatchObject({ pendingQueue: [], recovery: null });
+        expect(projection()).toMatchObject({ pendingQueue: [], recovery: null, error: null });
+        expect(emitProjection.mock.calls.some(([state]) => state.error === missingError)).toBe(false);
         expect(send).toHaveBeenCalledOnce();
         expect(download).toHaveBeenCalledOnce();
         return;
       }
       if (scenario === 'missing') {
-        await attachmentFs.unlink(local.path);
-        await expect(queue.retryLastError(session.id)).rejects.toMatchObject({ code: 'ATTACHMENT_SOURCE_UNAVAILABLE' });
-        expect(projection().pendingQueue).toHaveLength(0);
+        const failed = await queue.retryLastError(session.id);
+        expect(failed).toMatchObject({ error: missingError, pendingQueue: [], recovery: { kind: 'active-turn' } });
+        expect(emitProjection).toHaveBeenLastCalledWith(expect.objectContaining({ error: missingError, pendingQueue: [] }));
         expect(send).toHaveBeenCalledOnce();
       } else {
         await queue.retryLastError(session.id);
