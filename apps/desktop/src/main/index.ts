@@ -336,6 +336,8 @@ async function startDesktop(): Promise<void> {
           attachedClientData = earlyBound.layout;
           preReadyLinuxTarget = earlyBound.linuxTarget;
           preReadyElectronPathBound = true;
+        } else if (switching && !earlyAdopted) {
+          parkPreReadyElectronPaths();
         }
         handover.select('managed');
         handover.checking('managed-route');

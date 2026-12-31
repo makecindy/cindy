@@ -13,6 +13,7 @@ interface ExitReceipt {
   reached: Array<{ name: string; afterExit: boolean }>;
   dialogMessages: string[];
   acquiredBusinessDirs: string[];
+  setPathCalls: Array<{ key: string; dir: string; appReady: boolean }>;
 }
 
 describe('Desktop startup stops where it aborts', () => {
@@ -86,5 +87,17 @@ describe('Desktop startup stops where it aborts', () => {
     const { result } = runExitReturning('gpu-unmanaged');
     expect(result.reached.map(item => item.name)).toContain('compile-cache');
     expect(result.reached.every(item => !item.afterExit)).toBe(true);
+  }, 40_000);
+
+  it('moves Electron out of the profile before it can become ready while switching without an adopted profile', () => {
+    const { child, result } = runExitReturning('gpu-managed-coordinate');
+    expect(child.status, child.stderr).toBe(0);
+    expect(result.exitCalls).toEqual([0]);
+    expect(result.reached).toEqual([]);
+    const userData = result.setPathCalls.filter(call => call.key === 'userData');
+    expect(userData).toHaveLength(1);
+    expect(path.basename(userData[0]!.dir)).toContain('cindy-pre-ready-park-');
+    expect(userData[0]!.appReady).toBe(false);
+    expect(result.setPathCalls.map(call => call.key).sort()).toEqual(['crashDumps', 'sessionData', 'userData']);
   }, 40_000);
 });

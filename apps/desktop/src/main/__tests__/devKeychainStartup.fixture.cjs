@@ -123,7 +123,7 @@ const app = {
 };
 if (exitReturns) process.exit = code => app.exit(code);
 function writeExitReceipt() {
-  writeFileSync(process.env.STARTUP_EXIT_RECEIPT, JSON.stringify({ exitCalls, reached, dialogMessages, acquiredBusinessDirs }));
+  writeFileSync(process.env.STARTUP_EXIT_RECEIPT, JSON.stringify({ exitCalls, reached, dialogMessages, acquiredBusinessDirs, setPathCalls }));
 }
 if (realApp) {
   Object.assign(app, {
@@ -390,7 +390,7 @@ if (scenario) {
     if (scenario !== 'gpu-unmanaged') {
       if (scenario === 'gpu-switch-off') {
         globalThis.__CINDY_PACKAGED_HANDOVER__ = 'off';
-      } else if (scenario === 'gpu-switch-on-not-cutover') {
+      } else if (scenario === 'gpu-switch-on-not-cutover' || scenario === 'gpu-managed-none' || scenario === 'gpu-managed-corrupt') {
         globalThis.__CINDY_PACKAGED_HANDOVER__ = 'on';
       }
       boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
@@ -402,6 +402,7 @@ if (scenario) {
       boundaries['./profileHandoverLauncher.js'] = {
         managedHandoverStarted: () => (
           scenario !== 'gpu-switch-off' && scenario !== 'gpu-switch-on-not-cutover'
+            && scenario !== 'gpu-managed-none' && scenario !== 'gpu-managed-corrupt'
         ),
         async enterManagedDesktop(_input, _resources, verify, handoverResult) {
           enterManagedCalls += 1;

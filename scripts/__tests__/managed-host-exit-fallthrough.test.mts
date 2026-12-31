@@ -93,17 +93,14 @@ async function runStartup(
         ...env,
       },
       stdio: ['ignore', 'ignore', 'pipe'],
+      timeout: 60_000,
+      killSignal: 'SIGKILL',
     });
     let output = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => { output += chunk; });
-    const timer = setTimeout(() => {
-      try { child.kill('SIGKILL'); } catch {
-      }
-      reject(new Error(`Electron timed out\n${output}`));
-    }, 60_000);
-    child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('exit', () => { clearTimeout(timer); resolve(output); });
+    child.once('error', reject);
+    child.once('exit', () => { resolve(output); });
   });
   const after = snapshotDirectoryTree(profile);
   const receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8')) as Receipt;
@@ -136,8 +133,9 @@ test('real Electron: a refused profile does not continue into the ordinary start
   assert.equal(receipt.reached.some(item => item.name === 'compile-cache'), false, stderr);
 });
 
-test('real Electron: probe what Chromium writes into the profile once the app is ready before the coordinator route', { skip }, async (t) => {
+test('real Electron: becoming ready before the coordinator route still leaves the profile directory untouched', { skip }, async (t) => {
   const { before, after, receipt, stderr } = await runStartup(t, 'gpu-managed-coordinate', { CINDY_TEST_READY_BEFORE_ROUTE: '1' });
   assert.deepEqual(receipt.exitCalls, [0], stderr);
-  t.diagnostic(`changed after ready: ${JSON.stringify(changedEntries(before, after))}`);
+  assert.deepEqual(receipt.reached, [], stderr);
+  assert.deepEqual(changedEntries(before, after), []);
 });
