@@ -254,6 +254,7 @@ describe('pastedTableToMarkdown', () => {
     const html = [
       '<table><tr><th>Metric</th><th>Link</th></tr>',
       '<tr><td>Report</td><td><a href=https://example.com/report>Report</a></td></tr>',
+      '<tr><td>Query</td><td><a href="https://example.com/report?year=2026&amp;sort=asc">Query</a></td></tr>',
       '<tr><td>Filter</td><td><a href="http://example.com/report)?filter=a|b&amp;page=2">[a|b]</a></td></tr>',
       '<tr><td>Other</td><td><a href="/report">Relative</a> <a href="mailto:qa@example.com">Email</a></td></tr>',
       '</table>',
@@ -261,11 +262,13 @@ describe('pastedTableToMarkdown', () => {
 
     const markdown = pastedTableToMarkdown(html);
     expect(markdown).toContain('| Report | [Report](https://example.com/report) |');
+    expect(markdown).toContain('| Query | [Query](https://example.com/report?year=2026&sort=asc) |');
     expect(markdown).toContain('| Other | Relative Email |');
     expect(parseGfmTable(markdown!)).toMatchObject([
       {
         type: 'table',
         children: [
+          expect.anything(),
           expect.anything(),
           expect.anything(),
           {

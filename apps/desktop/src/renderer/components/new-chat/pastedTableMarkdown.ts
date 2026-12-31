@@ -167,7 +167,11 @@ function collectCellParts(node: Node, parts: string[]): void {
     if (/^https?:\/\//i.test(href) && URL.canParse(href)) {
       const label = normalizeCellWhitespace(linkParts.join(''));
       if (label) {
-        const destination = new URL(href).href.replace(/[()\\&]/g, '\\$&');
+        const url = new URL(href).href.replace(
+          /\\|&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);)/gi,
+          '\\$&',
+        );
+        const destination = /[()]/.test(url) ? `<${url}>` : url;
         const escapedLabel = label.replace(/[\\[\]`*_~<>&]/g, '\\$&');
         parts.push(`[${escapedLabel}](${destination})`);
         return;
