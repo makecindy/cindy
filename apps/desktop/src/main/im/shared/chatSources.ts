@@ -20,6 +20,7 @@ export interface ImChatEntry {
 
 export interface ImChatSource {
   botId(): string | null;
+  configuredBotId?(): string | null;
   connected(): boolean;
   companionBotId?(): string | null;
   companionBotIdForChat?(chatId: string): string | null;

@@ -47,6 +47,7 @@ interface StoredBot {
 interface StoredDocument {
   version: typeof VERSION;
   bots: Record<string, StoredBot>;
+  damaged?: true;
 }
 
 export interface ImChatSettingsUpdate {
@@ -107,10 +108,33 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
   return hasContent(entry) ? entry : null;
 }
 
+function isRecord(raw: unknown): raw is Record<string, unknown> {
+  return Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw);
+}
+
+function isIntactBot(channel: ImChatSettingsChannel, bot: unknown): boolean {
+  return isRecord(bot)
+    && (bot.seeded === undefined || typeof bot.seeded === 'boolean')
+    && isRecord(bot.groups)
+    && Object.entries(bot.groups).every(([chatId, entry]) => isImChatSettingsKey(channel, chatId)
+      && isRecord(entry)
+      && (entry.members === undefined || entry.members === null || typeof entry.members === 'boolean'));
+}
+
+function isIntactDocument(channel: ImChatSettingsChannel, raw: Record<string, unknown>): boolean {
+  return raw.version === VERSION
+    && raw.damaged === undefined
+    && isRecord(raw.bots)
+    && Object.entries(raw.bots).every(([botId, bot]) => BOT_ID_RE.test(botId) && isIntactBot(channel, bot));
+}
+
 function normalizeDocument(channel: ImChatSettingsChannel, raw: unknown): StoredDocument {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('IM_CHAT_SETTINGS_CORRUPT');
-  const bots = (raw as Record<string, unknown>).bots;
-  const doc = emptyDocument();
+  if (!isRecord(raw)) throw new Error('IM_CHAT_SETTINGS_CORRUPT');
+  const bots = raw.bots;
+  const doc: StoredDocument = {
+    ...emptyDocument(),
+    ...(isIntactDocument(channel, raw) ? {} : { damaged: true as const }),
+  };
   if (!bots || typeof bots !== 'object' || Array.isArray(bots)) return doc;
   for (const [botId, bot] of Object.entries(bots as Record<string, unknown>)) {
     if (!BOT_ID_RE.test(botId) || !bot || typeof bot !== 'object') continue;
@@ -135,6 +159,12 @@ function readDocumentStrict(channel: ImChatSettingsChannel, rootPath?: string): 
   const text = readAtomicFileSync(filePath(channel, rootPath));
   if (text === null) return emptyDocument();
   return normalizeDocument(channel, JSON.parse(text));
+}
+
+function readIntactDocument(channel: ImChatSettingsChannel, rootPath?: string): StoredDocument {
+  const doc = readDocumentStrict(channel, rootPath);
+  if (doc.damaged) throw new Error('IM_CHAT_SETTINGS_CORRUPT');
+  return doc;
 }
 
 const cache = new Map<ImChatSettingsChannel, { file: string; identity: string; doc: StoredDocument }>();
@@ -197,7 +227,7 @@ export function listImChatSettings(
 
 export function imChatMembersOffBotIds(channel: ImChatSettingsChannel, rootPath?: string): Map<string, string[]> {
   const offByChat = new Map<string, string[]>();
-  for (const [botId, bot] of Object.entries(readDocumentStrict(channel, rootPath).bots)) {
+  for (const [botId, bot] of Object.entries(readIntactDocument(channel, rootPath).bots)) {
     for (const [chatId, settings] of Object.entries(bot.groups)) {
       if (settings.members === false) offByChat.set(chatId, [...offByChat.get(chatId) ?? [], botId]);
     }
@@ -281,7 +311,7 @@ export function writeImChatSettings(
     if (entry) bots[otherId] = { ...other, groups: { ...other?.groups, [chatId]: entry } };
   }
   assertWriter?.();
-  writeDocument(channel, { version: VERSION, bots }, rootPath);
+  writeDocument(channel, { ...doc, bots }, rootPath);
   return keep ? next : null;
 }
 
@@ -293,7 +323,7 @@ export function seedImChatMembers(
   assertWriter?: () => void,
 ): void {
   if (!BOT_ID_RE.test(botId)) return;
-  const doc = readDocumentStrict(channel, rootPath);
+  const doc = readIntactDocument(channel, rootPath);
   const bot = doc.bots[botId];
   if (bot?.seeded) return;
   const groups = { ...(bot?.groups ?? {}) };

@@ -392,6 +392,101 @@ describe('which groups count as already open to members', () => {
   });
 });
 
+describe('a settings file whose structure is damaged', () => {
+  const own = imCompanionSettingsKey(BOTS.dingtalk, BUDDY);
+  const old = chat('dingtalk', 'old');
+  const intact = { members: true };
+  const save = (document: unknown): string => {
+    const text = JSON.stringify(document);
+    fs.writeFileSync(imChatSettingsFile('dingtalk'), text);
+    storeTesting.resetCache();
+    return text;
+  };
+
+  beforeEach(async () => {
+    saveConnection('dingtalk', BEFORE);
+    await usedGroup('dingtalk', 'old', BEFORE);
+    await connect('dingtalk');
+  });
+
+  it.each<[string, unknown]>([
+    ['bots is missing', { version: 1 }],
+    ['bots is null', { version: 1, bots: null }],
+    ['bots is a list', { version: 1, bots: [] }],
+    ['the version is unknown', { version: 2, bots: {} }],
+    ['a bot is null', { version: 1, bots: { [own]: null } }],
+    ['a bot is a list', { version: 1, bots: { [own]: [] } }],
+    ['another bot is damaged', { version: 1, bots: { [own]: { groups: { [chat('dingtalk', 'fine')]: intact } }, other: 'x' } }],
+    ['a bot key is damaged', { version: 1, bots: { 'bad key': { groups: { [old]: { members: false } } } } }],
+    ['the recorded marker is not a boolean', { version: 1, bots: { [own]: { groups: {}, seeded: 'yes' } } }],
+    ['groups is missing', { version: 1, bots: { [own]: {} } }],
+    ['groups is null', { version: 1, bots: { [own]: { groups: null } } }],
+    ['groups is a list', { version: 1, bots: { [own]: { groups: [] } } }],
+    ['a group is null', { version: 1, bots: { [own]: { groups: { [old]: null } } } }],
+    ['a group is a list', { version: 1, bots: { [own]: { groups: { [old]: [] } } } }],
+    ['a group key is damaged', { version: 1, bots: { [own]: { groups: { 'bad key': { members: false } } } } }],
+    ['members is text', { version: 1, bots: { [own]: { groups: { [old]: { members: 'false' } } } } }],
+    ['members is a number', { version: 1, bots: { [own]: { groups: { [old]: { members: 0, projectDir: '/tmp' } } } } }],
+  ])('refuses members and leaves the file alone when %s', async (_case, document) => {
+    const before = save(document);
+    await say('dingtalk', 'old', 'member');
+    await listImChatSettingsForUi('dingtalk', { connectionId: CONNECTION });
+    await say('dingtalk', 'old', 'member again');
+    expect(h.answered).toEqual([]);
+    expect(fs.readFileSync(imChatSettingsFile('dingtalk'), 'utf8')).toBe(before);
+  });
+
+  it.each<[string, unknown]>([
+    ['bots is null', { version: 1, bots: null }],
+    ['a closed group is unreadable', { version: 1, bots: { [own]: { groups: { [old]: { members: 'false' } } } } }],
+  ])('does not open the group after another group is saved when %s', async (_case, document) => {
+    save(document);
+    writeImChatSettings('dingtalk', own, chat('dingtalk', 'another'), { members: true }, null);
+    writeImChatSettings('dingtalk', own, chat('dingtalk', 'another'), { membersPaused: false }, null);
+    storeTesting.resetCache();
+    gateTesting.reset();
+    await say('dingtalk', 'old', 'member');
+    await say('dingtalk', 'another', 'member of the saved group');
+    expect(h.answered).toEqual(['member of the saved group']);
+
+    writeImChatSettings('dingtalk', own, old, { members: true }, null);
+    await say('dingtalk', 'old', 'opened by the user');
+    expect(h.answered).toEqual(['member of the saved group', 'opened by the user']);
+  });
+
+  it('still records groups when saved entries have no member choice', async () => {
+    save({ version: 1, bots: { [own]: { groups: {
+      [old]: { projectDir: '/tmp' }, [chat('dingtalk', 'fine')]: { members: null, permissionMode: 'ask' },
+    } } } });
+    await say('dingtalk', 'old', 'member');
+    expect(h.answered).toEqual(['member']);
+    expect(stored('dingtalk', 'old')).toMatchObject({ members: true });
+  });
+});
+
+describe('a group your own Feishu bot turned off for the same buddy', () => {
+  async function personalBot(configuredBotId: string | null): Promise<void> {
+    const personal = { botId: () => null, configuredBotId: () => configuredBotId, connected: () => false };
+    registerImChatSource('feishu', personal);
+    closers.push(() => unregisterImChatSource('feishu', personal));
+    saveConnection('feishu', BEFORE);
+    await usedGroup('feishu', 'old', BEFORE);
+    writeImChatSettings('feishu', imCompanionSettingsKey('cli_personal', BUDDY), chat('feishu', 'old'), { members: false }, null);
+    await connect('feishu');
+    await say('feishu', 'old', 'member');
+  }
+
+  it('is still recorded for the separate bot while your own bot is offline', async () => {
+    await personalBot('cli_personal');
+    expect(h.answered).toEqual(['member']);
+  });
+
+  it('stays closed when your own bot is no longer configured', async () => {
+    await personalBot(null);
+    expect(h.answered).toEqual([]);
+  });
+});
+
 describe('an iMessage group handed to another buddy', () => {
   const OTHER = 'buddy-2';
   const group = chat('imessage', 'old');

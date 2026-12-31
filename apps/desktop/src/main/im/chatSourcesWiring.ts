@@ -3,6 +3,7 @@ import { isDiscordLaneEnabled } from '@cindy/im';
 import { discordChannelAccessStore } from './discord/channelAccessStore';
 import { cachedFeishuGroupAvatar, feishuBotGroups } from './feishu/groupList';
 import { discordIm, dingtalkIm, feishuIm, telegramIm, wecomIm } from './host';
+import { ownerScopedImSecrets } from './ownerScopedStorage';
 import { buildBotImConnectionChatSource } from './shared/botImChatSourceCore';
 import {
   listBotImKnownGroups,
@@ -23,6 +24,7 @@ import { listTelegramKnownGroups } from './telegram/groupWindow';
 export function registerPersonalImChatSources(): void {
   registerImChatSource('feishu', {
     botId: () => feishuIm.getBotAppId() || null,
+    configuredBotId: () => ownerScopedImSecrets.read('feishu_bot_app_id')?.trim() || null,
     connected: () => feishuIm.getStatus().kind === 'connected',
     remote: (refresh) => feishuBotGroups(feishuIm, feishuIm.getBotAppId() ?? '', refresh),
     cachedAvatar: cachedFeishuGroupAvatar,

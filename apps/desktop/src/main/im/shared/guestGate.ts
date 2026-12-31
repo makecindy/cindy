@@ -74,7 +74,8 @@ function withoutChatsTurnedOff(
   chats: readonly ImChatEntry[],
 ): ImChatEntry[] {
   const connections = listBotImConnections().filter((record) => record.channel === channel);
-  const otherBotIds = [imChatSource(channel)?.botId(), ...connections.map((record) => record.botContextId)]
+  const personal = imChatSource(channel);
+  const otherBotIds = [personal?.botId() ?? personal?.configuredBotId?.(), ...connections.map((record) => record.botContextId)]
     .filter((id): id is string => Boolean(id) && id !== botId);
   const personalCompanion = channel === 'imessage' ? null : readPersonalChannelChoice(channel).companionBotId;
   const knownCompanionIds = new Set([
