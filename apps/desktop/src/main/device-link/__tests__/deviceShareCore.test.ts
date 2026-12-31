@@ -74,6 +74,26 @@ describe('device sharing host', () => {
     expect(vi.mocked(workspace.run).mock.calls[0][3].aborted).toBe(true);
   });
 
+  it('rejects redelivery after a long command outlives the request cache and loses its reply', async () => {
+    const { root, host, workspace, call, allocate } = setup();
+    const workspaceId = await allocate();
+    const request = { ...execute(workspaceId, mutations[0]), approved: true };
+    vi.useFakeTimers();
+    try {
+      vi.mocked(workspace.run).mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(11 * 60_000);
+        host.close();
+        return { text: 'late' };
+      });
+      await expect(call(request)).rejects.toThrow('DEVICE_SHARE_DENIED');
+      const restored = new DeviceShareHost(root, workspace, () => true);
+      await expect(restored.handle(guest, request)).rejects.toThrow('DEVICE_SHARE_DENIED');
+      expect(workspace.run).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps an unconfirmed process tree quarantined through revoke and restart', async () => {
     const { host, call, allocate, workspace, root } = setup();
     const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });

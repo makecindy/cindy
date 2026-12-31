@@ -69,10 +69,29 @@ function file<T>(target: string, schema: z.ZodType<T>): T | undefined {
 }
 function denied(): never { throw new Error('DEVICE_SHARE_DENIED'); }
 
+const draining = new Map<AbortController, string>();
+const replayWindowMs = 600_000;
+const recentRequests = new Map<string, { ids: Map<string, number>; expiry: NodeJS.Timeout }>();
+
+function requestHistory(root: string) {
+  let recent = recentRequests.get(root);
+  if (!recent) {
+    const expiry = setTimeout(() => recentRequests.delete(root), replayWindowMs).unref();
+    recent = { ids: new Map(), expiry };
+    recentRequests.set(root, recent);
+  }
+  const now = Date.now();
+  for (const [id, expires] of recent.ids) {
+    if (expires > now) break;
+    recent.ids.delete(id);
+  }
+  recent.expiry.refresh();
+  return recent.ids;
+}
+
 export class DeviceShareHost {
   private closed = false;
-  private readonly completed = new Map<string, number>();
-  private readonly active = new Map<string, { shareId: string; abort: AbortController; input: z.infer<typeof deviceSharePrepareSchema> }>();
+  private readonly active = new Map<string, { shareId: string; target: string; abort: AbortController; input: z.infer<typeof deviceSharePrepareSchema> }>();
   private readonly pendingCleanup = new Set<string>();
   private readonly quarantined = new Set<string>();
   private readonly blocked = new Set<string>();
@@ -118,7 +137,7 @@ export class DeviceShareHost {
         if (!revoked()) return;
         if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
         const target = path.join(dir, name);
-        if (this.quarantined.has(target)) continue;
+        if (this.unavailable(target)) continue;
         const record = file(target, allocation);
         if (!record || record.terminationUnconfirmed || record.input.shareId !== shareId) continue;
         const abort = new AbortController();
@@ -129,6 +148,10 @@ export class DeviceShareHost {
         finally { clearInterval(timer); }
       }
     }
+  }
+
+  private unavailable(target: string) {
+    return this.quarantined.has(target) || [...draining.values()].includes(target);
   }
 
   private async release(target: string, record: z.infer<typeof allocation>, signal: AbortSignal) {
@@ -144,7 +167,10 @@ export class DeviceShareHost {
 
   close() {
     this.closed = true;
-    for (const job of this.active.values()) job.abort.abort();
+    for (const job of this.active.values()) {
+      draining.set(job.abort, job.target);
+      job.abort.abort();
+    }
   }
 
   running(shareId: string) {
@@ -169,7 +195,7 @@ export class DeviceShareHost {
       return { cancelled: true };
     }
     const existing = file(target, allocation);
-    if (this.quarantined.has(target) || existing?.terminationUnconfirmed) return denied();
+    if (this.unavailable(target) || existing?.terminationUnconfirmed) return denied();
     const input = request.op === 'prepare' ? request : existing?.input;
     if (!input || input.shareId !== shareId || !permits(policy, input)) return denied();
     const projectRoot = input.projectRoot && (input.useWorktree
@@ -184,7 +210,9 @@ export class DeviceShareHost {
     if (request.op === 'release' && (!projectRoot || [...this.active.keys()].some(id => id.startsWith(target + ':')))) return denied();
     if (this.active.has(target) || this.active.has(key) || this.running(shareId) >= 8) return denied();
     const abort = new AbortController();
-    this.active.set(key, { shareId, abort, input });
+    const job = { shareId, target, abort, input };
+    this.active.set(key, job);
+    let dispatched = false;
     const guard = setInterval(() => { if (!valid()) abort.abort(); }, 500);
     try {
       if (request.op === 'prepare') {
@@ -211,21 +239,17 @@ export class DeviceShareHost {
       const requested = request.requestedMode;
       if (requested && (!projectRoot || input.permissionMode !== 'plan' || !request.approved || !mutation)) return denied();
       const mode = requested ?? input.permissionMode;
-      if (requested) this.active.set(key, { shareId, abort, input: { ...input, permissionMode: requested } });
+      if (requested) job.input = { ...input, permissionMode: requested };
       const subject = adaptDeviceShareToExecutionSubject({ mode, maximum: policy.maxPermissionMode });
       const { verdict } = evaluateCapabilityPolicy(subject, 'workspaceWrite');
       if (mutation && !(verdict === 'allow' || (verdict === 'ask' && request.approved))) return denied();
-      const now = Date.now();
-      for (const [id, expires] of this.completed) {
-        if (expires > now) break;
-        this.completed.delete(id);
-      }
-      if (this.completed.has(key) || this.completed.size >= 8192) return denied();
-      this.completed.set(key, now + 600000);
+      const recent = requestHistory(this.root);
+      if (recent.has(key) || recent.size >= 8192) return denied();
       if (request.action.kind === 'shell' && input.useWorktree && !existing.retainWorktree && !this.workspace.isolatesShellDescendants) {
         existing.retainWorktree = true;
         atomicWriteFileSync(target, JSON.stringify(existing), { durable: true });
       }
+      dispatched = true;
       const output = await this.workspace.run(existing.cwd, request.action, input.projectRoot ?? input.workingDir, abort.signal, verdict === 'deny');
       assert();
       abort.signal.throwIfAborted();
@@ -233,11 +257,16 @@ export class DeviceShareHost {
     } catch (error) {
       if (existing && error instanceof Error && error.message === 'DEVICE_SHARE_TERMINATION_UNCONFIRMED') {
         this.quarantined.add(target);
+        for (const sibling of this.active.values()) {
+          if (sibling.target === target) sibling.abort.abort();
+        }
         atomicWriteFileSync(target, JSON.stringify({ ...existing, terminationUnconfirmed: true }), { durable: true });
       }
       throw error;
     } finally {
       clearInterval(guard);
+      if (dispatched) requestHistory(this.root).set(key, Date.now() + replayWindowMs);
+      draining.delete(abort);
       this.active.delete(key);
       if (!this.running(shareId) && this.pendingCleanup.delete(shareId)) {
         void this.cleanupRevoked(shareId).catch(() => undefined);

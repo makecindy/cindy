@@ -32,6 +32,22 @@ async function fixture(projectRoot?: string) {
 }
 
 describe('native shared workspace', () => {
+  it('resumes from the original Host binding only after fresh context is available', async () => {
+    const { opts, id, ports, binding, run } = await fixture('/project');
+    const anotherHost = { ...ports, profile: path.join(ports.profile, 'another-host') };
+    await expect(prepareDeviceShareSession(id, opts, anotherHost)).rejects.toThrow('DEVICE_SHARE_BINDING_UNAVAILABLE');
+    expect(ports.invoke).not.toHaveBeenCalled();
+    ports.invoke.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ documents: [], isGitRepo: false, canRequestWrite: true });
+    await expect(prepareDeviceShareSession(id, opts, ports)).rejects.toThrow('offline');
+    expect(opts.deviceHosted).toBeUndefined();
+    expect(ports.invoke).toHaveBeenCalledOnce();
+    await prepareDeviceShareSession(id, opts, ports);
+    expect(ports.invoke).toHaveBeenLastCalledWith('s', { op: 'context', workspaceId: binding.workspaceId });
+    expect(opts.deviceHosted?.workingDir).toBe(binding.workingDir);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('keeps a replacement session live when the prior context request fails late', async () => {
     const { opts, id, ports } = await fixture('/project');
     let fail!: (error: Error) => void;
