@@ -299,6 +299,13 @@ export interface AutoReviewRequest {
     requesterAuthority: 'owner' | 'guest' | 'unknown';
     source: 'group' | 'direct';
   };
+  verifiedOrcaTeam?: {
+    active: true;
+    workerCount?: number;
+    runningWorkerCount?: number;
+    doneWorkerCount?: number;
+    revision: string;
+  };
   verifiedOrcaWorkerRoute?: {
     executionDeviceConfirmed: true;
     modelSourceConfirmed: true;
