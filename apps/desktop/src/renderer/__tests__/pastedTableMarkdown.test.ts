@@ -331,6 +331,47 @@ describe('pastedTableToMarkdown', () => {
     ]);
   });
 
+  it('keeps literal exclamation marks before a web link from becoming image syntax', () => {
+    const html =
+      '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Plain</td><td>!<a href="https://example.com/report">Read</a></td></tr>' +
+      '<tr><td>Escaped</td><td><span>\\</span>!<a href="https://example.com/report">Read</a></td></tr>' +
+      '<tr><td>Separated</td><td>!<a href="https://example.com/report"> Read</a></td></tr></table>';
+    const link = {
+      type: 'link',
+      url: 'https://example.com/report',
+      children: [{ type: 'text', value: 'Read' }],
+    };
+
+    expect(parseGfmTable(pastedTableToMarkdown(html)!)).toMatchObject([
+      {
+        type: 'table',
+        children: [
+          expect.anything(),
+          { children: [expect.anything(), { children: [{ type: 'text', value: '!' }, link] }] },
+          { children: [expect.anything(), { children: [{ type: 'text', value: '!' }, link] }] },
+          { children: [expect.anything(), { children: [{ type: 'text', value: '! ' }, link] }] },
+        ],
+      },
+    ]);
+  });
+
+  it('round-trips a web link with a long backslash run in the query', () => {
+    const href = 'https://example.com/report?filter=' + '\\'.repeat(20_000) + 'end';
+    const html = '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Report</td><td><a href="' + href + '">Read</a></td></tr></table>';
+
+    expect(parseGfmTable(pastedTableToMarkdown(html)!)).toMatchObject([
+      {
+        type: 'table',
+        children: [
+          expect.anything(),
+          { children: [expect.anything(), { children: [{ type: 'link', url: href }] }] },
+        ],
+      },
+    ]);
+  });
+
   it('preserves deep links, project paths, and chat KaTeX cell content cleanly', () => {
     const sessionHref = 'xdt-maker://session/ee59672a-5591-48a7-a44d-aa97e3808c64';
     const projectHref = 'xdt-maker://project/%2FUsers%2Fdemo%2Frepo';

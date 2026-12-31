@@ -116,7 +116,33 @@ function normalizeCellWhitespace(raw: string): string {
 }
 
 function escapeMarkdownTableCell(text: string): string {
-  return text.replace(/(\\*)\|/g, (_match, slashes: string) => `${slashes}${slashes}\\|`);
+  return text.replace(/(\\+)\|?|\|/g, (match, slashes = '') =>
+    match.endsWith('|') ? `${slashes}${slashes}\\|` : match,
+  );
+}
+
+function escapeMarkdownLinkMatch(match: string): string {
+  if (match.endsWith('|')) return match;
+  if (match.startsWith('\\')) return match + match;
+  return `\\${match}`;
+}
+
+function escapeImageMarkerBeforeLink(parts: string[]): void {
+  const lastIndex = parts.findLastIndex((part) => part.length > 0);
+  const lastPart = parts[lastIndex];
+  if (!lastPart?.endsWith('!')) return;
+
+  let offset = lastPart.length - 2;
+  let backslashes = 0;
+  for (let index = lastIndex; index >= 0; index -= 1) {
+    while (parts[index][offset] === '\\') {
+      backslashes += 1;
+      offset -= 1;
+    }
+    if (offset >= 0) break;
+    offset = (parts[index - 1]?.length ?? 0) - 1;
+  }
+  if (backslashes % 2 === 0) parts[lastIndex] = `${lastPart.slice(0, -1)}\\!`;
 }
 
 function collectCellParts(node: Node, parts: string[]): void {
@@ -169,15 +195,14 @@ function collectCellParts(node: Node, parts: string[]): void {
       const label = normalizeCellWhitespace(rawLabel);
       if (label) {
         const url = new URL(href).href.replace(
-          /\\+\||\\|&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);)/gi,
-          (match) => (match.endsWith('|') ? match : `\\${match}`),
+          /\\+\|?|&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);)/gi,
+          escapeMarkdownLinkMatch,
         );
         const destination = /[()]/.test(url) ? `<${url}>` : url;
-        const escapedLabel = label.replace(/\\+\||[\\[\]`*_~<>&]/g, (match) =>
-          match.endsWith('|') ? match : `\\${match}`,
-        );
+        const escapedLabel = label.replace(/\\+\|?|[[\]`*_~<>&]/g, escapeMarkdownLinkMatch);
         const before = /^\s/.test(rawLabel) ? ' ' : '';
         const after = /\s$/.test(rawLabel) ? ' ' : '';
+        if (!before) escapeImageMarkerBeforeLink(parts);
         parts.push(`${before}[${escapedLabel}](${destination})${after}`);
         return;
       }
