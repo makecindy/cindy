@@ -13,7 +13,7 @@ type HttpServersTask = Pick<StartSessionOptions,
   'sessionId' | 'readOnlyTools' | 'reviewMode' | 'botRuntimeProfile' | typeof LOCAL_AGENT_CLIENT>;
 
 interface HttpServersInput {
-  codexPath: string;
+  codexPath: string | (() => string | undefined);
   cwd: string;
   onLocalProcess?(child: ChildProcess): void;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -38,8 +38,17 @@ export function httpServersRequest(id: string, cwd: string): Record<string, unkn
 }
 
 function startExecServer({ codexPath, cwd }: HttpServersInput) {
+  let binary: string | undefined;
   try {
-    return spawn(codexPath, ['exec-server', '--listen', 'stdio://'], {
+    binary = typeof codexPath === 'function' ? codexPath() : codexPath;
+  } catch {
+    throw new HttpServersReadError('start', 'start-failed');
+  }
+  if (!binary) {
+    throw new HttpServersReadError('start', 'start-failed');
+  }
+  try {
+    return spawn(binary, ['exec-server', '--listen', 'stdio://'], {
       cwd, env: process.env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
     });
   } catch {

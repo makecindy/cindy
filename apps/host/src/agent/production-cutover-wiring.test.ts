@@ -17,6 +17,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { readWorktreeRuntimePaths } from '../../../desktop/src/main/worktree/runtimeLeases.js';
 import { acquireDesktopStartupBarrier, captureSingletonLock } from './platform-startup-barrier.js';
 import { openRebootWitness } from './reboot-witness.js';
+import { bootNamed } from '../test-support/boot-identity.js';
 import { prepareRetirementCutover } from './retirement-coordinator.js';
 import { admitHostProfile } from './handover-admission.js';
 import { createManagedHostStop } from '../assembly/windows-shutdown.js';
@@ -297,7 +298,7 @@ test('released log rotation preserves the reboot witness while version selection
   const witness = openRebootWitness(root);
   t.after(() => witness.close());
   const verify = async (boot: string) => (await prepareRetirementCutover({
-    target: root, witness, readBoot: async () => ({ machine: 'fixture', boot }),
+    target: root, witness, readBoot: async () => ({ machine: 'fixture', boot: bootNamed(boot) }),
     barrier: { assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
       writers: async () => ({ complete: true, pids: [] }),
       transports: async () => ({ telegram: 'closed', discord: 'closed', feishu: 'closed' }),
@@ -391,7 +392,7 @@ test('an attached client singleton stays outside the shutdown fingerprint while 
   const witness = openRebootWitness(root);
   t.after(() => witness.close());
   const verify = async (boot: string) => (await prepareRetirementCutover({
-    target: root, witness, readBoot: async () => ({ machine: 'fixture', boot }),
+    target: root, witness, readBoot: async () => ({ machine: 'fixture', boot: bootNamed(boot) }),
     barrier: { assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
       writers: async () => ({ complete: true, pids: [] }),
       transports: async () => ({ telegram: 'closed', discord: 'closed', feishu: 'closed' }),
@@ -445,7 +446,7 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
   rmSync(foreign);
   const unfinished = join(root, '.handover-' + initial.retired.id);
   linkSync(witness, unfinished);
-  const reboot = { ...initial, boot: { ...initial.boot, boot: 'simulated-next-boot' }, quietSinceBoot: true };
+  const reboot = { ...initial, boot: { ...initial.boot, boot: bootNamed('second') }, quietSinceBoot: true };
   const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
   const open = async (s: typeof initial) => (await openProductionCutover(root, s, barrier, async () => new Map()))!;
   const prior = await open(initial);
@@ -473,7 +474,7 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
     try { occupancy.admission!.assertCurrent(); await overnight.checkpoint(); }
     finally { occupancy.release(); }
   } finally { await overnight.release(); }
-  const next = await open({ ...reboot, boot: { ...reboot.boot, boot: 'another-boot' }, revision: String(lstatSync(root, { bigint: true }).ctimeNs) });
+  const next = await open({ ...reboot, boot: { ...reboot.boot, boot: bootNamed('third') }, revision: String(lstatSync(root, { bigint: true }).ctimeNs) });
   try {
     const occupancy = await admitHostProfile(root, root, next.cutover);
     const lease = occupancy.admission!;
@@ -517,7 +518,7 @@ test('a surviving reparented child prevents the first lease until the child has 
     const pid = Number(data.toString());
     await exit;
     snapshot.quietSinceBoot = true;
-    snapshot.boot = { ...snapshot.boot, boot: 'fixture-next' };
+    snapshot.boot = { ...snapshot.boot, boot: bootNamed('second') };
     const inventory = async () => {
       const sample = (await captureCutoverStartup(profile, true))!;
       assert.ok(!('linux' in sample));
