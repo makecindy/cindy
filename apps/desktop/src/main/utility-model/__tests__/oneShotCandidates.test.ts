@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPromptRecommendationCore } from '../../maker-ipc/promptRecommendationCore.js';
 import { generatePromptPredictionCore } from '../../maker-ipc/promptPredictionCore.js';
+import { AccountServiceUnreachableError, CodexAccountReadDeferred } from '../../subscription-accounts/accountServiceError.js';
 
 let predictionRow: Record<string, unknown>;
 vi.mock('../../localDb/client/current.js', () => ({
@@ -631,6 +632,52 @@ describe('utility one-shot candidates', () => {
       auth.mockResolvedValue({ authenticated: true });
       expect((await run()).ok).toBe(true);
       expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
+    });
+
+    describe('OpenAI subscription account preparation', () => {
+      const run = () => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId: 'chat' });
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        chainState.refs = ['cat:pool-a:codex:gpt-5.5'];
+        projectedCatalog.mockReturnValue({ providers: [{
+          id: 'pool-a', name: 'Subscription', source: 'builtin', subscriptionPool: 'openai',
+          agents: ['codex'], auth: { method: 'oauth' },
+          routing: { codex: { upstream: 'https://chatgpt.example/api/v1', authStrategy: 'oauth-passthrough' } },
+          models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 272_000 }] },
+        }] } as never);
+      });
+
+      afterEach(() => { acquireAccount.mockReset().mockResolvedValue(null); });
+
+      it.each([
+        ['deferred read', () => new CodexAccountReadDeferred(undefined)],
+        ['unreachable service', () => new AccountServiceUnreachableError('fixture')],
+      ] as const)('debounces a temporary %s and recovers', async (_name, failure) => {
+        acquireAccount.mockImplementation(async () => { throw failure(); });
+        for (let n = 1; n <= 5; n++) {
+          expect(await run()).toMatchObject({ ok: false, attempts: [{ status: 'skipped', reason: 'auth_probe_failed' }] });
+          expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason: 'auth_probe_failed', failureCount: n });
+          expect(getAuxiliaryModelHealthSnapshot('chat').map(row => row.status)).toEqual(n < 3 ? [] : [n === 5 ? 'isolated' : 'warning']);
+        }
+        await run();
+        expect(acquireAccount).toHaveBeenCalledTimes(5);
+        expect(fetchMock).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(60_001);
+        acquireAccount.mockReset().mockResolvedValue(null);
+        readCodexDispatchAuth.mockResolvedValue({ accessToken: 'test-token', accountId: 'pool-account', canDispatch: () => true });
+        fetchMock.mockResolvedValueOnce({ ok: true, text: async () => 'data: {"type":"response.output_text.delta","delta":"Title"}\ndata: [DONE]\n' } as never);
+        expect((await run()).ok).toBe(true);
+        expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
+      });
+
+      it('still pauses immediately when the account requires login', async () => {
+        acquireAccount.mockRejectedValue(new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'));
+        expect(await run()).toMatchObject({ ok: false, attempts: [{ status: 'skipped', reason: 'not_authenticated' }] });
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason: 'not_authenticated', status: 'isolated', failureCount: 0 });
+        await run();
+        expect(acquireAccount).toHaveBeenCalledOnce();
+      });
     });
 
     it.each(['auto', 'custom'] as const)('keeps %s fallback success silent when the preferred auth probe fails', async source => {
