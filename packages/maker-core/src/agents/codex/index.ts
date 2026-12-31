@@ -1,4 +1,5 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
+import { clarifyAsyncQuestionReplyForModel } from '@cindy/maker-shared/interaction';
 import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { SNAPSHOT_CHECKOUT_DESCRIPTION, SNAPSHOT_CHECKOUT_HINT, SNAPSHOT_TASK_ACTIONS, snapshotCheckoutConfirmation } from '../shared/snapshot-checkout-text.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -1492,6 +1493,7 @@ async function resolveVerifiedLocalAudioPath(resolvedPath: string, mimeType?: st
 export interface ToAppServerInputOptions {
   supportsLocalAudio?: boolean;
   includeUnmanagedResizedOriginalPaths?: boolean;
+  asyncQuestionAnswer?: boolean;
 }
 
 export async function toAppServerInput(
@@ -1499,8 +1501,9 @@ export async function toAppServerInput(
   workingDir?: string,
   options?: ToAppServerInputOptions,
 ): Promise<UserInput[]> {
+  const modelText = options?.asyncQuestionAnswer ? clarifyAsyncQuestionReplyForModel : (text: string) => text;
   if (typeof content === 'string') {
-    return [{ type: 'text', text: content }];
+    return [{ type: 'text', text: modelText(content) }];
   }
 
   const resizer = getDefaultImageResizer();
@@ -1546,9 +1549,10 @@ export async function toAppServerInput(
 
   content.forEach((block, idx) => {
     if (block.type === 'text') {
-      requestTexts.push(block.text);
+      const text = modelText(block.text);
+      requestTexts.push(text);
       insertPreambleOnce();
-      plannedInputs.push({ type: 'requestText', text: block.text });
+      plannedInputs.push({ type: 'requestText', text });
     } else if (block.type === 'image') {
       imageNumber += 1;
       const raw = block.path;
@@ -7527,6 +7531,7 @@ assertRouteCurrent();
     ): Promise<UserInput[]> => {
       const inputOptions: ToAppServerInputOptions = {
         supportsLocalAudio: supportsLocalAudioInput(),
+        asyncQuestionAnswer: sendOpts?.[ASYNC_QUESTION_ANSWER],
         includeUnmanagedResizedOriginalPaths:
           !hosted && !hostedGuest && !opts.deviceHosted && !opts.remoteHostId && !hardReadOnly && !reviewMode,
       };
@@ -7584,7 +7589,7 @@ assertRouteCurrent();
         ? context.rawChannelText
         : undefined;
       const slash = localSource === undefined ? wireSlash : parseLeadingSlashToken(localSource.trim());
-      if (!slash) return toAppServerInput(content, opts.workingDir);
+      if (!slash) return toAppServerInput(content, opts.workingDir, inputOptions);
 
       const timeout = localSource === undefined ? undefined : new AbortController();
       const lookupSignal = timeout && sendOpts?.signal
