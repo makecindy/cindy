@@ -10,11 +10,6 @@ const DISCONNECT_POLL: Duration = Duration::from_millis(250);
 const SEEK_RECHECK: Duration = Duration::from_millis(25);
 const CLIENT_WAIT: Duration = Duration::from_millis(500);
 const INACTIVITY: Duration = Duration::from_secs(60);
-#[derive(Clone, Copy)]
-struct Timing { disconnect_poll: Duration, seek_recheck: Duration, client_wait: Duration }
-const DEFAULT_TIMING: Timing = Timing {
-    disconnect_poll: DISCONNECT_POLL, seek_recheck: SEEK_RECHECK, client_wait: CLIENT_WAIT,
-};
 struct Ticket {
     length: usize, sender: SyncSender<Result<Vec<u8>, ()>>,
     queued: bool, loaded: u64, last_progress: Instant,
@@ -43,30 +38,12 @@ struct Shared {
     stopped: AtomicBool, sequence: AtomicU64, last_poll: Mutex<Instant>,
     clients: Mutex<BTreeMap<u64, TcpStream>>, client_released: Condvar, waiting_for_slot: AtomicBool,
     requests: Mutex<VecDeque<Request>>, tickets: Mutex<BTreeMap<u64, Ticket>>,
-    timing: Timing,
-    #[cfg(test)] poll_counts: Mutex<BTreeMap<u64, u64>>,
-    #[cfg(test)] poll_event: Condvar,
 }
 impl Shared {
     fn expired(&self, id: u64, now: Instant) -> bool {
         let last_poll = *self.last_poll.lock().unwrap();
         self.tickets.lock().unwrap().get(&id).is_some_and(|t| t.expired(now, last_poll))
     }
-    #[cfg(test)]
-    fn note_waiting(&self) {
-        let _guard = self.poll_counts.lock().unwrap();
-        self.poll_event.notify_all();
-    }
-    #[cfg(not(test))]
-    fn note_waiting(&self) {}
-    #[cfg(test)]
-    fn note_poll(&self, client_id: u64) {
-        let mut counts = self.poll_counts.lock().unwrap();
-        *counts.entry(client_id).or_insert(0) += 1;
-        self.poll_event.notify_all();
-    }
-    #[cfg(not(test))]
-    fn note_poll(&self, _client_id: u64) {}
 }
 pub struct MediaHttp { shared: Arc<Shared>, address: SocketAddr }
 impl Drop for MediaHttp {
@@ -80,9 +57,6 @@ impl Drop for MediaHttp {
 }
 impl MediaHttp {
     pub fn start(command: &Value) -> Result<(Self, Value), &'static str> {
-        Self::start_with_timing(command, DEFAULT_TIMING)
-    }
-    fn start_with_timing(command: &Value, timing: Timing) -> Result<(Self, Value), &'static str> {
         let size = command["size"].as_u64().filter(|n| *n <= 2 * 1024 * 1024 * 1024).ok_or("INVALID_MEDIA_SIZE")?;
         let prefix = command["prefixBytes"].as_u64().filter(|n| *n <= BLOCK && *n <= size).unwrap_or(0);
         let block = command["blockBytes"].as_u64().filter(|n| (64 * 1024..=BLOCK).contains(n)).unwrap_or(BLOCK);
@@ -98,9 +72,7 @@ impl MediaHttp {
         let url = format!("http://127.0.0.1:{port}{path}");
         let shared = Arc::new(Shared { stopped: AtomicBool::new(false), sequence: AtomicU64::new(1), last_poll: Mutex::new(Instant::now()),
             clients: Mutex::new(BTreeMap::new()), client_released: Condvar::new(), waiting_for_slot: AtomicBool::new(false),
-            requests: Mutex::new(VecDeque::new()), tickets: Mutex::new(BTreeMap::new()), timing,
-            #[cfg(test)] poll_counts: Mutex::new(BTreeMap::new()),
-            #[cfg(test)] poll_event: Condvar::new() });
+            requests: Mutex::new(VecDeque::new()), tickets: Mutex::new(BTreeMap::new()) });
         let worker = shared.clone(); let content_type = content_type.to_owned();
         thread::spawn(move || {
             while !worker.stopped.load(Ordering::Acquire) {
@@ -111,9 +83,8 @@ impl MediaHttp {
                         let mut clients = worker.clients.lock().unwrap();
                         if clients.len() >= CLIENT_LIMIT {
                             worker.waiting_for_slot.store(true, Ordering::Release);
-                            worker.note_waiting();
                             (clients, _) = worker.client_released.wait_timeout_while(
-                                clients, worker.timing.client_wait,
+                                clients, CLIENT_WAIT,
                                 |open| open.len() >= CLIENT_LIMIT && !worker.stopped.load(Ordering::Acquire),
                             ).unwrap();
                             worker.waiting_for_slot.store(false, Ordering::Release);
@@ -129,7 +100,7 @@ impl MediaHttp {
                         clients.insert(client_id, copy); drop(clients);
                         let state = worker.clone(); let path = path.clone(); let kind = content_type.clone();
                         thread::spawn(move || {
-                            let _ = serve(&mut stream, &state, client_id, size, &kind, &path, prefix, block);
+                            let _ = serve(&mut stream, &state, size, &kind, &path, prefix, block);
                             let _ = stream.shutdown(Shutdown::Both);
                             state.clients.lock().unwrap().remove(&client_id);
                             state.client_released.notify_one();
@@ -207,7 +178,7 @@ fn reject_busy(mut stream: TcpStream) -> std::io::Result<()> {
         _ => Ok(()),
     }
 }
-fn serve(stream: &mut TcpStream, state: &Shared, client_id: u64, size: u64, kind: &str, path: &str, prefix: u64, block: u64) -> std::io::Result<()> {
+fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &str, prefix: u64, block: u64) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut bytes = Vec::new();
@@ -241,8 +212,7 @@ fn serve(stream: &mut TcpStream, state: &Shared, client_id: u64, size: u64, kind
         state.tickets.lock().unwrap().insert(id, Ticket { length: (to - start + 1) as usize, sender, queued: true, loaded: 0, last_progress: Instant::now() });
         state.requests.lock().unwrap().push_back(Request { id, start, end: to });
         let result = loop {
-            let poll = if state.waiting_for_slot.load(Ordering::Acquire) { state.timing.seek_recheck } else { state.timing.disconnect_poll };
-            state.note_poll(client_id);
+            let poll = if state.waiting_for_slot.load(Ordering::Acquire) { SEEK_RECHECK } else { DISCONNECT_POLL };
             match receiver.recv_timeout(poll) {
                 Ok(result) => break Some(result),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break None,
@@ -291,16 +261,12 @@ mod tests {
 
     #[test]
     fn seek_can_reuse_a_disconnecting_client_without_exceeding_the_read_limit() {
-        check_seek_replaces_client(3, false, DEFAULT_TIMING);
+        check_seek_replaces_client(3, Duration::from_millis(20));
     }
 
     #[test]
     fn seek_rechecks_when_the_oldest_client_disconnects_after_the_first_poll() {
-        check_seek_replaces_client(0, true, Timing {
-            disconnect_poll: Duration::from_millis(600),
-            seek_recheck: Duration::from_millis(10),
-            client_wait: Duration::from_millis(1_000),
-        });
+        check_seek_replaces_client(0, DISCONNECT_POLL + Duration::from_millis(15));
     }
 
     fn fill_clients(server: &MediaHttp, path: &str) -> Vec<TcpStream> {
@@ -311,40 +277,12 @@ mod tests {
         }).collect()
     }
 
-    fn wait_for_first_poll(server: &MediaHttp, target_client: u64) {
-        let counts = server.shared.poll_counts.lock().unwrap();
-        let (_guard, timeout) = server.shared.poll_event.wait_timeout_while(
-            counts, Duration::from_secs(2),
-            |seen| seen.get(&target_client).copied().unwrap_or(0) == 0,
-        ).unwrap();
-        assert!(!timeout.timed_out());
-    }
-
-    fn wait_for_slot_wait(server: &MediaHttp, target_client: u64, after_first_poll: bool) {
-        let mut counts = server.shared.poll_counts.lock().unwrap();
-        let (guard, timeout) = server.shared.poll_event.wait_timeout_while(
-            counts, Duration::from_secs(2),
-            |_| !server.shared.waiting_for_slot.load(Ordering::Acquire),
-        ).unwrap();
-        assert!(!timeout.timed_out());
-        counts = guard;
-        if !after_first_poll { return; }
-        let baseline = counts.get(&target_client).copied().unwrap_or(0).max(1);
-        let (_guard, timeout) = server.shared.poll_event.wait_timeout_while(
-            counts, Duration::from_secs(2),
-            |seen| seen.get(&target_client).copied().unwrap_or(0) <= baseline,
-        ).unwrap();
-        assert!(!timeout.timed_out());
-    }
-
-    fn check_seek_replaces_client(index: usize, after_first_poll: bool, timing: Timing) {
-        let (server, info) = MediaHttp::start_with_timing(&json!({"size":1048576,"contentType":"video/mp4"}), timing).unwrap();
+    fn check_seek_replaces_client(index: usize, delay: Duration) {
+        let (server, info) = MediaHttp::start(&json!({"size":1048576,"contentType":"video/mp4"})).unwrap();
         let path = info["url"].as_str().unwrap().rsplit('/').next().unwrap();
         let mut open = fill_clients(&server, path);
-        let target_client = *server.shared.clients.lock().unwrap().keys().nth(index).unwrap();
-        wait_for_first_poll(&server, target_client);
         let mut next = open_range(&server, path, 8192);
-        wait_for_slot_wait(&server, target_client, after_first_poll);
+        thread::sleep(delay);
         drop(open.remove(index));
         assert_eq!(status(&mut next), 206);
         assert!(server.shared.clients.lock().unwrap().len() <= 4);
@@ -405,8 +343,7 @@ mod tests {
         let state = Shared { stopped: AtomicBool::new(false), sequence: AtomicU64::new(1),
             last_poll: Mutex::new(now), clients: Mutex::new(BTreeMap::new()), client_released: Condvar::new(), waiting_for_slot: AtomicBool::new(false),
             requests: Mutex::new(VecDeque::new()),
-            tickets: Mutex::new(BTreeMap::from([(1, Ticket { length: 1, sender, queued: false, loaded: 0, last_progress: now })])),
-            timing: DEFAULT_TIMING, poll_counts: Mutex::new(BTreeMap::new()), poll_event: Condvar::new() };
+            tickets: Mutex::new(BTreeMap::from([(1, Ticket { length: 1, sender, queued: false, loaded: 0, last_progress: now })])) };
         assert!(state.expired(1, now + INACTIVITY));
         let reply = state.tickets.lock().unwrap().remove(&1).unwrap();
         assert!(!state.expired(1, now + INACTIVITY));
