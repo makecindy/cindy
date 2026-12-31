@@ -35,6 +35,8 @@ function snapshotDirectoryTree(root: string): Record<string, string> {
       if (item.isDirectory()) {
         entries[`${rel}/`] = 'dir';
         visit(full);
+      } else if (item.isSymbolicLink()) {
+        entries[rel] = `link:${fs.readlinkSync(full)}`;
       } else {
         const bytes = fs.readFileSync(full);
         entries[rel] = `${bytes.length}:${createHash('sha256').update(bytes).digest('hex')}`;
