@@ -34,6 +34,7 @@ import { consentPluginIdentitySource } from '../../../shared/ghostPermissionDeta
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 import type {
+  RemoteInstalledGhost,
   PluginManagementReceipt,
   PluginManagementProject,
   PluginManagementProjectState,
@@ -54,6 +55,7 @@ import { RemotePluginConfiguration } from './RemotePluginConfiguration';
 import { CatalogManagementNotice } from './PluginManagementLayout';
 import { PluginProjectMenu } from './PluginScopePicker';
 import { toGhostPluginDetail, toGhostPluginListItem } from './lib/ghostPluginViewModel';
+import { remoteAccountReconnectText } from './lib/oauthReconnectSuggestion';
 import {
   marketItemMatchesInstalledGhost,
   publicPublisherFilter,
@@ -645,6 +647,7 @@ export function RemotePluginCatalogSource({
             name: target.manifest.name,
             device: device.name,
           }),
+          description: t('settings.ghosts.uninstallConfirm.description'),
           confirmText: t('settings.ghosts.remote.uninstall'),
           confirmVariant: 'destructive',
         },
@@ -658,7 +661,7 @@ export function RemotePluginCatalogSource({
     }
   };
   const busy = !online || unsupported || preparingUi || !!operation.current;
-  const effectiveGhost = (item: InstalledGhost): InstalledGhost =>
+  const effectiveGhost = (item: RemoteInstalledGhost): RemoteInstalledGhost =>
     project
       ? {
           ...item,
@@ -968,6 +971,7 @@ export function RemotePluginCatalogSource({
       <PluginCatalogView overlay={overlay} notice={detailNotice} detail={{ installed: {
         remote: true,
         remoteConfiguration: configuration,
+        remoteAccountNotice: online ? remoteAccountReconnectText(t, installed, device.name) : undefined,
         ghost: installed,
         marketItem: snapshot?.market.items.find(item => marketItemMatchesInstalledGhost(item, ghost)),
         detail: toGhostPluginDetail(installed),
@@ -1080,7 +1084,8 @@ export function RemotePluginCatalogSource({
             }
             const installed = filteredGhosts![index]!;
             const id = installedGhostStoragePart(installed);
-            const item = { ...toGhostPluginListItem(effectiveGhost(installed)), canUse: false, tabPanel: false };
+            const effective = effectiveGhost(installed);
+            const item = { ...toGhostPluginListItem(effective), canUse: false, tabPanel: false };
             const marketItem = snapshot?.market.items.find(entry => marketItemMatchesInstalledGhost(entry, installed));
             const update = snapshot?.market.items.find(entry =>
               entry.installState === 'update-available' && marketItemMatchesInstalledGhost(entry, installed),
@@ -1091,6 +1096,7 @@ export function RemotePluginCatalogSource({
               author={installed.manifest.author}
               marketItem={marketItem}
               showLocalUnread={false}
+              accountNotice={online ? remoteAccountReconnectText(t, effective, device.name) : undefined}
               sourceLabel={installed.namespace ?? t('settings.ghosts.remote.personalInstall')}
               onManage={() => {
                 captureCatalogScroll();

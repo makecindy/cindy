@@ -1,5 +1,6 @@
 import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { isSyntheticTriggerText } from '../shared/interruptedTurn.js';
+import { isStructuredUserContentObject } from '../shared/messageContentShape.js';
 
 export const SUMMARY_MAX_CHARS = 26;
 export const SUMMARY_SHORT_MAX_CHARS = 16;
@@ -54,14 +55,19 @@ export function extractText(raw: string | null | undefined, role: string): strin
   const guard = (text: string): string => (isSyntheticTriggerText(text) ? '' : text);
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (role === 'user' && parsed && typeof parsed === 'object' && 'text' in parsed) {
+    if (typeof parsed === 'string') return guard(raw === raw.trim() ? parsed : raw);
+    if (role === 'user' && isStructuredUserContentObject(parsed) && 'text' in parsed) {
       const projected = projectPersistedAgentFacingUserText(parsed);
       if (projected !== null) return guard(projected);
       const text = (parsed as { text?: unknown }).text;
       return typeof text === 'string' ? guard(text) : '';
     }
-    if (typeof parsed === 'string') return guard(parsed);
-    if (role === 'assistant' && typeof parsed === 'number') return raw;
+    if (
+      (role === 'assistant' || role === 'user') &&
+      (typeof parsed === 'number' || typeof parsed === 'boolean' || parsed === null)
+    ) {
+      return guard(raw);
+    }
     return '';
   } catch {
     return typeof raw === 'string' ? guard(raw) : '';

@@ -19,7 +19,11 @@ import { WindowControls } from '@/components/title-bar/WindowControls';
 import { TERMINAL_CANVAS } from '@/features/right-sidebar/plugins/terminal/lib/terminalCanvasColors';
 import { createTerminalFontController } from '@/features/right-sidebar/plugins/terminal/lib/terminalFont';
 import { useTerminalFontSettings } from '@/features/right-sidebar/plugins/terminal/lib/useTerminalFontSettings';
-import { createXtermWriteBatcher, type XtermWriteBatcher } from '@/features/right-sidebar/plugins/terminal/lib/xtermPool';
+import {
+  attachSelectionCopyShortcut,
+  createXtermWriteBatcher,
+  type XtermWriteBatcher,
+} from '@/features/right-sidebar/plugins/terminal/lib/xtermPool';
 import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import i18n from '@/i18n';
 import { extractIpcError } from '@/utils/ipcError';
@@ -133,18 +137,7 @@ export function DeviceTerminalWindow() {
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
     terminal.loadAddon(new WebLinksAddon(openLink));
-    terminal.attachCustomKeyEventHandler((event) => {
-      const copy =
-        event.type === 'keydown' &&
-        event.key.toLowerCase() === 'c' &&
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey;
-      if (!copy || !terminal.hasSelection()) return true;
-      event.preventDefault();
-      void navigator.clipboard.writeText(terminal.getSelection());
-      return false;
-    });
+    attachSelectionCopyShortcut(terminal);
     terminal.open(slot);
     const writeBatcher = createXtermWriteBatcher(terminal);
     terminalRef.current = { terminal, fit: fitAddon, writeBatcher };

@@ -151,6 +151,7 @@ function colorValue(value: string): number | null {
 export function useComposerHoldToTalk({
   enabled,
   tapEnabled = true,
+  inputFocused = false,
   onAction,
   onHoldStart,
   onHoldActiveChange,
@@ -757,10 +758,11 @@ export function useComposerHoldToTalk({
     }
   }, []);
 
+  const holdGestureEnabled = enabled && !inputFocused && pendingSend === null;
   const element = NativeTarget && usable ? (
     <>
       <NativeTarget
-        enabled={enabled && pendingSend === null}
+        enabled={holdGestureEnabled}
         {...(useExternalHybrid ? { externalEngine: true } : {})}
         limitSeconds={useExternalHybrid ? UNLIMITED_NATIVE_OVERLAY_SECONDS : undefined}
         locale={locale}

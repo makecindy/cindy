@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { readMessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import { createPluginMessageAttachmentsDeliverer } from '../../../desktop/src/main/cindy-media/pluginMessageDeliveryCore.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
@@ -13,7 +14,12 @@ import {
 } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createPluginTaskStore } from '../../../desktop/src/main/maker-ipc/pluginTaskStore.js';
 import { isSameSessionExecution, queuedInputBelongsTo, type SessionExecutionIdentity } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.js';
-import type { PluginTaskRequest, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import {
+  PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS,
+  type PluginTaskRequest,
+  type PluginTaskRun,
+  type PluginTaskView,
+} from '../../../desktop/src/shared/pluginTasks.js';
 import type { HostPluginTaskLifecycleHooks } from '../agent/coordinator-deps.js';
 import type { PluginTaskQueue } from '../agent/pluginTaskQueueCore.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -46,6 +52,20 @@ export function projectObservedRun(
   };
 }
 
+export function attachRunPreview(
+  run: PluginTaskRun,
+  live: { execution: SessionExecutionIdentity | null; text: string | null } | null | undefined,
+): PluginTaskRun {
+  if (run.status !== 'running' || !run.execution || !live?.text) return run;
+  if (!isSameSessionExecution(live.execution, run.execution)) return run;
+  let text = stripInternalWebCitations(live.text);
+  if (text.length > PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS) {
+    const end = PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS;
+    text = text.slice(0, /[\uD800-\uDBFF]/.test(text[end - 1]!) ? end - 1 : end);
+  }
+  return text ? { ...run, preview: { text } } : run;
+}
+
 export type TaskAction = Extract<PluginTaskRequest, { kind: 'send' | 'cancel' }>;
 
 interface Attempt {
@@ -58,7 +78,7 @@ interface Attempt {
 }
 
 function unavailable(): never {
-  throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Only local messages to visible plugin tasks are supported');
+  throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Only local built-in plugin tasks are supported');
 }
 
 export function createPluginTaskDispatch() {
@@ -178,8 +198,8 @@ export function createPluginTaskDispatch() {
           try { return invocations.prepareInvocation(id, operationId, parentId, operation, sessionId); }
           catch { throw new PluginTaskError('INVALID_INVOCATION', 'Host invocation is unavailable'); }
         },
-        acceptInvocation(id: string, invocationId: string) {
-          if (id === pluginId) invocations.acceptInvocation(id, invocationId);
+        acceptInvocation(id: string, invocationId: string, operationId?: string) {
+          if (id === pluginId) invocations.acceptInvocation(id, invocationId, operationId);
         },
       } : {}),
       ...(input.scheduleAutoTitle ? {
@@ -194,7 +214,7 @@ export function createPluginTaskDispatch() {
       async readSession(id) {
         const view = await input.readSession(id);
         check();
-        if (view && (view.hidden || view.resolvedConfig.agentDeviceId || view.resolvedConfig.agentKind === 'acp')) unavailable();
+        if (view && (view.resolvedConfig.agentDeviceId || view.resolvedConfig.agentKind === 'acp')) unavailable();
         return view;
       },
       async resolveRoute(id, route) {

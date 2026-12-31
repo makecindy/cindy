@@ -182,6 +182,49 @@ describe('PagedTextDocument paging context', () => {
     expect(open).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps the chosen source page when returning from a diagram', async () => {
+    const file = fixture(blockLines(600).join('\n'));
+    const pages = await openTextPages(file);
+    const open = vi.spyOn(file, 'open');
+    const props = { pages, name: 'big.mmd', onFailure: vi.fn(), showSource: vi.fn() };
+    const render = (initialLine: number, rendered?: 'diagram') => act(async () => {
+      root.render(createElement(PagedTextDocument, { ...props, initialLine, rendered }));
+    });
+    await render(50, 'diagram');
+    expect(open).not.toHaveBeenCalled();
+    await render(50);
+    expect(captured.props?.page.number).toBe(2);
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('button[aria-label="message.attachmentPreview.nextPage"]')!.click();
+      });
+      await flush();
+    }
+    expect(captured.props?.page.number).toBe(5);
+    open.mockClear();
+    await render(50, 'diagram');
+    await render(50);
+    expect(host.querySelector('[data-page]')?.getAttribute('data-page')).toBe('5');
+    expect(open).not.toHaveBeenCalled();
+    await render(70);
+    expect(captured.props?.page.number).toBe(3);
+  });
+
+  it('reports a failed target page read for retry instead of showing the first page', async () => {
+    const file = fixture(blockLines(600).join('\n'));
+    const pages = await openTextPages(file);
+    const onFailure = vi.fn();
+    vi.spyOn(file, 'open').mockImplementationOnce(() => { throw new Error('EIO'); });
+    await act(async () => {
+      root.render(createElement(PagedTextDocument, {
+        pages, name: 'big.txt', initialLine: 50, onFailure, showSource: vi.fn(),
+      }));
+    });
+    await flush();
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-testid="pagedPreview"]')).toBeNull();
+  });
+
   it('passes the local source line to a rendered markdown page', async () => {
     const lines = blockLines(70);
     const pages = await openTextPages(fixture(lines.join('\n') + '\n'));

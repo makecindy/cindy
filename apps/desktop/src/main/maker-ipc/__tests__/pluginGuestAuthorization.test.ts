@@ -5,11 +5,14 @@ import { buildPluginMessage } from '../../../shared/pluginMessage.js';
 import type { PluginTaskMessageRelay } from '../../../shared/pluginTasks.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createAutoPermissionReviewer } from '../../maker-host/auto-permission-reviewer.js';
+import { createAutoReviewAskText } from '../../maker-host/autoReviewAskText.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
 import type { AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { commitBotAuthorizationInput } from '../botAuthorizationService.js';
 import { createMakerSendTransaction, type MakerSendTransactionDeps, type MakerSendTransactionSession } from '../makerSendTransaction.js';
 import { compileRegisterSlice, createSendToSessionInternal, createSessionControlInputBuilder } from './sessionControlInputHarness.js';
+
+const hostAskText = createAutoReviewAskText((key) => key);
 
 type Dispatch = (pluginId: string, taskId: string, clientId: string, text: string, images?: unknown[],
   context?: string, relay?: PluginTaskMessageRelay, contextItems?: unknown[], imAdmission?: { restricted: boolean }) => Promise<unknown>;
@@ -97,7 +100,7 @@ function createApp(disk: { queue: AgentInputQueuedMessage[]; history: AutoReview
 
 async function review(intent: AutoReviewUserIntent | undefined, action: { kind: 'exec'; command: string; cwd: string }) {
   const requestText = vi.fn(async (_request: unknown, _prompt: string) => '{"verdict":"allow"}');
-  const decision = await createAutoPermissionReviewer({ requestText, logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() } })({
+  const decision = await createAutoPermissionReviewer({ hostAskText, requestText, logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() } })({
     sessionId: taskId, agentKind: 'codex', model: 'model', userIntent: intent ?? '', action, workspaceRoots: ['/repo'], platform: 'linux',
   });
   return { verdict: decision?.verdict, asked: requestText.mock.calls.map(call => call[1]).join('\n') };

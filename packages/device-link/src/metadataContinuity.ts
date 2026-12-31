@@ -92,6 +92,7 @@ export interface MetadataContinuityScope {
   freshForMs?: number;
   waitForRefresh?: true;
   revision?: number;
+  onScopeChanged?(error: Error): void;
 }
 
 export interface MetadataContinuityResult<T> {
@@ -132,7 +133,11 @@ export class MetadataContinuityReader {
 
   async read<T>(scope: MetadataContinuityScope, resource: string, request: () => Promise<T>): Promise<MetadataContinuityResult<T>> {
     const requireCurrent = () => {
-      if (!scope.current()) throw new Error('Metadata scope changed');
+      if (!scope.current()) {
+        const error = new Error('Metadata scope changed');
+        try { scope.onScopeChanged?.(error); } catch { }
+        throw error;
+      }
     };
     requireCurrent();
     const key = this.id(scope, resource);

@@ -44,7 +44,8 @@ import { classifyTurnOverload } from '../goal-host/usageLimit.js';
 import { readProviderAccountLimitCode } from '@cindy/maker-shared/error-redaction';
 import type { ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import type { OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
-import { providerGroupUsageState } from '../provider-group/usage.js';
+import { providerGroupUsageSnapshot, providerGroupUsageState } from '../provider-group/usage.js';
+import { poolReserveHoldError } from './poolSchedulingCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 
 interface SubscriptionRouteOptions {
@@ -54,7 +55,7 @@ interface SubscriptionRouteOptions {
 }
 export interface SubscriptionAccountAgentPorts extends Pick<typeof import('./runtime.js'),
   'acquireSubscriptionAccount' | 'codexSubscriptionAccountForHistoryHome' | 'isOrphanedCodexAccount' | 'observeSubscriptionAccountUsage'
-  | 'readLegacySubscriptionBelowReserve' | 'rediscoverSubscriptionPoolCodexModels' | 'isStandaloneApiKeyPoolConnection'>,
+  | 'readLegacySubscriptionBelowReserve' | 'readSubscriptionAccountReserveHold' | 'rediscoverSubscriptionPoolCodexModels' | 'isStandaloneApiKeyPoolConnection'>,
   Pick<typeof import('../provider-group/localOpenAiAccounts.js'), 'captureOpenAiGroupApiResponse' | 'settleOpenAiGroupAccountHealth'> {
   readonly kinds?: readonly SubscriptionProvider[];
   refreshSubscriptionPoolClaudeModels(force: boolean, providerId: string | undefined,
@@ -72,16 +73,35 @@ export interface SubscriptionAccountRouting extends Pick<AuthAdapter, 'getState'
 
 export function createSubscriptionAccountAgents(ports: SubscriptionAccountAgentPorts) {
 const { acquireSubscriptionAccount, codexSubscriptionAccountForHistoryHome, isOrphanedCodexAccount, observeSubscriptionAccountUsage,
-  readLegacySubscriptionBelowReserve, rediscoverSubscriptionPoolCodexModels, refreshSubscriptionPoolClaudeModels, isStandaloneApiKeyPoolConnection,
+  readLegacySubscriptionBelowReserve, readSubscriptionAccountReserveHold, rediscoverSubscriptionPoolCodexModels, refreshSubscriptionPoolClaudeModels, isStandaloneApiKeyPoolConnection,
   captureOpenAiGroupApiResponse, settleOpenAiGroupAccountHealth } = ports;
 const serves = (kind: SubscriptionProvider) => ports.kinds?.includes(kind) ?? true;
 
-function assertLegacyClaudeQuotaAvailable(
+async function readLocalReservePercent(
+  auth: SubscriptionAccountRouting | undefined,
+  sessionId: string | undefined,
+  providerId: string,
+  model: string | undefined,
+): Promise<number | undefined> {
+  if (!sessionId || !model) return undefined;
+  const group = auth?.readProviderGroupBinding?.(sessionId);
+  return readModelGroupReserveForDispatch(sessionId, group?.providerId ?? providerId, model, group?.groupDeviceId ?? undefined);
+}
+
+async function assertClaudeReserveAvailable(accountId: string, model: string | undefined, reservePercent: number | undefined): Promise<void> {
+  if (!reservePercent) return;
+  const hold = await readSubscriptionAccountReserveHold('anthropic', accountId, model, reservePercent);
+  if (hold) throw poolReserveHoldError([hold]);
+}
+
+async function assertLegacyClaudeQuotaAvailable(
   auth: SubscriptionAccountRouting | undefined,
   model: string | undefined,
   reservePercent?: number,
-): void {
+): Promise<void> {
   const snapshot = auth?.peekClaudeSubscriptionUsage?.();
+  if (reservePercent && !providerGroupUsageSnapshot(snapshot, Date.now()))
+    await assertClaudeReserveAvailable('default', model, reservePercent);
   if (!snapshot) return;
   const usage = providerGroupUsageState(snapshot, model, Date.now());
   if (reservePercent && reservePercent > 0 && (usage.limited || (usage.minWindowLeft != null && usage.minWindowLeft <= reservePercent))) {
@@ -295,7 +315,7 @@ function wrapHandle(
           return lease.changeModel(next, async () => {
             await target.setModel!(modelForEngine(next), options);
             model = next;
-          });
+          }, target);
         };
       if (property === 'previewModelSwitch' && target.previewModelSwitch)
         return (next: string, options?: Parameters<NonNullable<AgentSessionHandle['previewModelSwitch']>>[1]) =>
@@ -401,6 +421,7 @@ function guardAccountSwitch(
   legacyDefaultProvider?: SubscriptionProvider,
   openAiAccountId?: string,
   verifyLinkedLogin?: SubscriptionAccountLease['verifyLinkedLogin'],
+  localClaudeAccountId?: string,
 ): AgentSessionHandle {
   const owner = activeOwnerScopeKey();
   let providerId = initial.providerId;
@@ -420,7 +441,7 @@ function guardAccountSwitch(
   const toEngine = <T extends { providerId?: string | null } | undefined>(options: T): T =>
     options && options.providerId !== undefined && options.providerId === providerId && engineId !== providerId
       ? { ...options, providerId: engineId } : options;
-  const assertHostedLegacyReserve = async () => {
+  const assertLegacyReserve = async () => {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const checkedDefault = legacyDefaultProvider;
       const checkedProvider = providerId;
@@ -432,8 +453,11 @@ function guardAccountSwitch(
               controllerReserve: initial.subscriptionReservePercent,
               guest: Boolean(initial.deviceHosted.guest),
             })
-          : undefined;
-        assertLegacyClaudeQuotaAvailable(auth, checkedModel, legacyReserve);
+          : await readLocalReservePercent(auth, initial.sessionId, checkedProvider?.trim() || 'anthropic', checkedModel);
+        await assertLegacyClaudeQuotaAvailable(auth, checkedModel, legacyReserve);
+        if (legacyDefaultProvider !== checkedDefault || providerId !== checkedProvider || currentModel !== checkedModel) {
+          continue;
+        }
         return;
       }
       if (checkedDefault === 'openai' && initial.deviceHosted) {
@@ -456,6 +480,16 @@ function guardAccountSwitch(
       return;
     }
     throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+  };
+  const assertLocalClaudeReserve = async (accountId: string) => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const checkedProvider = providerId;
+      const checkedModel = currentModel;
+      await assertClaudeReserveAvailable(accountId, checkedModel,
+        await readLocalReservePercent(auth, initial.sessionId, checkedProvider?.trim() || 'anthropic', checkedModel));
+      if (providerId === checkedProvider && currentModel === checkedModel) return;
+    }
+    throw poolReserveHoldError(['quotaUnreadable']);
   };
   const guardLegacySteer = Boolean(initial.deviceHosted)
     && ((legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code')
@@ -485,7 +519,12 @@ function guardAccountSwitch(
             const account = pool?.accounts.find(a => a.id === 'default');
             if (pool && (pool.disconnected || !account || account.paused))
               throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
-            await assertHostedLegacyReserve();
+            await assertLegacyReserve();
+            assertOwnerCurrent(owner);
+            assertNotStopped();
+          }
+          if (localClaudeAccountId && !closed) {
+            await assertLocalClaudeReserve(localClaudeAccountId);
             assertOwnerCurrent(owner);
             assertNotStopped();
           }
@@ -502,7 +541,7 @@ function guardAccountSwitch(
           const generation = dispatchGeneration;
           if (legacyDefaultProvider) {
             assertOwnerCurrent(owner);
-            await assertHostedLegacyReserve();
+            await assertLegacyReserve();
             assertOwnerCurrent(owner);
             admission?.throwIfAborted();
             if (closed || generation !== dispatchGeneration) {
@@ -511,12 +550,20 @@ function guardAccountSwitch(
           }
           return target.steer(...args);
         };
-      if (guardLegacySteer && property === 'compactSession' && target.compactSession)
+      if ((guardLegacySteer || localClaudeAccountId || legacyDefaultProvider === 'anthropic')
+        && property === 'compactSession' && target.compactSession)
         return async (...args: Parameters<NonNullable<AgentSessionHandle['compactSession']>>) => {
           const generation = dispatchGeneration;
           if (legacyDefaultProvider) {
             assertOwnerCurrent(owner);
-            await assertHostedLegacyReserve();
+            await assertLegacyReserve();
+            assertOwnerCurrent(owner);
+            if (closed || generation !== dispatchGeneration) {
+              throw new TurnDispatchRejectedError('Turn stopped before dispatch');
+            }
+          }
+          if (localClaudeAccountId && !closed) {
+            await assertLocalClaudeReserve(localClaudeAccountId);
             assertOwnerCurrent(owner);
             if (closed || generation !== dispatchGeneration) {
               throw new TurnDispatchRejectedError('Turn stopped before dispatch');
@@ -656,8 +703,8 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
                       controllerReserve: options.subscriptionReservePercent,
                       guest: Boolean(options.deviceHosted.guest),
                     })
-                  : undefined;
-                assertLegacyClaudeQuotaAvailable(auth, options.model, legacyReserve);
+                  : await readLocalReservePercent(auth, options.sessionId, options.providerId?.trim() || 'anthropic', options.model);
+                await assertLegacyClaudeQuotaAvailable(auth, options.model, legacyReserve);
               }
             } catch (error) {
               throw new AgentStartupStoppedError(error);
@@ -740,19 +787,13 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
           }
           if (!provider) return startLegacy();
           const poolProvider = provider;
-          const group = options.sessionId && !options.deviceHosted ? auth?.readProviderGroupBinding?.(options.sessionId) : null;
           const reservePercent = options.deviceHosted
             ? resolveDesktopHostedReservePercent({
                 providerId: options.providerId?.trim() || poolProvider,
                 controllerReserve: options.subscriptionReservePercent,
                 guest: Boolean(options.deviceHosted.guest),
               })
-            : options.sessionId && options.model
-              ? await readModelGroupReserveForDispatch(
-                options.sessionId, group?.providerId ?? (options.providerId?.trim() || poolProvider), options.model,
-                group?.groupDeviceId ?? undefined,
-              )
-              : undefined;
+            : await readLocalReservePercent(auth, options.sessionId, options.providerId?.trim() || poolProvider, options.model);
           const tried = new Set<string>();
           let lastFailure: unknown;
           for (;;) {
@@ -861,7 +902,8 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
                 ...options,
                 providerId: sessionProvider,
               }, auth, engineId, undefined, current.account && kindOf(poolProvider) === 'openai' ? current.accountId : undefined,
-              current.verifyLinkedLogin);
+              current.verifyLinkedLogin,
+              !options.deviceHosted && kindOf(poolProvider) === 'anthropic' ? current.accountId : undefined);
             } catch (error) {
               let failure: unknown = error;
               const switchable = current.observeFailure(error, options.model, 'start');

@@ -25,13 +25,13 @@ it('replays a delayed Host request from the original offscreen time', () => {
   vi.setSystemTime(10_000);
   const window = decideMcpAppRetention([], view, { layer: 'window', ...windowState, now: Date.now() });
   const [entry] = window.retained;
-  vi.advanceTimersByTime(4_999);
+  vi.advanceTimersByTime(14_999);
   const request = () => decideMcpAppRetention([], view, { layer: 'host',
     ...hostState, now: Date.now(), offscreenSince: entry.offscreenSince,
   });
-  expect(request()).toMatchObject({ reply: 'keep-waiting', retained: [{ expiresAt: 15_000 }] });
+  expect(request()).toMatchObject({ reply: 'keep-waiting', retained: [{ expiresAt: 25_000 }] });
   vi.advanceTimersByTime(1);
-  expect(request()).toMatchObject({ reply: 'evict', retained: [], evicted: [{ expiresAt: 15_000 }] });
+  expect(request()).toMatchObject({ reply: 'evict', retained: [], evicted: [{ expiresAt: 25_000 }] });
 });
 
 it('keeps pages of a window attached through the Host like pages of a local window, and never those of a device', () => {
@@ -46,7 +46,7 @@ it('keeps the initial offscreen pause when the window is subsequently minimized'
     ...windowState, now: 1_500, windowVisible: false, wasVisible: false,
   });
   expect(minimized).toMatchObject({
-    offscreenBeforeHide: true, suspend: undefined, retained: [{ generation: 1, windowHidden: false, expiresAt: 6_000 }],
+    offscreenBeforeHide: true, suspend: undefined, retained: [{ generation: 1, windowHidden: false, expiresAt: 16_000 }],
   });
 });
 
@@ -54,18 +54,20 @@ it('filters expired and former-owner Host entries before selecting the least rec
   const entry = (viewId: string, caller: string, lastInteractionAt: number, expiresAt: number, owner = 'owner'): McpAppRetentionEntry =>
     Object.freeze({ ...view, viewId, caller, owner, lastInteractionAt, expiresAt, offscreenSince: 1_000, windowHidden: false });
   const pool = Object.freeze([
-    entry('former', 'renderer:3', 800, 6_000, 'former-owner'),
-    entry('hot', 'renderer:2', 990, 6_000),
-    entry('cold', 'renderer:3', 980, 6_000),
+    entry('former', 'renderer:3', 800, 16_000, 'former-owner'),
+    entry('hot', 'renderer:2', 990, 16_000),
+    entry('warm-1', 'renderer:5', 985, 16_000),
+    entry('warm-2', 'renderer:6', 984, 16_000),
+    entry('cold', 'renderer:3', 980, 16_000),
     entry('expired', 'renderer:4', 999, 1_999),
   ]);
   const result = decideMcpAppRetention(pool, { ...view, lastInteractionAt: 1_100 }, { layer: 'host',
     ...hostState, now: 2_000, offscreenSince: 1_100,
   });
   expect(result.evicted.map(item => item.viewId)).toEqual(['former', 'expired', 'cold']);
-  expect(result.retained.map(item => item.viewId)).toEqual(['hot', 'view']);
-  expect(result.retained[1].expiresAt).toBe(6_100);
-  expect(pool.map(item => item.viewId)).toEqual(['former', 'hot', 'cold', 'expired']);
+  expect(result.retained.map(item => item.viewId)).toEqual(['hot', 'warm-1', 'warm-2', 'view']);
+  expect(result.retained[3].expiresAt).toBe(16_100);
+  expect(pool.map(item => item.viewId)).toEqual(['former', 'hot', 'warm-1', 'warm-2', 'cold', 'expired']);
 });
 
 it('queues a foreground request for its own window and does not spend the slot until disposal', () => {
@@ -124,7 +126,7 @@ it('waits for disposal after stale saves and does not release twice after timeou
 });
 
 it.each([
-  { hidden: false, resource: false, keepMs: 5_000 },
+  { hidden: false, resource: false, keepMs: 15_000 },
   { hidden: true, resource: false, keepMs: 30_000 },
   { hidden: true, resource: true, keepMs: 60_000 },
 ])('replays the window departure and closes once at $keepMs ms', ({ hidden, resource, keepMs }) => {
@@ -157,22 +159,34 @@ it.each([
   expect(onClose).toHaveBeenCalledExactlyOnceWith(tag, closeKind);
 });
 
-it('shares two window positions with custom MCP and closes in interaction and timer order', () => {
+it('shares four window positions with custom MCP and closes in interaction and timer order', () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);
   const onClose = vi.fn();
   const scheduler = createMcpAppRetentionScheduler(onClose);
   const custom = { ...view, viewId: 'custom', mount: {} };
   const cold = { ...view, viewId: 'cold', mount: {} };
+  const mid1 = { ...view, viewId: 'mid1', mount: {} };
+  const mid2 = { ...view, viewId: 'mid2', mount: {} };
   const late = { ...view, viewId: 'late', mount: {} };
   scheduler.observe(custom, { ...windowState, localPlugin: false }, 900);
   vi.advanceTimersByTime(100);
   scheduler.observe(cold, windowState, 700);
   vi.advanceTimersByTime(100);
+  scheduler.observe(mid1, windowState, 950);
+  vi.advanceTimersByTime(100);
+  scheduler.observe(mid2, windowState, 960);
+  vi.advanceTimersByTime(100);
   scheduler.observe(late, windowState, 1_100);
   expect(onClose).toHaveBeenCalledExactlyOnceWith(cold, 'ordinary');
-  vi.advanceTimersByTime(5_000);
-  expect(onClose.mock.calls).toEqual([[cold, 'ordinary'], [custom, 'ordinary'], [late, 'ordinary']]);
+  vi.advanceTimersByTime(15_000);
+  expect(onClose.mock.calls).toEqual([
+    [cold, 'ordinary'],
+    [custom, 'ordinary'],
+    [mid1, 'ordinary'],
+    [mid2, 'ordinary'],
+    [late, 'ordinary'],
+  ]);
 });
 
 it.each([

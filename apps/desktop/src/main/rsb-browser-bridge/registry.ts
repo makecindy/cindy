@@ -1,5 +1,10 @@
 import type { WebContents } from 'electron';
 
+import type {
+  RsbBrowserAutomationCursorEvent,
+  RsbBrowserAutomationFeedbackEvent,
+} from '../../shared/rsbBrowserBridge.js';
+
 interface RegistryLogger {
   info(message: string, ...args: unknown[]): void;
   warn(message: string, ...args: unknown[]): void;
@@ -19,6 +24,8 @@ export interface TabRegistryOptions {
 }
 
 export type PinChangeListener = (tabId: string, pinned: boolean) => void;
+export type AutomationFeedbackListener = (event: RsbBrowserAutomationFeedbackEvent) => void;
+export type AutomationControlLease = (() => void) & { isActive?: () => boolean };
 
 export class TabRegistry {
   private readonly previewOpeners = new WeakMap<WebContents, TabRecord>();
@@ -27,8 +34,12 @@ export class TabRegistry {
   private readonly pinned = new Set<string>();
   private readonly manualPins = new Set<string>();
   private readonly pinLeases = new Map<string, Set<symbol>>();
+  private readonly automationControlled = new Set<string>();
+  private readonly manualAutomationControl = new Set<string>();
+  private readonly automationControlLeases = new Map<string, Set<symbol>>();
   private readonly destroyedCleanup = new Map<string, () => void>();
   private readonly pinListeners = new Set<PinChangeListener>();
+  private readonly automationFeedbackListeners = new Set<AutomationFeedbackListener>();
   private readonly reportListeners = new Set<(record: TabRecord) => void>();
 
   constructor(private readonly opts: TabRegistryOptions) {}
@@ -85,6 +96,12 @@ export class TabRegistry {
       });
       return;
     }
+    this.manualAutomationControl.delete(tabId);
+    this.automationControlLeases.delete(tabId);
+    const wasControlled = this.automationControlled.delete(tabId);
+    if (wasControlled) {
+      this.fireAutomationFeedback({ kind: 'control-state', tabId, active: false });
+    }
     this.detachDestroyedListener(tabId);
     this.records.delete(tabId);
     this.manualPins.delete(tabId);
@@ -94,7 +111,9 @@ export class TabRegistry {
     }
   }
 
-  reconcile(liveTabIds: string[]): { dropped: string[]; kept: number; pinnedTabIds: string[] } {
+  reconcile(
+    liveTabIds: string[],
+  ): { dropped: string[]; kept: number; pinnedTabIds: string[]; controlledTabIds: string[] } {
     const liveSet = new Set(liveTabIds);
     const dropped: string[] = [];
     for (const [tabId, record] of this.records) {
@@ -111,6 +130,7 @@ export class TabRegistry {
       dropped,
       kept: this.records.size,
       pinnedTabIds: [...this.pinned],
+      controlledTabIds: [...this.automationControlled],
     };
   }
 
@@ -214,6 +234,80 @@ export class TabRegistry {
     return () => this.pinListeners.delete(listener);
   }
 
+  setAutomationControl(tabId: string, active: boolean): boolean {
+    if (active) {
+      if (this.manualAutomationControl.has(tabId)) return false;
+      this.manualAutomationControl.add(tabId);
+      if (this.automationControlled.has(tabId)) return false;
+      this.automationControlled.add(tabId);
+      this.fireAutomationFeedback({ kind: 'control-state', tabId, active: true });
+      return true;
+    }
+    if (!this.manualAutomationControl.delete(tabId)) return false;
+    if ((this.automationControlLeases.get(tabId)?.size ?? 0) > 0) return false;
+    if (!this.automationControlled.delete(tabId)) return false;
+    this.fireAutomationFeedback({ kind: 'control-state', tabId, active: false });
+    return true;
+  }
+
+  acquireAutomationControlLease(tabId: string): AutomationControlLease {
+    const token = Symbol(tabId);
+    const leases = this.automationControlLeases.get(tabId) ?? new Set<symbol>();
+    leases.add(token);
+    this.automationControlLeases.set(tabId, leases);
+    if (!this.automationControlled.has(tabId)) {
+      this.automationControlled.add(tabId);
+      this.fireAutomationFeedback({ kind: 'control-state', tabId, active: true });
+    }
+    let active = true;
+    const release: AutomationControlLease = () => {
+      if (!active) return;
+      active = false;
+      const current = this.automationControlLeases.get(tabId);
+      if (!current?.delete(token)) return;
+      if (current.size > 0) return;
+      this.automationControlLeases.delete(tabId);
+      if (this.manualAutomationControl.has(tabId)) return;
+      if (this.automationControlled.delete(tabId)) {
+        this.fireAutomationFeedback({ kind: 'control-state', tabId, active: false });
+      }
+    };
+    release.isActive = () => active && (this.automationControlLeases.get(tabId)?.has(token) ?? false);
+    return release;
+  }
+
+  emitAutomationCursor(tabId: string, cursor: RsbBrowserAutomationCursorEvent): void {
+    if (!this.automationControlled.has(tabId)) return;
+    this.fireAutomationFeedback({ kind: 'cursor', tabId, cursor });
+  }
+
+  clearAutomationCursor(tabId: string): void {
+    this.fireAutomationFeedback({ kind: 'cursor-clear', tabId });
+  }
+
+  isAutomationControlled(tabId: string): boolean {
+    return this.automationControlled.has(tabId);
+  }
+
+  listAutomationControlled(): string[] {
+    return [...this.automationControlled];
+  }
+
+  onAutomationFeedback(listener: AutomationFeedbackListener): () => void {
+    this.automationFeedbackListeners.add(listener);
+    return () => this.automationFeedbackListeners.delete(listener);
+  }
+
+  private fireAutomationFeedback(event: RsbBrowserAutomationFeedbackEvent): void {
+    for (const listener of this.automationFeedbackListeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        this.opts.logger.warn('automation feedback listener threw (ignored)', err);
+      }
+    }
+  }
+
   private attachDestroyedListener(record: TabRecord): void {
     const wc = this.opts.lookupWebContents(record.webContentsId);
     if (!wc) {
@@ -226,10 +320,39 @@ export class TabRegistry {
         this.release(record.tabId);
       }
     };
+    const onStartNavigation = (
+      _event: unknown,
+      _url: string,
+      isSameDocument: boolean,
+      isMainFrame: boolean,
+    ) => {
+      if (!isMainFrame || isSameDocument) return;
+      const current = this.records.get(record.tabId);
+      if (
+        current
+        && current.webContentsId === record.webContentsId
+        && this.automationControlled.has(record.tabId)
+      ) {
+        this.clearAutomationCursor(record.tabId);
+      }
+    };
     wc.once('destroyed', onDestroyed);
+    const hasOn = typeof (wc as unknown as { on?: unknown }).on === 'function';
+    if (hasOn) {
+      (wc as unknown as { on: (event: string, cb: (...args: unknown[]) => void) => void }).on(
+        'did-start-navigation',
+        onStartNavigation as (...args: unknown[]) => void,
+      );
+    }
     this.destroyedCleanup.set(record.tabId, () => {
       try {
         wc.removeListener('destroyed', onDestroyed);
+        if (hasOn) {
+          wc.removeListener(
+            'did-start-navigation',
+            onStartNavigation as (...args: unknown[]) => void,
+          );
+        }
       } catch {
       }
     });

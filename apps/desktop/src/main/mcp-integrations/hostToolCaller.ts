@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { HostToolCaller, HostToolRuntime, LiziMcpProvider, LiziMcpSessionContext, ToolCallAuthorizer } from '@cindy/mcps';
-import { admitPluginTaskAction, runTaskActionRequest } from '../maker-ipc/taskActionAuthorization.js';
+import { admitPluginTaskAction, runTaskActionRequest, TASK_ACTION_TOOLS, HELPER_AUTOMATION_ACTION_TOOLS,
+  SCHEDULER_TASK_ACTION_TOOLS } from '../maker-ipc/taskActionAuthorization.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { ScheduleMutationGuard } from '@cindy/maker-scheduler';
 import { HostServiceCatalog } from '../cindy-brain/hostServiceCatalog.js';
@@ -13,6 +14,7 @@ export interface PluginHostToolCaller {
   argsJson: string;
   callId?: string;
   scheduleGuard?: ScheduleMutationGuard;
+  onActionAdmitted?(id: string): void;
   assertCurrent(): void;
   assertDeliveryCurrent?(): void;
 }
@@ -94,10 +96,15 @@ export const authorizePluginHostToolCall: ToolCallAuthorizer = async call => {
   }
   const admission = admitPluginTaskAction(call, current.assertCurrent, current.assertDeliveryCurrent);
   return admission.ok ? { ok: true, run: operation => {
-    if (callerScope.getStore() === current) {
-      return runTaskActionRequest(() => admission.run!(operation));
-    }
-    return runPluginHostToolCall(current, () => admission.run!(operation), { preVerified: true });
+    const execute = () => admission.run!(() => {
+      if (call.server === 'cindy_helper' && (TASK_ACTION_TOOLS.has(call.tool) || HELPER_AUTOMATION_ACTION_TOOLS.has(call.tool)) ||
+          call.server === 'cindy_scheduler' && SCHEDULER_TASK_ACTION_TOOLS.has(call.tool)) {
+        try { current.onActionAdmitted?.(caller.pluginId); } catch { }
+      }
+      return operation();
+    });
+    if (callerScope.getStore() === current) return runTaskActionRequest(execute);
+    return runPluginHostToolCall(current, execute, { preVerified: true });
   } } : admission;
 };
 
@@ -127,10 +134,10 @@ function pluginContext(caller: Extract<HostToolCaller, { kind: 'plugin' }>, work
 }
 
 export function createProviderHostToolRuntime(current: readonly LiziMcpProvider[], server: string,
-  caller: Extract<HostToolCaller, { kind: 'plugin' }>) {
+  caller: Extract<HostToolCaller, { kind: 'plugin' }>, workingDir = '') {
   const provider = current.find(item => item.name === server && item.toHostTools);
   if (!provider?.toHostTools) return null;
-  const context = pluginContext(caller, '');
+  const context = pluginContext(caller, workingDir);
   if (provider.isEnabled?.(context) === false) return null;
   return provider.toHostTools(context);
 }

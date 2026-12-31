@@ -1,6 +1,6 @@
 import { PreferenceOption, ModelSettings, ModelParameterChange, ModelSpeed } from '../services/workspace';
 import { managementText } from '../services/homeManagement';
-import { agentDisplayLabel, agentShortBadge, effortDisplayLabel, formatContextWindow, speedDisplayLabel } from '../services/unifiedModelPicker';
+import { agentDisplayLabel, agentShortBadge, codexEffortDescription, effortDisplayLabel, formatContextWindow, speedDisplayLabel } from '../services/unifiedModelPicker';
 import { ModelBrandIcon } from './ModelBrandIcon';
 
 @Component
@@ -56,7 +56,10 @@ export struct ModelPickerRow {
   quickMenu() {
     Menu() {
       if (this.option.efforts && this.option.efforts.length > 0) {
-        MenuItemGroup({ header: managementText(this.locale, 'models.options.reasoningEffort') || '推理强度' }) {
+        MenuItemGroup({
+          header: managementText(this.locale, 'models.options.reasoningEffort') || '推理强度',
+          footer: codexEffortDescription(this.option.agent, this.option.efforts, this.option.effort, this.locale) || undefined,
+        }) {
           ForEach(this.option.efforts, (level: string) => {
             MenuItem({ content: effortDisplayLabel(level, this.locale, this.option.effortNames) })
               .selected(this.option.effort === level)
@@ -253,6 +256,14 @@ export struct ModelSettingsPanel {
                 if (id && id !== this.settings.effort) this.change({ effort: id });
               })
           }.width('100%').constraintSize({ minHeight: 52 })
+          if (codexEffortDescription(this.settings.agent || this.agent, this.option.efforts, this.settings.effort, this.locale)) {
+            Text(codexEffortDescription(this.settings.agent || this.agent, this.option.efforts, this.settings.effort, this.locale))
+              .id('model-effort-description')
+              .fontSize(12 * this.uiScale)
+              .fontColor($r('app.color.muted'))
+              .width('100%')
+              .margin({ bottom: 6 })
+          }
         }
         if (this.settings.supportsFast) {
           Row({ space: 12 }) {

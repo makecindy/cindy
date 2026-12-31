@@ -31,7 +31,7 @@ export interface RegionalImHandoffInput {
   drain(): Promise<void>;
 }
 
-export type RegionalWecomPublisher = (markdown: string) => Promise<void>;
+export type RegionalWecomPublisher = (markdown: string, check: () => void, beforeSend?: () => Promise<void>) => Promise<void>;
 
 export interface RegionalImHandoffClaim {
   markActive(dispatch?: RegionalImChannelDispatcher, whenTeamReady?: () => Promise<void>, publishWecom?: RegionalWecomPublisher): void;

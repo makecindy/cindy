@@ -1,6 +1,6 @@
 import { readUsageHistory, readUsageHistorySummary } from './historyReadCore.js';
 import { randomUUID } from 'node:crypto';
-import type { PluginUsageSource } from '@cindy/plugin-protocol';
+import type { PluginCallKind, PluginCallPurpose, PluginUsageSource } from '@cindy/plugin-protocol';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type {
@@ -177,6 +177,22 @@ export class PluginUsageService {
     this.dropAwaitingOutcomes(null);
   }
 
+  reportFunctionalCall(handle: PluginUsageHandle, admission: number | null, at: number, kind: PluginCallKind,
+    source: PluginUsageSource, purpose: PluginCallPurpose = 'functional', callId?: string): void {
+    if (admission === null || !this.reporter || this.pendingClears.has(null) || this.pendingClears.has(handle.subjectId)
+        || admission !== this.captureReporting() || !handle.identity.releaseId) return;
+    const current = this.captureBound(handle.identity.ghostId, handle.identity.revision);
+    if (current?.subjectId !== handle.subjectId || current.historyGeneration !== handle.historyGeneration) return;
+    const target = this.deps.reporting?.target(handle.identity);
+    if (!target) return;
+    const key = kind === 'tool' && callId && this.awaitingOutcomes.size < MAX_AWAITING_OUTCOMES
+      ? this.outcomeKey(handle, callId) : undefined;
+    const report = this.reporter.add(admission, handle.subjectId, target, handle.identity.releaseId, at, kind, source,
+      undefined, key === undefined ? undefined : () => { this.awaitingOutcomes.delete(key); },
+      purpose, kind === 'interaction' ? undefined : 'market');
+    if (key !== undefined && report) this.awaitingOutcomes.set(key, { subjectId: handle.subjectId, report });
+  }
+
   accept(
     handle: PluginUsageHandle,
     callId: string,
@@ -188,6 +204,7 @@ export class PluginUsageService {
     source: PluginUsageSource = 'unspecified',
     observeOutcome = false,
     check?: () => void,
+    purpose: PluginCallPurpose = 'functional',
   ): void {
     const target = admission === null ? null : this.deps.reporting?.target(handle.identity);
     const time = target ? receiptTime(occurredAt, this.now()) : undefined;
@@ -216,7 +233,8 @@ export class PluginUsageService {
         const key = observeOutcome && (entryKind === 'tool' || entryKind === 'execution') &&
           this.awaitingOutcomes.size < MAX_AWAITING_OUTCOMES ? this.outcomeKey(handle, callId) : undefined;
         const report = this.reporter.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt,
-          entryKind, source, undefined, key === undefined ? undefined : () => { this.awaitingOutcomes.delete(key); }, time);
+          entryKind, source, undefined, key === undefined ? undefined : () => { this.awaitingOutcomes.delete(key); },
+          purpose, entryKind === 'control-point' ? 'legacy' : undefined, time);
         if (key !== undefined && report) this.awaitingOutcomes.set(key, { subjectId: handle.subjectId, report });
       }
       const current = this.handles.get(handle.identity.ghostId);
@@ -239,10 +257,12 @@ export class PluginUsageService {
     const admission = this.captureReporting();
     const target = admission === null ? null : this.deps.reporting?.target(identity);
     if (target && identity.releaseId && this.reporter && !this.pendingClears.has(null) && !this.pendingClears.has(subjectId))
-      this.reporter.add(admission, subjectId, target, identity.releaseId, occurredAt, entryKind, source);
+      this.reporter.add(admission, subjectId, target, identity.releaseId, occurredAt, entryKind, source,
+        undefined, undefined, 'functional', entryKind === 'control-point' ? 'legacy' : undefined);
   }
 
-  settle(handle: PluginUsageHandle, callId: string, outcome: PluginUsageOutcome): void {
+  settle(handle: PluginUsageHandle, callId: string, outcome: PluginUsageOutcome, marketOnly = false): void {
+    if (marketOnly) return this.completeOutcome(handle, callId, outcome);
     void this.enqueue(async () => {
       await this.tx({ action: 'settle', handle, callId, outcome });
       this.completeOutcome(handle, callId, outcome);
@@ -330,15 +350,13 @@ export class PluginUsageService {
     return rows;
   }
 
-  async close(budgetMs = 2_000): Promise<void> {
-    this.stopped = true;
+  async close(budgetMs = 2_000, quitting = false): Promise<void> {
+    if (!quitting) this.reporter?.stop();
     this.rosterRanking = undefined;
-    this.reporter?.stop();
-    this.dropAwaitingOutcomes(null);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        this.tail,
+        quitting ? this.tail.then(() => this.reporter?.flushOnExit()) : this.tail,
         new Promise<void>((resolve) => {
           timer = setTimeout(() => {
             this.deps.warn();
@@ -348,6 +366,9 @@ export class PluginUsageService {
       ]);
     } finally {
       clearTimeout(timer);
+      this.stopped = true;
+      this.reporter?.stop();
+      this.dropAwaitingOutcomes(null);
     }
     this.handles.clear();
   }

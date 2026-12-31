@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
@@ -9,12 +9,12 @@ import { createDelegation, generateIdentity, createPrivateNetwork, issueCertific
 import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net';
-import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { RoutedDeviceLinkClient, deviceShareGuestPeer, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { PROVIDER_METADATA_TRUST_MS, PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareOwned } from '@cindy/device-link';
 const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as any,
   relay: null as any, config: null as any, allowLegacy: false, privateSharing: false,
   files: new Map<string, string>(), writes: [] as string[], http: vi.fn(), card: vi.fn(), agentNetEnabled: true, onlyEncrypted: false,
-  relayConnected: true,
+  relayConnected: true, remoteControlEnabled: true, remoteControlRevocationVersion: 0,
   sessionRoute: null as null | ((peer: string) => unknown),
   diagnostic: vi.fn(),
   scopedTarget: vi.fn(), selection: 'selected-private', listEndpoint: 'https://auth.example.test', officialBase: '', agentNetActive: true,
@@ -65,9 +65,11 @@ vi.mock('../selfHostedRelayConfig.js', () => ({ secureStorageAvailable: () => tr
     ? path.join(state.relayBase, area, file)
     : '/unit-only-vault/' + state.key + '/' + (area === 'agent-net' ? (file === 'sharing-v3.enc' ? file : 'sharing.enc') : area + '/' + file) }));
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => state.relay }));
-vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.agentNetEnabled, remoteControlEnabled: true }) }));
+vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.agentNetEnabled,
+  remoteControlEnabled: state.remoteControlEnabled, remoteControlRevocationVersion: state.remoteControlRevocationVersion }) }));
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: async () => null }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true }));
 vi.mock('../../maker-host/pluginEngineRemoteUse.js', () => ({ isPluginEngineOfferedToGuests: () => true }));
 vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => state.privateSharing, currentAgentNetClient: () => state.pending || !state.agentNetActive ? null : state.api,
   isAgentNetActive: () => state.agentNetEnabled && state.agentNetActive,
@@ -77,10 +79,15 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
   agentNetAllowsLegacy: () => state.allowLegacy, agentNetOnlyEncryptedByUser: () => state.onlyEncrypted, agentNetSelectionKey: () => state.selection, agentNetClientForRelay: () => null,
   openScopedAgentNetAppSocket: vi.fn(), setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
+  authorizeAgentNetDeviceShare, captureAgentNetDeviceShareGuest, listAgentNetDeviceShares,
+  rememberAgentNetSharingGuest, revokeAgentNetDeviceShare,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
-  waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
-  agentNetSharingMediaTarget, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery } from '../agentNetSharing.js';
+  forgetAgentNetProviderShareMember,
+  waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing, onAgentNetProviderShareRecovered,
+  agentNetSharingMediaTarget, agentNetSharingMediaClient, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery,
+  registerAgentNetPoolHosts,
+  legacyProviderShareSource, newProviderShareSource, ownedProviderShareSource, providerShareSourceConfirmed, reachableProviderShareSources } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 import { forgetSharedTaskList, sharedTaskApi } from '../sharedTaskApi.js';
 import { executeSharedTaskAccountCommand } from '../sharedTaskAccountCore.js';
@@ -98,6 +105,7 @@ import { MAX_SHARED_TASK_TOPICS } from '../sharedTaskDispatch.js';
 import { TASK_TAG_CHANNEL } from '../../localDb/ipc/taskTagService.js';
 import { RECOVERY_CHECKPOINT_MARKER } from '../../maker-ipc/recoveryCoordinator.js';
 import { canRetrySharedTaskRecovery, sharedTaskFailureReason } from '../../../shared/sharedTaskRecovery.js';
+import { createProviderShareDeletionCleanup } from '../providerShareDeletionCleanupCore.js';
 import { startProviderShareHost, stopProviderShareHost, refreshProviderShareHost, providerShareGuestAccess,
   providerShareGuestDenial, providerShareMemberMatcher, getProviderShareHostCompleteSnapshot, getProviderShareHostLoadedSnapshot, applyLocalMemberChange, verifyProviderShareMemberGeneration } from '../providerShareHost.js';
 const UNIT_CARD_SIGNATURE = 'unit-limited-identity-card';
@@ -121,6 +129,8 @@ beforeEach(() => {
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
   state.relayConnected = true;
+  state.remoteControlEnabled = true;
+  state.remoteControlRevocationVersion = 0;
   state.privateSharing = false;
   state.selection = 'selected-private'; state.listEndpoint = 'https://auth.example.test'; state.officialBase = ''; state.agentNetActive = true;
   vi.mocked(dialog.showSaveDialog).mockReset().mockResolvedValue({ canceled: true, filePath: '' });
@@ -254,6 +264,86 @@ it('reports an expired sharing grant even though the socket already hides expire
     expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_GRANT_EXPIRED'));
     expect(scopedPeerTarget).toHaveLastReturnedWith(null);
   } finally { h.connection.stop(); h.stop(); }
+});
+
+it('blocks device share signing and invalidates a captured guest even after remote control is re-enabled', async () => {
+  const route = selectedAgentNetSharingRoute('device-share')!;
+  const resourceId = 'device-test', guest = generateIdentity('guest-device');
+  rememberAgentNetSharingHost('device-share', resourceId, route);
+  const options = { getWsUrl: () => 'wss://unused.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const stop = bindAgentNetSharing(new RoutedDeviceLinkClient(options), options);
+  const scope = { memberId: 'member', guestSubject: 'other-account', memberVersion: 1 };
+  const delegation = createDelegation(state.api.identity, state.api.certificate, { kind: 'device-share', resourceId, guest, scope });
+  state.scopedTarget.mockReturnValue({ delegation });
+  const peer = deviceShareGuestPeer(resourceId, scope.memberId, guest.deviceId);
+  const request = { ...delegation, scope, requestedAt: Date.now() };
+  state.http.mockImplementation(async () => Response.json({ shares: [
+    { ...scope, shareId: resourceId, hostDeviceId: route.hostDeviceId, deviceName: 'Host' },
+  ] }));
+  try {
+    expect(await authorizeAgentNetDeviceShare(request)).toBe(true);
+    const captured = captureAgentNetDeviceShareGuest(peer);
+    expect(captured?.isCurrent()).toBe(true);
+    state.remoteControlEnabled = false;
+    state.remoteControlRevocationVersion++;
+    expect(await authorizeAgentNetDeviceShare(request)).toBe(false);
+    expect(captureAgentNetDeviceShareGuest(peer)).toBeNull();
+    expect(captured?.isCurrent()).toBe(false);
+    state.remoteControlEnabled = true;
+    expect(captured?.isCurrent()).toBe(false);
+    expect(captureAgentNetDeviceShareGuest(peer)?.isCurrent()).toBe(true);
+  } finally { stop(); }
+});
+
+it('retains an owned share for retry after a failed revoke and retires it only after confirmation', async () => {
+  const route = selectedAgentNetSharingRoute('device-share')!;
+  const row = { shareId: 'retry', hostDeviceId: route.hostDeviceId, deviceName: 'Host', expiresAt: Date.now() + 60000 };
+  rememberAgentNetSharingHost('device-share', row.shareId, route);
+  state.remoteControlEnabled = false;
+  state.http.mockRejectedValueOnce(new Error('offline'));
+  await expect(revokeAgentNetDeviceShare(row.shareId)).rejects.toThrow();
+  stopAgentNetSharing();
+  state.http.mockResolvedValueOnce(Response.json({ shares: [row] }));
+  expect(await listAgentNetDeviceShares(false)).toEqual([row]);
+  state.http.mockResolvedValueOnce(Response.json({ removed: false }));
+  await expect(revokeAgentNetDeviceShare(row.shareId)).rejects.toThrow('DEVICE_SHARE_REVOKE_FAILED');
+  expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBeFalsy();
+  state.http.mockResolvedValueOnce(Response.json({ removed: true }));
+  await revokeAgentNetDeviceShare(row.shareId);
+  expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBe(true);
+  expect(await listAgentNetDeviceShares(false)).toEqual([]);
+});
+
+it('isolates failed device directories without retiring their guest routes', async () => {
+  const origin = selectedAgentNetSharingRoute('device-share')!;
+  const scope = { memberId: 'member', memberVersion: 1, guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global') };
+  const row = { ...scope, shareId: 'working', hostDeviceId: 'host', deviceName: 'Host' };
+  for (const resourceId of ['working', 'unavailable']) {
+    rememberAgentNetSharingGuest({ ...origin, resourceId, hostDeviceId: 'host',
+      server: 'https://' + resourceId + '.example.test' }, scope.memberId);
+  }
+  state.http.mockImplementation(async (url: string) => {
+    if (String(url).includes('unavailable.example.test')) throw new Error('offline');
+    return Response.json({ shares: [row] });
+  });
+  expect(await listAgentNetDeviceShares(true)).toEqual([row]);
+  expect(agentNetSharingRoute('device-share', 'unavailable')?.retired).toBeFalsy();
+  expect(state.http).toHaveBeenCalledTimes(2);
+});
+
+it('confirms a lost revoke receipt against the owner directory before retiring a route', async () => {
+  const origin = selectedAgentNetSharingRoute('device-share')!;
+  const row = { shareId: 'ack', hostDeviceId: origin.hostDeviceId, deviceName: 'Host', expiresAt: Date.now() + 60000 };
+  rememberAgentNetSharingHost('device-share', row.shareId, origin);
+  const missing = () => Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  state.http.mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json({ shares: [row] }));
+  await expect(revokeAgentNetDeviceShare(row.shareId)).rejects.toThrow('NOT_FOUND');
+  expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBeFalsy();
+  state.http.mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json({ shares: [] }));
+  await revokeAgentNetDeviceShare(row.shareId);
+  expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBe(true);
 });
 
 it('separates a missing guest grant from a missing connection when a host sends over the primary connection', () => {
@@ -1003,6 +1093,166 @@ it('does not confirm the empty legacy list while the selected Agent-Net client i
   expect(received.authorityIncomplete).toBe(true);
 });
 
+it('uses the signed pool host only while the original host is offline and the route is current', async () => {
+  const identity = generateIdentity('self-device');
+  const { root, bootstrap } = createPrivateNetwork('Pool', identity);
+  const networkId = 'account:account-owner-a';
+  const certificate = issueCertificate(root, { identity, networkId, subject: 'account-owner-a', role: 'owner' });
+  state.api = new AgentNetClient('https://official.example.test', identity, certificate, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+  const host = generateIdentity('pool-owner');
+  const issuer = issueCertificate(root, { identity: host, networkId, subject: 'account-owner-a', role: 'member' });
+  const share = { shareId: 'downstream', memberId: 'member-c', providerId: 'group', providerLabel: 'Pool',
+    hostDeviceId: host.deviceId, deviceName: 'Host', owner: { displayName: 'A', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: false, hostCapable: true };
+  const source = { resourceId: 'pool-05d8fbf5-4026-48ce-b40f-9347304da50c', memberId: share.memberId,
+    networkId: 'account:account-b', rootPublicKey: createPrivateNetwork('Source').bootstrap.rootPublicKey,
+    hostDeviceId: 'source-host', providerId: 'actual-provider', hostDeviceOnline: true };
+  const pin = { certificate: issuer, signature: signature(host.signingPrivateKey, JSON.stringify(['cindy-agent-net/pool-route/1',
+    share.shareId, share.memberId, source.networkId, source.rootPublicKey, source.hostDeviceId, source.providerId])) };
+  const candidate = { ...source, pin };
+  state.http.mockImplementation(async (url: string) => String(url).endsWith('/sharing-origins')
+    ? Response.json({ origins: [] }) : Response.json({ shares: [{ ...share, poolRoutes: [candidate] }] }));
+  startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+  try {
+    await refreshReceivedShares('pool-test');
+    expect(findReceivedShareForExecution(share.shareId)).toMatchObject({ providerId: source.providerId, hostOnline: true });
+    expect(resolveRemoteAgentTarget('share:downstream')).toBe(providerShareHostPeer(source.resourceId, source.hostDeviceId));
+    candidate.hostDeviceId = 'unapproved';
+    await refreshReceivedSharesAfterCurrent('pool-tampering');
+    expect(resolveRemoteAgentTarget('share:downstream')).toBe(providerShareHostPeer(share.shareId, share.hostDeviceId));
+    candidate.hostDeviceId = source.hostDeviceId;
+    share.hostOnline = true;
+    await refreshReceivedSharesAfterCurrent('host-return');
+    expect(resolveRemoteAgentTarget('share:downstream')).toBe(providerShareHostPeer(share.shareId, share.hostDeviceId));
+  } finally { stopProviderShareGuest(); }
+});
+
+it('keeps a verified pool route through directory refresh and transient failure', async () => {
+  const identity = generateIdentity('self-device');
+  const { root, bootstrap } = createPrivateNetwork('Pool retain', identity);
+  const networkId = 'account:account-owner-a';
+  const certificate = issueCertificate(root, { identity, networkId, subject: 'account-owner-a', role: 'owner' });
+  state.api = new AgentNetClient('https://official.example.test', identity, certificate, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+  const host = generateIdentity('pool-owner');
+  const issuer = issueCertificate(root, { identity: host, networkId, subject: 'account-owner-a', role: 'member' });
+  const share = { shareId: 'downstream', memberId: 'member-c', providerId: 'group', providerLabel: 'Pool',
+    hostDeviceId: host.deviceId, deviceName: 'Host', owner: { displayName: 'A', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: false, hostCapable: true };
+  const source = { resourceId: 'pool-05d8fbf5-4026-48ce-b40f-9347304da50c', memberId: share.memberId,
+    networkId: 'account:account-b', rootPublicKey: createPrivateNetwork('Source').bootstrap.rootPublicKey,
+    hostDeviceId: 'source-host', providerId: 'actual-provider', hostDeviceOnline: true };
+  const pin = { certificate: issuer, signature: signature(host.signingPrivateKey, JSON.stringify(['cindy-agent-net/pool-route/1',
+    share.shareId, share.memberId, source.networkId, source.rootPublicKey, source.hostDeviceId, source.providerId])) };
+  const candidate = { ...source, pin };
+  let fail = false;
+  state.http.mockImplementation(async (url: string) => {
+    if (String(url).endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (fail) return Response.json({ error: { code: 'UNAVAILABLE' } }, { status: 503 });
+    return Response.json({ shares: [{ ...share, poolRoutes: [candidate] }] });
+  });
+  startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+  try {
+    await refreshReceivedShares('pool-first');
+    expect(findReceivedShareForExecution(share.shareId)).toMatchObject({ hostDeviceId: source.hostDeviceId, providerId: source.providerId });
+    await refreshReceivedSharesAfterCurrent('pool-refresh');
+    expect(findReceivedShareForExecution(share.shareId)).toMatchObject({ hostDeviceId: source.hostDeviceId, providerId: source.providerId });
+    expect(resolveRemoteAgentTarget('share:downstream')).toBe(providerShareHostPeer(source.resourceId, source.hostDeviceId));
+    fail = true;
+    await refreshReceivedSharesAfterCurrent('pool-transient');
+    expect(findReceivedShareForExecution(share.shareId)).toMatchObject({ hostDeviceId: source.hostDeviceId, providerId: source.providerId });
+    expect(resolveRemoteAgentTarget('share:downstream')).toBe(providerShareHostPeer(source.resourceId, source.hostDeviceId));
+  } finally { stopProviderShareGuest(); }
+});
+
+it('resolves encrypted media for an ephemeral guest pool route', async () => {
+  const identity = generateIdentity('self-device');
+  const { root, bootstrap } = createPrivateNetwork('Pool media', identity);
+  const networkId = 'account:account-owner-a';
+  const certificate = issueCertificate(root, { identity, networkId, subject: 'account-owner-a', role: 'owner' });
+  state.api = new AgentNetClient('https://official.example.test', identity, certificate, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+  const host = generateIdentity('pool-owner');
+  const issuer = issueCertificate(root, { identity: host, networkId, subject: 'account-owner-a', role: 'member' });
+  const share = { shareId: 'downstream', memberId: 'member-c', providerId: 'group', providerLabel: 'Pool',
+    hostDeviceId: host.deviceId, deviceName: 'Host', owner: { displayName: 'A', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: false, hostCapable: true };
+  const sourceIdentity = generateIdentity('source-host');
+  const sourceNet = createPrivateNetwork('Source', sourceIdentity);
+  const sourceNetworkId = 'account:account-owner-b';
+  const sourceCert = issueCertificate(sourceNet.root, { identity: sourceIdentity, networkId: sourceNetworkId, subject: 'account-owner-b', role: 'owner' });
+  const resourceId = 'pool-05d8fbf5-4026-48ce-b40f-9347304da50c';
+  const source = { resourceId, memberId: share.memberId, networkId: sourceNetworkId, rootPublicKey: sourceNet.bootstrap.rootPublicKey,
+    hostDeviceId: sourceIdentity.deviceId, providerId: 'actual-provider', hostDeviceOnline: true };
+  const pin = { certificate: issuer, signature: signature(host.signingPrivateKey, JSON.stringify(['cindy-agent-net/pool-route/1',
+    share.shareId, share.memberId, source.networkId, source.rootPublicKey, source.hostDeviceId, source.providerId])) };
+  const candidate = { ...source, pin };
+  let delegation: Delegation | null = null;
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const u = String(url);
+    if (u.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (u.endsWith('/api/agent-net/sharing/transport')) {
+      const body = JSON.parse(String(init?.body));
+      delegation = createDelegation(sourceIdentity, sourceCert, { kind: 'provider-share', resourceId: body.resourceId,
+        scope: { memberId: body.memberId, guestSubject: 'account-owner-a', memberVersion: 1 },
+        guest: { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } });
+      return Response.json({ id: delegation.id, status: 'ready', networkId: sourceNetworkId, rootPublicKey: source.rootPublicKey,
+        certificate: sourceCert, delegation });
+    }
+    if (u.endsWith('/provider-shares/received')) return Response.json({ shares: [{ ...share, poolRoutes: [candidate] }] });
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  });
+  const peer = providerShareHostPeer(source.resourceId, source.hostDeviceId);
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
+    relayConnected: () => true, closing: () => false, send() {},
+    close() { socket.readyState = 3; socket.emit('close', 1000); }, terminate() { socket.close(); },
+    replaceClient: vi.fn(async () => {}),
+    scopedPeerTarget: (target: string) => delegation && target === peer
+      ? { delegation, relayId: source.hostDeviceId, transportKey: sourceCert.transportKey } : null,
+  });
+  vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () =>
+    socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>);
+  const options = { getWsUrl: () => 'wss://unused.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const primary = new RoutedDeviceLinkClient(options), stop = bindAgentNetSharing(primary, options);
+  startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+  try {
+    await refreshReceivedShares('pool-media');
+    primary.connectionFor(peer).start();
+    await vi.waitFor(() => expect(delegation).not.toBeNull());
+    const media = agentNetSharingMediaTarget(peer);
+    expect(media).toMatchObject({ recipient: source.hostDeviceId, grantId: delegation!.id });
+    expect(agentNetSharingMediaClient(media!.slot, sourceNetworkId, peer)?.delegation?.id).toBe(delegation!.id);
+    expect(agentNetSharingMediaClient(media!.slot, 'account:someone-else', peer)).toBeNull();
+  } finally { stop(); stopProviderShareGuest(); }
+});
+
+it('resolves encrypted media for an ephemeral host pool route', () => {
+  const identity = generateIdentity('self-device');
+  const { root, bootstrap } = createPrivateNetwork('Host pool media', identity);
+  const networkId = 'account:account-owner-a';
+  const certificate = issueCertificate(root, { identity, networkId, subject: 'account-owner-a', role: 'owner' });
+  state.api = new AgentNetClient('https://official.example.test', identity, certificate, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+  rememberAgentNetSharingHost('provider-share', 'source-share', selectedAgentNetSharingRoute('provider-share')!);
+  const options = { getWsUrl: () => 'wss://unused.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const stop = bindAgentNetSharing(new RoutedDeviceLinkClient(options), options);
+  const resourceId = 'pool-00000000-0000-4000-8000-000000000009';
+  const guestIdentity = generateIdentity('guest-device');
+  const delegation = createDelegation(identity, certificate, { kind: 'provider-share', resourceId,
+    scope: { memberId: 'member-c', guestSubject: 'account-owner-c', memberVersion: 1 },
+    guest: { deviceId: guestIdentity.deviceId, signingKey: guestIdentity.signingKey, transportKey: guestIdentity.transportKey } });
+  state.scopedTarget.mockReturnValue({ relayId: 'guest:grant', transportKey: guestIdentity.transportKey, delegation });
+  try {
+    registerAgentNetPoolHosts('source-share', [resourceId]);
+    const peer = providerShareGuestPeer(resourceId, 'member-c', guestIdentity.deviceId);
+    const media = agentNetSharingMediaTarget(peer);
+    expect(media).toMatchObject({ recipient: 'guest:grant', grantId: delegation.id });
+    expect(agentNetSharingMediaClient(media!.slot, networkId, peer)).toBe(state.api);
+    expect(agentNetSharingMediaClient(media!.slot, 'account:someone-else', peer)).toBeNull();
+  } finally { stop(); }
+});
+
 it.each([false, true])('refreshes after the startup read when Agent-Net becomes ready (runtime stopped: %s)', async stopped => {
   const identity = generateIdentity('self-device');
   const { root, bootstrap } = createPrivateNetwork('Startup fixture', identity);
@@ -1124,6 +1374,7 @@ it.each([
   { platform: 'darwin', error: { status: 503 } },
   { platform: 'linux', error: { status: 503 } },
   { platform: 'darwin', error: { statusCode: 408 } },
+  { platform: 'darwin', error: { statusCode: 200, code: 'EMPTY_RESPONSE' } },
   { platform: 'darwin', error: { httpStatus: 429 } },
   { platform: 'darwin', error: { status: 429 } },
   { platform: 'darwin', error: { code: 'RATE_LIMITED' } },
@@ -1298,6 +1549,51 @@ it.each([403, 'paused', 'removed'])('applies %s immediately after a transport fa
     stopProviderShareGuest();
     vi.unstubAllGlobals();
   }
+});
+
+it('keeps connected guests through unreadable 200 responses until the last successful list expires', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { share, second, peer, events } = await authorityHostFixture();
+    const list = vi.fn().mockRejectedValue({ statusCode: 200, code: 'EMPTY_RESPONSE' });
+    state.card.mockImplementation(async (path: string) => path.endsWith('/provider-shares') ? list() : unitIdentityCard());
+    await refreshProviderShareHost('unreadable');
+    expect(getProviderShareHostCompleteSnapshot()).toBeNull();
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(events.revoked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(list).toHaveBeenCalledTimes(2);
+    list.mockResolvedValueOnce({ shares: [share, second] });
+    await refreshProviderShareHost('recovered');
+    expect(getProviderShareHostCompleteSnapshot()).not.toBeNull();
+    await refreshProviderShareHost('unreadable-again');
+    await vi.advanceTimersByTimeAsync(PROVIDER_SHARE_AUTHORITY_GRACE_MS - 1);
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(events.revoked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledTimes(2);
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: share.shareId, memberId: 'member-a' }, false);
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: second.shareId, memberId: 'member-b' }, false);
+  } finally { stopProviderShareHost(); vi.useRealTimers(); }
+});
+
+it.each([
+  { statusCode: 401, code: 'EMPTY_RESPONSE' },
+  { statusCode: 403, code: 'EMPTY_RESPONSE' },
+  { statusCode: 204, code: 'EMPTY_RESPONSE' },
+  { statusCode: 200, code: 'PERMISSION_DENIED' },
+])('withdraws retained access immediately on $statusCode $code', async error => {
+  const { peer, events } = await authorityHostFixture();
+  try {
+    state.card.mockRejectedValue({ statusCode: 200, code: 'EMPTY_RESPONSE' });
+    await refreshProviderShareHost('unreadable');
+    expect(events.revoked).not.toHaveBeenCalled();
+    state.card.mockRejectedValue(error);
+    await refreshProviderShareHost('refused');
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledTimes(2);
+  } finally { stopProviderShareHost(); }
 });
 
 it.each([401, 403])('retains an HTTP408 snapshot only to its deadline and obeys later%s', async status => {
@@ -1963,6 +2259,7 @@ it.each([
   { label: 'network', error: { status: 0 } }, { label: 'gateway', error: { status: 503 } },
   { label: 'limited', error: { status: 429 } },
   { label: 'http-timeout', error: { status: 408, code: 'HTTP_408' } },
+  { label: 'unreadable', error: { statusCode: 200, code: 'EMPTY_RESPONSE' } },
   { label: 'timeout', error: Object.assign(new Error('timeout'), { name: 'TimeoutError' }) },
   { label: 'fetch', error: new TypeError('offline') },
 ])('bounds single-source continuity for a transient failure ($label)', async ({ label, error }) => {
@@ -4836,4 +5133,762 @@ it('keeps a joined guest task listed while its origin list request fails and fal
   expect(pending.authorityIncomplete).toBe(true);
   expect(pending.sharedTasks).toEqual([]);
   expect(pending.pendingGuestPeers).toEqual(new Set([sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId)]));
+});
+
+it('preserves remaining cached invitations after forgetting one declined invitation when the next refresh fails', async () => {
+  const invitedAt = '2026-12-28T00:00:00.000Z';
+  const invA = {
+    shareId: 'share-inv-a',
+    memberId: 'mem-inv-a',
+    providerId: 'anthropic',
+    providerLabel: 'Claude A',
+    hostDeviceId: 'host-a',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' as const },
+    invitedAt,
+    ownerPaused: false,
+  };
+  const invB = {
+    shareId: 'share-inv-b',
+    memberId: 'mem-inv-b',
+    providerId: 'openai',
+    providerLabel: 'OpenAI B',
+    hostDeviceId: 'host-b',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Bob', avatarUrl: null, region: 'cn' as const },
+    invitedAt,
+    ownerPaused: false,
+  };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  let failLegacy = false;
+  state.card.mockImplementation(async (endpoint: string) => {
+    if (endpoint === '/api/device-link/provider-shares/received') {
+      if (failLegacy) throw Object.assign(new Error('network down'), { status: 503 });
+      return { shares: [], invitations: [invA, invB] };
+    }
+    return { shares: [] };
+  });
+
+  const initial = await providerShareApi.listReceived();
+  expect(initial.invitations?.map((item) => item.memberId)).toEqual(['mem-inv-a', 'mem-inv-b']);
+
+  forgetAgentNetProviderShareMember('mem-inv-a', null);
+  failLegacy = true;
+  const fallback = await providerShareApi.listReceived();
+  expect(fallback.invitations?.map((item) => item.memberId)).toEqual(['mem-inv-b']);
+});
+
+it('omits invitations when offline past the 120s authority grace window and restores authoritative empty lists on reconnect', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const invA = {
+    shareId: 'share-offline-a',
+    memberId: 'mem-offline-a',
+    providerId: 'anthropic',
+    providerLabel: 'Claude A',
+    hostDeviceId: 'host-a',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' as const },
+    invitedAt: '2026-12-28T00:00:00.000Z',
+    ownerPaused: false,
+  };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  let mode: 'initial' | 'offline' | 'old-server-empty' = 'initial';
+  state.card.mockImplementation(async (endpoint: string) => {
+    if (endpoint === '/api/device-link/provider-shares/received') {
+      if (mode === 'offline') throw Object.assign(new Error('network down'), { status: 503 });
+      if (mode === 'old-server-empty') return { shares: [] };
+      return { shares: [], invitations: [invA] };
+    }
+    return { shares: [] };
+  });
+  try {
+    const initial = await providerShareApi.listReceived();
+    expect(initial.invitations?.map((item) => item.memberId)).toEqual(['mem-offline-a']);
+
+    mode = 'offline';
+    await vi.advanceTimersByTimeAsync(150_000);
+    const expired = await providerShareApi.listReceived();
+    expect(expired.invitations).toBeUndefined();
+
+    mode = 'old-server-empty';
+    const recovered = await providerShareApi.listReceived();
+    expect(recovered.invitations).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+describe('sharing of a deleted connection across sharing networks', () => {
+  const old = { shareId: 'old-share', providerId: 'team-api', providerLabel: 'Team API', hostDeviceId: 'self-device',
+    createdAt: '2026-12-01T00:00:00Z', requests: [], links: [],
+    members: [{ memberId: 'old-member', displayName: 'Guest', avatarUrl: null, region: 'global', status: 'active', joinedAt: '2026-12-01T00:00:00Z' }] };
+
+  function setup() {
+    let legacyShares = [structuredClone(old)];
+    const legacyReads = vi.fn();
+    state.http.mockImplementation(async (url: string) =>
+      Response.json(String(url).endsWith('/sharing-origins') ? { origins: [] } : { shares: [] }));
+    state.card.mockImplementation(async (path: string) => {
+      if (!path.endsWith('/provider-shares')) return unitIdentityCard();
+      legacyReads();
+      return { shares: legacyShares };
+    });
+    state.api = new AgentNetClient(state.api.base, state.api.identity, state.api.certificate, state.api.rootPublicKey, undefined, { fetch: state.http });
+    const withdrawn = new Set<string>();
+    const cleanup = createProviderShareDeletionCleanup({
+      captureCurrent: () => () => undefined,
+      afterPolicyChanges: work => work(),
+      blocked: () => reachableProviderShareSources().filter(source => !withdrawn.has(source))
+        .map(source => ({ providerId: 'team-api', source })),
+      deviceId: () => 'self-device',
+      async listOwned() {
+        const shares = await providerShareApi.listOwned();
+        return { shares, sourceOf: ownedProviderShareSource,
+          confirmed: source => providerShareSourceConfirmed(source, key => shares.authorityConfirmed?.(key) === true) };
+      },
+      revokeLink: async () => undefined,
+      rejectRequest: async () => undefined,
+      removeMember: async () => { legacyShares = []; },
+      confirm: async (_providerId, sources) => { sources.forEach(source => withdrawn.add(source)); },
+      warn: () => undefined,
+    });
+    return { withdrawn, cleanup, legacyReads, legacyShares: () => legacyShares };
+  }
+
+  it('opens encrypted sharing without vouching for the source that encrypted-only mode does not read', async () => {
+    const f = setup();
+    await f.cleanup.run();
+    expect(f.legacyReads).not.toHaveBeenCalled();
+    expect(f.withdrawn.has(newProviderShareSource())).toBe(true);
+    expect(f.withdrawn.has(legacyProviderShareSource())).toBe(false);
+    expect(ownedProviderShareSource(old.shareId)).toBe(legacyProviderShareSource());
+
+    state.allowLegacy = true;
+    expect(f.withdrawn.has(ownedProviderShareSource(old.shareId))).toBe(false);
+    await f.cleanup.run();
+    expect(f.legacyShares()).toEqual([]);
+    expect(f.withdrawn.has(legacyProviderShareSource())).toBe(true);
+  });
+
+  it('does not vouch for an encrypted network this computer cannot reach right now', async () => {
+    const encrypted = newProviderShareSource();
+    const f = setup();
+    state.allowLegacy = true;
+    state.agentNetActive = false;
+    await f.cleanup.run();
+    expect(f.withdrawn.has(legacyProviderShareSource())).toBe(true);
+    expect(f.withdrawn.has(encrypted)).toBe(false);
+    state.agentNetActive = true;
+    expect(reachableProviderShareSources()).toContain(encrypted);
+  });
+
+  it('recognizes the same sharing services after their addresses change', () => {
+    const before = newProviderShareSource(), legacy = legacyProviderShareSource();
+    state.listEndpoint = 'https://moved-list.example.test';
+    expect(legacyProviderShareSource()).toBe(legacy);
+    state.api = new AgentNetClient('https://moved.example.test', state.api.identity, state.api.certificate, state.api.rootPublicKey);
+    expect(newProviderShareSource()).toBe(before);
+  });
+});
+
+it('backs off and parks provider shares on repeated AGENT_NET_SHARING_HOST_UNAVAILABLE, fails waitUntilOnline fast, single-probes on hostOnline recovery, and notifies catalog recovery', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  const recovered: string[] = [];
+  const offRecovered = onAgentNetProviderShareRecovered((shareId) => { recovered.push(shareId); });
+  try {
+    const hostOwner = generateIdentity('remote-host');
+    const { bootstrap } = createPrivateNetwork('Host Unavailable Park', hostOwner);
+    const old = state.api;
+    state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+    const resourceId = 'host-unavailable-park-share';
+    const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId, invitation: 'U'.repeat(43),
+      networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: hostOwner.deviceId, region: 'global' as const };
+    const resolved = resolveAgentNetProviderShareLink(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'))!;
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const owner = { displayName: 'Owner', avatarUrl: null, region: 'global' };
+    let hostOnline = true;
+    let hostReady = false;
+    let requestCounter = 0;
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      const { host, pathname } = new URL(String(url));
+      if (pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+      if (pathname.endsWith('/provider-shares/preview')) return Response.json({ shareId: resourceId, providerId: 'claude', providerLabel: 'Remote',
+        deviceName: 'Owner', owner, state: 'unused', expiresAt: later });
+      if (pathname.endsWith('/provider-shares/requests')) return Response.json({ requestId: 'guest-req', status: 'pending', pairingCode: '1234', expiresAt: later });
+      if (pathname.includes('/provider-shares/requests/')) return Response.json({ requestId: 'guest-req', status: 'approved', pairingCode: '1234',
+        expiresAt: later, shareId: resourceId, memberId: 'guest-member' });
+      if (pathname.endsWith('/sharing/transport')) {
+        requestCounter += 1;
+        if (hostReady) {
+          const body = JSON.parse(String(init?.body ?? '{}'));
+          const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof hostOwner;
+          const delegation = createDelegation(hostOwner, bootstrap.ownerCertificate, {
+            kind: 'provider-share', resourceId, guest,
+            scope: { memberId: 'guest-member', guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global'), memberVersion: 1 },
+            now: Date.now(), lifetimeMs: 600_000,
+          });
+          return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+            certificate: bootstrap.ownerCertificate, delegation });
+        }
+        return Response.json({
+          id: `pending-${requestCounter}`, status: 'pending', networkId: receipt.networkId,
+          rootPublicKey: receipt.rootPublicKey, certificate: bootstrap.ownerCertificate,
+        });
+      }
+      if (pathname.endsWith('/sharing/transport/status')) {
+        return Response.json({
+          id: `pending-${requestCounter}`, status: 'pending', networkId: receipt.networkId,
+          rootPublicKey: receipt.rootPublicKey, certificate: bootstrap.ownerCertificate,
+        });
+      }
+      if (host !== 'friend.example.test') return Response.json({ shares: [] });
+      return Response.json({
+        shares: [{
+          shareId: resourceId, memberId: 'guest-member', providerId: 'claude', providerLabel: 'Remote',
+          hostDeviceId: hostOwner.deviceId, deviceName: 'Owner', owner, status: 'active', hostOnline, hostCapable: true,
+        }],
+      });
+    });
+    vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () => {
+      const socket = Object.assign(new EventEmitter(), {
+        readyState: 1,
+        bufferedAmount: 0,
+        send(raw: string) {
+          const frame = JSON.parse(raw);
+          if (frame.kind === 'hello') {
+            queueMicrotask(() => socket.emit('message', JSON.stringify({
+              v: 1,
+              kind: 'hello-ack',
+              payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-' + state.key, capabilities: ['provider-share-v1'] },
+            })));
+          }
+        },
+        close() { socket.readyState = 3; socket.emit('close', 1000); },
+        terminate() { socket.close(); },
+        replaceClient: vi.fn(),
+      });
+      setTimeout(() => socket.emit('open'), 0);
+      return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+    });
+
+    await resolved.api.sendRequest(resolved.invitation, 'unit-display-card');
+    await providerShareApi.getRequest('guest-req');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    const peer = providerShareHostPeer(resourceId, hostOwner.deviceId);
+    const transportCalls = () => state.http.mock.calls.filter(([url]) => String(url).endsWith('/sharing/transport')).length;
+
+    primary.start();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(transportCalls()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(transportCalls()).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(transportCalls()).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(transportCalls()).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(160_000);
+    expect(transportCalls()).toBe(4);
+
+    await vi.advanceTimersByTimeAsync(340_000);
+    expect(transportCalls()).toBe(5);
+
+    await vi.advanceTimersByTimeAsync(940_000);
+    expect(transportCalls()).toBe(6);
+
+    await expect(primary.connectionFor(peer).waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+
+    wakeAgentNetSharing();
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+    expect(transportCalls()).toBe(6);
+
+    hostOnline = false;
+    await providerShareApi.listReceived();
+    hostOnline = true;
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(transportCalls()).toBe(7);
+
+    hostOnline = false;
+    await providerShareApi.listReceived();
+    hostOnline = true;
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(transportCalls()).toBe(7);
+
+    await vi.advanceTimersByTimeAsync(65_000);
+    hostReady = true;
+    hostOnline = false;
+    await providerShareApi.listReceived();
+    hostOnline = true;
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(transportCalls()).toBe(8);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
+    expect(recovered).toEqual([resourceId]);
+  } finally {
+    offRecovered();
+    primary?.stop();
+    stop?.();
+  }
+});
+
+it('keeps standby carrier alive and allows cached-grant reconnect on resume while hostOnline is false', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const hostOwner = generateIdentity('host-cached-grant-resume');
+    const { bootstrap } = createPrivateNetwork('Cached Grant Resume', hostOwner);
+    const old = state.api;
+    state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+    const resourceId = 'cached-grant-resume-provider';
+    const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId, invitation: 'C'.repeat(43),
+      networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: hostOwner.deviceId, region: 'global' as const };
+    const resolved = resolveAgentNetProviderShareLink(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'))!;
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const owner = { displayName: 'Owner', avatarUrl: null, region: 'global' };
+    let hostOnline = true;
+    let pings = 0;
+    let transportCalls = 0;
+    const createdSockets: Array<EventEmitter & { readyState: number; close: () => void }> = [];
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      const { host, pathname } = new URL(String(url));
+      if (pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+      if (pathname.endsWith('/provider-shares/preview')) return Response.json({ shareId: resourceId, providerId: 'claude', providerLabel: 'Remote',
+        deviceName: 'Owner', owner, state: 'unused', expiresAt: later });
+      if (pathname.endsWith('/provider-shares/requests')) return Response.json({ requestId: 'guest-req', status: 'pending', pairingCode: '1234', expiresAt: later });
+      if (pathname.includes('/provider-shares/requests/')) return Response.json({ requestId: 'guest-req', status: 'approved', pairingCode: '1234',
+        expiresAt: later, shareId: resourceId, memberId: 'guest-member' });
+      if (pathname.endsWith('/sharing/transport')) {
+        transportCalls += 1;
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof hostOwner;
+        const delegation = createDelegation(hostOwner, bootstrap.ownerCertificate, {
+          kind: 'provider-share', resourceId, guest,
+          scope: { memberId: 'guest-member', guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global'), memberVersion: 1 },
+          now: Date.now(), lifetimeMs: 600_000,
+        });
+        return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, delegation });
+      }
+      if (host !== 'friend.example.test') return Response.json({ shares: [] });
+      return Response.json({
+        shares: [{
+          shareId: resourceId, memberId: 'guest-member', providerId: 'claude', providerLabel: 'Remote',
+          hostDeviceId: hostOwner.deviceId, deviceName: 'Owner', owner, status: 'active', hostOnline, hostCapable: true,
+        }],
+      });
+    });
+    vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () => {
+      const socket: EventEmitter & { readyState: number; bufferedAmount: number; send: (raw: string) => void; close: () => void; terminate: () => void; replaceClient: ReturnType<typeof vi.fn>; relayConnected: ReturnType<typeof vi.fn>; closing: ReturnType<typeof vi.fn> } = Object.assign(new EventEmitter(), {
+        readyState: 1,
+        bufferedAmount: 0,
+        send(raw: string) {
+          const frame = JSON.parse(raw);
+          if (frame.kind === 'hello') {
+            queueMicrotask(() => socket.emit('message', JSON.stringify({
+              v: 1,
+              kind: 'hello-ack',
+              payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-' + state.key, capabilities: ['provider-share-v1'] },
+            })));
+          } else if (frame.kind === 'ping') {
+            pings += 1;
+            queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'pong' })));
+          }
+        },
+        close() { socket.readyState = 3; socket.emit('close', 1000); },
+        terminate() { socket.close(); },
+        replaceClient: vi.fn(),
+        relayConnected: vi.fn(() => socket.readyState === 1),
+        closing: vi.fn(() => socket.readyState !== 1),
+      });
+      createdSockets.push(socket);
+      setTimeout(() => socket.emit('open'), 0);
+      return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+    });
+
+    await resolved.api.sendRequest(resolved.invitation, 'unit-display-card');
+    await providerShareApi.getRequest('guest-req');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    const peer = providerShareHostPeer(resourceId, hostOwner.deviceId);
+
+    await providerShareApi.listReceived();
+    primary.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
+    expect(transportCalls).toBe(1);
+
+    const pingsBefore = pings;
+    hostOnline = false;
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
+    expect(pings).toBeGreaterThan(pingsBefore);
+
+    primary.connectionFor(peer).restartConnection('system-resume');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(createdSockets).toHaveLength(2);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
+    expect(transportCalls).toBe(1);
+  } finally {
+    primary?.stop();
+    stop?.();
+  }
+});
+
+it('preserves provider-share recovery notification across a socket handshake failure after timed host-unavailable retry', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  const recovered: string[] = [];
+  const offRecovered = onAgentNetProviderShareRecovered((shareId) => { recovered.push(shareId); });
+  try {
+    const hostOwner = generateIdentity('remote-host-handshake-fail');
+    const { bootstrap } = createPrivateNetwork('Handshake Fail Recovery', hostOwner);
+    const old = state.api;
+    state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+    const resourceId = 'handshake-fail-recovery-share';
+    const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId, invitation: 'W'.repeat(43),
+      networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: hostOwner.deviceId, region: 'global' as const };
+    const resolved = resolveAgentNetProviderShareLink(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'))!;
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const owner = { displayName: 'Owner', avatarUrl: null, region: 'global' };
+    let transportCalls = 0;
+    let socketAttempts = 0;
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      const { host, pathname } = new URL(String(url));
+      if (pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+      if (pathname.endsWith('/provider-shares/preview')) return Response.json({ shareId: resourceId, providerId: 'claude', providerLabel: 'Remote',
+        deviceName: 'Owner', owner, state: 'unused', expiresAt: later });
+      if (pathname.endsWith('/provider-shares/requests')) return Response.json({ requestId: 'guest-req', status: 'pending', pairingCode: '1234', expiresAt: later });
+      if (pathname.includes('/provider-shares/requests/')) return Response.json({ requestId: 'guest-req', status: 'approved', pairingCode: '1234',
+        expiresAt: later, shareId: resourceId, memberId: 'guest-member' });
+      if (pathname.endsWith('/sharing/transport')) {
+        transportCalls += 1;
+        if (transportCalls === 1) {
+          return Response.json({
+            id: 'pending-1', status: 'pending', networkId: receipt.networkId,
+            rootPublicKey: receipt.rootPublicKey, certificate: bootstrap.ownerCertificate,
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof hostOwner;
+        const delegation = createDelegation(hostOwner, bootstrap.ownerCertificate, {
+          kind: 'provider-share', resourceId, guest,
+          scope: { memberId: 'guest-member', guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global'), memberVersion: 1 },
+          now: Date.now(), lifetimeMs: 600_000,
+        });
+        return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, delegation });
+      }
+      if (pathname.endsWith('/sharing/transport/status')) {
+        return Response.json({
+          id: 'pending-1', status: 'pending', networkId: receipt.networkId,
+          rootPublicKey: receipt.rootPublicKey, certificate: bootstrap.ownerCertificate,
+        });
+      }
+      if (host !== 'friend.example.test') return Response.json({ shares: [] });
+      return Response.json({
+        shares: [{
+          shareId: resourceId, memberId: 'guest-member', providerId: 'claude', providerLabel: 'Remote',
+          hostDeviceId: hostOwner.deviceId, deviceName: 'Owner', owner, status: 'active', hostOnline: true, hostCapable: true,
+        }],
+      });
+    });
+    vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () => {
+      socketAttempts += 1;
+      if (socketAttempts === 1) throw new Error('TRANSIENT_SOCKET_HANDSHAKE_FAILURE');
+      const socket: EventEmitter & { readyState: number; bufferedAmount: number; send: (raw: string) => void; close: () => void; terminate: () => void; replaceClient: ReturnType<typeof vi.fn>; relayConnected: ReturnType<typeof vi.fn>; closing: ReturnType<typeof vi.fn> } = Object.assign(new EventEmitter(), {
+        readyState: 1,
+        bufferedAmount: 0,
+        send(raw: string) {
+          const frame = JSON.parse(raw);
+          if (frame.kind === 'hello') {
+            queueMicrotask(() => socket.emit('message', JSON.stringify({
+              v: 1,
+              kind: 'hello-ack',
+              payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-' + state.key, capabilities: ['provider-share-v1'] },
+            })));
+          } else if (frame.kind === 'ping') {
+            queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'pong' })));
+          }
+        },
+        close() { socket.readyState = 3; socket.emit('close', 1000); },
+        terminate() { socket.close(); },
+        replaceClient: vi.fn(),
+        relayConnected: vi.fn(() => socket.readyState === 1),
+        closing: vi.fn(() => socket.readyState !== 1),
+      });
+      setTimeout(() => socket.emit('open'), 0);
+      return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+    });
+
+    await resolved.api.sendRequest(resolved.invitation, 'unit-display-card');
+    await providerShareApi.getRequest('guest-req');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    const peer = providerShareHostPeer(resourceId, hostOwner.deviceId);
+
+    primary.start();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(transportCalls).toBe(1);
+    expect(socketAttempts).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(transportCalls).toBe(2);
+    expect(socketAttempts).toBe(2);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
+    expect(recovered).toEqual([resourceId]);
+  } finally {
+    offRecovered();
+    primary?.stop();
+    stop?.();
+  }
+});
+
+it('keeps Desktop shared-task half-open probes running on repeated AGENT_NET_SHARING_HOST_UNAVAILABLE while primary is offline', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const hostOwner = generateIdentity('remote-shared-task-host');
+    const { bootstrap } = createPrivateNetwork('Shared Task Half Open', hostOwner);
+    const old = state.api;
+    state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+    const resourceId = 'shared-task-half-open-offline-primary';
+    const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId, invitation: 'X'.repeat(43),
+      networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: hostOwner.deviceId, region: 'global' as const };
+    let transportCalls = 0;
+    let requestCounter = 0;
+    let hostAvailable = false;
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      const { pathname } = new URL(String(url));
+      if (pathname.endsWith('/join')) return Response.json({ sharedTaskId: resourceId, memberId: 'guest-member', status: 'joined', created: true });
+      if (pathname.endsWith('/sharing/transport')) {
+        transportCalls += 1;
+        requestCounter += 1;
+        if (hostAvailable) {
+          const body = JSON.parse(String(init?.body ?? '{}'));
+          const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof hostOwner;
+          const delegation = createDelegation(hostOwner, bootstrap.ownerCertificate, {
+            kind: 'shared-task', resourceId, guest,
+            scope: { memberId: 'guest-member', guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global'), memberVersion: 1 },
+            now: Date.now(),
+          });
+          return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+            certificate: bootstrap.ownerCertificate, delegation });
+        }
+        return Response.json({
+          id: `pending-${requestCounter}`, status: 'pending', networkId: receipt.networkId,
+          rootPublicKey: receipt.rootPublicKey, certificate: bootstrap.ownerCertificate,
+        });
+      }
+      if (pathname.endsWith('/sharing/transport/status')) {
+        return Response.json({
+          id: `pending-${requestCounter}`, status: 'pending', networkId: receipt.networkId,
+          rootPublicKey: receipt.rootPublicKey, certificate: bootstrap.ownerCertificate,
+        });
+      }
+      throw new Error(`Unexpected request: ${pathname}`);
+    });
+    vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () => {
+      const socket: EventEmitter & { readyState: number; bufferedAmount: number; send: (raw: string) => void; close: () => void; terminate: () => void; replaceClient: ReturnType<typeof vi.fn>; relayConnected: ReturnType<typeof vi.fn>; closing: ReturnType<typeof vi.fn> } = Object.assign(new EventEmitter(), {
+        readyState: 1,
+        bufferedAmount: 0,
+        send(raw: string) {
+          const frame = JSON.parse(raw);
+          if (frame.kind === 'hello') {
+            queueMicrotask(() => socket.emit('message', JSON.stringify({
+              v: 1,
+              kind: 'hello-ack',
+              payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-' + state.key, capabilities: ['shared-task-v1'] },
+            })));
+          } else if (frame.kind === 'ping') {
+            queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'pong' })));
+          }
+        },
+        close() { socket.readyState = 3; socket.emit('close', 1000); },
+        terminate() { socket.close(); },
+        replaceClient: vi.fn(),
+        relayConnected: vi.fn(() => socket.readyState === 1),
+        closing: vi.fn(() => socket.readyState !== 1),
+      });
+      setTimeout(() => socket.emit('open'), 0);
+      return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+    });
+
+    await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    const peer = sharedTaskHostPeer(resourceId, hostOwner.deviceId);
+
+    primary.start();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(transportCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(transportCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(transportCalls).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(transportCalls).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(160_000);
+    expect(transportCalls).toBe(4);
+
+    await vi.advanceTimersByTimeAsync(340_000);
+    expect(transportCalls).toBe(5);
+
+    await vi.advanceTimersByTimeAsync(19 * 60_000);
+    expect(transportCalls).toBe(6);
+
+    await vi.advanceTimersByTimeAsync(25 * 60_000);
+    expect(transportCalls).toBe(6);
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    expect(transportCalls).toBe(7);
+
+    await vi.advanceTimersByTimeAsync(50 * 60_000);
+    expect(transportCalls).toBe(7);
+
+    hostAvailable = true;
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(transportCalls).toBe(8);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
+  } finally {
+    primary?.stop();
+    stop?.();
+  }
+});
+
+it('reconnects after a 429 Retry-After when a paused provider share resumes active before the server deadline', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const hostOwner = generateIdentity('remote-host-paused-429');
+    const { bootstrap } = createPrivateNetwork('Paused 429 Resume', hostOwner);
+    const old = state.api;
+    state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+    const resourceId = 'paused-429-resume-share';
+    const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId, invitation: 'Y'.repeat(43),
+      networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: hostOwner.deviceId, region: 'global' as const };
+    const resolved = resolveAgentNetProviderShareLink(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'))!;
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const owner = { displayName: 'Owner', avatarUrl: null, region: 'global' };
+    let shareStatus: 'active' | 'paused' = 'active';
+    let transportCalls = 0;
+    let releaseFirstTransport: (() => void) | undefined;
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      const { host, pathname } = new URL(String(url));
+      if (pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+      if (pathname.endsWith('/provider-shares/preview')) return Response.json({ shareId: resourceId, providerId: 'claude', providerLabel: 'Remote',
+        deviceName: 'Owner', owner, state: 'unused', expiresAt: later });
+      if (pathname.endsWith('/provider-shares/requests')) return Response.json({ requestId: 'guest-req', status: 'pending', pairingCode: '1234', expiresAt: later });
+      if (pathname.includes('/provider-shares/requests/')) return Response.json({ requestId: 'guest-req', status: 'approved', pairingCode: '1234',
+        expiresAt: later, shareId: resourceId, memberId: 'guest-member' });
+      if (pathname.endsWith('/sharing/transport')) {
+        transportCalls += 1;
+        if (transportCalls === 1) {
+          await new Promise<void>((resolve) => { releaseFirstTransport = resolve; });
+          return Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'retry-after': '120' } });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof hostOwner;
+        const delegation = createDelegation(hostOwner, bootstrap.ownerCertificate, {
+          kind: 'provider-share', resourceId, guest,
+          scope: { memberId: 'guest-member', guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global'), memberVersion: 1 },
+          now: Date.now(),
+        });
+        return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, delegation });
+      }
+      if (host !== 'friend.example.test') return Response.json({ shares: [] });
+      return Response.json({
+        shares: [{
+          shareId: resourceId, memberId: 'guest-member', providerId: 'claude', providerLabel: 'Remote',
+          hostDeviceId: hostOwner.deviceId, deviceName: 'Owner', owner, status: shareStatus, hostOnline: true, hostCapable: true,
+        }],
+      });
+    });
+    vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () => {
+      const socket: EventEmitter & { readyState: number; bufferedAmount: number; send: (raw: string) => void; close: () => void; terminate: () => void; replaceClient: ReturnType<typeof vi.fn>; relayConnected: ReturnType<typeof vi.fn>; closing: ReturnType<typeof vi.fn> } = Object.assign(new EventEmitter(), {
+        readyState: 1,
+        bufferedAmount: 0,
+        send(raw: string) {
+          const frame = JSON.parse(raw);
+          if (frame.kind === 'hello') {
+            queueMicrotask(() => socket.emit('message', JSON.stringify({
+              v: 1,
+              kind: 'hello-ack',
+              payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-' + state.key, capabilities: ['provider-share-v1'] },
+            })));
+          } else if (frame.kind === 'ping') {
+            queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'pong' })));
+          }
+        },
+        close() { socket.readyState = 3; socket.emit('close', 1000); },
+        terminate() { socket.close(); },
+        replaceClient: vi.fn(),
+        relayConnected: vi.fn(() => socket.readyState === 1),
+        closing: vi.fn(() => socket.readyState !== 1),
+      });
+      setTimeout(() => socket.emit('open'), 0);
+      return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+    });
+
+    await resolved.api.sendRequest(resolved.invitation, 'unit-display-card');
+    await providerShareApi.getRequest('guest-req');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    const peer = providerShareHostPeer(resourceId, hostOwner.deviceId);
+
+    primary.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls).toBe(1);
+
+    shareStatus = 'paused';
+    await providerShareApi.listReceived();
+    releaseFirstTransport?.();
+    await vi.advanceTimersByTimeAsync(10);
+
+    shareStatus = 'active';
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(transportCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(transportCalls).toBe(2);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
+  } finally {
+    primary?.stop();
+    stop?.();
+  }
 });

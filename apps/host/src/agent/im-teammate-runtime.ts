@@ -112,7 +112,11 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
     },
     setWechatCompanionBinding: (...args: Parameters<typeof runtime.setWechatCompanionBinding>) =>
       runChange(() => runtime.setWechatCompanionBinding(...args)),
-    startBotImConnections() { check(); return runtime.startBotImConnections(); },
+    removeWechatCompanionBinding: (update: () => void, isCurrent: () => boolean) => {
+      check();
+      return bots.removeWechatCompanionBinding(update, isCurrent);
+    },
+    startBotImConnections(skipIds?: ReadonlySet<string>) { check(); return runtime.startBotImConnections(skipIds); },
     async beginBotImRetirement() {
       retiring = true;
       await Promise.all([changes, runtime.beginBotImRetirement()]);

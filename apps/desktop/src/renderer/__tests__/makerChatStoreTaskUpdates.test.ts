@@ -679,6 +679,32 @@ describe('getRunningSnapshot 后台 subagent 折算(真 store)', () => {
     }
   });
 
+  it.each([true, false])('续跑完成时退出侧栏运行态（先收到终态 status: %s）', (terminalStatus) => {
+    const sid = `wake-continuation-${terminalStatus}`;
+    vi.useFakeTimers();
+    try {
+      const done = { sessionId: sid, type: 'done', source: 'claude-code', data: {} } as const;
+      makerChatStore.__applyStatusUpdateForTest(sid, statusUpdate(sid, true));
+      applyTask(sid, { taskId: 't1', status: 'running', taskType: 'local_agent' });
+      makerChatStore.__applyStatusUpdateForTest(sid, { ...statusUpdate(sid, false), turnContinuationId: 1 });
+      makerChatStore.__applyStreamEventForTest(sid, { ...done, turnContinuationId: 1 });
+      applyTask(sid, { taskId: 't1', status: 'completed' });
+      makerChatStore.__applyStatusUpdateForTest(sid, statusUpdate(sid, true));
+
+      expect(makerChatStore.getRunningSnapshot().get(sid)?.isRunning).toBe(true);
+      if (terminalStatus) makerChatStore.__applyStatusUpdateForTest(sid, statusUpdate(sid, false));
+      makerChatStore.__applyStreamEventForTest(sid, done);
+
+      expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(0);
+      expect(makerChatStore.getRunningSnapshot().get(sid)?.isRunning).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(makerChatStore.getRunningSnapshot().has(sid)).toBe(false);
+    } finally {
+      makerChatStore.purgeSession(sid);
+      vi.useRealTimers();
+    }
+  });
+
   it('wake 任务在主 turn 内终态、随后 wake turn 未启动即失败 → 主轮 Done 退休标记后桥接仍能清除', async () => {
     const sid = `wake-midturn-fail-${Math.random().toString(36).slice(2, 8)}`;
     try {

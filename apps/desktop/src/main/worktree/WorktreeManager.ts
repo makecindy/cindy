@@ -1,4 +1,5 @@
 import { checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from './checkoutReservationCore.js';
+import { awaitActiveWorktreeBaseRefresh } from './baseRefreshFence.js';
 import { detectCwd } from './detectCwd.js';
 export { detectCwd } from './detectCwd.js';
 
@@ -17,7 +18,7 @@ import {
   validateWorktreeName,
 } from './nameGenerator';
 import { readAttachedWorktreeBranch } from './attachedBranch';
-import { refreshSelectedDefaultSource } from './freshBase';
+import { refreshSelectedDefaultSourceDetailed } from './freshBase';
 import { classifyError, type ClassifyInput } from './errorClassifier';
 import {
   gitExec,
@@ -80,6 +81,7 @@ import {
   getBackgroundCheckoutFailure,
   recordBackgroundCheckoutFailure,
 } from './backgroundCheckoutFailure';
+import { removeWorktreeDependencyPrep, scheduleWorktreeDependencyPrep } from './dependencyPrepCore.js';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { canRetryLongPathCheckout, restoreMissingLongPaths } from './longPathCheckout';
 import { withCheckoutIndex } from './checkoutIndexCore';
@@ -513,8 +515,9 @@ async function resolveWorktreeSource(baseRepo: string, sourceBranch: string, sig
 
 interface WorktreeNameReadSources {
   exec: typeof gitExec;
-  entries: readonly WorktreeMeta[];
-  recycleRecords: typeof listRecycleRecords;
+  entries?: readonly WorktreeMeta[];
+  recycleRecords?: typeof listRecycleRecords;
+  ignoreGitErrors?: boolean;
 }
 
 async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources): Promise<string[]> {
@@ -542,7 +545,7 @@ async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources
       baseRepo,
     ));
   } catch (error) {
-    if (sources) throw error;
+    if (sources && !sources.ignoreGitErrors) throw error;
     return [...taken];
   }
   const localRefPrefix = 'refs/heads/';
@@ -1547,23 +1550,31 @@ export async function ensureBackgroundCheckoutReady(
   const meta = active ? null : readAfterWait(sessionId, readOptions);
   if (readOptions.localTurnDir) {
     const root = pathKey(active?.path ?? meta?.path);
-    if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
+    if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) {
+      await awaitActiveWorktreeBaseRefresh({ workDir: readOptions.localTurnDir }, signal);
+      return;
+    }
   }
   if (!active) {
     const priorFailure = getBackgroundCheckoutFailure(sessionId);
     if (meta?.backgroundCheckoutPending && meta.sessionId === sessionId
       && (canRetryLongPathCheckout(meta, priorFailure) || canRevalidateCheckoutTimeout(meta, priorFailure))
-      && await retryBackgroundCheckout(meta, signal, readOptions)) return;
+      && await retryBackgroundCheckout(meta, signal, readOptions)) {
+      await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? meta.path }, signal);
+      return;
+    }
     if (priorFailure) throw priorFailure;
     if (meta?.backgroundCheckoutPending) {
       throw new Error(
         `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
       );
     }
+    await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? meta?.path }, signal);
     return;
   }
   if (!signal) {
     await active.promise;
+    await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? active.path }, signal);
     return;
   }
   let onAbort: (() => void) | undefined;
@@ -1578,6 +1589,7 @@ export async function ensureBackgroundCheckoutReady(
   } finally {
     if (onAbort) signal.removeEventListener('abort', onAbort);
   }
+  await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? active.path }, signal);
 }
 
 export async function ensureLocalTurnCheckoutReady(
@@ -1585,11 +1597,17 @@ export async function ensureLocalTurnCheckoutReady(
   signal?: AbortSignal,
 ): Promise<void> {
   if (session.agentDeviceId || session.remoteHostId) return;
-  if (session.agentKind === 'acp') return ensureBackgroundCheckoutReady(session.id, signal);
+  if (session.agentKind === 'acp') {
+    await ensureBackgroundCheckoutReady(session.id, signal);
+    await awaitActiveWorktreeBaseRefresh({ sessionId: session.id, workDir: session.workDir }, signal);
+    return;
+  }
   const localTurnDir = pathKey(session.workDir);
-  if (!localTurnDir || !getManagedWorktreeBasePath(localTurnDir)) return;
   try {
-    await ensureBackgroundCheckoutReady(session.id, signal, { localTurnDir });
+    if (localTurnDir && getManagedWorktreeBasePath(localTurnDir)) {
+      await ensureBackgroundCheckoutReady(session.id, signal, { localTurnDir });
+    }
+    await awaitActiveWorktreeBaseRefresh({ sessionId: session.id, workDir: session.workDir }, signal);
   } catch (error) {
     if (signal?.aborted) throw createAbortError(signal.reason);
     const { message, hint } = classifyError(classifyAny(error));
@@ -1686,7 +1704,11 @@ export async function createWorktree(req: CreateWorktreeReq, options?: CreateWor
     const run = () => withPrecreatedWorktreeOperationQueue(req.sessionId, create, {
       assertWriteAllowed: options?.assertWriteAllowed,
     });
-    return await (options?.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run());
+    const result = await (options?.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run());
+    if (result.ok) {
+      scheduleWorktreeDependencyPrep(result.meta, (signal) => ensureBackgroundCheckoutReady(req.sessionId, signal));
+    }
+    return result;
   } finally {
     if (options?.signal) {
       options.signal.removeEventListener('abort', onExternalAbort);
@@ -1772,7 +1794,10 @@ async function createWorktreeInner(
       };
     }
     if (!cwdInfo.isGitRepo) {
-      return { ok: false, error: classifyError({ stderr: 'not a git repository' }) };
+      return {
+        ok: false,
+        error: classifyError({ stderr: cwdInfo.dubiousOwnership ? 'dubious ownership' : 'not a git repository' }),
+      };
     }
     if (cwdInfo.isInsideWorktree) {
       return {
@@ -1873,9 +1898,17 @@ async function createWorktreeInner(
     }
 
     const checkoutSource = verifiedSource.ref;
-    if (options?.refreshDefaultSource) {
-      await refreshSelectedDefaultSource(baseRepo, sourceBranch);
-    }
+    const refreshDefaultStaleBase = options?.refreshDefaultSource
+      ? await refreshSelectedDefaultSourceDetailed(baseRepo, sourceBranch)
+      : null;
+    const rawBaseStale = req.baseStale ?? refreshDefaultStaleBase ?? reservation?.baseStale;
+    const resolveBaseStaleForCommit = (commit: string | undefined) =>
+      rawBaseStale
+        ? {
+            ...rawBaseStale,
+            ...(rawBaseStale.baseCommit ? {} : commit ? { baseCommit: commit } : {}),
+          }
+        : undefined;
 
     const [taken, partialClone] = await Promise.all([
       timed('collect taken names', () => getTakenNames(baseRepo)),
@@ -1967,7 +2000,9 @@ async function createWorktreeInner(
       if (deferCheckout) {
         const pendingCommit = await revParseCommit(baseRepo, checkoutSource);
         if (!pendingCommit) throw new Error('Unable to pin the selected branch');
+        const deferredBaseStale = resolveBaseStaleForCommit(pendingCommit);
         const meta = { ...receipt, pendingCommit,
+          ...(deferredBaseStale ? { baseStale: deferredBaseStale } : {}),
           ...(owner.dataOwnerId ? { ownerStamp: { dataOwnerId: owner.dataOwnerId } } : {}) };
         await ensureManagedWorktreeExcluded(baseRepo, worktreePath, assertWriteAllowed);
         assertPublish();
@@ -2317,6 +2352,7 @@ async function createWorktreeInner(
         await bgDone?.catch(() => undefined);
         throw error;
       }
+      const resolvedBaseStale = resolveBaseStaleForCommit(checkoutCommit);
       const meta: WorktreeMeta = {
         ...receipt,
         creationMs: Date.now() - totalStartedAt,
@@ -2325,6 +2361,7 @@ async function createWorktreeInner(
         ...(useMultibox ? { multibox: true } : {}),
         ...(multiboxEnv ? { multiboxEnv } : {}),
         ...(multiboxWarnings ? { multiboxWarnings } : {}),
+        ...(resolvedBaseStale ? { baseStale: resolvedBaseStale } : {}),
       };
       await timed('persist metadata', () => store.set(req.sessionId, meta, async () => {
         throwIfCreateAborted(signal);
@@ -2615,6 +2652,8 @@ export async function removeWorktreeForSession(
       } catch { return false; }
     } };
   }
+  const prepared = store.get(sessionId);
+  if (prepared && (!options.canRemove || await options.canRemove())) await removeWorktreeDependencyPrep(prepared.path);
   if (!options.preserveDirty && !store.get(sessionId)?.pendingCommit) {
     const meta = store.get(sessionId);
     if (!meta) return;

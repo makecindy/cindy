@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   deviceIds: vi.fn<() => string[]>(), rawSessions: vi.fn(), status: undefined as undefined | ((state: { status: string }) => void),
   peerReset: undefined as undefined | ((event: { deviceId: string; offline?: boolean }) => void),
   peerReopened: undefined as undefined | ((event: { deviceId: string }) => void),
+  hostSession: undefined as undefined | ((event: { deviceId: string; connected: boolean }) => void),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isAuthenticated: true, dataOwnerId: 'guest', dataOwnerRecoveryEpoch: 0 }) }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: vi.fn() } }));
@@ -48,6 +49,7 @@ beforeEach(() => {
     onStatusChanged: (listener: typeof state.status) => { state.status = listener; return () => { state.status = undefined; }; },
     onPeerLinkReset: (listener: typeof state.peerReset) => { state.peerReset = listener; return () => { state.peerReset = undefined; }; },
     onPeerLinkReopened: (listener: typeof state.peerReopened) => { state.peerReopened = listener; return () => { state.peerReopened = undefined; }; },
+    onSharedTaskHostSession: (listener: typeof state.hostSession) => { state.hostSession = listener; return () => { state.hostSession = undefined; }; },
   } } });
   root = createRoot(document.createElement('div'));
 });
@@ -371,6 +373,292 @@ it('backs off openLink for a joined peer that stays NOT_CONNECTED and resumes on
   await act(async () => { state.peerReopened?.({ deviceId: peer }); });
   expect(opens()).toBe(6);
   expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+const hostOffline = "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE";
+
+it('backs off session reads for hosts whose session was lost and reads at once when each session is back', async () => {
+  const second = { ...task, sharedTaskId: 'second-share', sessionId: 'second-task', hostDeviceId: 'second-host', title: 'Second shared task' };
+  const healthy = { ...task, sharedTaskId: 'healthy-share', sessionId: 'healthy-task', hostDeviceId: 'healthy-host', title: 'Healthy shared task' };
+  const secondPeer = sharedTaskHostPeer(second.sharedTaskId, second.hostDeviceId);
+  const healthyPeer = sharedTaskHostPeer(healthy.sharedTaskId, healthy.hostDeviceId);
+  state.account.mockImplementation(async command => command.action === 'list' ? [task, second, healthy] : {});
+  const offline = new Set<string>();
+  state.invoke.mockImplementation(async (target: string, _channel: string, [sessionId]: [string]) => {
+    if (offline.has(target)) throw new Error(hostOffline);
+    return { id: sessionId, source: 'desktop' };
+  });
+  const reads = (target: string) => state.invoke.mock.calls.filter(([called]) => called === target).length;
+
+  await render();
+  expect([peer, secondPeer, healthyPeer].map(reads)).toEqual([1, 1, 1]);
+  offline.add(peer); offline.add(secondPeer);
+  await act(async () => { for (const target of [peer, secondPeer]) state.hostSession?.({ deviceId: target, connected: false }); });
+  await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000));
+  expect([peer, secondPeer, healthyPeer].map(reads)).toEqual([5, 5, 21]);
+  expect(state.disconnected).toHaveBeenCalledWith(peer);
+
+  offline.delete(peer);
+  state.setSessions.mockClear();
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: true }); });
+  expect([peer, secondPeer].map(reads)).toEqual([6, 5]);
+  expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(reads(peer)).toBe(7);
+});
+
+it.each(['session', 'link'])('ignores an offline failure that settles after the host %s came back', async signal => {
+  let mode: 'online' | 'offline' | 'pending' = 'online';
+  let failPending!: (error: Error) => void;
+  state.invoke.mockImplementation((_target: string, _channel: string, [sessionId]: [string]) => {
+    if (mode === 'pending') return new Promise((_resolve, reject) => { failPending = reject; });
+    return mode === 'offline' ? Promise.reject(new Error(hostOffline)) : Promise.resolve({ id: sessionId, source: 'desktop' });
+  });
+  await render();
+  mode = 'offline';
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: false }); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  mode = 'pending';
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.invoke).toHaveBeenCalledTimes(3);
+  state.setSessions.mockClear();
+  mode = 'online';
+  await act(async () => {
+    if (signal === 'session') state.hostSession?.({ deviceId: peer, connected: true });
+    else state.peerReopened?.({ deviceId: peer });
+  });
+  await act(async () => { failPending(new Error(hostOffline)); });
+  expect(state.invoke).toHaveBeenCalledTimes(4);
+  expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+it.each(['never linked', 'joined without a session signal'])('keeps the 30 second probe for an offline host that is %s', async kind => {
+  const online = async () => ({ id: task.sessionId, source: 'desktop' });
+  const failing = kind === 'never linked' ? state.openLink : state.invoke;
+  state.invoke.mockImplementation(online);
+  if (kind === 'never linked') failing.mockRejectedValue(new Error(hostOffline));
+  await render();
+  failing.mockRejectedValue(new Error(hostOffline));
+  await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000));
+  expect(failing).toHaveBeenCalledTimes(11);
+  state.setSessions.mockClear();
+  state.openLink.mockResolvedValue(undefined);
+  state.invoke.mockImplementation(online);
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+it('reads a host that was unreachable from the start as soon as its session is ready', async () => {
+  state.openLink.mockRejectedValue(new Error('[DEVICE_LINK_NOT_CONNECTED] peer unreachable'));
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  state.openLink.mockClear();
+  state.openLink.mockResolvedValue(undefined);
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: true }); });
+  expect(state.openLink).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+it('keeps backing off a lost host after this computer reports online again', async () => {
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  state.invoke.mockRejectedValue(new Error(hostOffline));
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: false }); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  state.invoke.mockClear();
+  await act(async () => { state.status?.({ status: 'online' }); });
+  expect(state.invoke).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000));
+  expect(state.invoke).toHaveBeenCalledTimes(4);
+});
+
+it('does not carry an offline backoff into a remounted task list', async () => {
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  state.invoke.mockRejectedValue(new Error(hostOffline));
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: false }); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  await act(async () => root.unmount());
+  state.openLink.mockClear();
+  root = createRoot(document.createElement('div'));
+  await render();
+  expect(state.openLink).toHaveBeenCalledExactlyOnceWith(peer);
+});
+
+it.each(['DEVICE_LINK_NOT_CONNECTED', 'DEVICE_LINK_LINK_NOT_OPEN'])('keeps an existing %s backoff in a remounted task list', async code => {
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  state.invoke.mockRejectedValue(new Error(hostOffline));
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: false }); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  state.invoke.mockRejectedValue(new Error(`[${code}] peer unreachable`));
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.invoke).toHaveBeenCalledTimes(3);
+  await act(async () => root.unmount());
+  state.openLink.mockClear();
+  root = createRoot(document.createElement('div'));
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(90_000));
+  expect(state.openLink).not.toHaveBeenCalled();
+});
+
+it('does not carry an offline backoff into a remounted task list for a host that never linked', async () => {
+  state.openLink.mockRejectedValue(new Error(hostOffline));
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: false }); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  await act(async () => root.unmount());
+  state.openLink.mockReset().mockResolvedValue(undefined);
+  root = createRoot(document.createElement('div'));
+  await render();
+  expect(state.openLink).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+it.each([
+  ['DEVICE_LINK_NOT_CONNECTED', 'session'], ['DEVICE_LINK_LINK_NOT_OPEN', 'session'],
+  ['DEVICE_LINK_NOT_CONNECTED', 'link'], ['DEVICE_LINK_LINK_NOT_OPEN', 'link'],
+])('does not back off on a %s failure that settles after the host %s came back', async (code, signal) => {
+  let failPending!: (error: Error) => void;
+  state.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  await act(async () => {
+    if (signal === 'session') state.hostSession?.({ deviceId: peer, connected: true });
+    else state.peerReopened?.({ deviceId: peer });
+  });
+  await act(async () => { failPending(new Error(`[${code}] peer unreachable`)); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+const peerNotConnected = "Error invoking remote method 'device-link:subscribe': Error: [DEVICE_LINK_NOT_CONNECTED] peer unreachable";
+
+it.each([
+  ['the link opens but subscribing fails', ['link'], 'subscribe', [61, 61, 0]],
+  ['the session and link open but subscribing fails', ['session', 'link'], 'subscribe', [61, 61, 0]],
+  ['the session drops after each failed subscribe', ['session', 'link', 'lost'], 'subscribe', [61, 61, 0]],
+  ['the session drops after each failed open', ['session', 'lost'], 'open', [15, 0, 0]],
+  ['a linked read reopens the link and fails', ['link'], 'invoke', [1, 1, 62]],
+  ['a linked read loses the session after each failure', ['session', 'link', 'lost'], 'invoke', [1, 1, 62]],
+] as const)('does not treat its own connection as a recovery every round when %s', async (_name, signals, failing, expected) => {
+  const connectThenFail = async () => {
+    for (const signal of signals) {
+      if (signal === 'session') state.hostSession?.({ deviceId: peer, connected: true });
+      if (signal === 'link') state.peerReopened?.({ deviceId: peer });
+    }
+    if (failing !== 'subscribe') throw new Error(peerNotConnected);
+  };
+  state.account.mockImplementation(async () => {
+    if (signals.some(signal => signal === 'lost')) state.hostSession?.({ deviceId: peer, connected: false });
+    return [task];
+  });
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  if (failing === 'invoke') {
+    await render();
+    state.invoke.mockImplementation(connectThenFail);
+  } else {
+    state.openLink.mockImplementation(connectThenFail);
+    if (failing === 'subscribe') state.subscribe.mockRejectedValue(new Error(peerNotConnected));
+    await render();
+  }
+  await act(async () => vi.advanceTimersByTimeAsync(60 * 60_000));
+  expect([state.openLink, state.subscribe, state.invoke].map(call => call.mock.calls.length)).toEqual(expected);
+});
+
+const recoverThenFail = async () => {
+  state.hostSession?.({ deviceId: peer, connected: true });
+  throw new Error(peerNotConnected);
+};
+
+it('retries early for a recovery during a read only once until a read succeeds', async () => {
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  state.openLink.mockImplementation(recoverThenFail);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  state.openLink.mockResolvedValue(undefined);
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.setSessions).toHaveBeenCalledTimes(1);
+
+  state.invoke.mockClear();
+  state.invoke.mockImplementation(recoverThenFail);
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+});
+
+it('forgets a used early retry when the shared task is removed', async () => {
+  state.openLink.mockImplementation(recoverThenFail);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  state.account.mockResolvedValueOnce([]);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  state.openLink.mockClear();
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+});
+
+it('backs off when the reopened link is reset before the failed read settles', async () => {
+  let failPending!: (error: Error) => void;
+  state.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
+  await render();
+  await act(async () => {
+    state.peerReopened?.({ deviceId: peer });
+    state.peerReset?.({ deviceId: peer });
+  });
+  await act(async () => { failPending(new Error(peerNotConnected)); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the backoff when only unrelated devices reconnect during the read', async () => {
+  let failPending!: (error: Error) => void;
+  state.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
+  await render();
+  await act(async () => {
+    for (const deviceId of ['unrelated-device', sharedTaskHostPeer('other-share', 'other-host')]) state.peerReopened?.({ deviceId });
+  });
+  await act(async () => { failPending(new Error(peerNotConnected)); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+});
+
+it('backs off when the host is lost again before the failed read settles', async () => {
+  let failPending!: (error: Error) => void;
+  state.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
+  await render();
+  await act(async () => {
+    state.hostSession?.({ deviceId: peer, connected: true });
+    state.hostSession?.({ deviceId: peer, connected: false });
+  });
+  await act(async () => { failPending(new Error(hostOffline)); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+});
+
+it('reads an offline host at once on an explicit membership change', async () => {
+  let offline = false;
+  state.invoke.mockImplementation(async (_target: string, _channel: string, [sessionId]: [string]) => {
+    if (offline) throw new Error(hostOffline);
+    return { id: sessionId, source: 'desktop' };
+  });
+  await render();
+  offline = true;
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: false }); });
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+  offline = false;
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(state.invoke).toHaveBeenCalledTimes(3);
 });
 
 it('probes a backed-off peer immediately on an explicit membership change', async () => {
