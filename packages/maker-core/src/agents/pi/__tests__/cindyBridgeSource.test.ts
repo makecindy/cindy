@@ -781,6 +781,28 @@ it('inspects input item limits in the registered Pi retry command', async () => 
   const bothText = notifyBoth.mock.calls[0]![0] as string;
   expect(bothText.startsWith(prefix)).toBe(true);
   expect(JSON.parse(bothText.slice(prefix.length)).branch).toEqual({ parentId: null, requestTooLarge: true });
+
+  const notifyIds = vi.fn();
+  await inspect(encodeURIComponent(JSON.stringify({ nonce, includeUserEntryIds: true })), {
+    sessionManager: {
+      getLeafId: () => 'a2',
+      getBranch: () => [
+        { id: 'u1', type: 'message', message: { role: 'user', content: 'first' } },
+        { id: 'a1', type: 'message', message: { role: 'assistant', content: [] } },
+        { id: 'c1', type: 'compaction', summary: 'compact' },
+        { id: 'u2', type: 'message', message: { role: 'user', content: [{ type: 'image', data: 'x', mimeType: 'image/png' }] } },
+        { id: 'a2', type: 'message', message: { role: 'assistant', content: [] } },
+      ],
+    },
+    ui: { notify: notifyIds },
+  });
+  expect(notifyIds).toHaveBeenCalledOnce();
+  const idsText = notifyIds.mock.calls[0]![0] as string;
+  expect(idsText.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(idsText.slice(prefix.length))).toEqual({
+    leafId: 'a2',
+    activeUserEntryIds: ['u1', 'u2'],
+  });
 });
 
 it.each([
@@ -2576,6 +2598,29 @@ describe('cindy-bridge extension source', () => {
     model.contextWindow = 0;
     expect(await prepare(payload)).toBe(payload);
     expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it.each([10, 33_500])('keeps the user and tool call paired in a 32K Ollama continuation (%i items)', async itemCount => {
+    const { fire } = await loadRejectedRequestHooks();
+    const abort = vi.fn();
+    const model = { api: 'openai-completions', contextWindow: 32_768 };
+    const messages = [
+      { role: 'user', content: 'Read the log and summarize what you find.' },
+      { role: 'assistant', tool_calls: [{ id: 'call_read', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'call_read', content: ' item'.repeat(itemCount) },
+    ];
+    const payload = { messages };
+    const next = await fire('before_provider_request', { payload }, { model, abort, ui: { setStatus: vi.fn() } });
+    const outgoing = (next ?? payload).messages;
+    expect(outgoing.slice(0, 2)).toEqual(messages.slice(0, 2));
+    expect(outgoing[2]).toMatchObject({ role: 'tool', tool_call_id: 'call_read' });
+    expect(abort).not.toHaveBeenCalled();
+    if (itemCount === 10) {
+      expect(outgoing[2].content).toBe(messages[2]!.content);
+    } else {
+      expect(outgoing[2].content).toContain(' item');
+      expect(outgoing[2].content.length).toBeLessThan(messages[2]!.content!.length);
+    }
   });
 
   it('uses the last measured usage instead of re-estimating sealed history before a small tool continuation', async () => {

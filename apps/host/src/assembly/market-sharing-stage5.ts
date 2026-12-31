@@ -6,7 +6,7 @@ import { createLocalMarketSharing, marketPackageReads, prepareMarketShare, readM
 import type { PluginMarketService } from '../../../desktop/src/main/plugin-market/service.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
-type OwnerMarket = Pick<PluginMarketService, 'snapshot' | 'query' | 'recommendations' | 'lookup' | 'detail' | 'organizationPreviews' |
+type OwnerMarket = Pick<PluginMarketService, 'snapshot' | 'query' | 'recommendations' | 'lookup' | 'detail' | 'groupPreviews' |
   'consumeRemovalNotice' | 'reviewTarget' | 'reviews' | 'reviewsV3' | 'reviewsV4' | 'feedback' | 'writeFeedback' | 'myReview' | 'putMyReview' | 'localIcons'>;
 
 export function assembleMarketSharing(runtime: {
@@ -33,7 +33,8 @@ export function assembleMarketSharing(runtime: {
       'plugin-market:snapshot': bindCommand(() => view.snapshot({ discoveryOnly: true })),
       'plugin-market:query': bindCommand(view.query.bind(view)),
       'plugin-market:recommendations': bindCommand((ids?: unknown) => view.recommendations(ids, 'public')),
-      'plugin-market:organization-previews': bindCommand(view.organizationPreviews.bind(view)),
+      'plugin-market:organization-previews': bindCommand((ids: string[]) => view.groupPreviews(ids)),
+      'plugin-market:public-previews': bindCommand((ids: string[]) => view.groupPreviews(ids, 'public')),
       'plugin-market:lookup': bindCommand(view.lookup.bind(view)),
       'plugin-market:detail': bindCommand(view.detail.bind(view)),
       'plugin-market:consume-removal-notice': bindCommand(view.consumeRemovalNotice.bind(view)),

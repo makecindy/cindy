@@ -20,7 +20,7 @@ import {
 } from 'react-native';
 import { Text } from '@/components/AppText';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
-import { Download, Maximize, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
+import { Download, FolderDown, Maximize, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
   Redo2,
   X,
 } from 'lucide-react-native';
@@ -173,6 +173,12 @@ export interface ImageLightboxProps<T extends LightboxEntry = MobileMessageGalle
     mimeType?: string,
     sizeBytes?: number,
   ) => void | Promise<void>;
+  onSaveFile?: (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
+  ) => void | Promise<void>;
   extraActions?: readonly ImageLightboxAction[];
   showFileHeader?: boolean;
   annotation?: ImageLightboxAnnotationConfig;
@@ -190,6 +196,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   resolveOpaqueSource = false,
   onReleaseRemoteMedia,
   onShareImage,
+  onSaveFile,
   extraActions,
   annotation: imageAnnotation,
   autoAnnotate = false,
@@ -692,6 +699,37 @@ export const ImageLightbox = memo(function ImageLightbox({
   const shareVisible = !!onShareImage && !!activeImage && !activeIsVideo
     && (!activeUri || canShareLightboxImage(activeUri));
   const shareEnabled = shareVisible && activeActionsReady;
+  const saveFileVisible = !!onSaveFile && !!activeImage && !activeIsVideo && !isAnnotating;
+  const saveFileEnabled = saveFileVisible && activeActionsReady && !sharing && !annotationSubmitting;
+
+  const saveAbort = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => saveAbort.current?.abort(), []);
+  const handleSaveFile = useCallback(() => {
+    if (!saveFileEnabled || !activeImage || !activeUri || !onSaveFile || sharingRef.current || submittingRef.current) return;
+    const state = resolveMap[activeImage.url];
+    const mimeType = (state?.status === 'ready' ? state.media.mimeType : undefined)
+      ?? activeImage.payload.media.mimeType;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
+    const request = new AbortController();
+    saveAbort.current = request;
+    const page = sharePageEpoch.current;
+    sharingRef.current = true;
+    setSharing(true);
+    void Promise.resolve()
+      .then(() => {
+        if (!request.signal.aborted) return onSaveFile(activeImage.payload.media, activeUri, mimeType, request.signal);
+      })
+      .catch((error) => {
+        if (request.signal.aborted || (error instanceof Error && error.message === 'FILE_SAVE_CANCELLED')) return;
+        if (sharePageEpoch.current === page) Alert.alert(t('files.preview.saveFailed'));
+      })
+      .finally(() => {
+        releaseFile?.();
+        saveAbort.current = null;
+        sharingRef.current = false;
+        setSharing(false);
+      });
+  }, [activeImage, activeUri, saveFileEnabled, onSaveFile, resolveMap, t]);
 
   const handleShare = useCallback(() => {
     if (!activeImage || !activeUri || !activeActionsReady || !onShareImage || sharingRef.current || submittingRef.current) return;
@@ -1050,6 +1088,12 @@ export const ImageLightbox = memo(function ImageLightbox({
                 onPress: handleSave,
                 disabled: !saveEnabled,
               }] : []),
+              ...(saveFileVisible ? [{
+                key: "saveToPhone",
+                label: t("files.preview.saveToPhone"),
+                onPress: handleSaveFile,
+                disabled: !saveFileEnabled,
+              }] : []),
               ...(shareVisible
                 ? [
                     {
@@ -1139,6 +1183,17 @@ export const ImageLightbox = memo(function ImageLightbox({
                     systemImage="arrow.down.to.line"
                     onPress={handleSave}
                     disabled={!saveEnabled}
+                  />
+                ) : null}
+                {saveFileVisible ? (
+                  <PreviewIconButton
+                    testID="message.imageLightboxSaveFile"
+                    label={t("files.preview.saveToPhone")}
+                    title={t("files.preview.saveToPhone")}
+                    icon={FolderDown}
+                    systemImage="folder"
+                    onPress={handleSaveFile}
+                    disabled={!saveFileEnabled}
                   />
                 ) : null}
                 {annotateVisible ? (

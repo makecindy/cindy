@@ -13,6 +13,7 @@ import { cleanupReplacedSessionMediaRefs, commitShareImport, createShareImportEx
   type CommitShareImportInternalResult, type CommitShareImportOptions, type CommitShareImportResult,
   type CommitShareImportSubmission } from './sessionShareImport.js';
 import { sessionShareFileName } from './sessionShareFileName.pure.js';
+import { snapshotSessionShareExportTarget, type SessionShareExportTarget } from './sessionShareExportCore.js';
 import { SHARE_FILE_EXT } from './xdtshareFormat.pure.js';
 
 export async function sessionShareExportFileName(sessionId: string): Promise<string> {
@@ -20,12 +21,12 @@ export async function sessionShareExportFileName(sessionId: string): Promise<str
   return sessionShareFileName(row?.title);
 }
 
-export async function chooseSessionShareExportPath(sessionId: string): Promise<string | null> {
+export async function chooseSessionShareExportPath(sessionId: string): Promise<SessionShareExportTarget | null> {
   const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
   if (!win) return null;
   const result = await dialog.showSaveDialog(win, { defaultPath: await sessionShareExportFileName(sessionId),
     filters: [{ name: `${BRAND_NAME} Session Share`, extensions: [SHARE_FILE_EXT.slice(1)] }] });
-  return result.canceled ? null : result.filePath ?? null;
+  return result.canceled || !result.filePath ? null : snapshotSessionShareExportTarget(result.filePath);
 }
 
 async function finalizeSessionShareOnHost(

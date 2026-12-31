@@ -18,6 +18,7 @@ import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartRecei
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
 import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
+import { DELETED_USER_HEAD_TOMBSTONE_SQL, remapDeletedUserHeadTombstone } from '../messageTombstoneEvidence.js';
 import { isHostLeaseDatabaseName, isVerifiedHostLeaseSchema, scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
@@ -1708,10 +1709,8 @@ function compactSessionToolResults(readyDb, args) {
   });
 
   const selectSession = readyDb.prepare(
-    "SELECT id FROM sessions WHERE id = ? AND status IN ('archived', 'deleted') LIMIT 1",
+    "SELECT id, status FROM sessions WHERE id = ? AND status IN ('archived', 'deleted') LIMIT 1",
   );
-  // Keep this aggregate + bulk update path in sync with worker/opHandlers/tx.ts.
-  // Only prefix-shaped rows pay for JSON validation.
   const uncompactedContentPredicate = [
     'CASE',
     "WHEN content NOT GLOB '{\\\"type\\\":\\\"tool_result_compacted\\\",\\\"version\\\":1,*' THEN 1",
@@ -1736,6 +1735,41 @@ function compactSessionToolResults(readyDb, args) {
     const session = selectSession.get(sessionId);
     if (!session) {
       return { compactedRows: 0, originalBytes: 0 };
+    }
+    if (session.status === 'archived') {
+      const hasCreatedAt = readyDb.prepare("PRAGMA table_info('messages')").all().some(col => col.name === 'created_at');
+      const selectArchivedBatch = hasCreatedAt
+        ? readyDb.prepare(
+            "SELECT rowid, created_at AS createdAt, content FROM messages WHERE session_id = ? AND created_at >= ? AND (created_at > ? OR rowid > ?) AND role = 'tool_result' AND (" + uncompactedContentPredicate + ') = 1 ORDER BY created_at ASC, rowid ASC LIMIT 100',
+          )
+        : readyDb.prepare(
+            "SELECT rowid, content FROM messages WHERE session_id = ? AND role = 'tool_result' AND rowid > ? AND (" + uncompactedContentPredicate + ') = 1 ORDER BY rowid ASC LIMIT 100',
+          );
+      const updateArchivedMessage = readyDb.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
+      let compactedRows = 0;
+      let originalBytes = 0;
+      let afterCreatedAt = Number.MIN_SAFE_INTEGER;
+      let afterRowid = 0;
+      for (;;) {
+        const batch = hasCreatedAt
+          ? selectArchivedBatch.all(session.id, afterCreatedAt, afterCreatedAt, afterRowid)
+          : selectArchivedBatch.all(session.id, afterRowid);
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          if (hasCreatedAt && typeof row.createdAt === 'number') afterCreatedAt = row.createdAt;
+          afterRowid = row.rowid;
+          const rowBytes = Buffer.byteLength(row.content, 'utf8');
+          const nextContent = compactStoredToolResult(
+            row.content, rowBytes, now, extractToolResultDiagnostics, true, compactToolCardResult,
+          );
+          if (nextContent === null) continue;
+          updateArchivedMessage.run(nextContent, row.rowid);
+          compactedRows += 1;
+          originalBytes += rowBytes;
+        }
+        if (batch.length < 100) break;
+      }
+      return { compactedRows, originalBytes };
     }
     const summary = summarizeCandidates.get(session.id);
     const compactedRows = compactMessages.run(now, session.id).changes;
@@ -2479,10 +2513,14 @@ function computeForkSourceMessagesDigest(rows) {
     hash.update(JSON.stringify([
       row.client_id, row.role, row.content, row.tool_use_id ?? null,
       row.agent_meta ?? null, row.agent_kind ?? null, row.created_at,
+      ...(row.rewind_at == null ? [] : [row.rewind_at]),
     ])).update('\\n');
   }
   return hash.digest('hex');
 }
+
+const DELETED_USER_HEAD_TOMBSTONE_SQL = ${JSON.stringify(DELETED_USER_HEAD_TOMBSTONE_SQL)};
+const remapDeletedUserHeadTombstone = ${remapDeletedUserHeadTombstone.toString()};
 
 function forkSession(readyDb, args) {
   const payload = asRecord(args, 'fork.session args');
@@ -2515,8 +2553,13 @@ function forkSession(readyDb, args) {
       throw invalidArgs('Source history changed while preparing recovery fork');
     }
     const sourceMessages = readyDb.prepare(
-      'SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM messages WHERE session_id = ? AND (? IS NULL OR created_at > ?) AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?)) AND rewind_at IS NULL ORDER BY created_at ASC, rowid ASC',
-    ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt, targetRowid, targetCreatedAt, targetRowid);
+      \`SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at
+       FROM messages WHERE session_id = ? AND (? IS NULL OR created_at > ?)
+         AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?))
+         AND (rewind_at IS NULL OR (? = 1 AND role = 'message_tombstone' AND content = 'null'
+           AND tool_use_id IS NULL AND agent_kind IS NULL AND \${DELETED_USER_HEAD_TOMBSTONE_SQL}))
+       ORDER BY created_at ASC, rowid ASC\`,
+    ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt, targetRowid, targetCreatedAt, targetRowid, payload.copyDeletedUserHeads === true ? 1 : 0);
     let sourceDigest;
     const getSourceDigest = () => {
       if (sourceDigest === undefined) {
@@ -2581,24 +2624,32 @@ function forkSession(readyDb, args) {
       readyDb.prepare("UPDATE sessions SET source = 'side-chat', extra_dirs = (SELECT extra_dirs FROM sessions WHERE id = ?), writable_dirs = (SELECT writable_dirs FROM sessions WHERE id = ?) WHERE id = ?")
         .run(sourceSessionId, sourceSessionId, newSessionId);
     }
+    const visibleSourceMessages = sourceMessages.filter(message => message.rewind_at === null);
     let forkClientIds;
     const getForkClientIds = () => {
       if (!forkClientIds) {
-        forkClientIds = new Map(sourceMessages.map((message, i) => [message.client_id, newMessageIds[i].clientId]));
+        forkClientIds = new Map(sourceMessages.flatMap((message, i) =>
+          message.rewind_at === null ? [[message.client_id, newMessageIds[i].clientId]] : []));
       }
       return forkClientIds;
     };
     const insertBatch = createBatchedValuesWriter(
       readyDb,
       'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES ',
-      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       '',
-      9,
+      10,
     );
     const unmappedRefusalSwitches = [];
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
+      const createdAt = message.created_at - historyTimeOffset;
+      if (message.rewind_at !== null) {
+        insertBatch.push(ids.id, ids.clientId, newSessionId, 'message_tombstone', 'null', null,
+          remapDeletedUserHeadTombstone(message.agent_meta, ids.id), null, createdAt, childCreatedAt);
+        continue;
+      }
       insertBatch.push(
         ids.id,
         ids.clientId,
@@ -2615,7 +2666,8 @@ function forkSession(readyDb, args) {
         message.tool_use_id,
         remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap, message),
         message.agent_kind,
-        message.created_at - historyTimeOffset,
+        createdAt,
+        null,
       );
     }
     insertBatch.flush();
@@ -2628,12 +2680,12 @@ function forkSession(readyDb, args) {
         targetCreatedAt,
         targetRowid,
         historyTimeOffset,
-        sourceMessages,
-        newMessageIds,
+        visibleSourceMessages,
+        newMessageIds.filter((_, index) => sourceMessages[index].rewind_at === null),
         unmappedRefusalSwitches,
       );
     }
-    copyForkedImageRefs(readyDb, sourceSessionId, newSessionId, sourceMessages);
+    copyForkedImageRefs(readyDb, sourceSessionId, newSessionId, visibleSourceMessages);
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'
@@ -2671,7 +2723,7 @@ function forkSession(readyDb, args) {
         markerCreatedAt,
       );
     }
-    return { messageCount: sourceMessages.length };
+    return { messageCount: visibleSourceMessages.length };
   })();
 }
 

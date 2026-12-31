@@ -13,7 +13,14 @@ import {
 } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
-import { GHOST_HARNESS_MODELS_MAX, parseGhostHarnessUsage, routableHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import {
+  GHOST_HARNESS_MODELS_MAX,
+  parseGhostHarnessUsage,
+  routableHarnessUsage,
+  type GhostHarnessAccountMethod,
+  type GhostHarnessAccountStatus,
+  type GhostHarnessUsage,
+} from '@cindy/plugin-protocol';
 
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -2391,7 +2398,7 @@ async function runLogin(
   loginKey: string,
   accountId: string,
   created: boolean,
-  methodId: string,
+  method: GhostHarnessAccountMethod,
   secret: string | undefined,
   beforeLogin?: () => Promise<boolean | void>,
 ): Promise<boolean> {
@@ -2411,7 +2418,7 @@ async function runLogin(
     assertOwner(state);
     if (login.cancelled) throw new Error('login_cancelled');
     login.started = true;
-    const result = await loginPluginHarnessAccount(ref.engineKey, dir, methodId, secret);
+    const result = await loginPluginHarnessAccount(ref.engineKey, dir, method.id, secret);
     assertOwner(state);
     if (login.cancelled) throw new Error('login_cancelled');
     if (!result.ok) {
@@ -2425,17 +2432,21 @@ async function runLogin(
         default: throw new Error('login_failed');
       }
     }
-    const confirmed = await readStatus(state, ref, accountId, true);
-    assertOwner(state);
-    if (login.cancelled) throw new Error('login_cancelled');
-    if (confirmed.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
-    if (confirmed.status?.state !== 'signed-in') throw new PluginAccountLoginError('confirmation');
-    void refreshAccountUsage(state, ref, accountId);
+    const attempts = created && method.kind === 'browser' ? 2 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const confirmed = await readStatus(state, ref, accountId, true);
+      assertOwner(state);
+      if (login.cancelled) throw new Error('login_cancelled');
+      if (confirmed.failed) continue;
+      if (confirmed.status?.state !== 'signed-in') throw new PluginAccountLoginError('confirmation');
+      void refreshAccountUsage(state, ref, accountId);
+      return true;
+    }
+    throw new AccountServiceUnreachableError('plugin-unavailable');
   } finally {
     if (state.logins.get(fullKey)?.accountId === accountId) state.logins.delete(fullKey);
     changed(ref.engineKey);
   }
-  return true;
 }
 
 async function refreshAccountUsage(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string): Promise<void> {
@@ -2473,7 +2484,7 @@ export async function runPluginEngineAccountCommand(
       const method = methodFor(command.methodId);
       const accountId = newPluginEngineAccountId();
       try {
-        await runLogin(state, ref, command.loginKey, accountId, true, method.id, command.secret);
+        await runLogin(state, ref, command.loginKey, accountId, true, method, command.secret);
       } catch (error) {
         const dir = dirOf(ref, accountId);
         if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -2500,7 +2511,7 @@ export async function runPluginEngineAccountCommand(
       const method = methodFor(command.methodId);
       const accountId = newPluginEngineAccountId();
       try {
-        await runLogin(state, ref, command.loginKey, accountId, true, method.id, command.secret);
+        await runLogin(state, ref, command.loginKey, accountId, true, method, command.secret);
       } catch (error) {
         const dir = dirOf(ref, accountId);
         if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -2566,7 +2577,7 @@ export async function runPluginEngineAccountCommand(
       const method = methodFor(command.methodId);
       const shown = state.status.get(accountKey(ref.engineKey, account.id))?.status;
       const original = account.lastConfirmedIdentity ?? (shown?.state === 'signed-in' ? displayIdentity(shown) : undefined);
-      const started = await runLogin(state, ref, command.loginKey, account.id, false, method.id, command.secret, async () => {
+      const started = await runLogin(state, ref, command.loginKey, account.id, false, method, command.secret, async () => {
         if (!original) return;
         await withPool(ref, current => ({
           ...current,

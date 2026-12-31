@@ -1,5 +1,7 @@
+import { isBestEffortTeardownInvoke } from '../invokePolicy.js';
 import { describe, expect, it } from 'vitest';
 import {
+  bypassInvokeScheduling,
   PROVIDER_GROUP_REMOTE_CHANNEL,
   REMOTE_AGENT_CHANNEL,
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
@@ -584,6 +586,30 @@ describe('remote agent channel', () => {
     expect(parseRemoteAgentCaps({ version: 1, agents: [{ kind: 'pi', available: true }, { kind: 'x' }], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 10 }))
       .toEqual({ version: 1, agents: [{ kind: 'pi', available: true }], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 10 });
     expect(remoteAgentErrorCode('[REMOTE_AGENT_BUSY] x')).toBe('REMOTE_AGENT_BUSY');
+    expect(remoteAgentErrorCode('[REMOTE_AGENT_CACHE_MISS] expired')).toBe('REMOTE_AGENT_CACHE_MISS');
+    const validSha = 'a'.repeat(64);
+    expect(parseRemoteAgentCaps({
+      version: 1,
+      agents: [],
+      maxRuns: 16,
+      uploadChunkBytes: 1024,
+      maxPayloadBytes: 2048,
+      personalFileCache: {
+        digests: {
+          '.agents/skills/alpha': validSha,
+          '../escape/alpha': validSha,
+          '.agents/skills/too/deep': validSha,
+          '.agents/skills/badhash': 'short',
+        },
+        managedDigests: {
+          'cindy:pr': validSha,
+          'invalid': validSha,
+        },
+      },
+    }).personalFileCache).toEqual({
+      digests: { '.agents/skills/alpha': validSha },
+      managedDigests: { 'cindy:pr': validSha },
+    });
     expect(remoteAgentErrorCode('[REMOTE_AGENT_PEER_TOO_OLD] update')).toBe('REMOTE_AGENT_PEER_TOO_OLD');
     expect(remoteAgentErrorCode('[REMOTE_AGENT_SOMETHING] x')).toBeNull();
   });
@@ -623,4 +649,46 @@ it('negotiates native-history transfer without making mutations retryable on old
   expect(() => parseRemoteAgentRequest({ ...request, command: null })).toThrow('REMOTE_AGENT_INVALID');
   expect(isRemoteAgentReadInvoke(REMOTE_AGENT_CHANNEL, [request])).toBe(false);
   expect(isPeerResetRetryableInvoke(REMOTE_AGENT_CHANNEL, [request])).toBe(false);
+});
+
+describe('single-turn remote text', () => {
+  const start = {
+    op: 'text', action: 'start', requestId: runId, providerId: 'local-model', model: 'sample',
+    agentKind: 'pi', prompt: '你好', systemPrompt: '简短回答', maxTokens: 4096, disableReasoning: true,
+  };
+
+  it('allows only text release to bypass a saturated foreground queue', () => {
+    const release = { op: 'text', action: 'release', requestId: runId };
+    for (const request of [
+      { op: 'text' }, start, { op: 'text', action: 'read', requestId: runId, offset: 0 },
+      { op: 'decisions', action: 'release', requestId: runId }, { op: 'release', requestId: runId },
+    ]) {
+      expect(bypassInvokeScheduling({ channel: REMOTE_AGENT_CHANNEL, args: [request] })).toBe(false);
+      expect(isBestEffortTeardownInvoke(REMOTE_AGENT_CHANNEL, [request])).toBe(false);
+    }
+    expect(bypassInvokeScheduling({ channel: PROVIDER_GROUP_REMOTE_CHANNEL, args: [release] })).toBe(false);
+    expect(bypassInvokeScheduling({ channel: REMOTE_AGENT_CHANNEL, args: [release] })).toBe(true);
+    expect(isBestEffortTeardownInvoke(PROVIDER_GROUP_REMOTE_CHANNEL, [release])).toBe(false);
+    expect(isBestEffortTeardownInvoke(REMOTE_AGENT_CHANNEL, [release])).toBe(true);
+  });
+
+  it('negotiates explicit support and keeps only generation fields', () => {
+    const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+    expect(parseRemoteAgentCaps({ ...caps, text: true }).text).toBe(true);
+    expect(parseRemoteAgentCaps({ ...caps, text: 'true' }).text).toBeUndefined();
+    expect(parseRemoteAgentRequest({ ...start, extra: 'ignored' })).toEqual(start);
+    for (const request of [
+      { op: 'text', action: 'read', requestId: runId, offset: 0 },
+      { op: 'text', action: 'release', requestId: runId },
+    ]) expect(parseRemoteAgentRequest(request)).toEqual(request);
+  });
+
+  it('rejects excessive prompts, invalid offsets and indirect routes', () => {
+    for (const fields of [
+      { prompt: 'x'.repeat(131073) }, { systemPrompt: 'x'.repeat(131073) }, { maxTokens: 16385 },
+      { maxTokens: 0 }, { agentKind: 'other' }, { disableReasoning: 1 }, { providerId: 'share:foreign' },
+      { action: 'read', offset: -1 }, { action: 'read', offset: 262145 }, { relay: '' },
+      { action: 'release', reshareKey: null },
+    ]) expect(() => parseRemoteAgentRequest({ ...start, ...fields })).toThrow('REMOTE_AGENT_INVALID');
+  });
 });

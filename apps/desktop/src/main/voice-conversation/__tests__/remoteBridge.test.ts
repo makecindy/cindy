@@ -239,6 +239,130 @@ describe('RemoteVoiceCallBridge', () => {
     expect(fetchSpeech).toHaveBeenCalledTimes(1);
   });
 
+  function previewHarness(fetchSpeech: typeof fetch, models: VoiceConversationModel[] = [{
+    id: 'gpt-4o-mini-tts', name: 'Speech', providerId: 'xd', providerName: 'Cindy AI',
+    protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy',
+  }]) {
+    let dictating = false;
+    let changing = false;
+    const service = new VoiceConversationService({
+      owner: () => 'owner', hasDictation: () => dictating, assertSession: vi.fn(), assertCompanion: vi.fn(),
+      models: () => models, fetch: fetchSpeech, emit: vi.fn(), createProvider: vi.fn(),
+      connection: () => ({ baseUrl: 'https://speech.test/v1', headers: {}, protocol: 'openai' }),
+      realtimeConnection: () => { throw new Error('model_unavailable'); },
+    });
+    const prepareRealtimeGuide = vi.fn(async () => undefined);
+    const bridge = new RemoteVoiceCallBridge({
+      service, assertCompanion: vi.fn(), assertSession: vi.fn(), isChangingAccount: () => changing,
+      supportsReplyPlayback: true, prepareRealtimeGuide,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      readSettings: () => normalizeVoiceInputSettings({}),
+      realtimeModels: () => [gatewayModel()], speechModels: () => models,
+    });
+    bridges.push(bridge);
+    const push = vi.fn();
+    const preview = (callId: string, voice = 'alloy', device = 'phone') => bridge.handleInvoke(device, {
+      op: 'preview-voice', callId, text: 'Hello there.',
+      selection: { mode: 'speech', providerId: 'xd', modelId: models[0]!.id, protocol: 'openai', voice, speed: 1.25 },
+    }, push);
+    return {
+      bridge, prepareRealtimeGuide, preview, push, service,
+      setDictating: (value: boolean) => { dictating = value; },
+      setChanging: (value: boolean) => { changing = value; },
+    };
+  }
+
+  function hangingSpeech() {
+    const signals: AbortSignal[] = [];
+    const fetchSpeech = vi.fn<typeof fetch>((_url, init) => new Promise((_resolve, reject) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    return { fetchSpeech, signals };
+  }
+
+  it('advertises previews and streams the unsaved voice to the requesting controller only', async () => {
+    const fetchSpeech = vi.fn<typeof fetch>(async () =>
+      new Response(new Uint8Array([0, 1]), { headers: { 'Content-Type': 'audio/pcm' } }));
+    const { bridge, preview, push, service } = previewHarness(fetchSpeech);
+    await expect(bridge.handleInvoke('phone', { op: 'get-settings' }, push)).resolves.toMatchObject({ voicePreview: true });
+
+    await expect(preview('p1', 'coral')).resolves.toEqual({ ok: true });
+    expect(JSON.parse(String(fetchSpeech.mock.calls[0]![1]!.body))).toMatchObject({
+      voice: 'coral', speed: 1.25, input: 'Hello there.',
+    });
+    expect(push.mock.calls.at(-1)).toEqual([DL_VOICE_CALL_EVENT_CHANNEL, {
+      callId: 'p1',
+      event: expect.objectContaining({ type: 'realtime-audio-chunk', itemId: 'p1', pcmBase64: 'AAE=', done: true }),
+    }]);
+    expect(service.isBusy()).toBe(false);
+    await expect(preview('p2')).resolves.toEqual({ ok: true });
+  });
+
+  it('replaces its own preview, refuses other controllers and releases the voice service on end', async () => {
+    const { fetchSpeech, signals } = hangingSpeech();
+    const { bridge, preview, push, service } = previewHarness(fetchSpeech);
+    const first = preview('p1').catch((error: Error) => error);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    await expect(preview('other', 'alloy', 'tablet')).rejects.toThrow('busy');
+    await expect(bridge.handleInvoke('phone', {
+      op: 'submit-turn', callId: 'p1', inputId: 'i1', text: 'Start a task',
+    }, push)).resolves.toBe(false);
+
+    const second = preview('p2').catch((error: Error) => error);
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    expect(signals[0]!.aborted).toBe(true);
+    await expect(first).resolves.toBeInstanceOf(Error);
+    expect(service.isBusy()).toBe(true);
+
+    await bridge.handleInvoke('tablet', { op: 'end', callId: 'p2' }, push);
+    expect(signals[1]!.aborted).toBe(false);
+    await bridge.handleInvoke('phone', { op: 'end', callId: 'p2' }, push);
+    expect(signals[1]!.aborted).toBe(true);
+    await expect(second).resolves.toBeInstanceOf(Error);
+    expect(service.isBusy()).toBe(false);
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('stops a preview when its controller disconnects', async () => {
+    const { fetchSpeech, signals } = hangingSpeech();
+    const { bridge, preview, service } = previewHarness(fetchSpeech);
+    const running = preview('p1').catch((error: Error) => error);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    bridge.controllerGone('phone');
+    await expect(running).resolves.toBeInstanceOf(Error);
+    expect(service.isBusy()).toBe(false);
+  });
+
+  it('refuses a preview before synthesis when it cannot run and stays usable afterwards', async () => {
+    const fetchSpeech = vi.fn<typeof fetch>(async () => new Response('nope', { status: 500 }));
+    const { bridge, prepareRealtimeGuide, preview, push, service, setChanging, setDictating } = previewHarness(fetchSpeech);
+    setDictating(true);
+    await expect(preview('p1')).rejects.toThrow('busy');
+    setDictating(false);
+    setChanging(true);
+    await expect(preview('p1')).rejects.toThrow('changing_account');
+    setChanging(false);
+    await expect(bridge.handleInvoke('phone', {
+      op: 'preview-voice', callId: 'p1', text: 'Hello.',
+      selection: { mode: 'realtime', providerId: 'xd', modelId: CINDY_REALTIME_MODEL_ID, protocol: 'openai-realtime', voice: 'marin' },
+    }, push)).rejects.toThrow('model_unavailable');
+    expect(prepareRealtimeGuide).toHaveBeenCalledWith(CINDY_REALTIME_MODEL_ID);
+    expect(fetchSpeech).not.toHaveBeenCalled();
+    await expect(preview('p1')).rejects.toThrow();
+    expect(fetchSpeech).toHaveBeenCalled();
+    expect(service.isBusy()).toBe(false);
+
+    const encoded = previewHarness(fetchSpeech, [{
+      id: 'mp3-only', name: 'MP3', providerId: 'xd', providerName: 'Cindy AI',
+      protocol: 'openai', protocolLocked: true, outputFormat: 'mp3',
+    }]);
+    fetchSpeech.mockClear();
+    await expect(encoded.preview('p1')).rejects.toThrow('model_unavailable');
+    expect(fetchSpeech).not.toHaveBeenCalled();
+  });
+
   it('auto-resolves saved realtime selection first, then falls back to cindy/realtime', () => {
     const models = [gatewayModel()];
     const fallback = resolveRemoteRealtimeSelection({ selection: null, sentencePlayback: true, customized: false }, models);
