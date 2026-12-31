@@ -1400,14 +1400,13 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         (messageText, err) => {
           if (committed) return decoratePushError(messageText, err);
           if (extractIpcError(err)?.code !== 'COMMIT_FAILED') return messageText;
-          if (isTargetCurrent()) {
-            setCommitFailure({
-              output: messageText,
-              handedOff: false,
-              sessionId: targetSessionId,
-              owner: targetOwner,
-            });
-          }
+          if (!isTargetCurrent()) return t('rightSidebar.review.commit.backgroundFailed');
+          setCommitFailure({
+            output: messageText,
+            handedOff: false,
+            sessionId: targetSessionId,
+            owner: targetOwner,
+          });
           return `${t('rightSidebar.review.commit.failedTitle')}\n${messageText}`;
         },
       ).then((completed) => ({ committed, completed }));

@@ -19,13 +19,22 @@ export default {
   name: 'review-commit-failed',
   entry: './fixture.tsx',
   viewport: { width: 980, height: 620 },
-  real: 'ReviewTabBody commit menu, failure notice, prompt building, composer draft store and ChatInput',
+  real: 'ReviewTabBody commit menu, failure notice, ToastContainer, prompt building, composer draft store and ChatInput',
   notCovered: 'Git commit and hook execution (covered by commitOps.git-integration), Agent turn',
   stubs: companion.stubs,
   cases: {
     default: {
       about: 'A long check failure can be handed to the composer without sending it',
       data: { code: 'COMMIT_FAILED', output: checkOutput },
+    },
+    'switch-task': {
+      about: 'A late rejection shows only a background notice and preserves the next session’s draft',
+      viewport: { width: 1240, height: 720 },
+      data: {
+        code: 'COMMIT_FAILED',
+        output: Array.from({ length: 60 }, (_, i) => `Cart check ${i + 1} failed`).join('\n'),
+        draft: 'Check inventory changes',
+      },
     },
     'with-draft': {
       about: 'A short hook message stays visible and handing it over keeps the existing draft',
@@ -58,6 +67,23 @@ export default {
       name: await ui.t('rightSidebar.review.commit.askAgentFix'),
       exact: true,
     });
+    if (ui.case === 'switch-task') {
+      if (await message.count()) await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'Switch session' }).click();
+      const toast = page.locator('[data-toast-id]');
+      await toast.waitFor();
+      await review.getByText('feature/inventory', { exact: true }).waitFor();
+      await composer.getByText('Check inventory changes').waitFor();
+      await ui.capture('background');
+      assert.equal(await handOff.count(), 0);
+      assert.equal(await failed.count(), 0);
+      assert.equal(await composer.innerText(), 'Check inventory changes');
+      if (ui.role === 'after') {
+        assert.equal(await toast.innerText(), await ui.t('rightSidebar.review.commit.backgroundFailed'));
+        assert.doesNotMatch(await page.locator('body').innerText(), /Cart check/);
+      }
+      return;
+    }
     if (ui.case === 'blocked') {
       await review.getByText('there are no staged changes to commit').waitFor();
       assert.equal(await handOff.count(), 0);

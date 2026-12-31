@@ -123,8 +123,8 @@ const REVIEW_STATE: ReviewState = {
   branchBaseRef: null,
 };
 
-function renderReview(sessionId: string) {
-  return render(
+function reviewForSession(sessionId: string) {
+  return (
     <ConfirmDialogProvider>
       <ReviewTabBody
         state={REVIEW_STATE}
@@ -139,8 +139,12 @@ function renderReview(sessionId: string) {
           setCloseInterceptor: () => vi.fn(),
         }}
       />
-    </ConfirmDialogProvider>,
+    </ConfirmDialogProvider>
   );
+}
+
+function renderReview(sessionId: string) {
+  return render(reviewForSession(sessionId));
 }
 
 async function triggerCommit(pushAfterCommit = false) {
@@ -212,6 +216,7 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
     clearDraft('session-a');
     clearDraft('session-b');
     dataOwnerTesting.reset();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -249,46 +254,83 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
     expect(getDraft('session-b')).toBeUndefined();
   });
 
-  it('drops an in-flight commit failure when switching to another session before it rejects', async () => {
-    let rejectCommit!: (err: Error) => void;
-    const commit = vi.fn<() => Promise<ReviewCommitResult>>(
-      () =>
-        new Promise<ReviewCommitResult>((_resolve, reject) => {
-          rejectCommit = reject;
-        }),
-    );
+  it('keeps late commit output out of the next session and allows a fresh failure after returning', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const pending = Promise.withResolvers<ReviewCommitResult>();
+    const commit = vi.fn<() => Promise<ReviewCommitResult>>()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error('[COMMIT_FAILED] retry failed'));
     stubElectronApi(commit);
+    const draft = { text: plainTextToTiptapDoc('unfinished note'), attachments: [] };
+    saveDraft('session-b', draft);
 
     const view = renderReview('session-a');
     await triggerCommit();
     await waitFor(() => expect(commit).toHaveBeenCalledOnce());
 
-    view.rerender(
-      <ConfirmDialogProvider>
-        <ReviewTabBody
-          state={REVIEW_STATE}
-          ctx={{
-            tabId: 'review',
-            sessionId: 'session-b',
-            workdir: '/fixture',
-            remoteHostId: null,
-            deviceLinkDeviceId: null,
-            patchState: vi.fn(),
-            onVisibilityChange: vi.fn(),
-            setCloseInterceptor: () => vi.fn(),
-          }}
-        />
-      </ConfirmDialogProvider>,
-    );
-
+    view.rerender(reviewForSession('session-b'));
+    const trigger = await screen.findByRole('button', { name: 'rightSidebar.review.topAction.label' });
+    await waitFor(() => expect(trigger.getAttribute('aria-disabled')).toBe('false'));
+    const output = Array.from({ length: 60 }, (_, i) => `session-a check ${i}`).join('\n');
     await act(async () => {
-      rejectCommit(new Error('[COMMIT_FAILED] session-a hook failed'));
-      await Promise.resolve();
+      pending.reject(new Error(`[COMMIT_FAILED] ${output}`));
     });
 
+    expect(toastError.mock.calls).toEqual([['rightSidebar.review.commit.backgroundFailed']]);
     expect(screen.queryByRole('button', { name: 'rightSidebar.review.commit.askAgentFix' })).toBeNull();
     expect(screen.queryByText('rightSidebar.review.commit.failedTitle')).toBeNull();
-    expect(getDraft('session-b')).toBeUndefined();
+    expect(screen.queryByText(/session-a check/)).toBeNull();
+    expect(getDraft('session-b')).toEqual(draft);
+    expect(getDraft('session-a')).toBeUndefined();
+
+    view.rerender(reviewForSession('session-a'));
+    await triggerCommit();
+    await screen.findByText('retry failed');
+    expect(screen.getByRole('button', { name: 'rightSidebar.review.commit.askAgentFix' })).toBeTruthy();
+    expect(toastError).toHaveBeenCalledOnce();
+  });
+
+  it('only reports a background failure when the review closes during commit and push', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const pending = Promise.withResolvers<ReviewCommitResult>();
+    const commit = vi.fn(() => pending.promise);
+    const push = vi.fn();
+    stubElectronApi(commit, { push });
+    const view = renderReview('session-a');
+    await triggerCommit(true);
+    await waitFor(() => expect(commit).toHaveBeenCalledOnce());
+    view.unmount();
+    await act(async () => {
+      pending.reject(new Error('[COMMIT_FAILED] session-a hook failed'));
+    });
+    expect(toastError.mock.calls).toEqual([['rightSidebar.review.commit.backgroundFailed']]);
+    expect(push).not.toHaveBeenCalled();
+    expect(getDraft('session-a')).toBeUndefined();
+  });
+
+  it('keeps a late push rejection distinct from a failed commit', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const commit = Promise.withResolvers<ReviewCommitResult>();
+    const pending = Promise.withResolvers<ReviewPushResult>();
+    const push = vi.fn(() => pending.promise);
+    stubElectronApi(() => commit.promise, { push });
+    const view = renderReview('session-a');
+    await triggerCommit(true);
+    await act(async () => {
+      commit.resolve({
+        data: buildReviewData('session-a'),
+        commitOid: '2222222222222222222222222222222222222222',
+        stdout: '',
+        stderr: '',
+      });
+    });
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+    view.rerender(reviewForSession('session-b'));
+    await act(async () => {
+      pending.reject(new Error('remote rejected'));
+    });
+    expect(toastError.mock.calls).toEqual([['rightSidebar.review.push.failedTitle\nremote rejected']]);
+    expect(screen.queryByRole('button', { name: 'rightSidebar.review.commit.askAgentFix' })).toBeNull();
   });
 
   it('clears the commit failure notice and button when switching sessions or accounts', async () => {
@@ -354,6 +396,7 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
   });
 
   it('drops an in-flight commit failure when switching accounts before it rejects', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
     let rejectCommit!: (err: Error) => void;
     const commit = vi.fn<() => Promise<ReviewCommitResult>>(
       () =>
@@ -376,6 +419,7 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
       await Promise.resolve();
     });
 
+    expect(toastError).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'rightSidebar.review.commit.askAgentFix' })).toBeNull();
     expect(screen.queryByText('rightSidebar.review.commit.failedTitle')).toBeNull();
     expect(getDraft('session-a')).toBeUndefined();

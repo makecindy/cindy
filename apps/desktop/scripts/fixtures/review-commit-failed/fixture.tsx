@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { ReviewTabBody } from '../../../src/renderer/features/right-sidebar/plugins/review/ReviewTabBody';
 import type { ReviewState } from '../../../src/renderer/features/right-sidebar/plugins/review';
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
@@ -13,7 +14,9 @@ if (!crypto.randomUUID) {
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++next).padStart(12, '0')}`;
 }
 
-const sessionId = 'review-commit-failed';
+const initialSessionId = 'review-commit-failed';
+const nextSessionId = 'review-other-task';
+const switched = Promise.withResolvers<void>();
 const workdir = '/work/demo-shop';
 const file = parseGitDiff('@@ -1 +1 @@\n-export const total = 0;\n+export const total = sum(items);\n', {
   source: 'staged',
@@ -31,10 +34,17 @@ const data = {
 };
 
 if (ctx.data.draft) {
-  saveDraft(sessionId, { text: plainTextToTiptapDoc(String(ctx.data.draft)), attachments: [] });
+  saveDraft(ctx.case === 'switch-task' ? nextSessionId : initialSessionId, {
+    text: plainTextToTiptapDoc(String(ctx.data.draft)),
+    attachments: [],
+  });
 }
 
 function Fixture() {
+  const [sessionId, setSessionId] = useState(initialSessionId);
+  useEffect(() => {
+    if (sessionId === nextSessionId) switched.resolve();
+  }, [sessionId]);
   const attachments = useAttachments(sessionId);
   const [state, setState] = useState<ReviewState>({
     descriptor: { kind: 'staged' },
@@ -51,8 +61,13 @@ function Fixture() {
   });
   return (
     <main className="flex h-screen bg-content-area text-[var(--text-primary)]">
+      {ctx.case === 'switch-task' && <ToastContainer />}
       <div data-testid="composer" className="flex min-w-0 flex-1 flex-col justify-end p-4">
+        {ctx.case === 'switch-task' && sessionId === initialSessionId && (
+          <button type="button" onClick={() => setSessionId(nextSessionId)}>Switch session</button>
+        )}
         <ChatInput
+          key={sessionId}
           attachmentState={attachments}
           sessionId={sessionId}
           initialWorkingDir={workdir}
@@ -67,7 +82,11 @@ function Fixture() {
           }}
         />
       </div>
-      <div data-testid="review" className="flex w-[380px] shrink-0 flex-col border-l border-[var(--border-default)] bg-[var(--surface)]">
+      <div
+        data-testid="review"
+        className="flex shrink-0 flex-col border-l border-[var(--border-default)] bg-[var(--surface)]"
+        style={{ width: ctx.case === 'switch-task' ? 620 : 380 }}
+      >
         <ReviewTabBody
           state={state}
           ctx={{
@@ -87,12 +106,16 @@ function Fixture() {
 }
 
 void mountPage({
-  route: `/chat/${sessionId}`,
+  route: `/chat/${initialSessionId}`,
   host: {
     gitReview: {
-      get: async () => data,
+      get: async ({ sessionId }: { sessionId: string }) =>
+        sessionId === nextSessionId
+          ? { ...data, scope: { ...data.scope, branch: 'feature/inventory' } }
+          : data,
       commits: async () => ({ commits: [], branchBaseCandidates: [] }),
       commit: async () => {
+        if (ctx.case === 'switch-task') await switched.promise;
         throw new Error(
           `Error invoking remote method 'git-review:commit': Error: [${ctx.data.code}] ${ctx.data.output}`,
         );
