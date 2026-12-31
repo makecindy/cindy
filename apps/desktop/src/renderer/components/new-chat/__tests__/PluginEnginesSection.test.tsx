@@ -1076,6 +1076,7 @@ describe('host-routed plugin engine trigger', () => {
     showAllModels();
     const title = () => option().querySelector('[data-unified-triple]')?.getAttribute('title');
     expect(title()).toContain('Grok');
+    expect(option().querySelector('[data-unified-triple]')?.textContent).toBe('Grok');
     next.rerender(picker([]));
     expect(title()).toContain('Codex');
     next.rerender(picker([grok]));
@@ -1122,7 +1123,8 @@ describe('host-routed plugin engine trigger', () => {
     await act(async () => { pick(); });
     expect(title('carbon')).toContain('Pi');
     await act(async () => { pick(); });
-    expect(title('carbon')).toContain('Google Gemini');
+    expect(title('carbon')).toContain('Antigravity');
+    expect(option('carbon').querySelector('[data-unified-triple]')?.textContent).toBe('Antigravity');
     expect(title('neon')).toContain('Pi');
     await act(async () => { fireEvent.keyDown(flyout.querySelector('[role="slider"]')!, { key: 'Home' }); });
     await act(async () => { fireEvent.click(within(flyout).getByTitle('Add favorite')); });
@@ -1164,6 +1166,24 @@ describe('host-routed plugin engine trigger', () => {
     renderTrigger(agy, 'removed-provider', 'neon', [custom]);
     const trigger = screen.getByRole('button', { name: 'Select model. Current: Antigravity · Model details unavailable' });
     expect(trigger.textContent).not.toMatch(/Google Gemini|Orchid API|removed-provider/);
+  });
+
+  it.each([undefined, 'low'] as const)('keeps the active custom Antigravity route and effort %s on row selection', async effort => {
+    const selection = { providerId: pluginEngineHostRoutedProviderId(agy.key, custom.id), modelId: 'neon', ...(effort ? { effort } : {}) };
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    render(<ModelSelector purpose="chat" modelId="neon" effort="" vendorKey="pi" remoteAgent={undefined}
+      onModelChange={onModelChange} onEffortChange={vi.fn()} providersOverride={[custom]}
+      pluginEngines={{ engines: [agy], active: selection, onSelect }}
+    />);
+    fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Orchid API' }));
+    const model = await screen.findByRole('option', { name: /Gemini Neon/ });
+    expect(model.querySelector('[data-unified-triple]')?.textContent).toBe('Antigravity');
+    fireEvent.click(model);
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith(expect.objectContaining(selection)));
+    expect(onSelect.mock.calls[0]?.[0].effort).toBe(effort);
+    expect(onModelChange).not.toHaveBeenCalled();
   });
 
   it('keeps the direct Google Gemini subscription separate from the custom Antigravity source', () => {
@@ -1394,6 +1414,7 @@ describe('host-routed plugin engine trigger', () => {
     expect(listModelFavorites()).toEqual([expect.objectContaining({
       providerId: routedProviderId, modelId: grokId, agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, effort: 'high',
     })]);
+    expect(within(option).getByRole('button', { name: 'Remove favorite' })).toBeTruthy();
     cleanup();
     render(<Picker active={false} />);
     showFavorites();

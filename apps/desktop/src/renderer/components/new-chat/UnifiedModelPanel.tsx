@@ -22,6 +22,7 @@ import {
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
 import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
+import { pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import {
   type PluginEngineEffort,
   isPluginEngineEffort,
@@ -117,7 +118,12 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { PickerSubTabs, type PickerSubTab } from './PickerSubTabs';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
-import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
+import {
+  EffortQuickMenu,
+  EffortQuickMenuPopover,
+  codexEffortDescription,
+  hasCodexSubagentEffortDistinction,
+} from './EffortQuickMenu';
 import { useEffortQuickMenuState, type EffortScrubOutcome } from './useEffortScrubGesture';
 import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
@@ -2526,6 +2532,7 @@ function UnifiedModelPanelContent({
     const plugin = pluginRowChoice(row.entry, config, !!starredFavorite || recentRow);
     const pluginFavorite = plugin?.favorite;
     const pluginEffort = plugin?.effort && configurationEnabled === true ? pluginEngineEffortLabel(plugin.effort) : null;
+    const pluginLabel = plugin && pluginEngineHarnessName(plugin.option.engine);
     return (
       <UnifiedModelRow
         key={key}
@@ -2535,13 +2542,11 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={config}
-        {...(plugin ? {
-          pluginTitle: [plugin.option.engine.name, pluginEffort].filter(Boolean).join(' · '),
-          pluginMark: <>
-            <PluginEngineIcon iconDataUrl={plugin.option.engine.iconDataUrl} size={12} />
-            {pluginEffort && <span className="truncate">{pluginEffort}</span>}
-          </>,
-        } : {})}
+        pluginLabel={pluginEffort ? [pluginLabel, pluginEffort].join(' · ') : pluginLabel}
+        pluginMark={plugin && <>
+          <PluginEngineIcon iconDataUrl={pluginEngineHarnessIconDataUrl(plugin.option.engine)} size={12} />
+          <span className="truncate">{pluginLabel}</span>
+        </>}
         sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
         sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
@@ -2563,7 +2568,9 @@ function UnifiedModelPanelContent({
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
         onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
-        onSelect={plugin ? () => plugin.option.onSelect() : () => selectRow(row.anchor, config, starredFavorite, row.entry)}
+        onSelect={() => plugin
+          ? plugin.option.onSelect(plugin.option.live ? pluginEngines?.active?.effort ?? null : plugin.effort)
+          : selectRow(row.anchor, config, starredFavorite, row.entry)}
         {...(configurationEnabled === true && !recentRow && !plugin ? {
           onQuickConfig: toggleQuickMenu,
           quickConfigOpen: quickMenu.isOpen(row.anchor),
@@ -3314,6 +3321,11 @@ function UnifiedModelPanelContent({
               effort={config.effort}
               recommended={config.capability?.defaultEffort ?? null}
               labelOf={(effort) => effortLabelOf(config.agent, effort)}
+              descriptionOf={
+                hasCodexSubagentEffortDistinction(config.agent, config.efforts)
+                  ? (effort) => codexEffortDescription(t, config.agent, config.efforts, effort)
+                  : undefined
+              }
               onEffortChange={(effort) => applyEffort(target.anchor, target.entry, config, effort)}
               speed={config.fastCapable
                 ? {

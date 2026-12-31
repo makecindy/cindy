@@ -973,14 +973,14 @@ describe('Provider device roster reads', () => {
     await act(async () => { await context.openLink('host'); });
     expect(client.openLink).toHaveBeenCalledWith('host', expect.objectContaining({
       capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
-    }));
+    }), undefined, { beforeDispatch: expect.any(Function) });
     expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(true);
 
     const scoped = sharedTaskHostPeer('worker-activity', 'host');
     await act(async () => { await context.openLink(scoped); });
     expect(client.openLink).toHaveBeenCalledWith(scoped, expect.objectContaining({
       capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
-    }));
+    }), undefined, { beforeDispatch: expect.any(Function) });
 
     await act(async () => client.frame({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile',
       payload: { reason: 'shutdown' } } as Parameters<typeof client.frame>[0]));
@@ -1018,12 +1018,12 @@ describe('Provider device roster reads', () => {
       await act(async () => { await context.openLink('controlled'); });
       expect(client.openLink).toHaveBeenCalledWith('controlled', expect.objectContaining({
         capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
-      }));
+      }), undefined, { beforeDispatch: expect.any(Function) });
       const scoped = sharedTaskHostPeer('catalog', 'controlled');
       await act(async () => { await context.openLink(scoped); });
       expect(client.openLink).toHaveBeenCalledWith(scoped, expect.objectContaining({
         capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
-      }));
+      }), undefined, { beforeDispatch: expect.any(Function) });
       let name = 'First';
       let groupRead = Promise.resolve();
       client.invoke.mockImplementation(async (_id, { channel }) => {
@@ -3300,10 +3300,39 @@ describe('Provider shared-task relay compatibility', () => {
       client.crossAccountStatusChanged('connecting');
       client.crossAccountStatusChanged('online');
     });
-    expect(client.openLink).toHaveBeenCalledExactlyOnceWith(shared, expect.any(Object));
+    expect(client.openLink).toHaveBeenCalledExactlyOnceWith(shared, expect.any(Object), undefined, { beforeDispatch: expect.any(Function) });
     expect(scopedContext.status).toBe('online');
     expect(scopedContext.connectionEpoch).toBeGreaterThan(epoch);
     await act(async () => expect(await context.invoke(shared, historyChannel)).toBe('history page'));
+  });
+
+  it.each(['stays', 'leaves', 'is removed'] as const)('probes a stalled shared task only while the guest still takes part (guest %s)', async change => {
+    vi.useFakeTimers();
+    const client = transport.clients[0]!;
+    const shared = sharedTaskHostPeer('stalled-task', 'host');
+    client.openLink.mockResolvedValue(accepted(supported));
+    let answer!: (value: never) => void;
+    auth.apiFetch.mockImplementation(async (path: unknown) => String(path).includes('stalled-task')
+      ? new Promise<never>(resolve => { answer = resolve; }) : { devices: [] });
+    try {
+      await act(async () => {
+        for (let i = 0; i < 3; i++) settleDeviceSend(shared, acquireDeviceSendSlot(shared), 'timeout');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      for (let i = 0; i < 120 && !answer; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(answer).toBeTypeOf('function');
+      expect(client.openLink).not.toHaveBeenCalled();
+      await act(async () => {
+        if (change === 'leaves') context.closeLink(shared);
+        if (change === 'is removed') client.frame({ v: 1, kind: 'link-close', src: shared, payload: { reason: 'revoked' } } as never);
+        answer({ sharedTaskId: 'stalled-task', sessionId: 'session', status: 'active', title: 'Shared', ownerAccountId: 'owner', hostDeviceId: 'host', revision: 1, guests: [] } as never);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(client.openLink).toHaveBeenCalledTimes(change === 'stays' ? 1 : 0);
+    } finally {
+      await act(async () => { resetDeviceResponsivenessTracking(); revokedDevicesStore.clearAll(); });
+      vi.useRealTimers();
+    }
   });
 
   it('retains a shared catalog refresh across primary disconnection and records its own epoch', async () => {
@@ -3372,7 +3401,7 @@ describe('Provider shared-task relay compatibility', () => {
       client.crossAccountStatusChanged('online');
     });
     expect(context.presenceVersion).toBeGreaterThan(beforeReconnect);
-    expect(client.openLink).toHaveBeenCalledExactlyOnceWith(shared, expect.any(Object));
+    expect(client.openLink).toHaveBeenCalledExactlyOnceWith(shared, expect.any(Object), undefined, { beforeDispatch: expect.any(Function) });
     expect(context.getPresenceAvailability('disabled-host')).toBe(false);
     await act(async () => recovering.resolve(accepted(supported)));
     await act(async () => {

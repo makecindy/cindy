@@ -6,27 +6,15 @@ import { createSlackHookStore, type SlackHookStore } from '../../desktop/src/mai
 import { fetchOfficialGroupImage } from '../../desktop/src/main/hook-control/groupImageBridge.js';
 import { projectOfficialTelegramStatus } from '../../desktop/src/main/hook-control/officialTelegramStatus.js';
 import { resolveOfficialOwnerDisplayName } from '../../desktop/src/main/hook-control/providerRouting.js';
-import { retiredAliasPairs } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
-import {
-  commitHostSharedProjectPrefs, hasHostSharedAbsorbChanges, hasPendingHostSharedSourceProofs,
-  hasSharedChannelProjectionChanges, needsHostSharedAdoption, projectHostSharedOntoChannel,
-  settleHostSharedProjectPrefs, type HostSharedSettleSnapshot,
-} from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import { createHookTransport, type HookIdentityRejection } from '../../desktop/src/main/hook-control/transport.js';
-import { createWorkspacePrefsMirror } from '../../desktop/src/main/hook-control/workspacePrefsMirror.js';
-import {
-  applyIncomingServerWorkspacePrefs, clearWorkspacePrefsFor, getHostWorkspacePrefsStore, listWorkspacePrefs,
-  markWorkspacePrefsMigrated, moveWorkspacePrefsToRenamed,
-} from '../../desktop/src/main/hook-control/workspacePrefsStore.js';
-import {
-  clearWorkspaceProviderSourcesFor, getHostWorkspaceProviderSourceStore, moveWorkspaceProviderSourcesToRenamed,
-} from '../../desktop/src/main/hook-control/workspaceProviderSourceStore.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import type { SlackHookView, TelegramHookView } from '../../desktop/src/shared/hookControlIpc.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
+import { adoptPreviousOfficialAccount } from './official-account-identity.js';
 import { createHostOfficialFeishuControl } from './official-feishu-control.js';
 import { createHostOfficialDiscordControl } from './official-discord-control.js';
+import { createOfficialPrefsSync } from './official-prefs-sync.js';
 import {
   HOST_PREVIEW_OFFICIAL_SETTINGS_FILE, OFFICIAL_SETTINGS_FILE, prepareOfficialSettingsFile, verifyOfficialSettingsFile,
   type ImWriterAdmission,
@@ -38,11 +26,15 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   ownerRoot: string;
   settingsFile?: string;
   admission?: ImWriterAdmission;
+  getSlackUrl?(): string;
+  getXUrl?(): string;
+  openAuthorization?(provider: 'slack' | 'x', url: string): void;
   getFeishuUrl?(): string;
   getDiscordUrl?(): string;
   getWecomUrl?(): string;
   getDingtalkUrl?(): string;
   accountFingerprint: string;
+  previousAccountFingerprint?: string;
   isCurrent(): boolean;
   assertWritable(): void;
   onStatusChanged?(view: SlackHookView): void;
@@ -61,6 +53,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   const logger = createLogger('host:official-telegram');
   const feishuLogger = createLogger('host:official-feishu');
   const discordLogger = createLogger('host:official-discord');
+  const xLogger = createLogger('host:official-x');
   const wecomLogger = createLogger('host:official-wecom');
   const dingtalkLogger = createLogger('host:official-dingtalk');
   const log = {
@@ -78,7 +71,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   let closing: Promise<void> | null = null;
   let startWanted = false;
   let closed = false;
-  const activeSharedSyncs = new Set<Promise<void>>();
   const assertConnectionCurrent = () => {
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Official IM connection is closed');
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
@@ -101,10 +93,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   let identityRejection: HookIdentityRejection | null = null;
   let bindingCommandRunning = false;
   let attempt: { started: boolean; id: string | null; replacement: boolean } | null = null;
-  let prefsGeneration = 0;
-  let settleEpoch = 0;
-  let settleInFlight = 0;
-  let settleQueue: Promise<void> = Promise.resolve();
+  let startEpoch = 0;
   const observers = new Set<() => void>();
   const notifyObservers = () => {
     for (const notify of observers) notify();
@@ -126,13 +115,30 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     notifyObservers();
     return false;
   };
+  function adoptPreviousAccount(assertCurrent: () => void) {
+    const { previousAccountFingerprint: from, accountFingerprint: to, ownerRoot } = ports;
+    if (!from || from === to) return;
+    try {
+      const adopted = adoptPreviousOfficialAccount({ ownerRoot, settingsFile, from, to, assertCurrent });
+      if (adopted.settings || adopted.conversations || adopted.requests) logger.info('Adopted the previous official IM account records', adopted);
+    } catch (error) {
+      logger.warn('Official IM stays off until the previous account records can be adopted', {
+        code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
+      });
+      throw error;
+    }
+  }
+  const prefs = createOfficialPrefsSync({
+    store: () => store, manager: () => manager, isListening: () => listening && ports.isCurrent(),
+    assertAdmitted, assertCurrent, warn: log.warn,
+  });
   let feishu: ReturnType<typeof createHostOfficialFeishuControl> | undefined;
   let discord: ReturnType<typeof createHostOfficialDiscordControl> | undefined;
   function initializeRuntime() {
     store = createSlackHookStore({
       filePath: settingsFile,
       ...(sharedSettings && { assertWritable: assertAdmitted }),
-      defaultUrl: unavailable,
+      defaultUrl: ports.getSlackUrl ?? unavailable,
       getAccountFingerprint: () => ports.accountFingerprint,
       log,
     });
@@ -143,7 +149,9 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       store,
       log,
       resolveTelegramDispatcher: (url, options) => hostOutbound.resolveOutboundDispatcher(url, options),
-      getXUrl: unavailable,
+      getXUrl: ports.getXUrl ?? unavailable,
+      openExternalUrl: url => ports.openAuthorization?.('slack', url),
+      openXUrl: url => ports.openAuthorization?.('x', url),
       getFeishuUrl: ports.getFeishuUrl ?? unavailable,
       explicitFeishuBinding: true,
       getDiscordUrl: ports.getDiscordUrl ?? unavailable,
@@ -173,7 +181,9 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           : createHookTransport(guarded, { resolveOutboundAgent: createHostWebSocketAgent });
       },
       onProviderIdentityRejected(provider, failure) {
-        if (provider === 'discord') {
+        if (provider === 'x') {
+          xLogger.warn('Official X device identity rejected', failure);
+        } else if (provider === 'discord') {
           discord?.rejectIdentity(failure);
         } else if (provider === 'wecom') {
           wecomLogger.warn('Official WeCom device identity rejected', failure);
@@ -187,41 +197,9 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           logger.warn('Official Telegram device identity rejected', failure);
         }
       },
-      onHookReadyForPrefsMirror(provider) {
-        if (provider === telegram) {
-          const epoch = settleEpoch;
-          queueMicrotask(() => {
-            if (epoch !== settleEpoch) return;
-            const binding = liveBindingKey();
-            if (binding) void mirrorAfterPendingRecovery(binding, epoch);
-          });
-        }
-      },
-      notifyProviderPrefs(view) {
-        if (view.provider !== telegram || !view.bound) return;
-        const epoch = settleEpoch;
-        const binding = liveBindingKey();
-        if (!binding) return;
-        prefsGeneration += 1;
-        void enqueueSettle(binding, async check => {
-          const prefsSnap = getHostWorkspacePrefsStore().inspect();
-          const sourceSnap = getHostWorkspaceProviderSourceStore().inspect();
-          if (prefsSnap.status !== 'ready' || sourceSnap.status !== 'ready') return { ok: false, shouldMirror: false };
-          if (hasPendingHostSharedSourceProofs(prefsSnap.value, sourceSnap.value)) {
-            await commitHostSharedProjectPrefs(null, { assertWritable: check, assertCurrent: check });
-            check();
-          }
-          const before = listWorkspacePrefs(telegram);
-          applyIncomingServerWorkspacePrefs(telegram, view.prefs);
-          const after = listWorkspacePrefs(telegram);
-          markWorkspacePrefsMigrated(telegram);
-          return runSettle(check, { before, after, server: view.prefs });
-        }, epoch).then(outcome => {
-          if (outcome.ok && outcome.shouldMirror && epoch === settleEpoch && liveBindingKey() === binding) {
-            void mirrorPrefs(telegram);
-          }
-        });
-      },
+      onHookReadyForPrefsMirror: provider => prefs.ready(provider),
+      notifyPrefs: view => { if (view.bound) prefs.received('slack', view.prefs); },
+      notifyProviderPrefs: view => { if (view.bound) prefs.received(view.provider, view.prefs); },
       notifyStatus({ telegram: view, discord: discordView }) {
         feishu?.notify();
         discord?.notify(discordView);
@@ -275,167 +253,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   }
   if (settingsReady) initializeRuntime();
   const snapshot = () => manager.snapshot().telegram;
-
-  function liveBindingKey(): string | null {
-    if (!listening || !ports.isCurrent() || !manager.providerBindingIsCurrent(telegram)) return null;
-    try { assertAdmitted(); } catch { return null; }
-    const binding = snapshot().binding;
-    return binding?.state === 'confirmed' && binding.bindingId ? binding.bindingId : null;
-  }
-
-  function reconcileProjectNames(releasedNames: readonly string[]): boolean {
-    const config = store.get();
-    const renames = retiredAliasPairs(config.workspaces, config.retiredWorkspaces ?? {});
-    clearWorkspaceProviderSourcesFor(releasedNames);
-    const cleared = clearWorkspacePrefsFor(releasedNames);
-    moveWorkspaceProviderSourcesToRenamed(renames);
-    const moved = moveWorkspacePrefsToRenamed(renames);
-    return cleared.includes(telegram) || moved.includes(telegram);
-  }
-
-  function enqueueSettle(
-    binding: string,
-    task: (check: () => void) => Promise<{ ok: boolean; shouldMirror: boolean }>,
-    expectedEpoch = settleEpoch,
-  ): Promise<{ ok: boolean; shouldMirror: boolean }> {
-    const epoch = expectedEpoch;
-    const check = () => {
-      assertCurrent();
-      if (epoch !== settleEpoch || liveBindingKey() !== binding) {
-        throwIpcError('PRECONDITION_FAILED', 'Official Telegram binding is no longer current');
-      }
-    };
-    try {
-      check();
-    } catch {
-      log.warn();
-      return Promise.resolve({ ok: false, shouldMirror: false });
-    }
-    settleInFlight += 1;
-    const next = settleQueue.then(async () => {
-      try {
-        check();
-        return await task(check);
-      } catch {
-        log.warn();
-        return { ok: false, shouldMirror: false };
-      } finally {
-        settleInFlight -= 1;
-      }
-    });
-    settleQueue = next.then(() => undefined);
-    return next;
-  }
-
-  async function runSettle(
-    check: () => void,
-    snapshot: HostSharedSettleSnapshot | null,
-  ): Promise<{ ok: boolean; shouldMirror: boolean }> {
-    check();
-    const prefsStore = getHostWorkspacePrefsStore();
-    const sourceStore = getHostWorkspaceProviderSourceStore();
-    const prefsSnap = prefsStore.inspect();
-    const sourceSnap = sourceStore.inspect();
-    if (prefsSnap.status !== 'ready' || sourceSnap.status !== 'ready') {
-      return { ok: false, shouldMirror: false };
-    }
-    const alreadyAdoptedAtEntry = prefsSnap.value.sharedAdopted?.[telegram] === true;
-    const commitOpts = { assertWritable: check, assertCurrent: check };
-    if (hasPendingHostSharedSourceProofs(prefsSnap.value, sourceSnap.value)) {
-      await commitHostSharedProjectPrefs(null, commitOpts);
-      check();
-    }
-    const renamed = reconcileProjectNames([]);
-    const settled = await settleHostSharedProjectPrefs(
-      telegram,
-      alreadyAdoptedAtEntry ? snapshot : null,
-      commitOpts,
-    );
-    check();
-    let projected = false;
-    const after = prefsStore.inspect();
-    if (
-      settled.adoptedReady &&
-      after.status === 'ready' &&
-      after.value.sharedAdopted?.[telegram] === true &&
-      hasSharedChannelProjectionChanges(after.value, telegram, [null])
-    ) {
-      projected = await projectHostSharedOntoChannel(telegram, [null], {
-        requireAdopted: true,
-        assertWritable: check,
-        assertCurrent: check,
-      });
-      check();
-    }
-    return { ok: true, shouldMirror: renamed || projected };
-  }
-
-  async function mirrorAfterPendingRecovery(binding: string, epoch: number): Promise<void> {
-    if (epoch !== settleEpoch || liveBindingKey() !== binding) return;
-    const outcome = await enqueueSettle(binding, async check => {
-      const prefsSnap = getHostWorkspacePrefsStore().inspect();
-      const sourceSnap = getHostWorkspaceProviderSourceStore().inspect();
-      if (prefsSnap.status !== 'ready' || sourceSnap.status !== 'ready') {
-        return { ok: false, shouldMirror: false };
-      }
-      if (
-        !needsHostSharedAdoption(prefsSnap.value) &&
-        !hasPendingHostSharedSourceProofs(prefsSnap.value, sourceSnap.value)
-      ) {
-        return { ok: true, shouldMirror: false };
-      }
-      return runSettle(check, null);
-    }, epoch);
-    if (!outcome.ok || epoch !== settleEpoch) return;
-    try {
-      assertCurrent();
-      if (epoch === settleEpoch && liveBindingKey() === binding) void mirrorPrefs(telegram);
-    } catch { log.warn(); }
-  }
-
-  function settlePrefs(snapshot: HostSharedSettleSnapshot | null, binding: string | null, epoch = settleEpoch): void {
-    if (!binding || epoch !== settleEpoch) return;
-    if (settleInFlight === 0) {
-      try {
-        assertCurrent();
-        if (liveBindingKey() !== binding) return;
-        const prefsSnap = getHostWorkspacePrefsStore().inspect();
-        const sourceSnap = getHostWorkspaceProviderSourceStore().inspect();
-        const config = store.get();
-        if (
-          prefsSnap.status === 'ready' &&
-          sourceSnap.status === 'ready' &&
-          prefsSnap.value.sharedAdopted?.[telegram] === true &&
-          !needsHostSharedAdoption(prefsSnap.value) &&
-          !hasPendingHostSharedSourceProofs(prefsSnap.value, sourceSnap.value) &&
-          retiredAliasPairs(config.workspaces, config.retiredWorkspaces ?? {}).length === 0 &&
-          (!snapshot || !hasHostSharedAbsorbChanges(prefsSnap.value, telegram, snapshot)) &&
-          !hasSharedChannelProjectionChanges(prefsSnap.value, telegram, [null])
-        ) {
-          return;
-        }
-      } catch {
-        log.warn();
-        return;
-      }
-    }
-    void enqueueSettle(binding, check => runSettle(check, snapshot), epoch).then(outcome => {
-      if (outcome.ok && outcome.shouldMirror && epoch === settleEpoch && liveBindingKey() === binding) {
-        void mirrorPrefs(telegram);
-      }
-    });
-  }
-
-  const mirrorPrefs = createWorkspacePrefsMirror({
-    getLiveBindingKey: liveBindingKey,
-    isMirrorTargetCurrent: (_channel, teamId) => teamId === null,
-    getRemoteSnapshotGeneration: () => prefsGeneration,
-    getRemotePrefs: () => manager.getProviderWorkspacePrefs(telegram),
-    setRemotePrefs: (_channel, workspace, patch) => manager.setProviderWorkspacePrefs(telegram, workspace, patch),
-    onLocalPrefsChanged: (_channel, snapshot) =>
-      settlePrefs({ ...snapshot, after: listWorkspacePrefs(telegram) }, liveBindingKey(), settleEpoch),
-    onError: () => log.warn(),
-  });
 
   async function waitForBinding(signal: AbortSignal, ready: (view: TelegramHookView) => boolean) {
     return new Promise<TelegramHookView>((resolve, reject) => {
@@ -559,10 +376,10 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   function stopIngressState() {
     startWanted = false;
     listening = false;
-    settleEpoch += 1;
+    startEpoch += 1;
     try { feishu?.stop(); } catch { log.warn(); }
     try { discord?.stop(); } catch { log.warn(); }
-    mirrorPrefs.invalidateOwnerBoundary();
+    prefs.stop();
     attempt = null;
     notifyObservers();
   }
@@ -626,36 +443,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       return discord!.control(action, value);
     },
     status: () => (runtimeReady && !closed ? projectOfficialTelegramStatus(snapshot()) : UNPREPARED_STATUS),
-    async syncSharedPrefs(assertRequest?: () => void) {
-      const epoch = settleEpoch;
-      let binding: string | null = null;
-      const check = () => {
-        assertCurrent();
-        assertRequest?.();
-        if (epoch !== settleEpoch || (binding !== null && liveBindingKey() !== binding)) {
-          throwIpcError('PRECONDITION_FAILED', 'Official Telegram binding is no longer current');
-        }
-      };
-      check();
-      binding = liveBindingKey();
-      if (!binding) return;
-      const op = projectHostSharedOntoChannel(telegram, [null], {
-        requireAdopted: true,
-        assertWritable: check,
-        assertCurrent: check,
-      });
-      const tracked = op.then(() => undefined, () => undefined);
-      activeSharedSyncs.add(tracked);
-      let projected: boolean;
-      try {
-        projected = await op;
-      } finally {
-        activeSharedSyncs.delete(tracked);
-      }
-      if (!projected) return;
-      check();
-      if (epoch === settleEpoch && liveBindingKey() === binding) void mirrorPrefs(telegram);
-    },
+    syncSharedPrefs: (assertRequest?: () => void) => prefs.syncShared(assertRequest),
     officialSettings() {
       assertCurrent();
       return { store, manager, assertCurrent };
@@ -669,9 +457,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       options?: { notify?: boolean },
     ) {
       assertCurrent();
-      try {
-        if (reconcileProjectNames(releasedNames) && liveBindingKey()) void mirrorPrefs(telegram);
-      } catch { log.warn(); }
+      prefs.projectsChanged(releasedNames);
       if (mappingChanged && options?.notify !== false) manager.refreshHello();
     },
     async readGroupImage(lane: { provider: string }, downloadToken: string) {
@@ -700,27 +486,30 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         return;
       }
       if (!admission) return;
-      const epoch = settleEpoch;
+      const epoch = startEpoch;
       if (preparing && preparingEpoch === epoch) return;
       const previousPreparation = preparing;
       const startupAdmission = { assertCurrent: () => {
         assertAdmitted();
-        if (!startWanted || epoch !== settleEpoch) {
+        if (!startWanted || epoch !== startEpoch) {
           throwIpcError('PRECONDITION_FAILED', 'Official IM connection is paused');
         }
       } };
       const runPreparation = (previousPreparation ?? Promise.resolve()).then(async () => {
-        if (closed || !startWanted || epoch !== settleEpoch || settingsReady) return;
+        if (closed || !startWanted || epoch !== startEpoch || settingsReady) return;
         const file = ports.settingsFile
           ? await verifyOfficialSettingsFile(ports.settingsFile, startupAdmission).then(safe => (safe ? ports.settingsFile : null))
           : await prepareOfficialSettingsFile(ports.ownerRoot, startupAdmission, logger);
-        if (closed || !startWanted || epoch !== settleEpoch) return;
+        if (closed || !startWanted || epoch !== startEpoch) return;
         if (file !== settingsFile) {
           logger.warn('Official IM settings file was refused');
           return;
         }
         startupAdmission.assertCurrent();
-        if (!runtimeReady) initializeRuntime();
+        if (!runtimeReady) {
+          adoptPreviousAccount(startupAdmission.assertCurrent);
+          initializeRuntime();
+        }
         settingsReady = true;
         activate();
       }).catch(() => log.warn()).finally(() => {
@@ -738,14 +527,13 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       stopIngressState();
       const pendingPause = activePause;
       const pendingPrep = preparing;
-      const pendingSettle = settleQueue;
-      const pendingSyncs = [...activeSharedSyncs];
+      const pendingPrefs = prefs.pending();
       const deactivate = runtimeReady ? manager.deactivateAccount() : Promise.resolve();
       const drain = (async () => {
         try {
           await deactivate;
         } finally {
-          await Promise.allSettled([pendingPause, pendingPrep, pendingSettle, ...pendingSyncs]);
+          await Promise.allSettled([pendingPause, pendingPrep, ...pendingPrefs]);
         }
       })();
       const settledPause = drain.then(() => undefined, () => undefined);
@@ -761,14 +549,12 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       stopIngressState();
       const pendingPause = activePause;
       const pendingPrep = preparing;
-      const pendingSettle = settleQueue;
-      const pendingSyncs = [...activeSharedSyncs];
+      const pendingPrefs = prefs.pending();
       if (runtimeReady) manager.dispose();
       closing = Promise.allSettled([
         pendingPause,
         pendingPrep,
-        pendingSettle,
-        ...pendingSyncs,
+        ...pendingPrefs,
       ]).then(() => undefined);
       return closing;
     },

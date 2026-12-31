@@ -63,11 +63,14 @@ describe('主 BrowserWindow 后台节流', () => {
       hostClientMode: false,
       persistedTheme: undefined,
       serviceSetupAvailable: false,
+      hostSwitchOffered: false,
       mcpAppRetentionV2Enabled,
       MCP_APP_RETENTION_V2_ARGUMENT,
+      networkFileKeyArguments: () => ['--network-key'],
       LOCKED_SECURE_WEB_PREFERENCES: {},
     }) as { preload: string; additionalArguments: string[] };
     expect(preferences.preload).toBe(join(__dirname, 'preload.js'));
+    expect(preferences.additionalArguments).toContain('--network-key');
     expect(preferences.additionalArguments.filter(arg => arg === MCP_APP_RETENTION_V2_ARGUMENT))
       .toEqual(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []);
   });

@@ -2,6 +2,7 @@ import { closeSync, lstatSync, openSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import { isBootIdentity } from '../../../desktop/src/main/profileHandoverRecoveryCore.js';
 import type { RebootWitnessStore } from './retirement-coordinator.js';
 
 export function openRebootWitness(target: string): RebootWitnessStore & { close(): void } {
@@ -27,7 +28,7 @@ export function openRebootWitness(target: string): RebootWitnessStore & { close(
         checkIdentity();
         const row = db.prepare('SELECT scope,machine,boot,fingerprint FROM reboot WHERE id=1').get();
         if (!row) return null;
-        if (typeof row.scope !== 'string' || typeof row.machine !== 'string' || typeof row.boot !== 'string' || !row.boot ||
+        if (typeof row.scope !== 'string' || typeof row.machine !== 'string' || !isBootIdentity(row.boot) ||
             typeof row.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(row.fingerprint))
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         return { scope: row.scope, machine: row.machine, boot: row.boot, fingerprint: row.fingerprint };

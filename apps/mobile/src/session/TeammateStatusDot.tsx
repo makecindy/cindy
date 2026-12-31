@@ -6,7 +6,13 @@ import {
   type TeammateStatus,
 } from '@cindy/maker-shared/teammate-status';
 import { Text } from '@/components/AppText';
-import { useTheme, radius, teammateAvatarBadgeText } from '@/theme';
+import {
+  useTheme,
+  radius,
+  teammateAvatarBadgeText,
+  teammateAvatarBadgeOverflowText,
+  teammateAvatarBadgePlusText,
+} from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { resolveSidebarActiveFill } from './HomeActiveSelectionContext';
 
@@ -62,7 +68,15 @@ export function TeammateStatusDot({
       ...(mentioned ? [t('groupChat.thread.mentioned')] : []),
     ].filter(Boolean).join(' · ');
     const singleDigit = formattedCount.length === 1;
-    const outerHeight = 12 + 2 * TEAMMATE_AVATAR.badgeBorder;
+    const overflow = formattedCount.length >= 3;
+    const hasTrailingPlus = formattedCount.endsWith('+');
+    const countDigits = hasTrailingPlus ? formattedCount.slice(0, -1) : formattedCount;
+    const outerHeight = TEAMMATE_AVATAR.badgeOuterHeight;
+    const innerPadding = singleDigit
+      ? 0
+      : overflow
+        ? TEAMMATE_AVATAR.badgePaddingOverflow
+        : TEAMMATE_AVATAR.badgePaddingDouble;
     return (
       <GroupBadge
         testID={mentioned ? 'teammate.unreadCount.mentioned' : 'teammate.unreadCount'}
@@ -70,21 +84,25 @@ export function TeammateStatusDot({
         cutout={resolvedCutout}
         mentioned={mentioned}
         size={outerHeight}
-        offset={-1.5}
+        offset={TEAMMATE_AVATAR.badgeOuterOffset}
         wide={!singleDigit}
+        innerPaddingHorizontal={innerPadding}
       >
         <Text
           numberOfLines={1}
           allowFontScaling={false}
           style={{
-            ...teammateAvatarBadgeText,
+            ...(overflow ? teammateAvatarBadgeOverflowText : teammateAvatarBadgeText),
             fontVariant: ['tabular-nums'],
             color: colors.betaChannelBadgeForeground,
             textAlign: 'center',
             includeFontPadding: false,
           }}
         >
-          {formattedCount}
+          {countDigits}
+          {hasTrailingPlus ? (
+            <Text allowFontScaling={false} style={teammateAvatarBadgePlusText}>+</Text>
+          ) : null}
         </Text>
       </GroupBadge>
     );
@@ -122,7 +140,7 @@ export function TeammateStatusDot({
   </View>;
 }
 
-function GroupBadge({ testID, label, cutout, mentioned, size, offset, wide, children }: {
+function GroupBadge({ testID, label, cutout, mentioned, size, offset, wide, innerPaddingHorizontal = 0, children }: {
   testID: string;
   label: string;
   cutout: string;
@@ -130,6 +148,7 @@ function GroupBadge({ testID, label, cutout, mentioned, size, offset, wide, chil
   size: number;
   offset: number;
   wide?: boolean;
+  innerPaddingHorizontal?: number;
   children?: React.ReactNode;
 }) {
   const { colors, mode } = useTheme();
@@ -146,7 +165,7 @@ function GroupBadge({ testID, label, cutout, mentioned, size, offset, wide, chil
         width: wide ? undefined : size,
         minWidth: size,
         height: size,
-        paddingHorizontal: wide ? 3.5 + TEAMMATE_AVATAR.badgeBorder : 0,
+        paddingHorizontal: wide ? innerPaddingHorizontal + TEAMMATE_AVATAR.badgeBorder : 0,
         borderRadius: radius.pill,
         alignItems: 'center',
         justifyContent: 'center',
