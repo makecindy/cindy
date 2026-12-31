@@ -32,6 +32,16 @@ export async function getCurrentHead(repoRoot: string): Promise<string> {
   return sha.trim();
 }
 
+export async function commitExists(repoRoot: string, ref: string): Promise<boolean> {
+  const git = simpleGit(repoRoot, { allowEnvironment: ['GIT_NO_LAZY_FETCH'] });
+  try {
+    await git.raw(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function getDiff(repoRoot: string, fromRef: string, toRef = 'HEAD'): Promise<DiffResult> {
   const git = simpleGit(repoRoot);
   const output = await git.diff(['--numstat', '-z', '--find-renames', `${fromRef}..${toRef}`, '--']);
