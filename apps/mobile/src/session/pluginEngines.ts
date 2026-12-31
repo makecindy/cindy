@@ -1260,10 +1260,12 @@ export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
       }
     }
     for (const [key, entry] of controlledCache) {
-      if (entry.supported === true || entry.settledUnavailable === true) continue;
       try {
         const pair = JSON.parse(key) as unknown;
-        if (Array.isArray(pair) && typeof pair[0] === 'string') affectedDeviceIds.add(pair[0]);
+        if (!Array.isArray(pair) || typeof pair[0] !== 'string' || typeof pair[1] !== 'string') continue;
+        const settled = entry.supported === true || entry.settledUnavailable === true;
+        if (settled && !isControlledPluginEngineCacheStale(pair[0], pair[1])) continue;
+        affectedDeviceIds.add(pair[0]);
       } catch {
       }
     }

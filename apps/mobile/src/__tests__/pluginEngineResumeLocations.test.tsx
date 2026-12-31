@@ -428,6 +428,40 @@ describe('relay reconnect while a backoff retry is pending', () => {
     version.unmount();
   });
 
+  it('wakes a stale successful catalogue after its retry bookkeeping is evicted', async () => {
+    const host = 'evicted-stale-host';
+    const engine = {
+      key: '_ns__local__dsh-acp:dsh',
+      providerId: 'acp-plugin:_ns__local__dsh-acp:dsh',
+      ghostId: '_ns__local__dsh-acp',
+      harnessId: 'dsh',
+      name: 'DeepSeek Harness',
+      iconDataUrl: 'data:image/png;base64,AAAA',
+      availability: { state: 'available', version: '0.2.2' },
+      models: [{ id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high', 'max'], defaultEffort: 'high' }],
+      permissionModes: [{ id: 'default', displayName: 'Default' }],
+      defaultPermissionMode: 'default',
+      remoteUse: { supported: true, enabled: true },
+    };
+    const seed = vi.fn(async () => [engine]);
+    await loadControlledPluginEngines(host, 'studio', seed as unknown as RemoteInvoke, { force: true });
+    invalidateControlledPluginEnginesCache(host, 'studio');
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines(host, 'studio', failing, { force: true });
+    for (let index = 0; index < 260; index += 1) {
+      await loadControlledPluginEngines(`evict-stale-other-${index}`, 'studio', failing, { force: true });
+    }
+    const version = renderHook(() => useControlledPluginEngineInvalidationVersion(host));
+    const before = version.result.current;
+    await act(async () => {
+      resetControlledPluginEnginesBackoff();
+    });
+    expect(version.result.current).toBeGreaterThan(before);
+    version.unmount();
+  });
+
   it('wakes the affected readers when a reconnect reset clears their retry', async () => {
     const failing = vi.fn(async () => {
       throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
