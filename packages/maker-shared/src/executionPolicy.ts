@@ -23,9 +23,10 @@ export type ExternalIngressSurface =
   | 'peer-inbox'
   | 'plugin-im'
   | 'shared-task'
+  | 'device-share-guest'
   | 'provider-share-guest';
 
-export type ExternalCapabilityTier = 'chat-only' | 'read-only' | 'ask-owner' | 'trusted';
+export type ExternalCapabilityTier = 'chat-only' | 'read-only' | 'ask-owner' | 'ask-guest' | 'trusted';
 
 export type CapabilityVerdict = 'allow' | 'ask' | 'deny';
 
@@ -744,6 +745,41 @@ export function adaptSharedTaskToExecutionSubject(input: SharedTaskAdapterInput)
       },
     },
     { sessionId: input.sessionId },
+  );
+}
+
+export interface DeviceShareAdapterInput {
+  readonly mode: 'plan' | 'ask' | 'bypassPermissions';
+  readonly maximum: 'plan' | 'ask' | 'bypassPermissions';
+}
+
+export function adaptDeviceShareToExecutionSubject(input: DeviceShareAdapterInput): ExecutionSubject {
+  const trusted = input.mode === 'bypassPermissions' && input.maximum === 'bypassPermissions';
+  const ask = input.mode === 'ask' && (input.maximum === 'ask' || input.maximum === 'bypassPermissions');
+  return sealExternalSubject(
+    {
+      surface: 'device-share-guest',
+      tier: trusted ? 'trusted' : ask ? 'ask-guest' : 'read-only',
+      admission: 'now',
+      maxPermissionMode: trusted ? 'bypassPermissions' : 'ask',
+      forceConfirmProfile: trusted ? 'none' : 'guest-mutating',
+      hardDenyDestructive: !trusted && !ask,
+      skipTurnPolicyInBypass: false,
+      confirmationSurface: 'desktop',
+      sourceKind: 'direct',
+      requesterAuthority: 'guest',
+      capabilities: {
+        workspaceWrite: trusted ? 'allow' : ask ? 'ask' : 'deny',
+        memory: 'deny',
+        taskActions: 'deny',
+        crossSession: 'deny',
+        outboundIm: 'deny',
+        discordPersonal: 'deny',
+        imessageDirect: 'deny',
+        teammateManagement: 'deny',
+        plugins: 'deny',
+      },
+    },
   );
 }
 

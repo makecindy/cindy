@@ -183,11 +183,14 @@ import {
   type AwayGuardAppearance,
 } from '../../../shared/awayGuard';
 import { resolveAwayGuardCover } from '../../awayGuardImage';
+import { keepAwakeController } from '../../device-link/power-blocker';
 import { setSharpForTest } from '../../utils/lazySharp';
 import {
   coverRemoteDesktopExit,
   isAwayCoverUp,
+  notifyLinuxAwayFailure,
   registerAwayGuardIpc,
+  setLinuxAwayBackgroundFailure,
   setLinuxPrivacyAvailable,
   startAwayGuard,
 } from '../awayGuardService';
@@ -1449,6 +1452,103 @@ it('logs and keeps the Linux cover up without unhandled rejections when disablin
     setLinuxPrivacyAvailable(false);
     linuxPrivacy.stop();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('surfaces Linux lockerUnavailable background failure through away guard IPC and clears it on disable', async () => {
+  usePlatform('linux');
+  let enabled = false;
+  const checkAvailable = vi.fn(async () => {
+    notifyLinuxAwayFailure('lockerUnavailable');
+  });
+  try {
+    setLinuxPrivacyAvailable(true, null, checkAvailable);
+    vi.mocked(ipcMain.handle).mockClear();
+    registerAwayGuardIpc({
+      read: () => ({ enabled, delaySeconds: 30, appearance: 'default' }),
+      writeEnabled: (next) => {
+        enabled = next;
+      },
+      writeDelay: vi.fn(),
+      writeAppearance: vi.fn(),
+      writeCustomImage: vi.fn(),
+    });
+    const setEnabled = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
+    const getState = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
+    const enabledState = await setEnabled({} as Electron.IpcMainInvokeEvent, true);
+    expect(checkAvailable).toHaveBeenCalledTimes(1);
+    expect(enabledState.backgroundFailure).toBe('lockerUnavailable');
+    const readBack = await getState({} as Electron.IpcMainInvokeEvent);
+    expect(readBack.backgroundFailure).toBe('lockerUnavailable');
+    const disabledState = await setEnabled({} as Electron.IpcMainInvokeEvent, false);
+    expect(disabledState.backgroundFailure).toBeUndefined();
+  } finally {
+    setLinuxAwayBackgroundFailure(undefined);
+    setLinuxPrivacyAvailable(false);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('releases and restores global keep-awake privacy blocker on Linux lockerUnavailable while preserving explicit keep-awake', async () => {
+  usePlatform('linux');
+  let enabled = false;
+  let lockerAvailable = false;
+  const checkAvailable = vi.fn(async () => {
+    if (!lockerAvailable) notifyLinuxAwayFailure('lockerUnavailable');
+    else setLinuxAwayBackgroundFailure(undefined);
+  });
+  try {
+    keepAwakeController.apply(false, false);
+    startAwayGuard({
+      excludedWindows: vi.fn(),
+      notifyFailure: vi.fn(),
+      enabled: () => enabled,
+      delaySeconds: () => 30,
+      cover: () => ({ appearance: 'default', customImageDataUrl: null }),
+      screenLocked: () => false,
+      seedScreenLocked: vi.fn(),
+      msSinceOwnerInput: () => 0,
+      needsDisplay: () => true,
+    });
+    setLinuxPrivacyAvailable(true, null, checkAvailable);
+    vi.mocked(ipcMain.handle).mockClear();
+    registerAwayGuardIpc({
+      read: () => ({ enabled, delaySeconds: 30, appearance: 'default' }),
+      writeEnabled: (next) => {
+        enabled = next;
+      },
+      writeDelay: vi.fn(),
+      writeAppearance: vi.fn(),
+      writeCustomImage: vi.fn(),
+    });
+    const setEnabled = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
+
+    await setEnabled({} as Electron.IpcMainInvokeEvent, true);
+    expect(keepAwakeController.active).toBe(false);
+
+    lockerAvailable = true;
+    setLinuxAwayBackgroundFailure(undefined);
+    expect(keepAwakeController.active).toBe(true);
+
+    notifyLinuxAwayFailure('lockerUnavailable');
+    expect(keepAwakeController.active).toBe(false);
+
+    keepAwakeController.apply(true, true);
+    expect(keepAwakeController.active).toBe(true);
+    notifyLinuxAwayFailure('lockerUnavailable');
+    expect(keepAwakeController.active).toBe(true);
+  } finally {
+    keepAwakeController.apply(false, false);
+    setLinuxAwayBackgroundFailure(undefined);
+    setLinuxPrivacyAvailable(false);
+    away.quit();
     vi.unstubAllGlobals();
   }
 });

@@ -227,7 +227,7 @@ async function createRuntimeFixture(
              ('sess-archived', 'archived', 'desktop', NULL),
              ('sess-worker', 'active', 'desktop', 'worker');
   `);
-  db.exec(fsSync.readFileSync(new URL('../../../desktop/drizzle/0186_plugin_call_records.sql',import.meta.url),'utf8'));
+  db.exec(fsSync.readFileSync(new URL('../../../desktop/drizzle/0187_plugin_call_records.sql',import.meta.url),'utf8'));
   if (opts.media) db.exec(MEDIA_TABLES);
   const dbClient = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(dbClient, ownerId);

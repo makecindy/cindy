@@ -5938,7 +5938,7 @@ export function getGhostCindySlot(): GhostCindySlot {
       searchWeb: (params) => getCindyProxySearchService().search(params),
       isModelAccessReady,
       isModelAccessTransientlyUnavailable,
-      oneshotText: async ({ prompt, maxTokens, timeoutMs, route, signal }) => {
+      oneshotText: async ({ prompt, parts, maxTokens, timeoutMs, route, signal }) => {
         signal?.throwIfAborted();
         const ownerScope = activeOwnerScopeKey();
         const deadline = performance.now() + timeoutMs;
@@ -5959,6 +5959,7 @@ export function getGhostCindySlot(): GhostCindySlot {
         }
         const r = await requestUtilityText(getMaker(), prompt, {
           source: 'plugin-text',
+          ...(parts ? { parts } : {}),
           maxTokens,
           timeoutMs: remainingMs,
           ...(signal ? { signal } : {}),

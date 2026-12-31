@@ -40,6 +40,7 @@ import {
   type HostedStartInput,
   type RemoteAgentGroupRelayDeps,
 } from '../host/runHost';
+import { classifySteerFailure } from '../../maker-ipc/steerDeliveryCore';
 import { managedSkillDigest } from '../managedSkillDigest';
 
 const GUEST_A = 'share-guest-a';
@@ -73,6 +74,8 @@ function fakeAgentHost(name: string, started: Started[], options: {
   isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'];
   prepareImageEvent?: Parameters<typeof createRemoteAgentHost>[0]['prepareImageEvent'];
   imageArtifacts?: Parameters<typeof createRemoteAgentHost>[0]['imageArtifacts'];
+  checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve'];
+  onSteer?: () => void;
   failStart?: boolean;
   beforeStart?: (input: HostedStartInput) => Promise<void>;
   canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
@@ -87,7 +90,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
   relaySwitchLog?: Parameters<typeof createRemoteAgentHost>[0]['relaySwitchLog'];
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
 }) {
-  return createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
+  return createRemoteAgentHost({ checkHostedReserve: options.checkHostedReserve ?? (async () => 'ok' as const),
     relaySwitchLog: options.relaySwitchLog,
     settleContextWindowBudget: options.settleContextWindowBudget,
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
@@ -132,7 +135,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
             record.sends.push(message);
             await options.onSend?.(record);
           },
-          async steer() {},
+          async steer() { options.onSteer?.(); },
           async setModel(...args: unknown[]) { record.modelChanges.push(args); },
           requiresModelSwitchRebuild(...args: unknown[]) { record.modelProbes.push(args); return false; },
           async abort() {},
@@ -273,14 +276,14 @@ function setup(options: {
   miniCapable?: boolean;
   isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
-  mini?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+  mini?: { checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve']; onSteer?: () => void; settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
     beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
     modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
-  owner?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+  owner?: { checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve']; onSteer?: () => void; settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
     isOwnerCurrent?: (owner: unknown) => boolean; failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
     beforeStart?: (input: HostedStartInput) => Promise<void>;
     canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
@@ -3056,6 +3059,32 @@ describe('provider group "switch to another computer" for shared users', () => {
   });
 
   it.each((['local', 'member'] as const).flatMap(placement =>
+    (['below-reserve', 'quota-unreadable'] as const).map(status => ({ placement, status }))))(
+    'tells a guest a message added to a running turn was not sent when the $placement computer reports $status', async ({ placement, status }) => {
+      const onSteer = vi.fn();
+      const checkHostedReserve = vi.fn(async (): Promise<'ok' | typeof status> => 'ok');
+      const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI }],
+        [placement === 'local' ? 'owner' : 'mini']: { checkHostedReserve, onSteer } });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION));
+      try {
+        const steer = () => guest.client.call('steer', [{ content: 'one more thing', attachments: [] }, {}]);
+        await steer();
+        expect(onSteer).toHaveBeenCalledTimes(1);
+
+        checkHostedReserve.mockResolvedValue(status);
+        const failure = await steer().catch((error: unknown) => error);
+
+        expect(onSteer).toHaveBeenCalledTimes(1);
+        expect(classifySteerFailure(failure)).toBe('not-inserted-queue-allowed');
+        if (placement === 'local') expect(String(failure)).toContain('owner quota reserve');
+        expect(JSON.stringify((failure as { info?: unknown }).info)).not.toContain('MODEL_SELECTION_UNAVAILABLE');
+      } finally {
+        await guest.client.close('close', 'navigation');
+        for (const host of [env.owner, ...Object.values(env.members)]) await host.dispose();
+      }
+    });
+
+  it.each((['local', 'member'] as const).flatMap(placement =>
     (['permission-policy', 'plain-preflight'] as const).flatMap(mode =>
       (['eof', 'retry'] as const).flatMap(ending =>
         [false, true].map(priorLive => ({ placement, mode, ending, priorLive }))))))(
@@ -3776,6 +3805,70 @@ describe('provider group "switch to another computer" for shared users', () => {
       }
     },
   );
+
+  it.each([
+    { label: 'the visitor waits before uploading', wait: 10_000, transfer: 2_000, chunks: 2, locked: false },
+    { label: 'the repeated upload is slow', wait: 1_000, transfer: 11_000, chunks: 2, locked: false },
+    { label: 'the open is handled under the direct guest lock', wait: 1_000, transfer: 11_000, chunks: 2, locked: true },
+    { label: 'the payload arrives as one chunk', wait: 12_000, transfer: 0, chunks: 1, locked: false },
+    { label: 'nothing was uploaded separately', wait: 12_000, transfer: 0, chunks: 0, locked: false },
+  ])('shows where the time before redemption went when $label', async ({ wait, transfer, chunks, locked }) => {
+    const rows: Record<string, unknown>[] = [];
+    const env = setup({
+      owner: {
+        relaySwitchLog: (_message, fields) => rows.push(fields),
+        ...(locked ? { directGuestExecution: {
+          ownerScope: () => 'owner', sessionDelegated: () => false, sessionAllowed: () => true, switched: async () => true,
+        } as unknown as Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'] } : {}),
+      },
+      plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO }, { kind: 'member', ...MEMBER_STUDIO }],
+    });
+    let clock = 50_000;
+    const timer = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    try {
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      env.memberStarted.mini[0].emit(USAGE_LIMIT_ERROR);
+      await waitFor(() => switchTokenIn(first.stream) !== undefined);
+      await first.client.close('close', 'navigation');
+      const payload = openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: switchTokenIn(first.stream)! });
+      const gz = gzipSync(JSON.stringify(payload));
+      const chunkBytes = Math.ceil(gz.length / Math.max(1, chunks));
+      const uploadId = runId();
+      const upload = (index: number) => env.owner.handle(GUEST_A, {
+        op: 'upload', uploadId, index, data: gz.subarray(index * chunkBytes, (index + 1) * chunkBytes).toString('base64'),
+      });
+      clock += wait;
+      for (let index = 0; index < chunks; index += 1) {
+        if (index > 0) clock += transfer;
+        await upload(index);
+      }
+      const settle = chunks > 0 ? 500 : 0;
+      clock += settle;
+      if (chunks > 0) await upload(chunks - 1);
+      env.relay.plan.mockImplementationOnce(async () => {
+        clock += 600;
+        return { kind: 'member', ...MEMBER_STUDIO };
+      });
+      const replacement = runId();
+      await env.owner.handle(GUEST_A, {
+        op: 'open', runId: replacement, agentKind: 'claude-code',
+        payload: chunks === 0 ? { json: payload } : { uploadId, chunks, bytes: gz.length },
+      });
+      const redemption = rows.find(row => row.stage === 'redemption');
+      expect(redemption).toMatchObject({
+        outcome: 'accepted', runRef: replacement.slice(0, 13), openReceivedMs: wait + transfer + settle, elapsedMs: wait + transfer + settle + 600,
+      });
+      if (chunks === 0) expect(Object.keys(redemption!).filter(name => /^upload|Chunk/.test(name))).toEqual([]);
+      else expect(redemption).toMatchObject({
+        firstChunkReceivedMs: wait, lastChunkReceivedMs: wait + transfer, uploadBytes: gz.length, uploadChunks: chunks,
+      });
+      expect(rows.filter(row => row.stage !== 'redemption' && ('openReceivedMs' in row || 'firstChunkReceivedMs' in row))).toEqual([]);
+    } finally {
+      timer.mockRestore();
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
 
   it.each(['relay to host', 'host to relay'] as const)(
     'attributes the final startup and terminal logs when the first executor fails (%s)', async direction => {

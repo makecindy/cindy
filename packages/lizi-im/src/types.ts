@@ -180,12 +180,12 @@ export type IMErrorCode =
   | 'secret-unavailable';
 
 export type IMStatus =
-  | { kind: 'idle' }
+  | { kind: 'idle'; resumeKey?: string }
   | { kind: 'connecting' }
-  | { kind: 'connected'; appId: string }
-  | { kind: 'conflict'; appId: string }
+  | { kind: 'connected'; appId: string; resumeKey?: string }
+  | { kind: 'conflict'; appId: string; resumeKey?: string }
   | { kind: 'offline'; appId: string }
-  | { kind: 'error'; reason: string; code?: IMErrorCode };
+  | { kind: 'error'; reason: string; code?: IMErrorCode; resumeKey?: string };
 
 export interface InteractiveCardButton {
   id: string;
@@ -255,6 +255,7 @@ export interface SendFileResult {
     | 'TOO_LARGE'
     | 'UPLOAD_FAIL'
     | 'SEND_FAIL'
+    | 'FILE_ACCESS_DENIED'
     | 'SEND_REJECTED'
     | `SEND_REJECTED:${number}`;
   messageId?: string;

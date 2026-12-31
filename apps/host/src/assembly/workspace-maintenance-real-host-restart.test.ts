@@ -16,6 +16,9 @@ import {
   CH_WS_STATUS,
   CH_WS_CANCEL,
   assertSlowFsPositiveDelay,
+  watchRealHost,
+  REAL_HOST_STEP_TIMEOUT_MS,
+  REAL_HOST_TEST_TIMEOUT_MS,
   realMainArgs,
   dedicatedHostProfile,
   buildIsolatedHostEnv,
@@ -27,7 +30,7 @@ import {
   seedLocalBuddyWorkspace,
 } from '../test-support/workspace-maintenance-real-host-fixture.js';
 
-test('supervised real apps/host/src/main.ts migrates workspace across real successor restart via live #17391 probes', { skip: needsObserver, timeout: 240_000 }, async (context) => {
+test('supervised real apps/host/src/main.ts migrates workspace across real successor restart via live #17391 probes', { skip: needsObserver, timeout: REAL_HOST_TEST_TIMEOUT_MS }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-ws-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -37,6 +40,7 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(targetParent, { recursive: true, mode: 0o700 });
   await prepareLocalProfileSession(profileDir);
+  const step = watchRealHost(t, profileDir, 'real Host');
 
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
@@ -54,7 +58,7 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
     cwd: hostDir,
     env: buildIsolatedHostEnv(profileDir),
     windowKeyRelay: relay,
-    timeoutMs: 120_000,
+    timeoutMs: REAL_HOST_STEP_TIMEOUT_MS,
     verifyLiveEndpoint: async (endpoint) => {
       if (!probeSuccessorWindow) return true;
       probeSuccessorWindow = false;
@@ -76,8 +80,8 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
   });
   t.after(() => supervisor.dispose());
 
-  const host1 = await supervisor.startInitialHost();
-  const ready1 = await waitForRuntimeState(profileDir, host1.instanceId, ['ready']);
+  const host1 = await step('start the first Host', () => supervisor.startInitialHost());
+  const ready1 = await step('first Host ready', (signal) => waitForRuntimeState(profileDir, host1.instanceId, ['ready'], undefined, signal), { watchRunning: true });
   assert.equal(ready1.runtime?.state, 'ready');
   assert.equal(relay.boundInstance(), host1.instanceId);
 
@@ -119,7 +123,7 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
   assert.equal(restartAccepted.body.result?.relaunching, true);
 
   await client1.close();
-  const restarted = await supervisor.waitForRestart();
+  const restarted = await step('successor Host restart', () => supervisor.waitForRestart());
   assert.ok(restarted && restarted.ok, JSON.stringify(restarted));
   if (!restarted || !restarted.ok) return;
   assert.notEqual(restarted.instanceId, host1.instanceId);
@@ -133,7 +137,7 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
   });
   assert.equal(relay.boundInstance(), restarted.instanceId);
 
-  const ready2 = await waitForRuntimeState(profileDir, restarted.instanceId, ['ready']);
+  const ready2 = await step('successor Host ready', (signal) => waitForRuntimeState(profileDir, restarted.instanceId, ['ready'], undefined, signal), { watchRunning: true });
   assert.equal(ready2.runtime?.state, 'ready');
   assert.equal(
     fs.readFileSync(path.join(expectedTarget, 'notes.txt'), 'utf8'),
@@ -158,7 +162,7 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
   assertSlowFsPositiveDelay(t, 'supervised-real-host-workspace');
 });
 
-test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-reschedule with the new receipt only and consumes it exactly once', { skip: needsObserver, timeout: 240_000 }, async (context) => {
+test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-reschedule with the new receipt only and consumes it exactly once', { skip: needsObserver, timeout: REAL_HOST_TEST_TIMEOUT_MS }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-resched-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -167,6 +171,7 @@ test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-re
   const secondParent = path.join(root, 'ws-second-parent');
   for (const dir of [profileDir, firstParent, secondParent]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   await prepareLocalProfileSession(profileDir);
+  const step = watchRealHost(t, profileDir, 'real Host');
 
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
@@ -179,13 +184,13 @@ test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-re
     cwd: hostDir,
     env: buildIsolatedHostEnv(profileDir),
     windowKeyRelay: createTestWindowKeyRelay(spki),
-    timeoutMs: 120_000,
+    timeoutMs: REAL_HOST_STEP_TIMEOUT_MS,
     onEvent: event => { events.push(event); },
   });
   t.after(() => supervisor.dispose());
 
-  const host1 = await supervisor.startInitialHost();
-  assert.equal((await waitForRuntimeState(profileDir, host1.instanceId, ['ready'])).runtime?.state, 'ready');
+  const host1 = await step('start the first Host', () => supervisor.startInitialHost());
+  assert.equal((await step('first Host ready', (signal) => waitForRuntimeState(profileDir, host1.instanceId, ['ready'], undefined, signal), { watchRunning: true })).runtime?.state, 'ready');
   const botId = 'bot-supervised-resched';
   seedLocalBuddyWorkspace(profileDir, LOCAL_OWNER, botId);
   let pickedParent = firstParent;
@@ -215,10 +220,10 @@ test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-re
   const accepted = await client1.invoke<{ relaunching: boolean }>(CH_WS_RESTART, [botId]);
   assert.equal(accepted.body.result?.relaunching, true, JSON.stringify(accepted.body));
   await client1.close();
-  const restarted = await supervisor.waitForRestart();
+  const restarted = await step('successor Host restart', () => supervisor.waitForRestart());
   assert.ok(restarted?.ok, JSON.stringify(restarted));
   if (!restarted?.ok) return;
-  assert.equal((await waitForRuntimeState(profileDir, restarted.instanceId, ['ready'])).runtime?.state, 'ready');
+  assert.equal((await step('successor Host ready', (signal) => waitForRuntimeState(profileDir, restarted.instanceId, ['ready'], undefined, signal), { watchRunning: true })).runtime?.state, 'ready');
 
   const client2 = await connectRealHostClient({
     t, profileDir, baseUrl: restarted.baseUrl, instanceId: restarted.instanceId, privateKey, owner,

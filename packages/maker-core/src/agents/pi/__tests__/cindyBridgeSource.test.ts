@@ -781,6 +781,28 @@ it('inspects input item limits in the registered Pi retry command', async () => 
   const bothText = notifyBoth.mock.calls[0]![0] as string;
   expect(bothText.startsWith(prefix)).toBe(true);
   expect(JSON.parse(bothText.slice(prefix.length)).branch).toEqual({ parentId: null, requestTooLarge: true });
+
+  const notifyIds = vi.fn();
+  await inspect(encodeURIComponent(JSON.stringify({ nonce, includeUserEntryIds: true })), {
+    sessionManager: {
+      getLeafId: () => 'a2',
+      getBranch: () => [
+        { id: 'u1', type: 'message', message: { role: 'user', content: 'first' } },
+        { id: 'a1', type: 'message', message: { role: 'assistant', content: [] } },
+        { id: 'c1', type: 'compaction', summary: 'compact' },
+        { id: 'u2', type: 'message', message: { role: 'user', content: [{ type: 'image', data: 'x', mimeType: 'image/png' }] } },
+        { id: 'a2', type: 'message', message: { role: 'assistant', content: [] } },
+      ],
+    },
+    ui: { notify: notifyIds },
+  });
+  expect(notifyIds).toHaveBeenCalledOnce();
+  const idsText = notifyIds.mock.calls[0]![0] as string;
+  expect(idsText.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(idsText.slice(prefix.length))).toEqual({
+    leafId: 'a2',
+    activeUserEntryIds: ['u1', 'u2'],
+  });
 });
 
 it.each([
@@ -792,7 +814,7 @@ it.each([
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const snapshotStart = source.indexOf('const initialNativeSettings =');
   const snapshotEnd = source.indexOf("pi.registerCommand('cindy-native-provider-refresh'", snapshotStart);
-  const bashStart = source.indexOf('const bashTool = createBashTool(process.cwd(), {');
+  const bashStart = source.indexOf('async function findBashInUnicodeGitInstall()');
   const bashEnd = source.indexOf('var bashParameters = bashTool.parameters;', bashStart);
   const factory = vi.fn(() => ({}));
   const getSettings = vi.fn(() => { throw new Error('Action methods cannot be called during extension loading'); });
@@ -807,6 +829,44 @@ it.each([
   const options = (factory.mock.calls as unknown as Array<[string, Record<string, unknown>]>)[0][1];
   expect(options.shellPath).toBe(shellPath);
   expect(options.commandPrefix).toBe(commandPrefix);
+});
+
+it.each([
+  { platform: 'win32', existing: [], expected: 'D:\\开发 工具\\Git\\bin\\bash.exe' },
+  { platform: 'win32', existing: ['C:\\Program Files\\Git\\bin\\bash.exe'], expected: undefined },
+  { platform: 'win32', existing: ['C:\\Tools\\Git\\cmd\\git.exe'], expected: undefined },
+  { platform: 'win32', existing: [], explicit: 'C:\\Custom\\bash.exe', expected: 'C:\\Custom\\bash.exe' },
+  { platform: 'linux', existing: [], expected: undefined },
+])('resolves Unicode Git Bash only behind explicit and standard Windows shells: %j', async ({
+  platform, existing, explicit, expected,
+}) => {
+  const start = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('async function findBashInUnicodeGitInstall()');
+  const end = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('var bashParameters = bashTool.parameters;', start);
+  const files = new Set([
+    'D:\\开发 工具\\Git\\cmd\\git.exe',
+    'D:\\开发 工具\\Git\\bin\\bash.exe',
+    'D:\\开发 工具\\Git\\usr\\bin\\sh.exe',
+    ...existing,
+  ]);
+  const stat = vi.fn(async (file: string) => ({ isFile: () => files.has(file) }));
+  const factory = vi.fn((_cwd: string, options: { shellPath?: string }) => options);
+  const resolveLocalBash = runInNewContext(
+    CINDY_BRIDGE_EXTENSION_SOURCE.slice(start, end) + '\nresolveLocalBashTool;',
+    {
+      path, stat, createBashTool: factory, initialNativeSettings: { shellPath: explicit },
+      process: { platform, cwd: () => '/work', env: {
+        PATH: 'C:\\Tools\\Git\\cmd;"D:\\开发 工具\\Git\\cmd"',
+        ProgramFiles: 'C:\\Program Files',
+      } },
+    },
+  );
+  expect(stat).not.toHaveBeenCalled();
+  const bash = await resolveLocalBash();
+  expect(bash.shellPath).toBe(expected);
+  const probeCount = stat.mock.calls.length;
+  expect(await resolveLocalBash()).toBe(bash);
+  expect(stat).toHaveBeenCalledTimes(probeCount);
+  if (explicit || platform !== 'win32') expect(stat).not.toHaveBeenCalled();
 });
 
 function loadBashTimeoutHelpers(): {
@@ -2288,7 +2348,7 @@ describe('cindy-bridge extension source', () => {
     );
     expect(source).toContain('const nextParams = applyCindyBashTimeoutParams(params);');
     expect(source).toContain(
-      'return bashTool.execute(id, nextParams as any, signal, onUpdate as any);',
+      'return localBashTool.execute(id, nextParams as any, signal, onUpdate as any);',
     );
     expect(source).toContain('cindyBashTimeoutDescription()');
     const executeSlice = source.slice(

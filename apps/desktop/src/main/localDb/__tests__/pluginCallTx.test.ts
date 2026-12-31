@@ -9,7 +9,7 @@ it('serializes competing decisions and never replays on recovery', () => {
     db.exec(
       "CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT DEFAULT 'active',remote_host_id TEXT); INSERT INTO sessions(id) VALUES ('task')",
     );
-    db.exec(readFileSync('drizzle/0186_plugin_call_records.sql', 'utf8'));
+    db.exec(readFileSync('drizzle/0187_plugin_call_records.sql', 'utf8'));
     const run = (callId: string, action: string, extra = {}) =>
       runPluginCallTransaction(db, {
         sessionId: 'task',

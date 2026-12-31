@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "3f63d66f-477d-43b2-b9d8-20d22151766b",
+  "id": "84e55f5f-795c-4fad-96fb-6106a2374660",
   "prevId": "507f73b7-0c6f-41fb-95a5-7eaa33a9d84f",
   "tables": {
     "account_usage_snapshots": {
@@ -4156,6 +4156,14 @@
           "autoincrement": false,
           "default": 1
         },
+        "change_seq": {
+          "name": "change_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -4223,6 +4231,24 @@
           "name": "idx_orca_team_messages_merged_into",
           "columns": [
             "merged_into_message_id"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_messages_team_created_id": {
+          "name": "idx_orca_team_messages_team_created_id",
+          "columns": [
+            "team_id",
+            "created_at",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_messages_team_change_seq": {
+          "name": "idx_orca_team_messages_team_change_seq",
+          "columns": [
+            "team_id",
+            "change_seq",
+            "id"
           ],
           "isUnique": false
         }
@@ -4308,6 +4334,30 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "board_change_seq": {
+          "name": "board_change_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "board_epoch": {
+          "name": "board_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        },
+        "peer_collab_disable_epoch": {
+          "name": "peer_collab_disable_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         },
         "completed_at": {
           "name": "completed_at",
@@ -4706,167 +4756,6 @@
           "name": "pi_usage_receipts_session_id_settlement_id_receipt_id_pk"
         }
       },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "plugin_call_records": {
-      "name": "plugin_call_records",
-      "columns": {
-        "call_id": {
-          "name": "call_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "session_id": {
-          "name": "session_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "tool_use_id": {
-          "name": "tool_use_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "ghost_id": {
-          "name": "ghost_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "logical_ghost_id": {
-          "name": "logical_ghost_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "plugin_name": {
-          "name": "plugin_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "tool_name": {
-          "name": "tool_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "execution_id": {
-          "name": "execution_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "error_code": {
-          "name": "error_code",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "boot_generation": {
-          "name": "boot_generation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "dispatched_at": {
-          "name": "dispatched_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "accepted_at": {
-          "name": "accepted_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "cancelled_at": {
-          "name": "cancelled_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "settled_at": {
-          "name": "settled_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "plugin_call_records_tool_idx": {
-          "name": "plugin_call_records_tool_idx",
-          "columns": [
-            "session_id",
-            "tool_use_id"
-          ],
-          "isUnique": false
-        },
-        "plugin_call_records_task_idx": {
-          "name": "plugin_call_records_task_idx",
-          "columns": [
-            "session_id",
-            "created_at",
-            "call_id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "plugin_call_records_session_id_sessions_id_fk": {
-          "name": "plugin_call_records_session_id_sessions_id_fk",
-          "tableFrom": "plugin_call_records",
-          "tableTo": "sessions",
-          "columnsFrom": [
-            "session_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
