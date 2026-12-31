@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   reads: 0,
   statusWrites: 0,
   readFails: false,
+  settingsError: null as null | string,
   readGate: null as null | Promise<void>,
   permissionGate: null as null | Promise<void>,
   chatGate: null as null | Promise<void>,
@@ -50,7 +51,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   removeItem: async (key: string) => { state.storage.delete(key); },
 } }));
 vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: {
-  beginNotificationScope: () => 'ticket', configureNotifications: async () => {},
+  beginNotificationScope: () => 'ticket', configureNotifications: async () => { if (state.settingsError) throw new Error(state.settingsError); },
 } }));
 vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(size) }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
@@ -146,14 +147,15 @@ async function open(value: ReturnType<typeof relay>, directoryInterval?: number)
   if (directoryInterval) timers.push(setInterval(value.announce, directoryInterval));
 }
 const tick = (run: () => void) => act(async () => { run(); await vi.advanceTimersByTimeAsync(0); });
-const rotate = (token: string) => tick(() => { state.token = token; state.tokenListener!({ type: state.platform, data: token }); });
+const report = (token: string) => tick(() => { state.tokenListener!({ type: state.platform, data: token }); });
+const rotate = (token: string) => { state.token = token; return report(token); };
 const pass = (duration: number) => act(async () => { await vi.advanceTimersByTimeAsync(duration); });
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers({ now: 1_800_000_000_000 });
   state.platform = 'android'; state.token = 'first-token'; state.storage.clear(); state.chatRequests = [];
-  Object.assign(state, { reportedToken: null, readsNotify: 'after', reads: 0, statusWrites: 0, readFails: false,
+  Object.assign(state, { reportedToken: null, readsNotify: 'after', reads: 0, statusWrites: 0, readFails: false, settingsError: null,
     readGate: null, permissionGate: null, chatGate: null, reached: [] });
   setMobileAuthOwner('fixture-user', 'global');
   await unregisterPushTokenBestEffort(null, 'global');
@@ -278,8 +280,8 @@ for (const platform of ['android', 'ios']) {
     expect(value.registrations).toEqual(['first-token', 'second-token']);
   });
 
-  it(`does not add ${platform} registrations when a registered token is reported again on every disconnect`, async () => {
-    state.platform = platform;
+  it.each(['first-token', ' first-token '])(`does not add ${platform} registrations when a registered token is reported again as "%s" on every disconnect`, async reported => {
+    Object.assign(state, { platform, readsNotify: 'never' });
     const value = relay('https://relay-a.example.test');
     value.deliveryConfigured = true;
     await open(value);
@@ -287,7 +289,7 @@ for (const platform of ['android', 'ios']) {
     const reads = state.reads;
     for (let round = 0; round < 60; round++) {
       await tick(value.disconnect);
-      await rotate('first-token');
+      await report(reported);
       await tick(value.connect);
       await pass(MINUTE);
     }
@@ -295,6 +297,66 @@ for (const platform of ['android', 'ios']) {
     expect(state.reads).toBe(reads);
   });
 }
+
+it.each([
+  ['while the previous token is still being registered', 1_000, 0],
+  ['after both tokens are registered', MINUTE, MINUTE],
+] as const)('keeps a rotated token when the read of the previous one is echoed late, %s', async (_name, beforeRotation, beforeEcho) => {
+  state.readsNotify = 'never';
+  const value = relay('https://relay-a.example.test');
+  value.deliveryConfigured = true;
+  await open(value);
+  await pass(beforeRotation);
+  state.readsNotify = 'after';
+  await rotate('second-token');
+  await pass(beforeEcho);
+  await report('first-token');
+  await pass(MINUTE);
+  expect(value.registrations).toEqual(['first-token', 'second-token']);
+  expect(state.reads).toBe(3);
+});
+
+it.each(['fails', 'is blank'])('registers the rotated token it was told about when reading it back %s', async outcome => {
+  const value = relay('https://relay-a.example.test');
+  value.deliveryConfigured = true;
+  await open(value);
+  await pass(MINUTE);
+  state.readsNotify = 'never';
+  if (outcome === 'fails') state.readFails = true;
+  else state.token = '   ';
+  await report('second-token');
+  await pass(MINUTE);
+  expect(value.registrations).toEqual(['first-token', 'second-token']);
+});
+
+it('reports a notification settings failure once until it changes or recovers', async () => {
+  const logs: unknown[] = [];
+  setMobileDebugSink((level, _scope, args) => {
+    if ((args[1] as { failedAt?: string } | undefined)?.failedAt === 'notification-settings') logs.push([level, args[1]]);
+  });
+  const failure = (code?: string) => ['warn', { stage: 'failed', failedAt: 'notification-settings', ...(code ? { code } : {}) }];
+  const locked = 'AGENT_NET_NOTIFICATION_KEYCHAIN_FAILED:ADD:-25308', store = 'AGENT_NET_NOTIFICATION_STORE_FAILED';
+  try {
+    const value = relay('https://relay-a.example.test');
+    value.deliveryConfigured = true;
+    await open(value, MINUTE);
+    await pass(MINUTE);
+    state.settingsError = locked;
+    await pass(120 * MINUTE);
+    expect(logs).toEqual([failure(locked)]);
+    state.settingsError = store;
+    await pass(5 * MINUTE);
+    state.settingsError = 'opaque-native-failure-detail';
+    await pass(5 * MINUTE);
+    expect(logs).toEqual([failure(locked), failure(store), failure()]);
+    state.settingsError = null;
+    await pass(5 * MINUTE);
+    state.settingsError = locked;
+    await pass(120 * MINUTE);
+    expect(logs).toEqual([failure(locked), failure(store), failure(), failure(locked)]);
+    expect(value.registrations).toEqual(['first-token']);
+  } finally { setMobileDebugSink(undefined); }
+});
 
 it('registers a token that rotated between reading and sending the previous one', async () => {
   const release = gate('readGate');

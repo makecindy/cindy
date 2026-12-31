@@ -160,7 +160,7 @@ let deferredTokenReadFailed = false;
 const AGENT_NET_NOTIFICATION_DIAGNOSTIC_CODE_RE =
   /(?:^|\s)(AGENT_NET_NOTIFICATION_(?:CONFIG_INVALID:[A-Z0-9_]{1,32}|KEYCHAIN_FAILED:(?:ADD|UPDATE|UPDATE_RETRY):-?\d{1,10}|STORE_FAILED))(?=$|\s)/;
 
-function extractAllowedPushFailureCode(error: unknown): string | undefined {
+export function extractAllowedPushFailureCode(error: unknown): string | undefined {
   if (!error || typeof error !== 'object') return undefined;
   const rawCode = 'code' in error ? (error as { code?: unknown }).code : undefined;
   if (typeof rawCode === 'string' && PUSH_FAILURE_CODES.has(rawCode)) return rawCode;
@@ -733,6 +733,10 @@ export function syncPushRegistration(opts: {
         const desiredTaskBadgeVersion = opts.skipConfirmed
           ? await resolveDesiredTaskBadgeVersion(pushTaskBadgePreferenceOwner, owner.accountKey)
           : undefined;
+        if (Platform.OS === 'android' && opts.deviceToken && eventRegistration && eventRegistration.token !== opts.deviceToken.data) {
+          const current = await readQueuedDeviceToken(lifecycleGeneration, owner).catch(() => undefined);
+          if (normalizeDeviceToken(current?.data)) deviceToken = current;
+        }
         if (!registrationCurrent()) return 'skipped';
         if (opts.skipConfirmed && hasConfirmedPushRegistration(desiredTaskBadgeVersion)) return 'registered';
         const check = await checkAutomaticPushRegistration(
