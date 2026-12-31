@@ -25,6 +25,8 @@ import {
   admitTaskAction,
   isolateTaskActionAuthorizer,
   createTaskActionAuthorizer,
+  type DirectGroupAttachmentSummarizer,
+  hasDirectGroupAttachments,
   hasGroupAttachments,
   tagLocalTaskActionDeliveryGuard,
   TaskActionAuthorizationError,
@@ -287,6 +289,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
   };
   getSession(sessionId: string): TaskActionSession | undefined;
   confirm(sessionId: string, tool: string, args: unknown, context?: TaskActionConfirmation): Promise<boolean>;
+  summarizeDirectGroupAttachments?: DirectGroupAttachmentSummarizer;
 }): ToolCallAuthorizer {
   return isolateTaskActionAuthorizer(async (call) => {
     let admittedScope: TaskActionScope | null = null;
@@ -303,6 +306,9 @@ export function createDesktopTaskActionAuthorizer(deps: {
       typeof rewindArgs.message_client_id === 'string' && rewindArgs.message_client_id.length > 0;
     const decision = await createTaskActionAuthorizer({
       confirm: (sessionId, tool, args) => deps.confirm(sessionId, tool, args, { server: call.server }),
+      ...(deps.summarizeDirectGroupAttachments
+        ? { summarizeDirectGroupAttachments: deps.summarizeDirectGroupAttachments }
+        : {}),
       capture: async (call) => {
         if (!call.sessionId) throw new Error('TASK_UNAVAILABLE');
         const sessionId = call.sessionId;
@@ -638,7 +644,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
             }),
           });
           const admission = await admitTaskAction(call, scope, fingerprint);
-          if (hasGroupAttachments(call)) {
+          if (hasGroupAttachments(call) || hasDirectGroupAttachments(call)) {
             if (!admission.ok) return { rejected: admission };
             if (review.verdict !== 'allow' && review.verdict !== 'ask') {
               return { rejected: { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED', message: 'Scheduled action denied.' } };
