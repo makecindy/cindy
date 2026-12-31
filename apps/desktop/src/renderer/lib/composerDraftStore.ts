@@ -785,10 +785,11 @@ export async function waitForComposerDraftHydration(): Promise<void> {
   if (activeHydrationPrefix !== prefix || !activeHydrationPromise) {
     hydratePersistedDrafts();
   }
-  if (activeHydrationPrefix === prefix && activeHydrationPromise) {
-    await activeHydrationPromise;
-  }
+  if (activeHydrationPrefix === prefix) await activeHydrationPromise;
 }
+
+export const captureLocalNewComposerDraftContents = syncBridge.captureLocalNewDraftContents;
+export const projectLocalNewComposerDraft = syncBridge.projectLocalNewDraft;
 
 function notifyDraftListeners(key: string, source: DraftChangeSource = 'local'): void {
   const set = listeners.get(key);
@@ -1283,6 +1284,10 @@ export function trackPendingDraftAttachment(sessionId: string) {
       if (pendingDraftAttachments.delete(pending) && !hasPendingDraftAttachments(pending.sessionId)) imageBudget.request();
     },
   };
+}
+
+export function pendingDraftAttachmentTokens(sessionId: string): readonly object[] {
+  return Array.from(pendingDraftAttachments).filter(pending => pending.sessionId === sessionId);
 }
 
 export function hasPendingDraftAttachments(sessionId: string): boolean {

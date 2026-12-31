@@ -9,11 +9,9 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
-import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
-import { resolveContextualDialogueTarget } from '@/features/cc-agent/lib/newTaskEntry';
+import { useNewTaskDraftPrefill } from '@/features/cc-agent/lib/useNewTaskDraftPrefill';
 import type { MarketSkill } from './hooks/useMarketList';
 import {
   buildPreviewTree,
@@ -66,7 +64,10 @@ export function SkillhubMarketDetailView({
   const { t } = useTranslation();
   const api = useSkillhubBrowseApi();
   const skillhubTarget = useSkillhubTarget();
-  const navigate = useNavigate();
+  const startLearning = useNewTaskDraftPrefill(
+    open && skill ? `/learn hub:${skill.catalogScope ?? 'market'}:${skill.name} ` : '',
+    { deviceId: skillhubTarget?.deviceId ?? null, deviceName: skillhubTarget?.name, onReady: onClose },
+  );
   const metaResize = useMetaColumnResize();
   const { dataOwnerId } = useAuth();
   const owner = getDataOwnerGeneration();
@@ -228,19 +229,7 @@ export function SkillhubMarketDetailView({
                       variant="secondary"
                       disabled={!learnSkillEnabled}
                       title={learnSkillEnabled ? undefined : t('learn.hub.disabledHint')}
-                      onClick={() => {
-                        const target = resolveContextualDialogueTarget({
-                          deviceId: skillhubTarget?.deviceId ?? null,
-                          deviceName: skillhubTarget?.name ?? null,
-                        });
-                        clearComposerVoiceDictation(target.draftKey);
-                        saveComposerDraft(target.draftKey, {
-                          text: plainTextToTiptapDoc(`/learn hub:${skill.catalogScope ?? 'market'}:${skill.name} `),
-                          attachments: [],
-                        });
-                        onClose();
-                        navigate('/cc-agent/new', { state: target.routeState });
-                      }}
+                      onClick={startLearning}
                       className="gap-1.5 px-3.5"
                     >
                       <GraduationCap size={14} className="shrink-0" />
