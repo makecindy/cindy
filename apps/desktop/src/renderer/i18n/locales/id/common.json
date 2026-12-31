@@ -5322,6 +5322,7 @@
         "refreshNoNew": "Daftar model sudah terbaru, tidak ada tambahan",
         "refreshFailed": "Gagal menyegarkan daftar model, coba lagi nanti",
         "refreshReconnect": "Gagal memuat daftar model. Sambungkan ulang penyedia ini lalu coba lagi.",
+        "vertexCatalogUnavailable": "Daftar model Vertex AI tidak dapat diambil dengan kunci API ini. Periksa kunci dan izinnya atau tambahkan ID model secara manual.",
         "refreshFetchDisabled": "Pengambilan katalog model jarak jauh tidak aktif, penyegaran dilewati",
         "withdrawn": {
           "rowStatus": "Tidak terdaftar saat penyegaran terakhir",
@@ -13713,6 +13714,11 @@
         "HOST_START_FAILED": {
           "body": "Layanan latar Cindy mengalami error saat mulai.",
           "action": "Mulai ulang layanan latar Cindy dan buka lagi Cindy. Jika terulang, jalankan cindy-host status untuk melihat penyebabnya."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Masuk lagi",
+          "body": "Info masuk yang tersimpan di komputer ini tidak dapat dibaca. Data lokal dan percakapan Anda masih ada, dan Anda dapat melanjutkan setelah masuk lagi.",
+          "multipleAccounts": "Akun lain juga perlu masuk lagi masing-masing."
         }
       }
     },

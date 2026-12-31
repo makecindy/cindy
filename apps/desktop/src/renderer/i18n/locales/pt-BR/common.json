@@ -5411,6 +5411,7 @@
         "refreshNoNew": "A lista de modelos está atualizada — nenhuma novidade",
         "refreshFailed": "Não foi possível atualizar a lista de modelos — tente novamente mais tarde",
         "refreshReconnect": "Não foi possível atualizar a lista de modelos. Reconecte este provedor e tente novamente.",
+        "vertexCatalogUnavailable": "Não foi possível listar os modelos do Vertex AI com esta chave de API. Verifique a chave e as permissões ou adicione um ID de modelo manualmente.",
         "refreshFetchDisabled": "A busca no catálogo remoto de modelos está desativada — atualização ignorada",
         "withdrawn": {
           "rowStatus": "Ausente na última atualização",
@@ -13903,6 +13904,11 @@
         "HOST_START_FAILED": {
           "body": "O serviço em segundo plano da Cindy encontrou um erro ao iniciar.",
           "action": "Reinicie o serviço em segundo plano da Cindy e abra a Cindy novamente. Se acontecer de novo, execute cindy-host status para ver o motivo."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Entre novamente",
+          "body": "Não foi possível ler o login salvo neste computador. Seus dados locais e conversas continuam aqui, e você poderá continuar depois de entrar novamente.",
+          "multipleAccounts": "Outras contas também precisarão entrar novamente uma por uma."
         }
       }
     },

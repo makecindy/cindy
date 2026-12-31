@@ -5336,6 +5336,7 @@
         "refreshNoNew": "Modellliste ist aktuell – nichts Neues",
         "refreshFailed": "Modellliste konnte nicht aktualisiert werden – versuche es später erneut",
         "refreshReconnect": "Die Modellliste konnte nicht aktualisiert werden. Verbinde diesen Anbieter erneut und versuche es noch einmal.",
+        "vertexCatalogUnavailable": "Mit diesem API-Schlüssel lässt sich die Vertex AI-Modellliste nicht abrufen. Prüfe den Schlüssel und seine Berechtigungen oder füge eine Modell-ID manuell hinzu.",
         "refreshFetchDisabled": "Abruf des Remote-Modellkatalogs ist deaktiviert – Aktualisierung übersprungen",
         "withdrawn": {
           "rowStatus": "Beim letzten Abruf nicht gelistet",
@@ -13762,6 +13763,11 @@
         "HOST_START_FAILED": {
           "body": "Beim Start des Cindy-Hintergrunddienstes ist ein Fehler aufgetreten.",
           "action": "Starte den Cindy-Hintergrunddienst neu und öffne Cindy erneut. Wenn es wieder passiert, führe cindy-host status aus, um den Grund zu sehen."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Erneut anmelden",
+          "body": "Die auf diesem Computer gespeicherte Anmeldung konnte nicht gelesen werden. Deine lokalen Daten und Unterhaltungen sind weiterhin vorhanden und können nach der erneuten Anmeldung weiterverwendet werden.",
+          "multipleAccounts": "Andere Konten müssen sich ebenfalls jeweils erneut anmelden."
         }
       }
     },

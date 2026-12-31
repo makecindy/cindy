@@ -884,6 +884,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   maker: {
     mcpApps: (sessionId: string | null, input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:mcp-apps:v1', sessionId, input),
+    openSessionInNewWindow: (
+      sessionId: string, deviceId?: string | null, messageClientId?: string | null,
+    ): Promise<void> =>
+      ipcRenderer.invoke('maker:open-session-in-new-window', sessionId, deviceId, messageClientId),
     onPluginUiAction: (cb: (input: unknown) => void) => onPayload('plugin-ui:action', cb),
     onPluginUiState: (cb: (input: { epoch: string; updates: import('../shared/pluginUi').PluginUiStateChange[] }) => void) => onPayload('plugin-ui:state', cb),
     listProviders: () => ipcRenderer.invoke('maker:provider:list'),

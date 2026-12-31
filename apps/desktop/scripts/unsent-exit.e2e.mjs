@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -45,7 +45,7 @@ async function open(round) {
     if (!(await fetch(`http://127.0.0.1:${PORT}/json/version`, { signal: AbortSignal.timeout(1000) })).ok) return;
     const report = collectDesktopWhoamiReport({ rootDir: root, userDataDir: profile });
     return report.instances.find(row => row.ready && row.userDataDir === profile)?.pid;
-  }, 600_000, 1000);
+  }, 420_000, 1000);
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
   const page = await until('main window', async () => {
     for (const candidate of browser.contexts().flatMap(context => context.pages())) {
@@ -149,7 +149,7 @@ try {
   await writeFile(notes, 'sample attachment for the exit check\n');
   app = await open(1);
   const session = await app.page.evaluate(async dir => (await window.electronAPI.localDb.sessions.create({
-    title: 'Unsent exit check', workingDir: dir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture-model' })).id, out);
+    title: 'Unsent exit check', workingDir: dir, workspaceKind: 'project', agentKind: 'codex', model: 'xai/grok-4.7' })).id, out);
   note('window before typing', await ask(app.main));
   let box = await composer(app.page, '#/cc-agent/' + session);
   await box.click();
@@ -208,6 +208,7 @@ try {
   await app?.page.screenshot({ path: path.join(out, 'failure.png') }).catch(() => {});
   process.exitCode = 1;
 } finally {
+  await copyFile(path.join(root, 'apps/desktop/logs/dev-terminal.log'), path.join(out, 'dev-terminal.log')).catch(() => {});
   await writeFile(path.join(out, 'steps.json'), JSON.stringify(steps, null, 2));
   if (app) await quit(app).catch(() => {});
   process.exit();

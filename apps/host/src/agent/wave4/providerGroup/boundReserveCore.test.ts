@@ -19,6 +19,7 @@ function harness() {
     authenticated: true,
     defaultBound: true,
     reads: [] as string[],
+    seenReserves: [] as Array<number | undefined>,
     onFacts: undefined as undefined | (() => void),
     failFacts: false,
     skipCheck: false,
@@ -34,8 +35,9 @@ function harness() {
     readPool: () => state.pool,
     accountsOf: (_provider, accounts) => [...accounts],
     ownerOf: (provider, accountId) => accountId === 'owned' ? 'created-route' : provider,
-    async facts(provider, accountId, check): Promise<HostPoolAccountFacts | null> {
+    async facts(provider, accountId, check, { reservePercent } = {}): Promise<HostPoolAccountFacts | null> {
       state.reads.push(`${provider}:${accountId}`);
+      state.seenReserves.push(reservePercent);
       state.onFacts?.();
       await Promise.resolve();
       if (!state.skipCheck) check();
@@ -69,6 +71,7 @@ test('the reserve verdict follows the bound account window and treats the reserv
   state.used.set('a', null);
   assert.equal(await read('anthropic', 'claude-sonnet-5', 10), undefined);
   assert.deepEqual([...new Set(state.reads)], ['anthropic:a']);
+  assert.deepEqual(state.seenReserves, [10, 9, 11, 0, 10]);
 });
 
 test('the other pool member never decides the bound verdict', async () => {

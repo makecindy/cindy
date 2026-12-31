@@ -319,7 +319,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
         }
         guard();
         stage = 'checkpoint';
-        const binding = () => digest([platform, version, region, machine, sourceScope, targetScope]);
+        const binding = () => digest([platform, region, machine, sourceScope, targetScope]);
         const publish = async (next: Checkpoint) => {
           guard();
           await ports.publishOutsideProfile(source, Object.freeze(next));
@@ -568,7 +568,7 @@ export async function managedRoute(input: Installation, result?: string, diagnos
           endpointStatus: probe.status,
           ledgerStage: recoveryStage(unavailableHost(target)),
           expectedScope: profileWitnessScope(target, input.platform),
-          expectedBinding: digest([input.platform, input.version, input.region, reboot.machine, physical(input.source, input.platform), physical(target)]),
+          expectedBinding: digest([input.platform, input.region, reboot.machine, physical(input.source, input.platform), physical(target)]),
           transport,
           witness: reboot,
           checkpoint,
@@ -587,7 +587,7 @@ export async function managedRoute(input: Installation, result?: string, diagnos
         requireMatch(reboot && (input.platform !== 'win32' || reboot.clean === null) &&
           checkpoint.id === transport.id && checkpoint.boot === transport.boot &&
           checkpoint.fingerprint === reboot.fingerprint && checkpoint.witnessBoot === reboot.boot &&
-          checkpoint.binding === digest([input.platform, input.version, input.region, reboot.machine, physical(input.source, input.platform), physical(target)]));
+          checkpoint.binding === digest([input.platform, input.region, reboot.machine, physical(input.source, input.platform), physical(target)]));
       }
       throw recoveryFailure('REBOOT');
     }
@@ -600,7 +600,7 @@ export async function managedRoute(input: Installation, result?: string, diagnos
     const probe = await probeHostEndpoint(target, expectedReleaseFor(input));
     if (probe.status === 'live') return 'attach';
     if (probe.status === 'incompatible') {
-      if (result) throw recoveryFailure('VERIFY');
+      if (result) throw recoveryFailure('BUSY');
       return 'coordinate';
     }
     if (result) throw recoveryFailure('OFFLINE');
@@ -645,9 +645,12 @@ function hostChild(input: Installation, resources: string, phase: Phase, binding
   requireMatch(binding === phaseBinding(input, phase));
   const mac = input.platform === 'darwin';
   const checking = phase === 'check';
-  const env = { ...managedHostEnvironment(input.platform), CINDY_HOST_REGION: input.region, CINDY_HOST_APP_DATA_DIR: input.appData,
+  const useSystemCa = process.env.NODE_USE_SYSTEM_CA !== '0';
+  const env = { ...managedHostEnvironment(input.platform), ...(useSystemCa ? {} : { NODE_USE_SYSTEM_CA: '0' }),
+    CINDY_HOST_REGION: input.region, CINDY_HOST_APP_DATA_DIR: input.appData,
     CINDY_HOST_DATA_DIR: locations(input).target, CINDY_HOST_PORT: '0', CINDY_MANAGED_HANDOVER: '1' };
-  const args = [...(mac ? ['--disable-sigusr1'] : []), main, 'serve', '--handover-to-host', '--managed-handover=' + phase, '--profile-binding=' + binding];
+  const args = [...(useSystemCa ? ['--use-system-ca'] : []), ...(mac ? ['--disable-sigusr1'] : []),
+    main, 'serve', '--handover-to-host', '--managed-handover=' + phase, '--profile-binding=' + binding];
   if (phase === 'coordinate') args.push('--retiring-pid=' + process.pid);
   return spawn(node, args, { detached: !checking, windowsHide: true, env,
     stdio: checking ? ['ignore', 'pipe', 'ignore']
@@ -1024,7 +1027,7 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
           } else if (isManagedStartFailure(error) && error.kind === 'exit-reboot') {
             check();
             const snap = input.platform === 'linux' ? null : readManagedReceipt(file, windows);
-            const expectedBinding = digest([input.platform, input.version, input.region, input.machine, physical(input.source, input.platform), physical(target)]);
+            const expectedBinding = digest([input.platform, input.region, input.machine, physical(input.source, input.platform), physical(target)]);
             const existing = loadCheckpoint(input);
             const decision = snap ? evaluateAdoptedReboot({
               platform: input.platform,
@@ -1123,7 +1126,10 @@ export async function managedServe(layout: { packaged: boolean; version: string;
       });
     if (result) {
       const next = spawn(install.desktop, ['--profile-handover-result=' + result], {
-        detached: true, stdio: 'ignore', env: managedHostEnvironment(process.platform),
+        detached: true, stdio: 'ignore', env: {
+          ...managedHostEnvironment(process.platform),
+          ...(process.env.NODE_USE_SYSTEM_CA === '0' ? { NODE_USE_SYSTEM_CA: '0' } : {}),
+        },
       });
       await once(next, 'spawn');
       next.unref();

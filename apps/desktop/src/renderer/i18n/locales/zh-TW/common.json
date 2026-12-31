@@ -5275,6 +5275,7 @@
         "refreshNoNew": "模型列表已是最新，無新增",
         "refreshFailed": "模型列表重新整理失敗，請稍後再試",
         "refreshReconnect": "模型列表重新整理失敗。重新連線此供應商後再試。",
+        "vertexCatalogUnavailable": "目前的 API Key 無法取得 Vertex AI 模型清單。請檢查金鑰和權限，或手動新增模型 ID。",
         "refreshFetchDisabled": "模型目錄遠端擷取未啟用，已跳過重新整理",
         "withdrawn": {
           "rowStatus": "上次重新整理未列出",
@@ -13666,6 +13667,11 @@
         "HOST_START_FAILED": {
           "body": "Cindy 後台服務啟動時出錯。",
           "action": "請重新啟動 Cindy 後台服務，然後重新開啟 Cindy。如果還是出錯，執行 cindy-host status 查看原因。"
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "需要重新登入",
+          "body": "這部電腦上儲存的登入資訊已無法讀取。你的本機資料與對話都在，重新登入後即可繼續使用。",
+          "multipleAccounts": "其他帳號也需要各自重新登入一次。"
         }
       }
     },

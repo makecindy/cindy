@@ -116,6 +116,7 @@ posix('hands the key to the coordinator without leaving it in arguments, setting
   const child = reporter();
   const f = installed(child.host);
   recordSwitch(f.source);
+  vi.stubEnv('NODE_USE_SYSTEM_CA', '');
   vi.stubEnv('NODE_COMPILE_CACHE', '/untrusted');
   vi.stubEnv('OPENSSL_CONF', '/untrusted');
   vi.stubEnv('CODEX_HOME', '/tools/codex');
@@ -124,7 +125,7 @@ posix('hands the key to the coordinator without leaving it in arguments, setting
   const seen = await child.report();
   expect(readKey).toHaveBeenCalledOnce();
   expect(seen.key).toBe(key.toString('hex'));
-  expect(seen.flags).toEqual(['--disable-sigusr1']);
+  expect(seen.flags).toEqual(['--use-system-ca', '--disable-sigusr1']);
   expect(seen.debugger).toBeNull();
   expect(seen.args).toContain('--managed-handover=coordinate');
   expect(seen.env).toMatchObject({ CODEX_HOME: '/tools/codex', CINDY_HOST_DATA_DIR: f.source });
@@ -132,6 +133,17 @@ posix('hands the key to the coordinator without leaving it in arguments, setting
   expect(seen.env).not.toHaveProperty('OPENSSL_CONF');
   const visible = JSON.stringify([seen.args, seen.flags, seen.env]);
   for (const encoding of ['hex', 'base64', 'latin1'] as const) expect(visible).not.toContain(key.toString(encoding));
+});
+
+posix('omits --use-system-ca and propagates NODE_USE_SYSTEM_CA=0 when explicitly disabled', async () => {
+  const child = reporter();
+  const f = installed(child.host);
+  recordSwitch(f.source);
+  vi.stubEnv('NODE_USE_SYSTEM_CA', '0');
+  expect(await launcher.enterManagedDesktop(f.input, f.resources, verify, undefined, undefined, credential(() => key))).toBe('coordinate');
+  const seen = await child.report();
+  expect(seen.flags).toEqual(['--disable-sigusr1']);
+  expect(seen.env).toMatchObject({ NODE_USE_SYSTEM_CA: '0', CINDY_HOST_DATA_DIR: f.source });
 });
 
 posix('an unreadable key stops a switched profile with its own guidance and leaves everything in place', async () => {

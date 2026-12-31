@@ -5336,6 +5336,7 @@
         "refreshNoNew": "Model list is up to date — nothing new",
         "refreshFailed": "Model list couldn’t be refreshed — try again later",
         "refreshReconnect": "Model list couldn’t be refreshed. Reconnect this provider, then try again.",
+        "vertexCatalogUnavailable": "Couldn’t list Vertex AI models with this API key. Check the key and its permissions or add a model ID manually.",
         "refreshFetchDisabled": "Remote model catalog fetching is disabled — refresh skipped",
         "withdrawn": {
           "rowStatus": "Not listed at last refresh",
@@ -13761,6 +13762,11 @@
         "HOST_START_FAILED": {
           "body": "The Cindy background service ran into an error while starting.",
           "action": "Restart the Cindy background service and reopen Cindy. If it happens again, run cindy-host status to see why."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Sign in again",
+          "body": "The sign-in saved on this computer could not be read. Your local data and conversations are still here, and you can continue after signing in again.",
+          "multipleAccounts": "Any other accounts will also need to sign in again individually."
         }
       }
     },
