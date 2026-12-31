@@ -372,7 +372,7 @@ import {
   classifyChatPathLinkTarget,
   classifyInlineCodePathCandidate,
 } from '@/session/chatPathCandidate';
-import { ChatContentTop, ChatKeyboardContext, ChatKeyboardRise, useInlineEditingReport } from '@/session/chatKeyboardFollow';
+import { ChatContentMarker, ChatKeyboardContext, ChatKeyboardRise, useInlineEditingReport } from '@/session/chatKeyboardFollow';
 import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActivation } from '@/session/chatFilePathContext';
 import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
 import { AgentMessageView } from '@/session/AgentMessageView';
@@ -2962,18 +2962,11 @@ export function MessageRenderer(incomingProps: {
   const chatKeyboard = useContext(ChatKeyboardContext);
   const keyboardCoverRef = useRef(0);
   const bottomAligned = !conversationHeader && processLeadingSpace === null;
-  const measureSpaceBelowMessages = useCallback(() => {
-    if (!chatKeyboard) return;
-    const state = bottomAligned ? undefined : listRef.current?.getState();
-    chatKeyboard.emptyBelow.value = state && state.scrollLength > 0 && state.contentLength > 0
-      ? Math.max(0, state.scrollLength + keyboardCoverRef.current - state.contentLength + spacing.lg) : 0;
-  }, [bottomAligned, chatKeyboard]);
   useLayoutEffect(() => {
     if (!chatKeyboard) return;
     chatKeyboard.followsLatest.value = !isAwayFromBottom;
     chatKeyboard.bottomAligned.value = bottomAligned;
-    measureSpaceBelowMessages();
-  }, [bottomAligned, bottomPadding, chatKeyboard, isAwayFromBottom, listData, measureSpaceBelowMessages]);
+  }, [bottomAligned, chatKeyboard, isAwayFromBottom]);
   const [stickyShareClientId, setStickyShareClientId] = useState<string | null>(null);
   const stickyCheckSeqRef = useRef(0);
   const stickyCheckLastRunAtRef = useRef(0);
@@ -4171,9 +4164,8 @@ export function MessageRenderer(incomingProps: {
 
   const handleMessageListLayout = useCallback((event: LayoutChangeEvent) => {
     keyboardCoverRef.current = chatKeyboard?.coveredHeight.current ?? 0;
-    measureSpaceBelowMessages();
     handleListLayout(event);
-  }, [chatKeyboard, handleListLayout, measureSpaceBelowMessages]);
+  }, [chatKeyboard, handleListLayout]);
 
   const { restore: restoreSidebarPosition, settle: settleSidebarPosition, registry: sidebarReplies } = useSidebarReadingPosition({
     paneEdge: detachedReading ? undefined : paneEdge,
@@ -4265,11 +4257,6 @@ export function MessageRenderer(incomingProps: {
     runStickToLatestVerify,
     setIsAwayFromBottom,
   ]);
-
-  const handleRowSizeChanged = useCallback((change: Parameters<typeof handleItemSizeChanged>[0]) => {
-    measureSpaceBelowMessages();
-    handleItemSizeChanged(change);
-  }, [handleItemSizeChanged, measureSpaceBelowMessages]);
 
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
     listMetricsRef.current = metrics;
@@ -4968,7 +4955,7 @@ export function MessageRenderer(incomingProps: {
   const foldsSilentTurns = silentTurns !== undefined;
   const listHeaderElement = useMemo(() => (
     <>
-      <ChatContentTop />
+      <ChatContentMarker at="contentTop" />
       {foldsSilentTurns && <ListSizeHold holdRef={holdListSizeRef} />}
       {processLeadingSpace !== null && processLeadingSpace > 0 && <View style={{ height: processLeadingSpace }} />}
       {conversationHeader}
@@ -4996,11 +4983,13 @@ export function MessageRenderer(incomingProps: {
     styles.loadEarlierButton,
     styles.loadEarlierText,
   ]);
+  const marksContentEnd = chatKeyboard !== null && !bottomAligned;
   const listFooterElement = useMemo(() => (
-    (queueFooter || processViewport.footerHeight > 0
-      ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}</>
+    (queueFooter || processViewport.footerHeight > 0 || marksContentEnd
+      ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}
+        {marksContentEnd && <ChatContentMarker at="contentEnd" />}</>
       : null) ?? undefined
-  ), [processViewport.footerHeight, queueFooter]);
+  ), [marksContentEnd, processViewport.footerHeight, queueFooter]);
 
   return (
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
@@ -5043,7 +5032,7 @@ export function MessageRenderer(incomingProps: {
         data={listData}
         extraData={messageListExtraData}
         getItemType={mobileMessageListItemType}
-        onItemSizeChanged={handleRowSizeChanged}
+        onItemSizeChanged={handleItemSizeChanged}
         keyExtractor={(item) => item.key}
         renderItem={renderMessageItem}
         recycleItems={recycleItems}

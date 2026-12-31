@@ -29,8 +29,8 @@ export interface ChatKeyboardFollow extends ScreenKeyboard {
   followsLatest: SharedValue<boolean>;
   questionStopTime: SharedValue<number>;
   bottomAligned: SharedValue<boolean>;
-  emptyBelow: SharedValue<number>;
   contentTop: AnimatedRef<ViewInstance>;
+  contentEnd: AnimatedRef<ViewInstance>;
   coveredHeight: RefObject<number>;
 }
 
@@ -85,12 +85,12 @@ export function ChatKeyboardList({ keyboard: { height, settled }, children }: { 
   const followsLatest = useSharedValue(true);
   const questionStopTime = useSharedValue(0);
   const bottomAligned = useSharedValue(true);
-  const emptyBelow = useSharedValue(0);
   const contentTop = useAnimatedRef<ViewInstance>();
+  const contentEnd = useAnimatedRef<ViewInstance>();
   const coveredHeight = useRef(0);
   const follow = useMemo(() => ({
-    height, settled, followsLatest, questionStopTime, bottomAligned, emptyBelow, contentTop, coveredHeight,
-  }), [height, settled, followsLatest, questionStopTime, bottomAligned, emptyBelow, contentTop]);
+    height, settled, followsLatest, questionStopTime, bottomAligned, contentTop, contentEnd, coveredHeight,
+  }), [height, settled, followsLatest, questionStopTime, bottomAligned, contentTop, contentEnd]);
   return <ChatKeyboardContext.Provider value={follow}>{children}</ChatKeyboardContext.Provider>;
 }
 
@@ -135,7 +135,7 @@ export function ChatKeyboardRise({ children }: { children: ReactNode }) {
     : <>{children}</>;
 }
 
-export function ChatContentTop() {
+export function ChatContentMarker({ at }: { at: 'contentTop' | 'contentEnd' }) {
   const keyboard = useContext(ChatKeyboardContext);
-  return keyboard ? <Reanimated.View ref={keyboard.contentTop} collapsable={false} pointerEvents="none" style={NO_HEIGHT} /> : null;
+  return keyboard ? <Reanimated.View ref={keyboard[at]} collapsable={false} pointerEvents="none" style={NO_HEIGHT} /> : null;
 }

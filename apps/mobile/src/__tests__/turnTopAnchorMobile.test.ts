@@ -854,7 +854,6 @@ function productionHarness(options: {
     Platform: { OS: 'android' },
     chatKeyboard: { coveredHeight, questionStopTime },
     keyboardCoverRef: ref(0),
-    measureSpaceBelowMessages: vi.fn(),
     spacing,
     lineHeight,
     requestAnimationFrame: scheduleFrame,

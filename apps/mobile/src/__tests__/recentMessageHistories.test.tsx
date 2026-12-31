@@ -165,7 +165,7 @@ vi.mock('react-native', () => ({
   },
 }));
 import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, releaseAndroidIdleMemoryCaches, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
-import { ChatContentTop, ChatKeyboardContext, useInlineEditingReport, type ChatKeyboardFollow, type ScreenKeyboard } from '@/session/chatKeyboardFollow';
+import { ChatContentMarker, ChatKeyboardContext, useInlineEditingReport, type ChatKeyboardFollow, type ScreenKeyboard } from '@/session/chatKeyboardFollow';
 import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
@@ -934,7 +934,7 @@ describe('resident five-task message lists outside route lifetimes', () => {
       const [editing, setEditing] = useState(false);
       follows.set(id, useContext(ChatKeyboardContext)!);
       useInlineEditingReport(editing, onInlineEditingChange);
-      return <section data-chat={id} onClick={() => setEditing(value => !value)}><ChatContentTop /></section>;
+      return <section data-chat={id} onClick={() => setEditing(value => !value)}><ChatContentMarker at="contentTop" /></section>;
     }
     function ChatScreen({ id }: { id: string }) {
       const [editing, setEditing] = useState(false);
@@ -964,10 +964,9 @@ describe('resident five-task message lists outside route lifetimes', () => {
       other.followsLatest.value = false;
       other.questionStopTime.value = 7;
       other.bottomAligned.value = false;
-      other.emptyBelow.value = 40;
       other.coveredHeight.current = 300;
       expect([before.followsLatest.value, before.questionStopTime.value, before.bottomAligned.value,
-        before.emptyBelow.value, before.coveredHeight.current]).toEqual([true, 0, true, 0, 0]);
+        before.coveredHeight.current]).toEqual([true, 0, true, 0]);
     });
 
     it('starts afresh for a task whose list was evicted', async () => {

@@ -1,13 +1,10 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
 import { act, useContext, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { ScrollViewInstance, ScrollViewProps } from 'react-native';
-import * as ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ChatContentTop, ChatKeyboardContext, ChatKeyboardList, type ChatKeyboardFollow } from '@/session/chatKeyboardFollow';
+import { ChatContentMarker, ChatKeyboardContext, ChatKeyboardList, type ChatKeyboardFollow } from '@/session/chatKeyboardFollow';
 import { KeyboardFollowScrollView } from '@/session/KeyboardFollowScrollView';
-import { spacing } from '@/theme/tokens';
 
 const native = vi.hoisted(() => ({
   window: 800,
@@ -19,7 +16,7 @@ const native = vi.hoisted(() => ({
   measured: true,
   screen: '',
   reactions: [] as Array<{ now: () => unknown; run: () => void }>,
-  styles: [] as Array<() => { transform?: Array<{ translateY: number }>; marginBottom?: number }>,
+  styles: [] as Array<() => { transform?: Array<{ translateY: number }>; paddingBottom?: number }>,
   props: null as ScrollViewProps | null,
   frames: [] as Array<() => void>,
   command: null as number | null,
@@ -43,7 +40,7 @@ vi.mock('react-native-reanimated', async () => {
   type Mock = ((node: unknown) => void) & { current: unknown; observe: (run: (tag: number) => () => void) => () => void };
   return {
     default: { View: ({ children, ref }: { children: ReactNode; ref?: Ref<unknown> }) => {
-      useImperativeHandle(ref, () => ({ kind: 'marker', screen: native.screen }), []);
+      useImperativeHandle(ref, () => ({ kind: children ? 'frame' : 'marker', screen: native.screen }), []);
       return children;
     } },
     runOnJS: <T extends unknown[]>(run: (...args: T) => void) => (...args: T) => run(...args),
@@ -74,8 +71,10 @@ vi.mock('react-native-reanimated', async () => {
       if (!native.measured) return null;
       const at = (offset: number, height = 0) => ({ x: 0, y: 0, width: native.width, height, pageX: 0, pageY: offset - native.lift });
       const kind = ref.current?.kind;
+      if (kind === 'frame') return at(0, native.window);
+      if (kind === 'end') return at(-native.offset + native.rows - 24);
       if (kind === 'content') return at(-native.offset, content());
-      if (ref.current?.screen === 'other') return at(5000);
+      if (kind === 'marker' && ref.current?.screen === 'other') return at(5000);
       if (kind === 'marker') return at(-native.offset + 60 + content() - native.rows);
       return at(0, viewport());
     },
@@ -115,7 +114,7 @@ function scrollNative(y: number) {
 function draw() {
   if (native.command !== null) scrollNative(native.command);
   native.command = null;
-  const margin = native.styles[1]!().marginBottom!;
+  const margin = native.styles[1]!().paddingBottom!;
   if (margin !== native.margin) {
     native.margin = margin;
     layouts(viewport());
@@ -145,25 +144,6 @@ function stopAtQuestion(y: number) {
   native.command = y;
   draw();
 }
-function measureSpaceBelow() {
-  const source = readFileSync('src/session/MessageRenderer.tsx', 'utf8');
-  const callback = source.match(/const measureSpaceBelowMessages = useCallback\((.*?), \[bottomAligned/s)![1]!;
-  const cover = { current: 0 };
-  const list = { scrollLength: viewport() };
-  const environment = {
-    spacing, bottomAligned: false, keyboardCoverRef: cover, chatKeyboard: keyboard,
-    listRef: { current: { getState: () => ({ ...list, contentLength: native.rows + spacing.lg }) } },
-  };
-  const update = new Function(...Object.keys(environment), ts.transpileModule(`return ${callback}`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText)(...Object.values(environment)) as () => void;
-  layouts.mockImplementation((length: number) => {
-    list.scrollLength = length;
-    cover.current = keyboard.coveredHeight.current;
-    update();
-  });
-  return update;
-}
 function takeOver() {
   for (let count = 0; count < 4; count += 1) frame();
 }
@@ -183,13 +163,13 @@ beforeEach(() => {
   settled = { value: false };
   followsLatest = { value: true };
   questionStopTime = { value: 0 };
-  const contentTop = Object.assign(() => undefined, { current: { kind: 'marker' } });
-  keyboard = { height, settled, followsLatest: followsLatest as never, questionStopTime: questionStopTime as never, bottomAligned: shared(true), emptyBelow: shared(0), contentTop: contentTop as never,
+  const marker = (kind: string) => Object.assign(() => undefined, { current: { kind } }) as never;
+  keyboard = { height, settled, followsLatest: followsLatest as never, questionStopTime: questionStopTime as never, bottomAligned: shared(true), contentTop: marker('marker'), contentEnd: marker('end'),
     coveredHeight: { current: 0 } };
   layouts.mockReset();
   root = createRoot(document.createElement('div'));
   act(() => root.render(<ChatKeyboardContext.Provider value={keyboard}><KeyboardFollowScrollView bridge={{} as never}
-    ref={node => { list = node; }} contentContainerStyle={{ paddingTop: 60 }} onLayout={layouts} onScroll={layouts} />
+    ref={node => { list = node; }} contentContainerStyle={[{ paddingTop: 60 }, { paddingBottom: 24 }]} onLayout={layouts} onScroll={layouts} />
   </ChatKeyboardContext.Provider>));
   native.reactions[0]!.run();
   native.reactions[2]!.run();
@@ -260,38 +240,53 @@ it.each([['short', 400], ['medium', 700]])('keeps the last message of a %s conve
   }
 });
 
-it.each([['all', 900, [510, 650, 800]], ['part', 600, [510, 600, 600]]])(
-  'closes from the same place after a reply filled %s of the empty space behind the keyboard', (_name, rows, seen) => {
-    keyboard.bottomAligned.value = false;
-    native.rows = 400;
-    const last = () => native.rows - native.offset - native.lift;
-    const update = measureSpaceBelow();
-    update();
-    setKeyboard(300, true);
-    native.frames.splice(0).forEach(run => run());
-    update();
-    expect([keyboard.coveredHeight.current, keyboard.emptyBelow.value]).toEqual([300, 400]);
-    draw();
-    takeOver();
-    expect([native.margin, keyboard.emptyBelow.value, last()]).toEqual([300, 400, 400]);
-    native.rows = rows;
-    update();
-    frame();
-    expect([native.offset, native.lift, keyboard.emptyBelow.value]).toEqual([0, 0, Math.max(0, 800 - rows)]);
-    scrollNative(rows - 500);
-    expect(last()).toBe(500);
-    height.value = 290;
-    native.reactions[0]!.run();
-    update();
-    expect(keyboard.emptyBelow.value).toBe(Math.max(0, 800 - rows));
-    draw();
-    const positions = [last()];
-    for (const value of [150, 0]) {
-      setKeyboard(value);
-      positions.push(last());
-    }
-    expect(positions).toEqual(seen);
-  });
+it.each([
+  ['a reply filled all', 900, [500, 510, 650, 800]],
+  ['a reply filled part', 600, [500, 510, 600, 600]],
+  ['the original message above the replies filled all', 1000, [500, 510, 650, 800]],
+])('closes from the same place after %s of the empty space behind the keyboard', (_name, rows, seen) => {
+  keyboard.bottomAligned.value = false;
+  native.rows = 400;
+  const last = () => native.rows - native.offset - native.lift;
+  openKeyboard();
+  expect([native.margin, native.offset, native.lift, last()]).toEqual([300, 0, 0, 400]);
+  native.rows = rows;
+  scrollNative(rows - 500);
+  const positions = [last()];
+  for (const value of [290, 150, 0]) {
+    setKeyboard(value);
+    positions.push(last());
+  }
+  expect(positions).toEqual(seen);
+});
+
+it('uses the empty space that is left when a reply arrives while the keyboard rises', () => {
+  keyboard.bottomAligned.value = false;
+  native.rows = 400;
+  const last = () => native.rows - native.offset - native.lift;
+  setKeyboard(200);
+  expect(last()).toBe(400);
+  native.rows = 650;
+  setKeyboard(250);
+  expect(last()).toBe(550);
+  openKeyboard();
+  expect([native.lift, last()]).toEqual([0, 500]);
+});
+
+it('stays on the row being read when the keyboard turns around before the list is laid out', () => {
+  followsLatest.value = false;
+  native.offset = 1100;
+  const rest = readableRow();
+  setKeyboard(300, true);
+  native.frames.splice(0).forEach(run => run());
+  height.value = 250;
+  settled.value = false;
+  native.reactions[0]!.run();
+  draw();
+  expect(readableRow()).toBe(rest);
+  setKeyboard(0);
+  expect(readableRow()).toBe(rest);
+});
 
 it('raises a short conversation by its own rows while another conversation stays behind it', () => {
   act(() => root.unmount());
@@ -300,7 +295,7 @@ it('raises a short conversation by its own rows while another conversation stays
   const Conversation = ({ id }: { id: string }) => {
     native.screen = id;
     follows[id] = useContext(ChatKeyboardContext)!;
-    return <><KeyboardFollowScrollView bridge={{} as never} contentContainerStyle={{ paddingTop: 60 }} /><ChatContentTop /></>;
+    return <><KeyboardFollowScrollView bridge={{} as never} contentContainerStyle={{ paddingTop: 60 }} /><ChatContentMarker at="contentTop" /></>;
   };
   const show = (...ids: string[]) => {
     for (const id of ids) {
@@ -317,7 +312,6 @@ it('raises a short conversation by its own rows while another conversation stays
   setKeyboard(200);
   other.followsLatest.value = false;
   other.bottomAligned.value = false;
-  other.emptyBelow.value = 900;
   other.questionStopTime.value += 1;
   native.reactions[2]!.run();
   setKeyboard(250);
@@ -349,7 +343,7 @@ it('uses the real size after the window changes behind an open keyboard', () => 
   expect([native.offset, native.lift, lastRow()]).toEqual([1300, 0, 700]);
 });
 
-it.each([[850, [550]], [1200, [500, 900]]])('lands on the last message when the window grows to %s while the list takes over', (window, seen) => {
+it.each([[850, [550]], [1200, [900]]])('lands on the last message when the window grows to %s while the list takes over', (window, seen) => {
   native.offset = 1200;
   setKeyboard(300, true);
   frame();
