@@ -48,6 +48,7 @@ import {
   refreshChatEmbeddingFromMain,
   setChatEmbeddingSettingsOwner,
 } from '@/lib/chatEmbeddingStore';
+import { clearGhostSessionActivity } from '@/cindy-brain/ghostSessionActivityStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
@@ -352,6 +353,7 @@ export function AuthProvider({
         pendingOwnerProjectionRef.current = false;
         sessionsStore.reset();
         clearWorkersCache();
+        if (state.dataOwnerId === null) clearGhostSessionActivity();
         setLastWorkingDir(null);
       }
       if (ownerRollbackProjection) void reconcileSessionsAfterDataOwnerRollback();
@@ -574,6 +576,7 @@ export function AuthProvider({
       }).then(() => {
         handling = false;
         if (!sessionExpiredRef.current) return;
+        clearGhostSessionActivity();
         activeUserIdRef.current = null;
         sessionsStore.reset();
         clearWorkersCache();
@@ -659,6 +662,7 @@ export function AuthProvider({
 
   const logout = useCallback(async () => {
     await runDataOwnerBoundary(() => authServiceRef.current!.logout());
+    clearGhostSessionActivity();
     sessionsStore.reset();
     clearWorkersCache();
   }, [runDataOwnerBoundary]);
