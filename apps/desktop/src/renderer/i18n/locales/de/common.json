@@ -5463,6 +5463,7 @@
           "antigravityHydrogenDescription": "Für alltägliche Programmieraufgaben und schnelle Ausführung.",
           "contextLimitRoute": "Aktuell {{tokens}} Tokens",
           "contextLimitOverWindow": "Über dem vom Anbieter angegebenen Kontextfenster; Anfragen können fehlschlagen.",
+          "contextLimitOllamaNote": "Dieser Wert gilt nur für Cindy und vergrößert das Kontextfenster des Ollama-Servers nicht. Wenn du mehr Kontext brauchst, prüfe die Ollama-Einstellungen oder OLLAMA_CONTEXT_LENGTH in der Startkonfiguration.",
           "restoreDefault": "Standard wiederherstellen",
           "engines": "Engine-Unterstützung",
           "enginesHint": "Im Kompatibilitätsmodus wandelt Cindy Anfragen lokal um. Er ist standardmäßig ausgeschaltet und kann bei Bedarf aktiviert werden.",

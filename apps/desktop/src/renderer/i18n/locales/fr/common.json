@@ -5538,6 +5538,7 @@
           "antigravityHydrogenDescription": "Conçu pour le développement au quotidien et l’exécution rapide.",
           "contextLimitRoute": "Actuellement {{tokens}} jetons",
           "contextLimitOverWindow": "Supérieur à la fenêtre déclarée par le fournisseur ; les requêtes peuvent échouer.",
+          "contextLimitOllamaNote": "Cette valeur ne s’applique qu’à Cindy et n’agrandit pas la fenêtre de contexte du serveur Ollama. S’il vous faut plus de contexte, vérifiez les réglages d’Ollama ou OLLAMA_CONTEXT_LENGTH dans sa configuration de démarrage.",
           "restoreDefault": "Réinitialiser",
           "engines": "Prise en charge des moteurs",
           "enginesHint": "Le mode de compatibilité convertit les requêtes localement dans Cindy. Il est désactivé par défaut et peut être activé au besoin.",
