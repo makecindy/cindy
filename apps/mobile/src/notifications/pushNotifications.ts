@@ -156,6 +156,7 @@ type RefusedPushToken = {
 };
 let refusedPushTokens: RefusedPushToken[] = [];
 let deferredTokenReadFailed = false;
+let tokenCheckFailed = false;
 
 const AGENT_NET_NOTIFICATION_DIAGNOSTIC_CODE_RE =
   /(?:^|\s)(AGENT_NET_NOTIFICATION_(?:CONFIG_INVALID:[A-Z0-9_]{1,32}|KEYCHAIN_FAILED:(?:ADD|UPDATE|UPDATE_RETRY):-?\d{1,10}|STORE_FAILED))(?=$|\s)/;
@@ -726,7 +727,7 @@ export function syncPushRegistration(opts: {
   if (opts.enabled) activePushRegistrations += 1;
   return runPushMutation(async () => {
     try {
-      if (!opts.enabled) deferredTokenReadFailed = false;
+      if (!opts.enabled) { deferredTokenReadFailed = false; tokenCheckFailed = false; }
       if (
         opts.enabled && tokenRead && eventToken
         && tokenRead.generation === lifecycleGeneration
@@ -745,9 +746,16 @@ export function syncPushRegistration(opts: {
         if (!registrationCurrent()) return 'skipped';
         const readFreshToken = Platform.OS === 'android' ? Notifications.getFreshDevicePushTokenAsync : undefined;
         if (readFreshToken && eventToken && !isConfirmedPushToken(eventToken)) {
-          const current = await readQueuedDeviceToken(lifecycleGeneration, owner, readFreshToken).catch(() => undefined);
-          if (normalizeDeviceToken(current?.data)) deviceToken = current;
+          let code: string | undefined;
+          const current = await readQueuedDeviceToken(lifecycleGeneration, owner, readFreshToken)
+            .catch((error: unknown) => { code = extractAllowedPushFailureCode(error); return undefined; });
           if (!await readPushEnabled() || !registrationCurrent()) return 'skipped';
+          const checked = normalizeDeviceToken(current?.data) !== null;
+          if (checked) deviceToken = current;
+          else if (!tokenCheckFailed) {
+            mobileDebugLog('warn', 'network', 'push registration', { stage: 'unverified', failedAt: 'device-token', ...(code ? { code } : {}) });
+          }
+          tokenCheckFailed = !checked;
         }
         if (opts.skipConfirmed && hasConfirmedPushRegistration(desiredTaskBadgeVersion)
           && (!deviceToken || isConfirmedPushToken(normalizeDeviceToken(deviceToken.data)))) return 'registered';
@@ -840,6 +848,7 @@ export function unregisterPushTokenBestEffort(
   eventRegistration = null;
   refusedPushTokens = [];
   deferredTokenReadFailed = false;
+  tokenCheckFailed = false;
   activeTokenRead = undefined;
   if (Platform.OS === 'android') setAndroidPushAvailability('unknown');
   for (const listener of pushPreferenceListeners) listener(true);

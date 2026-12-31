@@ -436,6 +436,36 @@ it.each([
   expect(state.reads - reads).toBeLessThanOrEqual(2);
 });
 
+it('reports a rotated token that could not be read back once until a read succeeds', async () => {
+  const logs: unknown[] = [];
+  setMobileDebugSink((level, _scope, args) => {
+    if ((args[1] as { stage?: string } | undefined)?.stage === 'unverified') logs.push([level, args[1]]);
+  });
+  const failure = ['warn', { stage: 'unverified', failedAt: 'device-token' }];
+  try {
+    const value = relay('https://relay-a.example.test');
+    value.deliveryConfigured = true;
+    await open(value);
+    await pass(MINUTE);
+    state.readFails = true;
+    await rotate('second-token');
+    await pass(MINUTE);
+    await rotate('third-token');
+    await pass(MINUTE);
+    expect(value.registrations).toEqual(['first-token', 'second-token', 'third-token']);
+    expect(logs).toEqual([failure]);
+    state.readFails = false;
+    await rotate('fourth-token');
+    await pass(MINUTE);
+    expect(logs).toEqual([failure]);
+    const release = gate('readGate');
+    await rotate('fifth-token');
+    await pass(MINUTE);
+    expect(logs).toEqual([failure, failure]);
+    await tick(release);
+  } finally { setMobileDebugSink(undefined); }
+});
+
 it('stops reading after a late echo while registrations keep failing', async () => {
   const value = relay('https://relay-a.example.test');
   value.deliveryConfigured = true;
