@@ -931,6 +931,7 @@ function sanitizeImagesInText(
   text: string,
   refDefs: ReadonlyMap<string, string>,
   strippedRefKeys: Set<string>,
+  protectedDefLabelEnds?: ReadonlyMap<number, number>,
 ): string {
   let output = "";
   let index = 0;
@@ -952,6 +953,14 @@ function sanitizeImagesInText(
       output += text.slice(index, end);
       index = end;
       continue;
+    }
+    if (protectedDefLabelEnds && text[index] === "[") {
+      const protectedEnd = protectedDefLabelEnds.get(index);
+      if (protectedEnd !== undefined) {
+        output += text.slice(index, protectedEnd);
+        index = protectedEnd;
+        continue;
+      }
     }
     if (text[index] === "!" && text[index + 1] === "[") {
       const altEnd = findMatchingBracket(text, index + 1);
@@ -1076,56 +1085,68 @@ function sanitizeUnsafeInlineMedia(input: string): string {
     if (chunk.kind !== "text") return chunk;
     const text = chunk.lines.join("\n");
     if (!text.includes("![") && !/<img(?=[\s/>])/i.test(text)) return chunk;
-    const defByStart = new Map<number, ParsedLinkRefDefinition>();
-    for (const def of chunkDefs[chunkIdx]) {
-      defByStart.set(def.startLine, def);
-    }
-    const resultLines: string[] = [];
-    const nonDefBuffer: string[] = [];
-
-    const flushBuffer = () => {
-      if (nonDefBuffer.length === 0) return;
-      const segment = nonDefBuffer.join("\n");
-      const rewritten =
-        segment.includes("![") || /<img(?=[\s/>])/i.test(segment)
-          ? sanitizeImagesInText(segment, refDefs, strippedRefKeys)
-          : segment;
-      resultLines.push(...rewritten.split("\n"));
-      nonDefBuffer.length = 0;
-    };
-
-    for (let lineIdx = 0; lineIdx < chunk.lines.length; lineIdx += 1) {
-      const def = defByStart.get(lineIdx);
-      if (def) {
-        flushBuffer();
-        for (let cont = def.startLine; cont <= def.endLine; cont += 1) {
-          resultLines.push(chunk.lines[cont]);
-        }
-        lineIdx = def.endLine;
-        continue;
+    let protectedDefLabelEnds: Map<number, number> | undefined;
+    const defs = chunkDefs[chunkIdx];
+    if (defs.length > 0) {
+      const lineOffsets: number[] = [];
+      let offset = 0;
+      for (const line of chunk.lines) {
+        lineOffsets.push(offset);
+        offset += line.length + 1;
       }
-      nonDefBuffer.push(chunk.lines[lineIdx]);
+      for (const def of defs) {
+        if (!def.label.includes("![") && !/<img(?=[\s/>])/i.test(def.label)) {
+          continue;
+        }
+        const labelStart = lineOffsets[def.startLine] + def.prefix.length;
+        const labelEnd = labelStart + def.label.length + 3;
+        if (!protectedDefLabelEnds) protectedDefLabelEnds = new Map<number, number>();
+        protectedDefLabelEnds.set(labelStart, labelEnd);
+      }
     }
-    flushBuffer();
+    const rewritten = sanitizeImagesInText(
+      text,
+      refDefs,
+      strippedRefKeys,
+      protectedDefLabelEnds,
+    );
     return {
       kind: chunk.kind,
-      lines: resultLines,
+      lines: rewritten.split("\n"),
       initialContainers: chunk.initialContainers,
+      hadProtectedLabels: protectedDefLabelEnds !== undefined,
     };
   });
 
   return sanitizedChunks
     .flatMap((chunk) => {
-      if (chunk.kind !== "text" || strippedRefKeys.size === 0) return chunk.lines;
+      if (chunk.kind !== "text") return chunk.lines;
+      const hadProtected = "hadProtectedLabels" in chunk && chunk.hadProtectedLabels;
+      if (strippedRefKeys.size === 0 && !hadProtected) return chunk.lines;
       const removedLines = new Set<number>();
+      const rewrittenLabelLines = new Map<number, string>();
       for (const def of parseLinkRefDefinitions(chunk.lines, chunk.initialContainers)) {
-        if (!strippedRefKeys.has(def.key)) continue;
-        for (let lineIdx = def.startLine; lineIdx <= def.endLine; lineIdx += 1) {
-          removedLines.add(lineIdx);
+        if (strippedRefKeys.has(def.key)) {
+          for (let lineIdx = def.startLine; lineIdx <= def.endLine; lineIdx += 1) {
+            removedLines.add(lineIdx);
+          }
+          continue;
+        }
+        if (hadProtected && (def.label.includes("![") || /<img(?=[\s/>])/i.test(def.label))) {
+          const cleanLabel = sanitizeImagesInText(def.label, refDefs, strippedRefKeys);
+          rewrittenLabelLines.set(
+            def.startLine,
+            `${def.prefix}[${cleanLabel}]:${def.afterColon}`,
+          );
         }
       }
-      if (removedLines.size === 0) return chunk.lines;
-      return chunk.lines.filter((_, lineIdx) => !removedLines.has(lineIdx));
+      if (removedLines.size === 0 && rewrittenLabelLines.size === 0) return chunk.lines;
+      const out: string[] = [];
+      for (let lineIdx = 0; lineIdx < chunk.lines.length; lineIdx += 1) {
+        if (removedLines.has(lineIdx)) continue;
+        out.push(rewrittenLabelLines.get(lineIdx) ?? chunk.lines[lineIdx]);
+      }
+      return out;
     })
     .join("\n");
 }

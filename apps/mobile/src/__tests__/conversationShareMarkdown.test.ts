@@ -1254,4 +1254,45 @@ describe("formatConversationShareMarkdown", () => {
     expect(repeatTabsMd).toContain("RowB:first");
     expect(repeatTabsMd).not.toContain("RowB:second");
   });
+
+  it("sanitizes images spanning reference-definition-like lines and images inside reference definition titles or surviving labels", () => {
+    const body = [
+      "![alt",
+      "[foo1]: x",
+      "](cindy-media://blobs/span-alt.png)",
+      "",
+      "![a](cindy-media://blobs/span-dest.png",
+      "[foo2]: x",
+      '"t")',
+      "",
+      '<img alt="a',
+      "[foo3]: x",
+      '" src="https://cdn.example.com/span-html.png?token=placeholder-token">',
+      "",
+      "![a",
+      "[foo4]: x",
+      "b][r-span]",
+      "",
+      "[r-span]: cindy-media://blobs/span-ref.png",
+      "",
+      "[title-def]: https://example.com/ok.png",
+      '"![in-title](cindy-media://blobs/in-title.png)"',
+      "",
+      '[<img src="cindy-media://blobs/survive-label.png" alt="survive">]: https://example.com/ok2.png',
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "span-ref-def", kind: "assistant", body }],
+      { title: "SpanRefDef", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).not.toContain("span-alt.png");
+    expect(markdown).not.toContain("span-dest.png");
+    expect(markdown).not.toContain("span-html.png");
+    expect(markdown).not.toContain("placeholder-token");
+    expect(markdown).not.toContain("span-ref.png");
+    expect(markdown).not.toContain("in-title.png");
+    expect(markdown).not.toContain("survive-label.png");
+    expect(markdown).toContain("https://example.com/ok.png");
+  });
 });
