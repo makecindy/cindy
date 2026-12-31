@@ -167,7 +167,7 @@ it('refreshes the open code changes once after the file reload completes and kee
   expect(screen.queryByText(i18n.t('rightSidebar.review.loadingTitle'))).toBeNull();
   expect(screen.getByText('unstaged file.txt v1')).toBeTruthy();
   await act(async () => { reloads.shift()!.resolve({ success: true, data: 'current file v2', size: 16 }); });
-  expect(onRefreshed).toHaveBeenCalledWith(true);
+  expect(onRefreshed).not.toHaveBeenCalled();
   expect(fileDiff).toHaveBeenCalledTimes(4);
   expect(screen.getByRole('status').textContent).toBe(i18n.t('rightSidebar.review.loadingTitle'));
   expect(screen.getByText('unstaged file.txt v1')).toBeTruthy();
@@ -175,6 +175,7 @@ it('refreshes the open code changes once after the file reload completes and kee
   expect(screen.queryByText('unstaged file.txt v2')).toBeNull();
   await act(async () => { staged.resolve(); });
   await screen.findByText('unstaged file.txt v2');
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true, 1);
   expect(screen.queryByRole('status')).toBeNull();
   expect(screen.getByText('staged file.txt v2')).toBeTruthy();
   expect(screen.queryByText('unstaged file.txt v1')).toBeNull();

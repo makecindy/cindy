@@ -28,7 +28,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   ghostInstallMutationTargetFor: vi.fn(), isGhostAvailableForActiveSession: vi.fn(), setPluginPageActivityCleaner: vi.fn(),
   setGhostLibraryExtraDirSync: vi.fn(),
 }));
-vi.mock('../../device-link/providerShareApi.js', () => ({}));
+vi.mock('../../device-link/providerShareApi.js', () => ({ setProviderShareForceLegacyPredicate: () => undefined }));
 vi.mock('../../device-link/agentNetRuntime.js', () => ({}));
 vi.mock('../../device-link/deviceLinkApi.desktop.js', () => ({}));
 vi.mock('../../device-link/index.js', () => ({

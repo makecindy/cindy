@@ -439,8 +439,7 @@ vec3 warpLiquidFlow(vec2 q, vec2 axis, float st, float tp) {
   return vec3(outQ, min(localAxial, localPerp));
 }
 
-// Area-preserving aerodynamic ink droplet (rounded leading dome + sleek velocity-tapered tail).
-float evalInkDroplet(vec2 pRel, vec2 c, float r, vec2 dir, float el) {
+float evalDragDroplet(vec2 pRel, vec2 c, float r, vec2 dir, float el) {
   vec2 d = pRel - c;
   vec2 lp = vec2(dot(d, dir), dot(d, vec2(-dir.y, dir.x)));
   float rFront = r * mix(1.0, 0.86, el);
@@ -512,15 +511,14 @@ CatSprite evalCatSprite(vec2 p, float px) {
   );
   cs.dBody = opSmoothUnion(dHead, dEars, 0.056);
 
-  // Detached satellite ink droplets in un-tilted world space (pRel = p - u_pos).
   // Dynamic k (u_drop*.w) drops strictly to 0 in open air so drops snap free cleanly and whip back
   // as sleek speed streaks with zero sticky bridge!
   if (u_drop1.z > 0.002) {
-    float d1 = evalInkDroplet(pRel, u_drop1.xy, u_drop1.z, u_drop1Vel.xy, u_drop1Vel.z);
+    float d1 = evalDragDroplet(pRel, u_drop1.xy, u_drop1.z, u_drop1Vel.xy, u_drop1Vel.z);
     cs.dBody = opSmoothUnion(cs.dBody, d1, u_drop1.w);
   }
   if (u_drop2.z > 0.002) {
-    float d2 = evalInkDroplet(pRel, u_drop2.xy, u_drop2.z, u_drop2Vel.xy, u_drop2Vel.z);
+    float d2 = evalDragDroplet(pRel, u_drop2.xy, u_drop2.z, u_drop2Vel.xy, u_drop2Vel.z);
     cs.dBody = opSmoothUnion(cs.dBody, d2, u_drop2.w);
   }
 

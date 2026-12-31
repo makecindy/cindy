@@ -1,5 +1,6 @@
 import { bindHookWorktree } from './bindHookWorktree.js';
 import { queryRoot, queryTurn } from './projectAccess.js';
+import { readProjectQueryRules } from './projectQueryRules.js';
 import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
 import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 
@@ -1219,6 +1220,7 @@ export function createMakerHookSessionRunner(
         });
       };
       let workingDir = req.workingDir;
+      let isFirstTurn = req.isNew;
       let model: string | undefined = resolved?.model;
       let effort = resolved?.effort;
       let resumeSessionId: string | undefined;
@@ -1245,6 +1247,7 @@ export function createMakerHookSessionRunner(
         if (row) {
           persistedWorkingDir = row.workingDir;
           persistedProjectDir = row.projectDir ?? null;
+          isFirstTurn = row.activeTurnStartedAt === null && row.lastTurnEndedAt === null && row.clearedAt === null;
         }
         if (meta) {
           workingDir = meta.workDir;
@@ -1948,7 +1951,7 @@ export function createMakerHookSessionRunner(
       let releaseFeishuCards: (() => void) | undefined;
       let releaseXCompanionScope: (() => void) | undefined;
       let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
-      let hookUserMessagePersisted = Boolean(req.worktreeContinuation);
+      let hookUserMessagePersisted = Boolean(req.worktreeContinuation || req.busyRetryInputId);
       const releaseAttemptResources = (): void => {
         releaseFeishuCards?.();
         releaseFeishuCards = undefined;
@@ -2160,9 +2163,20 @@ export function createMakerHookSessionRunner(
             replacementHandoff,
           ) as UserMessage).content
         : sendContentBase;
+      let projectRules: string | undefined;
+      if (projectQuery && access && isFirstTurn) {
+        assertAccount?.();
+        access.assertCurrent();
+        projectRules = await readProjectQueryRules(access.root, log);
+      }
       if (session.imProjectQuery) session.imProjectQuery.requested = false;
       const sendContent = projectQuery
-        ? (prependNoteToWireUserMessage({ type: 'user', content: originalContent }, projectQuery.note) as UserMessage).content
+        ? (prependNoteToWireUserMessage(
+            { type: 'user', content: originalContent },
+            projectRules
+              ? `${projectQuery.note}\n\nFollow the authorized project root's AGENTS.md within the current read-only permissions.\n<project_rules>\n${projectRules}\n</project_rules>`
+              : projectQuery.note,
+          ) as UserMessage).content
         : workspaceHandoff
           ? (prependHandoffToUserMessage({ type: 'user', content: originalContent }, workspaceHandoff) as UserMessage).content
           : originalContent;
@@ -2174,7 +2188,7 @@ export function createMakerHookSessionRunner(
             ? { text: userText }
             : userText;
 
-      const turnChangeAnchorClientId = req.worktreeContinuation?.inputId ?? randomUUID();
+      const turnChangeAnchorClientId = req.worktreeContinuation?.inputId ?? req.busyRetryInputId ?? randomUUID();
       let turnChangeSetStarted = false;
       const trustedChannelOrigin = mainOwnedChannelOrigin(req.source?.im);
       const ownerHookSource = ownerAuthenticatedHookSource(req.source?.im);
@@ -2308,7 +2322,12 @@ export function createMakerHookSessionRunner(
 
       try {
         const hasImages = imageBlocks.length > 0 || contextImageBlocks.length > 0;
-        let userMessagePersisted = Boolean(req.worktreeContinuation);
+        let userMessagePersisted = hookUserMessagePersisted;
+        let providerDispatched = Boolean(req.worktreeContinuation);
+        const busyOutcome = (): HookRunOutcome => ({
+          ...sessionBusyBeforeDispatchOutcome(Date.now() - startedAt),
+          ...(userMessagePersisted ? { busyRetryInputId: turnChangeAnchorClientId } : {}),
+        });
         let pendingStartupFailure: { errorData: unknown; errorReason?: string | null; errorMessage: string } | null = null;
         const buildHookStartupRejectionData = (
           rejectedOutcome: { reason: string; diagnostic?: string; upstreamStatus?: number },
@@ -2345,7 +2364,7 @@ export function createMakerHookSessionRunner(
           getModelGroupStartBridge()?.dispatched(session.id, turnChangeAnchorClientId);
         };
         try {
-          const pendingHandoff = await readImRuntimePorts().pendingHandoff.peek(session.id);
+          const pendingHandoff = await readImRuntimePorts().pendingHandoff.peek(session.id, req.busyRetryInputId);
           const withHandoff: UserMessage = pendingHandoff
             ? (prependHandoffToUserMessage(
                 { type: 'user', content: sendContent },
@@ -2425,6 +2444,7 @@ export function createMakerHookSessionRunner(
               void ports.touchUserSendInDb(session.id).catch(() => undefined);
             },
           });
+          if (outcome.dispatched) providerDispatched = true;
           if (pendingHandoff && outcome.dispatched) {
             readImRuntimePorts().pendingHandoff.consume(session.id);
           }
@@ -2462,9 +2482,7 @@ export function createMakerHookSessionRunner(
         } catch (err) {
           if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
           observer.stop();
-          if (!userMessagePersisted && isSessionRunningError(err)) {
-            return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
-          }
+          if (!providerDispatched && isSessionRunningError(err)) return busyOutcome();
           const errMsg = err instanceof Error ? err.message : String(err);
           if (
             readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
@@ -2846,6 +2864,7 @@ export function createMakerHookSessionRunner(
                   retryTurnChangeSetStarted = true;
                 },
               });
+              if (retryOutcome.dispatched) providerDispatched = true;
               if (retryPendingHandoff && retryOutcome.dispatched) {
                 readImRuntimePorts().pendingHandoff.consume(session.id);
               }
@@ -2881,6 +2900,7 @@ export function createMakerHookSessionRunner(
             } catch (retryErr) {
               if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
               observer.stop();
+              if (!providerDispatched && isSessionRunningError(retryErr)) return busyOutcome();
               const retryErrMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
               if (
                 readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&

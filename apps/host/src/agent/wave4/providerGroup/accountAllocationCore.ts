@@ -50,9 +50,9 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
         const source = factory(owner);
         const facts: HostSubscriptionAccountFactsSource = {
           ...source,
-          facts(provider, accountId, check) {
+          facts(provider, accountId, check, options) {
             current();
-            return source.facts(provider, accountId, check);
+            return source.facts(provider, accountId, check, options);
           },
           invalidate(provider, accountId, reason) {
             current();

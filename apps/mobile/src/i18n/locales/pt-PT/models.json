@@ -52,6 +52,15 @@
       "max": "Máximo",
       "ultra": "Ultra",
       "persistent": "Persistente"
+    },
+    "codexEffortDescriptions": {
+      "low": "Respostas rápidas com raciocínio ligeiro",
+      "medium": "Equilíbrio entre velocidade e profundidade",
+      "high": "Raciocínio mais profundo para tarefas difíceis",
+      "xhigh": "Raciocínio alargado para problemas complexos",
+      "max": "Raciocínio máximo num único Agent; não cria Subagents automaticamente",
+      "ultra": "Cria Subagents em paralelo automaticamente para tarefas complexas",
+      "persistent": "Trabalho autónomo prolongado; não cria Subagents automaticamente"
     }
   },
   "contextWindowSwitch": {

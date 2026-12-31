@@ -15,7 +15,7 @@ import { useBotGroupList } from './botGroupStore';
 import { useCompanionNestedTasks } from './useCompanionNestedTasks';
 import { taskCreatorFilterKey } from './cindyDeviceRoster';
 import { usePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
-import { isRemoteBotUnread } from './remoteBotRoster';
+import { remoteBotUnread } from './remoteBotRoster';
 import { activeCatActivities, resolveCompanionCatState, type CompanionCatState } from './companionCatState';
 import { companionCatTaskStatus } from './companionCatTaskStatus';
 import {
@@ -92,7 +92,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
   if (bot.deviceId) {
     const snapshot = remote?.sessionId === sessionId ? remote : undefined;
     const status = resolveTeammateStatus({
-      unread: snapshot && isRemoteBotUnread(snapshot),
+      unread: snapshot ? remoteBotUnread(snapshot).unread : false,
       online: remote?.connectionKnown === false ? null : remote?.online,
       working: !!snapshot?.generation,
       failed: snapshot?.needsAttention,

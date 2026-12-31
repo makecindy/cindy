@@ -485,19 +485,6 @@ output {
   border-radius: 12px;
   background: var(--surface-elevated);
   box-shadow: var(--shadow-menu);
-  animation: ink-in 0.24s var(--ease) both;
-}
-@keyframes ink-in {
-  from {
-    opacity: 0;
-    filter: blur(3px);
-    transform: translateX(-50%) translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    filter: blur(0);
-    transform: translateX(-50%);
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,

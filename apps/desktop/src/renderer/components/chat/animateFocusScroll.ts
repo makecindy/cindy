@@ -5,8 +5,13 @@ export function centeredScrollOffset(root: HTMLElement, target: HTMLElement): nu
   const rootStyle = getComputedStyle(root);
   const px = (value: string) => Number.parseFloat(value) || 0;
   const targetCenter = (rect.top + rect.bottom + px(style.scrollMarginBottom) - px(style.scrollMarginTop)) / 2;
+  const paddingTop = Math.min(Math.max(0, px(rootStyle.scrollPaddingTop)), Math.max(0, root.clientHeight - 40));
+  const paddingBottom = Math.min(
+    Math.max(0, px(rootStyle.scrollPaddingBottom)),
+    Math.max(0, root.clientHeight - paddingTop - 40),
+  );
   const viewportCenter = container.top + root.clientTop +
-    (root.clientHeight + px(rootStyle.scrollPaddingTop) - px(rootStyle.scrollPaddingBottom)) / 2;
+    paddingTop + (root.clientHeight - paddingTop - paddingBottom) / 2;
   return targetCenter - viewportCenter;
 }
 

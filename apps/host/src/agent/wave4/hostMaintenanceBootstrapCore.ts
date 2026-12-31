@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { readDesktopProcessIdentity } from '../../../../desktop/src/main/desktopProcessIdentity.js';
 import type { OpenOwnerDatabaseOptions } from '../../../../desktop/src/main/localDb/startupCore.js';
+import { restartStableIdentity } from '../../../../desktop/src/main/restartStableIdentityCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type {
   WorkspaceMaintenanceCheck,
@@ -311,13 +312,37 @@ export async function bootSupervisedHostMaintenance(
   };
 }
 
-export function readMaintenanceProfileIdentity(profileDir: string): string {
+export interface MaintenanceProfileIdentities {
+  readonly current: string;
+  readonly legacy?: string;
+}
+
+export function readMaintenanceProfileIdentities(profileDir: string): MaintenanceProfileIdentities {
   const profile = openMaintenanceDirectory(profileDir);
   try {
-    return profile.identity;
+    if (process.platform === 'win32') {
+      return { current: profile.identity };
+    }
+    const stat = fs.statSync(profile.path, { bigint: true });
+    if (!stat.isDirectory() || !stat.ino || `${stat.dev}:${stat.ino}` !== profile.identity) {
+      throw new Error('Directory changed');
+    }
+    return {
+      current: restartStableIdentity(stat),
+      legacy: profile.identity,
+    };
   } finally {
     profile.close();
   }
+}
+
+export function readMaintenanceProfileIdentity(profileDir: string): string {
+  return readMaintenanceProfileIdentities(profileDir).current;
+}
+
+export function matchesMaintenanceProfileIdentity(profileDir: string, recorded: string): boolean {
+  const identities = readMaintenanceProfileIdentities(profileDir);
+  return recorded === identities.current || (identities.legacy !== undefined && recorded === identities.legacy);
 }
 
 export interface HostMaintenanceBridgeOptions {
@@ -706,7 +731,6 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     const candidate = supervised.boundReceipts.find((item) => item.target.receipt.receiptId === receiptId);
     if (!candidate) return undefined;
     const liveIdentity = await readDesktopProcessIdentity(process.pid);
-    const liveProfileIdentity = readMaintenanceProfileIdentity(options.profileDir);
     if (
       !liveIdentity ||
       candidate.target.host.instanceId !== options.instanceId ||
@@ -714,7 +738,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       candidate.target.host.startedAtMs !== liveIdentity.startedAtMs ||
       candidate.target.host.executablePath !== liveIdentity.executablePath ||
       candidate.target.receipt.ownerId !== ownerId ||
-      candidate.target.receipt.profileIdentity !== liveProfileIdentity
+      !matchesMaintenanceProfileIdentity(options.profileDir, candidate.target.receipt.profileIdentity)
     ) {
       return undefined;
     }

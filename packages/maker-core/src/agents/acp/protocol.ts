@@ -6,6 +6,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import type { GenerationTrace } from '@cindy/maker-shared/usage-format';
+import { readAcpMcpInvocationId } from './mcp-tool-result.js';
 
 export const ACP_PROTOCOL_VERSION = 1;
 
@@ -211,6 +212,7 @@ export interface AcpConfigOption {
 export type AcpStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled';
 
 export interface AcpTurnUsage {
+  cacheUsageUnavailable?: true;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -239,6 +241,7 @@ export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'faile
 
 export interface AcpToolCallFields {
   toolCallId: string;
+  mcpInvocationId?: string | null;
   title?: string;
   name?: string;
   kind?: string;
@@ -411,6 +414,8 @@ export function normalizeToolCallFields(raw: unknown): AcpToolCallFields | null 
   const toolCallId = asNonEmptyString(record.toolCallId);
   if (!toolCallId) return null;
   const fields: AcpToolCallFields = { toolCallId };
+  const mcpInvocationId = readAcpMcpInvocationId(record._meta);
+  if (mcpInvocationId !== undefined) fields.mcpInvocationId = mcpInvocationId;
   const title = asNonEmptyString(record.title);
   if (title) fields.title = title;
   const name = asNonEmptyString(record.name);
@@ -508,12 +513,15 @@ function classifyAcpUsageAccounting(usage: Record<string, unknown>): {
 }
 
 export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
-  const classified = classifyAcpUsageAccounting(asRecord(asRecord(raw).usage));
+  const usage = asRecord(asRecord(raw).usage);
+  const classified = classifyAcpUsageAccounting(usage);
   if (!classified) return undefined;
   const cached = classified.cacheReadTokens + classified.cacheCreationTokens;
   return {
     inputTokens: classified.inputIncludesCache ? Math.max(0, classified.input - cached) : classified.input,
     outputTokens: classified.outputExcludesThought ? classified.output + classified.thoughtTokens : classified.output,
+    ...(tokenCount(usage.cachedReadTokens) === null || tokenCount(usage.cachedWriteTokens) === null
+      ? { cacheUsageUnavailable: true } : {}),
     cacheReadTokens: classified.cacheReadTokens,
     cacheCreationTokens: classified.cacheCreationTokens,
   };
