@@ -902,6 +902,39 @@ function piErrorFields(body: Record<string, unknown>) {
   return { error, details };
 }
 
+const PI_MODEL_TOOLS_UNSUPPORTED_RE = /^(?:model\s+)?\S+ does not support tools[.!]?$/i;
+
+function extractPiNestedErrorText(value: unknown, depth = 0): string | undefined {
+  if (depth > 12 || value == null) return undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      const nested = parsePiErrorObject(trimmed.slice(start, end + 1));
+      if (nested) {
+        const inner = extractPiNestedErrorText(nested, depth + 1);
+        if (inner) return inner;
+      }
+    }
+    return trimmed;
+  }
+  const obj = piErrorObject(value);
+  if (!obj) return undefined;
+  if (typeof obj.user_message === 'string' && obj.user_message.trim()) return obj.user_message.trim();
+  return (obj.error && typeof obj.error === 'object' ? extractPiNestedErrorText(obj.error, depth + 1) : undefined)
+    ?? extractPiNestedErrorText(obj.message, depth + 1)
+    ?? extractPiNestedErrorText(obj.detail, depth + 1)
+    ?? (typeof obj.error === 'string' ? extractPiNestedErrorText(obj.error, depth + 1) : undefined);
+}
+
+function isPiModelToolsUnsupported(root: Record<string, unknown>, rawError: string): boolean {
+  if (rawError.length > 64_000) return false;
+  const explanation = extractPiNestedErrorText(root);
+  return !!explanation && PI_MODEL_TOOLS_UNSUPPORTED_RE.test(explanation);
+}
+
 function canShortenPiError(body: Record<string, unknown>, detail: string, modelUnavailable: boolean, depth = 0): boolean {
   const { error } = piErrorFields(body);
   return (error ? [body, error] : [body]).every(record => Object.entries(record).every(([field, value]) => {
@@ -1046,6 +1079,7 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
     modelUnavailable,
     message: whitespaceDelimited && detail && !detail.startsWith('{')
       && canShortenModelUnavailable && canShortenPiError(root, detail, modelUnavailable)
+      && !isPiModelToolsUnsupported(root, rawError)
       ? '400: ' + detail : undefined,
   };
 }

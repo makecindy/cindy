@@ -652,12 +652,13 @@ it.each([
 });
 
 it.each([
-  [undefined, { message: 'local/vision-lite:v3 does not support tools' }],
-  ['turn-failed', { error: { message: 'Model vision-small does not support tools.' } }],
-] as const)('explains unsupported tool calls in live and historical replies with reason %s', async (reason, payload) => {
+  [undefined, '400:', { message: 'local/vision-lite:v3 does not support tools' }],
+  ['turn-failed', '400:', { error: { message: 'Model vision-small does not support tools.' } }],
+  [undefined, '400', { error: { type: 'invalid_request_error', message: 'Model vision-small does not support tools.' } }],
+] as const)('explains unsupported tool calls in live and historical replies with reason %s (%s)', async (reason, prefix, payload) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
-  const error = `400: ${JSON.stringify(payload)}`;
+  const error = `${prefix} ${JSON.stringify(payload)}`;
   const choose = vi.fn();
   const retry = vi.fn();
   const view = (history: boolean, onReselectFailedModel?: () => void) => <I18nextProvider i18n={i18n}>
