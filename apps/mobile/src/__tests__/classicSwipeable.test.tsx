@@ -3,6 +3,8 @@ import Swipeable from '@/platform/ClassicSwipeable';
 import { Platform } from 'react-native';
 import { State } from 'react-native-gesture-handler';
 
+const spring = vi.hoisted(() => ({ defer: false, completions: [] as Array<() => void> }));
+
 vi.mock('react-native', () => {
   class Value {
     constructor(public value = 0) {}
@@ -15,7 +17,9 @@ vi.mock('react-native', () => {
     Animated: { Value, View: 'animated-view', add: () => new Value(), event: () => () => {},
       spring: (value: Value, config: { toValue: number }) => ({
         start: (complete: (result: { finished: boolean }) => void) => {
-          value.setValue(config.toValue); complete({ finished: true });
+          const finish = () => { value.setValue(config.toValue); complete({ finished: true }); };
+          if (spring.defer) spring.completions.push(finish);
+          else finish();
         },
       }),
     },
@@ -110,4 +114,36 @@ describe('shared classic swipe recognition boundary', () => {
     expect(pan.activeOffsetX).toEqual([-20, 24]);
     expect(pan.failOffsetY).toEqual([-8, 8]);
   });
+});
+
+it.each([
+  [true, 0],
+  [false, 1],
+] as const)('keeps close callbacks scoped to their own drag only when opted in (%s)', (ignoreStaleCloseAfterDragStart, priorCloses) => {
+  Platform.OS = 'android';
+  spring.defer = true;
+  try {
+    const { pan, closed, willClose } = row({ ignoreStaleCloseAfterDragStart });
+    const begin = () => pan.onHandlerStateChange({ nativeEvent: {
+      oldState: State.BEGAN, state: State.ACTIVE, translationX: -70, translationY: 0, velocityX: 0,
+    } });
+    const cancel = () => pan.onHandlerStateChange({ nativeEvent: {
+      oldState: State.ACTIVE, state: State.CANCELLED, translationX: -70, translationY: 0, velocityX: 0,
+    } });
+    begin();
+    cancel();
+    expect(willClose).toHaveBeenCalledTimes(1);
+    expect(spring.completions).toHaveLength(1);
+    begin();
+    spring.completions.shift()!();
+    expect(closed).toHaveBeenCalledTimes(priorCloses);
+    cancel();
+    expect(willClose).toHaveBeenCalledTimes(2);
+    spring.completions.shift()!();
+    expect(closed).toHaveBeenCalledTimes(priorCloses + 1);
+    expect(pan.ignoreStaleCloseAfterDragStart).toBeUndefined();
+  } finally {
+    spring.defer = false;
+    spring.completions.length = 0;
+  }
 });

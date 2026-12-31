@@ -31,6 +31,8 @@ export interface SwipeableProps
   extends Pick<PanGestureHandlerProps, SwipeableExcludes> {
   enableTrackpadTwoFingerGesture?: boolean;
 
+  ignoreStaleCloseAfterDragStart?: boolean;
+
   friction?: number;
 
   leftThreshold?: number;
@@ -147,6 +149,7 @@ export default class Swipeable extends Component<
   private onGestureEvent?: (
     event: GestureEvent<PanGestureHandlerEventPayload>
   ) => void;
+  private dragGeneration = 0;
   private transX?: AnimatedInterpolation;
   private showLeftAction?: AnimatedInterpolation;
   private leftActionTranslate?: AnimatedInterpolation;
@@ -223,6 +226,7 @@ export default class Swipeable extends Component<
     }
 
     if (ev.nativeEvent.state === State.ACTIVE) {
+      if (this.props.ignoreStaleCloseAfterDragStart) this.dragGeneration += 1;
       const { velocityX, translationX: dragX } = ev.nativeEvent;
       const { rowState } = this.state;
       const { friction } = this.props;
@@ -296,6 +300,7 @@ export default class Swipeable extends Component<
         }
   ) => {
     const { dragX, rowTranslation } = this.state;
+    const closeDragGeneration = this.props.ignoreStaleCloseAfterDragStart ? this.dragGeneration : undefined;
     dragX.setValue(0);
     rowTranslation.setValue(fromValue);
 
@@ -316,7 +321,7 @@ export default class Swipeable extends Component<
         } else if (toValue < 0) {
           this.props.onSwipeableRightOpen?.();
           this.props.onSwipeableOpen?.('right', this);
-        } else {
+        } else if (closeDragGeneration === undefined || closeDragGeneration === this.dragGeneration) {
           const closingDirection = fromValue > 0 ? 'left' : 'right';
           this.props.onSwipeableClose?.(closingDirection, this);
         }
@@ -377,6 +382,7 @@ export default class Swipeable extends Component<
   };
 
   render() {
+    const { ignoreStaleCloseAfterDragStart: _ignoreStaleCloseAfterDragStart, ...panProps } = this.props;
     const { rowState } = this.state;
     const {
       children,
@@ -421,7 +427,7 @@ export default class Swipeable extends Component<
         activeOffsetX={[-dragOffsetFromRightEdge, dragOffsetFromLeftEdge]}
         failOffsetY={Platform.OS === 'android' ? [-16, 16] : undefined}
         touchAction="pan-y"
-        {...this.props}
+        {...panProps}
         onGestureEvent={this.onGestureEvent}
         onHandlerStateChange={this.onHandlerStateChange}>
         <Animated.View
