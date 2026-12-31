@@ -149,3 +149,20 @@ describe('DeviceSwitcherPill', () => {
     expect(container.innerHTML).toBe('');
   });
 });
+
+it('switches online devices directly while leaving offline peers disabled', () => {
+  const onChange = vi.fn();
+  render(<DeviceSwitcherPill expanded devices={PEERS} value={null} onChange={onChange} open={false} onOpenChange={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'dashflow' }));
+  expect(onChange).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Mac mini' }));
+  expect(onChange).toHaveBeenCalledWith('peer-4', 'Mac mini');
+});
+
+it('labels the shared device menu separately from the selected device in expanded mode', () => {
+  render(<DeviceSwitcherPill expanded devices={PEERS} value="peer-4" shared={[
+    { shareId: 'guest', hostDeviceId: 'host', deviceName: 'Shared Mac', online: true },
+  ]} onChange={vi.fn()} open={false} onOpenChange={vi.fn()} />);
+  expect(screen.getAllByRole('button', { name: /Mac mini/ })).toHaveLength(1);
+  expect(screen.getByRole('button', { name: 'deviceShare.received' })).toBeTruthy();
+});

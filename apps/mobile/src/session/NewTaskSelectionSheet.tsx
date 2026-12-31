@@ -2,6 +2,10 @@ import type { ReactElement } from 'react';
 export interface NewTaskSelectionSheetProps {
   page: 'device' | 'workspace' | 'directory' | null;
   workspaceTitle?: string;
+  workspaceQuery?: string;
+  onWorkspaceQuery?(value: string): void;
+  onPin?(path: string): void;
+  isPinned?(path: string): boolean;
   browseLabel?: string;
   directoryInput?: ReactElement;
   directoryInputValue?: string;

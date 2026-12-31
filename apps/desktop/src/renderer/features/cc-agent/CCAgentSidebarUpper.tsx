@@ -187,7 +187,7 @@ import {
   type SidebarTaskPublisher,
 } from './lib/sidebarTaskPublication';
 import { sortProjectsForSidebar, sortSessionsForSidebar } from './lib/sidebarProjectSorting';
-import { resolveDisplayedProjectOrder } from '@cindy/maker-shared/project-order-sync';
+import { resolveDisplayedProjectOrder, remapHostOrderToController } from '@cindy/maker-shared/project-order-sync';
 import {
   controllerManualOrderForDevice,
   projectOrderWriteScopeForSelection,
@@ -1434,7 +1434,10 @@ function ExpandedView({
     custom: filter.projectOrder === 'custom',
     keys: filter.manualProjectOrder,
   });
-  const { orders: remoteHostProjectOrders } = useRemoteHostProjectOrders(selectedMachineId);
+  const orderDevices = useMemo(() => selectedMachineId === MACHINE_ALL
+    ? [...new Set(visiblePersistentRemoteProjects.map(project => project.deviceLinkDeviceId))]
+    : selectedMachineId, [selectedMachineId, visiblePersistentRemoteProjects]);
+  const { orders: remoteHostProjectOrders, apply: applyRemoteProjectOrder } = useRemoteHostProjectOrders(orderDevices);
   const switcherDevices = useSwitcherDevices();
   const remoteDeviceIndex = useMemo(
     () => buildSidebarDeviceIndex(switcherDevices),
@@ -1829,8 +1832,11 @@ function ExpandedView({
       const projectKey = projectKeyFromPinnedEntryId(entryId);
       if (projectKey) keys.add(projectKey);
     }
+    for (const [id, snapshot] of remoteHostProjectOrders) {
+      for (const key of remapHostOrderToController(id, snapshot.pinnedProjectKeys ?? [])) keys.add(key);
+    }
     return keys;
-  }, [filter.manualPinnedOrder]);
+  }, [filter.manualPinnedOrder, remoteHostProjectOrders]);
   const pinnedProjectComparisonKeys = useMemo(
     () => buildProjectKeyComparisonSet(pinnedProjectKeys, projectKeyScope),
     [pinnedProjectKeys, projectKeyScope],
@@ -3011,6 +3017,14 @@ function ExpandedView({
     async (project: ProjectNode, currentlyPinned: boolean) => {
       const entryId = pinnedProjectEntryId(project.projectKey);
       try {
+        const deviceId = project.deviceLinkDeviceId;
+        if (deviceId && remoteHostProjectOrders.get(deviceId)?.pinnedProjectKeys) {
+          const result = await applyRemoteProjectOrder(deviceId, {
+            projectPin: { projectKey: 'local:' + project.workingDir, pinned: !currentlyPinned },
+          });
+          if (result.kind !== 'ok') throw new Error('Project pin not saved');
+          if (!currentlyPinned || !filter.manualPinnedOrder.includes(entryId)) return;
+        }
         if (currentlyPinned) {
           await filter.removePin(entryId);
         } else {

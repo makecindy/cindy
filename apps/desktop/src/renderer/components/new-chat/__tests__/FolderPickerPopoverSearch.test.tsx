@@ -411,3 +411,22 @@ it('uses local monograms without project info reads and always offers search for
   expect(useProjectInfo).toHaveBeenCalled();
   expect(screen.queryByRole('textbox', { name: SEARCH })).toBeNull();
 });
+
+it('selects visible projects directly and offers pinning without selecting on right click', async () => {
+  const toggle = vi.fn();
+  const onSelect = vi.fn();
+  render(<FolderPickerPopover open={false} onSelect={onSelect} onOpenChange={vi.fn()}
+    projectOptions={[...manyProjects, { ...project('gone'), missing: true }]}
+    quick={{ path: manyProjects[1].path, disabled: false }} pins={{ toggle, isPinned: () => false }}>
+    <button type="button">all</button>
+  </FolderPickerPopover>);
+  expect(screen.queryByText('gone')).toBeNull();
+  expect(screen.getByRole('button', { name: 'cindy-server' }).getAttribute('aria-pressed')).toBe('true');
+  const target = screen.getByRole('button', { name: 'cindy' });
+  fireEvent.contextMenu(target);
+  fireEvent.click(await screen.findByRole('button', { name: 'ccAgent.sidebar.sessionMenu.pin' }));
+  expect(toggle).toHaveBeenCalledWith(manyProjects[0].path);
+  expect(onSelect).not.toHaveBeenCalled();
+  fireEvent.click(target);
+  expect(onSelect).toHaveBeenCalledWith(manyProjects[0].path, 'project', manyProjects[0]);
+});

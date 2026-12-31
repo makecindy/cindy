@@ -10,6 +10,7 @@ export interface SyncedProjectOrderOwnerStamp {
 export interface SyncedProjectOrderSnapshot {
   authoritative: boolean;
   available: boolean;
+  pinnedProjectKeys?: string[];
   manualProjectOrder: string[];
   projectOrder: SyncedProjectOrderMode;
   ownerStamp?: SyncedProjectOrderOwnerStamp;
@@ -77,6 +78,8 @@ export function parseSyncedProjectOrderSnapshot(value: unknown): SyncedProjectOr
   return {
     authoritative: record.authoritative === true,
     available: record.available !== false,
+    ...(Array.isArray(record.pinnedProjectKeys)
+      ? { pinnedProjectKeys: hostLocalProjectKeysOnly(record.pinnedProjectKeys) } : {}),
     manualProjectOrder: hostLocalProjectKeysOnly(record.manualProjectOrder),
     projectOrder: parseSyncedProjectOrderMode(record.projectOrder),
     ...(ownerStamp ? { ownerStamp } : {}),
@@ -354,4 +357,43 @@ export function remapControllerOrderToHost(
     next.push(mapped);
   }
   return next;
+}
+
+export interface ProjectPinChange {
+  projectKey: string;
+  pinned: boolean;
+}
+
+export function projectPinRequest(snapshot: SyncedProjectOrderSnapshot, change: ProjectPinChange) {
+  if (!snapshot.available || !snapshot.ownerStamp?.dataOwnerId || !snapshot.pinnedProjectKeys) return null;
+  return {
+    ...snapshot.ownerStamp,
+    projectOrder: snapshot.projectOrder,
+    manualProjectOrder: snapshot.manualProjectOrder,
+    projectPin: change,
+  };
+}
+
+export function pinnedProjectsFirst<T>(
+  projects: readonly T[],
+  pins: readonly string[],
+  keyOf: (item: T) => string,
+): T[] {
+  const rank = new Map(pins.map((key, i) => [foldProjectOrderKey(key), i]));
+  const positions = projects.map(item => ({
+    item,
+    position: rank.get(foldProjectOrderKey(keyOf(item))) ?? pins.length,
+  }));
+  return positions.sort((a, b) => a.position - b.position).map(entry => entry.item);
+}
+
+export function projectShortlist<T>(
+  projects: readonly T[], limit: number, selected: (item: T) => boolean,
+): T[] {
+  const visible = projects.slice(0, limit);
+  if (visible.length && !visible.some(selected)) {
+    const active = projects.find(selected);
+    if (active) visible[visible.length - 1] = active;
+  }
+  return visible;
 }

@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { notifyProjectPinsChanged } from './projectOrderStore.js';
 import { RECENT_WORKDIRS_CHANGED_CHANNEL } from '@cindy/device-link';
 import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
 import {
@@ -47,6 +48,7 @@ configureSidebarSettingsPlatform({
   refreshInputDeviceTaskSlots: () => resumeInputDeviceTaskSlots(),
   projectVisibilityChanged: (owner) => tapWindowBroadcast(RECENT_WORKDIRS_CHANGED_CHANNEL, {}, owner),
   broadcast: (channel, value, owner, target) => {
+    if (channel === 'sidebar-settings:pinned-order-changed') notifyProjectPinsChanged(owner);
     for (const window of BrowserWindow.getAllWindows()) {
       if (!(target === 'trusted' ? isTrustedAppRendererWindow(window) : isAppContentWindow(window)))
         continue;

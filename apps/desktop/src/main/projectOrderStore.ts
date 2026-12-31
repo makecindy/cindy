@@ -1,5 +1,7 @@
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
+import { loadSidebarSettingsSnapshot, savePinnedOrder } from './sidebarSettingsStoreCore.js';
+import { normalizeProjectKey } from '../shared/projectKeys.js';
 
 import {
   hostLocalProjectKeysOnly,
@@ -75,6 +77,12 @@ function currentStore() {
   return store;
 }
 
+function localPins() {
+  return hostLocalProjectKeysOnly(loadSidebarSettingsSnapshot().pinnedOrder
+    .filter(id => id.startsWith('project:local:'))
+    .map(id => id.slice('project:'.length)));
+}
+
 function toSnapshot(
   authoritative: boolean,
   settings: ProjectOrderShape,
@@ -83,6 +91,7 @@ function toSnapshot(
   return {
     authoritative,
     available: true,
+    ...(ownerStamp ? { pinnedProjectKeys: localPins() } : {}),
     manualProjectOrder: Array.from(settings.manualProjectOrder),
     projectOrder: settings.projectOrder,
     ...(ownerStamp ? { ownerStamp } : {}),
@@ -137,9 +146,35 @@ function readSnapshot(): SyncedProjectOrderSnapshot {
   }
 }
 
-function applySnapshot(raw: unknown): SyncedProjectOrderSnapshot {
+export function notifyProjectPinsChanged(owner: DataOwnerPushStamp) {
+  const snapshot = readSnapshot();
+  if (snapshot.ownerStamp?.dataOwnerId !== owner.dataOwnerId ||
+      snapshot.ownerStamp.ownerGeneration !== owner.ownerGeneration) return;
+  tapWindowBroadcast(SIDEBAR_PROJECT_ORDER_CHANGED_CHANNEL, snapshot, owner);
+}
+
+async function applyProjectPin(raw: unknown, owner: DataOwnerPushStamp) {
+  if (!raw || typeof raw !== 'object' || !('projectKey' in raw) || !('pinned' in raw)
+    || typeof raw.pinned !== 'boolean' || typeof raw.projectKey !== 'string'
+    || !raw.projectKey.startsWith('local:') || raw.projectKey.length > 4096) {
+    throwIpcError('INVALID_PARAMS', 'invalid local project pin');
+  }
+  const key = normalizeProjectKey(raw.projectKey);
+  if (!key?.startsWith('local:') || !path.isAbsolute(key.slice('local:'.length))) {
+    throwIpcError('INVALID_PARAMS', 'invalid project path');
+  }
+  await savePinnedOrder({
+    dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration,
+    mutation: { kind: raw.pinned ? 'promote' : 'remove', entryId: `project:${key}` },
+  });
+  assertRequestedOwner(owner);
+  return readSnapshot();
+}
+
+function applySnapshot(raw: unknown) {
   const request = parseApplyRequest(raw);
   assertRequestedOwner(request);
+  if ('projectPin' in request) return applyProjectPin(request.projectPin, request);
   const scopeKey = activeOwnerScopeKey();
   const ownerStamp: DataOwnerPushStamp = {
     dataOwnerId: request.dataOwnerId,

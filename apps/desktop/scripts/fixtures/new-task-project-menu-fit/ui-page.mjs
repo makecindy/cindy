@@ -18,6 +18,7 @@ export default {
   notCovered: 'The full new-task page and its data sources; the pill is placed at the same offsets as on that page.',
   stubs: { 'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({dataOwnerId: "fixture", isAuthenticated: false});' } },
   cases: {
+    quick: { about: 'Direct device and project choices, pinned items and context menu' },
     default: { about: 'Minimum window height keeps both bottom actions inside the window' },
     '1080p-150': {
       about: 'Maximized 1080p screen at 150% scaling',
@@ -30,6 +31,17 @@ export default {
   },
   async ready(page) { await page.getByTestId('open-project-menu').waitFor(); },
   async check(page, ui) {
+    if (ui.case === 'quick') {
+      const choices = page.getByRole('button', { pressed: true });
+      assert.equal(await choices.count(), 2);
+      await ui.capture('quick-picks');
+      await page.getByRole('button', { name: 'Mac mini' }).click();
+      assert.equal(await page.getByRole('button', { name: 'Mac mini' }).getAttribute('aria-pressed'), 'true');
+      await page.getByRole('button', { name: '晨雾笔记' }).click({ button: 'right' });
+      await page.getByRole('button', { name: await ui.t('ccAgent.sidebar.sessionMenu.unpin') }).waitFor();
+      await ui.capture('pin-menu');
+      return;
+    }
     await page.getByTestId('open-project-menu').click();
     const menu = page.getByRole('dialog');
     await menu.waitFor();

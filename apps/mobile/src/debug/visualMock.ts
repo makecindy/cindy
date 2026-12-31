@@ -573,6 +573,7 @@ let visualProjectImageRevision = 0;
 let visualProjectCreateSeq = 0;
 let visualProjectOrderMode: SyncedProjectOrderMode = 'activity';
 let visualManualProjectOrder: string[] = [];
+const visualProjectPins = new Map<string, string[]>();
 const visualModelFavorites: RemoteModelFavorite[] = [];
 let visualModelFavoriteSeq = 0;
 let visualWorktreeEnabled = false;
@@ -1252,12 +1253,23 @@ async function visualMockInvoke<T = unknown>(
       return {
         authoritative: true,
         available: true,
+        pinnedProjectKeys: visualProjectPins.get(_deviceId) ?? [],
         manualProjectOrder: [...visualManualProjectOrder],
         projectOrder: visualProjectOrderMode,
         ownerStamp: { dataOwnerId: visualMockUser.id, ownerGeneration: 1 },
       } as T;
     case SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL: {
-      const request = (args[0] ?? {}) as { projectOrder?: SyncedProjectOrderMode; manualProjectOrder?: unknown };
+      const request = (args[0] ?? {}) as {
+        projectOrder?: SyncedProjectOrderMode;
+        manualProjectOrder?: unknown;
+        projectPin?: { projectKey: string; pinned: boolean };
+      };
+      if (request.projectPin) {
+        const { projectKey, pinned } = request.projectPin;
+        const other = (visualProjectPins.get(_deviceId) ?? []).filter(key => key !== projectKey);
+        visualProjectPins.set(_deviceId, pinned ? [projectKey, ...other] : other);
+        return visualMockInvoke<T>(_deviceId, SIDEBAR_GET_PROJECT_ORDER_CHANNEL);
+      }
       if (request.projectOrder === 'activity' || request.projectOrder === 'custom') {
         visualProjectOrderMode = request.projectOrder;
       }
@@ -1267,6 +1279,7 @@ async function visualMockInvoke<T = unknown>(
       return {
         authoritative: true,
         available: true,
+        pinnedProjectKeys: visualProjectPins.get(_deviceId) ?? [],
         manualProjectOrder: [...visualManualProjectOrder],
         projectOrder: visualProjectOrderMode,
         ownerStamp: { dataOwnerId: visualMockUser.id, ownerGeneration: 1 },

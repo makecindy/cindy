@@ -2,7 +2,7 @@ import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Alert, TextInput, Pressable, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { workspacePathsEqual } from "./workspaceSelection";
@@ -109,6 +109,11 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
           ))
         ) : p.page === "workspace" ? (
           <>
+            {p.onWorkspaceQuery ? <TextInput
+              value={p.workspaceQuery} onChangeText={p.onWorkspaceQuery} placeholder={t('devices.list.a11y.openSearch')}
+              placeholderTextColor={colors.textPlaceholder} autoCapitalize="none" autoCorrect={false}
+              style={{ color: colors.textPrimary, padding: spacing.md, minHeight: 44, backgroundColor: colors.surfaceChip, borderRadius: radius.control }}
+            /> : null}
             {p.workspaceLoading ? <ActivityIndicator color={colors.textSecondary} /> : null}
             {displayError ? <ErrorNotice message={displayError} /> : null}
             <NewTaskSelectionRow
@@ -142,9 +147,12 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
                     if (!missingDir) p.onProject(workspace.workingDir);
                   }}
                   onLongPress={
-                    canRemove && !missingDir
-                      ? () => p.onRemoveWorkspace?.(workspace.workingDir)
-                      : undefined
+                    p.onPin && !missingDir ? () => Alert.alert(workspace.title, workspace.workingDir, [
+                      { text: t(p.isPinned?.(workspace.workingDir) ? 'session.menu.unpin' : 'session.menu.pin'),
+                        onPress: () => p.onPin?.(workspace.workingDir) },
+                      ...(canRemove ? [{ text: t('session.new.removeRecentDirAction'), onPress: () => p.onRemoveWorkspace?.(workspace.workingDir) }] : []),
+                      { text: t('shared.cancel'), style: 'cancel' },
+                    ]) : canRemove && !missingDir ? () => p.onRemoveWorkspace?.(workspace.workingDir) : undefined
                   }
                   testID="newSession.workspaceProjectOption"
                 />

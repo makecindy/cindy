@@ -109,6 +109,7 @@ import { getDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
 import { themeService } from '@/themes/theme-service';
 import type { Theme as ColorTheme } from '@/themes/types';
 import { BRAND_ICON_SIZE, ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
+import { useDraftProjectPins } from './hooks/useDraftProjectPins';
 import { useDraftHeaderWrapMotion } from './useDraftHeaderWrapMotion';
 import { ChatInput } from '@/components/new-chat/ChatInput';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
@@ -360,7 +361,7 @@ import {
 } from './deferredUiAssignment';
 import { CrossAgentConvertDialog } from '@/components/ui/cross-agent-convert-dialog';
 import type { MakerVendor } from '@/lib/ccAgent.types';
-import { ChevronDown, MessageSquare, MonitorSmartphone, Sparkles } from 'lucide-react';
+import { ChevronDown, MessageSquare, MonitorSmartphone, Search, Sparkles } from 'lucide-react';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import { HomeSuggestionList } from './HomeSuggestionList';
 import { type HomeSuggestionId, homeSuggestionPromptKey } from './homeSuggestions';
@@ -2126,6 +2127,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
     skipQuery: collabEntry.skipProjectQuery,
     deviceId: collabEntry.policyDeviceId ?? null,
   });
+  const quickPickers = !isDraftNarrow && !sharedDraft && !isRemoteProjectDraft;
   const recentProjectOptions = useProjectPickerOptions();
   const projectPickerOptions = useMemo(
     () => recentProjectOptions.filter((project) => visibleWorkingDir(project.path, null) !== null),
@@ -2140,11 +2142,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
   } = useDeviceLinkProjects(
     effectiveDeviceLinkDeviceId ?? null,
     effectiveDeviceLinkDeviceName ?? null,
-    folderPickerOpen,
+    folderPickerOpen || quickPickers,
   );
   const activeProjectOptions = effectiveDeviceLinkDeviceId
     ? deviceLinkProjects
     : projectPickerOptions;
+  const projectPins = useDraftProjectPins(effectiveDeviceLinkDeviceId, activeProjectOptions, dataOwnerGeneration);
   const folderPickerDeviceScope = useMemo<FolderPickerDeviceScope | undefined>(
     () =>
       effectiveDeviceLinkDeviceId
@@ -10533,6 +10536,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
       ) : null}
     </>
   );
+  const quickDisabled = wtCreating || wtCheckoutBusy || sendInFlight || directoryRecoverySelecting;
   const draftHeader = (
     <>
       <ThemeBrandLockup
@@ -10540,11 +10544,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
         testId="create-agent-brand-lockup"
         className="mb-3.5 mr-auto shrink-0"
       />
+      {quickPickers && <button type="button" disabled={quickDisabled} aria-pressed={!effectiveWorkingDir}
+        className={cn('mb-4 inline-flex h-9 items-center gap-2 rounded-full border px-3 text-13',
+          effectiveWorkingDir ? 'border-[var(--border-default)] hover:bg-[var(--surface-hover)]'
+            : 'border-[var(--bot-unread-bg)] bg-[color-mix(in_srgb,var(--bot-unread-bg)_10%,var(--surface))]')}
+        onClick={() => void handleModePickerSelect('', 'dialogue')}>
+        <MessageSquare size={16} />{t('newChat.folderPicker.dialogue')}
+      </button>}
       <div
         ref={draftChipsRef}
-        className="mb-3 flex min-w-0 flex-wrap items-center gap-2"
+        className={cn("mb-3 flex min-w-0 flex-wrap items-center gap-2", quickPickers && "w-full")}
       >
         <DeviceSwitcherPill
+          expanded={quickPickers}
           devices={selectableDevices}
           shared={received}
           selectedShare={sharedDraft}
@@ -10574,7 +10586,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
           open={folderPickerOpen}
           onOpenChange={handleFolderPickerOpenChange}
           onSelect={handleModePickerSelect}
-          projectOptions={activeProjectOptions}
+          key={effectiveDeviceLinkDeviceId ?? 'local'}
+          alwaysShowProjectSearch
+          quick={quickPickers ? { path: effectiveWorkingDir ?? null, disabled: quickDisabled } : undefined}
+          pins={projectPins}
+          projectOptions={projectPins.sorted}
           deviceScope={folderPickerDeviceScope}
           onRemoveRemoteProject={removeRemoteProject}
           onAddRemoteProject={
@@ -10598,6 +10614,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
               ? `${t('newChat.collaboration.modeLabel')}: ${createAgentModeLabel}`
               : t('newChat.collaboration.modeLabel')}
           >
+            {quickPickers && (!effectiveWorkingDir || projectPins.sorted.some(item => !item.missing && item.path === effectiveWorkingDir)) ? <>
+              <Search size={14} />
+              {t('newChat.folderPicker.searchProjects')}
+            </> : <>
             {effectiveWorkingDir ? <ResolvedProjectIcon directory={effectiveWorkingDir}
               remoteHostId={effectiveRemoteHostId} deviceId={effectiveDeviceLinkDeviceId}
               name={createAgentModeLabel} size={18} /> : <MessageSquare
@@ -10611,6 +10631,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
               strokeWidth={2}
               className="shrink-0 text-[var(--create-agent-control-icon)]"
             />
+            </>}
           </button>
         </FolderPickerPopover>
         <WorktreeChipsRow
@@ -10842,7 +10863,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
               'relative flex h-full min-w-0 w-full flex-col items-center',
               bottomDraft ? 'justify-end' : 'justify-start',
               !bottomDraft && showProviderOnboardingCard && 'overflow-y-auto pb-8',
-              !bottomDraft && (isDraftNarrow
+              !bottomDraft && quickPickers && 'pt-[max(12px,calc(50vh_-_310px))]',
+              !bottomDraft && !quickPickers && (isDraftNarrow
                 ? 'px-4 pt-[calc(max(64px,18vh)_+_32px_-_var(--content-header-h,46px))]'
                 : 'px-8 pt-[calc(max(96px,28vh)_+_46px_-_var(--content-header-h,46px))]'),
             )}

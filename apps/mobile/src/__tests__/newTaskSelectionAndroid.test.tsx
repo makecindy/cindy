@@ -8,6 +8,7 @@ const modal = vi.hoisted(() => ({ props: null as any }));
 const surface = vi.hoisted(() => ({ props: null as any, mounts: 0 }));
 const driveMenu = vi.hoisted(() => ({ props: null as any }));
 vi.mock("react-native", () => ({
+  ScrollView: ({ children }: any) => <div>{children}</div>,
   View: ({ children }: any) => <div>{children}</div>,
   Pressable: ({ children, onPress, disabled, testID }: any) => (
     <button data-testid={testID} disabled={disabled} onClick={onPress}>
@@ -40,7 +41,11 @@ vi.mock("@/theme", () => ({
   useTheme: () => ({ colors: {} }),
   useThemedStyles: (make: (colors: object) => unknown) => make({}),
 }));
+vi.mock("@/theme/wallpaper", () => ({ useWallpaper: () => undefined }));
+vi.mock("@/theme/useWallpaperReadingSurface", () => ({ useWallpaperReadingSurface: () => undefined }));
 vi.mock("lucide-react-native", () => ({
+  Pin: () => null,
+  Check: () => null,
   CircleAlert: () => null,
   ArrowUp: () => null,
   ChevronRight: () => null,
@@ -92,6 +97,7 @@ vi.mock("@/session/ContextSheet", () => ({
 vi.mock("@/session/newSessionMessages", () => ({
   newSessionText: (s: string) => s,
 }));
+import { NewTaskQuickPicks } from "@/session/NewTaskQuickPicks";
 import { NewTaskSelectionSheet } from "@/session/NewTaskSelectionSheet.android";
 import type { NewTaskSelectionSheetProps } from "@/session/NewTaskSelectionSheet";
 
@@ -289,4 +295,20 @@ it("restores the surface after a busy drag-dismiss and retains the failure retry
   expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("D:/project");
   act(() => surface.props.onClose());
   expect(props.onClose).toHaveBeenCalledOnce();
+});
+
+it('shows five projects including the current choice, plus dialogue, devices and all projects', () => {
+  const all = vi.fn();
+  const workspaces = Array.from({ length: 7 }, (_, i) => ({ title: 'Repo ' + i, workingDir: '/project/' + i }));
+  act(() => root.render(<NewTaskQuickPicks {...props} deviceLabel="PC" deviceDisabled={false}
+    devices={[...props.devices, { deviceId: 'mini', name: 'Mini' }]} onAll={all}
+    workspaceLabel="Repo 6" workspaces={workspaces} workingDir="/project/6" />));
+  const buttons = Array.from(container.querySelectorAll('button'));
+  const labels = buttons.map(button => button.textContent);
+  expect(labels).toEqual(['PC', 'Mini', 'session.questions.all', 'Repo 0', 'Repo 1', 'Repo 2', 'Repo 3', 'Repo 6', 'session.new.workspaceDialogue']);
+  act(() => { for (const index of [1, 2, 3, 8]) buttons[index].click(); });
+  expect(props.onDevice).toHaveBeenCalledWith('mini');
+  expect(all).toHaveBeenCalledOnce();
+  expect(props.onProject).toHaveBeenCalledWith('/project/0');
+  expect(props.onDialogue).toHaveBeenCalledOnce();
 });

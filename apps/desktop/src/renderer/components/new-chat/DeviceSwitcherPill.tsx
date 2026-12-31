@@ -24,6 +24,7 @@ interface Props {
   onChange: (deviceId: DeviceSwitcherValue, deviceName: string | null) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  expanded?: boolean;
   compact?: boolean;
   disabled?: boolean;
 }
@@ -47,6 +48,7 @@ export function DeviceSwitcherPill({
   onChange,
   open,
   onOpenChange,
+  expanded = false,
   compact = false,
   disabled = false,
 }: Props) {
@@ -65,7 +67,7 @@ export function DeviceSwitcherPill({
     [devices, lastUsedAtByDeviceId],
   );
 
-  if (devices.length === 0 && !shared.length && !selectedShare) return null;
+  if (!expanded && devices.length === 0 && !shared.length && !selectedShare) return null;
 
   const localLabel = t('ccAgent.sidebar.machineSwitcher.localMachine');
   const label = selectedShare?.deviceName ?? resolveDeviceLabel(devices, value, localLabel);
@@ -78,14 +80,15 @@ export function DeviceSwitcherPill({
   const localIdentity = identityOf(identities.self);
   const triggerIdentity = selectedShare ? identityOf(null) : value == null ? localIdentity : identityOf(current);
   const displayLabel = [label, triggerIdentity.suffix, triggerIdentity.development ? 'DEV' : undefined].filter(Boolean).join(' · ');
-  const triggerLabel = `${t('newChat.deviceSwitcher.label')}: ${displayLabel}`;
+  const showShares = expanded && shared.length > 0 && (value == null || current != null);
+  const triggerLabel = showShares ? t('deviceShare.received') : `${t('newChat.deviceSwitcher.label')}: ${displayLabel}`;
 
   const select = (deviceId: DeviceSwitcherValue, deviceName: string | null) => {
     onChange(deviceId, deviceName);
     onOpenChange(false);
   };
 
-  return (
+  const picker = (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
         <button
@@ -110,7 +113,7 @@ export function DeviceSwitcherPill({
             strokeWidth={2}
             className="shrink-0 text-[var(--create-agent-control-icon)]"
           />
-          {showDot && (
+          {showDot && !showShares && (
             <span
               aria-hidden
               className={cn(
@@ -119,7 +122,7 @@ export function DeviceSwitcherPill({
               )}
             />
           )}
-          {compact
+          {showShares ? triggerLabel : compact
             ? triggerIdentity.development && <Badge size="xs">DEV</Badge>
             : <DeviceInstanceLabel name={label} {...triggerIdentity} />}
           <ChevronDown
@@ -202,6 +205,30 @@ export function DeviceSwitcherPill({
       </PopoverContent>
     </Popover>
   );
+  if (!expanded) return picker;
+  const options = [
+    { id: null, name: identities.self?.selfName || identities.self?.name || localLabel, online: true, identity: localIdentity },
+    ...sortedDevices.map(device => ({ id: device.deviceId, name: device.name, online: device.online, identity: identityOf(device) })),
+  ];
+  return <div className="mb-2 w-full min-w-0">
+    <div className="mb-2 text-13 font-medium text-[var(--text-secondary)]">{t('newChat.deviceSwitcher.label')}</div>
+    <div className="flex flex-wrap items-center gap-2">
+      {options.map(option => {
+        const active = value === option.id;
+        return <button key={option.id ?? 'local'} type="button" aria-pressed={active}
+          disabled={disabled || !option.online} title={option.online ? option.name : t('newChat.deviceSwitcher.offlineHint')}
+          onClick={() => { if (!active) select(option.id, option.id ? option.name : null); }}
+          className={cn('inline-flex h-9 min-w-0 max-w-[220px] items-center gap-2 rounded-lg border px-3 text-13 disabled:opacity-50',
+            active ? 'border-[var(--bot-unread-bg)] bg-[color-mix(in_srgb,var(--bot-unread-bg)_10%,var(--surface))]'
+              : 'border-transparent bg-[var(--surface-chip)] hover:bg-[var(--surface-hover)]')}>
+          <Laptop size={16} className="shrink-0" />
+          <DeviceInstanceLabel name={option.name} {...option.identity} />
+          {active && <Check size={15} className="shrink-0 text-[var(--bot-unread-bg)]" />}
+        </button>;
+      })}
+      {(shared.length > 0 || open || !options.some(option => option.id === value)) && picker}
+    </div>
+  </div>;
 }
 
 interface RowProps {

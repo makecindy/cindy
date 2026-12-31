@@ -614,7 +614,7 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   } = await import('@cindy/device-link');
   const { normalizeMobileAgentCapabilities } = await import('@cindy/maker-shared/agent-capabilities');
   const { PROJECT_ALIASES_LIST_CHANNEL, parseHostProjectAliases } = await import('@cindy/maker-shared/mobile-home');
-  const { SIDEBAR_GET_PROJECT_ORDER_CHANNEL, parseSyncedProjectOrderSnapshot } = await import('@cindy/maker-shared/project-order-sync');
+  const { SIDEBAR_GET_PROJECT_ORDER_CHANNEL, SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, parseSyncedProjectOrderSnapshot } = await import('@cindy/maker-shared/project-order-sync');
   const { resolveWorktreeEligibility } = await import('@/session/newSessionWorktree');
   const { parseOrcaExecutionDevices } = await import('@/session/orcaTeam');
 
@@ -779,6 +779,12 @@ it('advertises current desktop capabilities and protocol versions across mock ch
     authoritative: true,
     available: true,
   });
+  const key = 'local:/Users/demo/Projects/design-system';
+  const changePin = (pinned: boolean) => invoke(SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [{ projectPin: { projectKey: key, pinned } }]);
+  await changePin(true);
+  expect(parseSyncedProjectOrderSnapshot(await invoke(SIDEBAR_GET_PROJECT_ORDER_CHANNEL)).pinnedProjectKeys).toContain(key);
+  expect(parseSyncedProjectOrderSnapshot(await link.invoke('another', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, [])).pinnedProjectKeys).toEqual([]);
+  await changePin(false);
   expect(parseHostProjectAliases(mock.VISUAL_MOCK_DEVICE_ID, await invoke(PROJECT_ALIASES_LIST_CHANNEL))).toBeInstanceOf(Map);
 
   const appsDir = await invoke<import('@/device-link/mobileMakerTransport').RemoteDirectoryListResult>(

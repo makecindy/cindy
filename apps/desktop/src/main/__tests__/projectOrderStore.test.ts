@@ -19,6 +19,12 @@ const harness = vi.hoisted(() => ({
   isDeviceLinkInvoke: false,
 }));
 
+const pins = vi.hoisted(() => ({
+  loadSidebarSettingsSnapshot: () => ({ pinnedOrder: ['task', 'project:device:id:/other', 'project:local:/one'] }),
+  savePinnedOrder: vi.fn(),
+}));
+vi.mock('../sidebarSettingsStoreCore.js', () => pins);
+
 vi.mock('electron', () => ({
   app: { getPath: () => harness.root },
   BrowserWindow: {
@@ -97,6 +103,7 @@ describe('projectOrderStore', () => {
     harness.session = { dataOwnerId: 'owner-a', generation: 1 };
     harness.boundaryPending = false;
     harness.handlers.clear();
+    pins.savePinnedOrder.mockReset();
     harness.send.mockReset();
     harness.untrustedSend.mockReset();
     harness.tapWindowBroadcast.mockReset();
@@ -111,10 +118,28 @@ describe('projectOrderStore', () => {
     fs.rmSync(harness.root, { recursive: true, force: true });
   });
 
+  it('mutates only a local project pin and preserves the independent manual order', async () => {
+    await applyHandler(stamp({ projectOrder: 'custom', manualProjectOrder: ['local:/a'] }));
+    const result = await applyHandler(stamp({ projectPin: { projectKey: 'local:/a', pinned: true } }));
+    expect(pins.savePinnedOrder).toHaveBeenCalledWith(stamp({
+      mutation: { kind: 'promote', entryId: 'project:local:/a' },
+    }));
+    expect(result).toMatchObject({ projectOrder: 'custom', manualProjectOrder: ['local:/a'] });
+  });
+
+  it('rejects foreign pins and stale owners before writing', async () => {
+    for (const patch of [
+      { projectPin: { projectKey: 'device:other:/a', pinned: true } },
+      { projectPin: { projectKey: 'local:/a', pinned: false }, ownerGeneration: 0 },
+    ]) await expect(applyHandler(stamp(patch))).rejects.toThrow();
+    expect(pins.savePinnedOrder).not.toHaveBeenCalled();
+  });
+
   it('GET returns a non-authoritative empty snapshot before any write', async () => {
     await expect(getHandler()).resolves.toEqual({
       authoritative: false,
       available: true,
+      pinnedProjectKeys: ['local:/one'],
       manualProjectOrder: [],
       projectOrder: 'activity',
       ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
@@ -129,6 +154,7 @@ describe('projectOrderStore', () => {
     expect(snapshot).toEqual({
       authoritative: true,
       available: true,
+      pinnedProjectKeys: ['local:/one'],
       manualProjectOrder: ['local:/repo/a'],
       projectOrder: 'custom',
       ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },

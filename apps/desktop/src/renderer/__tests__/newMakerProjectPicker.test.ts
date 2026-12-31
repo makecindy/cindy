@@ -162,8 +162,9 @@ describe('Shared create project picker', () => {
     expect(folderPickerPopoverSource).toContain('if (selectionPendingRef.current) return;');
     expect(folderPickerPopoverSource).toContain('selectionPendingRef.current = true;');
     expect((folderPickerPopoverSource.match(/disabled=\{selectionPending\}/g) ?? []).length).toBe(
-      8,
+      9,
     );
+    expect(folderPickerPopoverSource).toContain('quick.disabled || selectionPending');
 
     const handlerStart = folderPickerPopoverSource.indexOf('const handleSelectPath = async (');
     const handlerEnd = folderPickerPopoverSource.indexOf(
@@ -436,7 +437,8 @@ describe('Shared create project picker', () => {
     );
     expect(newMakerDraftRouteSource).toContain('onAddRemoteProject={');
     expect(newMakerDraftRouteSource).toContain('hasAnyRemoteTarget || folderPickerDeviceScope');
-    expect(newMakerDraftRouteSource).toContain('projectOptions={activeProjectOptions}');
+    expect(newMakerDraftRouteSource).toContain('useDraftProjectPins(effectiveDeviceLinkDeviceId, activeProjectOptions,');
+    expect(newMakerDraftRouteSource).toContain('projectOptions={projectPins.sorted}');
     expect(newMakerDraftRouteSource).toContain('deviceScope={folderPickerDeviceScope}');
     expect(deviceLinkProjectsHookSource).toContain('loadDeviceLinkExistingProjects(deviceId)');
     expect(deviceLinkProjectsHookSource).toContain('removeDeviceLinkExistingProject(');
@@ -489,12 +491,12 @@ describe('Shared create project picker', () => {
     expect(newMakerDraftRouteSource).not.toContain("t('ccAgent.draft.piRemoteUnsupported')");
   });
 
-  it('wires the device switcher pill and hides it when no paired or shared device is available', () => {
+  it('keeps the local machine visible in expanded mode and hides the single-device compact pill', () => {
     expect(newMakerDraftRouteSource).toContain(
       'const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();',
     );
     expect(newMakerDraftRouteSource).toContain('<DeviceSwitcherPill');
-    expect(deviceSwitcherPillSource).toContain('if (devices.length === 0 && !shared.length && !selectedShare) return null');
+    expect(deviceSwitcherPillSource).toContain('if (!expanded && devices.length === 0 && !shared.length && !selectedShare) return null');
     expect(deviceSwitcherPillSource).toContain('disabled={!device.online}');
     expect(newMakerDraftRouteSource).toContain('const handleDeviceChange = useCallback(');
     expect(newMakerDraftRouteSource).toContain('resolveDeviceSwitchWorkspace(');
@@ -641,7 +643,7 @@ describe('Shared create project picker', () => {
 
   it('announces the selected device in the switcher aria-label', () => {
     expect(deviceSwitcherPillSource).toContain(
-      "const triggerLabel = `${t('newChat.deviceSwitcher.label')}: ${displayLabel}`;",
+      "const triggerLabel = showShares ? t('deviceShare.received') : `${t('newChat.deviceSwitcher.label')}: ${displayLabel}`;",
     );
     expect(deviceSwitcherPillSource).toContain('aria-label={triggerLabel}');
   });

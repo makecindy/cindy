@@ -1,3 +1,7 @@
+import { normalizeSearchText, matchesSearchText } from '@cindy/maker-shared/search-text';
+import { pinnedProjectsFirst } from '@cindy/maker-shared/project-order-sync';
+import { NewTaskQuickPicks } from '@/session/NewTaskQuickPicks';
+import { useTaskProjectPins } from '@/session/useTaskProjectPins';
 import { useComposerKeyboardVoice } from '@/session/useComposerKeyboardVoice';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
@@ -876,6 +880,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       selectedDeviceId,
     ],
   );
+  const projectPins = useTaskProjectPins(selectedDeviceId, deviceAvailable === true, deviceConnectionEpoch);
+  const rankedProjects = useMemo(() => pinnedProjectsFirst(
+    recentWorkspaces, projectPins.keys, item => 'local:' + item.workingDir,
+  ), [recentWorkspaces, projectPins.keys]);
+  const [projectQuery, setProjectQuery] = useState('');
+  const filteredProjects = useMemo(() => {
+    const query = normalizeSearchText(projectQuery.trim());
+    return query ? rankedProjects.filter(item => [item.title, item.workingDir].some(
+      text => matchesSearchText(text, query))) : rankedProjects;
+  }, [projectQuery, rankedProjects]);
   const initialWorkspaceCandidates = useMemo(
     () => recentWorkspaces.filter((item) => item.exists !== false),
     [recentWorkspaces],
@@ -2336,6 +2350,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
   const keyboardState = useMobileKeyboardState(pluginScreenFocused);
+  const showQuickPicks = nativeSelectionSheet && !keyboardState.visible && !deviceProviders.unsupported;
+  useEffect(() => { setProjectQuery(''); }, [workspacePickerOpen, selectedDeviceId]);
   const windowDimensions = useWindowDimensions();
   const safeAreaInsets = useSafeAreaInsets();
   const permissionSheetHeights = useMemo(
@@ -6955,6 +6971,20 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             onScrollBeginDrag={() => setWorkspacePickerOpen(false)}
             keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={styles.selectorStack}>
+              {showQuickPicks ? (
+                <NewTaskQuickPicks
+                  devices={deviceOptions} selectedDeviceId={selectedDeviceId} deviceLabel={selectedDeviceLabel}
+                  deviceDisabled={deviceSelectorDisabled} busy={creating || voiceIsProcessing}
+                  workspaceKind={draft.workspaceKind} workingDir={draft.workingDir} workspaceLabel={workspaceLabel}
+                  workspaces={rankedProjects} onPin={projectPins.toggle} isPinned={projectPins.isPinned}
+                  onDevice={(id) => {
+                    const device = deviceOptions.find(option => option.deviceId === id);
+                    if (device && !deviceSelectorDisabled) selectDevice(device);
+                  }}
+                  onProject={selectRecentProject} onDialogue={selectDialogueWorkspace}
+                  onAll={() => { setModelSheetOpen(false); setWorkspacePickerOpen(true); }}
+                />
+              ) : <View style={nativeSelectionSheet && !deviceProviders.unsupported ? styles.compactSelectors : styles.selectorFallback}>
               <View style={styles.deviceSelectorWrap}>
               <NewSessionSelector
                 accessibilityLabel={t('session.new.selectControlledDevice')}
@@ -7074,6 +7104,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   }
                 />
               </View>
+              </View>}
               {selectedDeviceId ? (
                 <ProjectImportBanner deviceId={selectedDeviceId} />
               ) : null}
@@ -7225,7 +7256,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   ) : null}
                 </View>
               ) : (
-                <View style={styles.worktreeSlotPlaceholder} testID="newSession.worktreeSlot" />
+                showQuickPicks && draft.workspaceKind === 'dialogue' ? null :
+                  <View style={styles.worktreeSlotPlaceholder} testID="newSession.worktreeSlot" />
               )}
             </View>
 
@@ -7769,7 +7801,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         busy={creating || voiceIsProcessing}
         devices={deviceOptions}
         selectedDeviceId={selectedDeviceId}
-        workspaces={recentWorkspaces}
+        workspaces={filteredProjects}
+        workspaceQuery={projectQuery}
+        onWorkspaceQuery={setProjectQuery}
+        onPin={projectPins.toggle}
+        isPinned={projectPins.isPinned}
         workspaceListIncomplete={registeredProjects.incomplete}
         workspaceListRefreshing={registeredProjects.refreshing}
         onRetryWorkspaceList={registeredProjects.retry}
@@ -8982,7 +9018,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.lg,
     paddingHorizontal: spacing.sm,
   },
+  selectorFallback: { gap: spacing.lg },
+  compactSelectors: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   deviceSelectorWrap: {
+    flexShrink: 1,
     position: 'relative',
     zIndex: 20,
   },
@@ -9051,6 +9090,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     minWidth: 0,
   },
   workspaceSelectorWrap: {
+    flexShrink: 1,
     position: 'relative',
     zIndex: 20,
   },

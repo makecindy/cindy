@@ -1,3 +1,4 @@
+import { foldProjectOrderKey, projectShortlist } from '@cindy/maker-shared/project-order-sync';
 import { useAskRepositoryTrust } from '@/hooks/useAskRepositoryTrust';
 import { ProjectIcon } from '@/features/cc-agent/sidebar/ProjectIcon';
 import { useProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
@@ -6,6 +7,9 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
 import { Button } from '@/components/ui/button';
 import {
+  Check,
+  Pin,
+  PinOff,
   Folder,
   FolderPlus,
   Globe,
@@ -20,7 +24,7 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 
 import { cn } from '@/lib/utils';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 
 const RECENT_FOLDERS_KEY = 'cc-agent-recent-folders';
@@ -161,6 +165,8 @@ interface FolderPickerPopoverProps {
   allowRemove?: boolean;
   staticProjectIcons?: boolean;
   alwaysShowProjectSearch?: boolean;
+  quick?: { path: string | null; disabled: boolean };
+  pins?: { isPinned(path: string): boolean; toggle?: (path: string) => Promise<void> };
   deviceScope?: FolderPickerDeviceScope;
   onRemoveRemoteProject?: (option: FolderPickerOption) => void | Promise<void>;
   onAddRemoteProject?: (deviceId?: string) => void;
@@ -181,6 +187,8 @@ export function FolderPickerPopover({
   allowRemove = true,
   staticProjectIcons = false,
   alwaysShowProjectSearch = false,
+  quick,
+  pins,
   deviceScope,
   onRemoveRemoteProject,
   onAddRemoteProject,
@@ -362,6 +370,15 @@ export function FolderPickerPopover({
             )}
           </div>
         </button>
+        {pins?.toggle && !project.missing && (
+          <button type="button" disabled={selectionPending}
+            aria-label={t(pins.isPinned(project.path) ? 'ccAgent.sidebar.sessionMenu.unpin' : 'ccAgent.sidebar.sessionMenu.pin')}
+            className={cn('rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]',
+              !pins.isPinned(project.path) && 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100')}
+            onClick={() => void pins.toggle?.(project.path)}>
+            <Pin size={14} fill={pins.isPinned(project.path) ? 'currentColor' : 'none'} />
+          </button>
+        )}
         {canRemove && (
           <button
             type="button"
@@ -447,7 +464,8 @@ export function FolderPickerPopover({
     </div>
   ) : null;
 
-  return (
+  const [contextPath, setContextPath] = useState<string>();
+  const picker = (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent
@@ -695,4 +713,51 @@ export function FolderPickerPopover({
       </PopoverContent>
     </Popover>
   );
+  if (!quick) return picker;
+  const selected = (option: FolderPickerOption) => !!quick.path &&
+    foldProjectOrderKey('local:' + option.path) === foldProjectOrderKey('local:' + quick.path);
+  const choices = projectShortlist(effectiveProjectOptions.filter(option => !option.missing), 9, selected);
+  return <div className="w-full min-w-0">
+    <div className="mb-2 flex items-center justify-between">
+      <span className="text-13 font-medium text-[var(--text-secondary)]">{t('newChat.folderPicker.projects')}</span>
+      {picker}
+    </div>
+    <div className="grid grid-cols-3 gap-2">
+      {choices.map(project => {
+        const active = selected(project);
+        const pinned = pins?.isPinned(project.path);
+        const disabled = quick.disabled || selectionPending;
+        const button = <button type="button" disabled={disabled} title={project.description || project.path}
+          aria-pressed={active}
+          onContextMenu={event => {
+            if (disabled || !pins?.toggle) return;
+            event.preventDefault();
+            setContextPath(project.path);
+          }}
+          onClick={() => { if (!active) void handleSelectPath(project.path, 'project', project); }}
+          className={cn('flex h-11 w-full min-w-0 items-center gap-2 rounded-lg border px-2.5 text-13 disabled:opacity-50',
+            active ? 'border-[var(--bot-unread-bg)] bg-[color-mix(in_srgb,var(--bot-unread-bg)_10%,var(--surface))]'
+              : 'border-transparent bg-[var(--surface-chip)] hover:bg-[var(--surface-hover)]')}>
+          <PickerProjectIcon project={project} />
+          <span className="min-w-0 flex-1 truncate text-left">{project.name}</span>
+          {pinned && <Pin className="shrink-0 text-[var(--text-secondary)]" size={14} />}
+          {active && <Check className="shrink-0 text-[var(--bot-unread-bg)]" size={16} />}
+        </button>;
+        return <Popover key={project.key ?? project.path} open={contextPath === project.path}
+          onOpenChange={next => { if (!next) setContextPath(undefined); }}>
+          <PopoverAnchor asChild>{button}</PopoverAnchor>
+          <PopoverContent className="w-auto p-1" align="start" sideOffset={2}>
+            <button type="button" className="flex items-center gap-2 rounded-md px-3 py-2 text-13 hover:bg-[var(--surface-hover)]"
+              disabled={disabled || !pins?.toggle} onClick={() => {
+                setContextPath(undefined);
+                void pins?.toggle?.(project.path);
+              }}>
+              {pinned ? <PinOff size={15} /> : <Pin size={15} />}
+              {t(pinned ? 'ccAgent.sidebar.sessionMenu.unpin' : 'ccAgent.sidebar.sessionMenu.pin')}
+            </button>
+          </PopoverContent>
+        </Popover>;
+      })}
+    </div>
+  </div>;
 }

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   createProjectOrderFetchFence,
+  pinnedProjectsFirst,
+  projectPinRequest,
+  projectShortlist,
   hostLocalProjectKeysOnly,
   isHostProjectOrderChannelMissing,
   isHostProjectOrderReachable,
@@ -319,5 +322,26 @@ describe('project order write routing', () => {
       manualProjectOrder: [],
       projectOrder: 'activity',
     })).toBe('host');
+  });
+});
+
+describe('new task projects', () => {
+  it('respects host pin order and keeps recency ties stable across Windows spellings', () => {
+    const paths = ['E:/docs', 'C:/App', 'D:/web', 'E:/tests'];
+    const sorted = pinnedProjectsFirst(paths, ['local:D:/web', 'local:c:/APP/'], path => 'local:' + path);
+    expect(sorted).toEqual(['D:/web', 'C:/App', 'E:/docs', 'E:/tests']);
+    expect(projectShortlist(sorted, 3, p => p === 'E:/tests')).toEqual(['D:/web', 'C:/App', 'E:/tests']);
+    expect(projectShortlist(sorted, 3, () => false)).toEqual(sorted.slice(0, 3));
+  });
+
+  it('keeps older hosts read-only and accepts only local pin keys', () => {
+    const ownerStamp = { dataOwnerId: 'me', ownerGeneration: 3 };
+    const pin = { projectKey: 'local:/a', pinned: true };
+    expect(projectPinRequest(parseSyncedProjectOrderSnapshot({ ownerStamp }), pin)).toBeNull();
+    const snapshot = parseSyncedProjectOrderSnapshot({
+      ownerStamp, pinnedProjectKeys: ['local:/a', 'device:id:/b', 'local:/a'],
+    });
+    expect(snapshot.pinnedProjectKeys).toEqual(['local:/a']);
+    expect(projectPinRequest(snapshot, pin)).toMatchObject({ ...ownerStamp, projectPin: pin });
   });
 });

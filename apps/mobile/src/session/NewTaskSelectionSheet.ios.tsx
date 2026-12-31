@@ -39,6 +39,10 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
     : null;
   const browsing = renderedPage === 'directory';
   const unavailable = p.busy || p.loading;
+  const searchText = useNativeState(p.workspaceQuery ?? '');
+  useEffect(() => {
+    if (searchText.get() !== (p.workspaceQuery ?? '')) searchText.set(p.workspaceQuery ?? '');
+  }, [searchText, p.workspaceQuery]);
   const nativeDirectoryText = useNativeState(p.directoryInputValue ?? '');
   const directoryInputRef = useRef<TextFieldRef>(null);
   useEffect(() => {
@@ -86,6 +90,11 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
           selected={device.deviceId === p.selectedDeviceId} disabled={p.busy}
           onPress={() => p.onDevice(device.deviceId)} testID="newSession.deviceOption" />)}
       </Section> : renderedPage === 'workspace' ? <>
+        {p.onWorkspaceQuery ? <Section>
+          <TextField text={searchText} onTextChange={p.onWorkspaceQuery} placeholder={t('devices.list.a11y.openSearch')}
+            modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), textFieldStyle('plain'),
+              textInputAutocapitalization('never'), autocorrectionDisabled(true)]} />
+        </Section> : null}
         {p.workspaceLoading ? <Section><ProgressView /></Section> : null}
         {displayError ? <Section><NativeErrorNotice message={displayError} /></Section> : null}
         <Section>
@@ -170,22 +179,29 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
                 ) : null}
               </HStack>
             );
-            if (!canRemove) return row;
+            const pinned = p.isPinned?.(workspace.workingDir);
+            if (!canRemove && (!p.onPin || missingDir)) return row;
             return (
               <SwipeActions key={workspace.workingDir}>
                 <ContextMenu>
                   <ContextMenu.Trigger>{row}</ContextMenu.Trigger>
                   <ContextMenu.Items>
-                    <Button
+                    {p.onPin && !missingDir ? <Button
+                      systemImage={pinned ? 'pin.slash' : 'pin'}
+                      label={t(pinned ? 'session.menu.unpin' : 'session.menu.pin')}
+                      onPress={() => p.onPin?.(workspace.workingDir)}
+                      modifiers={[disabled(workspaceUnavailable)]}
+                    /> : null}
+                    {canRemove ? <Button
                       role="destructive"
                       systemImage="trash"
                       label={t('session.new.removeRecentDirAction')}
                       onPress={removeAction}
                       modifiers={[disabled(workspaceUnavailable)]}
-                    />
+                    /> : null}
                   </ContextMenu.Items>
                 </ContextMenu>
-                <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
+                {canRemove ? <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
                   <Button
                     role="destructive"
                     systemImage="trash"
@@ -193,7 +209,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
                     onPress={removeAction}
                     modifiers={[disabled(workspaceUnavailable)]}
                   />
-                </SwipeActions.Actions>
+                </SwipeActions.Actions> : null}
               </SwipeActions>
             );
           })}

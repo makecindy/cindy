@@ -609,6 +609,30 @@ describe('sidebarSettingsStore', () => {
     }
   });
 
+  it('shares project pins with the picker while preserving session pins and manual order', async () => {
+    const { __testing: orders } = await import('../projectOrderStore');
+    const { setBroadcastTapListener } = await import('../device-link/broadcast-tap');
+    const { SIDEBAR_PROJECT_ORDER_CHANGED_CHANNEL } = await import('../../shared/projectOrderSettings');
+    const receive = vi.fn();
+    const projectKey = 'local:/workspace/a';
+    const stamp = request({});
+    orders.applySnapshot(request({ projectOrder: 'custom', manualProjectOrder: [projectKey] }));
+    setBroadcastTapListener(receive);
+    try {
+      const order = ['project:' + projectKey, 'session-b'];
+      await pinnedHandler(request({ mutation: { kind: 'migrate-legacy', order } }));
+      expect(receive).toHaveBeenCalledWith(SIDEBAR_PROJECT_ORDER_CHANGED_CHANNEL,
+        expect.objectContaining({ pinnedProjectKeys: [projectKey] }), stamp);
+      const updated = await orders.applySnapshot(request({ projectPin: { projectKey, pinned: false } }));
+      expect(updated).toMatchObject({ pinnedProjectKeys: [], projectOrder: 'custom', manualProjectOrder: [projectKey] });
+      expect(loadSnapshot().pinnedOrder).toEqual(['session-b']);
+      await orders.applySnapshot(request({ projectPin: { projectKey, pinned: true } }));
+      expect(loadSnapshot().pinnedOrder).toEqual(order);
+    } finally {
+      setBroadcastTapListener(null);
+    }
+  });
+
   it('broadcasts only after a durable owner-stamped pinned write', async () => {
     const order = ['project:local:/workspace/a', 'session-b'];
     await pinnedHandler(request({ mutation: { kind: 'migrate-legacy', order } }));

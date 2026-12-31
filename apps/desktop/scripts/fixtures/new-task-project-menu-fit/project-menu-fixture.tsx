@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
-import { mountPage, subscription } from '../../ui-page/harness';
+import { DeviceSwitcherPill } from '../../../src/renderer/components/new-chat/DeviceSwitcherPill';
+import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import {
   FolderPickerPopover,
   type FolderPickerOption,
@@ -16,6 +17,21 @@ const PROJECTS: FolderPickerOption[] = NAMES.map((name, i) => ({
 
 function ProjectMenuFixture() {
   const [open, setOpen] = useState(false);
+  const [device, setDevice] = useState<string | null>(null);
+  const [selected, setSelected] = useState(PROJECTS[0].path);
+  if (ctx.case === 'quick') {
+    return <div className="mx-auto flex w-full max-w-[750px] flex-col gap-3 px-4 pt-12" data-ui-page-subject>
+      <DeviceSwitcherPill expanded devices={[
+        { deviceId: 'mini', platform: 'darwin', name: 'Mac mini', online: true },
+        { deviceId: 'pc', platform: 'win32', name: 'Windows', online: true },
+      ]} value={device} onChange={setDevice} open={false} onOpenChange={() => undefined} />
+      <FolderPickerPopover open={open} onOpenChange={setOpen} onSelect={setSelected}
+        projectOptions={PROJECTS} quick={{ path: selected, disabled: false }}
+        pins={{ isPinned: path => PROJECTS.slice(0, 2).some(option => option.path === path), toggle: async () => undefined }}>
+        <button type="button" data-testid="open-project-menu">搜索项目</button>
+      </FolderPickerPopover>
+    </div>;
+  }
   return (
     <div className="fixed inset-0">
       <div
@@ -51,6 +67,14 @@ setDataOwnerGeneration('fixture', 1);
 mountPage({
   host: () => ({
     platform: 'win32',
+    deviceLink: {
+      listDevices: async () => [],
+      getState: async () => ({ status: 'online' }),
+      onPresenceChanged: subscription('presence'),
+      onStatusChanged: subscription('status'),
+      onDeviceDirectoryInvalidated: subscription('devices'),
+      onControlTargetChanged: subscription('control'),
+    },
     localDb: {
       projectAliases: {
         snapshot: async () => ({ aliases: [], icons: {}, platform: 'win32', settingsSupported: true,

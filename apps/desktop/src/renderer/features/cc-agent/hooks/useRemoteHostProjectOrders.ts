@@ -6,6 +6,8 @@ import {
   isHostProjectOrderChannelMissing,
   localHostSeedOwnerKey,
   parseSyncedProjectOrderSnapshot,
+  projectPinRequest,
+  type ProjectPinChange,
   remapControllerOrderToHost,
   remapHostOrderToController,
   resolveProjectOrderWriteScope,
@@ -333,6 +335,7 @@ export function useLocalHostProjectOrder(seed?: {
 }
 
 type RemoteProjectOrderRequest =
+  | { projectPin: ProjectPinChange }
   | { projectOrder: 'activity' }
   | { projectOrder: 'custom'; initialManualProjectOrder: readonly string[] }
   | { projectOrder: 'custom'; manualProjectOrder: readonly string[] };
@@ -457,18 +460,14 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
       let manualProjectOrder = snapshot.authoritative ? snapshot.manualProjectOrder : [];
       if ('manualProjectOrder' in request) {
         manualProjectOrder = remapControllerOrderToHost(deviceId, request.manualProjectOrder, snapshot.manualProjectOrder);
-      } else if (request.projectOrder === 'custom' && manualProjectOrder.length === 0) {
+      } else if ('projectOrder' in request && request.projectOrder === 'custom' && manualProjectOrder.length === 0) {
         manualProjectOrder = remapControllerOrderToHost(deviceId, request.initialManualProjectOrder);
       }
-      const raw = await link.invoke(
-        deviceId,
-        SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
-        [{
-          ...snapshot.ownerStamp,
-          manualProjectOrder,
-          projectOrder: request.projectOrder,
-        }],
-      );
+      const patch = 'projectPin' in request
+        ? projectPinRequest(snapshot, request.projectPin)
+        : { ...snapshot.ownerStamp, manualProjectOrder, projectOrder: request.projectOrder };
+      if (!patch) return { kind: 'unavailable' };
+      const raw = await link.invoke(deviceId, SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [patch]);
       if (!isCurrent()) return { kind: 'transient' };
       const next = parseSyncedProjectOrderSnapshot(raw);
       recordLiveRemoteOrder(deviceId, next);
