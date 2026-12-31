@@ -1873,6 +1873,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (queued) queued.baseRevision = Math.max(queued.baseRevision, revision);
   }
 
+  function retireQueuedTextCoveredByRejection(localKey: string, key: string, res: ComposerDraftMutateResult): void {
+    if (res.applied || res.draft || res.clearedAt === undefined) return;
+    const queued = queuedLocalTextByKey.get(key);
+    if (!queued || effectiveDraftTime(queued) > res.clearedAt || queued.baseRevision >= res.revision) return;
+    queuedLocalTextByKey.delete(key);
+    retireHostPersistence(key, localKey, res.clearedAt, true);
+  }
+
   function drainQueuedLocalText(
     localKey: string,
     key: string,
@@ -1883,9 +1891,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (!isOwnerGenerationCurrent(ownerId, generation)) return;
     if (inFlightTextByKey.has(key) || isLocalClearPending(hostRevisionKey(key))) return;
     const nextLocal = queuedLocalTextByKey.get(key);
-    if (!nextLocal) return;
+    if (!nextLocal || nextLocal.unverifiedClearRevision !== undefined) return;
     queuedLocalTextByKey.delete(key);
-    if (nextLocal.unverifiedClearRevision !== undefined) return;
     const queuedOwnerCurrent = nextLocal.localOwner
       ? isDataOwnerGenerationCurrent(nextLocal.localOwner)
       : !usesDesktopDraftOwnerStamp();
@@ -2740,7 +2747,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         delete queued.unverifiedClearClearedAt;
         if (!firstLocalClear) advanceQueuedLocalBaseline(key, revision);
       }
-      if (firstLocalClear && clearedAt !== undefined && pending) {
+      if (pendingLocalDeletion && inFlightLocalText && clearedAt !== undefined) {
+        upgradeQueuedLocalClearBaseline(localKey, key, queued.textDoc, {
+          revision, clearedAt, ...(!newerEdit ? { requestedAt: effectiveDraftTime(inFlightLocalText) } : {}),
+        });
+      } else if (firstLocalClear && clearedAt !== undefined && pending) {
         const baseline: PersistedLocalClearBaseline =
           !newerEdit && attribution === 'unverified' && pending.requestedAt >= 0
             ? { revision, clearedAt, requestedAt: pending.requestedAt }
@@ -5526,6 +5537,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               remainingReconciliations.delete(entry);
             } else {
               listedDrafts.delete(entry.sessionKey);
+              if (isLocalClearPending(revKey)) retireQueuedTextCoveredByRejection(entry.sessionId, key, setTextRes);
               if (!isLocalClearPending(revKey) && (queuedLocalTextByKey.has(key) || dirtyRemoteTextByKey.has(key))) {
                 lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, setTextRes.revision));
               }
@@ -5647,11 +5659,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const pending = localClearBatchByKey.get(revisionKey) ?? pendingLocalClearRecoveriesByKey.get(revisionKey);
         const ownClear = pending !== undefined && listed.clearedBySessionKey?.[sessionKey] === clearedAt &&
           listed.localClearRequestedAtBySessionKey?.[sessionKey] === pending.requestedAt;
+        const deletion = inFlightLocalTextDoneByKey.get(prefix + key)?.write;
+        const requestedAt = listed.localClearRequestedAtBySessionKey?.[sessionKey];
         const pendingLocalDeletion = Boolean(
-          !pending &&
-          !ownClear &&
-          listed.localClearRequestedAtBySessionKey?.[sessionKey] === undefined &&
-          inFlightLocalTextDoneByKey.get(prefix + key)?.write.plain.trim().length === 0,
+          !pending && deletion && deletion.plain.trim().length === 0 &&
+          (requestedAt === undefined || requestedAt === effectiveDraftTime(deletion)),
         );
         if (isHostClearConsumed(revisionKey, clearedAt)) {
           const queued = queuedLocalTextByKey.get(prefix + key);
@@ -5670,6 +5682,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           } else if (!ownClear && pending && queued?.unverifiedClearRevision !== undefined &&
               listed.clearedBySessionKey?.[sessionKey] === clearedAt &&
               queued.unverifiedClearRevision <= listed.revision) {
+            queuedLocalTextByKey.delete(prefix + key);
             retireHostPersistence(prefix + key, key, clearedAt, true);
           }
           continue;
@@ -6269,6 +6282,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       if (!isClearEpochCurrent(key, clearEpochAtStart)) {
         if (target.kind === 'local' && res) {
+          retireQueuedTextCoveredByRejection(localKey, key, res);
           const queued = queuedLocalTextByKey.get(key);
           const confirmedDeletion = Boolean(
             res.applied &&
@@ -6439,6 +6453,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             });
           }
         } else {
+          const queued = queuedLocalTextByKey.get(key);
+          if (plain.trim().length === 0 && queued?.unverifiedClearRevision !== undefined &&
+              !isLocalClearPending(revKey) && isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target)) {
+            recoverLocalClearBatch(localKey, revKey, ownerAtStart, generation, hostUpdatedAt, queued.baseRevision, 1, false);
+          }
           drainQueuedLocalText(localKey, key, ownerAtStart, generation, skipIfUnchanged ? {
             clearEpoch: clearEpochAtStart,
             plain,
@@ -7420,10 +7439,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if ((inFlightLocalClearsByKey.get(revKey) ?? 0) > 0) return;
     const floor = localClearRevisionByKey.get(revKey) ?? -1;
     const key = scopedKey(entry.localKey);
+    const queued = queuedLocalTextByKey.get(key);
     const canReplay = outcome === 'ok'
-      || (entry.count === 1 && !entry.carriedUnconfirmed && floor > entry.clearRevisionAtStart &&
-        queuedLocalTextByKey.get(key)?.unverifiedClearRevision === undefined);
-    if (!canReplay && queuedLocalTextByKey.has(key)) {
+      || (entry.count === 1 && !entry.carriedUnconfirmed && floor > entry.clearRevisionAtStart);
+    if (queued && (!canReplay || queued.unverifiedClearRevision !== undefined)) {
+      hydratedOwners.delete(adapter.getOwnerPrefix());
       entry.awaitingRefresh = true;
       return;
     }

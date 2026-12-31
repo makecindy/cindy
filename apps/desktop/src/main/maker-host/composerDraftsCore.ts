@@ -227,7 +227,7 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
 
   const localClearRequestedAt: Record<string, number> = {};
   if (isPlainObject(raw.localClearRequestedAt)) {
-    for (const key of Object.keys(clearedRevision)) {
+    for (const [key] of clearedEntries) {
       const at = raw.localClearRequestedAt[key];
       if (typeof at === 'number' && Number.isSafeInteger(at) && at >= 0 && at <= clearedAt[key]) {
         localClearRequestedAt[key] = at;
@@ -353,7 +353,7 @@ function pruneInPlace(state: PersistedDraftFile, nowMs: number): {
       if (nextCleared[key] === undefined) delete state.clearedTextCursor[key];
     }
     for (const key of Object.keys(state.localClearRequestedAt)) {
-      if (nextClearedRev[key] === undefined) delete state.localClearRequestedAt[key];
+      if (nextCleared[key] === undefined) delete state.localClearRequestedAt[key];
     }
     state.clearedAt = nextCleared;
     state.clearedRevision = nextClearedRev;
@@ -1168,6 +1168,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           if (state.clearedTextCursor[entry.sessionKey]) {
             delete state.clearedAt[entry.sessionKey];
             delete state.clearedTextCursor[entry.sessionKey];
+            delete state.localClearRequestedAt[entry.sessionKey];
           }
           const scopeSessionKey = clearEpochKey(target.scope, entry.sessionKey);
           lastTextWriteByScopeSession.delete(scopeSessionKey);
@@ -1197,6 +1198,14 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const opUpdatedAt = parsed.updatedAt ?? currentNow;
       const sourceKey = effectiveSourceDeviceId ?? '__local__';
       const scopeSessionKey = clearEpochKey(target.scope, sessionKey);
+
+      const recordLocalClearRequest = () => {
+        if (context.caller === 'local' && !effectiveSourceDeviceId && parsed.updatedAt !== undefined) {
+          state.localClearRequestedAt[sessionKey] = parsed.updatedAt;
+        } else {
+          delete state.localClearRequestedAt[sessionKey];
+        }
+      };
 
       if (parsed.op === 'setText') {
         if (utf16ByteLength(parsed.text) > COMPOSER_DRAFT_MAX_TEXT_BYTES) {
@@ -1290,7 +1299,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           const deletionTimestamp = Math.max(currentNow, opUpdatedAt, (existingClearedAt ?? 0) + 1);
           state.clearedAt[sessionKey] = deletionTimestamp;
           delete state.clearedRevision[sessionKey];
-          delete state.localClearRequestedAt[sessionKey];
+          recordLocalClearRequest();
           state.clearedTextCursor[sessionKey] = recordWriteCursor(
             lastTextWriteByScopeSession,
             scopeSessionKey,
@@ -1813,11 +1822,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const clearTimestamp = Math.max(currentNow, opUpdatedAt, (existingClearedAt ?? 0) + 1);
       const hadExisting = existing !== null;
       const revision = state.nextRevision++;
-      if (context.caller === 'local' && !effectiveSourceDeviceId && parsed.updatedAt !== undefined) {
-        state.localClearRequestedAt[sessionKey] = parsed.updatedAt;
-      } else {
-        delete state.localClearRequestedAt[sessionKey];
-      }
+      recordLocalClearRequest();
       if (preserveBrowserComments && existing?.browserComments?.length) {
         const preservedRecord: PersistedDraft = {
           sessionKey,

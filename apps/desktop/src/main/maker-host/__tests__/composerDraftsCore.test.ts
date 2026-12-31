@@ -1926,6 +1926,19 @@ describe('composerDraftsCore', () => {
     expect((await restarted.mutate(write('next', 3000), client)).draft?.text).toBe('next');
   });
 
+  it.each(['local', 'remote'] as const)('attributes only local empty text after Host restart: %s', async caller => {
+    const store = makeStore();
+    const sessionKey = 'deleted-text';
+    const context = caller === 'local' ? { caller } : { caller, sourceDeviceId: 'peer' };
+    clock = 1000;
+    await store.mutate({ op: 'setText', sessionKey, text: 'A', updatedAt: clock }, context);
+    clock = 4000;
+    await store.mutate({ op: 'setText', sessionKey, text: '', updatedAt: 2000 }, context);
+    const listed = await makeStore().listSnapshot();
+    expect(listed.clearedBySessionKey?.[sessionKey]).toBe(4000);
+    expect(listed.localClearRequestedAtBySessionKey?.[sessionKey]).toBe(caller === 'local' ? 2000 : undefined);
+  });
+
   it('only identifies the current local clear across Host restart', async () => {
     clock = 4000;
     const clear = { op: 'clear', sessionKey: 'sent', updatedAt: 2000 } as const;

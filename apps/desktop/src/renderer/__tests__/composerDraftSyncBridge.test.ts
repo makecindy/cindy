@@ -1670,6 +1670,10 @@ describe('composerDraftSyncBridge', () => {
 
   it.each([
     'own-empty-echo',
+    'lost-reply',
+    'lost-reply-failed-list',
+    'lost-reply-stale-list',
+    'lost-reply-other-window',
     'own-empty-echo-restart-before-drain',
     'other-window-empty-echo',
     'peer-empty-echo',
@@ -1735,11 +1739,34 @@ describe('composerDraftSyncBridge', () => {
         ...(mode === 'peer-empty-echo' ? { sourceDeviceId: 'peer-device' } : {}),
       }, { dataOwnerId: ownerId, ownerGeneration: 1 });
 
-      const ownDeletion = mode === 'own-empty-echo' || mode === 'own-empty-echo-restart-before-drain';
-      deletion.resolve({ applied: ownDeletion, revision: 2, draft: null, clearedAt: t40 });
+      const lost = mode.startsWith('lost-reply');
+      const ownDeletion = mode.startsWith('own-empty-echo') || (lost && mode !== 'lost-reply-other-window');
+      const listed = {
+        drafts: [], revision: 2, clearedBySessionKey: { [sessionKey]: t40 },
+        localClearRequestedAtBySessionKey: { [sessionKey]: ownDeletion ? t20 : t20 + 1 },
+      };
+      if (lost) {
+        if (mode === 'lost-reply-failed-list') localList.mockRejectedValueOnce(new Error('offline'));
+        else if (mode === 'lost-reply-stale-list') localList.mockResolvedValueOnce({ drafts: [], revision: 1 });
+        else localList.mockResolvedValueOnce(listed);
+        deletion.reject(new Error('reply lost'));
+      } else {
+        deletion.resolve({ applied: ownDeletion, revision: 2, draft: null, clearedAt: t40 });
+      }
       await deleting;
 
-      if (mode === 'own-empty-echo') {
+      if (mode === 'lost-reply-stale-list') {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(localMutate).toHaveBeenCalledOnce();
+        localList.mockResolvedValueOnce(listed);
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+      }
+      if (mode === 'lost-reply-failed-list') {
+        expect(localMutate).toHaveBeenCalledOnce();
+        expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{
+          sessionId: sessionKey, text: successor, localClearBaseline: { revision: 2, clearedAt: t40, requestedAt: t20 },
+        }]);
+      } else if (mode === 'own-empty-echo' || (lost && ownDeletion)) {
         await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
         expect(localMutate.mock.calls[1]?.[0]).toMatchObject({
           op: 'setText',
@@ -1766,6 +1793,7 @@ describe('composerDraftSyncBridge', () => {
       localList.mockResolvedValueOnce({
         drafts: hostDraft ? [hostDraft] : [],
         revision: hostRevision,
+        ...(lost ? { localClearRequestedAtBySessionKey: listed.localClearRequestedAtBySessionKey } : {}),
         ...(hostDraft ? {} : { clearedBySessionKey: { [sessionKey]: t40 } }),
       });
       const restarted = createBridge({ isKnownLocalSession: () => true });
@@ -1773,6 +1801,41 @@ describe('composerDraftSyncBridge', () => {
       expect(activeText.get(sessionKey) ?? null).toEqual(ownDeletion ? successor : null);
     },
   );
+
+  it.each([
+    ['manual', 25, false],
+    ['sent', 30, false],
+    ['sent', 31, true],
+  ] as const)('checks peer coverage before a waiting %s clear rebases an edit at %i', async (reason, at, keep) => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'waiting-clear';
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const now = Date.now();
+    const first = Promise.withResolvers<unknown>();
+    localMutate.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
+      applied: true, draft: null, revision: 3, clearedAt: now + 40,
+    });
+    const writing = bridge.pushText(sessionKey, plainTextToComposerDocument('W'), { gestureAt: now + 10 });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 20);
+    const clearing = bridge.pushClear(sessionKey, reason);
+    try {
+      clock.mockReturnValue(now + at);
+      const next = plainTextToComposerDocument('C');
+      activeText.set(sessionKey, next);
+      bridge.stageLocalTextEdit(sessionKey, next);
+      await bridge.pushText(sessionKey, next, { gestureAt: now + at });
+    } finally {
+      clock.mockRestore();
+    }
+    first.resolve({ applied: false, draft: null, revision: 2, clearedAt: now + 30 });
+    await Promise.all([writing, clearing]);
+    expect(localMutate.mock.calls[1]?.[0]).toMatchObject({ op: 'clear', reason, baseRevision: 0 });
+    expect(localMutate).toHaveBeenCalledTimes(keep ? 3 : 2);
+    if (keep) expect(localMutate.mock.calls[2]?.[0]).toMatchObject({ op: 'setText', text: 'C', baseRevision: 3 });
+    else expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+  });
 
   it.each([
     { gestureAt: 3001, firstRejected: true, text: 'next', writes: 2 },
