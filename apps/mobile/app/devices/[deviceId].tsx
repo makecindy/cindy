@@ -355,7 +355,7 @@ function DeviceDetailScreenContent() {
       const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId);
       const initialPages = initialTaskPagesRef.current;
       initialTaskPagesRef.current = undefined;
-      const { list, pages, subscription } = await withTransientRemoteRetry(async () => {
+      const { list, pages, subscription, sideChatCountOrder } = await withTransientRemoteRetry(async () => {
         const previousSubscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
         await subscribe(`device:${deviceId}`, deviceId, ['sessions']);
         const subscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
@@ -366,6 +366,7 @@ function DeviceDetailScreenContent() {
           return { list: null, pages: initialPages, subscription };
         }
         const pages: RemoteTaskPages = { filter: requestedListFilter, cursors: [], legacy: false };
+        const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
         const sessions = await readHomeSessionList(requestedListFilter, async status => {
           if (!isCurrentList()) return [];
           const rows = await invoke<unknown>(deviceId, 'local-db:sessions:list', [
@@ -381,11 +382,11 @@ function DeviceDetailScreenContent() {
           status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentList,
           publishInitial: rows => {
             if (isCurrentList() && remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
-              remoteSessionStore.setDeviceSessions(deviceId, deviceName, rows, { status: requestedListFilter, subscription });
+              remoteSessionStore.setDeviceSessions(deviceId, deviceName, rows, { status: requestedListFilter, subscription, sideChatCountOrder });
             }
           },
         });
-        return { list, pages, subscription };
+        return { list, pages, subscription, sideChatCountOrder };
       });
       if (!isCurrentQuery()) return;
       if (getSubscriptionIdentity?.(deviceId, ['sessions']) !== subscription
@@ -393,7 +394,7 @@ function DeviceDetailScreenContent() {
         remoteSessionStore.requestReseed(deviceId);
         return;
       }
-      if (list) remoteSessionStore.setDeviceSessions(deviceId, deviceName, list, { status: requestedListFilter, subscription }, pages);
+      if (list) remoteSessionStore.setDeviceSessions(deviceId, deviceName, list, { status: requestedListFilter, subscription, sideChatCountOrder }, pages);
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
       invalidateOfflineScheduleIndexFailureFor(deviceId);
       void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })

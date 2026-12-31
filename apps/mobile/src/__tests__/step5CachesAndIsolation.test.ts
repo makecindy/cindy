@@ -755,6 +755,32 @@ describe('Step 5 caches and account/relay isolation', () => {
       expect(total()).toBe(4);
     });
 
+    it('orders task pages and side chat reads by start even when the page installs first', () => {
+      const parent = makeSession({ id: 'main', deviceLinkDeviceId: 'dev-1', sideChatCount: 2 });
+      remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent]);
+      const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
+      const newer = captureSideChatsCacheScope('dev-1', parent.id);
+      remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent], {
+        status: 'active', subscription: 1, sideChatCountOrder,
+      });
+      putCachedSideChats(newer, 'dev-1', parent.id, { confirmedHostIds: ['a'], count: 1 });
+      expect(remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount).toBe(1);
+    });
+
+    it('keeps a newer unchanged count when a delayed task page updates other fields', () => {
+      const parent = makeSession({ id: 'main', deviceLinkDeviceId: 'dev-1', sideChatCount: 1 });
+      remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent]);
+      const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
+      const newer = captureSideChatsCacheScope('dev-1', parent.id);
+      putCachedSideChats(newer, 'dev-1', parent.id, { confirmedHostIds: ['a'], count: 1 });
+      remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [{ ...parent, title: 'Updated', sideChatCount: 2 }], {
+        status: 'active', subscription: 1, sideChatCountOrder,
+      });
+      expect(remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)).toMatchObject({
+        title: 'Updated', sideChatCount: 1,
+      });
+    });
+
     it('invalidates pending task-page mutations when installing a changed confirmed side chat total', () => {
       const parent = makeSession({ id: 'main', deviceLinkDeviceId: 'dev-1', sideChatCount: 2 });
       remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent]);

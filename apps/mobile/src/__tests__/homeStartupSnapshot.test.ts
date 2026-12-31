@@ -98,7 +98,7 @@ const ACTIVE_NONE = { format: 'active-sessions-v2', sessions: [] };
 async function boot(
   preferencesReady = true,
   saved: Partial<cache.HomeListSnapshot> = {},
-  options: { useRealReadTeammateTasks?: boolean } = {},
+  options: { useRealReadTeammateTasks?: boolean; activeRead?: Promise<typeof ACTIVE_NONE> } = {},
 ) {
   vi.useFakeTimers();
   const read = Promise.withResolvers<string | null>();
@@ -132,7 +132,7 @@ async function boot(
     method === 'local-db:sessions:list'
       ? list.promise
       : method === 'maker:list-active'
-        ? ACTIVE_NONE
+        ? options.activeRead ?? ACTIVE_NONE
         : method === 'local-db:history:query'
           ? historyQuery.promise
           : null);
@@ -426,6 +426,23 @@ it.each(['early', 'during', 'after', 'persisted', 'queued', 'preferences'])('res
     expect(app.setDisplayOrderSeed).not.toHaveBeenCalledWith(expect.any(Object));
     expect(app.hydrateRemoteProjectAliases.mock.calls.map(call => call[1])).toEqual(['b']);
   }
+});
+
+it('keeps a later side chat read current while Home waits for active sessions', async () => {
+  const active = Promise.withResolvers<typeof ACTIVE_NONE>();
+  const app = await boot(true, {}, { activeRead: active.promise });
+  app.deliver();
+  await advance(2000);
+  app.finish([{ ...row('old-a', 'a'), sideChatCount: 2 }]);
+  await advance();
+  const newer = remoteSessionStore.captureSideChatCountGuard('old-a');
+  active.resolve(ACTIVE_NONE);
+  await advance();
+  const total = () => remoteSessionStore.getHomeSessions().find(session => session.id === 'old-a')?.sideChatCount;
+  expect(total()).toBe(2);
+  expect(newer()).toBe(true);
+  remoteSessionStore.setSideChatCount('a', 'old-a', 1, newer.order);
+  expect(total()).toBe(1);
 });
 
 it('reads each computer once when focus and mount ask together, and again for a change during that read', async () => {

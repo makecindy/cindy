@@ -317,7 +317,7 @@ function appliedSideChatCountOrder(deviceId: string | undefined, parentId: strin
 function advanceSideChatCountOrder(
   shard: DeviceShard,
   parentId: string,
-  order = ++nextSideChatCountOrder,
+  order: number,
 ): void {
   let epochs = shard.sideChatCountEpochs;
   if (!epochs) {
@@ -4803,6 +4803,7 @@ export const remoteSessionStore = {
 
   appendDeviceTaskPage(
     deviceId: string, expected: RemoteTaskPages, pages: RemoteTaskPages, rows: readonly RemoteSession[],
+    sideChatCountOrder = ++nextSideChatCountOrder,
   ): boolean {
     const shard = shards.get(deviceId);
     if (!shard || shard.pages !== expected) return false;
@@ -4813,7 +4814,7 @@ export const remoteSessionStore = {
       ids.add(row.id);
       additions.push(stamp(row, deviceId, shard.deviceName));
       if (typeof row.sideChatCount === 'number') {
-        advanceSideChatCountOrder(shard, row.id);
+        advanceSideChatCountOrder(shard, row.id, sideChatCountOrder);
       }
     }
     shard.pages = pages;
@@ -4831,7 +4832,11 @@ export const remoteSessionStore = {
     deviceId: string,
     deviceName: string,
     rawSessions: readonly RemoteSession[],
-    list?: { status: 'active' | 'archived' | 'all'; subscription: number | null | undefined },
+    list?: {
+      status: 'active' | 'archived' | 'all';
+      subscription: number | null | undefined;
+      sideChatCountOrder?: number;
+    },
     pages?: RemoteTaskPages,
   ): void {
     const status = list?.status ?? 'all';
@@ -4843,14 +4848,20 @@ export const remoteSessionStore = {
     }
     const existing = shards.get(deviceId);
     const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, existing?.deviceName);
-    let nextSessions = rawSessions.map((s) => stamp(s, deviceId, resolvedDeviceName));
-    if (existing) {
-      const localById = new Map(existing.sessions.map((session) => [session.id, session]));
-      nextSessions = nextSessions.map((session) => preserveSessionRuntimeFields(
-        session,
-        localById.get(session.id),
-      ));
-    }
+    const countOrder = list?.sideChatCountOrder ?? ++nextSideChatCountOrder;
+    const nextSideChatCountEpochs = new Map(existing?.sideChatCountEpochs);
+    const localById = new Map(existing?.sessions.map((session) => [session.id, session]));
+    let nextSessions = rawSessions.map((raw) => {
+      const session = stamp(raw, deviceId, resolvedDeviceName);
+      const local = localById.get(session.id);
+      const next = preserveSessionRuntimeFields(session, local);
+      if (typeof session.sideChatCount !== 'number') return next;
+      if (countOrder <= appliedSideChatCountOrder(deviceId, session.id)) {
+        return { ...next, sideChatCount: local?.sideChatCount };
+      }
+      nextSideChatCountEpochs.set(session.id, countOrder);
+      return next;
+    });
     const pendingRows = existing?.sessions.filter((s) => s.pendingLocalCreation === true) ?? [];
     if (pendingRows.length > 0) {
       const pendingIds = new Set(pendingRows.map((s) => s.id));
@@ -4888,17 +4899,9 @@ export const remoteSessionStore = {
     if (existing && status !== 'all') {
       nextSessions = retainUnqueriedSessions(existing, resolvedDeviceName, nextSessions, status);
     }
-    const nextSideChatCountEpochs = existing?.sideChatCountEpochs
-      ? new Map(existing.sideChatCountEpochs)
-      : new Map<string, number>();
     const nextSessionIdSet = new Set(nextSessions.map((s) => s.id));
     for (const id of nextSideChatCountEpochs.keys()) {
       if (!nextSessionIdSet.has(id)) nextSideChatCountEpochs.delete(id);
-    }
-    for (const raw of rawSessions) {
-      if (typeof raw.sideChatCount === 'number' && nextSessionIdSet.has(raw.id)) {
-        nextSideChatCountEpochs.set(raw.id, ++nextSideChatCountOrder);
-      }
     }
     const sideChatCountEpochs = nextSideChatCountEpochs.size > 0 ? nextSideChatCountEpochs : undefined;
     if (
@@ -7819,6 +7822,10 @@ export const remoteSessionStore = {
   onDeviceRemoved(listener: (deviceId: string) => void): () => void {
     deviceRemovalListeners.add(listener);
     return () => { deviceRemovalListeners.delete(listener); };
+  },
+
+  captureSideChatCountOrder(): number {
+    return ++nextSideChatCountOrder;
   },
 
   captureSideChatCountGuard(parentId: string): (() => boolean) & { order?: number } {

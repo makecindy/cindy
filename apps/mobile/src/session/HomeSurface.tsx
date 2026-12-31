@@ -1544,13 +1544,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         await subscribe(HOME_LIST_SUBSCRIPTION_OWNER, device.deviceId, ['sessions']);
         assertCurrentScope();
       });
-      const [[list, sessionListMutationEpoch, listSubscription, pages], [activeSessions, activeSessionSnapshotEpoch]] =
+      const [[list, sessionListMutationEpoch, listSubscription, pages, sideChatCountOrder], [activeSessions, activeSessionSnapshotEpoch]] =
         await runIndependentSnapshotReads([
           async () => {
             assertCurrentScope();
             const epoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId);
             const listSubscription = getSubscriptionIdentity?.(device.deviceId, ['sessions']);
             const pages: RemoteTaskPages = { filter: requestedListFilter, cursors: [], legacy: false };
+            const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
             const list = await readHomeSessionList(requestedListFilter, async status => {
               assertCurrentScope();
               const result = await invoke<unknown>(device.deviceId, 'local-db:sessions:list', [
@@ -1561,7 +1562,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               return firstRemoteTaskPage(result, status, pages, LIST_LIMIT);
             });
             assertCurrentScope();
-            return [list, epoch, listSubscription, pages] as const;
+            return [list, epoch, listSubscription, pages, sideChatCountOrder] as const;
           },
           async () => {
             assertCurrentScope();
@@ -1609,7 +1610,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           device.deviceId,
           device.name,
           nextSessions,
-          { status: requestedListFilter, subscription: listSubscription },
+          { status: requestedListFilter, subscription: listSubscription, sideChatCountOrder },
           pages,
         );
         if (activeSessions !== null) {
