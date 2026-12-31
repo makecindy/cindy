@@ -388,7 +388,6 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
             return () => { clearTimeout(timer); off(); offForeground?.(); };
           },
         } : options);
-        assertCurrent();
         outbound.accepted = target.isLinkReady(dst) || target.needsLinkRecovery(dst);
         return accepted;
       } finally {
@@ -400,7 +399,10 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     }),
     closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound', requestId?: string, options?: CloseLinkOptions) => {
       if (direction !== 'inbound') {
-        if (!options?.keepUnsentOpenings) openings.cancel(dst, reason);
+        if (!options?.keepUnsentOpenings) {
+          openings.cancel(dst, reason);
+          target.cancelOpenings?.(dst, reason);
+        }
         targetOutboundPeers.delete(dst);
         targetReturnStalled.delete(dst);
         silentHistoryStreams.delete(dst);
@@ -410,7 +412,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       if (session) {
         links.closeLink(dst, reason, direction);
         if (direction !== 'inbound' && (target.isLinkReady(dst) || target.needsLinkRecovery(dst)
-          || (!options?.keepUnsentOpenings && target.hasOutboundControl?.(dst)))) {
+          || (reason === 'user' && !options?.keepUnsentOpenings && target.hasOutboundControl?.(dst)))) {
           target.closeLink(dst, reason, direction, requestId, options);
         } else if (direction === 'inbound' && reason !== 'transport-timeout') {
           target.retireInboundPendingFrames?.(dst);

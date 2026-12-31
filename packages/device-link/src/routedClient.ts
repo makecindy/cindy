@@ -31,9 +31,6 @@ import {
 
 export interface ScopedConnectionScope { kind: 'shared-task' | 'provider-share' | 'device-share'; resourceId: string; }
 interface ScopedConnection { connection: DeviceLinkClient; live: boolean; }
-function isReplyFrame(frame: Envelope): boolean {
-  return frame.kind === 'link-accept' || frame.kind === 'invoke-result';
-}
 function scopedKey(peer: string): string | null {
   const task = parseSharedTaskPeer(peer);
   if (task) return 'shared-task:' + task.sharedTaskId;
@@ -458,7 +455,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
           this.primaryReplies.delete(key);
           this.legacyReplies.add(key);
         }
-        if (!isReplyFrame(frame) && !this.legacyPrefersPrimary.has(frame.src) && !this.legacyRoutes.has(frame.src)) {
+        if (frame.kind !== 'link-accept' && !this.legacyPrefersPrimary.has(frame.src) && !this.legacyRoutes.has(frame.src)) {
           this.legacyRoutes.add(frame.src);
           this.routePresence(frame.src);
         }
@@ -630,11 +627,9 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
             preSend();
             return super.openLink(dst, payload, timeoutMs, options);
           };
-          const opened = await (this.legacyOptions?.openOnPrimary
+          return this.legacyOptions?.openOnPrimary
             ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary, { ...options, preSend })
-            : primary());
-          assertCurrent();
-          return opened;
+            : primary();
         }
         this.legacyPrefersPrimary.delete(dst); this.legacyRoutes.add(dst); this.legacyOutboundPeers.add(dst);
         this.routePresence(dst);
@@ -645,12 +640,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   }
 
   override closeLink(dst: string, reason: LinkClosePayload['reason'], direction?: 'outbound' | 'inbound', requestId?: string, options?: CloseLinkOptions): void {
-    const ordinaryOutbound = direction !== 'inbound' && !options?.keepUnsentOpenings && !isScopedPeer(dst);
-    const opened = ordinaryOutbound && this.hasOutboundControl(dst);
-    const openedOnLegacy = ordinaryOutbound && this.openedOnLegacy(dst);
-    const openedOnPrimary = ordinaryOutbound && super.hasOutboundControl(dst);
+    const closedByUser = reason === 'user' && direction !== 'inbound' && !options?.keepUnsentOpenings && !isScopedPeer(dst);
+    const openedOnLegacy = closedByUser && this.openedOnLegacy(dst);
+    const openedOnPrimary = closedByUser && super.hasOutboundControl(dst);
     if (direction !== 'inbound') {
-      if (!options?.keepUnsentOpenings) this.routedOpenings.cancel(dst, reason);
+      if (!options?.keepUnsentOpenings) this.cancelOpenings(dst, reason);
       this.legacyOutboundPeers.delete(dst);
     }
     if (direction === 'inbound' && requestId) {
@@ -665,11 +659,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       }
     }
     const connection = this.routed(dst);
-    const closing = opened ? direction ?? 'outbound' : direction;
-    if (connection) connection.closeLink(dst, reason, closing, undefined, options);
-    else super.closeLink(dst, reason, closing, undefined, options);
-    if (openedOnLegacy && connection !== this.legacy) this.legacy?.closeLink(dst, reason, closing);
-    if (openedOnPrimary && connection) super.closeLink(dst, reason, closing);
+    if (connection) connection.closeLink(dst, reason, direction, undefined, options);
+    else super.closeLink(dst, reason, direction, undefined, options);
+    if (openedOnLegacy && connection !== this.legacy) this.legacy?.closeLink(dst, reason, 'outbound');
+    if (openedOnPrimary && connection) super.closeLink(dst, reason, 'outbound');
   }
 
   private openedOnLegacy(dst: string): boolean {
@@ -677,8 +670,15 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   }
 
   override hasOutboundControl(dst: string): boolean {
-    return this.routedOpenings.has(dst) || super.hasOutboundControl(dst) || this.openedOnLegacy(dst)
+    return super.hasOutboundControl(dst) || this.openedOnLegacy(dst)
       || (this.routed(dst)?.hasOutboundControl(dst) ?? false);
+  }
+
+  override cancelOpenings(dst: string, reason: LinkClosePayload['reason']): void {
+    this.routedOpenings.cancel(dst, reason);
+    super.cancelOpenings(dst, reason);
+    this.legacy?.cancelOpenings(dst, reason);
+    this.routed(dst)?.cancelOpenings(dst, reason);
   }
 
   override hasActiveOutboundLink(dst: string): boolean {

@@ -1484,7 +1484,12 @@ export class DeviceLinkClient {
   }
 
   hasOutboundControl(dst: string): boolean {
-    return this.openings.has(dst) || this.peerTransport.get(dst)?.linkOpenedOutbound === true;
+    return this.peerTransport.get(dst)?.linkOpenedOutbound === true
+      || [...this.pending.values()].some(request => request.dst === dst && request.expectKind === 'link-accept');
+  }
+
+  cancelOpenings(dst: string, reason: LinkCloseReason): void {
+    this.openings.cancel(dst, reason);
   }
 
   needsLinkRecovery(dst: string): boolean {
@@ -2105,15 +2110,11 @@ export class DeviceLinkClient {
     _requestId?: string,
     options?: CloseLinkOptions,
   ): void {
-    const opened = this.openings.has(dst) || this.peerTransport.get(dst)?.linkOpenedOutbound === true
-      || this.recentOutboundLinkOpens.has(dst);
     if (direction !== 'inbound' && !options?.keepUnsentOpenings) this.openings.cancel(dst, reason);
-    const answeringPeer = this.pendingInboundLinkOffers.has(dst)
-      && (opened ? direction !== 'inbound' && reason === 'user' : direction === 'outbound');
-    const peer = answeringPeer ? this.getPeerTransport(dst) : this.peerTransport.get(dst);
+    const peer = this.peerTransport.get(dst);
     if (direction !== 'inbound' && reason === 'user' && !isScopedPeer(dst) && peer
-      && (direction === 'outbound' || opened || peer.outboundExplicitlyClosed)
-      && (answeringPeer || this.ownInboundSessionToken(dst))) {
+      && (direction === 'outbound' || peer.linkOpenedOutbound || peer.outboundExplicitlyClosed || this.recentOutboundLinkOpens.has(dst))
+      && this.ownInboundSessionToken(dst)) {
       this.closeOutboundOnSharedLink(dst, peer);
       return;
     }

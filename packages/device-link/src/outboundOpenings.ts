@@ -5,16 +5,15 @@ interface OutboundOpening { closed: DeviceLinkError | null; }
 export class OutboundOpenings {
   private readonly peers = new Map<string, Set<OutboundOpening>>();
 
-  has(dst: string): boolean {
-    return this.peers.has(dst);
-  }
-
   async run<T>(dst: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T> {
     const opening: OutboundOpening = { closed: null };
     const openings = this.peers.get(dst) ?? new Set();
     this.peers.set(dst, openings.add(opening));
+    const assertCurrent = () => { if (opening.closed) throw opening.closed; };
     try {
-      return await work(() => { if (opening.closed) throw opening.closed; });
+      const result = await work(assertCurrent);
+      assertCurrent();
+      return result;
     } finally {
       openings.delete(opening);
       if (!openings.size && this.peers.get(dst) === openings) this.peers.delete(dst);

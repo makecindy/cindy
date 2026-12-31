@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, RoutedDeviceLinkClient,
+  DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, RoutedDeviceLinkClient,
   type DeviceLinkClientOptions, type Envelope, type WsLike,
 } from '../index.js';
 
@@ -191,7 +191,7 @@ describe('closing a link that is still opening', () => {
     expect(opening.mock.calls).toEqual([['failed', 'LINK_NOT_OPEN']]);
     expect(inboundToken()).toBe(token);
     expect(h.kinds(h.primary).includes('link-close')).toBe(carrier === 'legacy');
-    expect(h.kinds(h.legacy)).not.toContain('link-close');
+    expect(h.kinds(h.legacy).includes('link-close')).toBe(carrier === 'primary');
     h.client.stop();
   });
 
@@ -238,7 +238,7 @@ describe('closing a link that is still opening', () => {
     h.client.stop();
   });
 
-  it.each([undefined, 'outbound'] as const)('keeps the inbound control session when closed during an asynchronous send check (direction %s)', async (direction) => {
+  it('keeps the inbound control session when the outbound direction is closed during an asynchronous send check', async () => {
     const h = await setup({ probeForPeer: () => false });
     h.client.onFrame(frame => { if (frame.kind === 'link-open') h.client.sendLinkAccept(PEER, frame.id!, { appVersion: '1', allowlistHash: 'unit' }); });
     h.primary.push({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'inbound', src: PEER,
@@ -248,7 +248,7 @@ describe('closing a link that is still opening', () => {
     expect(token).toBeDefined();
     void h.client.openLink(PEER, {}, undefined, { preSend: () => {}, preSendAsync: () => new Promise<void>(() => {}) }).catch(() => {});
     await h.tick();
-    h.client.closeLink(PEER, 'user', direction);
+    h.client.closeLink(PEER, 'user', 'outbound');
     await h.tick();
     expect.soft(h.client.getInboundSessionToken(PEER)).toBe(token);
     expect.soft(h.kinds(h.primary)).not.toContain('link-close');
@@ -281,7 +281,7 @@ describe('closing a link that is still opening', () => {
     h.client.stop();
   });
 
-  it.each(['unanswered', 'accepted'] as const)('closes an established compatibility link and keeps the %s control the peer opened on the main connection', async (inbound) => {
+  it.each(['unanswered', 'accepted'] as const)('closes an established compatibility link after the peer moved with its %s request', async (inbound) => {
     const h = await setup();
     h.client.onFrame(frame => {
       if (frame.kind === 'link-open' && inbound === 'accepted') h.client.sendLinkAccept(PEER, frame.id!, { appVersion: '1', allowlistHash: 'unit' });
@@ -290,21 +290,31 @@ describe('closing a link that is still opening', () => {
     await h.accept(h.legacy);
     expect(opened.mock.calls[0]?.[0]).toBe('opened');
     h.primary.push({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'inbound', src: PEER, payload: {
-      controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: '2',
-      capabilities: [V2, DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'peer-stream', transportBaseSeq: 1 } });
+      controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: '2', capabilities: [V2] } });
     await h.tick();
     expect(h.client.connectionFor(PEER)).toBe(h.client);
     const token = h.client.getInboundSessionToken(PEER);
-    h.client.closeLink(PEER, 'user');
+    h.client.closeLink(PEER, 'user', 'outbound');
     await h.tick();
     expect(h.kinds(h.legacy)).toEqual(['link-open', 'link-close']);
-    expect(h.kinds(h.primary)).not.toContain('link-close');
+    expect(h.kinds(h.primary)).toEqual([inbound === 'accepted' ? 'link-accept' : 'link-close']);
     expect(h.client.hasActiveOutboundLink(PEER)).toBe(false);
-    expect(h.client.isOutboundExplicitlyClosed(PEER)).toBe(true);
     expect(h.client.getInboundSessionToken(PEER)).toBe(token);
-    if (inbound === 'unanswered') h.client.sendLinkAccept(PEER, 'inbound', { appVersion: '1', allowlistHash: 'unit' });
-    expect(h.primary.sent.find(frame => frame.kind === 'link-accept')?.payload).toMatchObject({
-      capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT]) });
+    h.client.stop();
+  });
+
+  it.each(['an unsent attempt', 'a timeout cleanup'] as const)('leaves the other connection alone for %s', async (cause) => {
+    const h = await setup({ probeForPeer: () => false });
+    h.client.onFrame(() => {});
+    if (cause === 'an unsent attempt') void h.client.openLink(PEER, {}, undefined, { preSendAsync: () => new Promise<void>(() => {}) }).catch(() => {});
+    else await h.open();
+    await h.tick();
+    h.legacy.push({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'incoming', src: PEER,
+      payload: { controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: '1' } });
+    expect(h.client.connectionFor(PEER)).toBe(h.client.legacyConnection());
+    h.client.closeLink(PEER, cause === 'an unsent attempt' ? 'user' : 'transport-timeout', 'outbound');
+    await h.tick();
+    expect(h.kinds(h.primary)).not.toContain('link-close');
     h.client.stop();
   });
 
@@ -553,42 +563,54 @@ describe('closing a single connection that is still opening', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it.each([
-    ['opening', undefined], ['opening', 'outbound'], ['open', undefined], ['open', 'outbound'],
-  ] as const)('keeps an unanswered request from the peer when the own link is %s (direction %s)', async (state, direction) => {
-    const socket = new FakeWs(RELAY);
-    const client = new DeviceLinkClient({
-      getWsUrl: () => RELAY, getToken: async () => 'unit-test-token', createWebSocket: () => socket,
-      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
-    });
+  it.each([undefined, 'outbound'] as const)('tells the controlled peer once and ends its unanswered request (direction %s)', async (direction) => {
+    const sockets: Record<string, FakeWs> = {};
     const tick = () => vi.advanceTimersByTimeAsync(1);
-    client.onFrame(() => {});
-    client.start();
-    await tick();
-    socket.ack();
-    await tick();
-    const settled = vi.fn();
-    void client.openLink('peer', {}).then(() => settled('opened'), error => settled(error.code));
-    await tick();
-    if (state === 'open') {
-      socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: socket.sent.find(frame => frame.kind === 'link-open')!.id, src: 'peer',
-        payload: { appVersion: '1', allowlistHash: 'unit' } });
+    const connect = async (self: string, other: string) => {
+      const socket = sockets[self] = new FakeWs(RELAY);
+      const write = socket.send.bind(socket);
+      socket.send = data => {
+        write(data);
+        const frame = JSON.parse(data) as Envelope;
+        if (frame.dst === other) queueMicrotask(() => sockets[other]?.push({ ...frame, src: self }));
+      };
+      const client = new DeviceLinkClient({
+        getWsUrl: () => RELAY, getToken: async () => 'unit-test-token', createWebSocket: () => socket,
+        getHello: () => ({ deviceName: self, platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      });
+      client.start();
       await tick();
-    }
-    socket.push({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'incoming', src: 'peer', payload: {
-      controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: '1',
-      capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'peer-stream', transportBaseSeq: 1 } });
+      socket.emit('open');
+      socket.push({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: self, userId: 'u1', capabilities: [] } });
+      await tick();
+      return client;
+    };
+    const offer = { controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+    const near = await connect('near', 'far');
+    const far = await connect('far', 'near');
+    near.onFrame(() => {});
+    const closed = vi.fn();
+    far.onFrame(frame => {
+      if (frame.kind === 'link-open') far.sendLinkAccept('near', frame.id!, { appVersion: '1', allowlistHash: 'unit' });
+      if (frame.kind === 'link-close') closed((frame.payload as { reason?: string }).reason);
+    });
+    const controlled = vi.fn();
+    void near.openLink('far', offer).then(() => controlled('opened'), error => controlled(error.code));
     await tick();
-    client.closeLink('peer', 'user', direction);
+    expect(controlled.mock.calls).toEqual([['opened']]);
+    expect(far.getInboundSessionToken('near')).toBeDefined();
+    const reverse = vi.fn();
+    void far.openLink('near', offer).then(() => reverse('opened'), error => reverse(error.code));
     await tick();
-    expect(settled.mock.calls).toEqual([[state === 'open' ? 'opened' : 'LINK_NOT_OPEN']]);
-    expect(socket.sent.map(frame => frame.kind)).not.toContain('link-close');
-    expect(client.hasActiveOutboundLink('peer')).toBe(false);
-    client.sendLinkAccept('peer', 'incoming', { appVersion: '1', allowlistHash: 'unit' });
-    expect(socket.sent.find(frame => frame.kind === 'link-accept')?.payload).toMatchObject({
-      capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT]) });
-    expect(client.getInboundSessionToken('peer')).toBeDefined();
-    client.stop();
+    expect(reverse).not.toHaveBeenCalled();
+    near.closeLink('far', 'user', direction);
+    await tick();
+    expect(sockets.near!.sent.filter(frame => frame.kind === 'link-close')).toHaveLength(1);
+    expect(closed.mock.calls).toEqual([['user']]);
+    expect(far.getInboundSessionToken('near')).toBeUndefined();
+    expect(reverse.mock.calls).toEqual([['LINK_NOT_OPEN']]);
+    near.stop();
+    far.stop();
   });
 
   it.each([undefined, 'outbound'] as const)('lets an attempt still in its send check continue after a timeout cleanup (direction %s)', async (direction) => {
@@ -614,6 +636,36 @@ describe('closing a single connection that is still opening', () => {
     socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request!.id, src: 'peer', payload: { appVersion: '1', allowlistHash: 'unit' } });
     await tick();
     expect(settled.mock.calls).toEqual([['opened']]);
+    client.stop();
+  });
+
+  it.each([['an ordinary open', false], ['coalesced opens', true]] as const)('fails %s when the user closes after the accept arrived but before the caller resumes', async (_kind, coalesceControllerOpens) => {
+    const socket = new FakeWs(RELAY);
+    const client = new DeviceLinkClient({
+      getWsUrl: () => RELAY, getToken: async () => 'unit-test-token', createWebSocket: () => socket, coalesceControllerOpens,
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+    });
+    const tick = () => vi.advanceTimersByTimeAsync(1);
+    client.start();
+    await tick();
+    socket.ack();
+    await tick();
+    const settled = vi.fn();
+    const attempts = coalesceControllerOpens ? 2 : 1;
+    for (let i = 0; i < attempts; i++) {
+      void client.openLink('peer', { controllerName: 'unit' }).then(() => settled('opened'), error => settled(error.code));
+    }
+    await tick();
+    const opens = socket.sent.filter(frame => frame.kind === 'link-open');
+    expect(opens).toHaveLength(1);
+    socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens[0]!.id, src: 'peer', payload: { appVersion: '1', allowlistHash: 'unit' } });
+    expect(client.hasActiveOutboundLink('peer')).toBe(true);
+    expect(settled).not.toHaveBeenCalled();
+    client.closeLink('peer', 'user');
+    await tick();
+    expect(settled.mock.calls).toEqual(Array.from({ length: attempts }, () => ['LINK_NOT_OPEN']));
+    expect(client.hasActiveOutboundLink('peer')).toBe(false);
+    expect(socket.sent.filter(frame => frame.kind === 'link-close')).toHaveLength(1);
     client.stop();
   });
 

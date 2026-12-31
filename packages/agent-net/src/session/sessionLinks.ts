@@ -566,10 +566,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       this.retiredReadInvokes.clear(dst);
       this.scheduler.cancel(dst, closeError);
       this.notifyReopen(dst);
-      if (reason === 'user' && this.ownsInbound(dst) && !isScopedPeer(dst)) {
-        peer.refuseOpen?.(closeError);
-        return;
-      }
+      if (reason === 'user' && peer.inbound && !isScopedPeer(dst)) return;
     }
     try { this.live(dst)?.close(reason); }
     catch (error) { this.options.log.debug('agent-net session link-close notification failed', error); }

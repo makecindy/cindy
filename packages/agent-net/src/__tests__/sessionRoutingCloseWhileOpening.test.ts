@@ -43,8 +43,7 @@ async function setup(extra: Partial<AgentNetSessionLinksOptions> = {}, routeOpti
     transferCodec: {} as AgentNetSessionLinksOptions['transferCodec'],
     ...extra,
   });
-  let incomingId = '';
-  links.onFrame(frame => { if (frame.kind === 'link-open') incomingId = frame.id!; });
+  links.onFrame(() => {});
   const router = routeSessionPeers(routed, links, undefined, routeOptions);
   const tick = () => vi.advanceTimersByTimeAsync(1);
   router.start();
@@ -55,7 +54,7 @@ async function setup(extra: Partial<AgentNetSessionLinksOptions> = {}, routeOpti
   }
   await tick();
   const closed = vi.fn();
-  const connectSession = (answers = true) => {
+  const connectSession = (farHandlers?: ReturnType<AgentNetSessionLinks['handlers']>) => {
     const receivers: Partial<Record<'near' | 'far', (lane: SessionLane, data: Uint8Array) => void>> = {};
     const wire = (from: 'near' | 'far', to: 'near' | 'far') => ({
       write: (lane: SessionLane, data: Uint8Array) => { const copy = data.slice(); queueMicrotask(() => receivers[to]?.(lane, copy)); },
@@ -63,8 +62,7 @@ async function setup(extra: Partial<AgentNetSessionLinksOptions> = {}, routeOpti
       onData: (receive: (lane: SessionLane, data: Uint8Array) => void) => { receivers[from] = receive; },
     });
     const far: SessionPeer = new SessionPeer({ wire: wire('far', 'near'), laneFor: agentNetSessionLane,
-      onOpen: id => { if (answers) far.accept(id, { appVersion: '1', allowlistHash: 'session' }); },
-      onClose: closed });
+      ...(farHandlers ?? { onOpen: id => { far.accept(id, { appVersion: '1', allowlistHash: 'session' }); }, onClose: closed }) });
     const near = session = new SessionPeer({ wire: wire('near', 'far'), laneFor: agentNetSessionLane, ...links.handlers(PEER) });
     return Object.assign(() => { near.dispose('DEVICE_OFFLINE'); far.dispose('DEVICE_OFFLINE'); session = null; }, { far });
   };
@@ -81,7 +79,7 @@ async function setup(extra: Partial<AgentNetSessionLinksOptions> = {}, routeOpti
       payload: { appVersion: '1', allowlistHash: 'unit', capabilities: [] } });
     await tick();
   };
-  return { router, links, incomingId: () => incomingId, closed, connectSession, kinds, open, acceptLate, tick };
+  return { router, links, closed, connectSession, kinds, open, acceptLate, tick };
 }
 
 it('closes a compatibility handshake that replaced a lost session', async () => {
@@ -182,25 +180,31 @@ it.each([true, false])('keeps an attempt still in its send check only when the c
   h.router.stop();
 });
 
-it.each(['opening', 'open'] as const)('keeps the unanswered request of the peer when the own session link is %s', async (state) => {
+it('tells the controlled peer once and ends its unanswered request on a session', async () => {
   const h = await setup();
-  const { far } = h.connectSession(state === 'open');
-  const settled = await h.open();
-  expect(settled.mock.calls).toEqual(state === 'open' ? [['opened']] : []);
-  const incoming = vi.fn();
-  void far.open({ controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: '1' }, 10_000)
-    .then(() => incoming('accepted'), error => incoming(error.code));
+  let far: SessionPeer | null = null;
+  const farLinks = new AgentNetSessionLinks({
+    session: () => far, connectionEpoch: () => 1, selfDeviceId: () => PEER, log: quiet,
+    transferCodec: {} as AgentNetSessionLinksOptions['transferCodec'],
+  });
+  const closed = vi.fn();
+  farLinks.onFrame(frame => {
+    if (frame.kind === 'link-open') farLinks.sendLinkAccept('dev-self', frame.id!, { appVersion: '1', allowlistHash: 'unit' });
+    if (frame.kind === 'link-close') closed((frame.payload as { reason?: string }).reason);
+  });
+  far = h.connectSession(farLinks.handlers('dev-self')).far;
+  expect((await h.open()).mock.calls).toEqual([['opened']]);
+  expect(farLinks.ownsInbound('dev-self')).toBe(true);
+  const reverse = vi.fn();
+  void farLinks.openLink('dev-self', {}).then(() => reverse('opened'), error => reverse(error.code));
   await h.tick();
+  expect(reverse).not.toHaveBeenCalled();
   expect(h.links.ownsInbound(PEER)).toBe(true);
   h.router.closeLink(PEER, 'user');
   await h.tick();
-  expect(settled.mock.calls).toEqual([[state === 'open' ? 'opened' : 'LINK_NOT_OPEN']]);
+  expect(closed.mock.calls).toEqual([['user']]);
+  expect(farLinks.ownsInbound('dev-self')).toBe(false);
+  expect(reverse.mock.calls).toEqual([['LINK_NOT_OPEN']]);
   expect(h.links.ownsOutbound(PEER)).toBe(false);
-  expect(incoming).not.toHaveBeenCalled();
-  expect(h.closed).not.toHaveBeenCalled();
-  expect(h.links.ownsInbound(PEER)).toBe(true);
-  h.links.sendLinkAccept(PEER, h.incomingId(), { appVersion: '1', allowlistHash: 'unit' });
-  await h.tick();
-  expect(incoming.mock.calls).toEqual([['accepted']]);
   h.router.stop();
 });
