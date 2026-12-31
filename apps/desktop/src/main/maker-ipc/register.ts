@@ -1959,7 +1959,7 @@ import {
 } from '../../shared/modelGroups.js';
 import { registerActiveModelGroupBindingReader } from '../model-groups/startBridge.js';
 import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../model-groups/aiDiscovery.js';
-import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
+import { describeModelGroupTurnSwitchCause, recoverScheduledGroupBeforeSend, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts, type ScheduledGroupRecovery } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
@@ -6976,13 +6976,13 @@ let pendingAgentSwitchApplyHolder:
   ) => Promise<{ release: () => void; selection?: ScheduledModelSelection }>) | null = null;
 let cancelPendingAgentSwitchHolder: ((sessionId: string) => Promise<void>) | null = null;
 let recoverScheduledBoundModelGroupHolder:
-  ((sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>) | null = null;
+  ((sessionId: string, recovery: ScheduledGroupRecovery, signal?: AbortSignal) => Promise<boolean>) | null = null;
 export async function recoverScheduledBoundModelGroup(
   sessionId: string,
-  modelGroupId: string,
+  recovery: ScheduledGroupRecovery,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  return await recoverScheduledBoundModelGroupHolder?.(sessionId, modelGroupId, signal) ?? false;
+  return await recoverScheduledBoundModelGroupHolder?.(sessionId, recovery, signal) ?? false;
 }
 let readSessionPermanentModelGroupSelectionHolder:
   ((sessionId: string, target: {
@@ -23352,18 +23352,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       options,
     );
 
-  recoverScheduledBoundModelGroupHolder = (sessionId, modelGroupId, signal) =>
-    withSendToSessionLock(sessionId, async () => {
-      signal?.throwIfAborted();
-      const result = await runDesktopModelGroupBeforeSend(sessionId, {
-        scheduled: true,
-        bootstrapAfterSwitch: false,
-        fallbackSelection: { type: 'route', id: modelGroupId },
-        forceCurrentUnavailable: true,
-        signal,
-      });
-      return result.switched;
-    });
+  recoverScheduledBoundModelGroupHolder = (sessionId, recovery, signal) =>
+    recoverScheduledGroupBeforeSend(sessionId, recovery, signal, options => runDesktopModelGroupBeforeSend(sessionId, options));
   readSessionPermanentModelGroupSelectionHolder = async (sessionId, target) =>
     (await activeModelGroupBinding(sessionId, target))?.selection ?? null;
 
