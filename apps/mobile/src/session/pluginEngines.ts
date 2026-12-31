@@ -1259,6 +1259,14 @@ export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
       } catch {
       }
     }
+    for (const [key, entry] of controlledCache) {
+      if (entry.supported === true || entry.settledUnavailable === true) continue;
+      try {
+        const pair = JSON.parse(key) as unknown;
+        if (Array.isArray(pair) && typeof pair[0] === 'string') affectedDeviceIds.add(pair[0]);
+      } catch {
+      }
+    }
     addControlledRetryDeviceIds(controlledRetryTimers.keys(), affectedDeviceIds);
     addControlledRetryDeviceIds(controlledRetryAttempts.keys(), affectedDeviceIds);
     controlledFailureBackoff.clear();

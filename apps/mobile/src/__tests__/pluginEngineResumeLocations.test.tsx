@@ -410,6 +410,24 @@ describe('relay reconnect while a backoff retry is pending', () => {
     view.unmount();
   });
 
+  it('wakes an unsettled cached host after its retry bookkeeping is evicted', async () => {
+    const host = 'evicted-retry-host';
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    }) as unknown as RemoteInvoke;
+    const version = renderHook(() => useControlledPluginEngineInvalidationVersion(host));
+    await loadControlledPluginEngines(host, 'studio', failing, { force: true });
+    for (let index = 0; index < 260; index += 1) {
+      await loadControlledPluginEngines(`evict-other-${index}`, 'studio', failing, { force: true });
+    }
+    const before = version.result.current;
+    await act(async () => {
+      resetControlledPluginEnginesBackoff();
+    });
+    expect(version.result.current).toBeGreaterThan(before);
+    version.unmount();
+  });
+
   it('wakes the affected readers when a reconnect reset clears their retry', async () => {
     const failing = vi.fn(async () => {
       throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
