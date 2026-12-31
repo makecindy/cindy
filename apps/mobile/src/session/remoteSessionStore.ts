@@ -5503,6 +5503,22 @@ export const remoteSessionStore = {
     const idx = shard?.sessions.findIndex((s) => s.id === sessionId) ?? -1;
     if (!shard || idx === -1) {
       if (patch.status === 'deleted' || patch.status === 'archived') {
+        if (!sessionDeviceIndex.has(sessionId)) {
+          const canonicalDeviceId = this.resolveCanonicalDeviceId(deviceId);
+          const matchesDeviceSource = (source: string | undefined): boolean =>
+            !!source && (source === deviceId
+              || (!!canonicalDeviceId && this.resolveCanonicalDeviceId(source) === canonicalDeviceId));
+          let cleared = false;
+          if (matchesDeviceSource(sessionRuntimeSources.get(sessionId))) {
+            clearSourcedSessionState(sessionId, sessionRuntimeSources);
+            cleared = true;
+          }
+          if (matchesDeviceSource(sessionInteractionSources.get(sessionId))) {
+            clearSourcedSessionState(sessionId, sessionInteractionSources);
+            cleared = true;
+          }
+          if (cleared) emit();
+        }
         sessionRemovalListeners.forEach(listener => listener(deviceId, sessionId));
       }
       if (patch.status === 'active' || patch.status === 'deleted' || patch.status === 'archived'

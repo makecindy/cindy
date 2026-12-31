@@ -199,6 +199,81 @@ it('clears unlisted running side chats on a complete active-sessions-v2 snapshot
   } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
 });
 
+it.each(['deleted', 'archived'] as const)(
+  'invalidates deferred running side-chat discovery and unlisted runtime state on %s patch before parent arrives',
+  async (terminalStatus) => {
+    remoteSessionStore.clear();
+    setMobileAuthOwner('user-1');
+    const page1 = { filter: 'active' as const, cursors: [{ status: 'active' as const, before: { id: 'p1', updatedAt: 100 } }], legacy: false };
+    const page2 = { filter: 'active' as const, cursors: [], legacy: false };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('p1')], { status: 'active', subscription: 1 }, page1);
+    remoteSessionStore.setDeviceSessions('dev-2', 'Laptop', [session('other-p1')]);
+    const child = session('side-p2', { source: 'side-chat', parentSessionId: 'p2' });
+    const otherChild = session('side-dev2', { source: 'side-chat', parentSessionId: 'other-p1' });
+    const invoke = vi.fn().mockImplementation(async (deviceId: string) => deviceId === 'dev-1' ? [child] : [otherChild]);
+    const off = observeUnlistedSideChats(invoke, () => true);
+    try {
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', [
+        { sessionId: 'side-p2', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
+      ]);
+      remoteSessionStore.setActiveSessionSnapshots('dev-2', [
+        { sessionId: 'side-dev2', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
+      ]);
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+      expect(remoteSessionStore.getSessionDeviceId('side-p2')).toBeUndefined();
+      expect(runningSideChatIds('dev-2', 'other-p1')).toEqual(['side-dev2']);
+
+      remoteSessionStore.applySessionPatch('dev-1', 'side-dev2', { status: terminalStatus });
+      expect(runningSideChatIds('dev-2', 'other-p1')).toEqual(['side-dev2']);
+
+      remoteSessionStore.applySessionPatch('dev-1', 'side-p2', { status: terminalStatus });
+      expect(remoteSessionStore.unlistedRunningSessions().has('side-p2')).toBe(false);
+      expect(remoteSessionStore.isSessionRunning('side-p2', 'dev-1')).toBe(false);
+      expect(remoteSessionStore.getSessionLiveActivity('side-p2', 'dev-1')).toBeNull();
+
+      expect(remoteSessionStore.appendDeviceTaskPage('dev-1', page1, page2, [session('p2')])).toBe(true);
+      expect(remoteSessionStore.getSessionDeviceId('side-p2')).toBeUndefined();
+      expect(runningSideChatIds('dev-1', 'p2')).toEqual([]);
+      expect(runningSideChatIds('dev-1', 'p2', new Set(['side-p2']))).toEqual([]);
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
+  },
+);
+
+it('invalidates in-flight unlisted side-chat discovery on removal even if activity resumes before the old read resolves', async () => {
+  remoteSessionStore.clear();
+  setMobileAuthOwner('user-1');
+  const page1 = { filter: 'active' as const, cursors: [{ status: 'active' as const, before: { id: 'p1', updatedAt: 100 } }], legacy: false };
+  const page2 = { filter: 'active' as const, cursors: [], legacy: false };
+  remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('p1')], { status: 'active', subscription: 1 }, page1);
+  const staleChild = session('side-inflight', { source: 'side-chat', parentSessionId: 'p2' });
+  const promotedChild = session('side-inflight', { source: 'side-chat', parentSessionId: 'p2', sideChatPromoted: true });
+  const firstRead = Promise.withResolvers<unknown>();
+  const invoke = vi.fn()
+    .mockImplementationOnce(() => firstRead.promise)
+    .mockResolvedValueOnce([promotedChild]);
+  const off = observeUnlistedSideChats(invoke, () => true);
+  try {
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', [
+      { sessionId: 'side-inflight', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
+    ]);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+
+    remoteSessionStore.applySessionPatch('dev-1', 'side-inflight', { status: 'archived' });
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', [
+      { sessionId: 'side-inflight', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
+    ]);
+
+    firstRead.resolve([staleChild]);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(remoteSessionStore.appendDeviceTaskPage('dev-1', page1, page2, [session('p2')])).toBe(true);
+    expect(remoteSessionStore.getSessionDeviceId('side-inflight')).toBeUndefined();
+    expect(runningSideChatIds('dev-1', 'p2')).toEqual([]);
+  } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
+});
+
 it('retries unlisted running side-chat discovery after a transient read rejection', async () => {
   remoteSessionStore.clear();
   setMobileAuthOwner('user-1');

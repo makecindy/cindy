@@ -4,10 +4,17 @@ import { remoteSessionStore } from './remoteSessionStore';
 import { captureSideChatsCacheScope, isSideChatsCacheScopeCurrent, type SideChatsCacheScope } from './sideChatsCache';
 import type { RemoteSession } from './types';
 
+function sameDevice(left: string, right: string): boolean {
+  if (left === right) return true;
+  const canonicalLeft = remoteSessionStore.resolveCanonicalDeviceId(left);
+  return !!canonicalLeft && canonicalLeft === remoteSessionStore.resolveCanonicalDeviceId(right);
+}
+
 export function observeUnlistedSideChats(invoke: RemoteInvoke, isTarget: (id: string) => boolean) {
   let active = true;
   let requested = new Map<string, string>();
   const deferred = new Map<string, { deviceId: string; scope: SideChatsCacheScope; row: RemoteSession }>();
+  const pending = new Map<string, Set<{ deviceId: string; cancelled: boolean }>>();
   const refresh = () => {
     const previous = requested;
     requested = remoteSessionStore.unlistedRunningSessions();
@@ -45,13 +52,20 @@ export function observeUnlistedSideChats(invoke: RemoteInvoke, isTarget: (id: st
         requested.delete(id);
         continue;
       }
-      const current = () => active && isTarget(deviceId) && isSideChatsCacheScopeCurrent(scope)
+      const attempt = { deviceId, cancelled: false };
+      let attempts = pending.get(id);
+      if (!attempts) {
+        attempts = new Set();
+        pending.set(id, attempts);
+      }
+      attempts.add(attempt);
+      const current = () => active && !attempt.cancelled && isTarget(deviceId) && isSideChatsCacheScopeCurrent(scope)
         && !remoteSessionStore.getSessionDeviceId(id) && remoteSessionStore.isSessionRunning(id, deviceId);
       const key = JSON.stringify(['side-chat', deviceId, scope.owner.generation, scope.relayGeneration]);
       void readCompanionTask(key, deviceId, id, invoke, current).then(value => {
         const row = value as RemoteSession | null;
         if (!current()) {
-          if (requested.get(id) === deviceId && isSideChatsCacheScopeCurrent(scope)) {
+          if (!attempt.cancelled && requested.get(id) === deviceId && isSideChatsCacheScopeCurrent(scope)) {
             requested.delete(id);
           }
           return;
@@ -64,13 +78,25 @@ export function observeUnlistedSideChats(invoke: RemoteInvoke, isTarget: (id: st
           }
         }
       }).catch(() => {
-        if (requested.get(id) === deviceId && isSideChatsCacheScopeCurrent(scope)) {
+        if (!attempt.cancelled && requested.get(id) === deviceId && isSideChatsCacheScopeCurrent(scope)) {
           requested.delete(id);
         }
+      }).finally(() => {
+        attempts.delete(attempt);
+        if (attempts.size === 0) pending.delete(id);
       });
     }
   };
+  const unsubscribeRemoved = remoteSessionStore.onSessionRemoved((removedDeviceId, removedSessionId) => {
+    const entry = deferred.get(removedSessionId);
+    if (entry && sameDevice(entry.deviceId, removedDeviceId)) deferred.delete(removedSessionId);
+    const requestedDeviceId = requested.get(removedSessionId);
+    if (requestedDeviceId && sameDevice(requestedDeviceId, removedDeviceId)) requested.delete(removedSessionId);
+    for (const attempt of pending.get(removedSessionId) ?? []) {
+      if (sameDevice(attempt.deviceId, removedDeviceId)) attempt.cancelled = true;
+    }
+  });
   const unsubscribe = remoteSessionStore.subscribeHomeList(refresh);
   refresh();
-  return () => { active = false; deferred.clear(); unsubscribe(); };
+  return () => { active = false; deferred.clear(); pending.clear(); unsubscribeRemoved(); unsubscribe(); };
 }
