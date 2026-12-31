@@ -331,6 +331,9 @@ it('reports a request pending at close as ended while a live timeout still fails
     const timedOut = expect(heartbeat()).rejects.toThrow('INVOKE_TIMEOUT');
     await vi.advanceTimersByTimeAsync(5000);
     await timedOut;
+    expect(
+      call(REMOTE_VIEWER.CHANNEL_REPLY, win, generation, `${generation}-1`, { kind: 'relay' }),
+    ).toBe(false);
     const pending = heartbeat();
     await call(REMOTE_VIEWER.CLOSE, win, generation);
     const ended = await pending;

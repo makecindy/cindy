@@ -48,6 +48,10 @@ async function connect(
   reply: (heartbeat: number) => Delivery,
   request = reply,
   viewerDispatchMs = 0,
+  detour?: {
+    fallBack(id: string, message: RemoteDesktopRequest): Record<string, unknown> | null;
+    relayTimeoutMs: number;
+  },
 ) {
   const travel = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const stopInput = vi.fn();
@@ -75,19 +79,27 @@ async function connect(
   const accepted: number[] = [];
   const starts: number[] = [];
   let heartbeat = 0;
+  let dispatchMs = viewerDispatchMs;
+  let relayTimeouts = 0;
+  let detoured: RemoteDesktopRequest | null = null;
   const connection = new RemoteViewerConnection({
     owner: () => 'account',
     readClipboard: () => '',
     writeClipboard: () => {},
     channel: (generation, id, message) => {
       const dispatch = () => runtime.carry?.(`${generation}/${id}`, message);
-      if (viewerDispatchMs) setTimeout(dispatch, viewerDispatchMs);
+      if (dispatchMs) setTimeout(dispatch, dispatchMs);
       else dispatch();
       return true;
     },
     request: async (_device, message, check) => {
       check();
       if (message.op === 'start') starts.push(Date.now());
+      if (detoured === message) {
+        await travel(detour!.relayTimeoutMs);
+        relayTimeouts++;
+        throw new Error('INVOKE_TIMEOUT');
+      }
       return host.request('viewer', message);
     },
   });
@@ -101,6 +113,12 @@ async function connect(
       return;
     }
     const lease = 'lease' in message ? message.lease : '';
+    const fallBack = detour?.fallBack(id, message);
+    if (fallBack) {
+      detoured = message;
+      queueMicrotask(() => runtime.post?.({ epoch: lease, ...fallBack }));
+      return;
+    }
     const index = message.op === 'heartbeat' ? ++heartbeat : 0;
     const outbound = index ? request(index) : 'ok';
     const inbound = index ? reply(index) : 'ok';
@@ -162,7 +180,7 @@ async function connect(
   await vi.advanceTimersByTimeAsync(0);
   expect(snapshot).toMatchObject({ status: 'live', controlling: true });
   stopInput.mockClear();
-  return { host, lease, accepted, starts, stopInput };
+  return { host, lease, accepted, starts, stopInput, connection, relayTimeouts: () => relayTimeouts, stallViewer: (ms: number) => { dispatchMs = ms; } };
 }
 const timeouts = () =>
   viewerInfo.mock.calls.filter(([message]) => message === 'remote-desktop request timed out');
@@ -244,4 +262,79 @@ it('limits repeated timeout records and marks the ones cut short by a reconnect'
     ['late-reply', 0],
     ['connection-ended', 0],
   ]);
+});
+
+it.each([
+  ['the channel closes', 'heartbeat', () => ({ type: 'channelClosed', attemptId: 'video' })],
+  ['the request was not sent', 'heartbeat', (id: string) => ({ type: 'channelRequestState', id, sent: false })],
+  ...(
+    [
+      ['heartbeat', 'DESKTOP_CHANNEL_BUSY'],
+      ['heartbeat', 'DESKTOP_CHANNEL_UNSUPPORTED'],
+      ['displayModes', 'DESKTOP_REPLY_TOO_LARGE'],
+    ] as const
+  ).map(
+    ([op, error]) =>
+      [error, op, (id: string) => ({ type: 'channelReply', id, ok: false, error })] as const,
+  ),
+] as const)('leaves a relay timeout to the relay record after %s', async (_name, op, fallBack) => {
+  let armed = false;
+  const link = await connect(() => 'ok', () => 'ok', 0, {
+    fallBack: (id, message) => {
+      if (!armed || message.op !== op) return null;
+      armed = false;
+      return fallBack(id);
+    },
+    relayTimeoutMs: op === 'heartbeat' ? 5000 : 8000,
+  });
+  for (const type of ['iceConfig', 'streaming'])
+    runtime.post?.({ type, epoch: link.lease, attemptId: 'video' });
+  armed = true;
+  if (op === 'displayModes')
+    void (viewer as unknown as { request(value: RemoteDesktopRequest): Promise<unknown> })
+      .request({ op, lease: link.lease! })
+      .catch(() => {});
+  await vi.advanceTimersByTimeAsync(50_000);
+  expect(link.relayTimeouts()).toBe(1);
+  expect(timeouts()).toEqual([]);
+});
+
+it('keeps a lost renewal apart from a healthy one that overlaps it', async () => {
+  const link = await connect(
+    (index) => (index === 2 ? 'lost' : index === 3 ? 3580 : 'ok'),
+    () => 'ok',
+    200,
+  );
+  while (link.accepted.length < 2) await vi.advanceTimersByTimeAsync(10);
+  await vi.advanceTimersByTimeAsync(600);
+  link.connection.applyExternalPreferences({
+    ...link.connection.snapshot().preferences!,
+    idleTimeoutMinutes: 5,
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(link.host.leaseId).toBe(link.lease);
+  expect(timeouts().map(([, detail]) => detail)).toEqual([
+    expect.objectContaining({ operation: 'heartbeat', reason: 'no-reply', elapsedMs: 35_000 }),
+  ]);
+});
+
+it('does not blame the channel when the viewer itself picked the request up late', async () => {
+  const link = await connect(() => 'ok');
+  link.stallViewer(4900);
+  await vi.advanceTimersByTimeAsync(3500);
+  link.stallViewer(0);
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(link.host.leaseId).toBe(link.lease);
+  expect(timeouts()).toEqual([]);
+});
+
+it('leaves no timer behind once the viewer is disposed after a timeout', async () => {
+  await connect((index) => (index === 2 ? 'lost' : 'ok'));
+  await vi.advanceTimersByTimeAsync(9000);
+  viewer.dispose();
+  clearInterval(hostTick);
+  clearInterval(networkSample);
+  expect(timeouts().map(([, detail]) => detail.reason)).toEqual(['connection-ended']);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(vi.getTimerCount()).toBe(0);
 });

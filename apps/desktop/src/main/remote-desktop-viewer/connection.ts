@@ -797,11 +797,13 @@ export class RemoteViewerConnection {
     if (outcome.kind === 'error') throw new Error(outcome.code);
     return relay();
   }
-  channelReply(generation: number, id: unknown, outcome: unknown): void {
+  channelReply(generation: number, id: unknown, outcome: unknown): boolean {
     this.check(generation);
     const parsed = parseRemoteViewerChannelOutcome(outcome);
     if (typeof id !== 'string' || !parsed) throw new Error('INVALID_REQUEST');
-    this.channelRequests.get(id)?.(parsed);
+    const settle = this.channelRequests.get(id);
+    settle?.(parsed);
+    return settle !== undefined;
   }
   async resolution(
     generation: number,

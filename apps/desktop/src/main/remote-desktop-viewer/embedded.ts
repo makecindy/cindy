@@ -210,11 +210,11 @@ export class EmbeddedLiveScreens {
     generation: number,
     id: unknown,
     outcome: unknown,
-  ): void {
+  ): boolean | undefined {
     const connection = this.owned(sender, embedId)?.connection;
     if (!connection || connection.hasEnded(generation)) return;
     try {
-      connection.channelReply(generation, id, outcome);
+      return connection.channelReply(generation, id, outcome);
     } catch {
       throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
     }

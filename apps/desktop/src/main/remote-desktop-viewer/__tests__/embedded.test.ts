@@ -130,6 +130,9 @@ it('reports an embedded request still pending when its panel closes as ended', a
     screens.channelReply(sender, 'panel-e', generation, `${generation}-1`, { kind: 'relay' }),
   ).not.toThrow();
   const reopened = screens.open(sender, 'panel-e', target);
+  expect(
+    screens.channelReply(sender, 'panel-e', reopened.generation, 'settled', { kind: 'relay' }),
+  ).toBe(false);
   expect(() =>
     screens.channelReply(sender, 'panel-e', reopened.generation, 7, { kind: 'relay' }),
   ).toThrow('DESKTOP_STOPPED');

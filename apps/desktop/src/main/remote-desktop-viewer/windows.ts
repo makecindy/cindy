@@ -1535,7 +1535,7 @@ export class RemoteDesktopViewerWindows {
     });
     ipcMain.handle(LIVE_SCREEN_EMBED.CHANNEL_REPLY, (event, embedId, generation, id, outcome) => {
       assertTrustedAppRendererEvent(event);
-      this.embedded.channelReply(event.sender, embedId, generation, id, outcome);
+      return this.embedded.channelReply(event.sender, embedId, generation, id, outcome);
     });
     ipcMain.handle(REMOTE_VIEWER.STATE, (event) => this.entry(event).connection.snapshot());
     ipcMain.handle(REMOTE_VIEWER.READY, (event) => {
@@ -1595,7 +1595,7 @@ export class RemoteDesktopViewerWindows {
       const { connection } = this.entry(event);
       if (connection.hasEnded(generation)) return;
       try {
-        connection.channelReply(generation, id, outcome);
+        return connection.channelReply(generation, id, outcome);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
       }
