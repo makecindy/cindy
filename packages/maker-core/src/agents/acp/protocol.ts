@@ -28,6 +28,7 @@ export type AcpElicitationResult =
 export const ACP_STEERING_METHOD = '_session/steering';
 export const ACP_SET_MCP_SERVERS_METHOD = '_session/set_mcp_servers';
 export const ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD = '_cindy/invalidateSessionPermissions';
+export const ACP_REQUEST_RUNTIME_REFRESH_METHOD = '_cindy/requestRuntimeRefresh';
 
 export type AcpSessionPermissionsInvalidationReason = 'permission_mode_changed' | 'plan_mode_changed';
 
