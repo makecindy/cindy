@@ -2104,6 +2104,69 @@ describe('composerDraftSyncBridge', () => {
     expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
   });
 
+  it.each([
+    'host-arbitrates-newer-legacy',
+    'host-arbitrates-newer-host-text',
+    'setText-also-missing-handler',
+  ] as const)(
+    'checks text freshness or Host arbitration before retiring failed legacy imports on attachment-bearing records: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `legacy-attachment-freshness-${mode}`;
+      const now = Date.now();
+      const legacyDoc = plainTextToComposerDocument('legacy-t50');
+      const hostDoc = plainTextToComposerDocument(mode === 'host-arbitrates-newer-host-text' ? 'host-t80' : 'host-t20');
+      const attachment = hostImage();
+      expect(writePersistedComposerDraft(ownerPrefix + sessionKey, legacyDoc, now - 500)).toBe(true);
+      const listedRecord: ComposerDraftRecord = {
+        sessionKey,
+        revision: 2,
+        text: mode === 'host-arbitrates-newer-host-text' ? 'host-t80' : 'host-t20',
+        attachments: [attachment],
+        updatedAt: now,
+      };
+      localList.mockResolvedValueOnce({ revision: 2, drafts: [listedRecord] });
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') throw new Error('No handler registered');
+        if (mode === 'setText-also-missing-handler') throw new Error('No handler registered');
+        if (mutation.op === 'setText') {
+          if (mode === 'host-arbitrates-newer-legacy') {
+            return {
+              applied: true,
+              revision: 3,
+              draft: {
+                ...listedRecord,
+                revision: 3,
+                text: mutation.text,
+                richDoc: mutation.richDoc,
+                richDocText: mutation.text,
+              },
+            };
+          }
+          return { applied: false, revision: 2, draft: listedRecord };
+        }
+        return { applied: true, revision: 2, draft: listedRecord };
+      });
+      await createBridge({ isKnownLocalSession: () => true }).hydrateOwner(ownerId, ownerPrefix);
+      expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([attachment.id]);
+      if (mode === 'host-arbitrates-newer-legacy') {
+        expect(localMutate).toHaveBeenCalledWith(
+          expect.objectContaining({ op: 'setText', sessionKey, text: 'legacy-t50', baseRevision: 0, updatedAt: now - 500 }),
+          expect.anything(),
+        );
+        expect(activeText.get(sessionKey)).toEqual(legacyDoc);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+      } else if (mode === 'host-arbitrates-newer-host-text') {
+        expect(activeText.get(sessionKey)).toEqual(hostDoc);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+      } else {
+        expect(activeText.get(sessionKey)).toEqual(legacyDoc);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: legacyDoc }]);
+      }
+    },
+  );
+
   it.each(['replay-older-push', 'legacy-older-push', 'legacy-newer-push', 'edited-over-host-push'] as const)(
     'reconciles recoverable fallbacks with startup Host projections: %s',
     async mode => {
@@ -5501,6 +5564,62 @@ describe('composerDraftSyncBridge', () => {
     await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
     expect(activeText.get(sessionKey)).toEqual(replace ? later : handoff);
   });
+
+  it.each(['other-window-legacy', 'captured-legacy'] as const)(
+    'retires only the captured legacy version on remote handoff ACK after rollback: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `handoff-rollback-legacy-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const now = Date.now();
+      const future = now + 60_000;
+      const handoff = plainTextToComposerDocument('handoff-a');
+      const otherWindow = plainTextToComposerDocument('legacy-b');
+      if (mode === 'captured-legacy') {
+        expect(writePersistedComposerDraft(key, handoff, future + 2, true, { gestureAt: now })).toBe(true);
+      }
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1, text: handoff, updatedAt: future + 2, gestureAt: now, missingHostHandler: true,
+      })).toBe(true);
+      const device = 'mac-mini';
+      const options = { isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => device };
+      const bridge = createBridge(options);
+      const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Storage full', 'QuotaExceededError');
+      });
+      const ack = Promise.withResolvers<unknown>();
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) =>
+        channel === COMPOSER_DRAFT_GET_CHANNEL ? { sessionKey, revision: 0, draft: null } : ack.promise);
+      let sync: Promise<unknown>;
+      try {
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+        sync = bridge.syncRemoteDraft(device, sessionKey);
+        await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledWith(device, COMPOSER_DRAFT_MUTATE_CHANNEL, [
+          expect.objectContaining({ op: 'setText', text: 'handoff-a' }),
+        ]));
+      } finally {
+        quota.mockRestore();
+      }
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([]);
+      if (mode === 'other-window-legacy') {
+        expect(writePersistedComposerDraft(key, otherWindow, future + 1, true, { gestureAt: now + 1000 })).toBe(true);
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1, text: otherWindow, updatedAt: future + 1, gestureAt: now + 1000, missingHostHandler: true,
+        })).toBe(false);
+      }
+      ack.resolve({
+        applied: true,
+        revision: 1,
+        draft: { sessionKey, revision: 1, text: 'handoff-a', attachments: [], updatedAt: now },
+      });
+      await sync;
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      expect(readPersistedComposerDrafts(ownerPrefix).map(item => item.text)).toEqual(
+        mode === 'other-window-legacy' ? [otherWindow] : [],
+      );
+    },
+  );
 
   it.each(['write', 'snapshot', 'late failure', 'adopted-newer', 'newer', 'clock-rollback'] as const)('retires local replay on remote legacy handoff: %s', async mode => {
     setDataOwnerGeneration(ownerId, 1);
