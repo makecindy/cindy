@@ -2828,4 +2828,112 @@ describe('composerDraftsCore', () => {
       'bc-third',
     ]);
   });
+
+  it.each(['manual', 'sent', 'never-cleared'] as const)(
+    'exposes preserved text-clear clearedAt on attachment-only get and stale clear across Host restart: %s',
+    async (mode) => {
+      const sessionKey = `att-only-cleared-at-${mode}`;
+      const remote = { caller: 'remote', sourceDeviceId: 'mac-client' } as const;
+      const store = makeStore();
+      const attachment = {
+        id: 'att-1',
+        name: 'a.png',
+        mimeType: 'image/png',
+        size: 128,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: BLOB_A,
+      } as const;
+
+      clock = 1000;
+      let expectedClearedAt: number | undefined;
+      if (mode !== 'never-cleared') {
+        const created = await store.mutate(
+          { op: 'setText', sessionKey, text: 'old text', updatedAt: 1000 },
+          remote,
+        );
+        clock = 4000;
+        const cleared = await store.mutate(
+          { op: 'clear', sessionKey, reason: mode, baseRevision: created.revision, updatedAt: 2000 },
+          remote,
+        );
+        expectedClearedAt = cleared.clearedAt;
+      }
+
+      clock = 5000;
+      await store.mutate(
+        { op: 'addAttachment', sessionKey, attachment, updatedAt: 5000 },
+        { caller: 'local' },
+      );
+
+      const restarted = makeStore();
+      const fetched = await restarted.get(sessionKey);
+      expect(fetched.draft?.text).toBe('');
+      expect(fetched.draft?.attachments.map((item) => item.id)).toEqual(['att-1']);
+      expect(fetched.clearedAt).toBe(expectedClearedAt);
+
+      const staleClear = await restarted.mutate(
+        { op: 'clear', sessionKey, reason: 'manual', baseRevision: 0, updatedAt: 2000 },
+        remote,
+      );
+      expect(staleClear.applied).toBe(false);
+      expect(staleClear.draft?.attachments.map((item) => item.id)).toEqual(['att-1']);
+      expect(staleClear.clearedAt).toBe(expectedClearedAt);
+    },
+  );
+
+  it.each(['peer-clear', 'peer-empty-text', 'peer-clear-with-comments'] as const)(
+    'preserves existing tombstone timestamp on stale remote manual clear against already-cleared drafts: %s',
+    async (mode) => {
+      const sessionKey = `stale-remote-manual-clear-${mode}`;
+      const events: ComposerDraftChangedEvent[] = [];
+      const store = makeStore({ onChanged: (event) => events.push(event) });
+      const clientA = { caller: 'remote', sourceDeviceId: 'client-a' } as const;
+      const peer = { caller: 'remote', sourceDeviceId: 'peer-b' } as const;
+
+      clock = 1000;
+      const initial = await store.mutate(
+        { op: 'setText', sessionKey, text: 'synced draft', updatedAt: 1000 },
+        clientA,
+      );
+      if (mode === 'peer-clear-with-comments') {
+        await store.mutate(
+          { op: 'setBrowserComments', sessionKey, browserComments: [makeComment('bc-keep', 'keep')], updatedAt: 1100 },
+          { caller: 'local' },
+        );
+      }
+
+      clock = 1500;
+      const peerCleared =
+        mode === 'peer-empty-text'
+          ? await store.mutate({ op: 'setText', sessionKey, text: '', updatedAt: 1500 }, peer)
+          : await store.mutate({ op: 'clear', sessionKey, reason: 'manual', updatedAt: 1500 }, peer);
+      const eventsAfterPeer = events.length;
+
+      clock = 4000;
+      const staleManual = await store.mutate(
+        { op: 'clear', sessionKey, reason: 'manual', baseRevision: initial.revision, updatedAt: 2000 },
+        clientA,
+      );
+      expect(staleManual).toEqual({
+        applied: false,
+        draft: null,
+        revision: peerCleared.revision,
+        clearedAt: 1500,
+      });
+      expect(events).toHaveLength(eventsAfterPeer);
+
+      const successor = await store.mutate(
+        { op: 'setText', sessionKey, text: 'successor B', baseRevision: staleManual.revision, updatedAt: 3000 },
+        clientA,
+      );
+      expect(successor.applied).toBe(true);
+      expect(successor.draft?.text).toBe('successor B');
+      const reloaded = await makeStore().get(sessionKey);
+      expect(reloaded.draft?.text).toBe('successor B');
+      if (mode === 'peer-clear-with-comments') {
+        expect(reloaded.draft?.browserComments?.map((item) => item.id)).toEqual(['bc-keep']);
+      }
+    },
+  );
 });

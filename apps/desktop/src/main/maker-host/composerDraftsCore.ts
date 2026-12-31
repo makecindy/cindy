@@ -499,6 +499,19 @@ function textClearedAt(state: PersistedDraftFile, sessionKey: string): number | 
   return state.clearedTextCursor[sessionKey]?.updatedAt ?? state.clearedAt[sessionKey];
 }
 
+function draftTextClearedAt(
+  state: PersistedDraftFile,
+  sessionKey: string,
+  draft: PersistedDraft | null,
+): number | undefined {
+  return (
+    textClearedAt(state, sessionKey) ??
+    (draft && draft.text.trim().length === 0 && draft.textCursor && draft.textCursor.revision > 0
+      ? draft.textCursor.updatedAt
+      : undefined)
+  );
+}
+
 function projectList(
   state: PersistedDraftFile,
   mapRecord: (record: PersistedDraft) => ComposerDraftRecord = cloneRecord,
@@ -962,7 +975,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const read = readOnly ? await readDraftFile(target, now()) : await loadLocked(target);
       const state = adoptRead(target, read);
       const draft = state.drafts[rawSessionKey] ?? null;
-      const clearedAt = textClearedAt(state, rawSessionKey);
+      const clearedAt = draftTextClearedAt(state, rawSessionKey, draft);
       return {
         sessionKey: rawSessionKey,
         draft: draft ? cloneRecordForRead(draft) : null,
@@ -1809,12 +1822,44 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             opUpdatedAt,
           )
         ) {
+          const textCleared =
+            existing.text.trim().length === 0
+              ? draftTextClearedAt(state, sessionKey, existing)
+              : undefined;
           return {
             applied: false,
             draft: cloneRecordForRead(existing),
             revision: existing.revision,
+            ...(textCleared !== undefined ? { clearedAt: textCleared } : {}),
           };
         }
+      }
+      const noSharedDraft = !existing || (preserveBrowserComments && !existingHasSharedContent);
+      const existingEmptyClearedAt = noSharedDraft
+        ? draftTextClearedAt(state, sessionKey, existing)
+        : undefined;
+      const existingEmptyRevision =
+        existing?.revision ??
+        existingClearedRevision ??
+        Math.max(
+          state.clearedTextCursor[sessionKey]?.revision ?? 0,
+          lastAnyWriteByScopeSession.get(scopeSessionKey)?.revision ?? 0,
+          Math.max(0, state.nextRevision - 1),
+        );
+      if (
+        context.caller === 'remote' &&
+        clearReason === 'manual' &&
+        noSharedDraft &&
+        existingEmptyClearedAt !== undefined &&
+        parsed.baseRevision !== undefined &&
+        parsed.baseRevision < existingEmptyRevision
+      ) {
+        return {
+          applied: false,
+          draft: null,
+          revision: existingEmptyRevision,
+          clearedAt: existingEmptyClearedAt,
+        };
       }
       const removedAttachments =
         clearReason !== 'sent' && existing ? existing.attachments : [];

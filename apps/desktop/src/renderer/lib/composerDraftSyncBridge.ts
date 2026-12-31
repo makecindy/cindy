@@ -2968,6 +2968,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     key: string,
     pending: PendingRemoteClearEntry,
     revision: number,
+    currentDraft: ComposerDraftRecord | null = null,
   ): void {
     const revKey = hostRevisionKey(key, pending.deviceId);
     lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, revision));
@@ -2984,7 +2985,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       revKey,
       Math.max(localClearRevisionByKey.get(revKey) ?? 0, revision),
     );
-    settleRemoteClear(key, pending, revision, null);
+    settleRemoteClear(key, pending, revision, currentDraft);
   }
 
   function clearPendingRemoteDraft(
@@ -2992,6 +2993,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     pending: PendingRemoteClearEntry,
     revision: number,
     clearedAt?: number,
+    currentDraft?: ComposerDraftRecord | null,
   ): void {
     if (pendingRemoteClearsByKey.get(key) !== pending) return;
     const revKey = hostRevisionKey(key, pending.deviceId);
@@ -3018,9 +3020,45 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       revision,
       clearedAt,
     });
-    if (pending.latestRecord && pending.latestRecord.revision > revision) {
-      applyRecord(pending.latestRecord, 'hydrate', pending.deviceId);
+    const record = pending.latestRecord && pending.latestRecord.revision > revision
+      ? pending.latestRecord
+      : currentDraft;
+    if (record) {
+      applyRecord(record, 'hydrate', pending.deviceId, undefined, clearedAt);
     }
+  }
+
+  function reconcileEmptyTextRemoteDraft(
+    key: string,
+    pending: PendingRemoteClearEntry,
+    draft: ComposerDraftRecord,
+    revision: number,
+    clearedAt: number | undefined,
+    pushedRev: number | undefined,
+    pushedClearedAt: number | undefined,
+  ): 'handled' | 'defer' | 'unhandled' {
+    if (draft.text.trim().length > 0) return 'unhandled';
+    const dirty = dirtyRemoteTextByKey.get(key);
+    const matchingDirty = dirty?.deviceId === pending.deviceId ? dirty : undefined;
+    if (
+      !matchingDirty ||
+      matchingDirty.baseRevision === undefined ||
+      matchingDirty.baseRevision >= revision
+    ) {
+      return 'unhandled';
+    }
+    if (clearedAt !== undefined) {
+      const sameClear = pushedClearedAt !== undefined && clearedAt === pushedClearedAt;
+      const dirtyNewer = effectiveDraftTime(matchingDirty) > clearedAt;
+      if (sameClear || dirtyNewer) {
+        confirmPendingRemoteClear(key, pending, revision, draft);
+        return 'handled';
+      }
+      if (pushedRev === undefined) return 'defer';
+      clearPendingRemoteDraft(key, pending, revision, clearedAt, draft);
+      return 'handled';
+    }
+    return pushedRev !== undefined ? 'defer' : 'unhandled';
   }
 
   async function sendPendingRemoteClear(
@@ -3062,6 +3100,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (got.sessionKey !== pending.sessionKey || !isDraftSnapshotCurrent(revKey, got.revision)) return false;
         if (pushedAtStart !== undefined && got.revision < pushedAtStart) return false;
         if (got.draft) {
+          const outcome = reconcileEmptyTextRemoteDraft(
+            key,
+            pending,
+            got.draft,
+            got.revision,
+            got.clearedAt,
+            pushedAtStart,
+            pushedClearedAtAtStart,
+          );
+          if (outcome === 'handled') return true;
+          if (outcome === 'defer') return false;
           if (pushedAtStart !== undefined) {
             lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, got.revision));
             settleRemoteClear(key, pending, got.revision, got.draft);
@@ -3109,6 +3158,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (pendingRemoteClearsByKey.get(key) !== pending) return true;
       if (!res.applied && res.draft) {
+        const outcome = reconcileEmptyTextRemoteDraft(
+          key,
+          pending,
+          res.draft,
+          res.revision,
+          res.clearedAt,
+          pushedAtStart,
+          pushedClearedAtAtStart,
+        );
+        if (outcome === 'handled') return true;
+        if (outcome === 'defer') return false;
         settleRemoteClear(key, pending, res.revision, res.draft);
         return true;
       }

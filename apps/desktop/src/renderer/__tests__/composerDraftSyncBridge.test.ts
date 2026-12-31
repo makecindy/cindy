@@ -9286,6 +9286,196 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each([
+    'manual-same-clear',
+    'sent-same-clear',
+    'manual-later-peer-clear',
+    'manual-missing-clearedAt',
+  ] as const)(
+    'reconciles remote clear successors beside attachment-only records on retry: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `remote-sess-clear-att-only-${mode}`;
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      const t10 = Date.now();
+      const t30 = t10 + 30;
+      const t40 = t10 + 40;
+      const t45 = t10 + 45;
+      const t50 = t10 + 50;
+      const att: ComposerDraftAttachment = {
+        id: 'att-after-clear',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 128,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: 'cindy-media://blobs/att-after-clear',
+        addedAt: t50,
+      };
+
+      remoteInvoke.mockResolvedValueOnce({
+        applied: true,
+        revision: 1,
+        draft: { sessionKey, text: 'initial', attachments: [], revision: 1, updatedAt: t10 },
+      });
+      const initialDoc = plainTextToComposerDocument('initial');
+      activeText.set(sessionKey, initialDoc);
+      await bridge.pushText(sessionKey, initialDoc);
+      remoteInvoke.mockClear();
+
+      const clearRpc = Promise.withResolvers<unknown>();
+      const attOnlyDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: '',
+        attachments: [att],
+        revision: 3,
+        updatedAt: t50,
+      };
+      const getClearedAt =
+        mode === 'manual-later-peer-clear'
+          ? t45
+          : mode === 'manual-missing-clearedAt'
+            ? undefined
+            : t40;
+      remoteInvoke
+        .mockReturnValueOnce(clearRpc.promise)
+        .mockResolvedValueOnce({
+          sessionKey,
+          draft: attOnlyDraft,
+          revision: 3,
+          ...(getClearedAt !== undefined ? { clearedAt: getClearedAt } : {}),
+        })
+        .mockResolvedValueOnce({
+          applied: true,
+          revision: 4,
+          draft: {
+            sessionKey,
+            text: 'successor B',
+            attachments: [att],
+            revision: 4,
+            updatedAt: t50,
+          },
+        });
+
+      const reason = mode === 'sent-same-clear' ? 'sent' : 'manual';
+      activeText.set(sessionKey, null);
+      const clearing = bridge.pushClear(sessionKey, reason);
+      const successorDoc = plainTextToComposerDocument('successor B');
+      activeText.set(sessionKey, successorDoc);
+      const writing = bridge.pushText(sessionKey, successorDoc, { gestureAt: t30, minUpdatedAt: t30 });
+
+      remotePushCb?.({
+        deviceId: 'mac-mini',
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: t40, clearedAt: t40 },
+      });
+      clearRpc.reject(new Error('timeout'));
+      await clearing;
+      await writing;
+
+      bridge.markRemoteDeviceReconnected('mac-mini');
+      await vi.waitFor(() =>
+        expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]),
+      );
+
+      if (mode === 'manual-same-clear' || mode === 'sent-same-clear') {
+        await vi.waitFor(() =>
+          expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+            expect.objectContaining({ op: 'setText', text: 'successor B', baseRevision: 3 }),
+          ]),
+        );
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('successor B');
+        expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual(['att-after-clear']);
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot.text).toEqual(successorDoc);
+        return;
+      }
+
+      const setTextCalls = () =>
+        remoteInvoke.mock.calls.filter(
+          ([, channel, args]) =>
+            channel === COMPOSER_DRAFT_MUTATE_CHANNEL && (args as [{ op: string }])[0].op === 'setText',
+        );
+
+      if (mode === 'manual-later-peer-clear') {
+        await vi.waitFor(() => expect(activeText.get(sessionKey)).toBeNull());
+        expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual(['att-after-clear']);
+        expect(setTextCalls()).toEqual([]);
+        return;
+      }
+
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(setTextCalls()).toEqual([]);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('successor B');
+      expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot).toMatchObject({
+        pendingClear: { reason: 'manual' },
+        dirtyText: true,
+        text: successorDoc,
+      });
+    },
+  );
+
+  it.each(['earlier-peer-clear', 'later-peer-clear'] as const)(
+    'reconciles remote clear successor against an already-cleared cached draft tombstone: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `remote-sess-cached-already-cleared-${mode}`;
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      const t10 = Date.now();
+      const t15 = t10 + 15;
+      const t30 = t10 + 30;
+      const t35 = t10 + 35;
+
+      remoteInvoke.mockResolvedValueOnce({
+        applied: true,
+        revision: 1,
+        draft: { sessionKey, text: 'cached draft', attachments: [], revision: 1, updatedAt: t10 },
+      });
+      const cachedDoc = plainTextToComposerDocument('cached draft');
+      activeText.set(sessionKey, cachedDoc);
+      await bridge.pushText(sessionKey, cachedDoc);
+      remoteInvoke.mockClear();
+
+      const clearRpc = Promise.withResolvers<unknown>();
+      remoteInvoke.mockReturnValueOnce(clearRpc.promise);
+      if (mode === 'earlier-peer-clear') {
+        remoteInvoke.mockResolvedValueOnce({
+          applied: true,
+          revision: 3,
+          draft: { sessionKey, text: 'successor B', attachments: [], revision: 3, updatedAt: t30 },
+        });
+      }
+
+      activeText.set(sessionKey, null);
+      const clearing = bridge.pushClear(sessionKey, 'manual');
+      const successorDoc = plainTextToComposerDocument('successor B');
+      activeText.set(sessionKey, successorDoc);
+      const writing = bridge.pushText(sessionKey, successorDoc, { gestureAt: t30, minUpdatedAt: t30 });
+
+      clearRpc.resolve({
+        applied: false,
+        revision: 2,
+        draft: null,
+        clearedAt: mode === 'earlier-peer-clear' ? t15 : t35,
+      });
+      await clearing;
+      await writing;
+
+      if (mode === 'earlier-peer-clear') {
+        expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+          expect.objectContaining({ op: 'setText', text: 'successor B', baseRevision: 2 }),
+        ]);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('successor B');
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot.text).toEqual(successorDoc);
+      } else {
+        expect(remoteInvoke).toHaveBeenCalledTimes(1);
+        expect(activeText.get(sessionKey)).toBeNull();
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())).toEqual([]);
+      }
+    },
+  );
+
   it('preserves post-clear edits when the locally initiated clear push echoes before or after RPC completion, while honoring later remote clears', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();
