@@ -12,7 +12,7 @@ export const cindyMediaFamily = {
     isOwnerCurrent: stamp => matchesHostIpcOwnerStamp(stamp, ctx.localDbAdmission.readOwnerStamp()),
     isOwnerBoundaryPending: () => ctx.localDbAdmission.isOwnerBoundaryPending(),
   }),
-  replyChannels: ['image-cache:read-base64'],
+  replyChannels: ['image-cache:preview-size', 'image-cache:read-base64'],
   replyScope: ctx => {
     const sameDatabase = captureReplyIdentity(getCurrentDbClientSnapshot);
     return () => sameDatabase() && !ctx.localDbAdmission.isOwnerBoundaryPending();

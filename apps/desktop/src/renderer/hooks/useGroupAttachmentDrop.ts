@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type DragEventHandler } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type DragEventHandler } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -329,14 +329,13 @@ export function useGroupAttachmentDrop({
     }
   }, [resetDrag, t]);
 
+  const dropHandlers = useMemo(() => ({
+    onDragEnter, onDragOver, onDragLeave, onDrop,
+  }), [onDragEnter, onDragOver, onDragLeave, onDrop]);
+
   return {
     dragOver,
-    dropHandlers: {
-      onDragEnter,
-      onDragOver,
-      onDragLeave,
-      onDrop,
-    },
+    dropHandlers,
     dropRejections,
     dismissDropRejection,
     clearDropRejections,

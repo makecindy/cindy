@@ -624,6 +624,9 @@
       "member": "一般メンバー"
     },
     "tooMany": "{{kind}}は最大 {{max}} 件です（現在 {{count}} 件）。先に減らしてください。",
+    "payloadTooLarge": "公開範囲のリストが 512 KiB を超えています。選択を減らしてもう一度お試しください。",
+    "previousPage": "前のページ",
+    "nextPage": "次のページ",
     "search": "部門、メンバー名、メールアドレスを検索",
     "remove": "{{name}} を削除",
     "addEmail": "メールアドレスで追加 {{email}}",

@@ -264,8 +264,12 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [showSource, setShowSource] = useState(csvTargetLine !== null);
   useEffect(() => {
     setShowSource(csvTargetLine !== null);
+    setSearch(false);
   }, [filePath, csvTargetLine]);
   const showingCsvTable = isCsv && !showSource;
+  const hasSearchableEditor =
+    loadState.phase === 'ready' &&
+    ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource);
   const csvTable = useMemo(() => {
     if (!showingCsvTable || loadState.phase !== 'ready') return null;
     return parseDelimitedPreview(loadState.content, {
@@ -283,6 +287,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const openSearch = () => {
     setShowSource(true);
     setSearch(true);
+  };
+  const updateSourceView = (next: boolean) => {
+    if (!next) setSearch(false);
+    setShowSource(next);
   };
   useEffect(() => {
     if (!search) {
@@ -396,7 +404,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         handledFullscreenExit = fullscreen || ownsNativeFullscreen;
         return;
       }
-      if (search) {
+      if (search && hasSearchableEditor) {
         e.preventDefault();
         setSearch(false);
         return;
@@ -413,7 +421,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [handleClose, search, renderable.kind, showSource]);
+  }, [handleClose, search, hasSearchableEditor]);
 
   useEffect(() => {
     const container = document.querySelector('[data-scroll-container]') as HTMLElement | null;
@@ -619,7 +627,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       const mediaOrigin = isFileUrlHostHref(target, fileParentDir)
         ? undefined
         : previewRemoteMediaOrigin;
-      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true, mediaOrigin);
+      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true,
+        mediaOrigin ?? (previewRemoteMediaOrigin ? null : undefined));
       if (!normalized) continue;
       const src = rewriteToRemoteMediaOrigin(normalized, mediaOrigin);
       out.push({
@@ -744,7 +753,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                 </DropdownMenuItem>
               ) : null}
               {renderable.kind === 'markdown' || isCsv ? (
-                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                <DropdownMenuItem onClick={() => updateSourceView(!showSource)}>
                   {t(
                     isCsv
                       ? showSource
@@ -777,7 +786,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           }
         />
 
-        {search ? (
+        {search && hasSearchableEditor ? (
           <div className="absolute right-4 top-[72px] z-page-float">
             <DocSearchBar
               ref={searchInput}
@@ -884,7 +893,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             <SegmentedControl
               density="sm"
               value={showSource ? 'source' : 'table'}
-              onValueChange={(next) => setShowSource(next === 'source')}
+              onValueChange={(next) => updateSourceView(next === 'source')}
               aria-label={t('ccAgent.workdirBrowse.fileBody.spreadsheet.viewModeAria')}
               options={[
                 {
@@ -924,9 +933,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             </div>
           )}
 
-        {contentReady &&
-          loadState.phase === 'ready' &&
-          ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource) && (
+        {hasSearchableEditor && (
             <PlaintextEditor
               key={filePath}
               ref={editorRef}

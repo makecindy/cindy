@@ -322,6 +322,7 @@ import {
 } from './translator.js';
 import {
   activePiHistoryFromTree,
+  activePiUserEntryIdsFromTree,
   findPiTreeEntry,
   normalizePiSessionTree,
   piRetryBranch,
@@ -1685,8 +1686,9 @@ export function buildPiSettingsJsonContent(
   const budget = workingContextWindow && workingContextWindow > 0
     ? Math.min(workingContextWindow, effectiveContextWindow) : effectiveContextWindow;
   const nativeReserve = Math.min(PI_NATIVE_DEFAULT_RESERVE_TOKENS, Math.ceil(budget * 0.1));
+  const nativeReserveTakesQuarterOrMore = PI_NATIVE_DEFAULT_RESERVE_TOKENS >= budget / 4;
   const reserveTokens = piCompactionPct === undefined
-    ? budget === effectiveContextWindow && effectiveContextWindow > PI_NATIVE_DEFAULT_RESERVE_TOKENS
+    ? budget === effectiveContextWindow && !nativeReserveTakesQuarterOrMore
       ? undefined
       : Math.max(1, effectiveContextWindow - Math.max(1, budget - nativeReserve))
     : Math.max(1, Math.ceil(effectiveContextWindow - budget * (piCompactionPct / 100)));
@@ -6407,6 +6409,48 @@ export class PiAgent extends BaseAgent {
         outputLimited: undefined, contextUsage: undefined };
     };
 
+    const readCompactActiveBranchUserEntryIds = async (): Promise<string[] | null> => {
+      if (ctx.isStreaming) return null;
+      return runExclusivePiRpc(async () => {
+        if (ctx.isStreaming) return null;
+        let hasRetryInspector = false;
+        if (runtimeCapabilityManifest?.status === 'loaded') {
+          hasRetryInspector = runtimeCapabilityManifest.commands.some(
+            item => item.name === 'cindy-retry-history' && item.source === 'extension',
+          );
+        } else {
+          const commands = await proc.request({ type: 'get_commands' });
+          const catalog = (commands.data as { commands?: { name?: string; source?: string }[] } | undefined)?.commands;
+          hasRetryInspector = commands.success && Array.isArray(catalog) && catalog.some(
+            item => item.name === 'cindy-retry-history' && item.source === 'extension',
+          );
+        }
+        if (!hasRetryInspector) return null;
+        const nonce = randomBytes(16).toString('hex');
+        const prefix = `cindy:retry-history:${nonce}:`;
+        const payload = encodeURIComponent(JSON.stringify({ nonce, includeUserEntryIds: true }));
+        let entryIds: string[] | undefined;
+        receiveRetryHistory = message => {
+          if (!message.startsWith(prefix) || message.length > prefix.length + 1_048_576) return;
+          try {
+            const data = JSON.parse(message.slice(prefix.length)) as { activeUserEntryIds?: unknown };
+            if (
+              Array.isArray(data?.activeUserEntryIds) &&
+              data.activeUserEntryIds.every((id): id is string => typeof id === 'string' && id.length > 0)
+            ) {
+              entryIds = data.activeUserEntryIds;
+            }
+          } catch { }
+        };
+        try {
+          const result = await proc.request({ type: 'prompt', message: `/cindy-retry-history ${payload}` });
+          return result.success && entryIds !== undefined ? entryIds : null;
+        } finally {
+          receiveRetryHistory = undefined;
+        }
+      });
+    };
+
     const readPersistedPlanModeFromEntries = async (): Promise<boolean | null> => {
       const entriesResp = await proc.request({ type: 'get_entries' });
       if (!entriesResp.success) return null;
@@ -7162,6 +7206,19 @@ export class PiAgent extends BaseAgent {
     const nativeAuthRebuildReason = 'Pi must restart to use the selected provider credentials';
     const findNativeAuthFile = (providers: readonly PiNativeProviderSpec[], sourceId: string | null | undefined) =>
       providers.find(provider => (provider.sourceProviderId ?? provider.id) === sourceId)?.nativeAuth?.file;
+    const samePiRouteSource = (
+      requestedModel: string,
+      requestedProvider: string | null | undefined,
+    ): boolean => {
+      if (requestedModel !== mutableModel) return false;
+      const normalize = (providerId: string | null | undefined, routeModel: string) => {
+        const resolved = providerId === undefined
+          ? (routeModel.startsWith('xai/') ? 'xai' : routeModel.startsWith('chatgpt/') ? 'openai' : null)
+          : providerId;
+        return !resolved || resolved === 'xd' || resolved === PI_PROVIDER_ID ? PI_PROVIDER_ID : resolved;
+      };
+      return normalize(requestedProvider, requestedModel) === normalize(mutableProviderId, mutableModel);
+    };
     const previewPiModelSwitch = async (
       model: string,
       target?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
@@ -7175,7 +7232,7 @@ export class PiAgent extends BaseAgent {
       const requestedProviderId = target && Object.hasOwn(target, 'providerId')
         ? target.providerId
         : mutableProviderId;
-      const sameRoute = model === mutableModel && requestedProviderId === mutableProviderId;
+      const sameRoute = samePiRouteSource(model, requestedProviderId);
       let latestProviders = nativeProviders;
       let latestEnv = nativeEnv;
       const resolveLatestNativeProviders = sessionNativeProviderResolver();
@@ -7371,7 +7428,7 @@ export class PiAgent extends BaseAgent {
       });
       let nextProviders = live?.providers ?? nativeProviders;
       let nextEnv = live?.env ?? nativeEnv;
-      const sameRoute = model === mutableModel && requestedProviderId === mutableProviderId;
+      const sameRoute = samePiRouteSource(model, requestedProviderId);
       const sourceId = requestedProviderId === undefined
         ? (model.startsWith('xai/') ? 'xai' : model.startsWith('chatgpt/') ? 'openai' : null)
         : requestedProviderId;
@@ -8379,9 +8436,14 @@ export class PiAgent extends BaseAgent {
                       });
                     });
                     rejectIfCancelled(sendOpts, 'send');
+                    if (result.noop) {
+                      throw new TurnDispatchRejectedError('Pi had no history it could compact before retrying', {
+                        diagnostic: 'pi-retry-context-compaction-noop',
+                      });
+                    }
                     const after = await readUsage();
                     const remaining = after?.tokens ?? result.estimatedTokensAfter;
-                    if (result.noop || typeof remaining !== 'number' || !Number.isFinite(remaining)
+                    if (typeof remaining !== 'number' || !Number.isFinite(remaining)
                         || remaining < 0 || remaining >= tokens || remaining >= threshold) {
                       throw new TurnDispatchRejectedError('Pi could not free enough context to retry. Compact the task or start a new task.', {
                         diagnostic: 'pi-retry-context-unavailable',
@@ -8431,7 +8493,12 @@ export class PiAgent extends BaseAgent {
                 logPromptResponse(false);
                 throw error;
               });
-              if ((resp.success || managedPackageRoute.accepted) && requestedPlanTurn && armedPlanMode) {
+              if (
+                (resp.success || managedPackageRoute.accepted) &&
+                requestedPlanTurn &&
+                armedPlanMode &&
+                !sendOpts?.preservePlanMode
+              ) {
                 armedPlanMode = false;
                 queue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'pi' });
               }
@@ -9017,15 +9084,18 @@ export class PiAgent extends BaseAgent {
         if (tailTurnsToDrop <= 0) return { sdkSessionId };
         if (ctx.isStreaming) throw new Error('SESSION_RUNNING: 会话进行中，无法 rewind');
 
-        const forkMessages = await proc.request({ type: 'get_fork_messages' });
-        if (!forkMessages.success) {
-          throw new Error(`pi rewind get_fork_messages failed: ${forkMessages.error ?? 'unknown'}`);
+        let userEntryIds = await readCompactActiveBranchUserEntryIds();
+        if (userEntryIds === null) {
+          const tree = await proc.request({ type: 'get_tree' });
+          if (!tree.success) {
+            throw new Error(`pi rewind get_tree failed: ${tree.error ?? 'unknown'}`);
+          }
+          userEntryIds = activePiUserEntryIdsFromTree(tree.data);
         }
-        const messages = (forkMessages.data as { messages?: Array<{ entryId?: string }> } | undefined)?.messages ?? [];
-        const targetIndex = messages.length - tailTurnsToDrop;
-        const entryId = targetIndex >= 0 ? messages[targetIndex]?.entryId : undefined;
+        const targetIndex = userEntryIds.length - tailTurnsToDrop;
+        const entryId = targetIndex >= 0 ? userEntryIds[targetIndex] : undefined;
         if (!entryId) {
-          throw new Error(`pi rewind target unavailable (drop=${tailTurnsToDrop}, userMessages=${messages.length})`);
+          throw new Error(`pi rewind target unavailable (drop=${tailTurnsToDrop}, userMessages=${userEntryIds.length})`);
         }
         beforeDispatch?.();
         const forked = await proc.request({ type: 'fork', entryId });
@@ -9060,6 +9130,16 @@ export class PiAgent extends BaseAgent {
         }
         void scheduleRuntimeCapabilityRefresh('fork');
         return { sdkSessionId: replacement };
+      },
+
+      async getActiveBranchUserEntryIds(): Promise<string[]> {
+        const compactIds = await readCompactActiveBranchUserEntryIds();
+        if (compactIds !== null) return compactIds;
+        const tree = await proc.request({ type: 'get_tree' });
+        if (!tree.success) {
+          throw new Error(`pi get_tree failed: ${tree.error ?? 'unknown'}`);
+        }
+        return activePiUserEntryIdsFromTree(tree.data);
       },
 
       async getSessionTree(): Promise<SessionTreeSnapshot> {
@@ -9320,24 +9400,22 @@ export class PiAgent extends BaseAgent {
 
       const tailDrop = normalizeTailTurnsToDrop(opts.tailTurnsToDrop);
       if (tailDrop > 0) {
-        const fm = await proc.request({ type: 'get_fork_messages' });
-        if (!fm.success) {
-          throw new Error(`pi get_fork_messages failed: ${fm.error ?? 'unknown'}`);
+        const scanned = await scanPiSessionJsonl(opts.sourceSdkSessionId).catch(() => null);
+        let userEntryIds = scanned?.activeBranchUserEntryIds ?? null;
+        if (userEntryIds === null) {
+          const tree = await proc.request({ type: 'get_tree' });
+          if (!tree.success) {
+            throw new Error(`pi get_tree failed: ${tree.error ?? 'unknown'}`);
+          }
+          userEntryIds = activePiUserEntryIdsFromTree(tree.data);
         }
-        const messages = (fm.data as { messages?: Array<{ entryId?: string }> } | undefined)?.messages ?? [];
-        const idx = messages.length - tailDrop;
-        const target = idx >= 0 ? messages[idx]?.entryId : undefined;
-        if (target) {
-          const fk = await proc.request({ type: 'fork', entryId: target });
-          if (!fk.success) throw new Error(`pi fork(entryId) failed: ${fk.error ?? 'unknown'}`);
-        } else {
-          log.warn('pi fork: tailTurnsToDrop out of range, falling back to full clone', {
-            tailTurnsToDrop: tailDrop,
-            userMessageCount: messages.length,
-          });
-          const cl = await proc.request({ type: 'clone' });
-          if (!cl.success) throw new Error(`pi clone failed: ${cl.error ?? 'unknown'}`);
+        const idx = userEntryIds.length - tailDrop;
+        const target = idx >= 0 ? userEntryIds[idx] : undefined;
+        if (!target) {
+          throw new Error(`pi fork target unavailable (drop=${tailDrop}, userMessages=${userEntryIds.length})`);
         }
+        const fk = await proc.request({ type: 'fork', entryId: target });
+        if (!fk.success) throw new Error(`pi fork(entryId) failed: ${fk.error ?? 'unknown'}`);
       } else {
         const cl = await proc.request({ type: 'clone' });
         if (!cl.success) throw new Error(`pi clone failed: ${cl.error ?? 'unknown'}`);

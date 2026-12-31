@@ -257,6 +257,32 @@ describe('chat invitation handoff', () => {
   });
 });
 
+describe('shared device invitation handoff', () => {
+  it('validates the receipt kind, notifies a running window, and redacts buffered links', () => {
+    const receipt = { v: 2, kind: 'device-share', invitation: 'A'.repeat(43), networkId: 'network', rootPublicKey: 'B'.repeat(42) + 'A',
+      resourceId: 'device-share-id', hostDeviceId: 'host', region: 'cn' };
+    const token = 'an2.' + Buffer.from(JSON.stringify(receipt)).toString('base64url');
+    const link = 'cindy://device-share/join?invitation=' + token + '&server=https%3A%2F%2Frelay.example.test';
+    const send = vi.fn();
+    setDeepLinkMainWindow({ isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+      show: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(), webContents: { isLoading: () => false, send } } as never);
+    try {
+      handleIncomingDeepLink(link, 'test');
+      expect(send).toHaveBeenCalledWith('deep-link:navigate', { type: 'device-share-join', link });
+      expect(takePendingDeepLink()).toEqual({ type: 'device-share-join', link });
+      expect(takePendingDeepLink()).toBeNull();
+      expect(parseDeepLink(link.replace('device-share/', 'shared-task/'))).toBeNull();
+      expect(parseDeepLink(link + '&server=https://invalid.example')).toBeNull();
+      expect(JSON.stringify(Object.values(logs).map(log => log.mock.calls))).not.toContain(token);
+      const argv = ['cindy.exe', link, 'cindy://device-share/join?invitation=bad'];
+      redactConsumedDeepLinkInArgv(argv, link);
+      expect(argv).toEqual(['cindy.exe', 'cindy://consumed', 'cindy://consumed']);
+    } finally {
+      setDeepLinkMainWindow(null);
+    }
+  });
+});
+
 describe('shared task invitation handoff', () => {
   it('buffers until the authenticated renderer takes it, without logging the secret', () => {
     const invitation = 'A'.repeat(43);

@@ -329,6 +329,21 @@ export type CindyForgeInstallResult =
       copyNamespace?: string | null;
     };
 
+export interface CindyForgeAudienceRequest {
+  ghost_id: string;
+  action: 'inspect' | 'preview' | 'apply';
+  mode?: 'current' | 'all' | 'append' | 'remove' | 'replace_emails' | 'replace';
+  email_file?: string;
+  emails?: string[];
+  members?: string[];
+  departments?: string[];
+  preview_token?: string;
+}
+
+export type CindyForgeAudienceResult =
+  | { ok: true; previewToken?: string; [key: string]: unknown }
+  | { ok: false; errorCode: string; message: string };
+
 export interface CindyForgePublishAudienceHint {
   mode?: 'all' | 'edit';
   departments?: string[];
@@ -342,6 +357,7 @@ export type CindyForgePublishErrorCode =
   | 'SESSION_BOUNDARY_PENDING'
   | 'PUBLISH_TOKEN_INVALID'
   | 'PUBLISH_TOKEN_OWNER_MISMATCH'
+  | 'AUDIENCE_PREVIEW_INVALID'
   | 'INTERNAL';
 
 export type CindyForgePublishResult =
@@ -516,7 +532,8 @@ export interface CindyGhostsMcpDeps {
   }): Promise<CindyForgePackResult>;
   forgeInstall(request: { dir: string; iconSource?: string; targetInstanceId?: string; installCopy?: boolean; namespace?: string | null }): Promise<CindyForgeInstallResult>;
   forgeSimulate?(request: { instanceId: string; scenario: ForgeSimulationScenario }, signal: AbortSignal): Promise<Record<string, unknown>>;
-  forgePublish(request: { token: string; audienceHint?: CindyForgePublishAudienceHint }): Promise<CindyForgePublishResult>;
+  forgeAudience?(request: CindyForgeAudienceRequest, signal?: AbortSignal): Promise<CindyForgeAudienceResult>;
+  forgePublish(request: { token: string; audienceHint?: CindyForgePublishAudienceHint; audienceToken?: string }): Promise<CindyForgePublishResult>;
   forgePublishStatus(request: { transferId: string }): Promise<CindyForgePublishStatusResult>;
   communityContribution?(request:
     | { action: 'read-reviews'; query:

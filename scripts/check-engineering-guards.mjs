@@ -133,6 +133,7 @@ const NATIVE_MESSAGE_BOX_ALLOWLIST = new Set([
   'apps/desktop/src/main/agent-binaries/initialEngineChoiceDialog.desktop.ts',
   'apps/desktop/src/main/agent-island/archiveConfirmation.ts',
   'apps/desktop/src/main/agent-island/service.ts',
+  'apps/desktop/src/main/attachedWindowDataCopyPrompt.ts',
   'apps/desktop/src/main/installCliCommand.ts',
   'apps/desktop/src/main/logSupport.ts',
   'apps/desktop/src/main/region-screenshot/index.ts',
