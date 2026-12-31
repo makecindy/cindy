@@ -14,6 +14,12 @@ export function isSourceFileAccessError(error: unknown, source: string | Buffer)
     && (syscall === 'open' || syscall === 'stat' || syscall === 'fstat' || syscall === 'read');
 }
 
+export function isMissingSourceFileError(error: unknown, source: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { code, path } = error as NodeJS.ErrnoException;
+  return code === 'ENOENT' && path === source;
+}
+
 export function sourceFileReadError(error: Error, source: string | Buffer): Error {
   const { code, syscall, path } = error as NodeJS.ErrnoException;
   if (isSourceFileAccessError(error, source)

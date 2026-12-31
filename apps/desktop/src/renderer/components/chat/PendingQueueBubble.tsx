@@ -57,7 +57,7 @@ export interface PendingQueueBubbleProps {
 export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryDelivery, onDiscardDelivery }: Pick<
   PendingQueueBubbleProps, 'entry' | 'readOnly' | 'hideRetryDelivery' | 'onRetryDelivery' | 'onDiscardDelivery'
 >) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const delivery = entry.remoteDelivery;
   if (!delivery) return null;
@@ -66,6 +66,16 @@ export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryD
   }
   const unconfirmed = delivery.state === 'unconfirmed';
   const disabled = readOnly || delivery.checking;
+  const missing = delivery.missingAttachments ?? [];
+  const reason = delivery.refusal !== 'attachmentMissing'
+    ? delivery.refusal && t(`newChat.remoteOutbox.${delivery.refusal}`)
+    : missing.length === 0
+      ? t('newChat.remoteOutbox.attachmentMissingUnnamed')
+      : missing.length === 1
+        ? t('newChat.remoteOutbox.attachmentMissingNamed', { name: missing[0] })
+        : t('newChat.remoteOutbox.attachmentMissingList', {
+            names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(missing),
+          });
   const remove = async () => {
     if (!onDiscardDelivery || disabled) return;
     if (await confirm({
@@ -90,7 +100,7 @@ export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryD
           {t('newChat.remoteOutbox.delete')}
         </Button>
       </div>
-      {delivery.refusal && <span className="text-right">{t(`newChat.remoteOutbox.${delivery.refusal}`)}</span>}
+      {reason && <span className="text-right">{reason}</span>}
     </div>
   );
 }
