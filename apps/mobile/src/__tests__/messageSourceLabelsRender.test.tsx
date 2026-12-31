@@ -43,8 +43,13 @@ vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
   return { GestureDetector: ({ children }: { children: unknown }) => children, Gesture: { LongPress: chain } };
 });
+const nativeSaveHarness = vi.hoisted(() => ({
+  saveFileAs: undefined as undefined | ((...args: unknown[]) => Promise<string>),
+}));
 vi.mock('expo-modules-core', () => ({
-  requireOptionalNativeModule: () => null,
+  requireOptionalNativeModule: (name?: string) => name === 'CindyIncomingShare' && nativeSaveHarness.saveFileAs
+    ? { saveFileAs: nativeSaveHarness.saveFileAs }
+    : null,
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
@@ -253,7 +258,10 @@ vi.mock("lucide-react-native", () => ({
   CircleDashed: () => null,
   CircleMinus: () => null, CircleStop: () => null, CircleX: () => null,
   Copy: () => null,
+  Download: () => null,
   Ellipsis: () => null,
+  RotateCw: () => null,
+  Square: () => null,
   Pencil: () => null,
   ExternalLink: () => null,
   File: () => null,
@@ -383,10 +391,12 @@ vi.mock("@/session/MobileComposerInputRow", () => ({
   MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0,
   MOBILE_COMPOSER_CONTROL_SIZE: 44,
 }));
+const lightboxHarness = vi.hoisted(() => ({ props: null as null | Record<string, any> }));
 vi.mock("@/session/ImageLightbox", () => ({
-  ImageLightbox: ({ initialUrl }: { initialUrl: string }) => (
-    <div data-testid="imageLightbox" data-url={initialUrl} />
-  ),
+  ImageLightbox: (props: Record<string, any>) => {
+    lightboxHarness.props = props;
+    return <div data-testid="imageLightbox" data-url={props.initialUrl} />;
+  },
 }));
 vi.mock('@/session/McpAppCard', () => ({
   McpAppCard: ({ clientId }: { clientId: string }) => {
@@ -455,6 +465,7 @@ import { composerDocumentProjectedText, serializeComposerDocument } from "@/sess
 import { buildQueuedMessageForEngine } from "@/session/inputProjection";
 import { buildMessageEditAttachments } from "@/session/messageEdit";
 import { buildFilePayload, buildMediaPayload } from "@/session/messagePayload";
+import { downloadRemoteMediaShareTemp } from "@/session/remoteMediaDiskCacheExpo";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { buildMessageHierarchyLayout } from "@/session/messageHierarchyLayout";
 import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
@@ -855,6 +866,54 @@ it('shows saved voice calls as independent disclosures in the companion timeline
     expect(h.host.textContent?.split('数到二十。')).toHaveLength(2);
     act(() => buttons[0].click());
     expect(h.host.textContent).not.toContain('数到二十。');
+  } finally { h.unmount(); }
+});
+
+it('shows every handoff state for a turn with multiple handoffs in saved voice call history', () => {
+  const startedAt = Date.parse('2026-11-25T07:07:00Z');
+  const callMessage = {
+    ...msg('multi-call', '', {
+      voiceCall: {
+        version: 1,
+        callId: 'multi-call',
+        startedAt,
+        endedAt: startedAt + 15_000,
+        turns: [
+          {
+            id: 'u1',
+            role: 'user',
+            text: '查一下明天的天气，再给小王发消息说会议改到三点',
+            createdAt: startedAt,
+            complete: true,
+          },
+        ],
+        handoffs: [
+          { id: 'voice-task:multi-call:u1', inputId: 'u1', text: '查一下明天的天气', state: 'accepted' },
+          {
+            id: 'voice-task:multi-call:2:u1',
+            inputId: 'u1',
+            text: '给小王发消息说会议改到三点',
+            state: 'failed',
+          },
+          { id: 'voice-task:multi-call:orphan', inputId: 'missing', text: '补发任务一', state: 'completed' },
+          { id: 'voice-task:multi-call:2:orphan', inputId: 'missing', text: '补发任务二', state: 'failed' },
+        ],
+      },
+    }),
+    role: 'assistant' as const,
+    createdAt: new Date(startedAt).toISOString(),
+  };
+  const h = mount([callMessage], { companion: true });
+  try {
+    const button = Array.from(h.host.querySelectorAll<HTMLElement>('[aria-label]'))
+      .find(node => node.getAttribute('aria-label')?.startsWith('语音通话'));
+    expect(button).toBeTruthy();
+    act(() => button!.click());
+    expect(h.host.textContent).toContain('查一下明天的天气 · 已交给伙伴处理');
+    expect(h.host.textContent).toContain('给小王发消息说会议改到三点 · 交接失败，原话已保留');
+    expect(h.host.textContent).toContain('补发任务一');
+    expect(h.host.textContent).toContain('结果已返回');
+    expect(h.host.textContent).toContain('补发任务二');
   } finally { h.unmount(); }
 });
 
@@ -2121,7 +2180,12 @@ const mockAudioViewer = vi.hoisted(() => vi.fn((_props: {
   onAudioPhaseChange?: (phase: 'idle' | 'loading' | 'ready' | 'error') => void;
   resolve(signal: AbortSignal, forceRefresh?: boolean): Promise<unknown>;
 }) => null));
-vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: mockAudioViewer }));
+vi.mock('@/session/RemoteAttachmentPreview', () => ({
+  RemoteAttachmentPreview: mockAudioViewer,
+  attachmentDocumentPage: (key: string, props: { name: string }) => ({
+    key, title: props.name, url: 'document:' + key, ownsHorizontalPan: true, renderDocument: () => null,
+  }),
+}));
 
 describe("queued message text while an ask card blocks the composer", () => {
   it("keeps pending-send body natively selectable without quote-to-composer", () => {
@@ -2583,6 +2647,94 @@ it.each([true, false])('aligns tool audio to the reply column when a Bot portrai
     expect(output.querySelector('[data-testid="partner-portrait"]')).toBeNull();
   } finally {
     mounted.unmount();
+  }
+});
+
+it('passes the save-to-phone handler with the original filename to the viewer opened from a delivered chart.png card', async () => {
+  const previousPlatform = Platform.OS;
+  Platform.OS = 'android';
+  const url = 'xdt-file://open?path=' + encodeURIComponent('/tmp/chart.png');
+  const saveFileAs = vi.fn().mockResolvedValue('saved');
+  nativeSaveHarness.saveFileAs = saveFileAs;
+  vi.mocked(downloadRemoteMediaShareTemp).mockReset().mockResolvedValueOnce('file:///cache/share/chart.png');
+  lightboxHarness.props = null;
+  const resolve = vi.fn(async (media: { url: string }) => ({
+    url: media.url, previewable: true, mimeType: 'image/png', ossKey: '', size: 3, expiresAt: '',
+  }));
+  const messages: RemoteMessage[] = [
+    msg('chart-ask', 'Deliver the chart', null),
+    { ...msg('chart-step', { toolName: 'mcp__cindy__deliver_files', toolUseId: 'chart-step', input: {} }, null),
+      role: 'tool_use' as const, toolUseId: 'chart-step' },
+    { ...msg('chart-result', JSON.stringify({ ok: true, xdt_delivered_files: [{ url, size: 3 }] }), null),
+      role: 'tool_result' as const, toolUseId: 'chart-step' },
+    { ...msg('chart-reply', 'Done.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' as const },
+  ];
+  const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: false });
+  const mounted = mount([], { items, remoteDeviceId: 'mac', onResolveRemoteMedia: resolve });
+  try {
+    const card = mounted.host.querySelector<HTMLElement>('[data-testid="message.delivery.open"][aria-label="chart.png"]');
+    expect(card).not.toBeNull();
+    await act(async () => { card!.click(); });
+    const props = lightboxHarness.props as any;
+    expect(props).not.toBeNull();
+    expect(props!.onSaveFile).toBeTypeOf('function');
+    const image = props!.images.find((entry: any) => entry.payload?.media?.url === url);
+    expect(image).toBeDefined();
+    const signal = new AbortController().signal;
+    await act(async () => {
+      await props!.onSaveFile(image.payload.media, 'file:///cache/chart.png', 'image/png', signal);
+    });
+    expect(downloadRemoteMediaShareTemp).toHaveBeenCalledExactlyOnceWith('file:///cache/chart.png', 'image/png', 'chart.png', signal);
+    expect(saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/chart.png', 'chart.png', 'image/png');
+  } finally {
+    nativeSaveHarness.saveFileAs = undefined;
+    mounted.unmount();
+    Platform.OS = previousPlatform;
+  }
+});
+
+it('passes the same save-to-phone handler to the mixed delivery viewer when paging to its image', async () => {
+  const previousPlatform = Platform.OS;
+  Platform.OS = 'android';
+  const chartUrl = 'xdt-file://open?path=' + encodeURIComponent('/tmp/chart.png');
+  const pdfUrl = 'xdt-file://open?path=' + encodeURIComponent('/tmp/report.pdf');
+  const saveFileAs = vi.fn().mockResolvedValue('saved');
+  nativeSaveHarness.saveFileAs = saveFileAs;
+  vi.mocked(downloadRemoteMediaShareTemp).mockReset().mockResolvedValueOnce('file:///cache/share/chart.png');
+  lightboxHarness.props = null;
+  const resolve = vi.fn(async (media: { url: string }) => ({
+    url: media.url, previewable: true, mimeType: 'image/png', ossKey: '', size: 3, expiresAt: '',
+  }));
+  const messages: RemoteMessage[] = [
+    msg('mixed-ask', 'Deliver both files', null),
+    { ...msg('mixed-step', { toolName: 'mcp__cindy__deliver_files', toolUseId: 'mixed-step', input: {} }, null),
+      role: 'tool_use' as const, toolUseId: 'mixed-step' },
+    { ...msg('mixed-result', JSON.stringify({ ok: true, xdt_delivered_files: [
+      { url: chartUrl, size: 3 }, { url: pdfUrl, size: 5 },
+    ] }), null), role: 'tool_result' as const, toolUseId: 'mixed-step' },
+    { ...msg('mixed-reply', 'Done.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' as const },
+  ];
+  const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: false });
+  const mounted = mount([], { items, remoteDeviceId: 'mac', onResolveRemoteMedia: resolve });
+  try {
+    const card = mounted.host.querySelector<HTMLElement>('[data-testid="message.delivery.open"][aria-label="report.pdf"]');
+    expect(card).not.toBeNull();
+    await act(async () => { card!.click(); });
+    const props = lightboxHarness.props as any;
+    expect(props).not.toBeNull();
+    expect(props!.onSaveFile).toBeTypeOf('function');
+    const image = props!.images.find((entry: any) => entry.payload?.media?.url === chartUrl);
+    expect(image?.title).toBe('chart.png');
+    const signal = new AbortController().signal;
+    await act(async () => {
+      await props!.onSaveFile(image.payload.media, 'file:///cache/chart.png', 'image/png', signal);
+    });
+    expect(downloadRemoteMediaShareTemp).toHaveBeenCalledExactlyOnceWith('file:///cache/chart.png', 'image/png', 'chart.png', signal);
+    expect(saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/chart.png', 'chart.png', 'image/png');
+  } finally {
+    nativeSaveHarness.saveFileAs = undefined;
+    mounted.unmount();
+    Platform.OS = previousPlatform;
   }
 });
 

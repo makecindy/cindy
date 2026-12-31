@@ -762,9 +762,13 @@ jobs:
     if: needs.changes.outputs.host_mode == 'full'
     name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Most shards take 10-16 minutes, but the same shard can take 1.5x as long on a slow
+    # runner: macOS shards were cancelled at 20 minutes with every test so far green.
+    timeout-minutes: 30
     # Shard counts per platform live in HOST_SHARD_COUNTS (scripts/ci-changes.mjs), planned
-    # from measured CI times with apps/host/scripts/regression-durations.ts plan.
+    # from measured CI times with apps/host/scripts/regression-durations.ts plan. New test
+    # files count as 1 second until the timing table is rebuilt from recent green main runs
+    # (ci, then build), so do that before raising the limit or adding shards.
     # PRs add macOS only for macOS-specific or dependency changes: that pool is capped at 50
     # concurrent jobs and queued PRs for a median of 44 minutes. Pushes to main always run it.
     strategy:
@@ -991,6 +995,64 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: pnpm --filter @cindy/host typecheck
 
+  # 新内容写成新旧后台共用的一份：只看本 PR 相对比较基点新增的桌面专属实现与写入方（规则见
+  # docs/dev-rules/architecture-invariants.md「改到旧路径时往共用核心挪」）。门禁开关、放行人和过渡期读主干的
+  # docs/host/migration-direction-baseline.json 的 gate；急修由放行人在 PR 评论放行，作者不能自己放行。
+  host-direction:
+    name: Host migration direction
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Resolve comparison base and scope
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: node scripts/host-direction-gate.mjs scope
+
+      - name: Setup pnpm
+        if: steps.scope.outputs.run == 'true'
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Check migration direction
+        if: steps.scope.outputs.run == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          BASE: ${{ steps.scope.outputs.base }}
+          SELFTEST: ${{ steps.scope.outputs.selftest }}
+        run: node scripts/host-direction-gate.mjs check --base "$BASE" $([ "$SELFTEST" = true ] && echo --selftest)
+
   # 保留原 required check 名 verify；各分组仅允许明确无关时跳过，分类失败或任一必需组失败均阻断。
   verify:
     name: verify
@@ -1009,6 +1071,7 @@ jobs:
       - linux-packages-unit
       - host-regressions
       - host-regressions-targeted
+      - host-direction
     runs-on: ubuntu-latest
     steps:
       - name: Require selected Linux checks, typechecks, unit suites and Host regressions
@@ -1035,6 +1098,7 @@ jobs:
           HOST_MODE: ${{ needs.changes.outputs.host_mode }}
           HOST_REGRESSIONS_RESULT: ${{ needs.host-regressions.result }}
           HOST_REGRESSIONS_TARGETED_RESULT: ${{ needs.host-regressions-targeted.result }}
+          HOST_DIRECTION_RESULT: ${{ needs.host-direction.result }}
         run: |
           test "$CHANGES_RESULT" = "success"
           check_gate() {
@@ -1060,6 +1124,7 @@ jobs:
             esac
           }
           test "$VERIFY_CHECKS_RESULT" = "success"
+          test "$HOST_DIRECTION_RESULT" = "success" || { echo "Host migration direction did not pass (result=$HOST_DIRECTION_RESULT); its log says how to fix it or how to request an emergency bypass"; exit 1; }
           check_gate "$VERIFY_GUARDS_REQUIRED" "$VERIFY_GUARDS_RESULT" "verify-guards"
           check_gate "$RUNNER_FULL_REQUIRED" "$LINUX_RUNNER_TESTS_RESULT" "linux-runner-tests"
           check_gate "$TYPECHECK_DESKTOP_MAIN_REQUIRED" "$TYPECHECK_DESKTOP_MAIN_RESULT" "typecheck-desktop-main"

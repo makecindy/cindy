@@ -238,6 +238,8 @@ export function registerCodexProcessRole(
   return registerAgentProcess(pid, 'codex', effectiveRole, role === 'task-host' ? sessionId : null, child);
 }
 
+export const hasRegisteredAgentProcesses = (): boolean => registrations.size > 0;
+
 export function resolveAgentProcessRegistration(pid: number, purpose?: 'sample'): AgentProcessRegistration | null {
   const registration = registrations.get(pid);
   if (!registration) return null;

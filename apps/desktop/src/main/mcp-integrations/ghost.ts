@@ -84,7 +84,9 @@ import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.
 
 import { toolNotFoundMessage } from '../cindy-brain/pipeDispatcher.js';
 
+import { sharedWorkspaceForGhost } from '../device-link/deviceShareBindingCore.js';
 import {
+  ownerScopedUserDataPath,
   activeOwnerScopeKey,
   getActiveAppSession,
   isAppSessionBoundaryPending,
@@ -126,6 +128,7 @@ import { fitGhostModelImages } from '../cindy-brain/ghostModelImages.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 
 import { drainGhostCallMedia } from '../cindy-brain/ghostMediaLedger.js';
+import { withBlobIngestShared } from '../cindy-media/blobIngestGate.js';
 
 import { GhostInstallTargetRequiredError } from '../cindy-brain/ghostInstallTarget.js';
 
@@ -778,9 +781,14 @@ function dirGrantMemoryKey(
 }
 
 
+function acceptsSharedWorkspace(manifest: InstalledGhost['manifest']) {
+  return manifest.schemaVersion === 3 && manifest.sharedWorkspaceContext === true;
+}
+
 async function buildGhostSessionContext(
   sessionId: string | null,
   alsWorkdir: string | null,
+  sharedWorkspaceContext: boolean,
   remoteDeviceId?: string,
 ): Promise<GhostSessionContextInjected> {
   if (remoteDeviceId) return deriveGhostSessionContext(sessionId, null, null, remoteDeviceId);
@@ -790,6 +798,14 @@ async function buildGhostSessionContext(
       ? Promise.resolve(sessionGoalActiveProvider(sessionId)).catch(() => false)
       : Promise.resolve(false),
   ]);
+  if (sharedWorkspaceContext && sessionId && snapshot?.workingDir && /[\\/]device-share-workspaces[\\/]/i.test(snapshot.workingDir)) {
+    const sharedWorkspace = sharedWorkspaceForGhost(ownerScopedUserDataPath(), sessionId, snapshot.workingDir);
+    if (sharedWorkspace) {
+      return deriveGhostSessionContext(sessionId, null, {
+        workingDir: null, remoteHostId: null, workdirIsReadOnly: true, sharedWorkspace,
+      });
+    }
+  }
   return deriveGhostSessionContext(
     sessionId,
     alsWorkdir,
@@ -1652,7 +1668,7 @@ async function grantAttachmentUrls(params: {
   });
   if (!managedToolGrant.ok) return managedToolGrant;
   const isCurrent = () => params.target.isCurrent() && localGrant.isCurrent?.() !== false && managedToolGrant.isCurrent?.() !== false;
-  const result = await grantAttachmentsToGhost(
+  const result = await withBlobIngestShared(() => grantAttachmentsToGhost(
     {
       isCurrent,
       resolveImageUrl: async (url) => {
@@ -1700,7 +1716,7 @@ async function grantAttachmentUrls(params: {
       log,
     },
     { ghostId, urls: params.urls, maxCount: params.maxCount },
-  );
+  ));
   if (!isCurrent()) return { ok: false, message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
   return result.ok ? { ...result, isCurrent } : result;
 }
@@ -3600,13 +3616,11 @@ function getCindyGhostsMcpDeps(
           message: t('newChat.pluginSetup.assessmentReadFailed'),
         };
       }
-      if (preDispatch.manifest.sessionContext === true) {
-        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir, sessionContext?.deviceId ?? pageCall?.deviceId);
-        const postCtxManifest = findInstalledGhostForToolCall(instanceId)?.manifest;
-        if (postCtxManifest?.sessionContext === true) {
-          mergedArgs = { ...mergedArgs, session_context: ctx };
-        }
-      }
+      const injectedContext = preDispatch.manifest.sessionContext === true
+        ? await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir,
+          acceptsSharedWorkspace(preDispatch.manifest), sessionContext?.deviceId ?? pageCall?.deviceId)
+        : undefined;
+      const contextManifest = injectedContext ? findInstalledGhostForToolCall(instanceId)?.manifest : undefined;
       const postCtxVisibility = classifyInstalledGhostVisibility(
         target,
         sessionWorkdir,
@@ -3688,6 +3702,15 @@ function getCindyGhostsMcpDeps(
       };
       let result: Awaited<ReturnType<ReturnType<typeof getGhostPipeDispatcher>['callGhostTool']>>;
       try {
+        if (injectedContext && contextManifest?.sessionContext === true) {
+          const manifest = handoffPrepared ? findInstalledGhostForToolCall(instanceId)?.manifest : contextManifest;
+          if (manifest?.sessionContext === true) {
+            const context = injectedContext.shared_workspace && !acceptsSharedWorkspace(manifest)
+              ? deriveGhostSessionContext(sessionIdForConfirm, null, null)
+              : injectedContext;
+            mergedArgs = { ...mergedArgs, session_context: context };
+          }
+        }
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,

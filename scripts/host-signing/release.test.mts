@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import crypto, { createHash, type KeyObject } from 'node:crypto';
 import { appendFileSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { releaseIdentity, stageSqliteVec, writeChecksums } from '../../apps/host/scripts/host-package-release.ts';
 import { inventory, verifyRelease, type Policy } from '../macos-qualification/verify-candidate.mts';
 import { auditPackages, digest } from '../windows-qualification/package-checks.ts';
 import { verifyOrigin, type Index } from '../windows-qualification/qualification-run.mts';
 import { verified, type Release, type Runner } from './common.mts';
-import { mac } from './mac.mts';
+import { mac, macPolicy } from './mac.mts';
 import { signWindows, windowsIndex, windowsStop } from './windows.mts';
 
 const base = { commit: 'c'.repeat(40), runId: '812', version: '1.2.3', region: 'cn', arch: 'x64' } as const;
@@ -18,6 +21,15 @@ const helper = 'resources/tools/windows-atomic-rename/cindy-windows-atomic-renam
 const observer = 'resources/native/cindy-tree-observer';
 const team = 'ABCDEFGHIJ';
 const macho = Buffer.from('feedfacf', 'hex');
+const cs = 'com.apple.security.cs.', appleEvents = 'com.apple.security.automation.apple-events', microphone = 'com.apple.security.device.audio-input';
+const jit = [cs + 'allow-jit'], loadModules = cs + 'disable-library-validation', writableCode = cs + 'allow-unsigned-executable-memory';
+const claude = 'resources/harnesses/claude-code-bin/darwin-x64/claude', codex = 'resources/harnesses/codex-package-bin/darwin-x64/bin/codex';
+const pi = 'resources/harnesses/pi-bin/darwin-x64/pi', voice = 'resources/harnesses/codex-package-bin/darwin-x64/codex-resources/voice/bin/codex-voice-host';
+const vendorSigned: Record<string, string[]> = {
+  'bin/node': [...jit, writableCode, loadModules, cs + 'allow-dyld-environment-variables', cs + 'disable-executable-page-protection', 'com.apple.security.get-task-allow'],
+  [claude]: [writableCode, appleEvents, ...jit, microphone, loadModules],
+  [codex]: [...jit, writableCode], [codex + '-code-mode-host']: [...jit, writableCode], [codex + '-exec-server']: [], [voice]: [microphone], [pi]: [],
+};
 const pe = Buffer.alloc(128);
 pe.write('MZ'); pe.writeUInt32LE(64, 60); pe.write('PE', 64); pe.writeUInt16LE(0x8664, 68);
 async function put(root: string, name: string, data: Buffer | string) {
@@ -62,6 +74,24 @@ test('GitLab 主仓提交和打包流水线须成对，GitHub 始终使用当前
     assert.throws(() => releaseIdentity({ ...env, ...change }, '0.0.0'));
 });
 
+async function bundleable(input: Awaited<ReturnType<typeof build>>) {
+  const header = Buffer.alloc(32);
+  header.writeUInt32LE(0xfeedfacf, 0); header.writeUInt32LE(0x01000007, 4); header.writeUInt32LE(2, 12);
+  await put(input.root, observer, header);
+  for (const name of ['bin/node', observer]) await chmod(path.join(input.root, name), 0o755);
+  const release = await json(path.join(input.root, 'release.json'));
+  await put(input.root, 'release.json', JSON.stringify({ ...release, modules: process.versions.modules }));
+  await reseal(input);
+}
+
+async function reseal(input: { root: string; inventorySha256: string }) {
+  await writeChecksums(input.root);
+  input.inventorySha256 = await digest(path.join(input.root, 'SHA256SUMS.json'));
+}
+
+const entitlementsXml = (entries: string) => '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' + entries + '</dict></plist>\n';
+const granted = (keys: string[]) => entitlementsXml(keys.map(key => '<key>' + key + '</key><true/>').join(''));
+
 async function apple(t: TestContext, fault = '') {
   const input = await build(t, false);
   const app = path.join(path.dirname(input.out), 'Desktop.app'), main = 'Contents/MacOS/Cindy';
@@ -70,6 +100,7 @@ async function apple(t: TestContext, fault = '') {
   const config = { ...input, team, desktop };
   const signed: string[] = [], calls: string[] = [];
   const root = path.join(input.out, 'host');
+  const entitlements = new Map(Object.entries(vendorSigned).map(([name, keys]) => [name, granted(keys)]));
   const run: Runner = (file, args) => {
     const name = args.at(-1)!;
     if (file.endsWith('/ditto')) writeFileSync(name, 'Host zip');
@@ -78,7 +109,14 @@ async function apple(t: TestContext, fault = '') {
       assert.equal(file, '/usr/bin/codesign');
       assert(args.includes('--timestamp') && args[args.indexOf('--options') + 1] === 'runtime');
       if (!/\.(app|framework)$/.test(name)) appendFileSync(name, 'signed');
-      signed.push(path.relative(root, name).split(path.sep).join('/'));
+      const relative = path.relative(root, name).split(path.sep).join('/');
+      signed.push(relative);
+      const program = relative.endsWith('.app') ? relative + '/Contents/MacOS/' + path.basename(relative, '.app') : relative;
+      if (args.includes('--entitlements')) entitlements.set(program, readFileSync(args[args.indexOf('--entitlements') + 1], 'utf8'));
+      else if (!args.includes('--preserve-metadata=entitlements')) entitlements.delete(program);
+    } else if (args.includes('--entitlements')) {
+      assert.deepEqual(args.slice(0, -1), ['-d', '--entitlements', '-', '--xml']);
+      return (entitlements.get(path.relative(root, name).split(path.sep).join('/')) ?? '') + 'Executable=' + name + '\n';
     } else if (args.includes('-d')) {
       const id = name.startsWith(app) ? desktop.identifier : path.basename(name) === 'node' ? 'com.xd.cindy.host.node' : 'org.test';
       return ['Identifier=' + id, 'TeamIdentifier=' + (fault === 'identity' ? 'WRONG' : team),
@@ -99,7 +137,61 @@ async function apple(t: TestContext, fault = '') {
   }
   const deps = { run, identity: { teamId: team, applePassword: 'fixture', signIdentity: 'test', appleId: 'test' },
     notary: { spawnCommand: spawn as unknown as typeof import('node:child_process').spawnSync } };
-  return { root, config, deps, signed, calls };
+  return { root, config, deps, signed, calls, entitlements };
+}
+
+async function engines(input: Awaited<ReturnType<typeof apple>>) {
+  for (const name of Object.keys(vendorSigned)) await put(input.config.root, name, macho);
+  await reseal(input.config);
+  return input;
+}
+
+test('重签后各程序保留需要的系统权限，其他程序没有额外权限', async t => {
+  const { root, config, deps, calls, entitlements } = await engines(await apple(t));
+  await mac(config, deps);
+  const electron = 'resources/credential-runtime/E.app/Contents/MacOS/E';
+  const expected: Record<string, string[]> = { ...vendorSigned, 'bin/node': [...jit, loadModules], [pi]: jit, [electron]: jit };
+  const { binaries } = await inventory(root);
+  assert(Object.keys(expected).every(name => binaries.includes(name)) && binaries.length > Object.keys(expected).length);
+  for (const name of binaries) {
+    const keys = [...(entitlements.get(name) ?? '').matchAll(/<key>([^<]+)<\/key><true\/>/g)].map(match => match[1]);
+    assert.deepEqual(keys.sort(), [...(expected[name] ?? [])].sort(), name);
+  }
+  assert.deepEqual(calls, ['submit', 'log']);
+});
+
+for (const [fault, name, original, reason] of [
+  ['claude 新增没见过的权限', claude, granted([...vendorSigned[claude], cs + 'allow-dyld-environment-variables']), /Unexpected vendor entitlement: .*claude com\.apple\.security\.cs\.allow-dyld-environment-variables/],
+  ['codex 附带程序新增没见过的权限', codex + '-exec-server', granted(['com.apple.security.device.camera']), /Unexpected vendor entitlement: .*codex-exec-server/],
+  ['pi 开始自带别的权限', pi, granted([appleEvents]), /Unexpected vendor entitlement: .*pi com/],
+  ['权限的值不是允许', codex, entitlementsXml('<key>' + jit[0] + '</key><true/><key>' + microphone + '</key><false/>'), /Unexpected entitlement value: .*codex/],
+  ['权限内容读不懂', codex, '<plist version="1.0"><array/></plist>', /Unreadable entitlements: .*codex/],
+  ['codex 代码模式没有即时编译', codex + '-code-mode-host', granted([writableCode]), /Missing vendor entitlement: .*codex-code-mode-host/],
+  ['claude 读不到任何权限', claude, '', /Missing vendor entitlement: .*claude/],
+] as const) {
+  test('厂商程序的权限和预期不符时，签名前就停：' + fault, async t => {
+    const { config, deps, signed, calls, entitlements } = await engines(await apple(t));
+    entitlements.set(name, original);
+    await assert.rejects(mac(config, deps), reason);
+    assert.deepEqual([signed, calls], [[], []]);
+  });
+}
+
+for (const [fault, name, keys] of [
+  ['claude 少一项', claude, vendorSigned[claude].slice(1)], ['pi 少了即时编译', pi, []], ['Node 少了加载第三方模块', 'bin/node', jit],
+  ['Node 多出调试权限', 'bin/node', [...jit, loadModules, 'com.apple.security.get-task-allow']], ['codex 多一项', codex, [...vendorSigned[codex], microphone]],
+  ['没有权限的程序多一项', observer, jit],
+] as const) {
+  test('签后读回的权限不对就停，不提交公证：' + fault, async t => {
+    const { root, config, deps, calls, entitlements } = await engines(await apple(t));
+    const run: Runner = (file, args) => {
+      const result = deps.run(file, args);
+      if (args.includes('--sign') && args.at(-1) === path.join(root, name)) entitlements.set(name, granted([...keys]));
+      return result;
+    };
+    await assert.rejects(mac(config, { ...deps, run }), new RegExp('Wrong entitlements after signing: ' + name));
+    assert.deepEqual(calls, []);
+  });
 }
 
 test('构建副本仅接受与 LFS 指针匹配的真实扩展且保持原指针', async t => {
@@ -139,6 +231,9 @@ test('Mac 嵌套签名、票据和签后摘要经 verifyRelease 往返，脚本�
   assert.equal(hash, await digest(file));
   const policy: Policy = await json(file);
   assert.deepEqual(calls, ['submit', 'log']);
+  assert.deepEqual((await readdir(config.out)).sort(), ['host', 'host.zip', 'host.zip.sha256', 'jit.plist', 'node.plist', 'notary-log.json',
+    'notary-submission.json', 'notary-submission.json.sha256', 'releasePolicy.json', 'releasePolicy.json.sha256']);
+  assert.deepEqual(Object.keys(policy), [...Object.keys(base), 'payloadSha256', 'signers', 'ticket', 'desktop']);
   assert.deepEqual(await json(path.join(config.out, 'notary-submission.json')), { id: 'apple-id', status: 'Accepted' });
   const bundle = 'resources/credential-runtime/E.app', framework = bundle + '/Contents/Frameworks/F.framework';
   assert.deepEqual(signed, ['bin/node', framework + '/Versions/A/F', bundle + '/Contents/MacOS/E',
@@ -166,6 +261,189 @@ for (const fault of ['identity', 'slice', 'unsigned digest', 'missing run']) {
     await assert.rejects(readFile(path.join(config.out, 'releasePolicy.json')), { code: 'ENOENT' });
   });
 }
+
+async function hostOnly(t: TestContext, fault = '') {
+  const signing = await apple(t, fault);
+  await bundleable(signing.config);
+  const { desktop, ...config } = signing.config;
+  return { ...signing, config, desktop };
+}
+
+function watchKeys(t: TestContext) {
+  const keys: KeyObject[] = [], output: string[] = [];
+  const generate = crypto.generateKeyPairSync as (type: string) => { publicKey: KeyObject; privateKey: KeyObject };
+  const mocked = t.mock.method(crypto, 'generateKeyPairSync', ((type: string) => {
+    const pair = generate(type);
+    keys.push(pair.privateKey);
+    return pair;
+  }) as unknown as typeof crypto.generateKeyPairSync);
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  for (const method of ['log', 'info', 'warn', 'error'] as const)
+    t.mock.method(console, method, (...args: unknown[]) => { output.push(args.map(String).join(' ')); });
+  for (const stream of [process.stdout, process.stderr]) {
+    const write = stream.write.bind(stream) as (...args: unknown[]) => boolean;
+    t.mock.method(stream, 'write', ((...args: unknown[]) => { output.push(Buffer.from(args[0] as string).toString('latin1')); return write(...args); }) as typeof stream.write);
+  }
+  async function assertSecret(out: string, ...texts: string[]) {
+    assert.equal(keys.length, 1);
+    const der = keys[0].export({ type: 'pkcs8', format: 'der' }), seed = der.subarray(-32);
+    const needles = ['PRIVATE KEY', ...[der, seed].flatMap(b => [b, ...(['hex', 'base64', 'base64url'] as const).map(e => b.toString(e))])];
+    const kept: [string, Buffer][] = [['log', Buffer.from([...output, ...texts].join('\n'))]];
+    for (const item of await readdir(out, { recursive: true, withFileTypes: true }))
+      if (item.isFile()) kept.push([item.name, readFileSync(path.join(item.parentPath, item.name))]);
+    for (const [name, bytes] of kept) for (const needle of needles) assert(!bytes.includes(needle), 'Private key kept in ' + name);
+  }
+  return { keys, assertSecret };
+}
+
+function preflight(out: string, commit = base.commit) {
+  const script = fileURLToPath(new URL('../../apps/desktop/scripts/check-managed-host.mts', import.meta.url));
+  return spawnSync(process.execPath, ['--import', 'tsx', script, '--host', path.join(out, 'host'), '--key', path.join(out, 'acceptance-only.pem'),
+    '--commit', commit, '--platform', 'darwin', '--arch', base.arch, '--version', base.version, '--region', base.region], { encoding: 'utf8' });
+}
+
+test('没有 Desktop 时先签好 Host，打包端的现有预检直接通过，一次性私钥不留下', async t => {
+  const { config, deps, calls, root } = await hostOnly(t);
+  const { assertSecret } = watchKeys(t);
+  const hash = await mac(config, deps);
+  assert.deepEqual(calls, ['submit', 'log']);
+  const pinnedFiles = ['acceptance-only.json', 'acceptance-only.pem', 'host.sig', 'host.zip', 'notary-log.json', 'notary-submission.json'];
+  assert.deepEqual((await readdir(config.out)).sort(), ['host', 'jit.plist', 'node.plist', ...pinnedFiles.flatMap(name => [name, name + '.sha256'])].sort());
+  for (const name of pinnedFiles)
+    assert.equal(await readFile(path.join(config.out, name + '.sha256'), 'utf8'), await digest(path.join(config.out, name)) + '  ' + name + '\n');
+  const receipt = path.join(config.out, 'acceptance-only.json');
+  assert.equal(hash, await digest(receipt));
+  const inventorySha256 = await digest(path.join(root, 'SHA256SUMS.json'));
+  assert.notEqual(inventorySha256, config.inventorySha256);
+  assert.deepEqual(await json(receipt), {
+    purpose: 'isolated-acceptance-only', notice: '只供隔离验收，不得用于正式发布', releaseAuthorized: false, ...base,
+    platform: 'darwin', modules: process.versions.modules, inventorySha256, payloadSha256: (await inventory(root)).digest,
+    signatureSha256: await digest(path.join(config.out, 'host.sig')), publicKeySha256: await digest(path.join(config.out, 'acceptance-only.pem')),
+  });
+  assert.equal((await stat(path.join(config.out, 'host.sig'))).size, 64);
+  await verified(root, base, 'darwin');
+  const checked = preflight(config.out);
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.deepEqual(JSON.parse(checked.stdout), { platform: 'darwin', arch: base.arch, version: base.version, region: base.region,
+    sha256: inventorySha256, commit: base.commit, modules: process.versions.modules, packagedLayout: false, releaseAuthorized: false });
+  assert.notEqual(preflight(config.out, 'a'.repeat(40)).status, 0);
+  await assertSecret(config.out, checked.stdout, checked.stderr);
+});
+
+test('内嵌打包完成后单独生成合格证，不重签 Host，内嵌了别的 Host 时拒绝', async t => {
+  const { config, deps, desktop, root, signed, calls } = await hostOnly(t);
+  await mac(config, deps);
+  const before = (await inventory(root)).digest, signatures = signed.length;
+  const embedded = path.join(desktop.app, 'Contents/Resources/cindy-host');
+  cpSync(root, embedded, { recursive: true });
+  await put(desktop.app, 'Contents/Resources/cindy-source.json', JSON.stringify({ sourceCommit: base.commit }));
+  const linked = path.join(path.dirname(config.out), 'linked');
+  await symlink(path.dirname(desktop.app), linked);
+  const run: Runner = (file, given) => {
+    const args = given.map(value => value.replace(linked, path.dirname(desktop.app))), name = args.at(-1)!;
+    if (args.includes('-d') && name.startsWith(desktop.app) && !name.endsWith(desktop.main)) return deps.run(file, args).replace(desktop.identifier, 'org.test');
+    return deps.run(file, args);
+  };
+  const dir = path.dirname(config.out), qa = { directory: '/qa/release', app: '/qa/Cindy.app' };
+  const input = { release: { ...base }, team, signed: config.out, out: path.join(dir, 'policy'), qa,
+    receiptSha256: await digest(path.join(config.out, 'acceptance-only.json')),
+    desktop: { ...desktop, sha256: (await inventory(desktop.app)).digest } };
+  const hash = await macPolicy(input, run);
+  const file = path.join(input.out, 'releasePolicy.json');
+  assert.equal(hash, await digest(file));
+  assert.deepEqual((await readdir(input.out)).sort(), ['acceptance-only.json', 'releasePolicy.json', 'releasePolicy.json.sha256']);
+  assert.equal(await digest(path.join(input.out, 'acceptance-only.json')), input.receiptSha256);
+  assert.equal(signed.length, signatures);
+  assert.deepEqual(calls, ['submit', 'log']);
+  assert.equal((await inventory(root)).digest, before);
+  const policy: Policy = await json(file);
+  assert.equal(policy.payloadSha256, before);
+  assert.deepEqual([policy.ticket!.log, policy.ticket!.submission, policy.desktop!.app],
+    ['/qa/release/notary-log.json', '/qa/release/host.zip', '/qa/Cindy.app']);
+  policy.ticket!.log = path.join(config.out, 'notary-log.json');
+  policy.ticket!.submission = path.join(config.out, 'host.zip');
+  policy.desktop!.app = desktop.app;
+  await verifyRelease(root, policy, run);
+  const retry = { ...input, out: path.join(dir, 'rejected') };
+  await put(root, 'cindy-host', 'another build');
+  await writeChecksums(root);
+  await assert.rejects(macPolicy(retry, run), /Artifact SHA-256 mismatch/);
+  await put(root, 'cindy-host', 'launcher');
+  await writeChecksums(root);
+  await chmod(path.join(root, 'bin/node'), 0o644);
+  await assert.rejects(macPolicy(retry, run), /Host changed after signing/);
+  await chmod(path.join(root, 'bin/node'), 0o755);
+  await assert.rejects(macPolicy({ ...retry, receiptSha256: 'a'.repeat(64) }, run), /Artifact SHA-256 mismatch/);
+  await macPolicy({ ...input, out: path.join(dir, 'restored'), desktop: { ...input.desktop, app: path.join(linked, path.basename(desktop.app)) } }, run);
+  const damaged: [RegExp, () => Promise<unknown>][] = [
+    [/Invalid managed Host release/, () => put(embedded, 'SHA256SUMS.json', '{}')],
+    [/Invalid managed Host release/, () => put(embedded, 'bin/host.mjs', 'changed')],
+    [/Invalid managed Host release/, () => put(embedded, 'bin/extra.mjs', 'extra')],
+    [/Invalid managed Host release/, () => rm(path.join(embedded, 'bin/host.mjs'))],
+    [/Embedded Host differs/, () => chmod(path.join(embedded, 'cindy-host'), 0o755)],
+    [/Embedded Host differs/, () => chmod(path.join(embedded, 'bin'), 0o700)],
+    [/Embedded Host differs/, () => mkdir(path.join(embedded, 'bin/empty'))],
+    [/Invalid managed Host release/, () => put(desktop.app, 'Contents/Resources/cindy-source.json', JSON.stringify({ sourceCommit: 'a'.repeat(40) }))],
+  ];
+  for (const [reason, damage] of damaged) {
+    await damage();
+    retry.desktop = { ...desktop, sha256: (await inventory(desktop.app)).digest };
+    await assert.rejects(macPolicy(retry, run), reason, String(damage));
+    await rm(embedded, { recursive: true });
+    cpSync(root, embedded, { recursive: true });
+  }
+  await assert.rejects(readdir(retry.out), { code: 'ENOENT' });
+});
+
+test('打包端不会接受的 Host 在签名和公证前就拒绝', async t => {
+  for (const [name, content] of [[observer, macho], ['release.json', { modules: '1' }]] as const) {
+    const { config, deps, signed, calls } = await hostOnly(t);
+    const file = path.join(config.root, name);
+    await writeFile(file, Buffer.isBuffer(content) ? content : JSON.stringify({ ...await json(file), ...content }));
+    await reseal(config);
+    await assert.rejects(mac(config, deps), /Invalid managed Host release/);
+    assert.deepEqual([signed, calls], [[], []]);
+  }
+  const { config, deps, signed } = await hostOnly(t);
+  for (const extra of [{ qa: { directory: '/qa', app: '/qa/Cindy.app' } }, { desktop: undefined }, { dekstop: {} }])
+    await assert.rejects(mac({ ...config, ...extra }, deps), /accepts no other fields/);
+  assert.deepEqual(signed, []);
+});
+
+test('没有 Desktop 时签名身份、公证切片或最后复核不通过都不给出交付单', async t => {
+  for (const [fault, reason] of [['identity', /Unexpected Apple identity/], ['slice', /Missing Host ticket slice/]] as const) {
+    const { config, deps } = await hostOnly(t, fault);
+    await assert.rejects(mac(config, deps), reason);
+    const names = await readdir(config.out);
+    assert(!names.includes('host.sig') && !names.includes('acceptance-only.json'), fault);
+  }
+  for (const [resealed, reason] of [[false, /Invalid managed Host release/], [true, /Host changed after verification/]] as const) {
+    const { config, deps, root } = await hostOnly(t);
+    const run: Runner = (file, args) => {
+      if (file.endsWith('/lipo')) {
+        const manifest = path.join(root, 'SHA256SUMS.json'), changed = 'changed after inventory';
+        writeFileSync(path.join(root, 'cindy-host'), changed);
+        const sums = { ...JSON.parse(readFileSync(manifest, 'utf8')), 'cindy-host': createHash('sha256').update(changed).digest('hex') };
+        if (resealed) writeFileSync(manifest, JSON.stringify(sums, null, 2) + '\n');
+      }
+      return deps.run(file, args);
+    };
+    await assert.rejects(mac(config, { ...deps, run }), reason);
+    const names = await readdir(config.out);
+    assert(!names.includes('host.sig') && !names.includes('acceptance-only.pem') && !names.includes('acceptance-only.json'));
+  }
+  const { config, deps } = await hostOnly(t);
+  const { assertSecret } = watchKeys(t);
+  const run: Runner = (file, args) => {
+    if (file.endsWith('/lipo')) writeFileSync(path.join(config.out, 'acceptance-only.pem'), 'occupied');
+    return deps.run(file, args);
+  };
+  const failure = await mac(config, { ...deps, run }).then(() => assert.fail('replaced an existing key'), (error: Error) => error);
+  assert.match(failure.message, /EEXIST/);
+  await assert.rejects(readFile(path.join(config.out, 'acceptance-only.json')), { code: 'ENOENT' });
+  await assertSecret(config.out, String(failure.stack), JSON.stringify(failure));
+});
 
 async function windows(t: TestContext) {
   const config = await build(t, true);

@@ -44,7 +44,7 @@ async function findLegacyChats(channel: ImChatSettingsChannel, botId: string): P
 }
 
 export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId: string): Promise<void> {
-  if (!IM_CHAT_LEGACY_MEMBER_CHANNELS.includes(channel) || !botId) return Promise.resolve();
+  if (!IM_CHAT_LEGACY_MEMBER_CHANNELS.includes(channel) || !botId || botId.startsWith('companion.')) return Promise.resolve();
   const key = `${channel}\n${botId}`;
   const inflight = seeding.get(key);
   if (inflight) return inflight;
@@ -65,15 +65,31 @@ export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId:
   return run;
 }
 
-export function imCompanionChatSettingsBotId(channel: ImChatSettingsChannel, botId: string, rootPath?: string): string {
-  if (!botId) return botId;
-  const companionId = readPersonalChannelChoice(channel, rootPath).companionBotId;
-  if (!companionId) return botId;
+export function imCompanionSettingsKey(botId: string, companionId: string | null | undefined): string {
+  if (!botId || !companionId) return botId;
   return 'companion.' + createHash('sha256').update(JSON.stringify([botId, companionId])).digest('hex');
 }
 
-export function imChatMemberSettingsBotId(channel: ImChatSettingsChannel, botId: string, rootPath?: string): string {
-  return channel === 'telegram' || channel === 'dingtalk' ? botId : imCompanionChatSettingsBotId(channel, botId, rootPath);
+export function imCompanionChatSettingsBotId(
+  channel: ImChatSettingsChannel,
+  botId: string,
+  rootPath?: string,
+  explicitCompanionId?: string | null,
+): string {
+  if (!botId) return botId;
+  if (explicitCompanionId !== undefined) return imCompanionSettingsKey(botId, explicitCompanionId);
+  if (channel === 'imessage') return botId;
+  const companionId = readPersonalChannelChoice(channel, rootPath).companionBotId;
+  return imCompanionSettingsKey(botId, companionId);
+}
+
+export function imChatMemberSettingsBotId(
+  channel: ImChatSettingsChannel,
+  botId: string,
+  rootPath?: string,
+  explicitCompanionId?: string | null,
+): string {
+  return imCompanionChatSettingsBotId(channel, botId, rootPath, explicitCompanionId);
 }
 
 export interface PersonalGuestGate {
@@ -81,15 +97,39 @@ export interface PersonalGuestGate {
   ownerSpoke(event: IMMessageEvent): Promise<void>;
 }
 
-export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNotice: () => string): PersonalGuestGate {
+export interface PersonalGuestGateOptions {
+  companionBotId?: string | ((chatId?: string) => string | null);
+  fallbackAllowed?: (botContextId: string, chatId: string) => boolean;
+}
+
+export function createPersonalGuestGate(
+  channel: ImChatSettingsChannel,
+  pausedNotice: () => string,
+  options?: PersonalGuestGateOptions,
+): PersonalGuestGate {
+  const settingsBotIdFor = (contextId: string, chatId: string): string => {
+    if (options?.companionBotId !== undefined) {
+      const resolved = typeof options.companionBotId === 'function'
+        ? options.companionBotId(chatId)
+        : options.companionBotId;
+      return imCompanionSettingsKey(contextId, resolved);
+    }
+    return imChatMemberSettingsBotId(channel, contextId);
+  };
   return {
     async admit(event, notify) {
-      const botId = imChatMemberSettingsBotId(channel, event.contextId);
       const chatId = imChatIdOfLane(channel, event.senderId);
-      if (!chatId || !botId) return false;
+      if (!chatId) return channel === 'imessage';
+      const botId = settingsBotIdFor(event.contextId, chatId);
+      if (!botId) return false;
       await ensureImChatMembersSeeded(channel, botId);
-      if (!imChatMembersAllowed(channel, botId, chatId)) return false;
       const settings = readImChatSettings(channel, botId, chatId);
+      const allowed = typeof settings?.members === 'boolean'
+        ? settings.members
+        : options?.fallbackAllowed
+          ? options.fallbackAllowed(event.contextId, chatId)
+          : imChatMembersAllowed(channel, botId, chatId);
+      if (!allowed) return false;
       if (settings?.membersPaused) return false;
       const limit = settings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
       if (limit === IM_CHAT_MEMBER_UNLIMITED) return true;
@@ -112,9 +152,10 @@ export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNo
       return true;
     },
     async ownerSpoke(event) {
-      const botId = imChatMemberSettingsBotId(channel, event.contextId);
       const chatId = imChatIdOfLane(channel, event.senderId);
-      if (!chatId || !botId) return;
+      if (!chatId) return;
+      const botId = settingsBotIdFor(event.contextId, chatId);
+      if (!botId) return;
       await ensureImChatMembersSeeded(channel, botId);
       streaks.delete(streakKey(channel, botId, chatId));
       if (!readImChatSettings(channel, botId, chatId)?.membersPaused) return;

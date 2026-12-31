@@ -276,6 +276,29 @@ it('navigates directly from a joined task without opening a new link', async () 
   expect(select).toHaveBeenCalledWith('joined-1');
   expect(state.openLink).not.toHaveBeenCalled();
 });
+it.each(['another', 'joined-1'])('asks for one early retry only when the user clicks a joined task (active=%s)', async active => {
+  vi.useFakeTimers();
+  render(<SharedTasksSection activeSessionId={active} onSelect={vi.fn()} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  fireEvent(window, new Event('focus'));
+  await act(async () => {});
+  const retries = () => state.account.mock.calls.filter(([command]) => command.action === 'retry');
+  expect(retries()).toEqual([]);
+  state.account.mockRejectedValueOnce(new Error('offline'));
+  fireEvent.click(screen.getByRole('button', { name: /Joined task/ }));
+  await act(async () => {});
+  expect(retries()).toEqual([[{ action: 'retry', sharedTaskId: 'share-1' }]]);
+});
+it('does not send an early retry to a separate host process that has no guest transport', async () => {
+  Object.assign(window.electronAPI, { hostClientMode: true });
+  const select = vi.fn();
+  render(<SharedTasksSection activeSessionId="another" onSelect={select} />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: /Joined task/ }));
+  await act(async () => {});
+  expect(select).toHaveBeenCalledWith('joined-1');
+  expect(state.account.mock.calls.filter(([command]) => command.action === 'retry')).toEqual([]);
+});
 it('shows the owned group alone for a host, with local task navigation', async () => {
   state.sessions=[]; state.account.mockResolvedValue([{ sharedTaskId: 'owned-1', sessionId: 'host-task', local: true, title: 'Hosted task' }]);
   const select=vi.fn(); render(<SharedTasksSection onSelect={select} />);
@@ -432,6 +455,63 @@ it.each(['DEVICE_LINK_REMOTE_DISABLED', 'LINK_NOT_OPEN'])('cools down owner peer
     });
     expect(disabledCalls()).toBe(2);
     expect(screen.getByText(disabledItem.title)).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('backs off an unlisted offline owner host and reads it on the first online presence', async () => {
+  vi.useFakeTimers();
+  try {
+    let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+    Object.assign(window.electronAPI.deviceLink, {
+      onPresenceChanged: (listener: typeof presenceListener) => {
+        presenceListener = listener;
+        return () => { presenceListener = undefined; };
+      },
+    });
+    const item = { sharedTaskId: 'offline-share', sessionId: 'offline-task', ownerAccountId: 'guest', hostDeviceId: 'offline-owner-host', local: false, title: 'Offline host share' };
+    state.sessions = [];
+    state.account.mockResolvedValue([item]);
+    state.invoke.mockRejectedValue(new Error('[DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE'));
+    render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(state.invoke).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+    expect(state.invoke).toHaveBeenCalledTimes(4);
+
+    state.invoke.mockResolvedValue({ id: item.sessionId, source: 'desktop' });
+    await act(async () => { presenceListener?.({ deviceId: item.hostDeviceId, online: true, remoteControlEnabled: true }); });
+    expect(state.invoke).toHaveBeenCalledTimes(5);
+    expect(screen.getByText(item.title)).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('ignores an owner host offline failure that settles after an online presence', async () => {
+  vi.useFakeTimers();
+  try {
+    let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+    Object.assign(window.electronAPI.deviceLink, {
+      onPresenceChanged: (listener: typeof presenceListener) => {
+        presenceListener = listener;
+        return () => { presenceListener = undefined; };
+      },
+    });
+    const item = { sharedTaskId: 'late-share', sessionId: 'late-task', ownerAccountId: 'guest', hostDeviceId: 'late-owner-host', local: false, title: 'Late host share' };
+    state.sessions = [];
+    state.account.mockResolvedValue([item]);
+    let failPending!: (error: Error) => void;
+    state.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
+    state.invoke.mockResolvedValue({ id: item.sessionId, source: 'desktop' });
+    render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { presenceListener?.({ deviceId: item.hostDeviceId, online: true, remoteControlEnabled: true }); });
+    await act(async () => { failPending(new Error('[DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE')); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(state.invoke).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(item.title)).toBeTruthy();
   } finally {
     vi.useRealTimers();
   }

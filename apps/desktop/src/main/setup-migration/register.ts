@@ -348,7 +348,7 @@ async function collectSetupSecrets(request: SetupTransferSecretsRequest): Promis
   if (request.mcpServers.length > 0) {
     const wanted = new Set(request.mcpServers);
     for (const server of await listCustomMcpServers()) {
-      if (!wanted.has(server.id)) continue;
+      if (!wanted.has(server.id) || server.headersUnreadable) continue;
       bundle.mcpServers.push({
         id: server.id,
         url: server.url,
@@ -835,10 +835,12 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           enabled: skill.cindyEnabled !== false,
         })),
       readMcpServers: async () =>
-        (await listCustomMcpServers()).map((server) => ({
-          ...server,
-          hasToken: readCustomMcpToken(server.id) !== null,
-        })),
+        (await listCustomMcpServers())
+          .filter((server) => !server.headersUnreadable)
+          .map((server) => ({
+            ...server,
+            hasToken: readCustomMcpToken(server.id) !== null,
+          })),
       readProviders: async () =>
         (await listCustomProviders()).map((config) => ({ ...config }) as SourceProviderFact),
       isUserProvider,

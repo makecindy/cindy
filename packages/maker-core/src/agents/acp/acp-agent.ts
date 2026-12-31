@@ -705,6 +705,7 @@ export class AcpAgent extends BaseAgent {
           ...(initialMcpProviderFingerprints ? { initialMcpProviderFingerprints } : {}),
           ...(resolveMcpServers ? { resolveMcpServers } : {}),
           ...(application ? { hostToolsOnly: application } : {}),
+          ...(!application && !reviewMode && !hosted && opts.sessionId ? { runtimeRefresh: true } : {}),
           requiredMcpServers: [...(application ? [application.mcpName] : hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
           isOrcaWorker: () => isOrcaWorkerVendorOptions(liveVendorOptions),
           getOrcaRole: reviewMode || application ? undefined : () => liveVendorOptions.orcaRole,

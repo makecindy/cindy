@@ -1722,6 +1722,14 @@ impl Connection {
         self.send_streams.iter().any(|(&id, stream)| stream.has_data() && !self.peer_allows(id, stream))
     }
 
+    fn needs_window_probe(&self) -> bool {
+        self.send_streams.iter().any(|(&id, stream)| {
+            stream.has_data()
+                && !self.peer_allows(id, stream)
+                && if id == DEFAULT_STREAM { self.in_flight == 0 } else { stream.outstanding == 0 }
+        })
+    }
+
     fn has_runnable_payload(&self) -> bool {
         self.pick_stream(|stream| !stream.pending.is_empty()).is_some()
     }
@@ -1863,7 +1871,7 @@ impl Connection {
                 self.congestion.on_timeout(now_us, self.consecutive_timeouts, self.long_outage(now_us));
             }
         }
-        if self.window_blocked() && self.in_flight == 0 {
+        if self.needs_window_probe() {
             match self.probe_at {
                 None => self.probe_at = Some(now_us + self.probe_interval_us),
                 Some(at) if at <= now_us => {
@@ -1874,6 +1882,18 @@ impl Connection {
                 }
                 Some(_) => {}
             }
+        } else {
+            self.probe_at = None;
+            self.probe_interval_us = self.config.probe_initial_us;
+        }
+    }
+
+    fn sync_probe_timer(&mut self, now_us: u64) {
+        if !self.needs_window_probe() {
+            self.probe_at = None;
+            self.probe_interval_us = self.config.probe_initial_us;
+        } else if self.probe_at.is_none() {
+            self.probe_at = Some(now_us + self.probe_interval_us);
         }
     }
 
@@ -1889,7 +1909,7 @@ impl Connection {
         if let Some(at) = self.loss_deadline() {
             consider(at);
         }
-        if self.window_blocked() && self.in_flight == 0 {
+        if self.needs_window_probe() {
             consider(self.probe_at.unwrap_or(self.last_heard));
         }
         if self.within_flight_limits() {
@@ -2115,12 +2135,16 @@ impl Connection {
         if self.dead {
             return None;
         }
-        if self.loss_deadline().is_some_and(|at| at <= now_us) || self.timeout_deadline().is_some_and(|at| at <= now_us) {
+        if self.loss_deadline().is_some_and(|at| at <= now_us)
+            || self.timeout_deadline().is_some_and(|at| at <= now_us)
+            || (self.needs_window_probe() && self.probe_at.is_some_and(|at| at <= now_us))
+        {
             self.tick(now_us);
             if self.dead {
                 return None;
             }
         }
+        self.sync_probe_timer(now_us);
         self.update_mixed_traffic(now_us);
         if !self.has_data_to_send() {
             self.congestion.stop_pacing_catch_up();

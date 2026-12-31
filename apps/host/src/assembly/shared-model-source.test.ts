@@ -46,6 +46,7 @@ function setup(t: TestContext) {
   const holds = new Set<() => void>();
   const link = {
     shareRevocation: createHostShareRevocation({
+      settingsReadable: () => true,
       readDisabledControlDeviceIds: () => state.disabled,
       remoteControlAccessGeneration: () => state.generation,
       deviceAccessGeneration: () => 0,

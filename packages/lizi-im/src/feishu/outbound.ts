@@ -324,6 +324,10 @@ print STDOUT '1';
 `;
 
 const out_SLOT = Symbol('feishu.out');
+interface CardOwner {
+  account: string | null;
+  retired: boolean;
+}
 function createOutState() {
   return {
     client: null as Lark.Client | null,
@@ -339,8 +343,8 @@ function createOutState() {
     deferredOpenerConsumes: [] as DeferredOpenerConsume[],
     evictedOpeners: [] as string[],
     openThreadByTrigger: new Map< string, { ts: number; promise: Promise<OpenThreadOutcome> } >(),
-    questionRespondents: new Map<string, { respondent: string; closed: boolean }>(),
-    cardLanes: new Map<string, { ts: number; lane: string }>(),
+    questionRespondents: new Map<string, CardOwner & { respondent: string; closed: boolean }>(),
+    cardLanes: new Map<string, CardOwner & { ts: number; lane: string }>(),
   };
 }
 const S = () => scopeSlot(out_SLOT, createOutState);
@@ -350,9 +354,25 @@ function sameBoundAccount(next: BotCredentials): boolean {
   return bound !== null && bound.appId === next.appId && bound.service === next.service;
 }
 
+function accountKey(creds: BotCredentials | null): string | null {
+  return creds ? `${creds.service}:${creds.appId}` : null;
+}
+
+function belongsToLiveAccount(card: CardOwner): boolean {
+  return !card.retired && card.account === accountKey(S().creds);
+}
+
+function retireCards(keepAccount?: string | null): void {
+  for (const card of [...S().cardLanes.values(), ...S().questionRespondents.values()]) {
+    if (card.account !== keepAccount) card.retired = true;
+  }
+}
+
+export function retireOtherAccountCards(): void {
+  retireCards(accountKey(S().lastBoundCreds));
+}
+
 function clearAccountScopedOutboundState(): void {
-  S().cardLanes.clear();
-  S().questionRespondents.clear();
   S().laneAnchors.clear();
   S().roundAnchors.clear();
   S().patchableOpeners.clear();
@@ -365,6 +385,7 @@ function clearAccountScopedOutboundState(): void {
 export function forgetBoundAccount(): void {
   clearAccountScopedOutboundState();
   S().lastBoundCreds = null;
+  retireCards();
 }
 
 export function getAccountEpoch(): number {
@@ -399,11 +420,10 @@ export function bindClient(c: BotCredentials): void {
   if (scope.scheduledTopicUpgrade) initializeTopicRoots();
 }
 
-export function unbindClient(): void {
+export function unbindClient(opts: { keepQuestions?: boolean } = {}): void {
   S().client = null;
   S().creds = null;
-  S().cardLanes.clear();
-  S().questionRespondents.clear();
+  if (!opts.keepQuestions) S().questionRespondents.clear();
 }
 
 interface LaneAnchorState {
@@ -1092,6 +1112,11 @@ export function getBoundCreds(): BotCredentials | null {
   return S().creds;
 }
 
+export function getBoundQuestionAccountKey(): string | undefined {
+  const { client, creds } = S();
+  return client && creds?.appId ? accountKey(creds) ?? undefined : undefined;
+}
+
 interface PinnedAccount {
   client: Lark.Client;
   epoch: number;
@@ -1415,12 +1440,12 @@ function pruneCardLanes(): void {
 }
 
 export function registerQuestion(messageId: string, respondent: string): void {
-  S().questionRespondents.set(messageId, { respondent, closed: false });
+  S().questionRespondents.set(messageId, { respondent, closed: false, account: accountKey(S().lastBoundCreds), retired: false });
   while (S().questionRespondents.size > 512) S().questionRespondents.delete(S().questionRespondents.keys().next().value!);
 }
 export function canAnswerQuestion(messageId: string, respondent: string): boolean {
   const row = S().questionRespondents.get(messageId);
-  return !!row && row.respondent === respondent && !row.closed;
+  return !!row && belongsToLiveAccount(row) && row.respondent === respondent && !row.closed;
 }
 export function closeQuestion(messageId: string): void {
   const row = S().questionRespondents.get(messageId);
@@ -1428,14 +1453,20 @@ export function closeQuestion(messageId: string): void {
 }
 export function registerCardLane(userId: string, messageId: string): void {
   if (!decodeLaneUserId(userId) && !directRootPattern.test(userId)) return;
-  S().cardLanes.set(messageId, { ts: Date.now(), lane: userId });
+  S().cardLanes.set(messageId, { ts: Date.now(), lane: userId, account: accountKey(S().lastBoundCreds), retired: false });
   pruneCardLanes();
+}
+
+export function isRetiredCardLane(messageId: string): boolean {
+  pruneCardLanes();
+  const entry = S().cardLanes.get(messageId);
+  return !!entry && !belongsToLiveAccount(entry);
 }
 
 export function resolveCardLane(messageId: string, chatId: string): string | null {
   pruneCardLanes();
   const entry = S().cardLanes.get(messageId);
-  if (!entry) return null;
+  if (!entry || !belongsToLiveAccount(entry)) return null;
   const root = directRootPattern.exec(entry.lane);
   if (root) return root[2] === chatId ? entry.lane : null;
   const lane = decodeLaneUserId(entry.lane);
@@ -1491,7 +1522,8 @@ export async function sendInteractive(
   const assertCurrent = () => {
     if (ownerGuard.firstAllowed() !== owner) throw new Error('[feishu/outbound] owner changed — send aborted');
   };
-  if (opts?.deliverToOwnerDm && decodeLaneUserId(userId) && owner) {
+  if (opts?.deliverToOwnerDm && decodeLaneUserId(userId)) {
+    if (!owner) throw new Error('[feishu/outbound] owner DM delivery requires a bound owner');
     const dmSpec: InteractiveCardSpec = opts.ownerDmNote
       ? { ...spec, body: `${opts.ownerDmNote}\n\n${spec.body}` }
       : spec;
@@ -1802,11 +1834,14 @@ export async function sendFile(
   userId: string,
   absPath: string,
   displayName?: string,
-  opts?: { threadTs?: string; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void },
+  opts?: {
+    threadTs?: string; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void;
+    expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint };
+  },
 ): Promise<FeishuSendFileResult> {
   try {
     const send = (target: SendTarget) =>
-      sendFileToTarget(target, absPath, displayName, opts?.asDocument === true, opts?.assertCurrent);
+      sendFileToTarget(target, absPath, displayName, opts?.asDocument === true, opts?.assertCurrent, opts?.expectedFileIdentity);
     const replyToMessageId = opts?.replyToMessageId;
     if (replyToMessageId) {
       return await runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () =>
@@ -2409,6 +2444,7 @@ async function sendFileToTarget(
   displayName?: string,
   asDocument = false,
   assertCurrent?: () => void,
+  expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint },
 ): Promise<FeishuSendFileResult> {
   const c = ensureClient();
 
@@ -2423,6 +2459,8 @@ async function sendFileToTarget(
     const stat = await handle.stat({ bigint: true });
     const identity = { dev: String(stat.dev), ino: String(stat.ino) };
     const realPath = await attestedRealPath(handle.fd, identity);
+    if (expectedFileIdentity && (stat.dev !== expectedFileIdentity.dev || stat.ino !== expectedFileIdentity.ino ||
+        fs.realpathSync(absPath) !== expectedFileIdentity.realPath)) return { ok: false, reason: 'FILE_ACCESS_DENIED' };
     assertCurrent?.();
     ensureClient();
     let bytes: Buffer | undefined;
