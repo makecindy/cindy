@@ -489,7 +489,7 @@ describe("formatConversationShareMarkdown", () => {
 
   it("allowlists only portable http(s) images across inline, reference-style, and HTML img tags", () => {
     const body = [
-      "Inline managed: ![diagram](cindy-media://blobs/diag-1.png) and ![](xdt-image://frame-2.png)",
+      "Inline managed: ![diagram](cindy-media://blobs/diag-1.png) and ![](xdt-image://cache/frame-2.png)",
       "Inline relative: ![rel](assets/chart.png) and ![proto](//cdn.example.com/a.png)",
       "Inline creds: ![creds](https://user:pass@example.com/a.png)",
       "Inline public: ![ok](https://example.com/ok.png)",
@@ -497,7 +497,7 @@ describe("formatConversationShareMarkdown", () => {
       "Ref signed: ![ref-sig][r2]",
       "Ref public: ![ref-pub][r3]",
       'HTML managed: <img src="cindy-media://blobs/h1.png" alt="HtmlDiag" />',
-      "<img src='xdt-image://h2.png'>",
+      "<img src='xdt-image://cache/h2.png'>",
       '<img src="https://cdn.example.com/h3.png?X-Amz-Signature=placeholder-sig" alt="HtmlSigned">',
       '<img src="https://example.com/h-ok.png" alt="HtmlOk">',
       "Inline code: `![keep](cindy-media://blobs/in-inline-code.png)` `<img src=\"xdt-image://in-inline-code.png\">`",
@@ -1294,5 +1294,116 @@ describe("formatConversationShareMarkdown", () => {
     expect(markdown).not.toContain("in-title.png");
     expect(markdown).not.toContain("survive-label.png");
     expect(markdown).toContain("https://example.com/ok.png");
+  });
+
+  it("never leaks URL credentials or hostnames into fallback image labels across inline, reference, and HTML images", () => {
+    const body = [
+      "Inline empty: ![](https://alice:demo-pass@images.example.com)",
+      "Inline root: ![](https://alice:demo-pass@images.example.com/)",
+      "Inline file: ![](https://alice:demo-pass@images.example.com/dir/chart.png?token=demo-tok#sec)",
+      "Ref empty: ![][c1]",
+      "Ref root: ![][c2]",
+      "Ref file: ![][c3]",
+      'Html empty: <img src="https://carol:demo-pw4@img.example.com">',
+      'Html root: <img src="https://carol:demo-pw5@img.example.com/">',
+      'Html file: <img src="https://carol:demo-pw6@img.example.com/a/banner.png?token=demo-tok">',
+      "Proto root: ![](//dave:demo-pw7@cdn.example.com/)",
+      "Proto file: ![](//dave:demo-pw8@cdn.example.com/pic.png)",
+      "Ftp root: ![](ftp://erin:demo-pw9@ftp.example.com/)",
+      "Ftp file: ![](ftp://erin:demo-pw10@ftp.example.com/files/logo.png)",
+      "Managed host-only: ![](xdt-image://frank:demo-pw11@frame.png)",
+      "Opaque: ![](mailto:grace@example.com)",
+      "Malformed: ![](https://heidi:demo-pw12@[bad-host)",
+      "Local unix: ![](/private/folder/local-shot.png)",
+      "Local win: ![](C:\\Users\\demo\\win-shot.png)",
+      "Local rel: ![](assets/normal.png)",
+      "",
+      "[c1]: https://bob:demo-pw1@files.example.com",
+      "[c2]: https://bob:demo-pw2@files.example.com/",
+      "[c3]: https://bob:demo-pw3@files.example.com/sub/shot.png?sig=demo-sig",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "cred-fallback", kind: "assistant", body }],
+      { title: "CredFallback", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Inline empty: [image]");
+    expect(markdown).toContain("Inline root: [image]");
+    expect(markdown).toContain("Inline file: [chart.png]");
+    expect(markdown).toContain("Ref empty: [image]");
+    expect(markdown).toContain("Ref root: [image]");
+    expect(markdown).toContain("Ref file: [shot.png]");
+    expect(markdown).toContain("Html empty: [image]");
+    expect(markdown).toContain("Html root: [image]");
+    expect(markdown).toContain("Html file: [banner.png]");
+    expect(markdown).toContain("Proto root: [image]");
+    expect(markdown).toContain("Proto file: [pic.png]");
+    expect(markdown).toContain("Ftp root: [image]");
+    expect(markdown).toContain("Ftp file: [logo.png]");
+    expect(markdown).toContain("Managed host-only: [image]");
+    expect(markdown).toContain("Opaque: [image]");
+    expect(markdown).toContain("Malformed: [image]");
+    expect(markdown).toContain("Local unix: [local-shot.png]");
+    expect(markdown).toContain("Local win: [win-shot.png]");
+    expect(markdown).toContain("Local rel: [normal.png]");
+
+    for (const leaked of [
+      "alice",
+      "demo-pass",
+      "demo-pw",
+      "demo-tok",
+      "demo-sig",
+      "images.example.com",
+      "files.example.com",
+      "img.example.com",
+      "cdn.example.com",
+      "ftp.example.com",
+      "grace@example.com",
+      "bad-host",
+      "/private/folder/",
+      "C:\\Users",
+    ]) {
+      expect(markdown).not.toContain(leaked);
+    }
+  });
+
+  it("preserves # and ? in literal attachment filenames while still stripping directories and URL components", () => {
+    const markdown = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "att-names",
+          kind: "user",
+          body: "Attached files",
+          attachments: [
+            { name: "Report #123.pdf", kind: "file" },
+            { name: "Report #456.pdf", kind: "file" },
+            { name: "What? Why?.txt", kind: "file" },
+            { name: "/Users/demo/docs/Plan #7?.md", kind: "file" },
+            { name: "C:\\Users\\demo\\Notes #8.txt", kind: "file" },
+            { name: "Line1\n#2.pdf", kind: "file" },
+            {
+              name: "https://alice:demo-pw@cdn.example.com/files/spec.pdf?token=demo-tok#p=2",
+              kind: "file",
+            },
+            { name: "https://alice:demo-pw@cdn.example.com/", kind: "file" },
+          ],
+        },
+      ],
+      {
+        title: "Attachments",
+        userLabel: "You",
+        assistantLabel: "Cindy",
+        formatAttachments: (names) => `Attachments: ${names.join(" | ")}`,
+      },
+    );
+
+    expect(markdown).toContain(
+      "Attachments: Report #123.pdf | Report #456.pdf | What? Why?.txt | Plan #7?.md | Notes #8.txt | Line1 #2.pdf | spec.pdf",
+    );
+    expect(markdown).not.toContain("demo-pw");
+    expect(markdown).not.toContain("demo-tok");
+    expect(markdown).not.toContain("cdn.example.com");
+    expect(markdown).not.toContain("/Users/demo/docs/");
   });
 });

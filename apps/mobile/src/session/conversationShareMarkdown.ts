@@ -357,11 +357,37 @@ export function closeUnclosedCodeFences(input: string): string {
   return normalized.endsWith("\n") ? `${normalized}${closing}` : `${normalized}\n${closing}`;
 }
 
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
+const HIERARCHICAL_URL_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|\/\/)/;
+const ANY_SCHEME_URL_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+function extractUrlPathnameBasename(candidate: string): string {
+  let parsed: URL;
+  try {
+    parsed = candidate.startsWith("//")
+      ? new URL(`https:${candidate}`)
+      : new URL(candidate);
+  } catch {
+    return "";
+  }
+  const pathname = parsed.pathname;
+  if (!pathname || pathname.endsWith("/")) return "";
+  const segments = pathname.split("/").filter(Boolean);
+  const last = sanitizeSingleLine(segments[segments.length - 1] ?? "");
+  if (!last || last === "." || last === "..") return "";
+  return last;
+}
+
 function safeAttachmentDisplayName(raw: string): string {
   const normalized = sanitizeSingleLine(raw);
   if (!normalized) return "";
-  const withoutQuery = normalized.split(/[?#]/, 1)[0] ?? normalized;
-  const parts = withoutQuery.split(/[\\/]/).filter(Boolean);
+  if (HIERARCHICAL_URL_RE.test(normalized)) {
+    return extractUrlPathnameBasename(normalized);
+  }
+  if (!WINDOWS_DRIVE_PATH_RE.test(normalized) && ANY_SCHEME_URL_RE.test(normalized)) {
+    return "";
+  }
+  const parts = normalized.split(/[\\/]/).filter(Boolean);
   return (parts[parts.length - 1] ?? normalized).trim();
 }
 
@@ -409,9 +435,19 @@ function isPortableHttpImageUrl(rawDestination: string): boolean {
 }
 
 function destinationLabel(destination: string): string {
-  const trimmed = destination.trim().replace(/^<|>$/g, "").trim();
-  if (/^data:/i.test(trimmed)) return "";
-  return safeAttachmentDisplayName(trimmed);
+  const trimmed = sanitizeSingleLine(destination.trim().replace(/^<|>$/g, "").trim());
+  if (!trimmed) return "";
+  if (HIERARCHICAL_URL_RE.test(trimmed)) {
+    return extractUrlPathnameBasename(trimmed);
+  }
+  if (!WINDOWS_DRIVE_PATH_RE.test(trimmed) && ANY_SCHEME_URL_RE.test(trimmed)) {
+    return "";
+  }
+  const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? trimmed;
+  const parts = withoutQuery.split(/[\\/]/).filter(Boolean);
+  const last = (parts[parts.length - 1] ?? "").trim();
+  if (!last || last === "." || last === "..") return "";
+  return last;
 }
 
 function normalizeRefLabel(label: string): string {
