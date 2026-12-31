@@ -9,7 +9,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AttachedFile } from '@/lib/fileTypes';
-import type { DesktopRemoteOutboxMessageRecord } from '../../shared/desktopRemoteOutboxContract';
+import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 vi.mock('../../main/device-link/mediaTransfer.desktop', async () => {
@@ -57,6 +57,8 @@ describe('sending a message whose attachment is gone from this computer', () => 
   let sessionId: string;
   let delivered: string[];
   let beforeUpload: () => void;
+  let historyMisses: number;
+  let uploadFailures: string[];
   let saved: Map<string, DesktopRemoteOutboxMessageRecord>;
   const i18n = createInstance();
 
@@ -83,6 +85,8 @@ describe('sending a message whose attachment is gone from this computer', () => 
     sessionId = `missing-attachment-${sequence++}`;
     delivered = [];
     beforeUpload = () => {};
+    historyMisses = 0;
+    uploadFailures = [];
     saved = new Map();
     dataOwnerTesting.reset();
     setDataOwnerGeneration('owner', 0);
@@ -106,6 +110,7 @@ describe('sending a message whose attachment is gone from this computer', () => 
           if (channel === 'maker:input:enqueue' || channel === 'maker:input:steer') {
             beforeUpload();
             const [, item] = await rewriteOutboundMedia(channel, args).catch((error: Error) => {
+              uploadFailures.push(error.message);
               throw new Error(`Error invoking remote method 'device-link:invoke': Error: ${
                 createIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', error.message).message}`);
             });
@@ -113,6 +118,7 @@ describe('sending a message whose attachment is gone from this computer', () => 
             return channel === 'maker:input:steer' ? true : projection;
           }
           if (channel === 'maker:input:get-projection') return projection;
+          if (channel === 'local-db:messages:around-client-id' && historyMisses-- > 0) throw new Error('[NOT_FOUND] missing');
           throw new Error('[DEVICE_LINK_TIMEOUT] no answer');
         },
         onRemotePush: off, onStatusChanged: off, onPresenceChanged: off,
@@ -209,8 +215,10 @@ describe('sending a message whose attachment is gone from this computer', () => 
     await settled();
     rmSync(path.join(root, 'notes.txt'));
     beforeUpload = () => {};
+    historyMisses = 1;
     await makerChatStore.retryRemotePendingMessage(sessionId, pending()[0]!.clientId);
-    await settled();
+    await vi.waitFor(() => expect(uploadFailures).toEqual(['Attachment transfer failed (source_missing:0)']));
+    await vi.waitFor(() => expect(pending()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed' }));
     expect(shown()).toContain('发送结果未确认');
     expect(shown()).not.toContain('未发送');
   });
