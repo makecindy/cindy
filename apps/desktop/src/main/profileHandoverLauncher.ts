@@ -13,6 +13,7 @@ import {
   prepareCustomVersionForHandoverWithRollback,
 } from './profileHandoverCustomVersion.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
+import { markStartupNoticeDone } from './startupNoticeChain.js';
 import {
   evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, exitUnadoptedError, isBootIdentity, isManagedStartFailure, profileWitnessScope,
   sameCheckpointRecord, spawnNotStartedError, startAbandonedError, verifyAdoptedRebootRoute,
@@ -1111,35 +1112,40 @@ export async function managedServe(layout: { packaged: boolean; version: string;
   }
   const key = process.platform === 'darwin' && phase !== 'preflight' ? await receiveCredentialKey() : undefined;
   if (phase === 'coordinate') {
-    if (process.platform === 'darwin' && process.uptime() < 1.1) await delay(1100);
-    const result = await runManagedCoordinator({ ...input, ...await readBoot(), managed: true, packaged: true, windowsEnabled: true },
-      pid, binding, {
-        async preflight(signal) {
-          const child = hostChild(input, resources, 'preflight', binding);
-          const [code] = await once(child, 'exit', { signal });
-          return code;
-        },
-        async start() {
-          const child = hostChild(input, resources, 'start', binding);
-          try {
-            await started(child, key);
-          } catch (error) {
-            if (child.pid === undefined) throw spawnNotStartedError(error);
-            throw error;
-          }
-          child.unref();
-          return child;
-        },
-      });
-    if (result) {
-      const next = spawn(install.desktop, ['--profile-handover-result=' + result], {
-        detached: true, stdio: 'ignore', env: {
-          ...managedHostEnvironment(process.platform),
-          ...(process.env.NODE_USE_SYSTEM_CA === '0' ? { NODE_USE_SYSTEM_CA: '0' } : {}),
-        },
-      });
-      await once(next, 'spawn');
-      next.unref();
+    try {
+      if (process.platform === 'darwin' && process.uptime() < 1.1) await delay(1100);
+      const result = await runManagedCoordinator({ ...input, ...await readBoot(), managed: true, packaged: true, windowsEnabled: true },
+        pid, binding, {
+          async preflight(signal) {
+            const child = hostChild(input, resources, 'preflight', binding);
+            const [code] = await once(child, 'exit', { signal });
+            return code;
+          },
+          async start() {
+            const child = hostChild(input, resources, 'start', binding);
+            try {
+              await started(child, key);
+            } catch (error) {
+              if (child.pid === undefined) throw spawnNotStartedError(error);
+              throw error;
+            }
+            child.unref();
+            return child;
+          },
+        });
+      if (result) {
+        const next = spawn(install.desktop, ['--profile-handover-result=' + result], {
+          detached: true, stdio: 'ignore', env: {
+            ...managedHostEnvironment(process.platform),
+            ...(process.env.NODE_USE_SYSTEM_CA === '0' ? { NODE_USE_SYSTEM_CA: '0' } : {}),
+          },
+        });
+        await once(next, 'spawn');
+        next.unref();
+      }
+    } catch (error) {
+      markStartupNoticeDone(input.region, process.platform);
+      throw error;
     }
     process.exit(0);
   }

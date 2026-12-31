@@ -395,7 +395,7 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings, useHostManualProxySettings } from './outbound-proxy.ts';\n"));
     assert.equal(main.split('startHostSystemProxySettings()').length - 1, 1);
     assert.ok(main.includes("let proxyWarmup = command === 'login' || command === 'pi' ? startProxy() : undefined;\nif (serving) useHostManualProxySettings();\n"));
-    assert.ok(main.includes("\nif (managedPhase === 'preflight') {\n  profileOccupancy.release();\n  serviceLease.release();\n  process.exit(1);\n}\ncutoverSignal = profileOccupancy.signal;\nproxyWarmup = startProxy();\n"));
+    assert.ok(main.includes("\nif (managedPhase === 'preflight') {\n  await startupNotice?.close();\n  profileOccupancy.release();\n  serviceLease.release();\n  process.exit(1);\n}\ncutoverSignal = profileOccupancy.signal;\nproxyWarmup = startProxy();\n"));
     assert.equal(main.split('startProxy()').length - 1, 2);
     const checks = ['.managedServe(', 'await captureCutoverStartup(', 'await startHostProfileCutover(', '\nproxyWarmup = startProxy();\n'].map(step => main.indexOf(step));
     assert.deepEqual(checks, checks.filter(at => at > 0).sort((a, b) => a - b));

@@ -801,6 +801,7 @@ import { createEventLoopLagMonitor } from './diagnostics/eventLoopLagMonitorCore
 import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
+import { detachStartupNoticeChain, startupNoticeDone } from './startupNoticeChain';
 import { STARTUP_GATE_STALL_CHANNEL } from '../shared/startupGateStall';
 import {
   installPowerEventDiagnostics,
@@ -4105,6 +4106,7 @@ configureLocalDbHostUi({
       return;
     }
     try {
+      startupNoticeDone();
       const offerRecovery = isBetaRecoveryAvailable();
       const choice = dialog.showMessageBoxSync({
         type: 'error',
@@ -4132,16 +4134,20 @@ configureLocalDbHostUi({
     }
   },
   exitApp: (code) => app.exit(code),
-  showMessageBoxSync: (options) => dialog.showMessageBoxSync({
-    type: 'warning',
-    title: '本地 DB schema 仍有残留不一致',
-    message: '反射自愈无法修复以下不一致(改类型 / 删列 / 缺 NOT NULL 列等):',
-    detail: '选「Nuke 重建」会把当前 DB 改名为 .bak.nuke-<时间>(永久保留)；选「忽略继续」会带着不一致启动。',
-    buttons: options.buttons,
-    defaultId: options.defaultId ?? 0,
-    cancelId: options.cancelId ?? 1,
-  }),
+  showMessageBoxSync: (options) => {
+    startupNoticeDone();
+    return dialog.showMessageBoxSync({
+      type: 'warning',
+      title: '本地 DB schema 仍有残留不一致',
+      message: '反射自愈无法修复以下不一致(改类型 / 删列 / 缺 NOT NULL 列等):',
+      detail: '选「Nuke 重建」会把当前 DB 改名为 .bak.nuke-<时间>(永久保留)；选「忽略继续」会带着不一致启动。',
+      buttons: options.buttons,
+      defaultId: options.defaultId ?? 0,
+      cancelId: options.cancelId ?? 1,
+    });
+  },
   showInfo: (title, message) => {
+    startupNoticeDone();
     dialog.showMessageBoxSync({ type: 'info', title, message, buttons: ['好的'] });
   },
   runStartupSlimming: (args) => runPendingDbSlimmingAtStartup({
@@ -6446,11 +6452,13 @@ const startupGate = runSingleInstanceStartupGate({
   }),
   restartAfterLock: () => {
     if (!renameClientDataAfterLock(getActiveAttachedClientData(), serviceLockScopeDir !== undefined)) return false;
+    detachStartupNoticeChain();
     app.relaunch({ args: buildPreReadyRelaunchArgs(process.argv.slice(1)) });
     app.exit(0);
     return true;
   },
   onLockRejected: () => {
+    detachStartupNoticeChain();
     if (startupUrlForLock && windowsHandoff) {
       const queued = windowsHandoff.forward(startupUrlForLock, startupRequestForLock);
       if (queued) deepLinkHandoffLog.info('queued Windows handoff');
@@ -6829,6 +6837,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
   });
 
   function revealMainWindow(trigger: StartupRevealTrigger): void {
+    startupNoticeDone();
     showMainWindowAndRestoreFullscreen(mainWindow, {
       restoreFullscreen: shouldRestoreMacFullscreen,
     });
@@ -11958,6 +11967,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }
 
   if (app.isPackaged && process.platform === 'darwin' && !app.isInApplicationsFolder()) {
+    startupNoticeDone();
     const chosen = dialog.showMessageBoxSync({
       type: 'info',
       title: t('update.moveToApplications.title'),
