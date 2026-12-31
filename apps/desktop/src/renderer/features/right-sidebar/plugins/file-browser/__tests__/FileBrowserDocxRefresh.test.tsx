@@ -747,6 +747,155 @@ describe('FileBrowserBody remote DOCX refresh', () => {
     view.unmount();
   });
 
+  it('recovers a transient remote DOCX parse failure after a same-version focus refresh', async () => {
+    const cache = '/cache/focus-recovery-v1-report.docx';
+    const currentMeta = meta(100, 1000);
+    const readFile = vi.fn(async (): Promise<
+      { ok: false; code: 'BINARY_FILE' } | { ok: false; code: 'READ_FAILED'; message: string }
+    > => ({ ok: false, code: 'BINARY_FILE' }));
+    const stat = vi.fn(async () => currentMeta);
+    const fetchRemote = vi.fn(async () => ({ ok: true, cachePath: cache, stale: false }));
+    const readDocxPreview = vi.fn()
+      .mockRejectedValueOnce(new Error('[INTERNAL] document preview process exited unexpectedly'))
+      .mockResolvedValue(headingData('聚焦恢复版'));
+    installElectronMock({ readFile, stat, fetchRemote, readDocxPreview });
+    const ctx = browserContext({ remoteHostId: 'ssh-a' });
+    const state: FileBrowserState = { selectedFilePath: REL_PATH };
+    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+    await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+    expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: cache });
+    expect(
+      await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.cachedLocally')),
+    ).toBeTruthy();
+    expect(screen.queryByRole('heading')).toBeNull();
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect(fetchRemote).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      // real-wait: prove a transient parse failure does not schedule its own retry
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitForHeading('聚焦恢复版');
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview.mock.calls.map(([args]) => args)).toEqual([
+      { filePath: cache },
+      { filePath: cache },
+    ]);
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(fetchRemote).toHaveBeenCalledTimes(2);
+    expect(fetchRemote.mock.calls[1][0]).toMatchObject({
+      workdir: WORKDIR,
+      relPath: REL_PATH,
+      size: 100,
+      mtimeMs: 1000,
+      remoteHostId: 'ssh-a',
+      deviceId: null,
+    });
+    expect(screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.cachedLocally'))).toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(stat).toHaveBeenCalledTimes(3));
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(fetchRemote).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('heading', { name: '聚焦恢复版' })).toBeTruthy();
+
+    readFile.mockResolvedValue({ ok: false, code: 'READ_FAILED', message: 'permission denied' });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(await screen.findByTitle('permission denied')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '聚焦恢复版' })).toBeNull();
+    expect(readFile).toHaveBeenCalledTimes(4);
+    expect(stat).toHaveBeenCalledTimes(3);
+    expect(fetchRemote).toHaveBeenCalledTimes(3);
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
+  it('does not reparse an in-flight or ready remote DOCX on same-version focus refresh', async () => {
+    const cache = '/cache/focus-inflight-v1-report.docx';
+    const currentMeta = meta(100, 1000);
+    const readFile = vi.fn(async () => ({ ok: false as const, code: 'BINARY_FILE' as const }));
+    const stat = vi.fn(async () => currentMeta);
+    const fetchRemote = vi.fn(async () => ({ ok: true, cachePath: cache, stale: false }));
+    const parse = deferred<ReturnType<typeof headingData>>();
+    const readDocxPreview = vi.fn(() => parse.promise);
+    installElectronMock({ readFile, stat, fetchRemote, readDocxPreview });
+    const ctx = browserContext({ remoteHostId: 'ssh-a' });
+    const state: FileBrowserState = { selectedFilePath: REL_PATH };
+    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+    await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+    expect(fetchRemote).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('heading')).toBeNull();
+    await resolveInAct(parse, headingData('在途恢复版'));
+    await waitForHeading('在途恢复版');
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(stat).toHaveBeenCalledTimes(3));
+    expect(fetchRemote).toHaveBeenCalledTimes(3);
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('heading', { name: '在途恢复版' })).toBeTruthy();
+    view.unmount();
+  });
+
+  it('does not stack focus refresh with a pending queue retry', async () => {
+    const cache = '/cache/focus-queue-v1-report.docx';
+    const currentMeta = meta(100, 1000);
+    const readFile = vi.fn(async () => ({ ok: false as const, code: 'BINARY_FILE' as const }));
+    const stat = vi.fn(async () => currentMeta);
+    const fetchRemote = vi.fn(async () => ({ ok: true, cachePath: cache, stale: false }));
+    const readDocxPreview = vi.fn()
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] too many concurrent document previews'))
+      .mockResolvedValue(headingData('队列恢复版'));
+    installElectronMock({ readFile, stat, fetchRemote, readDocxPreview });
+    const ctx = browserContext({ remoteHostId: 'ssh-a' });
+    const state: FileBrowserState = { selectedFilePath: REL_PATH };
+    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+    await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+    expect(fetchRemote).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    await waitForHeading('队列恢复版');
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('heading', { name: '队列恢复版' })).toBeTruthy();
+    view.unmount();
+  });
+
   it('ignores stale switch responses and clears retry timers on unmount', async () => {
     const fileA = 'docs/a.docx';
     const fileB = 'docs/b.docx';

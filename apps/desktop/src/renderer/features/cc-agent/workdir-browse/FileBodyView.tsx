@@ -1013,6 +1013,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           size={content.stat.size}
           mtimeMs={content.stat.mtimeMs}
           visible={visible}
+          onRenderStateChange={
+            onPdfRenderStateChange
+              ? (renderState) =>
+                  onPdfRenderStateChange(renderState === 'error', {
+                    relPath: content.stat.relPath,
+                  })
+              : undefined
+          }
         />
       );
     }
@@ -1718,6 +1726,15 @@ function CachedFileBody({
         remoteSourceId={remoteSourceId}
         remoteDocumentId={remoteDocumentId}
         localCopyPath={cachePath}
+        onRenderStateChange={
+          onPdfRenderStateChange
+            ? (renderState) =>
+                onPdfRenderStateChange(renderState === 'error', {
+                  relPath: stat.relPath,
+                  cachePath,
+                })
+            : undefined
+        }
       />
     );
   }

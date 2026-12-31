@@ -38,6 +38,7 @@ export interface DocxPreviewProps {
   remoteDocumentId?: string | null;
   invalidDocumentFallback?: ReactNode;
   localCopyPath?: string | null;
+  onRenderStateChange?: (state: 'rendered' | 'error') => void;
 }
 
 type LoadState =
@@ -247,8 +248,11 @@ export function DocxPreview({
   remoteDocumentId = null,
   invalidDocumentFallback,
   localCopyPath = null,
+  onRenderStateChange,
 }: DocxPreviewProps) {
   const { t } = useTranslation();
+  const onRenderStateChangeRef = useRef(onRenderStateChange);
+  onRenderStateChangeRef.current = onRenderStateChange;
   const absPath = joinPath(workdir, relPath);
   const stableRemoteIdentity =
     remote &&
@@ -295,11 +299,13 @@ export function DocxPreview({
       loadedRef.current.fileKey === fileKey
     ) {
       setState({ kind: 'ready', sourceKey, fileKey, data: loadedRef.current.data });
+      onRenderStateChangeRef.current?.('rendered');
       return;
     }
     const api = window.electronAPI?.readDocxPreview;
     if (typeof api !== 'function') {
       setState({ kind: 'error', sourceKey, fileKey });
+      onRenderStateChangeRef.current?.('error');
       return;
     }
     const requestId = ++requestIdRef.current;
@@ -320,6 +326,7 @@ export function DocxPreview({
           }
           loadedRef.current = { sourceKey, fileKey, data };
           setState({ kind: 'ready', sourceKey, fileKey, data });
+          onRenderStateChangeRef.current?.('rendered');
         })
         .catch((error: unknown) => {
           if (cancelled || requestIdRef.current !== requestId) {
@@ -358,6 +365,7 @@ export function DocxPreview({
           const invalidDocument = message.includes('[INVALID_PARAMS]');
           log.warn('readDocxPreview failed', { invalidDocument });
           setState({ kind: 'error', sourceKey, fileKey, invalidDocument });
+          onRenderStateChangeRef.current?.('error');
         });
     };
     setState((current) => {
