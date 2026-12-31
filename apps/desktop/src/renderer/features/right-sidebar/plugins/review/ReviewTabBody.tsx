@@ -71,7 +71,7 @@ import type {
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 
 import { gitReviewApiFor, isReviewRemoteOversizeError } from '@/lib/gitReviewTransport';
-import { clearComposerVoiceDictation, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearComposerVoiceDictation, flushDraft, getDraft, plainTextToTiptapDoc, saveDraft, tiptapDocHasContent } from '@/lib/composerDraftStore';
 import {
   buildBranchConflictResolvePrompt,
   formatConflictFilesSummary,
@@ -1200,11 +1200,16 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         conflictFiles: needsForce.conflictFiles,
         pushAfterSync: true,
       });
+      flushDraft(draftKey);
       const existing = getDraft(draftKey);
-      clearComposerVoiceDictation(draftKey);
+      const promptDocument = plainTextToTiptapDoc(prompt);
+      const promptBlocks = promptDocument.content ?? [];
+      const existingBlocks = tiptapDocHasContent(existing?.text) ? existing?.text?.content ?? [] : [];
+      if (existingBlocks.length === 0) clearComposerVoiceDictation(draftKey);
+      if (JSON.stringify(existingBlocks.slice(0, promptBlocks.length)) === JSON.stringify(promptBlocks)) return;
       saveDraft(draftKey, {
         ...existing,
-        text: plainTextToTiptapDoc(prompt),
+        text: { ...promptDocument, content: [...promptBlocks, ...existingBlocks] },
         attachments: existing?.attachments ?? [],
       });
       toast.info(t('rightSidebar.review.push.agentPromptFilled'));

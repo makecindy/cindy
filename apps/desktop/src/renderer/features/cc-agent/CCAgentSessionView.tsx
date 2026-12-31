@@ -9,13 +9,13 @@ import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
-import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { findStopIndex } from '@/components/new-chat/pendingQueueHold';
+import { findLatestEditableQueuedMessage } from '@/components/new-chat/pendingQueueRowPresentation';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
 import { McpSetupPrompt, useMcpSetupRequest } from '@/components/new-chat/McpSetupPrompt';
@@ -319,7 +319,7 @@ import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
 import { ChatDisplaySnapshotProvider } from '@/components/chat/ChatDisplaySnapshotContext';
 import { useCCAgentChat, useLiveChatHeavySnapshot, useLiveSessionTelemetry } from '@/hooks/useCCAgentChat';
 import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
-import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
+import { useAttachments } from '@/hooks/useAttachments';
 import { useCCSessionActions, useCCSessionById } from '@/hooks/useCCSessions';
 import { SessionContentHeaderRegistration } from './SessionContentHeader';
 import { LinkedSideChatOrigin } from './LinkedSideChatOrigin';
@@ -365,6 +365,7 @@ import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
 import { resolveFastSupported, resolveProviderModelContextWindow } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
+import { getRemoteResourcePeerEpoch } from '@/features/device-link/remoteResourceCollectionCooldown';
 import {
   createSessionScopedRequestGuard,
   type SessionScopedRequestGuard,
@@ -413,6 +414,7 @@ import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
   createRecoveredRemoteOptimisticFailureHandler,
+  getRemoteHistoryView,
   pluginEngineAgentSwitchIntent,
   remoteErrorMessageForBanner,
   makerChatStore,
@@ -474,13 +476,22 @@ import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCallResult } from '@cindy/make
 import type { AttachedFile, ComposerBotMention, MentionedResource } from '@/lib/fileTypes';
 import { serializeAttachedFiles } from '@/lib/messageAttachmentPayload';
 import { startReviewOnDevice } from '@/lib/startReviewOnDevice';
-import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   isQueueComposerEditCurrent,
   queueMessageToComposerEditDraft,
   rebaseQueueComposerEditContentAfterSlashCommandRewrite,
   type QueueComposerEditState,
 } from '@/lib/queueComposerEdit';
+import {
+  beginQueueComposerEditSession,
+  completeQueueComposerEditSession,
+  discardQueueComposerEditSession,
+  getQueueComposerEdit,
+  getQueueComposerEditSaving,
+  isQueueComposerEditSaving,
+  setQueueComposerEditSaving,
+  subscribeQueueComposerEdit,
+} from '@/lib/queueComposerEditStore';
 import type { SerializedComposerContent } from '@/components/new-chat/composerContentSerialization';
 import { parseUserContent, type PastedTextRange, type SlashCommandRange } from '@/lib/imageRef';
 import { createLogger } from '@/lib/logger';
@@ -519,7 +530,6 @@ import {
 } from '@/state/pendingFirstMessage';
 import {
   clearDraftAndNotify as clearComposerDraftAndNotify,
-  discardDraft as discardComposerDraft,
   flushDraft as flushComposerDraft,
   getDraft as getComposerDraft,
   saveDraft as saveComposerDraft,
@@ -740,7 +750,7 @@ interface CCAgentSessionViewProps {
   botIdentity?: BotChatBinding;
   botInvitationStage?: string;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, confirmShown?: () => boolean) => void;
   draftKeyProp?: string;
   awaitingSessionCreation?: boolean;
   creationFailed?: boolean;
@@ -1688,18 +1698,34 @@ function CCAgentSessionContent({
   const projectInfo = useProjectInfo(session?.deviceLinkDeviceId ?? null);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
 
-  const [queueComposerEdit, setQueueComposerEdit] = useState<QueueComposerEditState | null>(null);
-  const activeQueueComposerEdit =
-    queueComposerEdit?.sessionId === sessionId ? queueComposerEdit : null;
-  const queueComposerEditRef = useRef(queueComposerEdit);
-  queueComposerEditRef.current = queueComposerEdit;
+  const queueComposerEditDeviceId = remoteDeviceId ?? null;
+  const subscribeCurrentQueueComposerEdit = useCallback(
+    (listener: () => void) => subscribeQueueComposerEdit(sessionId, listener),
+    [sessionId],
+  );
+  const getCurrentQueueComposerEdit = useCallback(
+    () => getQueueComposerEdit(sessionId, queueComposerEditDeviceId),
+    [queueComposerEditDeviceId, sessionId],
+  );
+  const activeQueueComposerEdit = useSyncExternalStore(
+    subscribeCurrentQueueComposerEdit,
+    getCurrentQueueComposerEdit,
+    getCurrentQueueComposerEdit,
+  );
+  const getCurrentQueueComposerEditSaving = useCallback(
+    () => getQueueComposerEditSaving(sessionId, queueComposerEditDeviceId),
+    [queueComposerEditDeviceId, sessionId],
+  );
+  const queueComposerEditSaving = useSyncExternalStore(
+    subscribeCurrentQueueComposerEdit,
+    getCurrentQueueComposerEditSaving,
+    getCurrentQueueComposerEditSaving,
+  );
+  const queueComposerEditRef = useRef(activeQueueComposerEdit);
+  queueComposerEditRef.current = activeQueueComposerEdit;
   const currentSessionIdRef = useRef(sessionId);
   currentSessionIdRef.current = sessionId;
   const queueComposerEditSavingRef = useRef(false);
-  const queueComposerEditCleanupRef = useRef<{
-    edit: QueueComposerEditState;
-    files: readonly AttachedFile[];
-  } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
   const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   useEffect(() => {
@@ -1707,8 +1733,6 @@ function CCAgentSessionContent({
     return watchRemoteComposerDraft(remoteDeviceId, sessionId);
   }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp, viewVisible, dataOwnerGeneration]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
-  const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
-  queueComposerEditAttachmentsRef.current = attachmentState.attachments;
   const isCurrentQueueComposerEdit = useCallback(
     (edit: QueueComposerEditState) =>
       isQueueComposerEditCurrent(queueComposerEditRef.current, currentSessionIdRef.current, edit),
@@ -2078,105 +2102,70 @@ function CCAgentSessionContent({
   useEffect(() => {
     if (rejectedByCompanionHome && !remoteDeviceId) refreshCompanionCloud();
   }, [rejectedByCompanionHome, remoteDeviceId, sessionId]);
-  const failedAgentSwitchToken = storedAgentSwitchIntent?.withdrawalToken;
+  const agentSwitchWithdrawalToken = storedAgentSwitchIntent?.withdrawalToken;
   const agentSwitchIntent = builtinAgentSwitchIntent(storedAgentSwitchIntent);
   const pluginEngineSwitchIntent = pluginEngineAgentSwitchIntent(storedAgentSwitchIntent);
   useBotIslandVisibleSession(
     viewVisible && session?.id === sessionId && historyLoaded ? sessionId ?? null : null,
     ownsWindowRoute && !isCompactRail && !isOrcaMode,
   );
-  const clearQueueComposerEditDraft = useCallback(
-    (edit: NonNullable<typeof queueComposerEdit>, files: readonly AttachedFile[]) => {
-      const originalIds = new Set(edit.originalAttachmentIds);
-      const addedFiles = files.filter((file) => !originalIds.has(file.id));
-      for (const file of addedFiles) cleanupRemovedCachedImage(file);
-      cleanupStagedChatAttachmentFiles(addedFiles);
-      discardComposerDraft(edit.draftKey);
-    },
-    [],
-  );
-  const clearQueueComposerEditDraftWithFiles = useCallback(
-    (edit: QueueComposerEditState, files: readonly AttachedFile[]) => {
-      const filesById = new Map(files.map((file) => [file.id, file]));
-      for (const file of getComposerDraft(edit.draftKey)?.attachments ?? []) {
-        filesById.set(file.id, file);
-      }
-      clearQueueComposerEditDraft(edit, [...filesById.values()]);
-    },
-    [clearQueueComposerEditDraft],
-  );
-
-  const queueEditLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const beginQueueComposerEdit = useCallback(
-    (entry: QueuedMessage) => {
-      if (!sessionId || activeQueueComposerEdit) return;
-      queueEditLockOwnerRef.current = acquireQueueEditLock(queueEditLockOwnerRef.current, entry.clientId, setQueueEditLock);
+    (entry: QueuedMessage): boolean => {
+      if (!sessionId || activeQueueComposerEdit) return false;
       const prepared = queueMessageToComposerEditDraft(sessionId, entry);
-      const nextEdit = {
+      const nextEdit: QueueComposerEditState = {
         sessionId,
         clientId: entry.clientId,
         draftKey: prepared.draftKey,
         originalAttachmentIds: prepared.originalAttachmentIds,
       };
       saveComposerDraft(prepared.draftKey, prepared.draft);
+      if (
+        !beginQueueComposerEditSession(
+          nextEdit,
+          () => setQueueEditLock(entry.clientId, true),
+          () => setQueueEditLock(entry.clientId, false),
+          queueComposerEditDeviceId,
+        )
+      ) {
+        return false;
+      }
       queueComposerEditRef.current = nextEdit;
-      setQueueComposerEdit(nextEdit);
+      return true;
     },
-    [activeQueueComposerEdit, sessionId, setQueueEditLock],
+    [activeQueueComposerEdit, queueComposerEditDeviceId, sessionId, setQueueEditLock],
   );
 
   const cancelQueueComposerEdit = useCallback(() => {
-    if (queueComposerEditSavingRef.current) return;
     const edit = activeQueueComposerEdit;
     if (!edit || !isCurrentQueueComposerEdit(edit)) return;
-    clearQueueComposerEditDraft(edit, attachmentState.attachments);
+    if (queueComposerEditSavingRef.current || isQueueComposerEditSaving(edit)) return;
+    if (
+      !discardQueueComposerEditSession(edit.sessionId, {
+        expectedEdit: edit,
+        extraFiles: attachmentState.attachments,
+        releaseLock: true,
+      })
+    ) {
+      return;
+    }
     attachmentState.clearFiles();
     queueComposerEditRef.current = null;
-    setQueueComposerEdit(null);
   }, [
     activeQueueComposerEdit,
     attachmentState,
-    clearQueueComposerEditDraft,
     isCurrentQueueComposerEdit,
   ]);
 
   useEffect(() => {
-    return () => {
-      const edit = queueComposerEditRef.current;
-      if (!edit || edit.sessionId !== sessionId) return;
-      const files = [...queueComposerEditAttachmentsRef.current];
-      if (queueComposerEditSavingRef.current) {
-        queueComposerEditCleanupRef.current = { edit, files };
-        return;
-      }
-      clearQueueComposerEditDraftWithFiles(edit, files);
-      queueComposerEditRef.current = null;
-    };
-  }, [clearQueueComposerEditDraftWithFiles, sessionId]);
-
-  useEffect(() => {
-    if (queueComposerEdit && queueComposerEdit.sessionId !== sessionId) {
-      setQueueComposerEdit(null);
-    }
-  }, [queueComposerEdit, sessionId]);
-
-  useEffect(() => {
     if (
       activeQueueComposerEdit &&
+      confirmedSessionId === activeQueueComposerEdit.sessionId &&
       !pendingQueue.some((entry) => entry.clientId === activeQueueComposerEdit.clientId)
     ) {
       cancelQueueComposerEdit();
     }
-  }, [activeQueueComposerEdit, cancelQueueComposerEdit, pendingQueue]);
-
-  useEffect(() => {
-    const clientId = activeQueueComposerEdit?.clientId;
-    if (!clientId) return;
-    queueEditLockOwnerRef.current = acquireQueueEditLock(queueEditLockOwnerRef.current, clientId, setQueueEditLock);
-    return () => {
-      queueEditLockOwnerRef.current = releaseQueueEditLock(queueEditLockOwnerRef.current, clientId);
-    };
-  }, [activeQueueComposerEdit?.clientId, setQueueEditLock]);
+  }, [activeQueueComposerEdit, cancelQueueComposerEdit, confirmedSessionId, pendingQueue]);
 
   const remoteMakeCards = useSessionResourceCards({
     deviceId: session?.source === 'cindy-make' && session.status === 'active' && !session.clearedAt
@@ -3632,6 +3621,21 @@ function CCAgentSessionContent({
     connectionNotice: showRemoteConnectionNotice,
     hasTaskHeader: ownsRoute && !!session && !botChatIdentity,
   });
+  const { contentState, contentConnection, recheckContent } = remoteSync;
+  const reportReadThrough = useCallback((at: number, savedAt: number, finishedAt: number, shown?: ChatMessage) => {
+    const confirmShown = () => {
+      if (!sessionId || !remoteDeviceId || !shown || contentState === 'syncing') return false;
+      if (contentConnection !== getRemoteResourcePeerEpoch(remoteDeviceId)) {
+        recheckContent();
+        return false;
+      }
+      const received = makerChatStore.getSnapshot(sessionId).messages.findLast((row) => row.clientId === shown.clientId);
+      const pageReadAt = getRemoteHistoryView(sessionId)?.latestReadOkStartedAt() ?? 0;
+      return !received || received.content === shown.content
+        || pageReadAt > (makerChatStore.getLastInboundEventAt(sessionId) ?? 0);
+    };
+    onBotReadThrough?.(at, savedAt, finishedAt, remoteDeviceId && savedAt > finishedAt ? confirmShown : undefined);
+  }, [contentConnection, contentState, onBotReadThrough, recheckContent, remoteDeviceId, sessionId]);
   useEffect(() => {
     if (!sessionId || !remoteDeviceId || !historyLoaded || !viewVisible) return undefined;
     setRemoteReceiptDisplayReady(sessionId, true);
@@ -4872,7 +4876,15 @@ function CCAgentSessionContent({
   const submitQueueComposerEdit = useCallback(
     async (clientId: string, content: SerializedComposerContent, files: AttachedFile[]) => {
       const edit = activeQueueComposerEdit;
-      if (!edit || edit.clientId !== clientId || queueComposerEditSavingRef.current) return false;
+      if (
+        !edit ||
+        edit.clientId !== clientId ||
+        queueComposerEditSavingRef.current ||
+        isQueueComposerEditSaving(edit)
+      ) {
+        return false;
+      }
+      setQueueComposerEditSaving(edit, true);
       queueComposerEditSavingRef.current = true;
       let rowDisappeared = false;
       let updateSucceeded = false;
@@ -4906,29 +4918,26 @@ function CCAgentSessionContent({
         }
         updateSucceeded = true;
         clearComposerDraftAndNotify(edit.draftKey, { reason: 'sent' });
+        completeQueueComposerEditSession(edit);
         if (!isCurrentQueueComposerEdit(edit)) return true;
         attachmentState.clearFiles();
         queueComposerEditRef.current = null;
-        setQueueComposerEdit(null);
         return true;
       } finally {
         queueComposerEditSavingRef.current = false;
-        const pendingCleanup =
-          queueComposerEditCleanupRef.current?.edit.draftKey === edit.draftKey
-            ? queueComposerEditCleanupRef.current
-            : null;
-        if (pendingCleanup) queueComposerEditCleanupRef.current = null;
-        if (!updateSucceeded && pendingCleanup) {
-          queueMicrotask(() =>
-            clearQueueComposerEditDraftWithFiles(edit, [...pendingCleanup.files, ...files]),
-          );
-        } else if (rowDisappeared && !pendingCleanup) {
+        setQueueComposerEditSaving(edit, false);
+        if (!updateSucceeded && rowDisappeared) {
           queueMicrotask(() => {
             if (isCurrentQueueComposerEdit(edit)) {
               cancelQueueComposerEdit();
               return;
             }
-            clearQueueComposerEditDraftWithFiles(edit, files);
+            discardQueueComposerEditSession(edit.sessionId, {
+              expectedEdit: edit,
+              extraFiles: files,
+              releaseLock: true,
+              ignoreSaving: true,
+            });
           });
         }
       }
@@ -4939,7 +4948,6 @@ function CCAgentSessionContent({
       activeQueueComposerEdit,
       attachmentState,
       cancelQueueComposerEdit,
-      clearQueueComposerEditDraftWithFiles,
       isCurrentQueueComposerEdit,
       maybeDispatchDesktopSlashCommand,
       updateQueueItemContent,
@@ -7013,6 +7021,45 @@ function CCAgentSessionContent({
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
+  const canEditLatestQueuedMessageFromComposer =
+    Boolean(sessionId) &&
+    !activeQueueComposerEdit &&
+    !queueComposerEditSaving &&
+    !readOnly &&
+    !queueAbortPending &&
+    !sessionHandoffPreparing &&
+    !remoteHandoffPreparing &&
+    session?.source !== 'review' &&
+    !creationFailed &&
+    !deferredCreationSend &&
+    !pendingReplyQuote &&
+    !sessionBinding.attached &&
+    !(sessionBinding.unavailable && !remoteDeviceId);
+  const latestEditableQueuedMessage = useMemo(
+    () =>
+      canEditLatestQueuedMessageFromComposer
+        ? findLatestEditableQueuedMessage(visiblePendingQueue, {
+            steeringClientIds: steeringQueueClientIds,
+            editLocks: queueEditLocks,
+            interactionLocks: queueInteractionLocks,
+            readOnly: readOnly || queueAbortPending,
+            editingClientId: null,
+          })
+        : null,
+    [
+      canEditLatestQueuedMessageFromComposer,
+      queueAbortPending,
+      queueEditLocks,
+      queueInteractionLocks,
+      readOnly,
+      steeringQueueClientIds,
+      visiblePendingQueue,
+    ],
+  );
+  const editLatestQueuedMessage = useCallback(() => {
+    if (!latestEditableQueuedMessage) return false;
+    return beginQueueComposerEdit(latestEditableQueuedMessage);
+  }, [beginQueueComposerEdit, latestEditableQueuedMessage]);
   const missingWorkdirClientId = blockedQueueHeadClientId ?? (
     !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
       ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
@@ -7086,7 +7133,9 @@ function CCAgentSessionContent({
       retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery ||
         (!!botChatIdentity && !retained && !remoteDeviceId && entry.remoteDelivery?.state === 'unconfirmed')}
       missingWorkdirClientId={retained ? undefined : missingWorkdirClientId}
-      simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
+      simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)}
+      editShortcut={!retained && latestEditableQueuedMessage?.clientId === entry.clientId ? '↑' : undefined}
+      onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {
         moveQueueItem(clientId, mapVisibleQueueTargetIndex(pendingQueue, visiblePendingQueue, visibleTargetIndex));
@@ -7447,6 +7496,9 @@ function CCAgentSessionContent({
     </>
   ) : undefined;
   const streamInstanceKey = JSON.stringify([rightSidebarDeviceLinkDeviceId ?? null, messageStreamKey]);
+  const showKeepCurrentModel = storedAgentSwitchIntent?.preparation === 'failed'
+    || (queuePaused && visiblePendingQueue.length > 0 && !queueAbortPending
+      && !remoteWritesBlocked && !session?.remoteHostId && !session?.agentDeviceId);
   const sessionStreamProps: SessionMessageStreamProps = {
     switchView: switchingTask && (ownsRoute || embeddedWorker)
       ? (isOrcaLeadSessionView || embeddedWorker ? 'collaboration' : 'task')
@@ -7468,7 +7520,7 @@ function CCAgentSessionContent({
     header: effectiveMessageStreamHeader,
     footer: <>
       {queueNotices}
-      {sessionId && !remoteDeviceId && !readOnly && failedAgentSwitchToken && (
+      {sessionId && !remoteDeviceId && !readOnly && showKeepCurrentModel && agentSwitchWithdrawalToken && (
         <Button
           type="button"
           size="sm"
@@ -7476,7 +7528,7 @@ function CCAgentSessionContent({
           compact
           onClick={() => {
             const owner = getDataOwnerGeneration();
-            void window.electronAPI.maker.withdrawFailedAgentSwitch(sessionId, failedAgentSwitchToken).catch(() => {
+            void window.electronAPI.maker.withdrawFailedAgentSwitch(sessionId, agentSwitchWithdrawalToken).catch(() => {
               if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
             });
           }}
@@ -7523,7 +7575,7 @@ function CCAgentSessionContent({
     simplifiedBotConversation: Boolean(botChatIdentity),
     foldsSilentTurns: isCompanionMainChat(botChatIdentity),
     botUnreadBoundaryAt: botChatIdentity ? botUnreadBoundaryAt : null,
-    onBotReadThrough: viewVisible ? onBotReadThrough : undefined,
+    onBotReadThrough: viewVisible && onBotReadThrough ? reportReadThrough : undefined,
     messages: timelineMessages,
     activeErrorClientId: bannerErrorClientId,
     retryErrorClientId,
@@ -8273,14 +8325,16 @@ function CCAgentSessionContent({
                   pendingQueue={pendingQueue}
                   queuePaused={queuePaused}
                   queueHoldPerMessage={queueHoldPerMessage}
-                  sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
-                  disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
+                  sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend) || queueComposerEditSaving}
+                  disabled={readOnly || remoteHandoffPreparing || session?.source === 'review' || queueComposerEditSaving}
                   settingsLocked={
                     readOnly || sessionHandoffPreparing || awaitingSessionCreation || creationFailed || session?.source === 'review' || Boolean(activeQueueComposerEdit)
                   }
                   queueEditingClientId={activeQueueComposerEdit?.clientId ?? null}
+                  queueEditSaving={queueComposerEditSaving}
                   onQueueEditSubmit={submitQueueComposerEdit}
                   onQueueEditCancel={cancelQueueComposerEdit}
+                  onEditLatestQueuedMessage={takeoverPicker ? undefined : editLatestQueuedMessage}
                   onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
                   steeringQueueClientIds={steeringQueueClientIds}
                   completedReplyRevision={viewVisible && session?.id === sessionId && session?.lastTurnEndedAt

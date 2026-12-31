@@ -288,6 +288,7 @@ import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './provi
 import { normalizeAgentNetReportedName, providerShareGuestPeer, scrubSharedPluginEngineLabel, shortDeviceRef } from '@cindy/device-link';
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
+import { createSharedTaskHostSessionNotifier } from './sharedTaskHostSession.js';
 export { broadcast };
 import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
@@ -1956,6 +1957,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     onDirectStall: agentNetDirectStalled,
     connectedAt: agentNetPeerConnectedAt,
     onSessionClosed: (deviceId) => {
+      noteSharedTaskHostSession(deviceId);
       stopFilePeerStreams(deviceId);
       linkedShareUpgrade?.noteSocketClosed(deviceId);
       if (!linkTornDown && parseProviderSharePeer(deviceId)?.role === 'host'
@@ -1971,8 +1973,14 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     },
     log,
   });
+  const noteSharedTaskHostSession = createSharedTaskHostSessionNotifier({
+    isAvailable: (peer) => sessionLinks.available(peer),
+    isStopped: () => linkTornDown,
+    notify: (state) => broadcast(DEVICE_LINK_PUSH.SHARED_TASK_HOST_SESSION, state),
+  });
   useAgentNetSessions({ laneFor: agentNetSessionLane, handlers: (deviceId) => {
     const handlers = sessionLinks.handlers(deviceId);
+    noteSharedTaskHostSession(deviceId);
     queueMicrotask(() => {
       if (!linkTornDown && agentNetSession(deviceId)) {
         notifyRemoteInputPeerReady?.(deviceId);

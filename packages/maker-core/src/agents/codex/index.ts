@@ -289,7 +289,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
-import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
+import { codexCompactProxyLimit, codexLocalRequestBodyLimitReceipt } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
@@ -3973,7 +3973,7 @@ assertRouteCurrent();
       opts?.signal?.addEventListener('abort', onAbort, { once: true });
       const started = await host.request<TurnStartResponse>(Method.TurnStart, {
         threadId,
-        input: [{ type: 'text', text: prompt }],
+        input: opts?.parts ?? [{ type: 'text', text: prompt }],
       } as TurnStartParams, ...admission);
       currentTurnId ??= started?.turn?.id ?? null;
 
@@ -5080,6 +5080,15 @@ assertRouteCurrent();
       !opts.remoteHostId && errorThread === threadId
       && this.deps.hasCodexUpstreamServerError?.(sid, errorThread, turnId) === true;
 
+    const observedUsageReset = (errorThread: string, turnId: string, data: { codexErrorInfo?: unknown; message?: unknown }) => {
+      if (opts.remoteHostId || errorThread !== threadId || !turnId || data.codexErrorInfo !== 'usageLimitExceeded'
+        || typeof data.message !== 'string') return {};
+      const usageResetAt = this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.usageResetAt;
+      if (usageResetAt === undefined) return {};
+      const message = data.message.replace(/(try again at )\d{1,2}:\d{2}\s*[ap]m\b/i, `$1${new Date(usageResetAt).toISOString()}`);
+      return { usageResetAt, message };
+    };
+
     const observedRequestBudgetExceeded = (
       errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
     ): boolean => {
@@ -5092,6 +5101,16 @@ assertRouteCurrent();
         || !('responseTooManyFailedAttempts' in info) || info.responseTooManyFailedAttempts?.httpStatusCode !== 429) return false;
       const requestId = /, request id: ([A-Za-z0-9_.:-]{1,128})$/.exec(error?.message ?? '')?.[1];
       return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.requestId === (requestId ?? null);
+    };
+
+    const observedLocalRequestBodyLimit = (
+      errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
+    ) => {
+      if (opts.remoteHostId || !hostUsesCodexProxy || errorThread !== threadId || !turnId || !error?.message
+        || codexErrorHttpStatus(error.codexErrorInfo) !== 413
+        || !turnOriginByTurnId.has(turnId) || producedOutputTurnIds.has(turnId) || subagentLiveCards.hasRunning) return;
+      const receipt = codexLocalRequestBodyLimitReceipt(error.message);
+      return receipt ? this.deps.getCodexLocalRequestBodyLimit?.(sid, errorThread, turnId, receipt) : undefined;
     };
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
@@ -8712,7 +8731,7 @@ assertRouteCurrent();
       request: InteractionRequest,
       meta: { turnId: string; serverRequestId: string },
     ): Promise<InteractionDecision> {
-      return new Promise<InteractionDecision>((resolve) => {
+      return withUpstreamUserWait(threadId, () => new Promise<InteractionDecision>((resolve) => {
         const entry: PendingSnapshotCheckout = {
           requestId: request.requestId,
           turnId: meta.turnId,
@@ -8734,7 +8753,7 @@ assertRouteCurrent();
           });
           finalize(defaultInteractionDecision(request, 'interaction_resolver_error'));
         });
-      });
+      }));
     }
 
     async function withCodexGenerationPaused<T>(
@@ -9001,7 +9020,7 @@ assertRouteCurrent();
           forcePrompt && approvalRequest.kind === 'permission'
             ? { ...approvalRequest, suggestions: undefined }
             : approvalRequest;
-        return await new Promise<ApprovalDecision>((resolve) => {
+        return await withUpstreamUserWait(requestThreadId, () => new Promise<ApprovalDecision>((resolve) => {
           const entry: PendingEntry = {
             resolve: (decision, reason) => {
               if (reason) denialReason = formatPermissionDenial('system', reason);
@@ -9052,7 +9071,7 @@ assertRouteCurrent();
               denialReason = formatPermissionDenial('system', 'Approval could not be completed.');
               finalize('decline');
             });
-        });
+        }));
       });
       if (decision === 'decline' && denialReason && requestThreadId && turnId && opts?.itemId) {
         const tool = activeToolContexts.get(opts.itemId);
@@ -9317,6 +9336,28 @@ assertRouteCurrent();
     const currentUpstreamIdleTimeoutMs = () =>
       resolveCodexUpstreamIdleTimeoutMs(process.env.XDT_CODEX_IDLE_TIMEOUT_MS, currentWireEffort() ?? mutableEffort);
     const pendingToolItemIds = new Set<string>();
+    const pendingUserWaitTokens = new Set<symbol>();
+    function hasPendingUpstreamIdlePause(): boolean {
+      return pendingToolItemIds.size > 0 || pendingUserWaitTokens.size > 0;
+    }
+    function withUpstreamUserWait<T>(
+      requestThreadId: string | null | undefined,
+      run: () => Promise<T>,
+    ): Promise<T> {
+      if (requestThreadId && requestThreadId !== threadId) return run();
+      const token = Symbol('codex-upstream-user-wait');
+      pendingUserWaitTokens.add(token);
+      clearUpstreamIdle();
+      const release = () => {
+        if (pendingUserWaitTokens.delete(token)) armUpstreamIdle();
+      };
+      try {
+        return run().finally(release);
+      } catch (error) {
+        release();
+        throw error;
+      }
+    }
     let upstreamIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let upstreamIdleLastEventType: string | null = null;
     let upstreamIdleLastEventAt = 0;
@@ -9427,7 +9468,7 @@ assertRouteCurrent();
       const timeoutMs = currentUpstreamIdleTimeoutMs();
       if (timeoutMs <= 0) return;
       if (closed || !isTurnInFlight) return;
-      if (pendingToolItemIds.size > 0) return;
+      if (hasPendingUpstreamIdlePause()) return;
       upstreamIdleRemainingMs = timeoutMs;
       armUpstreamIdleSlice();
     }
@@ -9435,7 +9476,7 @@ assertRouteCurrent();
       if (upstreamIdleTimer || upstreamIdleRemainingMs > 0) return;
       const timeoutMs = currentUpstreamIdleTimeoutMs();
       if (timeoutMs <= 0 || closed || !isTurnInFlight) return;
-      if (pendingToolItemIds.size > 0) return;
+      if (hasPendingUpstreamIdlePause()) return;
       upstreamIdleRemainingMs = Math.max(1, Math.min(remainingMs, timeoutMs));
       armUpstreamIdleSlice();
     }
@@ -9485,6 +9526,7 @@ assertRouteCurrent();
       clearUpstreamIdle();
       clearReconnectStall();
       pendingToolItemIds.clear();
+      pendingUserWaitTokens.clear();
     }
     function noteToolItemLifecycle(item: unknown, phase: 'started' | 'completed'): void {
       const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
@@ -9801,7 +9843,7 @@ assertRouteCurrent();
           ? reconnectStallTurnId
           : null;
       if (!isTurnInFlight && !pendingTurnId) return;
-      if (!opts?.ignorePendingTools && pendingToolItemIds.size > 0) return;
+      if (!opts?.ignorePendingTools && hasPendingUpstreamIdlePause()) return;
       const idleMs = opts?.timeoutMs ?? currentUpstreamIdleTimeoutMs();
       const msSinceLast =
         upstreamIdleLastEventAt > 0 ? Date.now() - upstreamIdleLastEventAt : null;
@@ -10320,7 +10362,7 @@ assertRouteCurrent();
           }, source: 'codex' });
           return cancelledElicitation();
         }
-        return elicitationBroker.track({ connectionId, requestId: rawId, kind: 'mcp_elicitation',
+        return withUpstreamUserWait(params.threadId, () => elicitationBroker.track({ connectionId, requestId: rawId, kind: 'mcp_elicitation',
           threadId: params.threadId, turnId: params.turnId }, async (settle) => {
           const decision = await dispatchInteraction(form ? {
             kind: 'ask_user_question', requestId, questions: form.questions,
@@ -10331,7 +10373,7 @@ assertRouteCurrent();
           const content = form ? mcpElicitationFormContent(form, decision) : null;
           const accepted = form ? content !== undefined : decision.kind === 'permission' && decision.behavior === 'allow';
           settle({ action: accepted ? 'accept' : 'cancel', content: content ?? null, _meta: null });
-        });
+        }));
       }
 
       const capabilityRoute = findCapabilityRouteOverride(
@@ -10937,7 +10979,7 @@ assertRouteCurrent();
         kind,
         questionCount: questions.length,
       });
-      const waitForUserInput = () => userInputBroker.track(
+      const waitForUserInput = () => withUpstreamUserWait(params.threadId, () => userInputBroker.track(
         {
           kind: 'request_user_input',
           connectionId,
@@ -10959,7 +11001,7 @@ assertRouteCurrent();
               );
           settle(response);
         },
-      );
+      ));
       return kind === 'ask_user_question' && !hasToolGenerationBoundary
         ? withCodexGenerationPaused(
             params.threadId,
@@ -11015,7 +11057,13 @@ assertRouteCurrent();
         if (projectQuery && imQuery) {
           const policy = activeTurnPermissionPolicy;
           const result = await runProjectQuery(params.arguments, {
-            query: imQuery, deps: this.deps, policy, resolve: dispatchInteraction,
+            query: imQuery,
+            deps: this.deps,
+            policy,
+            resolve: (req) => dispatchSnapshotCheckoutInteraction(req, {
+              turnId: params.turnId,
+              serverRequestId: String(meta.requestId),
+            }),
             isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
             context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
@@ -11114,7 +11162,7 @@ assertRouteCurrent();
             success: false,
           };
         }
-        return dynamicToolBroker.track(
+        return withUpstreamUserWait(params.threadId, () => dynamicToolBroker.track(
           {
             kind: 'dynamic_tool',
             connectionId,
@@ -11133,7 +11181,7 @@ assertRouteCurrent();
             );
             settle(dynamicToolResponseFromUserInput(response));
           },
-        );
+        ));
       }
 
       return {
@@ -12131,11 +12179,13 @@ assertRouteCurrent();
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
             turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
-            turn.status === 'failed', wasCompacting);
+            turn.status === 'failed', wasCompacting,
+            turn.status === 'failed' ? observedLocalRequestBodyLimit(params.threadId, turn.id, turn.error) : undefined);
           eventQueue.push({
             type: 'error',
             data: {
               ...classified.data,
+              ...(turn.status === 'failed' ? observedUsageReset(params.threadId, turn.id, classified.data) : {}),
               ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}),
               isTerminal: true,
             },
@@ -13748,13 +13798,14 @@ assertRouteCurrent();
           ...eventQueue,
           push(ev: AgentEvent): boolean {
             if (ev.type === 'error' && isTerminalAgentErrorEvent(ev)) {
-              const data = ev.data as { reason?: unknown; message?: unknown };
+              const data = ev.data as { reason?: unknown; message?: unknown; codexErrorInfo?: unknown };
+              const reset = observedUsageReset(params.threadId, params.turnId, data);
               recordRejectedContext(data?.reason, data?.message);
               const unsettledUsage = takeUnsettledTurnUsage(effectiveParams.turnId || currentTurnId || undefined);
-              if (unsettledUsage && ev.data && typeof ev.data === 'object') {
+              if (unsettledUsage || reset.usageResetAt !== undefined) {
                 return eventQueue.push({
                   ...ev,
-                  data: { ...(ev.data as Record<string, unknown>), usage: unsettledUsage },
+                  data: { ...data, ...reset, ...(unsettledUsage ? { usage: unsettledUsage } : {}) },
                 });
               }
             }
@@ -13769,6 +13820,8 @@ assertRouteCurrent();
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
             && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),
+          observedLocalRequestBodyLimit: !effectiveParams.willRetry && !isTransportError
+            ? observedLocalRequestBodyLimit(params.threadId, params.turnId, effectiveParams.error) : undefined,
           previousCompactionModelRejection: downshiftRejection,
           onSamplingAttemptFailed: () => assistantReplyByTurn.delete(effectiveParams.turnId),
           onCapacityRetry: ({ errorStatus, turnId: retryTurnId }) => {

@@ -3,6 +3,7 @@ import {
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  TurnDispatchRejectedError,
   isTerminalTurnEvent,
   type AgentEvent,
   type AgentSessionHandle,
@@ -17,7 +18,8 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionS
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
 import { readModelGroupReserveForDispatch, readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
-import { parsePluginEngineProviderId } from './ids.js';
+import { poolReserveHoldError } from '../subscription-accounts/poolSchedulingCore.js';
+import { parsePluginEngineProviderId, type PluginEngineProviderRef } from './ids.js';
 import { readPluginEngineBinding, readPluginEnginePool } from './store.js';
 import {
   acquirePluginEngineAccount,
@@ -25,7 +27,8 @@ import {
   isPluginEngineDefaultAccountOnBase,
   pluginEngineHasAccountPool,
   pluginEnginePublishesModel,
-  readBoundPluginEngineBelowReserve,
+  readBoundPluginEngineReserveHold,
+  readPluginEngineAccountReserveHold,
   refreshPluginEngineAccountForSend,
   type PluginEngineAccountLease,
 } from './runtime.js';
@@ -150,6 +153,46 @@ function startedWithoutRequestedModel(engineKey: string, options: StartSessionOp
   return !!offered?.length && !offered.some(entry => entry.id === model);
 }
 
+interface LocalReserveGuard {
+  check(kind: 'send' | 'compact', signal?: AbortSignal): Promise<void>;
+  stop(): void;
+}
+
+function createLocalReserveGuard(
+  options: StartSessionOptions, ref: PluginEngineProviderRef, accountId: string, currentModel: () => string | undefined,
+): LocalReserveGuard | undefined {
+  const { sessionId } = options;
+  if (options.deviceHosted || !sessionId) return undefined;
+  const owner = activeOwnerScopeKey();
+  let generation = 0;
+  const assertOwner = () => {
+    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
+  };
+  const assertReserve = async () => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const model = currentModel();
+      const percent = model ? await readModelGroupReserveForDispatch(sessionId, ref.providerId, model) : undefined;
+      assertOwner();
+      const hold = percent ? await readPluginEngineAccountReserveHold(ref.engineKey, accountId, model, percent) : null;
+      assertOwner();
+      if (currentModel() !== model) continue;
+      if (hold) throw poolReserveHoldError([hold]);
+      return;
+    }
+    throw poolReserveHoldError(['quotaUnreadable']);
+  };
+  return {
+    async check(kind, signal) {
+      if (kind === 'send') generation += 1;
+      const current = generation;
+      await assertReserve();
+      signal?.throwIfAborted();
+      if (current !== generation) throw new TurnDispatchRejectedError('Turn stopped before dispatch');
+    },
+    stop() { generation += 1; },
+  };
+}
+
 const GUARDED_DISPATCH_METHODS: ReadonlySet<string> = new Set([
   'setEffort',
   'setPermissionMode',
@@ -185,13 +228,15 @@ export function isHostedPluginEngineSessionDispatchable(providerId: string, sess
 function wrapHandle(
   handle: AgentSessionHandle,
   lease: PluginEngineAccountLease,
-  model: string | undefined,
+  options: StartSessionOptions,
+  ref: PluginEngineProviderRef,
   hosted: boolean,
   guard: DispatchGuardTracker,
   hostedRegistration?: { sessionId: string; owner: string; providerId: string },
 ): AgentSessionHandle {
   let closing = false;
-  let currentModel = model;
+  let currentModel = options.model;
+  const reserveGuard = createLocalReserveGuard(options, ref, lease.accountId, () => currentModel);
   const assertOpenAndDispatchable = (trackMessage = false) => {
     if (closing) throw new Error('Subscription account runtime is closing');
     guard.assert(lease, trackMessage);
@@ -220,6 +265,7 @@ function wrapHandle(
             if (closing) throw new Error('Subscription account runtime is closing');
             if (settled) throw settled.error;
           }
+          if (reserveGuard) await reserveGuard.check('send', args[1]?.signal);
           assertOpenAndDispatchable();
           lease.prepareQuotaDispatch();
           lease.running(true, target.model ?? '');
@@ -231,6 +277,11 @@ function wrapHandle(
             if (!closing) lease.running(false);
             throw error;
           }
+        };
+      if (property === 'abort' && reserveGuard)
+        return (...args: Parameters<AgentSessionHandle['abort']>) => {
+          reserveGuard.stop();
+          return target.abort(...args);
         };
       if (property === 'steer' && target.steer)
         return async (...args: Parameters<NonNullable<AgentSessionHandle['steer']>>) => {
@@ -250,6 +301,10 @@ function wrapHandle(
           reading?: ManualCompactReading,
         ) => {
           assertOpenAndDispatchable();
+          if (reserveGuard) {
+            await reserveGuard.check('compact');
+            assertOpenAndDispatchable();
+          }
           const callerAssert = beforeDispatch?.assertCurrent;
           const assertCurrent = () => {
             assertOpenAndDispatchable(true);
@@ -309,6 +364,7 @@ function wrapHandle(
               if (hostedRegistration && hostedPluginEngineSessions.get(hostedRegistration.sessionId) === hostedEntry) {
                 hostedPluginEngineSessions.delete(hostedRegistration.sessionId);
               }
+              reserveGuard?.stop();
               stopModelUpdates?.();
               lease.running(true);
               try {
@@ -347,6 +403,48 @@ function wrapHandle(
             yield event;
           }
         };
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+function guardLocalReserve(handle: AgentSessionHandle, options: StartSessionOptions, ref: PluginEngineProviderRef): AgentSessionHandle {
+  let model = options.model;
+  let closed = false;
+  const guard = createLocalReserveGuard(options, ref, 'default', () => model);
+  if (!guard) return handle;
+  return new Proxy(handle, {
+    get(target, property) {
+      if (property === 'abort')
+        return (...args: Parameters<AgentSessionHandle['abort']>) => {
+          guard.stop();
+          return target.abort(...args);
+        };
+      if (property === 'send')
+        return async (...args: Parameters<AgentSessionHandle['send']>) => {
+          if (!closed) await guard.check('send', args[1]?.signal);
+          return target.send(...args);
+        };
+      if (property === 'compactSession' && target.compactSession)
+        return async (...args: Parameters<NonNullable<AgentSessionHandle['compactSession']>>) => {
+          if (!closed) await guard.check('compact');
+          return target.compactSession!(...args);
+        };
+      if (property === 'setModel' && target.setModel)
+        return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
+          const result = await target.setModel!(...args);
+          model = args[0];
+          return result;
+        };
+      if (property === 'close' || property === 'detach') {
+        const finish = target[property];
+        return finish && ((...args: Parameters<AgentSessionHandle['close']>) => {
+          closed = true;
+          guard.stop();
+          return finish.apply(target, args);
+        });
+      }
       const value = Reflect.get(target, property, target);
       return typeof value === 'function' ? value.bind(target) : value;
     },
@@ -510,18 +608,15 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'));
             }
             if (reservePercent && reservePercent > 0) {
-              const below = await readBoundPluginEngineBelowReserve(
+              const hold = await readBoundPluginEngineReserveHold(
                 ref.providerId, options.sessionId ?? '', options.model, reservePercent, options.resumeSessionId,
               ).catch(() => undefined);
               if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
                 throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
-              if (below === true) {
-                throw new AgentStartupStoppedError(
-                  new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}'),
-                );
-              }
+              if (hold) throw new AgentStartupStoppedError(poolReserveHoldError([hold]));
             }
-            return hosted ? startHostedUnpooledSession(target, options, ref, owner) : target.startSession(options);
+            return hosted ? startHostedUnpooledSession(target, options, ref, owner)
+              : guardLocalReserve(await target.startSession(options), options, ref);
           }
           const keys = [
             options.sessionId ? `task:${options.sessionId}` : '',
@@ -575,7 +670,8 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               if (ref.suffix !== null) {
                 throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'));
               }
-              return hosted ? startHostedUnpooledSession(target, options, ref, owner) : target.startSession(options);
+              return hosted ? startHostedUnpooledSession(target, options, ref, owner)
+                : guardLocalReserve(await target.startSession(options), options, ref);
             }
             const current = lease;
             const guard = createDispatchGuardTracker();
@@ -589,7 +685,8 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               return wrapHandle(
                 handle,
                 current,
-                options.model,
+                options,
+                ref,
                 hosted,
                 guard,
                 hosted && options.sessionId ? { sessionId: options.sessionId, owner, providerId: ref.providerId } : undefined,

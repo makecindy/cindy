@@ -48,9 +48,10 @@ const GROUP_STANDIN_ENTRIES: readonly HostIpcEntry[] = [
 
 const MODES = [
   { name: 'client mode with group command declared', hostClientMode: true, entries: GROUP_STANDIN_ENTRIES, cutover: true },
-  { name: 'client mode with the contract that ships today', hostClientMode: true, entries: HOST_IPC_ENTRIES, cutover: false },
+  { name: 'client mode with the contract that ships today', hostClientMode: true, entries: HOST_IPC_ENTRIES, cutover: true },
   { name: 'client mode with empty contract', hostClientMode: true, entries: [] as readonly HostIpcEntry[], cutover: false },
   { name: 'standalone desktop with group command declared', hostClientMode: false, entries: GROUP_STANDIN_ENTRIES, cutover: false },
+  { name: 'standalone desktop with the contract that ships today', hostClientMode: false, entries: HOST_IPC_ENTRIES, cutover: false },
   { name: 'standalone desktop with empty contract', hostClientMode: false, entries: [] as readonly HostIpcEntry[], cutover: false },
 ];
 
@@ -65,14 +66,14 @@ afterEach(() => {
 });
 
 describe('provider group desktop cutover switch', () => {
-  it('stays dormant on the contract that ships today in both standalone and client mode', () => {
-    expect(providerGroupHostDeclaresCommand(HOST_IPC_ENTRIES)).toBe(false);
+  it('keeps the groups with a standalone desktop and hands them to the Host only in client mode, on the contract that ships today', () => {
+    expect(providerGroupHostDeclaresCommand(HOST_IPC_ENTRIES)).toBe(true);
     expect(isProviderGroupHostOwned(false, HOST_IPC_ENTRIES)).toBe(false);
-    expect(isProviderGroupHostOwned(true, HOST_IPC_ENTRIES)).toBe(false);
+    expect(isProviderGroupHostOwned(true, HOST_IPC_ENTRIES)).toBe(true);
     setHostClientMode(false);
     expect(isDesktopProviderGroupHostOwned()).toBe(false);
     setHostClientMode(true);
-    expect(isDesktopProviderGroupHostOwned()).toBe(false);
+    expect(isDesktopProviderGroupHostOwned()).toBe(true);
   });
 
   it.each(MODES)('evaluates the single switch consistently in $name', (mode) => {
@@ -397,11 +398,10 @@ describe('provider-group:changed bridge and window delivery', () => {
       import { open, rename, unlink } from 'node:fs/promises';
       import { hostOwnedGroupWrite } from './src/main/provider-group/hostOwnedGroupCore.ts';
       import { isDesktopProviderGroupHostOwned } from './src/main/provider-group/hostOwnedGroup.desktop.ts';
-      import { isProviderGroupHostOwned } from './src/main/provider-group/providerGroupCutoverCore.ts';
       import { setHostClientMode } from './src/main/host-client-mode.ts';
       const [file] = process.argv.slice(1);
-      setHostClientMode(true);
-      if (isDesktopProviderGroupHostOwned()) throw new Error('main registry must stay dormant');
+      setHostClientMode(false);
+      if (isDesktopProviderGroupHostOwned()) throw new Error('a desktop that is not switched to the Host keeps its groups');
       async function writeAtomic(payload) {
         const tmp = file + '.' + process.pid + '.' + Math.random().toString(16).slice(2) + '.tmp';
         const handle = await open(tmp, 'wx', 0o600);
@@ -415,10 +415,9 @@ describe('provider-group:changed bridge and window delivery', () => {
       }
       const preWrite = hostOwnedGroupWrite(isDesktopProviderGroupHostOwned, writeAtomic);
       await preWrite({ writer: 'desktop-pre', rev: 1 });
-      const standIn = [{ channel: 'provider-group:command' }];
-      const postOwned = () => isProviderGroupHostOwned(true, standIn);
-      if (!postOwned()) throw new Error('cutover switch must activate when declared');
-      const postWrite = hostOwnedGroupWrite(postOwned, writeAtomic);
+      setHostClientMode(true);
+      if (!isDesktopProviderGroupHostOwned()) throw new Error('the shipped contract must hand the groups to the Host');
+      const postWrite = hostOwnedGroupWrite(isDesktopProviderGroupHostOwned, writeAtomic);
       const refused = await Promise.allSettled(
         Array.from({ length: 4 }, (_, idx) => postWrite({ writer: 'desktop-stale-' + idx, rev: 10 + idx })),
       );

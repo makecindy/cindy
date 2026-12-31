@@ -25,6 +25,9 @@ import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
+import { readInheritedAutoReservePercent } from '../device-link/providerShareReserveRuntime.js';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
+import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
 import { invalidateSyncBatchKey, readInSyncBatch } from '../readBatchScope.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
@@ -257,6 +260,25 @@ export async function readModelGroupReservePolicyForDispatch(
   model: string,
   agentDeviceId?: string,
 ): Promise<{ percent: number; autoSwitch: boolean } | undefined> {
+  const routed = await readRoutedReservePolicy(sessionId, providerId, model, agentDeviceId);
+  if (routed) return routed.percent > 0 ? routed : undefined;
+  return agentDeviceId ? undefined : readLocalReservePolicy(providerId);
+}
+
+function readLocalReservePolicy(providerId: string): { percent: number; autoSwitch: boolean } | undefined {
+  const plugin = parsePluginEngineProviderId(providerId);
+  const subscription = plugin ? null : resolveSubscriptionPoolProvider(providerId);
+  if (plugin ? plugin.hostProviderId : !subscription || subscription.apiKey) return undefined;
+  const percent = readInheritedAutoReservePercent(providerId);
+  return percent > 0 ? { percent, autoSwitch: true } : undefined;
+}
+
+async function readRoutedReservePolicy(
+  sessionId: string,
+  providerId: string,
+  model: string,
+  agentDeviceId?: string,
+): Promise<{ percent: number; autoSwitch: boolean } | undefined> {
   const entry = await readModelGroupBindingForDispatch(sessionId);
   if (!entry) return undefined;
   const [, boundProviderId, boundModel, deviceId] = modelGroupCandidateBaseKey(entry.pickedKey).split('\u0000');
@@ -273,8 +295,10 @@ export async function readModelGroupReservePolicyForDispatch(
     }
   }
   if (!candidate) return undefined;
-  const percent = candidateReservePercent(target.route, candidate);
-  return percent > 0 ? { percent, autoSwitch: modelGroupAutoSwitchFor(config, entry.selection) } : undefined;
+  return {
+    percent: candidateReservePercent(target.route, candidate),
+    autoSwitch: modelGroupAutoSwitchFor(config, entry.selection),
+  };
 }
 
 export async function readModelGroupReserveForDispatch(
