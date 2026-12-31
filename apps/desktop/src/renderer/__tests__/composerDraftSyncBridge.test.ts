@@ -5447,6 +5447,61 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each([false, true])('retires only the captured replay on remote handoff ACK after rollback (replacement=%s)', async replace => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'handoff-rollback';
+    const key = ownerPrefix + sessionKey;
+    const now = Date.now();
+    const future = now + 60_000;
+    const original = plainTextToComposerDocument('original');
+    const handoff = plainTextToComposerDocument('handoff');
+    const later = plainTextToComposerDocument('another window');
+    expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+      v: 1, text: original, updatedAt: future, missingHostHandler: true,
+    })).toBe(true);
+    let device: string | null = null;
+    const options = { isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => device };
+    const bridge = createBridge(options);
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError');
+    });
+    const ack = Promise.withResolvers<unknown>();
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) =>
+      channel === COMPOSER_DRAFT_GET_CHANNEL ? { sessionKey, revision: 0, draft: null } : ack.promise);
+    let sync: Promise<unknown>;
+    try {
+      bridge.stageLocalTextEdit(sessionKey, plainTextToComposerDocument('first edit'));
+      activeText.set(sessionKey, handoff);
+      bridge.stageLocalTextEdit(sessionKey, handoff);
+      device = 'mac-mini';
+      bridge.resumeLegacyDrafts();
+      sync = bridge.syncRemoteDraft(device, sessionKey);
+      await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledWith(device, COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        expect.objectContaining({ op: 'setText', text: 'handoff' }),
+      ]));
+    } finally {
+      quota.mockRestore();
+    }
+    expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ text: original }]);
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([]);
+    if (replace) expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+      v: 1, text: later, updatedAt: future + 1, gestureAt: now + 1000, missingHostHandler: true,
+    })).toBe(true);
+    ack.resolve({
+      applied: true, revision: 1,
+      draft: { sessionKey, revision: 1, text: 'handoff', attachments: [], updatedAt: now },
+    });
+    await sync;
+    expect(readMissingHostDrafts(ownerPrefix).map(item => item.text)).toEqual(replace ? [later] : []);
+    bridge.resetForTest();
+    activeText.clear();
+    device = null;
+    await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(replace ? later : handoff);
+  });
+
   it.each(['write', 'snapshot', 'late failure', 'adopted-newer', 'newer', 'clock-rollback'] as const)('retires local replay on remote legacy handoff: %s', async mode => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
