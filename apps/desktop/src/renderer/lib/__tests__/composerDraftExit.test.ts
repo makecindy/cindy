@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ComposerDraftMutation } from '@cindy/device-link';
+import { COMPOSER_DRAFT_GET_CHANNEL, type ComposerDraftMutation } from '@cindy/device-link';
 import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
@@ -362,6 +362,121 @@ describe('drafts before an automatic restart', () => {
 
     mutate = write;
     releaseClear();
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await disk.listSnapshot()).drafts).toEqual([]);
+  });
+
+  function openRemotePeer() {
+    const remoteDisk = createComposerDraftStore({
+      resolveOwnerScope: () => 'owner-a',
+      resolveProfileRoot: () => root,
+      resolveFilePath: () => path.join(root, 'owner-a', 'remote-composer-drafts.json'),
+      isLocalStagedPathAllowed: () => true,
+    });
+    let offline = false;
+    remoteInvoke = (_deviceId, channel, args) => {
+      if (offline) return Promise.reject(new Error('[NOT_CONNECTED] offline'));
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return remoteDisk.get(args[0]);
+      return remoteDisk.mutate(args[0] as ComposerDraftMutation, { caller: 'remote', sourceDeviceId: 'desktop' });
+    };
+    return {
+      remoteDisk,
+      setOffline: (next: boolean) => { offline = next; },
+    };
+  }
+
+  it('allows clearing remote draft text while offline once persisted locally, and replays clear when peer reconnects', async () => {
+    const { remoteDisk, setOffline } = openRemotePeer();
+    const { store, collectUnsentWork } = await openWindow();
+    const key = remoteNewMakerDraftKey('other-computer');
+    store.saveDraft(key, { text: store.plainTextToTiptapDoc('remote words'), attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await remoteDisk.listSnapshot()).drafts).toHaveLength(1);
+
+    setOffline(true);
+    store.saveDraft(key, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
+    expect(await store.saveComposerDrafts(200)).toBe(true);
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const reopened = await openWindow();
+    await reopened.store.waitForComposerDraftHydration();
+    setOffline(false);
+    await reopened.store.markRemoteDraftDeviceReconnected('other-computer');
+    expect((await remoteDisk.listSnapshot()).drafts).toEqual([]);
+    expect(reopened.store.tiptapDocHasContent(reopened.store.getDraft(key)?.text)).toBe(false);
+  });
+
+  it('allows clearDraft on a remote task while offline once persisted locally, and replays clear on reconnect', async () => {
+    const { remoteDisk, setOffline } = openRemotePeer();
+    const { store, collectUnsentWork } = await openWindow();
+    const key = remoteNewMakerDraftKey('other-computer');
+    store.saveDraft(key, { text: store.plainTextToTiptapDoc('remote sent'), attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await remoteDisk.listSnapshot()).drafts).toHaveLength(1);
+
+    setOffline(true);
+    store.clearDraft(key, { reason: 'sent' });
+    expect(await store.saveComposerDrafts(200)).toBe(true);
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const reopened = await openWindow();
+    await reopened.store.waitForComposerDraftHydration();
+    setOffline(false);
+    await reopened.store.markRemoteDraftDeviceReconnected('other-computer');
+    expect((await remoteDisk.listSnapshot()).drafts).toEqual([]);
+    expect(reopened.store.getDraft(key)).toBeUndefined();
+  });
+
+  it('allows removing a remote draft attachment while offline once persisted locally, and replays removal on reconnect', async () => {
+    const { remoteDisk, setOffline } = openRemotePeer();
+    const { store, collectUnsentWork } = await openWindow();
+    const key = remoteNewMakerDraftKey('other-computer');
+    store.saveDraft(key, { text: null, attachments: [image('shot')] });
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await remoteDisk.listSnapshot()).drafts[0]?.attachments).toHaveLength(1);
+
+    setOffline(true);
+    store.saveDraft(key, { text: null, attachments: [] });
+    expect(await store.saveComposerDrafts(200)).toBe(true);
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const reopened = await openWindow();
+    await reopened.store.waitForComposerDraftHydration();
+    setOffline(false);
+    await reopened.store.markRemoteDraftDeviceReconnected('other-computer');
+    expect((await remoteDisk.listSnapshot()).drafts).toEqual([]);
+    expect(reopened.store.getDraft(key)?.attachments ?? []).toEqual([]);
+  });
+
+  it('blocks handover when persisting an offline remote clear to local storage fails', async () => {
+    const { setOffline } = openRemotePeer();
+    const { store, collectUnsentWork } = await openWindow();
+    const key = remoteNewMakerDraftKey('other-computer');
+    store.saveDraft(key, { text: store.plainTextToTiptapDoc('remote words'), attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const originalSetItem = localStorage.setItem;
+    localStorage.setItem = () => { throw new Error('quota exceeded'); };
+    try {
+      setOffline(true);
+      store.clearDraft(key, { reason: 'sent' });
+      expect(await store.saveComposerDrafts(100)).toBe(false);
+    } finally {
+      localStorage.setItem = originalSetItem;
+    }
+  });
+
+  it('retries a failed local attachment removal on the next saveComposerDrafts and allows handover', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    store.saveDraft(TASK, { text: null, attachments: [image('shot')] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const write = mutate;
+    mutate = (mutation) => mutation.op === 'removeAttachment' ? Promise.reject(new Error('busy')) : write(mutation);
+    store.saveDraft(TASK, { text: null, attachments: [] });
+    expect(await store.saveComposerDrafts(100)).toBe(false);
+
+    mutate = write;
     expect(await collectUnsentWork()).toEqual([]);
     expect((await disk.listSnapshot()).drafts).toEqual([]);
   });
