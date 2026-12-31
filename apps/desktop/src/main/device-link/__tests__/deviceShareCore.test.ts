@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DeviceShareHost, type DeviceShareWorkspace, type DeviceShareAction } from '../deviceShareCore.js';
 import { deviceShareWorkspace, isolatedArguments } from '../deviceShareWorkspaceCore.js';
 import { resolveInstalledPowerShell } from '../../remote-agent/windowsPowerShell.js';
+import * as atomicFile from '../../utils/atomicWriteFile.js';
 import type { DeviceSharePolicy } from '../../../shared/deviceShare.js';
 
 const roots: string[] = [];
@@ -41,6 +42,57 @@ function execute(workspaceId: string, action: DeviceShareAction = read) {
 }
 
 describe('device sharing host', () => {
+  it.each(['revoked', 'closed', 'unconfirmed'])('rechecks %s worktrees after the last command from a previous owner settles', async state => {
+    const { root, workspace, call, host, allocate } = setup();
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    workspace.release = vi.fn(async () => undefined);
+    const first = Promise.withResolvers<{ text: string }>();
+    const last = Promise.withResolvers<{ text: string }>();
+    vi.mocked(workspace.run).mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
+    const a = call(execute(workspaceId));
+    const b = call(execute(workspaceId));
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    restored.update('share', null);
+    const cleanup = restored.cleanupRevoked('share');
+    first.resolve({ text: 'late' });
+    await expect(a).rejects.toThrow();
+    expect(workspace.release).not.toHaveBeenCalled();
+    if (state === 'closed') restored.close();
+    if (state === 'unconfirmed') last.reject(new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED'));
+    else last.resolve({ text: 'late' });
+    await expect(b).rejects.toThrow();
+    await cleanup;
+    expect(workspace.release).toHaveBeenCalledTimes(state === 'revoked' ? 1 : 0);
+  });
+
+  it('counts in-flight requests against the owner replay limit before dispatch', async () => {
+    const { call, workspace, allocate } = setup();
+    const workspaceId = await allocate();
+    for (let i = 0; i < 8191; i++) await call(execute(workspaceId));
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => call(execute(workspaceId))));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(workspace.run).toHaveBeenCalledTimes(8192);
+  });
+
+  it('keeps an unconfirmed allocation isolated across owners when recording quarantine fails', async () => {
+    const { root, workspace, call, host, allocate } = setup();
+    const workspaceId = await allocate({ projectRoot: 'project' });
+    vi.mocked(workspace.run).mockRejectedValueOnce(new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED'));
+    const write = vi.spyOn(atomicFile, 'atomicWriteFileSync').mockImplementationOnce(() => { throw new Error('ENOSPC'); });
+    try {
+      const pending = call(execute(workspaceId));
+      host.close();
+      await expect(pending).rejects.toThrow('ENOSPC');
+    } finally {
+      write.mockRestore();
+    }
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    await expect(restored.handle(guest, execute(workspaceId))).rejects.toThrow('DEVICE_SHARE_DENIED');
+    await expect(restored.handle(guest, { op: 'release', workspaceId })).rejects.toThrow('DEVICE_SHARE_DENIED');
+    expect(workspace.run).toHaveBeenCalledOnce();
+  });
+
   it('blocks a returning owner until the old command settles and rejects redelivery of its unknown result', async () => {
     const { root, workspace, host, allocate, call } = setup();
     const workspaceId = await allocate({ projectRoot: 'project' });
