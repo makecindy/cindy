@@ -173,6 +173,8 @@ const STALE_LINK_NOTIFY_THROTTLE_MS = 30_000;
 const TRANSPORT_ATTESTATION_LOG_THROTTLE_MS = 30_000;
 const SLOW_REQUEST_WARN_MS = 1_000;
 export const SYSTEM_SUSPEND_RECONNECT_HOLD_MS = 60_000;
+const SYSTEM_SUSPEND_AWAKE_CHECK_MS = 1_000;
+const SYSTEM_SUSPEND_SLEEP_GAP_MS = 3_000;
 const SLOW_PONG_RECONNECT_BASE_ONLINE_MS = 30_000;
 const SLOW_PONG_STABLE_MS = 10 * 60_000;
 const HEARTBEAT_HIGH_RTT_THRESHOLD_MS = 500;
@@ -881,7 +883,7 @@ export class DeviceLinkClient {
     64, RELAY_BURST_INTERVAL_MS, false, () => this.maxRelayBurstHeadFrames(),
   );
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private systemSuspendHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  private systemSuspendHoldTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectStableTimer: ReturnType<typeof setTimeout> | null = null;
   private congestionStableTimer: ReturnType<typeof setTimeout> | null = null;
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1253,15 +1255,25 @@ export class DeviceLinkClient {
   suspendForSystemSleep(reason = 'system-suspend', onHoldExpired?: () => void): void {
     if (this.stopped) return;
     this.clearSystemSuspendHold();
-    this.systemSuspendHoldTimer = setTimeout(() => {
-      this.systemSuspendHoldTimer = null;
+    let checkedMonoAt = this.monotonicNow();
+    let checkedWallAt = Date.now();
+    let awakeMs = 0;
+    this.systemSuspendHoldTimer = setInterval(() => {
+      const monoAt = this.monotonicNow();
+      const wallAt = Date.now();
+      const elapsedMs = Math.max(monoAt - checkedMonoAt, wallAt - checkedWallAt);
+      checkedMonoAt = monoAt;
+      checkedWallAt = wallAt;
+      awakeMs = elapsedMs > SYSTEM_SUSPEND_SLEEP_GAP_MS ? 0 : awakeMs + elapsedMs;
+      if (awakeMs < SYSTEM_SUSPEND_RECONNECT_HOLD_MS) return;
+      this.clearSystemSuspendHold();
       if (this.stopped) return;
       try {
         onHoldExpired?.();
       } catch {}
       this.log.info('system suspend hold expired without resume; reconnecting');
       this.connectNow('system-suspend-expired');
-    }, SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
+    }, SYSTEM_SUSPEND_AWAKE_CHECK_MS);
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -1283,7 +1295,7 @@ export class DeviceLinkClient {
 
   private clearSystemSuspendHold(): void {
     if (!this.systemSuspendHoldTimer) return;
-    clearTimeout(this.systemSuspendHoldTimer);
+    clearInterval(this.systemSuspendHoldTimer);
     this.systemSuspendHoldTimer = null;
   }
 

@@ -9610,6 +9610,39 @@ describe('DeviceLinkClient', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it('系统睡眠期间反复短暂醒来不重连，连续清醒满保持期或收到唤醒后才重连', async () => {
+    vi.useFakeTimers();
+    const onHoldExpired = vi.fn();
+    const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10, pingIntervalMs: 600_000 } });
+    const sleepThenWakeFor = async (sleepMs: number, awakeMs: number) => {
+      vi.setSystemTime(Date.now() + sleepMs);
+      await vi.advanceTimersByTimeAsync(awakeMs);
+    };
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onHoldExpired);
+      await vi.advanceTimersByTimeAsync(31_000);
+      for (const [sleepMs, awakeMs] of [[4_000, 11_000], [21_000, 11_000], [27_000, 18_000], [48_000, 22_000], [194_000, 32_000], [491_000, 13_000]]) {
+        await sleepThenWakeFor(sleepMs!, awakeMs!);
+      }
+      expect(h.sockets).toHaveLength(1);
+      expect(h.client.getStatus()).toBe('connecting');
+      expect(onHoldExpired).not.toHaveBeenCalled();
+
+      h.client.restartConnections('system-resume');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sockets).toHaveLength(2);
+      h.current().ack();
+
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onHoldExpired);
+      await sleepThenWakeFor(3600_000, SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
+      expect(h.sockets).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.sockets).toHaveLength(3);
+      expect(onHoldExpired).toHaveBeenCalledOnce();
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('stop 后不再重连', async () => {
     const h = makeHarness();
     h.client.start();
