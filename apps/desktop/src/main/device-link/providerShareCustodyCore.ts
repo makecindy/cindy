@@ -498,6 +498,7 @@ export function createProviderShareCustodyService(
   let consoleUrlPath = CUSTODY_DEFAULT_CONSOLE_PATH;
   const items = new Map<string, ProviderShareCustodyItem>();
   let loadFlight: Promise<void> | null = null;
+  let startupDiscoveryFlight: Promise<void> | null = null;
   let startupRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let startupRetryAttempts = 0;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -539,6 +540,7 @@ export function createProviderShareCustodyService(
     consoleUrlPath = CUSTODY_DEFAULT_CONSOLE_PATH;
     items.clear();
     loadFlight = null;
+    startupDiscoveryFlight = null;
     reporting.clear();
     activitySeq.clear();
     reportedActivitySeq.clear();
@@ -585,15 +587,40 @@ export function createProviderShareCustodyService(
   }
 
   function runStartupDiscovery(opEpoch: number, opScope: string): void {
-    void refreshList().catch((error: unknown) => {
-      const info = errorRecord(error);
-      ports.logWarn?.('provider share custody startup sync failed', {
-        code: info.code ?? 'SYNC_FAILED',
-      });
-      if (isRetryableStartupError(error)) {
-        scheduleStartupRetry(opEpoch, opScope, info.retryAt);
+    if (stopped || loaded || epoch !== opEpoch || activeScope !== opScope || ports.scopeKey() !== opScope) return;
+    if (boundaryPending() || !ports.isOrgMember()) return;
+    if (startupDiscoveryFlight) return;
+    cancelStartupRetryTimer();
+    const discovery = (async () => {
+      try {
+        await refreshList();
+      } catch (error: unknown) {
+        if (epoch === opEpoch && startupDiscoveryFlight === discovery) {
+          startupDiscoveryFlight = null;
+        }
+        const info = errorRecord(error);
+        ports.logWarn?.('provider share custody startup sync failed', {
+          code: info.code ?? 'SYNC_FAILED',
+        });
+        if (isRetryableStartupError(error)) {
+          scheduleStartupRetry(opEpoch, opScope, info.retryAt);
+        }
+        return;
       }
-    });
+      if (epoch === opEpoch && startupDiscoveryFlight === discovery) {
+        startupDiscoveryFlight = null;
+      }
+    })();
+    startupDiscoveryFlight = discovery;
+  }
+
+  function scheduleBackfillAfterWrite(opEpoch: number, opScope: string): void {
+    if (stopped || loaded || epoch !== opEpoch || activeScope !== opScope || ports.scopeKey() !== opScope) return;
+    if (boundaryPending() || !ports.isOrgMember()) return;
+    if (!startupDiscoveryFlight) {
+      startupRetryAttempts = 0;
+    }
+    runStartupDiscovery(opEpoch, opScope);
   }
 
   function syncScope(): string {
@@ -831,13 +858,15 @@ export function createProviderShareCustodyService(
         item: null,
       };
     }
-    const consoleUrl = await ports.resolveConsoleUrl(consoleUrlPath).catch(() => null);
+    const path = consoleUrlPath;
+    const item = items.get(providerId) ?? null;
+    const consoleUrl = await ports.resolveConsoleUrl(path).catch(() => null);
     return {
       enabled: true,
       legacyAllowed: canUseLegacy,
       consoleUrl,
-      consoleUrlPath,
-      item: items.get(providerId) ?? null,
+      consoleUrlPath: path,
+      item,
     };
   }
 
@@ -886,7 +915,7 @@ export function createProviderShareCustodyService(
 
     isEverHosted(providerId: string): boolean {
       if (boundaryPending() || !ports.isOrgMember()) return false;
-      if (activeScope !== ports.scopeKey() || !loaded) return false;
+      if (activeScope !== ports.scopeKey()) return false;
       return items.get(providerId)?.everHosted === true;
     },
 
@@ -953,14 +982,15 @@ export function createProviderShareCustodyService(
           throwIpcError('INTERNAL', 'Invalid custody response');
         }
         featureEnabled = true;
-        loaded = true;
         items.set(providerId, item);
         ports.markShareHostActive();
         void ports.refreshShareHost('custody');
         ports.ownedChanged();
         scheduleQuotaReport(providerId, false);
         void reportQuotaNow(providerId, { forceActive: true });
-        return buildView(providerId);
+        const view = await buildView(providerId);
+        scheduleBackfillAfterWrite(opEpoch, opScope);
+        return view;
       }
 
       writeVersion += 1;
@@ -982,6 +1012,7 @@ export function createProviderShareCustodyService(
       cancelProviderTimer(providerId);
       const parsedItem = parseCustodyItem((raw as { item?: unknown } | null)?.item);
       if (parsedItem) {
+        featureEnabled = true;
         items.set(providerId, parsedItem);
       } else {
         const existing = items.get(providerId);
@@ -994,9 +1025,10 @@ export function createProviderShareCustodyService(
           });
         }
       }
-      loaded = true;
       ports.ownedChanged();
-      return buildView(providerId);
+      const view = await buildView(providerId);
+      scheduleBackfillAfterWrite(opEpoch, opScope);
+      return view;
     },
 
     reportQuotaNow,
