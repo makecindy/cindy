@@ -651,6 +651,28 @@ describe('MCP token update ownership', () => {
       { ...validConfig, name: 'Changed' }, { token: 42 })).rejects.toThrow(/INVALID_PARAMS/);
   });
 
+  it('requires a trusted renderer for token updates and forbids tokens on stdio rows', async () => {
+    mountDb();
+    const mutation = { write: vi.fn(() => true), remove: vi.fn(() => true) };
+    const deps = makeDeps({ captureMcpTokenMutation: vi.fn(() => mutation) });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    const stdio = {
+      ...validConfig, id: 'local', transport: 'stdio' as const, url: '',
+      stdio: { command: 'node', args: [], env: {} },
+    };
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, stdio);
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('PERMISSION_DENIED'); });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { clearToken: true })).rejects.toThrow('PERMISSION_DENIED');
+    expect(mutation.remove).not.toHaveBeenCalled();
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...stdio, name: 'Changed' }, { token: 'stdio-token' })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(mutation.write).not.toHaveBeenCalled();
+    expect((await listCustomMcpServers()).find(entry => entry.id === stdio.id)?.name).toBe('My Tools');
+  });
+
   it('aborts the configuration update when the token mutation fails', async () => {
     mountDb();
     const deps = makeDeps({

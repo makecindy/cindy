@@ -425,6 +425,27 @@ describe('host IPC proxy', () => {
     expect(current.host.ipc[1]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(stdioList));
   });
 
+  it('rejects token edits on a legacy Host update and negotiates update:v2 on a new Host', async () => {
+    const update = findHostIpcEntry('maker:mcp:custom:update')!;
+    const updateV2 = findHostIpcEntry('maker:mcp:custom:update:v2')!;
+    const config = { id: 'remote', name: 'Remote', transport: 'http', url: 'https://example.com/mcp', headers: {} };
+    const legacy = fakeHost();
+    legacy.host.offered.set(update.channel, hostIpcFingerprint(update));
+    legacy.host.replies.push(() => ({ status: 200, body: { ok: true, result: { ok: true } } }));
+    await expect(legacy.proxy().invoke(update, [config, { token: 't' }]))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(legacy.host.ipc).toHaveLength(0);
+    await expect(legacy.proxy().invoke(update, [config])).resolves.toEqual({ ok: true });
+
+    const current = fakeHost();
+    current.host.offered.set(update.channel, hostIpcFingerprint(update));
+    current.host.offered.set(updateV2.channel, hostIpcFingerprint(updateV2));
+    current.host.replies.push(() => ({ status: 200, body: { ok: true, result: { ok: true } } }));
+    await current.proxy().invoke(update, [config, { clearToken: true }]);
+    expect(current.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(updateV2));
+    expect(current.host.ipc[0]?.body.args).toEqual([config, { clearToken: true }]);
+  });
+
   it('sends the real edit form as clear keys on update and drops them on create', async () => {
     const { host, proxy } = fakeHost();
     const updateEntry = findHostIpcEntry('maker:schedule:update', HOST_IPC_ENTRIES)!;

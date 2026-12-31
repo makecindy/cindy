@@ -213,7 +213,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
   });
 
   registry.handle(MAKER_INVOKE.MCP_CUSTOM_UPDATE, async (event, input: unknown, rawTokenUpdate?: unknown) => {
-    if ((input as Partial<CustomMcpConfig> | null)?.transport === 'stdio') {
+    if ((input as Partial<CustomMcpConfig> | null)?.transport === 'stdio' || rawTokenUpdate !== undefined) {
       assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     }
     const v = validateCustomMcpConfig(input, deps.getReservedMcpIds?.() ?? []);
@@ -224,6 +224,9 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
     }
     const tokenUpdate = parsedTokenUpdate?.data;
+    if (config.transport === 'stdio' && tokenUpdate?.token?.trim()) {
+      throwIpcError('INVALID_PARAMS', 'MCP token cannot be set for local stdio configuration');
+    }
     const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
     const tokenMutation = changesToken ? deps.captureMcpTokenMutation?.(config.id) ?? null : null;
     if (changesToken && !tokenMutation) {

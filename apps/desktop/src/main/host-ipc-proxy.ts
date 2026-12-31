@@ -883,6 +883,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       } else if (entry.access === 'write') {
         const input = args[0];
         if (input && typeof input === 'object' && 'stdio' in input) throw unsupported(extended ?? entry);
+        if (entry.channel === 'maker:mcp:custom:update' && args[1] !== undefined) throw unsupported(extended ?? entry);
       }
     }
     if (entry.channel === 'maker:provider:test-connection' && args[0] && typeof args[0] === 'object'

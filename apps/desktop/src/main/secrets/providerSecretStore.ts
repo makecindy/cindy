@@ -591,13 +591,40 @@ export function readCustomMcpToken(mcpId: string): string | null {
   }
 }
 
-export function storeCustomMcpToken(mcpId: string, value: string): boolean {
+const customMcpTokenLogAt = new Map<string, number>();
+const CUSTOM_MCP_TOKEN_LOG_INTERVAL_MS = 60_000;
+
+function logCustomMcpTokenMutationFailure(operation: 'write' | 'remove', stage: string, reason: string): void {
+  const key = `${operation}:${stage}:${reason}`;
+  const now = Date.now();
+  if (now - (customMcpTokenLogAt.get(key) ?? 0) < CUSTOM_MCP_TOKEN_LOG_INTERVAL_MS) return;
+  customMcpTokenLogAt.set(key, now);
+  log.warn('custom mcp token mutation failed', { operation, stage, reason });
+}
+
+function isCustomMcpTokenEncryptionAvailable(): boolean {
+  if (!safeStorage.isEncryptionAvailable()) return false;
+  const backend = typeof safeStorage.getSelectedStorageBackend === 'function'
+    ? safeStorage.getSelectedStorageBackend()
+    : undefined;
+  return !(process.platform === 'linux' && backend === 'basic_text');
+}
+
+function writeScopedCustomMcpToken(scopedKey: string, value: string): boolean {
+  if (!isCustomMcpTokenEncryptionAvailable()) {
+    logCustomMcpTokenMutationFailure('write', 'encrypt', 'encryption_unavailable');
+    return false;
+  }
+  let encrypted: string;
   try {
-    const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(mcpId));
-    if (!scopedKey || !safeStorage.isEncryptionAvailable()) return false;
+    encrypted = safeStorage.encryptString(value).toString('base64');
+  } catch {
+    logCustomMcpTokenMutationFailure('write', 'encrypt', 'encrypt_failed');
+    return false;
+  }
+  try {
     const directory = secretDir();
     const target = path.join(directory, `${scopedKey}.enc`);
-    const encrypted = safeStorage.encryptString(value).toString('base64');
     fs.mkdirSync(directory, { recursive: true });
     const temporary = `${target}.${randomBytes(16).toString('hex')}.tmp`;
     const fd = fs.openSync(temporary, 'wx', 0o600);
@@ -614,17 +641,20 @@ export function storeCustomMcpToken(mcpId: string, value: string): boolean {
         fs.unlinkSync(temporary);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          log.warn('custom mcp token temporary ciphertext cleanup failed');
+          logCustomMcpTokenMutationFailure('write', 'cleanup', 'cleanup_failed');
         }
       }
     }
-  } catch (err) {
-    log.warn(
-      { mcpId, err: err instanceof Error ? err.message : String(err) },
-      'write custom mcp token failed',
-    );
+  } catch {
+    logCustomMcpTokenMutationFailure('write', 'write', 'write_failed');
     return false;
   }
+}
+
+export function storeCustomMcpToken(mcpId: string, value: string): boolean {
+  const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(mcpId));
+  if (!scopedKey) return false;
+  return writeScopedCustomMcpToken(scopedKey, value);
 }
 
 export interface CustomMcpTokenMutation {
@@ -643,22 +673,26 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
     && resolveOwnerScopedSecretStorageKey(logicalKey) === scopedKey;
   return {
     write(token: string): boolean {
-      if (!current()) return false;
-      try {
-        return writePhysical(scopedKey, token.trim());
-      } catch {
+      if (!current()) {
+        logCustomMcpTokenMutationFailure('write', 'owner', 'owner_changed');
         return false;
       }
+      return writeScopedCustomMcpToken(scopedKey, token.trim());
     },
     remove(): boolean {
-      if (!current()) return false;
+      if (!current()) {
+        logCustomMcpTokenMutationFailure('remove', 'owner', 'owner_changed');
+        return false;
+      }
       const filepath = path.join(secretDir(), `${scopedKey}.enc`);
       oauthAccountsManifestCache.delete(filepath);
       try {
         fs.unlinkSync(filepath);
         return true;
       } catch (error) {
-        return (error as NodeJS.ErrnoException).code === 'ENOENT';
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+        logCustomMcpTokenMutationFailure('remove', 'unlink', 'remove_failed');
+        return false;
       }
     },
   };

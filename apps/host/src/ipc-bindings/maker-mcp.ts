@@ -674,8 +674,11 @@ export function makerMcpIpcBindings(
     const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
     if (!validation.ok) throwIpcError(validation.code, validation.message);
     const tokenUpdate = parseTokenUpdate(rawTokenUpdate);
-    const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
     const config = input as CustomMcpConfig;
+    if (config.transport === 'stdio' && tokenUpdate?.token?.trim()) {
+      throwIpcError('INVALID_PARAMS', 'MCP token cannot be set for local stdio configuration');
+    }
+    const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
     const updated = await customMcp.updateCustomMcpServer(config.id, config, () => {
       if (!changesToken) return;
       if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
