@@ -597,6 +597,95 @@ describe('createOfflineInboxIntentStore', () => {
     expect((await store.list()).map((intent) => intent.deviceId)).toEqual(['dev-2']);
   });
 
+  it('lets remove shrink an oversized parseable store that stays over budget', async () => {
+    const { dir, filePath, store } = makeStore('oversize-remove-over-budget');
+    await fsp.mkdir(dir, { recursive: true });
+    const raw = makeOversizeStore('dev-large', MAX_OFFLINE_INBOX_INTENTS);
+    const before = Buffer.byteLength(raw, 'utf8');
+    expect(before).toBeGreaterThan(256 * 1024);
+    await fsp.writeFile(filePath, raw);
+    expect(await store.list()).toHaveLength(MAX_OFFLINE_INBOX_INTENTS);
+
+    const afterOne = await store.remove('dev-large', 'sess-0000');
+    expect(afterOne).toHaveLength(MAX_OFFLINE_INBOX_INTENTS - 1);
+    const persistedOne = await fsp.readFile(filePath, 'utf8');
+    expect(Buffer.byteLength(persistedOne, 'utf8')).toBeLessThan(before);
+    expect(persistedOne).not.toContain('"sess-0000"');
+    expect(Buffer.byteLength(persistedOne, 'utf8')).toBeGreaterThan(256 * 1024);
+
+    const afterTwo = await store.remove('dev-large', 'sess-0001');
+    expect(afterTwo).toHaveLength(MAX_OFFLINE_INBOX_INTENTS - 2);
+    const persistedTwo = await fsp.readFile(filePath, 'utf8');
+    expect(Buffer.byteLength(persistedTwo, 'utf8')).toBeLessThan(Buffer.byteLength(persistedOne, 'utf8'));
+    expect(persistedTwo).not.toContain('"sess-0001"');
+    expect(await store.list()).toHaveLength(MAX_OFFLINE_INBOX_INTENTS - 2);
+  });
+
+  it('lets clearDevice shrink an oversized parseable store while other devices keep it over budget', async () => {
+    const { dir, filePath, store } = makeStore('oversize-clear-device-over-budget');
+    await fsp.mkdir(dir, { recursive: true });
+    const raw = makeOversizeStore('dev-large', MAX_OFFLINE_INBOX_INTENTS);
+    const parsed = JSON.parse(raw) as { intents: Array<{ deviceId: string }> };
+    for (const intent of parsed.intents.slice(0, 5)) intent.deviceId = 'dev-clear';
+    const seeded = JSON.stringify(parsed);
+    const before = Buffer.byteLength(seeded, 'utf8');
+    expect(before).toBeGreaterThan(256 * 1024);
+    await fsp.writeFile(filePath, seeded);
+    expect(await store.list()).toHaveLength(MAX_OFFLINE_INBOX_INTENTS);
+
+    const after = await store.clearDevice('dev-clear');
+    expect(after).toHaveLength(MAX_OFFLINE_INBOX_INTENTS - 5);
+    const persisted = await fsp.readFile(filePath, 'utf8');
+    expect(Buffer.byteLength(persisted, 'utf8')).toBeLessThan(before);
+    expect(Buffer.byteLength(persisted, 'utf8')).toBeGreaterThan(256 * 1024);
+    expect(persisted).not.toContain('dev-clear');
+    expect(await store.list()).toHaveLength(MAX_OFFLINE_INBOX_INTENTS - 5);
+  });
+
+  it('keeps an oversized store intact when a size-reducing deletion write fails and allows retry', async () => {
+    const { dir, filePath, store } = makeStore('oversize-remove-write-failure');
+    await fsp.mkdir(dir, { recursive: true });
+    const raw = makeOversizeStore('dev-large', MAX_OFFLINE_INBOX_INTENTS);
+    await fsp.writeFile(filePath, raw);
+    const errno = [...getSystemErrorMap()].find(([, [code]]) => code === 'ENOSPC')?.[0];
+    const writeFile = fs.writeFileSync;
+    const writer = vi.spyOn(fs, 'writeFileSync').mockImplementation((target, data, options) => {
+      if (typeof target === 'number') {
+        if (typeof data === 'string') fs.writeSync(target, data.slice(0, 64));
+        throw Object.assign(new Error('no space left'), { errno });
+      }
+      return writeFile(target, data, options);
+    });
+    try {
+      await expect(store.remove('dev-large', 'sess-0000'))
+        .rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      expect(await fsp.readFile(filePath, 'utf8')).toBe(raw);
+      expect(fs.readdirSync(dir)).toEqual(['offline-inbox-intents.json']);
+      expect(await store.list()).toHaveLength(MAX_OFFLINE_INBOX_INTENTS);
+    } finally {
+      writer.mockRestore();
+    }
+    const after = await store.remove('dev-large', 'sess-0000');
+    expect(after).toHaveLength(MAX_OFFLINE_INBOX_INTENTS - 1);
+    expect(await fsp.readFile(filePath, 'utf8')).not.toContain('"sess-0000"');
+  });
+
+  it('does not rewrite an oversized store when a deletion matches nothing', async () => {
+    const { dir, filePath, store } = makeStore('oversize-missing-delete');
+    await fsp.mkdir(dir, { recursive: true });
+    const raw = makeOversizeStore('dev-large', MAX_OFFLINE_INBOX_INTENTS);
+    await fsp.writeFile(filePath, raw);
+    const writer = vi.spyOn(atomicFile, 'atomicWriteFileSync');
+    try {
+      expect(await store.remove('dev-large', 'sess-missing')).toHaveLength(MAX_OFFLINE_INBOX_INTENTS);
+      expect(await store.clearDevice('dev-missing')).toHaveLength(MAX_OFFLINE_INBOX_INTENTS);
+      expect(writer).not.toHaveBeenCalled();
+      expect(await fsp.readFile(filePath, 'utf8')).toBe(raw);
+    } finally {
+      writer.mockRestore();
+    }
+  });
+
   it('caps corrupt backup retention and keeps the newest backups', async () => {
     const { dir, filePath, store } = makeStore('corrupt-cap');
     await fsp.mkdir(dir, { recursive: true });

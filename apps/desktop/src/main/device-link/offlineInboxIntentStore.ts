@@ -65,7 +65,7 @@ interface StoredOfflineInboxIntents {
 }
 
 type StoreRead =
-  | { kind: 'ok'; intents: OfflineInboxIntent[] }
+  | { kind: 'ok'; intents: OfflineInboxIntent[]; bytes: number }
   | { kind: 'corrupt' }
   | { kind: 'failed' };
 
@@ -100,14 +100,14 @@ export function createOfflineInboxIntentStore(
     try {
       raw = readAtomicFileSync(filePath);
     } catch (error) {
-      if (lenient) return { kind: 'ok', intents: [] };
+      if (lenient) return { kind: 'ok', intents: [], bytes: 0 };
       if (markFailurePath(failedReadPaths, filePath)) {
         log.warn(`offline inbox intent read failed code=${diagnosticCodeFor(error)} stage=read`);
       }
       return { kind: 'failed' };
     }
     if (failedReadPaths.delete(filePath)) log.info('offline inbox intent read recovered');
-    if (!raw) return { kind: 'ok', intents: [] };
+    if (!raw) return { kind: 'ok', intents: [], bytes: 0 };
     try {
       const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -115,9 +115,9 @@ export function createOfflineInboxIntentStore(
       }
       const intents = (parsed as { intents?: unknown }).intents;
       if (!Array.isArray(intents)) throw new Error('corrupt offline inbox store');
-      return { kind: 'ok', intents: normalizeOfflineInboxIntents(intents) };
+      return { kind: 'ok', intents: normalizeOfflineInboxIntents(intents), bytes: Buffer.byteLength(raw, 'utf8') };
     } catch {
-      return lenient ? { kind: 'ok', intents: [] } : { kind: 'corrupt' };
+      return lenient ? { kind: 'ok', intents: [], bytes: 0 } : { kind: 'corrupt' };
     }
   }
 
@@ -188,14 +188,15 @@ export function createOfflineInboxIntentStore(
     throw new CorruptBackupCollisionError();
   }
 
-  function writeAllSync(filePath: string, intents: OfflineInboxIntent[]): OfflineInboxIntent[] {
+  function writeAllSync(filePath: string, intents: OfflineInboxIntent[], previousBytes?: number): OfflineInboxIntent[] {
     const normalized = normalizeOfflineInboxIntents(intents);
     const payload: StoredOfflineInboxIntents = {
       schemaVersion: 1,
       intents: normalized,
     };
     const serialized = JSON.stringify(payload);
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_STORE_BYTES) {
+    const serializedBytes = Buffer.byteLength(serialized, 'utf8');
+    if (serializedBytes > MAX_STORE_BYTES && !(previousBytes !== undefined && serializedBytes < previousBytes)) {
       throwIpcError('INVALID_PARAMS', 'Offline inbox intent store exceeds size budget');
     }
     try {
@@ -266,7 +267,7 @@ export function createOfflineInboxIntentStore(
           (item) => offlineInboxIntentKey(item.deviceId, item.sessionId) !== key,
         );
         if (next.length === current.length) return current;
-        return writeAllSync(filePath, next);
+        return writeAllSync(filePath, next, read.bytes);
       });
     },
 
@@ -283,7 +284,7 @@ export function createOfflineInboxIntentStore(
         const current = read.intents;
         const next = current.filter((item) => item.deviceId !== trimmedDevice);
         if (next.length === current.length) return current;
-        return writeAllSync(filePath, next);
+        return writeAllSync(filePath, next, read.bytes);
       });
     },
 
