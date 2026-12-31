@@ -212,7 +212,7 @@ interface DroppedAnnotations {
 
 interface DirtyAnnotations {
   dropped?: DroppedAnnotations;
-  mayStillLand?: boolean;
+  lastTimeout?: number;
 }
 
 interface UncertainRemoteAdd {
@@ -716,6 +716,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const remoteNewSessionClearedListeners = new Set<() => void>();
   let ownerGeneration = 0;
   let nextRemotePeerEpoch = 0;
+  let nextAnnotationTimeout = 0;
   let localPushUnsub: (() => void) | null = null;
   let remotePushUnsub: (() => void) | null = null;
   const defaultImeToken = {};
@@ -1257,7 +1258,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const dirtySet = dirtyAnnotationIdsByKey.get(key);
       const dirty = dirtySet?.get(att.id);
       const localAnnotations = annotationSignaturePart(localPrev);
-      const revertedToSynced = Boolean(remoteDeviceId) && !dirty?.mayStillLand &&
+      const revertedToSynced = Boolean(remoteDeviceId) && dirty?.lastTimeout === undefined &&
         previouslySynced?.get(att.id)?.split('\u0000')[3] === localAnnotations;
       if (
         dirtySet && dirty &&
@@ -2691,7 +2692,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ) {
         rememberDirtyAnnotations(key, file.id);
       }
-      const timedOutBeforeAdd = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.mayStillLand === true;
+      const timeoutAtAdd = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.lastTimeout;
       const replacedRemoval = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
       const replacesPendingRemoval = target.kind === 'remote' && Boolean(replacedRemoval);
       const mayReplaceHostCopy = prevMap.has(file.id) || replacedRemoval?.awaitingLateAdd === false;
@@ -2797,8 +2798,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             attachmentSignature(latestFile, target.kind) !== confirmedSignature
           ) {
             if (annotationsDropped && peerAtAdd) {
+              const lastTimeout = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.lastTimeout;
               rememberDirtyAnnotations(key, file.id, {
-                mayStillLand: !timedOutBeforeAdd && dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.mayStillLand,
+                lastTimeout: lastTimeout === timeoutAtAdd ? undefined : lastTimeout,
                 dropped: {
                   annotations: annotationSignaturePart(file),
                   capabilityEpoch: peerAtAdd.capabilityEpoch,
@@ -2821,7 +2823,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               if (mayStillLandOnHost(err)) {
                 recordUncertainRemoteAdd(key, file.id, mayReplaceHostCopy);
                 const dirty = dirtyAnnotationIdsByKey.get(key)?.get(file.id);
-                if (dirty) dirty.mayStillLand = true;
+                if (dirty) dirty.lastTimeout = ++nextAnnotationTimeout;
               }
               keepStaleHostCopyRemovable();
             } else if (cancelledAddIdsByKey.get(key)?.has(file.id)) clearCancelledAndPendingRemoval(file.id);

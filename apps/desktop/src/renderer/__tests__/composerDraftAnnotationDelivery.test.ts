@@ -400,7 +400,15 @@ describe('delivery of image annotations to another computer', () => {
     expect(localStrokes('a')).toEqual(FIRST);
   });
 
-  it('keeps an annotation cleared after an older dropped reply when a newer upload timed out and lands afterwards', async () => {
+  it.each([
+    ['no', false],
+    ['another', true],
+  ])('keeps an annotation cleared after a dropped reply when a newer upload timed out and lands afterwards, with %s earlier timeout', async (_earlier, timedOutBefore) => {
+    if (timedOutBefore) {
+      failAdds = TIMED_OUT;
+      await save(image('a', THIRD));
+      failAdds = null;
+    }
     heldIds.add('a');
     await save(image('a', FIRST));
     failAdds = TIMED_OUT;
@@ -409,7 +417,7 @@ describe('delivery of image annotations to another computer', () => {
     void markRemoteDraftDeviceReconnected(PEER);
     await reply('a');
     await annotate('a', undefined);
-    expect(uploads('a').slice(0, 2)).toEqual([FIRST, SECOND]);
+    expect(uploads('a').slice(0, timedOutBefore ? 3 : 2)).toEqual(timedOutBefore ? [THIRD, FIRST, SECOND] : [FIRST, SECOND]);
 
     storesAnnotations = true;
     stored[0]!.annotationStrokes = SECOND;
