@@ -198,7 +198,8 @@
     "./host-ssh-window": "./src/hostSshWindow.ts",
     "./host-platform-rpc": "./src/hostPlatformRpc.ts",
     "./settings-tabs": "./src/settingsTabs.ts",
-    "./settings-navigation": "./src/settingsNavigation.ts"
+    "./settings-navigation": "./src/settingsNavigation.ts",
+    "./markdown-share-lex": "./src/markdownShareLex.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

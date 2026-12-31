@@ -1472,4 +1472,202 @@ describe("formatConversationShareMarkdown", () => {
     });
     expect(injected).toEqual([]);
   });
+
+  it("recognizes multi-line and escaped-bracket reference definitions for both sanitization and isolation", () => {
+    const body = [
+      "ML: ![ml-pic][my ref]",
+      "Esc: ![esc-pic][my\\]ref]",
+      "- ![list-esc][a\\] b]",
+      "",
+      "[my",
+      "ref]: https://cdn.example.com/ml.png?token=demo-tok",
+      "[my\\]ref]: https://cdn.example.com/esc.png?token=demo-tok",
+      "- [a\\]",
+      "  b]: https://cdn.example.com/list-esc.png?token=demo-tok",
+      "  Keep list prose.",
+      "",
+      "> ![bq-ml][bq ref]",
+      ">",
+      "> [bq",
+      "> ref]: https://cdn.example.com/bq-ml.png?sig=demo-sig",
+      "> Keep quote prose.",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "ml-esc-refs", kind: "assistant", body }],
+      { title: "MlEscRefs", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("ML: [ml-pic]");
+    expect(markdown).toContain("Esc: [esc-pic]");
+    expect(markdown).toContain("- [list-esc]");
+    expect(markdown).toContain("> [bq-ml]");
+    expect(markdown).toContain("Keep list prose.");
+    expect(markdown).toContain("> Keep quote prose.");
+    expect(markdown).not.toContain("demo-tok");
+    expect(markdown).not.toContain("demo-sig");
+    expect(markdown).not.toContain("ml.png");
+    expect(markdown).not.toContain("esc.png");
+
+    const isolatedMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "iso-1",
+          kind: "assistant",
+          body: "First [One][my ref] [Two][a\\]b]\n\n[my\nref]: https://first.example/one\n[a\\]b]: https://first.example/two",
+        },
+        {
+          clientId: "iso-2",
+          kind: "assistant",
+          body: "Second [One][my ref] [Two][a\\]b]\n\n[my ref]: https://second.example/one\n[a\\]b]: https://second.example/two",
+        },
+      ],
+      { title: "IsoMl", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    const links: Array<{ text: string; href: string }> = [];
+    marked.walkTokens(marked.lexer(isolatedMd), (token: Token) => {
+      if (token.type === "link") {
+        const link = token as Tokens.Link;
+        links.push({ text: link.text, href: link.href });
+      }
+    });
+    expect(links).toEqual([
+      { text: "One", href: "https://first.example/one" },
+      { text: "Two", href: "https://first.example/two" },
+      { text: "One", href: "https://second.example/one" },
+      { text: "Two", href: "https://second.example/two" },
+    ]);
+  });
+
+  it("does not let triple backticks inside closed or unclosed HTML blocks suppress subsequent image filtering while preserving real code fences", () => {
+    const body = [
+      "<pre>",
+      "```",
+      "</pre>",
+      "",
+      "![pre-img](https://cdn.example.com/pre.png?token=demo-tok)",
+      "",
+      "<script>",
+      "```",
+      "</script>",
+      "![script-img](https://cdn.example.com/script.png?token=demo-tok)",
+      "",
+      "<style>",
+      "```",
+      "</style>",
+      "![style-img](https://cdn.example.com/style.png?token=demo-tok)",
+      "",
+      "<textarea>",
+      "```",
+      "</textarea>",
+      "![ta-img](https://cdn.example.com/ta.png?token=demo-tok)",
+      "",
+      "<!--",
+      "```",
+      "-->",
+      "![comment-img](https://cdn.example.com/comment.png?token=demo-tok)",
+      "",
+      "<div>",
+      "```",
+      "</div>",
+      "",
+      "![div-img](https://cdn.example.com/div.png?token=demo-tok)",
+      "",
+      "```md",
+      "![keep-code](https://cdn.example.com/keep.png?token=demo-keep)",
+      "```",
+      "",
+      "<pre>",
+      "```",
+      "",
+      "![unclosed-pre](https://cdn.example.com/unclosed-pre.png?token=demo-tok)",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "html-fence", kind: "assistant", body }],
+      { title: "HtmlFence", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("[pre-img]");
+    expect(markdown).toContain("[script-img]");
+    expect(markdown).toContain("[style-img]");
+    expect(markdown).toContain("[ta-img]");
+    expect(markdown).toContain("[comment-img]");
+    expect(markdown).toContain("[div-img]");
+    expect(markdown).toContain("[unclosed-pre]");
+    expect(markdown).not.toContain("demo-tok");
+    expect(markdown).toContain(
+      "```md\n![keep-code](https://cdn.example.com/keep.png?token=demo-keep)\n```",
+    );
+
+    const unclosedCommentBody = [
+      "<!--",
+      "```",
+      "",
+      "![unclosed-comment](https://cdn.example.com/unclosed-comment.png?token=demo-tok)",
+    ].join("\n");
+    const unclosedCommentMd = formatConversationShareMarkdown(
+      [{ clientId: "html-comment", kind: "assistant", body: unclosedCommentBody }],
+      { title: "UnclosedComment", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(unclosedCommentMd).toContain("[unclosed-comment]");
+    expect(unclosedCommentMd).not.toContain("demo-tok");
+  });
+
+  it("normalizes rich range values with richRange for above-max, below-min, and non-divisible step values", () => {
+    const richBody = [
+      "```cindy-ui",
+      JSON.stringify({ seq: 1, version: 1, op: "create", id: "root", kind: "stack" }),
+      JSON.stringify({
+        seq: 2,
+        op: "create",
+        id: "over",
+        kind: "range",
+        parent: "root",
+        props: { label: "Capacity", min: 10, max: 100, step: 5, default: 500, suffix: "%" },
+      }),
+      JSON.stringify({
+        seq: 3,
+        op: "create",
+        id: "under",
+        kind: "range",
+        parent: "root",
+        props: { label: "Floor", min: 10, max: 100, step: 5, default: -20, suffix: "GB" },
+      }),
+      JSON.stringify({
+        seq: 4,
+        op: "create",
+        id: "stepped",
+        kind: "range",
+        parent: "root",
+        props: { label: "Latency", min: 10, max: 100, step: 15, default: 23, suffix: "ms" },
+      }),
+      "```",
+    ].join("\n");
+
+    const defaultMd = formatConversationShareMarkdown(
+      [{ clientId: "range-default", kind: "assistant", body: richBody }],
+      { title: "Range", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(defaultMd).toContain("Capacity: 100%");
+    expect(defaultMd).not.toContain("Capacity: 500%");
+    expect(defaultMd).toContain("Floor: 10GB");
+    expect(defaultMd).not.toContain("Floor: -20GB");
+    expect(defaultMd).toContain("Latency: 23ms");
+
+    const editedMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "range-edited",
+          kind: "assistant",
+          body: richBody,
+          richValues: { 0: { over: 999, under: -5, stepped: 37 } },
+        },
+      ],
+      { title: "Range", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(editedMd).toContain("Capacity: 100%");
+    expect(editedMd).toContain("Floor: 10GB");
+    expect(editedMd).toContain("Latency: 37ms");
+  });
 });

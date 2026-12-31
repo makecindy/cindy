@@ -1,4 +1,9 @@
 import { stripChatQuoteMarkerLines } from "@cindy/maker-shared/chat-quotes";
+import {
+  lexMarkdownStructure,
+  normalizeMarkdownRefLabel,
+  type LexedMarkdownRefDef,
+} from "@cindy/maker-shared/markdown-share-lex";
 import { conversationShareMarkdownRichBody } from "@/session/conversationShareMarkdownRichAnswer";
 import type {
   ConversationShareAttachment,
@@ -20,30 +25,8 @@ const AUTH_QUERY_PARAM_NAME_RE = new RegExp(
   `^(?:${AUTH_QUERY_PARAM_NAME_PATTERN})$`,
   "i",
 );
-const CONTENT_REF_DEF_RE = /^( {0,3})\[([^\]\n]+)\]:([ \t]*.*)$/;
 const HTML_IMG_ATTR_RE =
   /([A-Za-z_:][A-Za-z0-9:._-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+)))?/g;
-
-interface ParsedLinkRefDefinition {
-  startLine: number;
-  endLine: number;
-  prefix: string;
-  label: string;
-  key: string;
-  destination: string;
-  afterColon: string;
-}
-
-type ContainerFrame =
-  | { kind: "blockquote" }
-  | { kind: "list"; contentIndent: number };
-
-interface OpenCodeFence {
-  char: "`" | "~";
-  length: number;
-  containers: readonly ContainerFrame[];
-  closingPrefix: string;
-}
 
 export interface FormatConversationShareMarkdownOptions {
   title?: string | null;
@@ -137,224 +120,13 @@ function measureLeadingWhitespace(
   return { pos, cols: col - startCol };
 }
 
-function stripLeadingColumns(
-  text: string,
-  startCol: number,
-  targetCols: number,
-): { rest: string; nextCol: number } {
-  let pos = 0;
-  let col = startCol;
-  while (pos < text.length && col - startCol < targetCols) {
-    const ch = text[pos];
-    if (ch === " ") {
-      pos += 1;
-      col += 1;
-    } else if (ch === "\t") {
-      const tabWidth = 4 - (col % 4);
-      pos += 1;
-      col += tabWidth;
-      const overshoot = col - startCol - targetCols;
-      if (overshoot > 0) {
-        return {
-          rest: `${" ".repeat(overshoot)}${text.slice(pos)}`,
-          nextCol: startCol + targetCols,
-        };
-      }
-    } else {
-      break;
-    }
-  }
-  return { rest: text.slice(pos), nextCol: col };
-}
-
-function matchExistingContainers(
-  line: string,
-  containers: readonly ContainerFrame[],
-): { matched: number; rest: string; col: number } {
-  let rest = line;
-  let col = 0;
-  let matched = 0;
-
-  for (let i = 0; i < containers.length; i += 1) {
-    const frame = containers[i];
-    if (frame.kind === "blockquote") {
-      const ws = measureLeadingWhitespace(rest, col);
-      if (ws.cols <= 3 && rest[ws.pos] === ">") {
-        let nextRest = rest.slice(ws.pos + 1);
-        let nextCol = col + ws.cols + 1;
-        if (nextRest[0] === " " || nextRest[0] === "\t") {
-          const stripped = stripLeadingColumns(nextRest, nextCol, 1);
-          nextRest = stripped.rest;
-          nextCol = stripped.nextCol;
-        }
-        rest = nextRest;
-        col = nextCol;
-        matched = i + 1;
-        continue;
-      }
-      break;
-    }
-
-    if (/^[ \t]*$/.test(rest)) {
-      rest = "";
-      matched = i + 1;
-      continue;
-    }
-    const ws = measureLeadingWhitespace(rest, col);
-    if (ws.cols < frame.contentIndent) break;
-    const stripped = stripLeadingColumns(rest, col, frame.contentIndent);
-    rest = stripped.rest;
-    col = stripped.nextCol;
-    matched = i + 1;
-  }
-
-  return { matched, rest, col };
-}
-
-function consumeNewContainers(
-  initialRest: string,
-  initialCol: number,
-  containers: ContainerFrame[],
-): string {
-  let rest = initialRest;
-  let col = initialCol;
-
-  while (rest.length > 0) {
-    const ws = measureLeadingWhitespace(rest, col);
-    if (ws.cols > 3) break;
-    const afterWs = rest.slice(ws.pos);
-
-    if (afterWs[0] === ">") {
-      let nextRest = afterWs.slice(1);
-      let nextCol = col + ws.cols + 1;
-      if (nextRest[0] === " " || nextRest[0] === "\t") {
-        const stripped = stripLeadingColumns(nextRest, nextCol, 1);
-        nextRest = stripped.rest;
-        nextCol = stripped.nextCol;
-      }
-      containers.push({ kind: "blockquote" });
-      rest = nextRest;
-      col = nextCol;
-      continue;
-    }
-
-    const listMatch = afterWs.match(/^([-+*]|\d{1,9}[.)])(?:([ \t]+)|$)/);
-    if (listMatch) {
-      const markerLen = listMatch[1].length;
-      const afterMarker = afterWs.slice(markerLen);
-      const afterMarkerCol = col + ws.cols + markerLen;
-      if (/^[ \t]*$/.test(afterMarker)) {
-        containers.push({ kind: "list", contentIndent: ws.cols + markerLen + 1 });
-        rest = "";
-        break;
-      }
-      const postWs = measureLeadingWhitespace(afterMarker, afterMarkerCol);
-      const consumeCols = postWs.cols >= 5 ? 1 : postWs.cols;
-      const stripped = stripLeadingColumns(afterMarker, afterMarkerCol, consumeCols);
-      containers.push({
-        kind: "list",
-        contentIndent: ws.cols + markerLen + consumeCols,
-      });
-      rest = stripped.rest;
-      col = stripped.nextCol;
-      continue;
-    }
-
-    break;
-  }
-
-  return rest;
-}
-
-function containerClosingPrefix(containers: readonly ContainerFrame[]): string {
-  return containers
-    .map((frame) =>
-      frame.kind === "blockquote" ? "> " : " ".repeat(frame.contentIndent),
-    )
-    .join("");
-}
-
-interface MarkdownScannedChunk {
-  kind: "fence" | "text";
-  lines: string[];
-  initialContainers: readonly ContainerFrame[];
-}
-
-function scanMarkdownFencedLines(normalized: string): {
-  chunks: MarkdownScannedChunk[];
-  openFence: OpenCodeFence | null;
-} {
-  const chunks: MarkdownScannedChunk[] = [];
-  const containers: ContainerFrame[] = [];
-  let openFence: OpenCodeFence | null = null;
-  let current: MarkdownScannedChunk | null = null;
-
-  const pushLine = (
-    kind: "fence" | "text",
-    line: string,
-    lineStartContainers: readonly ContainerFrame[],
-  ) => {
-    if (!current || current.kind !== kind) {
-      current = { kind, lines: [line], initialContainers: lineStartContainers };
-      chunks.push(current);
-      return;
-    }
-    current.lines.push(line);
-  };
-
-  for (const line of normalized.split("\n")) {
-    const lineStartContainers = [...containers];
-    const { matched, rest, col } = matchExistingContainers(line, containers);
-    if (matched < containers.length) {
-      containers.length = matched;
-      if (openFence && matched < openFence.containers.length) {
-        openFence = null;
-      }
-    }
-
-    if (openFence) {
-      pushLine("fence", line, lineStartContainers);
-      const closeMatch = rest.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (
-        closeMatch
-        && closeMatch[1][0] === openFence.char
-        && closeMatch[1].length >= openFence.length
-      ) {
-        openFence = null;
-      }
-      continue;
-    }
-
-    const contentRest = consumeNewContainers(rest, col, containers);
-    const openMatch = contentRest.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/);
-    if (openMatch) {
-      const marker = openMatch[1];
-      const info = openMatch[2];
-      const char = marker[0] as "`" | "~";
-      if (!(char === "`" && info.includes("`"))) {
-        openFence = {
-          char,
-          length: marker.length,
-          containers: [...containers],
-          closingPrefix: containerClosingPrefix(containers),
-        };
-        pushLine("fence", line, lineStartContainers);
-        continue;
-      }
-    }
-
-    pushLine("text", line, lineStartContainers);
-  }
-
-  return { chunks, openFence };
-}
-
 export function closeUnclosedCodeFences(input: string): string {
   const normalized = normalizeLineEndings(input);
-  const { openFence } = scanMarkdownFencedLines(normalized);
+  const { openFence } = lexMarkdownStructure(normalized);
   if (!openFence) return normalized;
-  const closing = `${openFence.closingPrefix}${openFence.char.repeat(openFence.length)}`;
-  return normalized.endsWith("\n") ? `${normalized}${closing}` : `${normalized}\n${closing}`;
+  return normalized.endsWith("\n")
+    ? `${normalized}${openFence.closingLine}`
+    : `${normalized}\n${openFence.closingLine}`;
 }
 
 const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
@@ -461,10 +233,6 @@ function destinationLabel(destination: string): string {
   const last = (parts[parts.length - 1] ?? "").trim();
   if (!last || last === "." || last === "..") return "";
   return escapeMarkdownFallbackLabel(last);
-}
-
-function normalizeRefLabel(label: string): string {
-  return label.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 function decodeHtmlEntities(value: string): string {
@@ -803,177 +571,45 @@ function extractMarkdownLinkDestination(rawInside: string): string {
   return decodeMarkdownDestination(token);
 }
 
-function stripBlockquotePrefix(line: string, depth: number): string | null {
-  let rest = line;
-  for (let i = 0; i < depth; i += 1) {
-    const match = rest.match(/^ {0,3}>[ \t]?/);
-    if (!match) return null;
-    rest = rest.slice(match[0].length);
+function computeLineOffsets(lines: readonly string[]): number[] {
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    offsets.push(offset);
+    offset += line.length + 1;
   }
-  return rest;
+  return offsets;
 }
 
-function consumeRefDestination(
-  text: string,
-): { destination: string; remainder: string } | null {
-  if (!text) return null;
-  if (text.startsWith("<")) {
-    for (let i = 1; i < text.length; i += 1) {
-      if (text[i] === "\\" && i + 1 < text.length) {
-        i += 1;
-        continue;
-      }
-      if (text[i] === "<") return null;
-      if (text[i] === ">") {
-        const rawDest = text.slice(1, i).trim();
-        const after = text.slice(i + 1);
-        if (after && !/^[ \t]/.test(after)) return null;
-        return {
-          destination: decodeMarkdownDestination(rawDest),
-          remainder: after.trim(),
-        };
-      }
-    }
-    return null;
-  }
-  let parenDepth = 0;
-  let i = 0;
-  for (; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === "\\" && i + 1 < text.length) {
-      i += 1;
-      continue;
-    }
-    if (/[ \t]/.test(ch)) break;
-    if (ch === "(") {
-      parenDepth += 1;
-    } else if (ch === ")") {
-      if (parenDepth === 0) return null;
-      parenDepth -= 1;
-    }
-  }
-  if (i === 0 || parenDepth !== 0) return null;
+function findDefLabelSpan(
+  chunkText: string,
+  chunkLines: readonly string[],
+  lineOffsets: readonly number[],
+  relStartLine: number,
+): { start: number; end: number; label: string } | null {
+  const line = chunkLines[relStartLine];
+  if (line === undefined) return null;
+  const bracketInLine = line.indexOf("[");
+  if (bracketInLine < 0) return null;
+  const start = lineOffsets[relStartLine] + bracketInLine;
+  const close = findMatchingBracket(chunkText, start);
+  if (close < 0 || chunkText[close + 1] !== ":") return null;
   return {
-    destination: decodeMarkdownDestination(text.slice(0, i)),
-    remainder: text.slice(i).trim(),
+    start,
+    end: close + 2,
+    label: chunkText.slice(start + 1, close),
   };
 }
 
-function consumeRefTitle(
-  lines: readonly string[],
+function defsWithinChunk(
+  defs: readonly LexedMarkdownRefDef[],
   startLine: number,
-  startText: string,
-  bqDepth: number,
-): number | null {
-  const open = startText[0];
-  if (open !== '"' && open !== "'" && open !== "(") return null;
-  const close = open === "(" ? ")" : open;
-  let lineIdx = startLine;
-  let text = startText;
-  let pos = 1;
-
-  while (lineIdx < lines.length) {
-    while (pos < text.length) {
-      const ch = text[pos];
-      if (ch === "\\" && pos + 1 < text.length) {
-        pos += 2;
-        continue;
-      }
-      if (open === "(" && ch === "(") return null;
-      if (ch === close) {
-        return text.slice(pos + 1).trim() === "" ? lineIdx : null;
-      }
-      pos += 1;
-    }
-    lineIdx += 1;
-    if (lineIdx >= lines.length) return null;
-    const stripped = stripBlockquotePrefix(lines[lineIdx], bqDepth);
-    if (stripped === null || stripped.trim() === "") return null;
-    text = stripped;
-    pos = 0;
-  }
-
-  return null;
-}
-
-function parseLinkRefDefinitions(
-  lines: readonly string[],
-  initialContainers: readonly ContainerFrame[] = [],
-): ParsedLinkRefDefinition[] {
-  const definitions: ParsedLinkRefDefinition[] = [];
-  const containers: ContainerFrame[] = [...initialContainers];
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const { matched, rest: afterExisting, col } = matchExistingContainers(
-      lines[i],
-      containers,
-    );
-    containers.length = matched;
-    const contentRest = consumeNewContainers(afterExisting, col, containers);
-    const match = contentRest.match(CONTENT_REF_DEF_RE);
-    if (!match) continue;
-    const label = match[2];
-    if (label.startsWith("^")) continue;
-    const key = normalizeRefLabel(label);
-    if (!key) continue;
-    const bqDepth = containers.filter((frame) => frame.kind === "blockquote").length;
-    let endLine = i;
-    let rest = match[3].trim();
-    if (!rest) {
-      if (i + 1 >= lines.length) continue;
-      const nextStripped = stripBlockquotePrefix(lines[i + 1], bqDepth);
-      if (nextStripped === null || /^ {0,3}>/.test(nextStripped)) continue;
-      const nextTrimmed = nextStripped.trim();
-      if (
-        !nextTrimmed
-        || CONTENT_REF_DEF_RE.test(nextTrimmed)
-        || /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(nextTrimmed)
-      ) {
-        continue;
-      }
-      endLine = i + 1;
-      rest = nextTrimmed;
-    }
-    const parsedDest = consumeRefDestination(rest);
-    if (!parsedDest || !parsedDest.destination) continue;
-
-    if (parsedDest.remainder) {
-      const titleEnd = consumeRefTitle(lines, endLine, parsedDest.remainder, bqDepth);
-      if (titleEnd === null) continue;
-      endLine = titleEnd;
-    } else if (endLine + 1 < lines.length) {
-      const nextStripped = stripBlockquotePrefix(lines[endLine + 1], bqDepth);
-      if (nextStripped !== null && !/^ {0,3}>/.test(nextStripped)) {
-        const nextTrimmed = nextStripped.trim();
-        if (
-          nextTrimmed
-          && (nextTrimmed[0] === '"' || nextTrimmed[0] === "'" || nextTrimmed[0] === "(")
-        ) {
-          const titleEnd = consumeRefTitle(lines, endLine + 1, nextTrimmed, bqDepth);
-          if (titleEnd !== null) endLine = titleEnd;
-        }
-      }
-    }
-
-    const bracketIndex = lines[i].indexOf(`[${label}]:`);
-    const prefix = bracketIndex >= 0 ? lines[i].slice(0, bracketIndex) : "";
-
-    definitions.push({
-      startLine: i,
-      endLine,
-      prefix,
-      label,
-      key,
-      destination: parsedDest.destination,
-      afterColon: match[3],
-    });
-    for (let cont = i + 1; cont <= endLine; cont += 1) {
-      const { matched: contMatched } = matchExistingContainers(lines[cont], containers);
-      containers.length = contMatched;
-    }
-    i = endLine;
-  }
-  return definitions;
+  lineCount: number,
+): LexedMarkdownRefDef[] {
+  const endExclusive = startLine + lineCount;
+  return defs.filter(
+    (def) => def.startLine >= startLine && def.endLine < endExclusive,
+  );
 }
 
 function sanitizeImagesInText(
@@ -1038,7 +674,7 @@ function sanitizeImagesInText(
           if (refEnd >= 0) {
             const rawRef = text.slice(altEnd + 2, refEnd);
             if (!rawRef.startsWith("^")) {
-              const refKey = normalizeRefLabel(rawRef || alt);
+              const refKey = normalizeMarkdownRefLabel(rawRef || alt);
               const destination = refDefs.get(refKey);
               if (destination !== undefined) {
                 const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
@@ -1057,7 +693,7 @@ function sanitizeImagesInText(
             }
           }
         } else if (!alt.startsWith("^")) {
-          const refKey = normalizeRefLabel(alt);
+          const refKey = normalizeMarkdownRefLabel(alt);
           const destination = refDefs.get(refKey);
           if (destination !== undefined) {
             const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
@@ -1116,87 +752,84 @@ function sanitizeImagesInText(
 
 function sanitizeUnsafeInlineMedia(input: string): string {
   const normalized = normalizeLineEndings(input);
-  const { chunks } = scanMarkdownFencedLines(normalized);
-  const chunkDefs = chunks.map((chunk) =>
-    chunk.kind === "text"
-      ? parseLinkRefDefinitions(chunk.lines, chunk.initialContainers)
-      : [],
-  );
+  const { chunks, defs } = lexMarkdownStructure(normalized);
   const refDefs = new Map<string, string>();
-  for (const defs of chunkDefs) {
-    for (const def of defs) {
-      if (!refDefs.has(def.key)) refDefs.set(def.key, def.destination);
-    }
+  for (const def of defs) {
+    if (!refDefs.has(def.key)) refDefs.set(def.key, decodeHtmlEntities(def.href));
   }
 
   const strippedRefKeys = new Set<string>();
-  const sanitizedChunks = chunks.map((chunk, chunkIdx) => {
-    if (chunk.kind !== "text") return chunk;
-    const text = chunk.lines.join("\n");
-    if (!text.includes("![") && !/<img(?=[\s/>])/i.test(text)) return chunk;
-    let protectedDefLabelEnds: Map<number, number> | undefined;
-    const defs = chunkDefs[chunkIdx];
-    if (defs.length > 0) {
-      const lineOffsets: number[] = [];
-      let offset = 0;
-      for (const line of chunk.lines) {
-        lineOffsets.push(offset);
-        offset += line.length + 1;
-      }
-      for (const def of defs) {
-        if (!def.label.includes("![") && !/<img(?=[\s/>])/i.test(def.label)) {
-          continue;
+  let hadProtectedLabels = false;
+  const rewrittenFull = chunks
+    .map((chunk) => {
+      if (chunk.kind !== "text") return chunk.lines.join("\n");
+      const text = chunk.lines.join("\n");
+      if (!text.includes("![") && !/<img(?=[\s/>])/i.test(text)) return text;
+      const chunkDefs = defsWithinChunk(defs, chunk.startLine, chunk.lines.length);
+      let protectedDefLabelEnds: Map<number, number> | undefined;
+      if (chunkDefs.length > 0) {
+        const lineOffsets = computeLineOffsets(chunk.lines);
+        for (const def of chunkDefs) {
+          const span = findDefLabelSpan(
+            text,
+            chunk.lines,
+            lineOffsets,
+            def.startLine - chunk.startLine,
+          );
+          if (!span) continue;
+          if (!span.label.includes("![") && !/<img(?=[\s/>])/i.test(span.label)) {
+            continue;
+          }
+          if (!protectedDefLabelEnds) protectedDefLabelEnds = new Map<number, number>();
+          protectedDefLabelEnds.set(span.start, span.end);
+          hadProtectedLabels = true;
         }
-        const labelStart = lineOffsets[def.startLine] + def.prefix.length;
-        const labelEnd = labelStart + def.label.length + 3;
-        if (!protectedDefLabelEnds) protectedDefLabelEnds = new Map<number, number>();
-        protectedDefLabelEnds.set(labelStart, labelEnd);
+      }
+      return sanitizeImagesInText(text, refDefs, strippedRefKeys, protectedDefLabelEnds);
+    })
+    .join("\n");
+
+  if (strippedRefKeys.size === 0 && !hadProtectedLabels) return rewrittenFull;
+
+  const { defs: postDefs } = lexMarkdownStructure(rewrittenFull);
+  if (postDefs.length === 0) return rewrittenFull;
+
+  const lines = rewrittenFull.split("\n");
+  const removedLines = new Set<number>();
+  const lineOffsets = hadProtectedLabels ? computeLineOffsets(lines) : [];
+  const labelRewrites: Array<{ start: number; end: number; replacement: string }> = [];
+
+  for (const def of postDefs) {
+    if (strippedRefKeys.has(def.key)) {
+      for (let lineIdx = def.startLine; lineIdx <= def.endLine; lineIdx += 1) {
+        removedLines.add(lineIdx);
+      }
+      continue;
+    }
+    if (hadProtectedLabels) {
+      const span = findDefLabelSpan(rewrittenFull, lines, lineOffsets, def.startLine);
+      if (span && (span.label.includes("![") || /<img(?=[\s/>])/i.test(span.label))) {
+        const cleanLabel = sanitizeImagesInText(span.label, refDefs, strippedRefKeys);
+        labelRewrites.push({
+          start: span.start,
+          end: span.end,
+          replacement: `[${cleanLabel}]:`,
+        });
       }
     }
-    const rewritten = sanitizeImagesInText(
-      text,
-      refDefs,
-      strippedRefKeys,
-      protectedDefLabelEnds,
-    );
-    return {
-      kind: chunk.kind,
-      lines: rewritten.split("\n"),
-      initialContainers: chunk.initialContainers,
-      hadProtectedLabels: protectedDefLabelEnds !== undefined,
-    };
-  });
+  }
 
-  return sanitizedChunks
-    .flatMap((chunk) => {
-      if (chunk.kind !== "text") return chunk.lines;
-      const hadProtected = "hadProtectedLabels" in chunk && chunk.hadProtectedLabels;
-      if (strippedRefKeys.size === 0 && !hadProtected) return chunk.lines;
-      const removedLines = new Set<number>();
-      const rewrittenLabelLines = new Map<number, string>();
-      for (const def of parseLinkRefDefinitions(chunk.lines, chunk.initialContainers)) {
-        if (strippedRefKeys.has(def.key)) {
-          for (let lineIdx = def.startLine; lineIdx <= def.endLine; lineIdx += 1) {
-            removedLines.add(lineIdx);
-          }
-          continue;
-        }
-        if (hadProtected && (def.label.includes("![") || /<img(?=[\s/>])/i.test(def.label))) {
-          const cleanLabel = sanitizeImagesInText(def.label, refDefs, strippedRefKeys);
-          rewrittenLabelLines.set(
-            def.startLine,
-            `${def.prefix}[${cleanLabel}]:${def.afterColon}`,
-          );
-        }
-      }
-      if (removedLines.size === 0 && rewrittenLabelLines.size === 0) return chunk.lines;
-      const out: string[] = [];
-      for (let lineIdx = 0; lineIdx < chunk.lines.length; lineIdx += 1) {
-        if (removedLines.has(lineIdx)) continue;
-        out.push(rewrittenLabelLines.get(lineIdx) ?? chunk.lines[lineIdx]);
-      }
-      return out;
-    })
+  let outputText = rewrittenFull;
+  if (labelRewrites.length > 0) {
+    labelRewrites.sort((a, b) => b.start - a.start);
+    for (const edit of labelRewrites) {
+      outputText = `${outputText.slice(0, edit.start)}${edit.replacement}${outputText.slice(edit.end)}`;
+    }
+  }
+  if (removedLines.size === 0) return outputText;
+  return outputText
+    .split("\n")
+    .filter((_, lineIdx) => !removedLines.has(lineIdx))
     .join("\n");
 }
 
@@ -1248,7 +881,7 @@ function rewriteReferencesInSegment(
           if (refEnd >= 0) {
             const rawRef = segment.slice(closeBracket + 2, refEnd);
             if (!rawRef.startsWith("^")) {
-              const refKey = normalizeRefLabel(rawRef || inner);
+              const refKey = normalizeMarkdownRefLabel(rawRef || inner);
               const scoped = labelMap.get(refKey);
               if (scoped) {
                 const rewrittenInner = isImage
@@ -1261,7 +894,7 @@ function rewriteReferencesInSegment(
             }
           }
         } else if (!inner.startsWith("^")) {
-          const refKey = normalizeRefLabel(inner);
+          const refKey = normalizeMarkdownRefLabel(inner);
           const scoped = labelMap.get(refKey);
           if (scoped) {
             output += `${isImage ? "!" : ""}[${inner}][${scoped}]`;
@@ -1278,16 +911,9 @@ function rewriteReferencesInSegment(
 }
 
 function isolateReferenceDefinitions(input: string, scopeId: number): string {
-  const { chunks } = scanMarkdownFencedLines(input);
-  const chunkDefs = chunks.map((chunk) =>
-    chunk.kind === "text"
-      ? parseLinkRefDefinitions(chunk.lines, chunk.initialContainers)
-      : [],
-  );
+  const { chunks, defs } = lexMarkdownStructure(input);
   const refKeys = new Set<string>();
-  for (const defs of chunkDefs) {
-    for (const def of defs) refKeys.add(def.key);
-  }
+  for (const def of defs) refKeys.add(def.key);
   if (refKeys.size === 0) return input;
 
   const labelMap = new Map<string, string>();
@@ -1303,42 +929,44 @@ function isolateReferenceDefinitions(input: string, scopeId: number): string {
   }
 
   return chunks
-    .flatMap((chunk, chunkIdx) => {
-      if (chunk.kind !== "text") return chunk.lines;
-      const defByStart = new Map<number, ParsedLinkRefDefinition>();
-      for (const def of chunkDefs[chunkIdx]) {
-        defByStart.set(def.startLine, def);
+    .map((chunk) => {
+      if (chunk.kind !== "text") return chunk.lines.join("\n");
+      const text = chunk.lines.join("\n");
+      const chunkDefs = defsWithinChunk(defs, chunk.startLine, chunk.lines.length);
+      if (chunkDefs.length === 0) {
+        return text.includes("[") ? rewriteReferencesInSegment(text, labelMap) : text;
       }
 
-      const resultLines: string[] = [];
-      const nonDefBuffer: string[] = [];
+      const lineOffsets = computeLineOffsets(chunk.lines);
+      let output = "";
+      let cursor = 0;
 
-      const flushBuffer = () => {
-        if (nonDefBuffer.length === 0) return;
-        const text = nonDefBuffer.join("\n");
-        const rewritten = text.includes("[")
-          ? rewriteReferencesInSegment(text, labelMap)
-          : text;
-        resultLines.push(...rewritten.split("\n"));
-        nonDefBuffer.length = 0;
-      };
-
-      for (let lineIdx = 0; lineIdx < chunk.lines.length; lineIdx += 1) {
-        const def = defByStart.get(lineIdx);
-        const scoped = def ? labelMap.get(def.key) : undefined;
-        if (def && scoped) {
-          flushBuffer();
-          resultLines.push(`${def.prefix}[${scoped}]:${def.afterColon}`);
-          for (let cont = def.startLine + 1; cont <= def.endLine; cont += 1) {
-            resultLines.push(chunk.lines[cont]);
-          }
-          lineIdx = def.endLine;
-          continue;
+      for (const def of chunkDefs) {
+        const scoped = labelMap.get(def.key);
+        if (!scoped) continue;
+        const relStart = def.startLine - chunk.startLine;
+        const relEnd = def.endLine - chunk.startLine;
+        const span = findDefLabelSpan(text, chunk.lines, lineOffsets, relStart);
+        if (!span || span.start < cursor) continue;
+        const defEndOffset =
+          lineOffsets[relEnd] + (chunk.lines[relEnd]?.length ?? 0);
+        if (span.start > cursor) {
+          const before = text.slice(cursor, span.start);
+          output += before.includes("[")
+            ? rewriteReferencesInSegment(before, labelMap)
+            : before;
         }
-        nonDefBuffer.push(chunk.lines[lineIdx]);
+        output += `[${scoped}]:${text.slice(span.end, defEndOffset)}`;
+        cursor = defEndOffset;
       }
-      flushBuffer();
-      return resultLines;
+
+      if (cursor < text.length) {
+        const tail = text.slice(cursor);
+        output += tail.includes("[")
+          ? rewriteReferencesInSegment(tail, labelMap)
+          : tail;
+      }
+      return output;
     })
     .join("\n");
 }

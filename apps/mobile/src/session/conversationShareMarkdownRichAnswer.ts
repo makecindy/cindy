@@ -14,6 +14,7 @@ import {
   richMediaSource,
   richOpenTarget,
   richOptions,
+  richRange,
   richReadsAwaited,
   richRepeat,
   richRepeatScope,
@@ -283,7 +284,16 @@ export function conversationShareMarkdownRichBody(
           return [out, caption].filter(Boolean).join("\n\n");
         }
 
-        if (node.kind === "range" || node.kind === "input") {
+        if (node.kind === "range") {
+          const current = values[richString(node, "bind", node.id)];
+          const label = richString(node, "label");
+          const normalized = richRange(node, current).value;
+          const display = `${richString(node, "prefix")}${normalized}${richString(node, "suffix")}`;
+          const out = label ? `${label}: ${display}` : display;
+          return [out, caption].filter(Boolean).join("\n\n");
+        }
+
+        if (node.kind === "input") {
           const current = values[richString(node, "bind", node.id)];
           const label = richString(node, "label");
           const display =
