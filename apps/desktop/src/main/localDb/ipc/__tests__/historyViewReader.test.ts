@@ -945,28 +945,124 @@ describe('a single turn that outgrows the scan budget', () => {
     expect(page).toMatchObject({ hasMore: false, nextCursor: null });
   });
 
-  it('cuts again when the folded steps would not fit in one page', async () => {
+  it('cuts again when the folded steps past the scan budget would not fit in one page', async () => {
     const source = steps(6500, 2).map((message) => message.role === 'assistant'
       ? { ...message, content: `Checked ${'x'.repeat(350)}` } : message);
-    const { received } = await walk(source, false);
-    expect(coveredIds(source, received)).toEqual(source.map((message) => message.id));
+    const { api } = open(source, false);
+    for (let end = source.length; end > 12_000;) {
+      const page = await api.page('s', end === source.length ? undefined : String(end), true);
+      const start = Number(page.nextCursor);
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(1024 * 1024);
+      expect(coveredIds(source, page.items)).toEqual(source.slice(start, end).map((message) => message.id));
+      expect(end - start).toBeGreaterThan(2000);
+      end = start;
+    }
+  });
+
+  const stored = (source: HistoryMessageSource[], running = false) => {
+    const byId = new Map(source.map((message) => [message.id, message]));
+    const brief = source.map((message) => ({ ...message, ...(message.role === 'tool_result' ? { content: '' } : {}),
+      agentMeta: message.agentMeta ? { ...message.agentMeta as object, usage: undefined } : message.agentMeta }));
+    const { list } = reader(brief);
+    const hydrate = vi.fn(async (_sid: string, ids: string[]) => ids.map((id) => byId.get(id)!));
+    const api = createHistoryViewReader<HistoryMessageSource>({ list, outline: list, hydrate,
+      anchor: async (_sid, id) => byId.get(id)!, running: () => running });
+    const page = async (before?: string) => {
+      hydrate.mockClear();
+      const result = await api.page('s', before, true);
+      const ids = hydrate.mock.calls.flatMap(([, requested]) => requested);
+      return { ...result, reads: hydrate.mock.calls.length, rows: ids.length, distinct: new Set(ids).size };
+    };
+    return { api, page };
+  };
+  const withUsage = (source: HistoryMessageSource[], bytes: number) => source.map((message) => message.role === 'assistant'
+    && !(message.agentMeta as { turnCompleted?: boolean } | null | undefined)?.turnCompleted
+    ? { ...message, agentMeta: { ...message.agentMeta as object | null, usage: 'x'.repeat(bytes) } } : message);
+  const agentTurn = (count: number) => {
+    const agent = 'toolu_agent';
+    const source = [{ ...row(0, 'user'), content: 'Question' },
+      { ...row(1, 'tool_use'), toolUseId: agent, content: { toolName: 'Agent', toolUseId: agent, input: {} } }];
+    while (source.length < count) source.push(source.length % 11 === 0
+      ? { ...row(source.length, 'assistant'), content: `Checked ${source.length}` }
+      : { ...row(source.length), content: 'x', agentMeta: { parentUuid: agent } });
+    return withUsage(delivered(source), 3000);
+  };
+
+  it('reads bodies once per page for a turn within the scan budget', async () => {
+    const source = agentTurn(6602);
+    const { page } = stored(source);
+    let before: string | undefined;
+    for (let turn = 0; turn < 4; turn++) {
+      const current = await page(before);
+      expect(current.reads).toBe(1);
+      expect(current.rows).toBe(current.distinct);
+      before = current.nextCursor!;
+    }
   });
 
   it.each([
-    { name: 'a progress note', steps: 6500 },
-    { name: 'a tool result', steps: 6503 },
-  ])('keeps pages within the byte limit once usage details are restored (turn ends with $name)', async ({ steps: count }) => {
-    const source = delivered(steps(count, 10)).map((message) => message.role === 'assistant' && !message.agentMeta
-      ? { ...message, agentMeta: { usage: 'x'.repeat(3000) } } : message);
-    const byId = new Map(source.map((message) => [message.id, message]));
-    const brief = source.map((message) => ({ ...message,
-      agentMeta: (message.agentMeta as { turnCompleted?: boolean } | null | undefined)?.turnCompleted ? message.agentMeta : null }));
-    const { list } = reader(brief);
-    const api = createHistoryViewReader<HistoryMessageSource>({ list, outline: list,
-      hydrate: async (_sid, ids) => ids.map((id) => byId.get(id)!), anchor: async (_sid, id) => byId.get(id)!, running: () => false });
-    const { received, cursors } = await walkHistory(api, source, true);
+    { name: 'a subagent spanning the turn', source: () => agentTurn(13_753) },
+    { name: 'progress notes with usage details', source: () => withUsage(delivered(steps(6500, 10)), 3000) },
+    { name: 'a note too large to split', source: () => withUsage(steps(6240, 0), 0).concat(
+      { ...row(12_481, 'assistant'), content: 'Large', agentMeta: { usage: 'x'.repeat(1_100_000) } }) },
+    { name: 'a large note among folded steps', source: () => delivered(steps(6500, 10).map((message, index) => index === 13_649
+      ? { ...message, agentMeta: { usage: 'x'.repeat(1_100_000) } } : message)) },
+  ])('reads each body at most once per page past the scan budget ($name)', async ({ source: build }) => {
+    const { page } = stored(build());
+    let before: string | undefined;
+    for (let turn = 0; turn < 6; turn++) {
+      const current = await page(before);
+      expect(current.items.length).toBeGreaterThan(0);
+      expect(current.rows).toBe(current.distinct);
+      if (!current.nextCursor) break;
+      expect(Number(current.nextCursor)).toBeLessThan(Number(before ?? Infinity));
+      before = current.nextCursor;
+    }
+  });
+
+  it('ends at a large first call without an empty page', async () => {
+    const agent = 'toolu_agent';
+    const source = [{ ...row(0, 'tool_use'), toolUseId: agent, agentMeta: { usage: 'x'.repeat(1_100_000) },
+      content: { toolName: 'Agent', toolUseId: agent, input: {} } },
+    ...Array.from({ length: 100 }, (_, step) => ({ ...row(step + 1), content: 'x', agentMeta: { parentUuid: agent } })),
+    { ...row(101, 'assistant'), content: 'Continuing' }];
+    expect(await stored(source).page('101')).toMatchObject({ hasMore: false, nextCursor: null, reads: 1 });
+  });
+
+  it('keeps a visible call beside its result inside a subagent that started beyond the scan', async () => {
+    const agent = 'toolu_agent';
+    const source = [{ ...row(0, 'user'), content: 'Question' },
+      { ...row(1, 'tool_use'), toolUseId: agent, content: { toolName: 'Agent', toolUseId: agent, input: {} } }];
+    while (source.length < 13_100) source.push(source.length % 100 === 0
+      ? { ...row(source.length, 'assistant'), content: `Started ${source.length}` }
+      : { ...row(source.length), content: 'x', agentMeta: { parentUuid: agent } });
+    for (let step = 0; step < 60; step++) source.push(step === 25
+      ? { ...row(source.length, 'tool_use'), toolUseId: 'card', agentMeta: { parentUuid: agent }, content: { toolName: 'Bash', toolUseId: 'card', input: {} } }
+      : step === 55 ? { ...row(source.length, 'tool_result'), toolUseId: 'card', agentMeta: { parentUuid: agent }, content: '{"xdt_card_id":"card"}' }
+        : { ...row(source.length, 'assistant'), content: `Checked ${step}` });
+    source.push({ ...row(source.length), content: 'x' });
+    const { cursors } = await walk(source, false);
+    expect(cursors.filter((cursor) => 13_125 < Number(cursor) && Number(cursor) <= 13_155)).toEqual([]);
+  });
+
+  it.each([
+    { name: 'usage details, ending in a note', source: () => withUsage(delivered(steps(6500, 10)), 3000) },
+    { name: 'usage details, ending in a tool result', source: () => withUsage(delivered(steps(6503, 10)), 3000) },
+    { name: 'results apart from their calls', source: () => {
+      const source = steps(6000, 0);
+      for (let step = 0; step < 30; step++) {
+        const toolUseId = `apart-${step}`;
+        source.push({ ...row(source.length, 'tool_use'), toolUseId, content: { toolName: 'Bash', toolUseId, input: {} } });
+        source.push({ ...row(source.length, 'assistant'), content: `Waiting ${step}` });
+        source.push({ ...row(source.length, 'tool_result'), toolUseId, content: 'x'.repeat(60_000) });
+        for (let note = 0; note < 7; note++) source.push({ ...row(source.length), content: 'x' });
+      }
+      return delivered(source);
+    } },
+  ])('keeps pages within the byte limit once bodies are restored ($name)', async ({ source: build }) => {
+    const source = build();
+    const { received } = await walkHistory(stored(source).api, source, true);
     expect(coveredIds(source, received)).toEqual(source.map((message) => message.id));
-    expect(cursors.length).toBeLessThanOrEqual(8);
   });
 
   it('stops a running turn early only on its latest page', async () => {

@@ -192,9 +192,10 @@ function historyTurnStarts(calls: readonly HistoryCallIndexes[], unreachable: Un
   let reach = calls.length;
   for (let index = calls.length - 1; index >= 0; index--) {
     const { subagent, result } = calls[index];
-    if ((unreachable !== 'keep' && result < 0) || (unreachable === 'omit-all' && subagent < 0)) continue;
-    reach = Math.min(reach, subagent, result);
-    if (reach >= index) starts.push(index);
+    const omitResult = unreachable !== 'keep' && result < 0;
+    const omitSubagent = unreachable === 'omit-all' && subagent < 0;
+    reach = Math.min(reach, omitSubagent ? index : subagent, omitResult ? index : result);
+    if (reach >= index && !omitResult && !omitSubagent) starts.push(index);
   }
   return starts.reverse();
 }
@@ -259,6 +260,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let live: T[] = [];
       const rowBytes: number[] = [];
       let scannedBytes = 0;
+      let projectedStart = 0;
       const project = (live: T[], split = false, selfContained = false, turnStart?: number) => {
         const rows = [...raw, ...live];
         const calls = historyCallIndexes(rows);
@@ -272,6 +274,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             if (reach === boundary) break;
           }
         }
+        projectedStart = boundary;
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
         const projected = projectHistoryView(
@@ -281,26 +284,25 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         );
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
-      const laterHalf = (start: number) => start + Math.ceil((raw.length - start) / 2);
-      const projectTurn = (complete: boolean, resume = 0) => {
+      const projectTurn = (complete: boolean, after = -1) => {
         const rows = [...raw, ...live];
         const calls = historyCallIndexes(rows);
         let projected: HistoryViewItem<T>[] = [];
         let full = false;
-        let turnStart = resume;
-        for (let from = resume; from < raw.length;) {
-          const start = historyTurnSplit(rows, calls, from, raw.length, complete);
-          if (start < 0) break;
-          const next = project(live, true, false, start);
-          if (next.length === 0) break;
+        let start = after;
+        for (;;) {
+          const from = start < 0 ? 0 : start + Math.ceil((raw.length - start) / 2);
+          const split = from < raw.length ? historyTurnSplit(rows, calls, from, raw.length, complete) : -1;
+          if (split < 0) break;
+          const next = project(live, true, false, split);
+          if (next.length === 0 || projectedStart <= start) break;
           projected = next;
-          turnStart = start;
+          start = projectedStart;
           if (!next.slice(-HISTORY_VIEW_PAGE_ITEMS).some((item) =>
             Buffer.byteLength(JSON.stringify(item), 'utf8') > TURN_SPLIT_ITEM_BYTES)) break;
           full = true;
-          from = laterHalf(start);
         }
-        return { items: projected, full: full || projected.length > HISTORY_VIEW_PAGE_ITEMS, start: turnStart };
+        return { items: projected, start, full: full || projected.length > HISTORY_VIEW_PAGE_ITEMS };
       };
       const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', HISTORY_VIEW_LIMIT_MESSAGES['scan-budget']);
       const liveRows = (stored: readonly T[]) => {
@@ -320,6 +322,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let commentaryRows = 0;
       let turnProbeRows = MAX_HISTORY_SCAN_ROWS;
       let insideTurn = false;
+      let turnStart = -1;
       let settled = false;
       let stale = true;
       const projectAll = (selfContained = false) => {
@@ -379,6 +382,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             if (items.length > 0) continue;
             const turn = projectTurn(true);
             items = turn.items;
+            turnStart = turn.start;
             insideTurn = items.length > 0;
             if (turn.full) break;
             continue;
@@ -403,25 +407,25 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       }
       if (stale) projectAll();
       if (cut && items.length === 0) items = project(live, true);
-      let turnFrom = 0;
       const splitTurn = () => {
-        const turn = projectTurn(false, turnFrom);
+        const turn = projectTurn(!cut, turnStart);
         if (turn.items.length === 0) return false;
         items = turn.items;
-        turnFrom = laterHalf(turn.start);
+        turnStart = turn.start;
         insideTurn = true;
-        exhausted &&= turn.start === 0;
         return true;
       };
-      if (cut && items.length === 0) splitTurn();
+      if (cut && items.length === 0) {
+        turnStart = -1;
+        splitTurn();
+      }
       if (cut && items.length === 0) unavailable();
       const pageRows = [...raw, ...live];
       const pageSafeStarts = () => insideTurn
         ? new Set(historyTurnStarts(historyCallIndexes(pageRows), 'omit-all').map((index) => pageRows[index].id))
         : historyPageSafeStarts(pageRows);
       let safeStarts = pageSafeStarts();
-      const betweenTurnSteps = !!beforeAnchor && !isHistoryPageBoundary(beforeAnchor)
-        && raw.length > 0 && !isHistoryPageBoundary(raw[raw.length - 1]);
+      const hydrated = new Map<string, T>();
       const hydrateVisible = async () => {
         const candidate = items.slice(historyPageStart(items, safeStarts, false));
         const ids: string[] = [];
@@ -429,16 +433,18 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
           return rows;
         });
-        const bodies = await measureTraceOperation('local-db:messages:hydrate', () =>
-          deps.hydrate!(sessionId, [...new Set(ids)]));
-        const hydrated = new Map(bodies.map((row) => [row.id, row]));
+        const missing = [...new Set(ids)].filter((id) => !hydrated.has(id));
+        if (missing.length || !hydrated.size) {
+          const bodies = await measureTraceOperation('local-db:messages:hydrate', () => deps.hydrate!(sessionId, missing));
+          for (const row of bodies) hydrated.set(row.id, row);
+        }
         items.splice(items.length - candidate.length, candidate.length,
           ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
       };
       if (outlined) {
         await hydrateVisible();
-        while ((insideTurn || betweenTurnSteps) && items.slice(-2).some((item) =>
-          Buffer.byteLength(JSON.stringify(item), 'utf8') > HISTORY_VIEW_PAGE_BYTES) && splitTurn()) {
+        while (insideTurn && items.slice(-2).some((item) => item.type === 'work' && item.children
+          && 1024 + Buffer.byteLength(JSON.stringify(item), 'utf8') > HISTORY_VIEW_PAGE_BYTES) && splitTurn()) {
           safeStarts = pageSafeStarts();
           await hydrateVisible();
         }
