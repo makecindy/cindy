@@ -18047,7 +18047,7 @@
     },
     "projects": {
       "title": "Proyectos vinculados",
-      "description": "Consulta los materiales del proyecto cuando sea necesario. Vincular un proyecto no asigna sus tareas ni inicia trabajo en segundo plano.",
+      "description": "Consulta los materiales del proyecto cuando sea necesario. La revisión automática puede bloquear la escritura en un proyecto vinculado que se usa como referencia de solo lectura, aunque su directorio superior permita escribir. El acceso de escritura depende de la herramienta y de los permisos de la tarea. Vincular un proyecto no asigna sus tareas ni inicia trabajo en segundo plano.",
       "empty": "Aún no hay proyectos vinculados.",
       "choose": "Elige un proyecto",
       "add": "Agregar",
