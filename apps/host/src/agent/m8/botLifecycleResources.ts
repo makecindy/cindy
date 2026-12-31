@@ -184,7 +184,9 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           const finish = (guard: Check) => ports.finishEnvironmentRemoval(root, id, guard);
           try {
             if (context?.keepLocalProject) await finish(assertOwner);
-            else if (schedules) await schedules.remove(logical, { assertCurrent: assertOwner, finish });
+            else if (schedules) await schedules.remove(logical, {
+              assertCurrent: assertOwner, finish, removedSessionIds: context?.removedSessionIds,
+            });
             else throwIpcError('PRECONDITION_FAILED', 'Companion schedules unavailable');
           } finally { ports.closeMemory(home); }
         },

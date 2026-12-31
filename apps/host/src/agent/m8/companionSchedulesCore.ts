@@ -23,7 +23,11 @@ export function captureCompanionSchedules(source: CompanionScheduleSource, check
   }
   return {
     assertCurrent,
-    async remove(dir: string, cleanup: { assertCurrent: Check; finish(check: Check): Promise<void> }) {
+    async remove(dir: string, cleanup: {
+      assertCurrent: Check;
+      finish(check: Check): Promise<void>;
+      removedSessionIds?: ReadonlySet<string>;
+    }) {
       const check = guarded(cleanup.assertCurrent);
       check();
       await track(remove(dir, {
@@ -33,7 +37,7 @@ export function captureCompanionSchedules(source: CompanionScheduleSource, check
           await cleanup.finish(check);
           check();
         },
-      }));
+      }, { removedSessionIds: cleanup.removedSessionIds }));
       check();
     },
     async assertMovable(dir: string) {

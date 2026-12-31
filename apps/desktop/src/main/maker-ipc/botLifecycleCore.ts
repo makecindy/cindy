@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { BotLifecycleActionRequest, BotLifecycleActionResult } from '../../shared/botLifecycle.js';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
-import { botLifecycleEvents, botProfiles, botSessionLinks } from '../localDb/schema.js';
+import { botLifecycleEvents, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { readBotDeletionSessions } from '../localDb/botDeletionSessions.js';
 import { withWorkspaceMoveDeletion } from '../workspace-migration/service.js';
 import { removeBotProfileFolder } from './botProfileFolder.js';
@@ -22,6 +22,7 @@ import { readSkippedImportAutomationRestoreWarnings } from '../bot-import/import
 export interface BotDeletedContext {
   keepLocalProject: boolean;
   retainedProjectDir: string | null;
+  removedSessionIds?: ReadonlySet<string>;
   skipCloudRetire?: boolean;
   expectedActorId?: string;
 }
@@ -322,6 +323,12 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
       }
       await getDbClient().tx('bots.prepareProfileDeletion', { botId: request.botId }, undefined, assertCurrent);
       assertOwnerUnchanged();
+      const activeBotSessions = deletion.keepLocalProject ? [] : await getDbClient().drizzle
+        .select({ id: sessions.id })
+        .from(botSessionLinks)
+        .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+        .where(and(eq(botSessionLinks.botId, request.botId), eq(sessions.source, 'bot'), eq(sessions.status, 'active')));
+      assertOwnerUnchanged();
       let preparationWarnings: string[] = [];
       if (profile.status !== 'archived') {
         const prepared = await prepareForDeletion({
@@ -334,6 +341,10 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
       const { sessionIds, ownedSessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
         getDbClient().drizzle, ownerRootAtEntry, request.botId,
       );
+      const removedSessionIds = new Set(projectSessionIds);
+      for (const { id } of activeBotSessions) {
+        if (ownedSessionIds.includes(id)) removedSessionIds.add(id);
+      }
       const unlinkedProjectSessionIds = projectSessionIds.filter((id) => !sessionIds.includes(id));
       const finish = async () => {
         const closed = await closeBotSessions(request.botId);
@@ -425,6 +436,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
           await deps.onDeleted?.(request.botId, assertOwnerUnchanged, {
             keepLocalProject: deletion.keepLocalProject,
             retainedProjectDir,
+            ...(!deletion.keepLocalProject ? { removedSessionIds } : {}),
             skipCloudRetire: options?.skipCloudRetire,
             ...(options?.expectedActorId ? { expectedActorId: options.expectedActorId } : {}),
           });

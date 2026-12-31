@@ -391,13 +391,14 @@ export class ProjectAutomationLoader {
     },
     options?: {
       includeUserSchedules?: boolean;
+      removedSessionIds?: ReadonlySet<string>;
     },
   ): Promise<number> {
     return this.serializeProjectMutation(workingDir, async () => {
       cleanup?.assertCurrent();
       const includeUserSchedules = options?.includeUserSchedules ?? (cleanup !== undefined);
       const existing = includeUserSchedules
-        ? await this.workspaceSchedulesIn(workingDir)
+        ? await this.workspaceSchedulesIn(workingDir, options?.removedSessionIds)
         : await this.projectSchedulesIn(workingDir);
       for (const schedule of existing) {
         cleanup?.assertCurrent();
@@ -703,15 +704,13 @@ export class ProjectAutomationLoader {
     return targets;
   }
 
-  private async workspaceSchedulesIn(workingDir: string): Promise<Schedule[]> {
+  private async workspaceSchedulesIn(workingDir: string, removedSessionIds?: ReadonlySet<string>): Promise<Schedule[]> {
     const logicalTarget = normalizedWorkingDirKey(workingDir);
-    const physicalTarget = await physicalWorkingDir(workingDir);
-    const linkedTarget = await symlinkWorkingDir(workingDir);
+    const physicalTarget = await workspaceTarget(workingDir);
     const matchesTarget = (candidate: string | null): boolean => {
       if (!candidate) return false;
       return isSameOrChildWorkingDir(candidate, physicalTarget)
-        || isSameOrChildWorkingDir(candidate, logicalTarget)
-        || (linkedTarget !== null && isSameOrChildWorkingDir(candidate, linkedTarget));
+        || isSameOrChildWorkingDir(candidate, logicalTarget);
     };
     const bySpelling = new Map<string, string>();
     const matches: Schedule[] = [];
@@ -724,7 +723,9 @@ export class ProjectAutomationLoader {
       if (targetId) {
         const target = targets.get(targetId);
         if (primaryHostTargetIsRemote(schedule, target)) continue;
-        if (!target || target.status === 'deleted' || (target.status === 'archived' && isManagedScheduledTarget(target))) {
+        const removedWithWorkspace = !schedule.persistentSession && removedSessionIds?.has(targetId);
+        if (!target || (!removedWithWorkspace && target.status === 'deleted')
+          || (target.status === 'archived' && isManagedScheduledTarget(target))) {
           if (!schedule.persistentSession || schedule.workspaceKind === 'dialogue') continue;
         } else {
           if (target.remoteHostId || !target.workingDir?.trim()) continue;
@@ -948,14 +949,24 @@ function normalizedWorkingDirKey(workingDir: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-async function symlinkWorkingDir(workingDir: string): Promise<string | null> {
+async function workspaceTarget(workingDir: string): Promise<string> {
   const resolved = path.resolve(workingDir);
   try {
-    const target = await fs.readlink(resolved);
-    const parent = await fs.realpath(path.dirname(resolved));
-    return normalizedWorkingDirKey(path.resolve(parent, target));
-  } catch {
-    return null;
+    return normalizedWorkingDirKey(await fs.realpath(resolved));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const target = await fs.readlink(resolved).catch(() => null);
+      if (target) {
+        const absolute = path.isAbsolute(target) ? target : `${path.dirname(resolved)}${path.sep}${target}`;
+        const leaf = path.basename(absolute);
+        if (leaf && leaf !== '.' && leaf !== '..') {
+          const parent = await fs.realpath(path.dirname(absolute)).catch(() => null);
+          if (parent) return normalizedWorkingDirKey(path.join(parent, leaf));
+        }
+        if (!target.split(/[\\/]/).includes('..')) return normalizedWorkingDirKey(absolute);
+      }
+    }
+    return normalizedWorkingDirKey(resolved);
   }
 }
 

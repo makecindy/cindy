@@ -192,7 +192,9 @@ async function deletable(context: TestContext, reopened?: Profile, secrets = new
   const cloud = { retire: async (_id: string, _options: { keepLocalProject: boolean }): Promise<void> => {} };
   const scheduler = createHostScheduler({ profileHold: () => null, profileHoldGeneration: () => state.generation,
     logger: {}, publish: () => {}, teammateProjects: { captureHome: async () => null, readModelChain: () => assert.fail() },
-    agents: () => ['claude-code'], listProviders: async () => [], workingDirectory: {}, quietArchive: {}, schedulerQueue: () => ({}),
+    agents: () => ['claude-code'], listProviders: async () => [],
+    workingDirectory: { resolveRecoveredWorkingDir: (_id: string, dir: string) => dir },
+    quietArchive: {}, schedulerQueue: () => ({}),
     scriptBroker: {}, modelGroupStart: {}, agentHandoffPending: {}, onSilentStopSettled: () => () => {} } as never);
   const maintenance = createMaintenanceServices({ current: () => lease, scheduler, holdGeneration: () => state.generation,
     receiver: () => null, provisioning: () => null, assertWritable: () => lease.assertCurrent() });
@@ -279,6 +281,27 @@ test('deleting a companion on the Host removes its files, bots, schedules and ta
     { ...push, channel: 'maker:bot-lifecycle:changed', payload: { botId: 'example', action: 'delete' } },
     { type: 'companion_roster_changed', ownerStamp: f.owner },
   ]);
+});
+
+test('companion deletion removes bindings to tasks deleted in this operation only', { timeout: 30_000 }, async t => {
+  const f = await deletable(t);
+  const other = path.join(f.root, 'outside');
+  f.db.prepare("UPDATE sessions SET working_dir=? WHERE id='canonical'").run(f.workspace);
+  const task = f.db.prepare("INSERT INTO sessions(id,title,working_dir,agent_kind,source,status,created_at,updated_at) VALUES (?, 'Task', ?, 'pi', 'desktop', ?, 1, 1)");
+  task.run('project', path.join(f.workspace, 'nested'), 'active');
+  task.run('previous', f.workspace, 'deleted');
+  task.run('outside', other, 'active');
+  for (const id of ['canonical', 'project', 'previous', 'outside']) {
+    f.addSchedule(id, 'user', id === 'outside' ? f.workspace : other);
+    f.db.prepare('UPDATE schedules SET target_session_id=? WHERE id=?').run(id, id);
+  }
+
+  const removed = await f.remove({ keepLocalProject: false });
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(removed.body.result.warnings, undefined);
+  assert.equal(f.task('project'), 'deleted');
+  assert.equal(f.task('canonical'), 'deleted');
+  assert.deepEqual(f.schedules().map(row => row.id), ['outside', 'previous']);
 });
 
 test('keeping the project moves the files, their schedules and other tasks, and keeps the conversations as archived tasks', { timeout: 30_000 }, async t => {
