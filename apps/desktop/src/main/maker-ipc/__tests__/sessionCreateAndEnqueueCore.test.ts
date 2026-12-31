@@ -342,6 +342,25 @@ describe('runSessionCreateAndEnqueue', () => {
     expect(ports.enqueueInput).not.toHaveBeenCalled();
   });
 
+  it('fails closed when a retained plugin route requires routing but is unavailable', async () => {
+    const ports = makePorts({
+      resolveModelGroup: vi.fn(async () => ({
+        outcome: 'unavailable', groupName: 'Plugin Route', trace: [],
+      })),
+    });
+
+    await expect(runSessionCreateAndEnqueue(
+      baseRequest({
+        agentKind: 'codex', model: 'old-built-in', providerId: 'openai',
+        modelRoute: { routeId: 'route-plugin', isSourceRoute: true, requiresRouted: true },
+      }),
+      ports,
+    )).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE/);
+    expect(ports.prepareDeferredSession).not.toHaveBeenCalled();
+    expect(ports.createSession).not.toHaveBeenCalled();
+    expect(ports.enqueueInput).not.toHaveBeenCalled();
+  });
+
   it('resolves model group route, checks auth, binds model group, and records non-fatal orca errors', async () => {
     const applyModelGroupBinding = vi.fn(async () => undefined);
     const ports = makePorts({

@@ -589,9 +589,11 @@ describe('isNewSessionRuntimePending', () => {
     expect(source).toContain('const recoveredPluginEngineCatalogueSettled = pluginEngineCatalogueReady({');
   });
 
-  it('derives recovered plugin route availability from the retained plugin selection', () => {
-    expect(newSessionSources).toContain('const recoveredPluginEngineRouteAvailable = useMemo');
+  it('carries a recovered plugin route from the retained plugin selection into submission', () => {
+    expect(newSessionSources).toContain('const recoveredPluginEngineRoute = useMemo');
     expect(newSessionSources).toContain('routeAvailable: recoveredPluginEngineRouteAvailable,');
+    expect(newSessionSources).toContain('if (!pluginEnginePick && recoveredPluginEngineRoute) return recoveredPluginEngineRoute;');
+    expect(newSessionSources).toContain('requiresRouted: true as const');
     expect(newSessionSources).not.toContain('routeAvailable: !!activeDraftSourceRouteId,');
   });
 

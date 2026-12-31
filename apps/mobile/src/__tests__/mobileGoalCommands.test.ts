@@ -85,6 +85,8 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     getMobileAuthOwner, isMobileAuthOwnerCurrent, captureNewSessionOwner,
     agentAuthVerdict: 'ready', applyRemoteAgentPick: (value: unknown) => value,
     pluginEnginePick: null, applyPluginEnginePick: (value: unknown) => value,
+    pluginEngineChoice: null, recoveredPluginEngineRoute: null, recoveredPluginRouteId: null,
+    activeDraftSourceRoute: null,
     createNewSessionId: () => 'new-goal-task', saveNewSessionPreferences: noop,
     beginSessionStart: noop, cancelSessionStart: noop, goalStartId: (id: string) => `goal:${id}`,
     getDeviceProvidersGen: () => 1, reconcileNewSessionSubmitDraft, targetAgentHasFast: () => false,
@@ -112,7 +114,9 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: false, fresh: null })),
   };
   overrides(bindings);
-  bindings.activeDraftSourceRouteId = draftRoute(bindings)()?.id ?? null;
+  const activeDraftSourceRoute = draftRoute(bindings)();
+  bindings.activeDraftSourceRoute = activeDraftSourceRoute;
+  bindings.activeDraftSourceRouteId = activeDraftSourceRoute?.id ?? null;
   const submitGoal = vi.fn(goalCreate(bindings) as (input: { objective: string }) => Promise<void>);
   bindings.createGoalSession = submitGoal;
   return { bindings, run: newCreate(bindings) as () => Promise<void>, submitGoal };
