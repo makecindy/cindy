@@ -502,3 +502,82 @@ it('共享日志目录中的存活写入进程预留计入当日上限,已退出
     vi.useRealTimers();
   }
 });
+
+it('重试退避期间被丢弃的记录不留下跨进程预留,同目录的健康写入方仍可落盘', async () => {
+  // reset-modules: 需要两个各自独立的 logger 模块状态,模拟共享同一日志目录的两个写入进程
+  vi.resetModules();
+  const first = await import('../logger.js');
+  // reset-modules: 第二个独立模块状态模拟共享同一日志目录的另一写入进程
+  vi.resetModules();
+  const second = await import('../logger.js');
+  const dir = path.join(root, 'dropped-reserve');
+  const streams: fs.WriteStream[] = [];
+  const mainStreams: fs.WriteStream[] = [];
+  const origCreateWriteStream = fs.createWriteStream.bind(fs);
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+    const stream = origCreateWriteStream(...args);
+    streams.push(stream);
+    if (path.basename(String(args[0])).startsWith('main-')) mainStreams.push(stream);
+    return stream;
+  });
+  const reserveValues = (): number[] => fs.readdirSync(dir)
+    .filter((name) => name.startsWith('.main-log-reserve-') && !name.endsWith('.tmp'))
+    .flatMap((name) => {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as Record<string, unknown>;
+        return Object.values(parsed).filter((value): value is number => typeof value === 'number');
+      } catch {
+        return [];
+      }
+    });
+  try {
+    first.initLogger({ isDev: false, level: 'trace', logDir: dir });
+    second.initLogger({ isDev: false, level: 'trace', logDir: dir });
+    first.__testing.setMainLogDayByteLimit(4096);
+    second.__testing.setMainLogDayByteLimit(4096);
+    const firstLogger = first.createLogger('dropped-writer');
+    const secondLogger = second.createLogger('second-writer');
+    first.flushMainLogSync();
+    second.flushMainLogSync();
+    expect(reserveValues()).toEqual([]);
+    mainStreams[0].destroy(Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }));
+    await vi.waitFor(() => expect(first.getLogStreamHealth().main.lastFailure?.code).toBe('ENOSPC'));
+    firstLogger.info(`dropped during backoff ${'p'.repeat(3300)}`);
+    expect(reserveValues().filter((bytes) => bytes > 1000)).toEqual([]);
+    secondLogger.info(`healthy peer ${'h'.repeat(650)}`);
+    second.flushMainLogSync();
+    const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+    const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+    expect(text).toContain('healthy peer');
+    expect(text).not.toContain('main log day size limit');
+  } finally {
+    open.mockRestore();
+    first.flushMainLogSync({ enterSyncMode: true });
+    second.flushMainLogSync({ enterSyncMode: true });
+    await Promise.all(streams.map(async (stream) => {
+      if (stream.closed) return;
+      const closed = once(stream, 'close').catch(() => undefined);
+      if (!stream.writableEnded && !stream.destroyed) {
+        try { stream.end(); } catch { stream.destroy(); }
+      }
+      await closed;
+    }));
+  }
+});
+
+it('同步模式追加成功后按磁盘实际大小重算当日预算,连续写入不会提前触发上限', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  const { createLogger, initLogger, __testing, flushMainLogSync } = await import('../logger.js');
+  const dir = path.join(root, 'sync-append');
+  initLogger({ isDev: false, level: 'trace', logDir: dir });
+  __testing.setMainLogDayByteLimit(4096);
+  const logger = createLogger('sync-writer');
+  flushMainLogSync({ enterSyncMode: true });
+  for (let i = 0; i < 5; i += 1) logger.info(`sync record ${i} ${'s'.repeat(520)}`);
+  const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+  const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+  for (let i = 0; i < 5; i += 1) expect(text).toContain(`sync record ${i}`);
+  expect(text).not.toContain('main log day size limit');
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096);
+});

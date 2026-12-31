@@ -1336,7 +1336,11 @@ function writeMainLine(line: string, now: Date, isFatal = false): void {
       mainSlot.sentinelWritten = false;
       updateCurrentMainLogPointers(dailyLogPath(mainSlot, key));
     }
-    if (appendMainLinesSync(key, line, false)) chargeMainLogBytes(bytes);
+    if (appendMainLinesSync(key, line, false)) {
+      recomputeMainLogDayBudget(key, mainSlot.dateKey === key ? mainSlot.stream : null);
+    } else {
+      publishActiveMainLogReservation();
+    }
     return;
   }
   ensureDailySlot(mainSlot, now);
@@ -1344,6 +1348,8 @@ function writeMainLine(line: string, now: Date, isFatal = false): void {
     if (isFatal && mainPendingQueue.length < MAX_BACKOFF_FATAL_QUEUE) {
       mainPendingQueue.push({ dateKey: mainSlot.dateKey || dateKeyLocal(now), line, isFatal: true });
       chargeMainLogBytes(bytes);
+    } else {
+      publishActiveMainLogReservation();
     }
     return;
   }
