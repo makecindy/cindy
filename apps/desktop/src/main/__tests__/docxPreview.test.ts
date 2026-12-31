@@ -565,6 +565,173 @@ describe('readDocxPreview', () => {
     },
   );
 
+  it('throttles process failure diagnostics by stage and sanitized code at the 60s boundary', async () => {
+    warn.mockClear();
+    _testHooks.resetProcessWarningThrottle();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const errorOf = (promise: Promise<unknown>) =>
+      promise.then(
+        () => {
+          throw new Error('expected rejection');
+        },
+        (error: unknown) => error,
+      );
+    const failFork = (code: unknown, detail: string) =>
+      errorOf(
+        parseDocxBufferInWorker(new Uint8Array(), {
+          fork: () => {
+            throw Object.assign(new Error(`${ABS} ${detail}`), { code });
+          },
+        }),
+      );
+    try {
+      const errors: unknown[] = [];
+      for (let i = 0; i < 8; i += 1) {
+        errors.push(await failFork('ENOENT', `secret content ${i}`));
+      }
+      for (const error of errors) {
+        expect(isIpcError(error)).toBe(true);
+        expect(error).toMatchObject({
+          code: 'INTERNAL',
+          message: '[INTERNAL] failed to start document preview process',
+        });
+      }
+      expect(new Set(errors).size).toBe(8);
+      expect(warn.mock.calls).toEqual([['docx preview failed', { stage: 'fork', code: 'ENOENT' }]]);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain(ABS);
+      expect(logged).not.toContain('secret content');
+      expect(logged).not.toContain('Error');
+
+      now.mockReturnValue(1_059_999);
+      await failFork('ENOENT', 'within interval');
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_060_000);
+      await failFork('ENOENT', 'at boundary');
+      expect(warn).toHaveBeenCalledTimes(2);
+
+      now.mockReturnValue(1_060_001);
+      await failFork('EACCES', 'different allowlisted code');
+      expect(warn).toHaveBeenCalledTimes(3);
+      await failFork('private-detail-one', 'private code');
+      expect(warn).toHaveBeenCalledTimes(4);
+      expect(warn.mock.calls[3]).toEqual([
+        'docx preview failed',
+        { stage: 'fork', code: 'UNKNOWN' },
+      ]);
+      for (let i = 0; i < 20; i += 1) {
+        await failFork(`private-detail-${i}`, `private range ${i}`);
+      }
+      expect(warn).toHaveBeenCalledTimes(4);
+      expect(_testHooks.processWarningThrottleSize()).toBe(3);
+
+      _testHooks.resetProcessWarningThrottle();
+      expect(_testHooks.processWarningThrottleSize()).toBe(0);
+    } finally {
+      now.mockRestore();
+      _testHooks.resetProcessWarningThrottle();
+    }
+  });
+
+  it('keeps independent errors and cleanup while throttling child error and send diagnostics', async () => {
+    warn.mockClear();
+    _testHooks.resetProcessWarningThrottle();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+    const errorOf = (promise: Promise<unknown>) =>
+      promise.then(
+        () => {
+          throw new Error('expected rejection');
+        },
+        (error: unknown) => error,
+      );
+    try {
+      const buffer = await buildSampleDocx();
+      const failErrorEvent = async (type: string, detail: string) => {
+        const child = new FakeChild(false);
+        const outcome = errorOf(
+          parseDocxBufferInWorker(new Uint8Array(buffer), { fork: () => asChild(child) }),
+        );
+        await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+        child.emit('error', type, `${ABS} ${detail}`, `${detail} report content`);
+        const error = await outcome;
+        expect(isIpcError(error)).toBe(true);
+        expect(error).toMatchObject({
+          code: 'INTERNAL',
+          message: '[INTERNAL] document preview process failed',
+        });
+        expect(child.killCalls).toBe(1);
+        return error;
+      };
+      const firstError = await failErrorEvent('FatalError', 'first child');
+      const secondError = await failErrorEvent('FatalError', 'second child');
+      expect(firstError).not.toBe(secondError);
+      expect(warn.mock.calls).toEqual([
+        ['docx preview failed', { stage: 'error', code: 'FatalError' }],
+      ]);
+      const thirdError = await failErrorEvent('private-category', 'third child');
+      expect(thirdError).not.toBe(secondError);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls[1]).toEqual([
+        'docx preview failed',
+        { stage: 'error', code: 'UNKNOWN' },
+      ]);
+      const errorLogs = JSON.stringify(warn.mock.calls);
+      expect(errorLogs).not.toContain(ABS);
+      expect(errorLogs).not.toContain('first child');
+      expect(errorLogs).not.toContain('report content');
+      expect(errorLogs).not.toContain('private-category');
+
+      const failSend = async (code: string, detail: string) => {
+        const child = new FakeChild(false);
+        child.postMessage = () => {
+          throw Object.assign(new Error(`${ABS} ${detail} document text`), { code });
+        };
+        const error = await errorOf(
+          parseDocxBufferInWorker(new Uint8Array(), { fork: () => asChild(child) }),
+        );
+        expect(isIpcError(error)).toBe(true);
+        expect(error).toMatchObject({
+          code: 'INTERNAL',
+          message: '[INTERNAL] document preview process failed',
+        });
+        expect(child.killCalls).toBe(1);
+        return error;
+      };
+      const firstSend = await failSend('EPIPE', 'first send');
+      const secondSend = await failSend('EPIPE', 'second send');
+      expect(firstSend).not.toBe(secondSend);
+      expect(warn).toHaveBeenCalledTimes(3);
+      expect(warn.mock.calls[2]).toEqual([
+        'docx preview failed',
+        { stage: 'send', code: 'EPIPE' },
+      ]);
+      await failSend('ERR_IPC_CHANNEL_CLOSED', 'other send');
+      expect(warn).toHaveBeenCalledTimes(4);
+      expect(warn.mock.calls[3]).toEqual([
+        'docx preview failed',
+        { stage: 'send', code: 'ERR_IPC_CHANNEL_CLOSED' },
+      ]);
+      await failSend('private-send', 'third send');
+      expect(warn).toHaveBeenCalledTimes(5);
+      expect(warn.mock.calls[4]).toEqual([
+        'docx preview failed',
+        { stage: 'send', code: 'UNKNOWN' },
+      ]);
+      const sendLogs = JSON.stringify(warn.mock.calls.slice(2));
+      expect(sendLogs).not.toContain(ABS);
+      expect(sendLogs).not.toContain('document text');
+      expect(sendLogs).not.toContain('private-send');
+      expect(_testHooks.processWarningThrottleSize()).toBe(5);
+
+      _testHooks.resetProcessWarningThrottle();
+      expect(_testHooks.processWarningThrottleSize()).toBe(0);
+    } finally {
+      now.mockRestore();
+      _testHooks.resetProcessWarningThrottle();
+    }
+  });
+
   it('passes only an allowlisted inflate diagnostic for corrupt compressed XML', async () => {
     warn.mockClear();
     _testHooks.resetInflateDiagnosticThrottle();
@@ -1035,6 +1202,115 @@ describe('readDocxPreview', () => {
       { kind: 'listItem', ordered: true, level: 0, text: '样式链接' },
       { kind: 'listItem', ordered: true, level: 0, text: '缺模板' },
     ]);
+  });
+
+  it.each(['1', 'on', 'true'])(
+    'honors lvlText val over null=%s for continuous visible numbering',
+    async (nullValue) => {
+      const item = (text: string) =>
+        `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+      const buffer = await buildZip({
+        'word/numbering.xml': `<w:numbering>
+          <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1." w:null="${nullValue}"/></w:lvl></w:abstractNum>
+          <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+        </w:numbering>`,
+        'word/document.xml': `<w:document><w:body>${item('First clause')}${item('Second clause')}</w:body></w:document>`,
+      });
+      const data = await parseDocxBuffer(buffer);
+      expect(data.blocks).toEqual([
+        { kind: 'listItem', ordered: true, level: 0, text: 'First clause', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Second clause', marker: '2.' },
+      ]);
+      expect(data.numberingIncomplete).toBeFalsy();
+    },
+  );
+
+  it('keeps hidden lvlText markers empty without skipping counters or emitting NUL', async () => {
+    const hiddenVariants = [
+      '<w:lvlText w:null="1"/>',
+      '<w:lvlText w:null="on"/>',
+      '<w:lvlText w:null="true"/>',
+      '<w:lvlText w:val="" w:null="1"/>',
+      '<w:lvlText w:val="" w:null="on"/>',
+      '<w:lvlText w:val="" w:null="true"/>',
+      '<w:lvlText w:null="off"/>',
+      '<w:lvlText w:null="false"/>',
+      '<w:lvlText w:null="0"/>',
+      '<w:lvlText w:val="" w:null="off"/>',
+      '<w:lvlText w:val="" w:null="false"/>',
+      '<w:lvlText w:val="" w:null="0"/>',
+    ];
+    const item = (level: number, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    for (const lvlTextXml of hiddenVariants) {
+      const buffer = await buildZip({
+        'word/numbering.xml': `<w:numbering>
+          <w:abstractNum w:abstractNumId="0">
+            <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>${lvlTextXml}</w:lvl>
+            <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl>
+          </w:abstractNum>
+          <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+        </w:numbering>`,
+        'word/document.xml': `<w:document><w:body>
+          ${item(0, 'Hidden one')}
+          ${item(1, 'Child one')}
+          ${item(0, 'Hidden two')}
+          ${item(1, 'Child two')}
+        </w:body></w:document>`,
+      });
+      const data = await parseDocxBuffer(buffer);
+      expect(data.blocks).toEqual([
+        { kind: 'listItem', ordered: true, level: 0, text: 'Hidden one', marker: '' },
+        { kind: 'listItem', ordered: true, level: 1, text: 'Child one', marker: '1.1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Hidden two', marker: '' },
+        { kind: 'listItem', ordered: true, level: 1, text: 'Child two', marker: '2.1.' },
+      ]);
+      expect(data.numberingIncomplete).toBeFalsy();
+      expect(JSON.stringify(data)).not.toContain('\\u0000');
+    }
+  });
+
+  it('applies hidden and visible lvlText overrides while preserving numbering references', async () => {
+    const item = (numId: string, level: number, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="0">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1." w:null="1"/></w:lvl>
+          <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl>
+        </w:abstractNum>
+        <w:abstractNum w:abstractNumId="1">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:null="on"/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1">
+          <w:abstractNumId w:val="0"/>
+          <w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:null="on"/></w:lvl></w:lvlOverride>
+        </w:num>
+        <w:num w:numId="2">
+          <w:abstractNumId w:val="1"/>
+          <w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1." w:null="false"/></w:lvl></w:lvlOverride>
+        </w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        ${item('1', 0, 'Hidden override one')}
+        ${item('1', 1, 'Child one')}
+        ${item('1', 0, 'Hidden override two')}
+        ${item('1', 1, 'Child two')}
+        ${item('2', 0, 'Visible override one')}
+        ${item('2', 0, 'Visible override two')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'Hidden override one', marker: '' },
+      { kind: 'listItem', ordered: true, level: 1, text: 'Child one', marker: '1.1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Hidden override two', marker: '' },
+      { kind: 'listItem', ordered: true, level: 1, text: 'Child two', marker: '2.1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Visible override one', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Visible override two', marker: '2.' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+    expect(JSON.stringify(data)).not.toContain('\\u0000');
   });
 
   it('skips deleted table rows from w:trPr w:del while keeping active rows and trPrChange history', async () => {

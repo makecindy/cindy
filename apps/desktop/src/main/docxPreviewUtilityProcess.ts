@@ -715,8 +715,10 @@ function parseNumberingLevel(lvlContent: string): NumberingLevel {
   const start = startMatch ? parseNonNegativeInt(startMatch[2]) : 0;
   const numFmtMatch = /<w:numFmt\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent);
   const numFmt = numFmtMatch ? numFmtMatch[2].trim() : 'decimal';
-  const lvlTextMatch = /<w:lvlText\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent);
-  const lvlText = lvlTextMatch ? decodeXmlEntities(lvlTextMatch[2]) : null;
+  const lvlTextTag = /<w:lvlText\b[^>]*>/.exec(lvlContent)?.[0];
+  const lvlText = lvlTextTag
+    ? decodeXmlEntities(readAttr(lvlTextTag, 'w:val') ?? '')
+    : null;
   const restartMatch = /<w:lvlRestart\b[^>]*\bw:val=(["'])(\d+)\1/.exec(lvlContent);
   const lvlRestart = restartMatch ? Number(restartMatch[2]) : null;
   const isLglMatch = /<w:isLgl(?=[\s/>])([^>]*)>/.exec(lvlContent);

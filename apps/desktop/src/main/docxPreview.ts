@@ -25,7 +25,9 @@ const WORKER_ERROR_TYPES = new Set(['FatalError']);
 const DOCX_READ_TIMEOUT_MS = 10_000;
 const MAX_QUEUED_TASKS = 4;
 const INFLATE_WARNING_INTERVAL_MS = 60_000;
+const PROCESS_WARNING_INTERVAL_MS = 60_000;
 const lastInflateWarningAt = new Map<string, number>();
+const lastProcessWarningAt = new Map<string, number>();
 
 function logInflateFailure(diagnostic: unknown): void {
   const parsed = parseDocxPreviewErrorDiagnostic(diagnostic);
@@ -44,11 +46,15 @@ function logProcessFailure(stage: 'fork' | 'send' | 'error', diagnostic: unknown
       : stage === 'send'
         ? SEND_ERROR_CODES
         : WORKER_ERROR_TYPES;
-  const code = stage === 'error' ? diagnostic : (diagnostic as NodeJS.ErrnoException | null)?.code;
-  log.warn('docx preview failed', {
-    stage,
-    code: typeof code === 'string' && allowed.has(code) ? code : 'UNKNOWN',
-  });
+  const rawCode =
+    stage === 'error' ? diagnostic : (diagnostic as NodeJS.ErrnoException | null)?.code;
+  const code = typeof rawCode === 'string' && allowed.has(rawCode) ? rawCode : 'UNKNOWN';
+  const now = Date.now();
+  const key = `${stage}:${code}`;
+  const last = lastProcessWarningAt.get(key);
+  if (last !== undefined && now >= last && now - last < PROCESS_WARNING_INTERVAL_MS) return;
+  lastProcessWarningAt.set(key, now);
+  log.warn('docx preview failed', { stage, code });
 }
 
 export interface DocxPreviewProcessChildLike {
@@ -249,4 +255,8 @@ export const _testHooks = {
   resetInflateDiagnosticThrottle: () => {
     lastInflateWarningAt.clear();
   },
+  resetProcessWarningThrottle: () => {
+    lastProcessWarningAt.clear();
+  },
+  processWarningThrottleSize: () => lastProcessWarningAt.size,
 };
