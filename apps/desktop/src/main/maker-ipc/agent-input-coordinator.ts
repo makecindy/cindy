@@ -141,7 +141,7 @@ import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
 import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
 import {
   isLocalCodexSource, runCodexAccountReadRetry, codexAccountReadRetryIdentities,
-  type CodexAccountReadRetryIdentity, type IsAwaitingCodexAccount,
+  type CodexAccountReadRetryIdentity, type CodexAccountSource,
 } from '../subscription-accounts/accountServiceError.js';
 import { holdCodexSource, sessionRuntimeGenerationMatches, type CodexSourceHold } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
@@ -6845,7 +6845,7 @@ export class AgentInputCoordinator {
     if (retry && !this.codexAccountReadRetries.has(item)) this.codexAccountReadRetries.set(item, retry);
   }
 
-  isAwaitingCodexAccount(...[sessionId, source, next]: Parameters<IsAwaitingCodexAccount>): boolean {
+  isAwaitingCodexAccount(sessionId: string, source: CodexAccountSource): boolean {
     const state = this.states.get(sessionId);
     if (!state) return false;
     const { activeTurn, recovery } = state;
@@ -6854,10 +6854,7 @@ export class AgentInputCoordinator {
       ? activeTurn.dispatchLifecycle === 'dispatched' ? undefined : activeTurn.item
       : stopped ? undefined : this.drainQueueHead(sessionId, state);
     const retry = item && this.codexAccountReadRetries.get(item);
-    if (!retry || this.userLeftCodexRetrySource(item, retry)) return false;
-    const { providerId, accountId } = retry.identity;
-    const staysOnAccount = !!next && isLocalCodexSource(next, providerId) && (next.accountId ?? accountId) === accountId;
-    return isLocalCodexSource(source, providerId) && !staysOnAccount;
+    return !!retry && !this.userLeftCodexRetrySource(item, retry) && isLocalCodexSource(source, retry.identity.providerId);
   }
 
   private releaseCodexRetryForUserSwitch(item: AgentInputQueuedMessage, retry: QueuedCodexAccountRetry): boolean {

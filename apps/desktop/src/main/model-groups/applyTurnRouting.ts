@@ -753,7 +753,9 @@ export async function runModelGroupBeforeSend(
         mustBlockOnSwitchFailure = true;
         blockGroupName = currentDecision.groupName;
       }
-      if (ports.isAwaitingCodexAccount?.(sessionId, row, currentDecision.target)) {
+      const staysOnAccount = !recoveringScheduledBaseline && !currentDecision.crossEngine && !currentDecision.crossLocation
+        && !currentDecision.crossAccount && currentDecision.target.providerId === row.providerId;
+      if (!staysOnAccount && ports.isAwaitingCodexAccount?.(sessionId, row)) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
         if (currentDecision.cause === 'source-disabled' && currentCodexAccountReadRetryIdentity()) {
           throwReserveBlocked(currentDecision.groupName, ['off']);

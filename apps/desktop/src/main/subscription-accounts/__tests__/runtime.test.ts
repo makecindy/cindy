@@ -12558,7 +12558,7 @@ describe('unreachable account service', () => {
   it.each([
     'reconnects', 'another entry evaluates routing', 'user switches', 'automatic switch after user switch',
     'computer group moves after user switch', 'companion settings change after user switch', 'plugin group moves after user switch',
-    'login expires', 'source disabled', 'model disabled', 'model disabled beside another account', 'already moved', 'new task',
+    'login expires', 'source disabled', 'model disabled', 'model disabled beside another account', 'model disabled beside any account', 'already moved', 'new task',
   ] as const)('keeps a waiting Codex input on its source while the account service is unreachable: %s', async scenario => {
     vi.useFakeTimers();
     const id = 'keep-waiting-source';
@@ -12625,16 +12625,17 @@ describe('unreachable account service', () => {
         chain: [{ harness: 'claude', model: other.model, providerId: other.providerId, effort: '', fastMode: false }] }),
       apply: async () => moveToClaude('config-sync', other),
     });
-    const disabledModelTarget = scenario === 'model disabled' ? { ...codex, model: 'gpt-6-next', accountId: 'second' }
-      : scenario === 'model disabled beside another account' ? { ...codex, model: 'gpt-6-next', accountId: 'third' } : undefined;
+    const changesAccount = scenario === 'model disabled beside another account' || scenario === 'model disabled beside any account';
+    const disabledModelTarget = scenario === 'model disabled' || changesAccount ? { ...codex, model: 'gpt-6-next',
+      ...(scenario === 'model disabled beside any account' ? {} : { accountId: changesAccount ? 'third' : 'second' }) } : undefined;
     const applySameEngineRoute = vi.fn(async () => { recordMove('model-group', { ...codex, model: 'gpt-6-next' }); return {}; });
     const routeModelGroup = (taskId: string) => runModelGroupBeforeSend({
       commitRoutePick() {},
       readSession: async () => route,
-      isAwaitingCodexAccount: (task, source, next) => coordinator.isAwaitingCodexAccount(task, source, next),
+      isAwaitingCodexAccount: (task, source) => coordinator.isAwaitingCodexAccount(task, source),
       evaluateTurnRouting: async () => (route === codex ? knownUnavailable : leavesClaude && !movesComputer) ? {
         action: 'switch', cause: scenario === 'source disabled' || disabledModelTarget ? 'source-disabled' : 'preflight-unavailable', selection: { type: 'route', id: 'fixture' }, groupName: 'Fixture',
-        fromLabel: 'Codex', toLabel: 'Claude', target: disabledModelTarget ?? (leavesClaude ? other : claude), crossEngine: !disabledModelTarget, crossLocation: false,
+        fromLabel: 'Codex', toLabel: 'Claude', target: disabledModelTarget ?? (leavesClaude ? other : claude), crossEngine: !disabledModelTarget, crossAccount: changesAccount, crossLocation: false,
       } : { action: 'keep', reason: 'current-optimal' },
       applySameEngineRoute,
       performCrossSwitch,
@@ -12711,10 +12712,12 @@ describe('unreachable account service', () => {
         await vi.advanceTimersByTimeAsync(180_000);
         expect(nativeStart).toHaveBeenCalledOnce();
         expect(sent).toEqual([[id, { type: 'user', content: clientId }]]);
-      } else if (scenario === 'source disabled' || scenario === 'model disabled beside another account') {
+      } else if (scenario === 'source disabled' || changesAccount) {
         await vi.advanceTimersByTimeAsync(3_001);
         await stopped('MODEL_SELECTION_UNAVAILABLE');
         expect(route).toBe(codex);
+        expect(applySameEngineRoute).not.toHaveBeenCalled();
+        expect(h.bindings.get('task:' + id)).toEqual({ providerId: 'openai', accountId: 'second' });
       } else if (scenario === 'login expires') {
         await vi.advanceTimersByTimeAsync(10_000);
         waiting();
@@ -12732,8 +12735,7 @@ describe('unreachable account service', () => {
         expect(nativeStart).toHaveBeenCalledOnce();
         expect(sent).toEqual([[id, { type: 'user', content: clientId }]]);
       }
-      if (scenario !== 'login expires' && scenario !== 'already moved' && scenario !== 'source disabled'
-        && scenario !== 'model disabled beside another account') {
+      if (scenario !== 'login expires' && scenario !== 'already moved' && scenario !== 'source disabled' && !changesAccount) {
         expect(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual([clientId]);
         expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
         expect(coordinator.isAwaitingCodexAccount(id, codex)).toBe(false);
