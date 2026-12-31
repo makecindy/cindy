@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
+
 const owner = vi.hoisted(() => ({ root: '', id: 'owner-a' }));
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/never-used-here' } }));
@@ -152,7 +154,7 @@ describe('normalize(台账清洗)', () => {
     const entry = persisted.roots?.['plugin-a']?.[0];
     expect(entry).toBeDefined();
     expect(typeof entry?.ref === 'string' && /^[a-f0-9-]{36}$/.test(entry.ref)).toBe(true);
-    expect(typeof entry?.path === 'string' && persisted.grants['plugin-a']?.includes(entry.path)).toBe(true);
+    expect(typeof entry?.path === 'string' && persisted.grants['plugin-a']?.includes(normalizeWorkingDirForStorage(entry.path) ?? '')).toBe(true);
     expect(typeof entry?.dev === 'string' && /^-?\d+$/.test(entry.dev)).toBe(true);
     expect(typeof entry?.ino === 'string' && /^-?\d+$/.test(entry.ino)).toBe(true);
     expect(entry?.birthtimeNs).toBe(stat.birthtimeNs.toString());
