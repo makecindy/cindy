@@ -508,6 +508,7 @@ import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDispl
 import {
   buildMobileModelSections,
   isSessionComposerSourceDisconnected,
+  unavailableSelectionMessageKey,
   resolveRowSelection,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
@@ -4310,6 +4311,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setLocallyRemovedQueueClientIds(new Set());
   }, [sessionId]);
 
+  const queueEditSessionMetaRef = useRef<{
+    sessionId: string;
+    deviceId: string;
+    status: RemoteSession['status'] | undefined;
+  }>({
+    sessionId,
+    deviceId,
+    status: currentSession?.status,
+  });
+  useEffect(() => {
+    queueEditSessionMetaRef.current = {
+      sessionId,
+      deviceId,
+      status: currentSession?.status,
+    };
+  }, [currentSession?.status, deviceId, sessionId]);
+
   useEffect(() => () => {
     const editing = queueEditingRef.current;
     if (editing) {
@@ -4349,17 +4367,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         discardComposerAnnotationSnapshot(annotationsSnapshot);
         discardQueueEditTransientAttachmentResources?.(editing, attachmentsSnapshot);
       };
-      const sessionStatus = currentSessionRef?.current?.status;
+      const leavingSessionMeta = queueEditSessionMetaRef?.current;
+      const sessionStatus = leavingSessionMeta?.sessionId === sessionId
+        ? leavingSessionMeta.status
+        : undefined;
       const sessionRemoved = sessionRemovedKeyRef?.current === sessionId
         || sessionStatus === 'archived'
         || sessionStatus === 'deleted';
+      const leaveDeviceId = leavingSessionMeta?.sessionId === sessionId
+        ? (leavingSessionMeta.deviceId || deviceId)
+        : deviceId;
       const activeDraftSource = activeComposerDraftSourceRef?.current;
       const suspended = Boolean(
         !inFlightSave
         && !sendInFlightRef.current
         && !sessionRemoved
         && editing.draftTarget?.suspend({
-          deviceId: deviceIdRef?.current || deviceId,
+          deviceId: leaveDeviceId,
           document: activeDraftSource ? activeDraftSource.getSnapshot().document : composerDocumentRef.current,
           attachments: attachmentsSnapshot,
           attachmentPreviews: attachmentPreviewsSnapshot,
@@ -13244,7 +13268,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const modelSheetWarningNotice = boundByokNeedsReselection
     ? t('session.common.boundByokReselect')
     : composerSelectedSourceDisconnected
-      ? t('models.unified.draftSourceUnavailable')
+      ? t(unavailableSelectionMessageKey({
+          providers: composerAgentCatalog.providers,
+          providerId: composerDisplaySession?.providerId,
+          modelId: composerDisplayModel,
+          agentKind: composerDisplayAgentKind,
+          visibility: composerAgentCatalog.modelVisibilityOverrides,
+        }))
       : null;
   const modelSheetUnified = useMemo(
     () => ({

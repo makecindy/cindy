@@ -1,5 +1,9 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { LocalHistoryPageRead } from './localHistoryPageRead';
+import {
+  parsePermissionAttachmentSummary,
+  type PermissionAttachmentSummary,
+} from './permissionAttachmentSummary';
 import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
@@ -547,6 +551,7 @@ import {
   clearIssueConfirmDraftsForSession,
   type IssueConfirmDraft,
 } from '@/lib/issueConfirmDraftStore';
+import { registerUnsentWork } from '@/lib/unsentWork';
 import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
   discardQueueComposerEditSession,
@@ -786,6 +791,8 @@ export interface AgentStatus {
   sideTaskRunning?: boolean;
 }
 
+export type { PermissionAttachmentSummary };
+
 export interface PendingPermission {
   sourceDescription?: string;
   requestId: string;
@@ -796,6 +803,7 @@ export interface PendingPermission {
   description?: string;
   suggestions?: unknown[];
   sharedProviderTrust?: SharedProviderCredentialTrustInfo;
+  attachmentSummary?: PermissionAttachmentSummary;
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   autoReviewReason?: string;
@@ -1146,7 +1154,9 @@ type RemoteClearRollbackSnapshot = Pick<
   | 'sdkSessionId'
   | 'agentStatus'
   | 'pendingQueue'
->;
+> & {
+  pendingUserPositions: ReadonlyMap<string, readonly string[] | undefined>;
+};
 
 interface RemoteClearFence {
   sessionId: string;
@@ -1247,9 +1257,20 @@ function isRemoteClearFenceExpired(fence: RemoteClearFence): boolean {
 
 function captureRemoteClearRollbackSnapshot(
   state: SessionChatState,
+  preClearState: SessionChatState | undefined,
 ): RemoteClearRollbackSnapshot {
+  const pendingUserPositions = new Map<string, ChatMessage['localSendPrecedingClientIds']>();
+  for (const item of preClearState?.pendingQueue ?? []) {
+    pendingUserPositions.set(item.clientId, undefined);
+  }
+  for (const message of preClearState?.messages ?? []) {
+    if (message.role === 'user' && message.isPendingPersist) {
+      pendingUserPositions.set(message.clientId, message.localSendPrecedingClientIds);
+    }
+  }
   return {
     messages: state.messages.filter((message) => !message.isPendingPersist),
+    pendingUserPositions,
     taskUpdates: new Map(state.taskUpdates),
     historyWindowIslands: state.historyWindowIslands,
     hasMoreMessages: state.hasMoreMessages,
@@ -1322,13 +1343,31 @@ function abandonExpiredRemoteClearFence(
   if (fence.rollbackSnapshot && sessions.has(sessionId)) {
     const snapshot = fence.rollbackSnapshot;
     setState(sessionId, (s) => {
-      const messages =
-        snapshot.messages.length > 0
-          ? mergeMessages(snapshot.messages, s.messages, { addOnly: true })
-          : s.messages;
+      let messages = s.messages;
+      if (snapshot.messages.length > 0) {
+        const beforeClear = new Map(snapshot.pendingUserPositions);
+        for (const message of snapshot.messages) {
+          beforeClear.set(message.clientId, message.localSendPrecedingClientIds);
+        }
+        messages = messages.map((message) => {
+          const preceding = message.localSendPrecedingClientIds;
+          if (!preceding) return message;
+          const restoredPreceding = beforeClear.has(message.clientId)
+            ? beforeClear.get(message.clientId)
+            : [...new Set([...beforeClear.keys(), ...preceding])];
+          return restoredPreceding === preceding
+            ? message
+            : { ...message, localSendPrecedingClientIds: restoredPreceding };
+        });
+        messages = mergeMessages(snapshot.messages, messages, { addOnly: true });
+      }
       const existingQueueIds = new Set(s.pendingQueue.map((item) => item.clientId));
+      const echoedUserIds = new Set(s.messages
+        .filter((message) => message.role === 'user' && !message.isPendingPersist)
+        .map((message) => message.clientId));
       const restoredQueue = snapshot.pendingQueue.filter(
-        (item) => !existingQueueIds.has(item.clientId),
+        (item) => !existingQueueIds.has(item.clientId)
+          && (item.pendingBatchDispatch || !echoedUserIds.has(item.clientId)),
       );
       const pendingQueue =
         restoredQueue.length > 0 ? [...restoredQueue, ...s.pendingQueue] : s.pendingQueue;
@@ -8310,6 +8349,7 @@ export function handleStreamEvent(
         description?: string;
         suggestions?: unknown[];
         sharedProviderTrust?: SharedProviderCredentialTrustInfo;
+        attachmentSummary?: PermissionAttachmentSummary;
         autoReviewUnavailable?: boolean;
         autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
@@ -8317,6 +8357,7 @@ export function handleStreamEvent(
       const permissions = allPendingPermissions(state);
       const index = permissions.findIndex(p => p.requestId === data.requestId);
       const previous = permissions[index];
+      const attachmentSummary = parsePermissionAttachmentSummary(data.attachmentSummary);
       const permission: PendingPermission = {
         requestId: data.requestId,
         toolName: data.toolName,
@@ -8327,6 +8368,7 @@ export function handleStreamEvent(
         sourceDescription: data.sourceDescription,
         suggestions: data.suggestions,
         ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
+        ...(attachmentSummary ? { attachmentSummary } : {}),
         autoReviewUnavailable: data.autoReviewUnavailable === true,
         ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: data.autoReviewReason,
@@ -10628,6 +10670,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         return;
       }
       const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
+      const attachmentSummary = metadata?.hostOwnedConfirmation === 'task_action'
+        ? parsePermissionAttachmentSummary(metadata.attachmentSummary)
+        : undefined;
       const data: CCAgentPermissionRequestPayload = {
         sessionId,
         requestId: request.requestId,
@@ -10638,6 +10683,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         description: typeof request.description === 'string' ? request.description : undefined,
         suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
         ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
+        ...(attachmentSummary ? { attachmentSummary } : {}),
         autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
         ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()
@@ -12432,6 +12478,17 @@ function hasStartedAnswer(draft: AskUserDraft | undefined): boolean {
   return Boolean(draft && (draft.attachments?.length || draft.selectedLabels?.length
     || draft.skippedKeys?.length || Object.keys(draft.answers).length));
 }
+
+function hasUnsentAnswer(state: SessionChatState): boolean {
+  if (state.pendingPlanReview?.annotations?.length) return true;
+  return [
+    ...allPendingQuestions(state).map((question) => questionDraftFor(state, question.requestId)),
+    state.protectedAskUser?.draft,
+    ...(state.parkedProtectedAsks ?? []).map((parked) => parked.draft),
+  ].some((draft) => hasStartedAnswer(draft) || Boolean(draft?.customInput?.trim()));
+}
+
+registerUnsentWork('question', () => [...sessions.values()].some(hasUnsentAnswer));
 
 function peekPendingInteractions(sessionId: string): PendingInteractionContent | null {
   const state = sessions.get(sessionId);
@@ -19543,7 +19600,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       if (remoteDeviceId) {
         const activeFence = remoteClearFences.get(sessionId);
         if (activeFence && activeFence.clearedAt === clearedAt && !activeFence.rollbackSnapshot) {
-          activeFence.rollbackSnapshot = captureRemoteClearRollbackSnapshot(s);
+          activeFence.rollbackSnapshot = captureRemoteClearRollbackSnapshot(s, preClearState);
         }
       }
       return {

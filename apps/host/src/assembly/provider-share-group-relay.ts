@@ -1,5 +1,5 @@
 import type { ProviderShareGroupState } from '@cindy/device-link';
-import { readHostProviderShareReserve } from '../../../desktop/src/main/device-link/providerShareReserveRuntime.js';
+import { readHostProviderShareReserve, requireDesktopHostedReservePercent } from '../../../desktop/src/main/device-link/providerShareReserveRuntime.js';
 import { readTurnUsageResetAt } from '../../../desktop/src/main/goal-host/usageLimit.js';
 import type { ResolvedProviderGroupMember } from '../../../desktop/src/main/provider-group/directory.js';
 import type { ProviderGroupOwnerScope } from '../../../desktop/src/main/provider-group/runtime.js';
@@ -10,6 +10,7 @@ import { isPluginEngineProviderIdShape } from '../../../desktop/src/shared/subsc
 import {
   createProviderShareGroupRelayCore, type ShareGroupRelayPorts,
 } from '../agent/wave4/providerShareGroupRelayCore.js';
+import { createReserveFailureLog } from './subscription-accounts.js';
 
 export const HOST_SHARE_GROUP_GUEST_RUNTIME_NOTES = {
   fence: '按当前 7a 分组 bundle 身份钉住中继实例；换属主、断线、停写或 7a 退役后旧中继立即作废，plan 返回 unavailable，绝不回落到本机普通路由。',
@@ -32,6 +33,7 @@ export interface HostShareGroupSource {
     hostSessionId: string,
     model: string,
     check: () => void,
+    reservePercent: number,
   ): Promise<boolean>;
 }
 
@@ -51,7 +53,9 @@ export interface HostShareGroupGuestRuntimeDeps {
     hostSessionId: string,
     model: string,
     nativeSessionId?: string,
+    reservePercent?: number,
   ): Promise<boolean>;
+  refreshModelCatalog?(): Promise<unknown>;
   readResetAt?: ShareGroupRelayPorts['readResetAt'];
   readLocalReservePercent?: ShareGroupRelayPorts['readLocalReservePercent'];
   now?: () => number;
@@ -69,6 +73,7 @@ export function createHostShareGroupGuestRuntime(deps: HostShareGroupGuestRuntim
   const now = deps.now ?? (() => Date.now());
   const readResetAt: NonNullable<ShareGroupRelayPorts['readResetAt']> =
     deps.readResetAt ?? (failure => readTurnUsageResetAt(failure, now(), { localTimeZoneTrusted: false }));
+  const reportReserveFailure = createReserveFailureLog();
   let cached: { identity: object; port: ReturnType<typeof createHostShareGroupRelay> } | null = null;
 
   function activeSource(): HostShareGroupSource | null {
@@ -171,14 +176,32 @@ export function createHostShareGroupGuestRuntime(deps: HostShareGroupGuestRuntim
     return activePort()?.sharedStatus(providerId, guestController) ?? null;
   }
 
-  const canSwitchLocalAccount: NonNullable<RemoteAgentHostDeps['canSwitchLocalAccount']> = async ({
-    providerId, hostSessionId, model, nativeSessionId,
-  }) => {
+  type LocalAccountSwitchInput = Parameters<NonNullable<RemoteAgentHostDeps['canSwitchLocalAccount']>>[0];
+
+  async function replacementReserve(input: LocalAccountSwitchInput): Promise<number | null> {
+    try {
+      return await requireDesktopHostedReservePercent({
+        providerId: input.providerId,
+        controllerReserve: input.controllerReservePercent,
+        guest: input.trust === 'guest',
+        refreshCatalog: deps.refreshModelCatalog,
+      }) ?? 0;
+    } catch {
+      reportReserveFailure('replacement-reserve-setting', 'UNREADABLE');
+      return null;
+    }
+  }
+
+  const canSwitchLocalAccount: NonNullable<RemoteAgentHostDeps['canSwitchLocalAccount']> = async input => {
+    const { providerId, hostSessionId, model, nativeSessionId } = input;
     try {
       deps.admit();
       if (isPluginEngineProviderIdShape(providerId)) {
         if (!deps.canSwitchPluginEngineAccount) return false;
-        const ok = await deps.canSwitchPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId);
+        const reservePercent = await replacementReserve(input);
+        deps.admit();
+        if (reservePercent === null) return false;
+        const ok = await deps.canSwitchPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId, reservePercent);
         deps.admit();
         return ok === true;
       }
@@ -189,7 +212,10 @@ export function createHostShareGroupGuestRuntime(deps: HostShareGroupGuestRuntim
         deps.admit();
         if (deps.group()?.identity !== source.identity || !scope.isCurrent()) unavailable();
       };
-      const ok = await source.canSwitchSubscriptionAccount?.(providerId, hostSessionId, model, check) ?? false;
+      const reservePercent = await replacementReserve(input);
+      check();
+      if (reservePercent === null) return false;
+      const ok = await source.canSwitchSubscriptionAccount?.(providerId, hostSessionId, model, check, reservePercent) ?? false;
       check();
       return ok === true && source.readGroup(providerId)?.autoSwitch !== false;
     } catch {
