@@ -2183,6 +2183,7 @@ export function buildRenderItems(
         );
         const interrupted = opts?.settledSubagentTurn && opts.subagentRunStatuses &&
           !update && !msg.agentTaskStatus && !durableStatus && result === undefined && resultTsMs === undefined &&
+          (!opts.historyWindowIncomplete || isRenderTurnBoundary(messages[turnStartIdx])) &&
           isInterruptedForegroundCall(msg, opts.settledSubagentTurn);
         if (msg.toolUseId) renderedTaskKeys.add(msg.toolUseId);
         if (update?.taskId) renderedTaskKeys.add(update.taskId);
@@ -2651,7 +2652,7 @@ export function buildMessageStreamRenderProjection({
           const chunk = buildRenderItems(timeline, taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
             settledSubagentTurn: isSessionStreaming || historySnapshot.loading || historySnapshot.stale ||
-              historySnapshot.error || historySnapshot.hasMore || historySnapshot.earlier || partialWorkBySourceId.size
+              historySnapshot.error || historySnapshot.earlier || partialWorkBySourceId.size
               ? undefined : renderOptions?.settledSubagentTurn,
             historyWindowIncomplete: true,
             historyArtifacts,
@@ -3706,7 +3707,7 @@ export function MessageStream({
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const settledSubagentTurn = !tailStreaming && !section && historyLoaded && !isLoadingMore &&
-    !hasMoreMessages && !historyWindowHasIsland && (!historyView || historySnapshot?.ready)
+    !historyWindowHasIsland && (!historyView || historySnapshot?.ready)
     ? sessionSettledTurn : undefined;
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
     historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, includeCloudScrollback, isSessionStreaming, handoff,

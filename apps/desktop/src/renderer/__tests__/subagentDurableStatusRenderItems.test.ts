@@ -87,9 +87,14 @@ describe('interrupted foreground subagent history', () => {
       expect(listSessionTasks({ messages: rows, taskUpdates: undefined, isSessionStreaming: false }).completed)
         .toMatchObject([{ status: 'stopped', toolCallClientId: call.clientId }]);
       expect(topLevelAgentTask(replay(true))).toBeDefined();
-      for (const partial of [{ loading: true }, { stale: true }, { hasMore: true }]) {
+      for (const partial of [{ loading: true }, { stale: true }, { error: new Error('unavailable') }]) {
         expect(topLevelAgentTask(replay(false, { ...snapshot, ...partial }))).toBeDefined();
       }
+      const paged = { ...snapshot, hasMore: true, nextCursor: 'older' };
+      expect(replay(false, paged)).toEqual(items);
+      expect(topLevelAgentTask(replay(false, {
+        ...paged, items: [{ type: 'messages', key: 'partial', messages: rows.slice(1) }],
+      }))).toBeDefined();
       expect(rows).toEqual(original);
     } finally {
       view.setActive(false);
