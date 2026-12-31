@@ -723,10 +723,10 @@
         "title": "分享与远程最低留额",
         "followRouting": "随智能路由",
         "followRoutingValue": "随智能路由 · {{percent}}%",
-        "hintFollowActive": "默认随本机智能路由（余 ≤ {{percent}}% 达限即拦，不候队重试）。本机直选者，唯 Claude 依智能路由之最低留额而察。",
-        "hintFollowOff": "默认随本机智能路由（今为 0% 闭；设 1–99% 后达限即拦，不候队重试）。本机直选者，唯 Claude 依智能路由之最低留额而察。",
+        "hintFollowActive": "默认随本机智能路由（余 ≤ {{percent}}% 达限即拦，不候队重试）。本机直选者，依智能路由之最低留额而察。",
+        "hintFollowOff": "默认随本机智能路由（今为 0% 闭；设 1–99% 后达限即拦，不候队重试）。本机直选者，依智能路由之最低留额而察。",
         "hintOff": "已设 0% 闭，不拦远程与分享，可尽用其额。",
-        "hintCustom": "订阅余 ≤ {{percent}}% 达限即拦远程与分享（无备则直报，不候队重试）。本机直选者，唯 Claude 依智能路由之最低留额而察。",
+        "hintCustom": "订阅余 ≤ {{percent}}% 达限即拦远程与分享（无备则直报，不候队重试）。本机直选者，依智能路由之最低留额而察。",
         "presetsAria": "分享最低留额档位"
       }
     },
@@ -30238,7 +30238,7 @@
       "limitedUntil": "限额已尽，{{reset}} 复",
       "belowReserve": "已及最低留额",
       "belowReservePercent": "已及最低留额 {{percent}}%",
-      "quotaUnreadable": "暂不能读 Claude 之额，为守最低留额，姑不发，请稍后再试",
+      "quotaUnreadable": "暂不能读此模型之额，为守最低留额，姑不发，请稍后再试",
       "tight": "五小时限额将满，姑不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅尚有限额，不另费钱",

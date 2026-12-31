@@ -233,6 +233,12 @@ export function providerGroupCodexUsageFromReads(account: unknown, rateLimits: u
   });
 }
 
+export function providerGroupCodexUsageReadable(usage: ProviderGroupCodexUsageSnapshot | null | undefined, now: number): boolean {
+  if (!usage) return usage === null;
+  return [...Object.values(usage.appServerBuckets ?? {}), usage.webSnapshot]
+    .some(bucket => bucket !== null && currentSnapshot(bucket.updatedAt, now));
+}
+
 function codexUsageState(
   snapshot: ProviderGroupCodexUsageSnapshot,
   model: string | null | undefined,

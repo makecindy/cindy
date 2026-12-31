@@ -723,10 +723,10 @@
         "title": "Minimum quota reserve for remote & sharing",
         "followRouting": "Follow Smart routing",
         "followRoutingValue": "Follow Smart routing · {{percent}}%",
-        "hintFollowActive": "Defaults to local Smart routing (blocks remote & shared calls immediately at ≤ {{percent}}% remaining; no queueing or retry). When a model is selected directly on this computer, only Claude is checked against the Smart routing reserve.",
-        "hintFollowOff": "Defaults to local Smart routing (currently 0% / off; when set to 1–99%, calls are blocked immediately at the threshold with no queueing). When a model is selected directly on this computer, only Claude is checked against the Smart routing reserve.",
+        "hintFollowActive": "Defaults to local Smart routing (blocks remote & shared calls immediately at ≤ {{percent}}% remaining; no queueing or retry). When a model is selected directly on this computer, it is checked against the Smart routing reserve.",
+        "hintFollowOff": "Defaults to local Smart routing (currently 0% / off; when set to 1–99%, calls are blocked immediately at the threshold with no queueing). When a model is selected directly on this computer, it is checked against the Smart routing reserve.",
         "hintOff": "Set to 0% (off). Remote and shared calls are not blocked and can use the full quota.",
-        "hintCustom": "Blocks remote & shared calls on an account immediately at ≤ {{percent}}% remaining (errors when no fallback is available; no queueing or retry). When a model is selected directly on this computer, only Claude is checked against the Smart routing reserve.",
+        "hintCustom": "Blocks remote & shared calls on an account immediately at ≤ {{percent}}% remaining (errors when no fallback is available; no queueing or retry). When a model is selected directly on this computer, it is checked against the Smart routing reserve.",
         "presetsAria": "Share quota reserve presets"
       }
     },
@@ -30449,7 +30449,7 @@
       "limitedUntil": "Out of quota until {{reset}}",
       "belowReserve": "Reached the minimum quota reserve",
       "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
-      "quotaUnreadable": "Can't read the Claude quota right now, so nothing was sent to protect the minimum quota reserve. Try again later",
+      "quotaUnreadable": "Can't read this model's quota right now, so nothing was sent to protect the minimum quota reserve. Try again later",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",
       "cheapest": "Lowest listed price",
       "cheapestFree": "Subscription quota left, no extra cost",
