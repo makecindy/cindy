@@ -2,9 +2,10 @@ import { Worker } from 'node:worker_threads';
 import { noteOwnLoopbackPort } from '../loopback-tunnel/ownLoopbackPorts.js';
 import { trackMemoryWorker } from '../process-monitor/worker-memory.js';
 
-import { parseOutboundProxyUrl, type OutboundProxyTarget } from '@cindy/anthropic-compat-proxy';
+import { parseOutboundProxyUrl } from '@cindy/anthropic-compat-proxy';
 
 import { createLogger } from '../logger.js';
+import type { CliProxyRoute } from './outboundProxyResolverCore.js';
 
 const log = createLogger('cli-proxy-bridge');
 
@@ -14,9 +15,12 @@ const DEFAULT_RESOLVE_STALE_WAIT_MS = 1_500;
 const DEFAULT_RESOLVE_COLD_TIMEOUT_MS = 2_500;
 const CLOSE_GRACE_TIMEOUT_MS = 2_000;
 
-export type CliProxyResolver = (
+export type CliProxyResolver = ((
   targetUrl: string,
-) => string | null | undefined | Promise<string | null | undefined>;
+) => string | null | undefined | Promise<string | null | undefined>) & {
+  resolveCliProxyRoute?(targetUrl: string): Promise<CliProxyRoute>;
+  invalidateCliProxyRoute?(targetUrl: string, cacheRevision: number): void;
+};
 
 export interface CliProxyBridgeOptions {
   upstreamConnectTimeoutMs?: number;
@@ -29,10 +33,11 @@ type WorkerToMainMessage =
   | { type: 'listening'; port: number }
   | { type: 'start-error'; message: string }
   | { type: 'resolve'; id: number; targetUrl: string; epoch: number }
+  | { type: 'invalidate-route'; targetUrl: string; epoch: number; cacheRevision: number }
   | { type: 'log'; level: 'info' | 'warn'; message: string; meta?: Record<string, unknown> };
 
 type MainToWorkerMessage =
-  | { type: 'resolve-result'; id: number; epoch: number; ok: true; proxy: OutboundProxyTarget | null }
+  | ({ type: 'resolve-result'; id: number; epoch: number; ok: true } & CliProxyRoute)
   | { type: 'resolve-result'; id: number; epoch: number; ok: false; error: string }
   | { type: 'reset-cache'; epoch: number }
   | { type: 'close' };
@@ -57,6 +62,9 @@ const sockets = new Set();
 const routeCache = new Map();
 const inFlightResolves = new Map();
 const pendingResolves = new Map();
+const loopbackAddresses = new net.BlockList();
+loopbackAddresses.addSubnet('127.0.0.0', 8);
+loopbackAddresses.addAddress('::1', 'ipv6');
 
 function postLog(level, message, meta) {
   try {
@@ -211,22 +219,17 @@ async function connectViaSocks5(proxy, destHost, destPort) {
   socket.setNoDelay(true);
   const reader = createSocketReader(socket);
 
-  let timedOut = false;
   const timer = setTimeout(() => {
-    timedOut = true;
-    const err = fail('CONNECT ' + authority + ' timed out');
-    reader.fail(err);
-    socket.destroy(err);
+    reader.fail(Object.assign(fail('CONNECT ' + authority + ' timed out'), { code: 'ETIMEDOUT' }));
+    socket.destroy();
   }, UPSTREAM_CONNECT_TIMEOUT_MS);
   if (timer.unref) timer.unref();
 
   const onError = (err) => {
-    reader.fail(timedOut ? fail('CONNECT ' + authority + ' timed out') : fail('unreachable: ' + err.message, err));
+    reader.fail(fail('unreachable: ' + err.message, err));
   };
   const onClose = () => {
-    reader.fail(timedOut
-      ? fail('CONNECT ' + authority + ' timed out')
-      : fail('closed the connection during the SOCKS5 handshake'));
+    reader.fail(fail('closed the connection during the SOCKS5 handshake'));
   };
   socket.on('error', onError);
   socket.on('close', onClose);
@@ -258,7 +261,11 @@ async function connectViaSocks5(proxy, destHost, destPort) {
 
     const head = await reader.read(4);
     if (head[0] !== 0x05) throw fail('returned non-SOCKS5 reply version 0x' + head[0].toString(16));
-    if (head[1] !== 0x00) throw fail('CONNECT ' + authority + ' failed: ' + socks5ReplyErrorText(head[1]));
+    if (head[1] !== 0x00) {
+      const err = fail('CONNECT ' + authority + ' failed: ' + socks5ReplyErrorText(head[1]));
+      if (head[1] === 0x05) err.code = 'ECONNREFUSED';
+      throw err;
+    }
     const atyp = head[3];
     let addrLen;
     if (atyp === 0x01) addrLen = 4;
@@ -290,7 +297,9 @@ function connectDirect(host, port) {
       autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS,
     });
     socket.setNoDelay(true);
-    const timer = setTimeout(() => socket.destroy(new Error('connect ' + host + ':' + port + ' timed out')), UPSTREAM_CONNECT_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      socket.destroy(Object.assign(new Error('connect ' + host + ':' + port + ' timed out'), { code: 'ETIMEDOUT' }));
+    }, UPSTREAM_CONNECT_TIMEOUT_MS);
     if (timer.unref) timer.unref();
     socket.once('connect', () => {
       clearTimeout(timer);
@@ -328,7 +337,9 @@ function connectViaHttpProxy(proxy, host, port) {
       if (head.length > 0) socket.unshift(head);
       resolve(socket);
     });
-    req.once('timeout', () => req.destroy(new Error('outbound proxy ' + proxy.url + ' CONNECT ' + authority + ' timed out')));
+    req.once('timeout', () => {
+      req.destroy(Object.assign(new Error('outbound proxy ' + proxy.url + ' CONNECT ' + authority + ' timed out'), { code: 'ETIMEDOUT' }));
+    });
     req.once('error', reject);
     req.end();
   });
@@ -359,7 +370,7 @@ function requestResolveFromMain(targetUrl, epoch) {
 async function resolveTarget(targetUrl) {
   const now = Date.now();
   const cached = routeCache.get(targetUrl);
-  if (cached && cached.expiresAt > now) return cached.proxy;
+  if (cached && cached.expiresAt > now) return cached.route;
 
   const epoch = currentEpoch;
   const refresh = requestResolveFromMain(targetUrl, epoch);
@@ -380,7 +391,7 @@ async function resolveTarget(targetUrl) {
         targetUrl,
         waitMs,
       });
-      return cached.proxy;
+      return cached.route;
     }
     throw new Error('proxy route resolution timed out after ' + waitMs + 'ms');
   } finally {
@@ -388,11 +399,42 @@ async function resolveTarget(targetUrl) {
   }
 }
 
+function isLoopbackConnectRefusal(error, proxyPort) {
+  if (!error || typeof error !== 'object') return false;
+  if (error instanceof AggregateError) {
+    return error.errors.length > 0 && error.errors.every((attempt) => isLoopbackConnectRefusal(attempt, proxyPort));
+  }
+  const { code, syscall, port, address } = error;
+  if (code !== 'ECONNREFUSED' || syscall !== 'connect' || port !== proxyPort || typeof address !== 'string') return false;
+  const family = net.isIP(address);
+  return family !== 0 && loopbackAddresses.check(address, family === 6 ? 'ipv6' : 'ipv4');
+}
+
 async function openUpstream(host, port) {
-  const proxy = await resolveTarget(targetUrlOf(host, port));
+  const targetUrl = targetUrlOf(host, port);
+  const route = await resolveTarget(targetUrl);
+  const { proxy, cacheRevision } = route;
   if (!proxy) return connectDirect(host, port);
-  if (proxy.kind === 'socks5') return connectViaSocks5(proxy, host, port);
-  return connectViaHttpProxy(proxy, host, port);
+
+  const connectViaProxy = proxy.kind === 'socks5' ? connectViaSocks5 : connectViaHttpProxy;
+  try {
+    return await connectViaProxy(proxy, host, port);
+  } catch (err) {
+    if (routeCache.get(targetUrl)?.route === route && isLoopbackConnectRefusal(err?.cause ?? err, proxy.port)) {
+      routeCache.delete(targetUrl);
+      if (cacheRevision !== undefined) {
+        parentPort.postMessage({ type: 'invalidate-route', targetUrl, epoch: currentEpoch, cacheRevision });
+      }
+    }
+    throw err;
+  }
+}
+
+function tunnelFailureStatus(err) {
+  const code = err?.code ?? err?.cause?.code;
+  if (code === 'ETIMEDOUT') return 'Bad Gateway - upstream connection timed out';
+  if (code === 'ECONNREFUSED') return 'Bad Gateway - upstream connection refused';
+  return 'Bad Gateway';
 }
 
 function handleConnect(req, client, head) {
@@ -428,7 +470,7 @@ function handleConnect(req, client, head) {
         target: formatAuthority(target.host, target.port),
         message: err instanceof Error ? err.message : String(err),
       });
-      if (!client.destroyed) client.end('HTTP/1.1 502 Bad Gateway\\r\\n\\r\\n');
+      if (!client.destroyed) client.end('HTTP/1.1 502 ' + tunnelFailureStatus(err) + '\\r\\n\\r\\n');
     },
   );
 }
@@ -460,18 +502,19 @@ parentPort.on('message', (msg) => {
     if (!pending) return;
     pendingResolves.delete(msg.id);
     if (msg.ok) {
+      const route = { proxy: msg.proxy, cacheRevision: msg.cacheRevision };
       if (msg.epoch === currentEpoch && ROUTE_CACHE_TTL_MS > 0) {
-        if (msg.proxy) {
+        if (route.proxy) {
           if (routeCache.size >= ROUTE_CACHE_MAX_ENTRIES) routeCache.clear();
           routeCache.set(pending.targetUrl, {
-            proxy: msg.proxy,
+            route,
             expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
           });
         } else {
           routeCache.delete(pending.targetUrl);
         }
       }
-      pending.resolve(msg.proxy || null);
+      pending.resolve(route);
     } else {
       pending.reject(new Error(msg.error || 'route resolution failed'));
     }
@@ -531,12 +574,14 @@ function handleResolveRequest(w: Worker, id: number, targetUrl: string, epoch: n
     return;
   }
   Promise.resolve()
-    .then(() => fn(targetUrl))
+    .then(async (): Promise<CliProxyRoute> => {
+      if (fn.resolveCliProxyRoute) return fn.resolveCliProxyRoute(targetUrl);
+      return { proxy: parseOutboundProxyUrl(await fn(targetUrl)) };
+    })
     .then(
-      (raw) => {
+      (route) => {
         if (activeWorker !== w) return;
-        const proxy = parseOutboundProxyUrl(raw);
-        postToWorker(w, { type: 'resolve-result', id, epoch, ok: true, proxy });
+        postToWorker(w, { type: 'resolve-result', id, epoch, ok: true, ...route });
       },
       (err: unknown) => {
         if (activeWorker !== w) return;
@@ -605,6 +650,12 @@ export function ensureCliProxyBridge(
       }
       if (msg.type === 'resolve') {
         handleResolveRequest(w, msg.id, msg.targetUrl, msg.epoch);
+        return;
+      }
+      if (msg.type === 'invalidate-route') {
+        if (activeWorker === w && msg.epoch === resolverEpoch) {
+          resolveRoute?.invalidateCliProxyRoute?.(msg.targetUrl, msg.cacheRevision);
+        }
         return;
       }
       if (msg.type === 'log') {

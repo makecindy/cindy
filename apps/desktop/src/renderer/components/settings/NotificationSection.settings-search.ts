@@ -10,15 +10,6 @@ export const notificationSettings = defineSettings({
     sectionKey: 'settings.sections.notifications',
     descriptionKey: 'settings.notifications.sessionDoneHint',
   },
-  notificationsStrongReminderLabel: {
-    id: 'settings.notifications.strongReminderLabel',
-    fallbackTargetId: 'settings-notifications',
-    tab: 'general',
-    targetId: 'settings-search-settings-notifications-strongReminderLabel',
-    titleKey: 'settings.notifications.strongReminderLabel',
-    sectionKey: 'settings.sections.notifications',
-    descriptionKey: 'settings.notifications.strongReminderHint',
-  },
 });
 
 export default {

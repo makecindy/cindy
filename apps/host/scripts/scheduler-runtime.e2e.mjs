@@ -367,7 +367,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     storage,
     logger,
     startDeviceAgentSession: createHostScheduleAgentStarter({
-      link: () => remoteLink, rgPath: () => 'rg', codexPath: 'fixture-unused-codex', mcpProviders: [],
+      link: () => remoteLink, rgPath: () => 'rg', codexPath: () => 'fixture-unused-codex', mcpProviders: [],
       prepareMcpBridge: async () => null, disabledSkillPaths: () => [],
       makerMemory: {
         isEnabled: () => true,

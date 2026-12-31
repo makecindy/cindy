@@ -29,7 +29,8 @@ import {
   HOST_MAINTENANCE_SUPERVISOR_TOKEN_ENV,
   HOST_MAINTENANCE_SUPERVISOR_URL_ENV,
   type HostMaintenanceBootstrapPayload,
-  readMaintenanceProfileIdentity,
+  matchesMaintenanceProfileIdentity,
+  readMaintenanceProfileIdentities,
 } from './hostMaintenanceBootstrapCore.js';
 import {
   createMaintenanceLeftoverLookup,
@@ -230,14 +231,14 @@ async function classifyReceiptOnDisk(
   ) {
     return { state: 'unknown', reason: 'Bound receipt owner or generation mismatch' };
   }
-  let liveProfileIdentity: string;
+  let profileMatches: boolean;
   try {
-    liveProfileIdentity = readMaintenanceProfileIdentity(profileDir);
+    profileMatches = matchesMaintenanceProfileIdentity(profileDir, item.target.receipt.profileIdentity);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { state: 'unknown', reason: `Profile identity unavailable: ${message}` };
   }
-  if (item.target.receipt.profileIdentity !== liveProfileIdentity) {
+  if (!profileMatches) {
     return { state: 'unknown', reason: 'Bound receipt profile identity mismatch' };
   }
   const kind = resolveBoundReceiptKind(kinds, item.target.receipt.botId, registeredKind);
@@ -805,7 +806,14 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       ...(coldStart && nextGeneration === 1 ? {
         coldStart: {
           prove: proveLeftoverExit,
-          owner: () => ({ profileIdentity: readMaintenanceProfileIdentity(profileDir), ownerId: launchOwnerId }),
+          owner: () => {
+            const identities = readMaintenanceProfileIdentities(profileDir);
+            return {
+              profileIdentity: identities.current,
+              ...(identities.legacy ? { legacyProfileIdentity: identities.legacy } : {}),
+              ownerId: launchOwnerId,
+            };
+          },
           hostExecutables: [command],
           lookupLeftover: createMaintenanceLeftoverLookup(receiptKinds, profileDir),
           retired(receipts) {

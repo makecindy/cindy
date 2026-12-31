@@ -108,6 +108,7 @@ import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained 
 import { PendingCloudHomeNotice } from '@/session/PendingCloudHomeNotice';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from '@/session/ChatIdentityHeader';
+import { CompanionThreadPin } from '@/session/CompanionThreadPin';
 import { useHiddenHistoryChase } from '@/session/hiddenHistoryChase';
 import { collectCompanionPluginInvocations, companionPluginSourceMessages } from '@/session/pluginInvocations';
 import { COMPANION_STATUS_AVATAR_SIZE, CompanionWorkingStatus, useCompanionDisplayResource, useCompanionWorkingLabel } from '@/session/CompanionWorkingStatus';
@@ -829,6 +830,8 @@ import { useHandheldSessionControls, useHandheldVoiceKey } from '@/handheld/hand
 import { useComposerCardTransition } from '@/session/useComposerCardTransition';
 import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoidingView';
 import { useComposerResize } from '@/session/useComposerResize';
+import { useScreenKeyboard } from '@/session/chatKeyboardFollow';
+import { KeyboardFollowScrollView } from '@/session/KeyboardFollowScrollView';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge, type ComposerPullThroughBridge } from '@/session/composerPullThrough';
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
@@ -1395,12 +1398,6 @@ export default function SessionScreen() {
 function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
-  const renderMessageScroll = useCallback(
-    (props: ScrollViewProps) => (
-      <ComposerPullThroughScrollView {...props} bridge={composerPullThrough} />
-    ),
-    [composerPullThrough],
-  );
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const params = useLocalSearchParams<{
@@ -1529,6 +1526,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const insets = adaptiveWindow.insets;
   const pluginScreenFocused = useIsFocused();
   const keyboardState = useMobileKeyboardState(pluginScreenFocused);
+  const [inlineEditing, setInlineEditing] = useState(false);
   const {
     getDevicePresenceEpoch,
     getPresenceAvailability,
@@ -8078,6 +8076,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     messageKey: message.richStateKey ?? message.clientId,
   }), [auth.user?.id, chatFilePathOrigin]);
   const shareImages = useConversationShareImages(selectedShareMessages, resolveRemoteMedia, {
+    contentWidth: conversationShareWidth,
     snapshotRichValues: snapshotShareRichValues,
     workdir: currentSession?.workingDir ?? undefined,
     remoteHostId: currentSession?.remoteHostId ?? undefined,
@@ -14527,6 +14526,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && adaptiveWindow.regions.length === 0
     && (sessionOperationLayout.composerSlot === 'editable' || pendingInteractionDock)
     && !shareSelectionActive && !isSharedTaskAccessRevoked;
+  const androidKeyboardFollow = Platform.OS === 'android' && pluginScreenFocused && !inlineEditing
+    && adaptiveWindow.regions.length === 0
+    && (sessionOperationLayout.composerSlot === 'editable' || pendingInteractionDock)
+    && !shareSelectionActive && !isSharedTaskAccessRevoked;
+  const chatKeyboard = useScreenKeyboard(androidKeyboardFollow, insets.bottom);
+  const renderMessageScroll = useCallback(
+    (props: ScrollViewProps) => chatKeyboard
+      ? <KeyboardFollowScrollView {...props} bridge={composerPullThrough} />
+      : <ComposerPullThroughScrollView {...props} bridge={composerPullThrough} />,
+    [chatKeyboard, composerPullThrough],
+  );
   const companionHeaderShown = companionChat && !!companionResource && !shareSelectionActive;
   const headerNode = (
     <>
@@ -14540,7 +14550,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <ChatIdentityHeader routeOwnsBackdrop nativeHeader={horizontalSystemHeader} sidebarToggle={sidebarToggle}
         testIDPrefix="companion.thread" mark={companionPortrait(32)}
         title={projectDraftSessionTitle(currentSession?.title, t('groupChat.thread.title')) || t('groupChat.thread.title')}
-        subtitle={companionName} identityLabel={[t('groupChat.thread.title'), currentSession?.title].filter(Boolean).join(', ')} onBack={deferredGoBackToHome} />
+        subtitle={companionName} identityLabel={[t('groupChat.thread.title'), currentSession?.title].filter(Boolean).join(', ')} onBack={deferredGoBackToHome}
+        accessory={currentSession?.source === 'bot' && currentSession.status === 'active' && !companionEntry.readOnly && !isSharedTaskPeer(deviceId)
+          ? <CompanionThreadPin deviceId={deviceId} session={currentSession} online={companionOnline} /> : undefined} />
           ) : (
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}
@@ -14670,7 +14682,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       <PaneContentSlide detail={paneLayout.detail} live={Platform.OS === 'ios'}>
       <ComposerKeyboardAvoidingView
         keyboard={keyboardState}
-        enabled={!dockKeyboardFollow}
+        enabled={!dockKeyboardFollow && !androidKeyboardFollow}
         accessibilityElementsHidden={sessionListDrawerOverlayMounted}
         behavior={nativeShellLayout.keyboardAvoidingBehavior}
         importantForAccessibility={sessionListDrawerOverlayMounted ? 'no-hide-descendants' : 'auto'}
@@ -15552,6 +15564,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ready={topOverlayHeight > 0 && (historyView.snapshot.ready || (!historyView.cacheRestoring && (messageListItems.length > 0 || (!loading && !syncingWhileEmpty))))}
                   topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}
                   bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}
+                  keyboard={chatKeyboard}
+                  keyboardHeight={androidFrostedComposer ? undefined : chatKeyboard?.height}
                   interactive={!sessionListDrawerOverlayMounted}>
 
                 <OpenTaskPluginShortcut.Provider value={taskPlugins.open}>
@@ -15576,6 +15590,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     remoteDeviceId={deviceId}
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
+                    onInlineEditingChange={setInlineEditing}
                     contentBottomInset={resolveSessionContentBottomInset({
                       bottomOverlayHeight,
                       companionInlineInteraction,
@@ -15821,6 +15836,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           active={dockKeyboardFollow && pluginScreenFocused}
           restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
           keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
+          keyboardHeight={chatKeyboard?.height}
           pointerEvents="box-none"
           testID="session.bottomViewport"
           style={[
@@ -16636,7 +16652,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           colors={conversationShareColors}
           messages={shareImages.messages}
           ref={conversationShareSvgRef}
-          width={conversationShareWidth}
+          width={shareImages.contentWidth ?? conversationShareWidth}
         />
         </RenderDiagnosticBoundary>
       ) : null}

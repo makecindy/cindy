@@ -56,8 +56,10 @@ import {
   handleComposerListTab,
   handleComposerTextPaste,
   hasTrailingPlainListParagraph,
+  isSelectionInListOrCodeBlock,
   promoteTrailingPlainListParagraph,
 } from './ComposerListNodes';
+import { dispatchPastedTablePaste, pastedTableToMarkdown } from './pastedTableMarkdown';
 import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
 import { ComposerLineEdgeKeymap } from './ComposerLineEdgeKeymap';
 import {
@@ -439,6 +441,7 @@ import {
 import { createComposerFrameScheduler } from './composerFrameScheduler';
 import {
   serializeEditorContent,
+  serializeComposerDocumentPrefix,
   serializeEditorSlice,
   transformComposerCopiedSlice,
   type SerializedComposerContent,
@@ -717,6 +720,7 @@ interface ChatInputProps {
     files: AttachedFile[],
   ) => Promise<boolean>;
   onQueueEditCancel?: () => void;
+  onEditLatestQueuedMessage?: () => boolean;
   onQueueSteer?: (clientId: string) => Promise<boolean>;
   steeringQueueClientIds?: string[];
   messages?: Array<{ role: string; content: string; quotesEncoded?: boolean }>;
@@ -1049,6 +1053,7 @@ export function ChatInput({
   queueEditSaving = false,
   onQueueEditSubmit,
   onQueueEditCancel,
+  onEditLatestQueuedMessage,
   onQueueSteer,
   steeringQueueClientIds = [],
   messages,
@@ -1360,6 +1365,14 @@ export function ChatInput({
   queueEditingClientIdRef.current = queueEditingClientId;
   const onQueueEditCancelRef = useRef(onQueueEditCancel);
   onQueueEditCancelRef.current = onQueueEditCancel;
+  const onEditLatestQueuedMessageRef = useRef(onEditLatestQueuedMessage);
+  onEditLatestQueuedMessageRef.current = onEditLatestQueuedMessage;
+  const hasPendingFilesRef = useRef(hasPendingFiles);
+  hasPendingFilesRef.current = hasPendingFiles;
+  const hasPendingFolderTransfersRef = useRef(false);
+  const queueEditArrowUpBlockedRef = useRef(disabled || sendBlocked);
+  const composerMenuOpenRef = useRef(false);
+  const composerEmptyForQueueEditRef = useRef<() => boolean>(() => false);
   const queueEditCancelAllowedRef = useRef(true);
   const mergedCardRef = useRef<HTMLDivElement | null>(null);
   const paletteAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -2235,10 +2248,16 @@ export function ChatInput({
         const leadingSlash = (view.state.selection.from <= 1 && pastedStart
           ? pastedStart : view.state.doc.textContent).startsWith('/');
         onComposerTypingRef.current?.(leadingSlash);
+        const text = event.clipboardData?.getData('text/plain');
+        const html = event.clipboardData?.getData('text/html');
+        const carriesChips = !!html && htmlCarriesOwnChipMarkup(html);
+        const isOwnSignedChips = carriesChips && resolveOwnComposerHtml(html) !== null;
+
         const items = event.clipboardData?.items;
+        const clipboardImages: File[] = [];
         if (items && items.length > 0) {
           const filesWithPath: File[] = [];
-          let handledAny = false;
+          let handledRealFile = false;
           for (let i = 0; i < items.length; i++) {
             const item = items[i];
             if (item.kind !== 'file') continue;
@@ -2253,7 +2272,7 @@ export function ChatInput({
               }
               if (folderPath) {
                 addFolderPathRef.current(folderPath, file);
-                handledAny = true;
+                handledRealFile = true;
               }
               continue;
             }
@@ -2264,22 +2283,41 @@ export function ChatInput({
             }
             if (realPath) {
               filesWithPath.push(file);
-              handledAny = true;
+              handledRealFile = true;
             } else if (item.type.startsWith('image/')) {
-              addClipboardImageRef.current(file);
-              handledAny = true;
+              clipboardImages.push(file);
             }
           }
           if (filesWithPath.length > 0) addFilesRef.current(filesWithPath);
-          if (handledAny) {
+          if (handledRealFile) {
+            for (const image of clipboardImages) addClipboardImageRef.current(image);
             return true;
           }
         }
-        const text = event.clipboardData?.getData('text/plain');
-        const html = event.clipboardData?.getData('text/html');
 
-        const carriesChips = !!html && htmlCarriesOwnChipMarkup(html);
-        if (carriesChips && resolveOwnComposerHtml(html) !== null) return false;
+        const markdownTable =
+          html &&
+          !isOwnSignedChips &&
+          !isSelectionInListOrCodeBlock(
+            view,
+            serializeComposerDocumentPrefix(view.state.doc, view.state.selection.from),
+          )
+            ? pastedTableToMarkdown(html, text)
+            : null;
+        if (markdownTable) {
+          event.preventDefault();
+          dispatchPastedTablePaste(view, markdownTable, (lines) =>
+            tRef.current('newChat.pastedText.chipLabel', { lines }),
+          );
+          return true;
+        }
+
+        if (clipboardImages.length > 0) {
+          for (const image of clipboardImages) addClipboardImageRef.current(image);
+          return true;
+        }
+
+        if (isOwnSignedChips) return false;
 
         if (text && isLongPasteText(text)) {
           event.preventDefault();
@@ -2491,15 +2529,40 @@ export function ChatInput({
         }
 
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          const history = userHistoryRef.current.entries;
-          if (history.length === 0) return false;
+          if (queueEditingClientIdRef.current) return false;
 
           const editorInstance = view.state.doc;
           const idx = historyIndexRef.current;
+          const isEmpty = composerDocIsEmpty(editorInstance);
+          if (
+            event.key === 'ArrowUp' &&
+            idx === -1 &&
+            isEmpty &&
+            view.editable &&
+            !event.shiftKey &&
+            !event.altKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.repeat &&
+            !event.isComposing &&
+            event.keyCode !== 229 &&
+            !view.composing &&
+            !imeCompositionTokenRef.current &&
+            !composerMenuOpenRef.current &&
+            !queueEditArrowUpBlockedRef.current &&
+            composerEmptyForQueueEditRef.current() &&
+            onEditLatestQueuedMessageRef.current?.()
+          ) {
+            event.preventDefault();
+            return true;
+          }
+
+          const history = userHistoryRef.current.entries;
+          if (history.length === 0) return false;
+
           const isUnmodifiedHydratedHistory =
             idx >= 0 && hydratedHistoryDocumentRef.current?.eq(editorInstance) === true;
-          if (!isUnmodifiedHydratedHistory && !composerDocIsEmpty(editorInstance)) return false;
-          const isEmpty = composerDocIsEmpty(editorInstance);
+          if (!isUnmodifiedHydratedHistory && !isEmpty) return false;
           const replaceWithHistoryEntry = (entry: ComposerHistoryEntry) => {
             const historyDocument = view.state.schema.nodeFromJSON(
               composerHistoryEntryToDocument(entry),
@@ -3087,6 +3150,7 @@ export function ChatInput({
   });
   voiceBusyOnCurrentComposerRef.current = voiceBusyOnCurrentComposer;
   const composerMutationLocked = composerEditorLocked || voiceBusyOnCurrentComposer;
+  queueEditArrowUpBlockedRef.current = composerMutationLocked || sendBlocked;
   const canReceiveComposerDrag = () => !!sessionId && storageKey === sessionId && !sharedGuest &&
     !composerMutationLocked && !remoteHostId && !deviceLinkDeviceId && !getSessionDeviceId(sessionId) &&
     typeof window.electronAPI?.maker?.redeemComposerAttachmentDrag === 'function';
@@ -4236,6 +4300,20 @@ export function ChatInput({
     },
   });
   const hasPreparedOrPendingAttachments = hasAttachments || hasPendingFiles || folderTransfers.hasPending;
+  hasPendingFolderTransfersRef.current = folderTransfers.hasPending;
+  composerEmptyForQueueEditRef.current = () => {
+    const draftKeyForCheck = storageKeyForDraftRef.current;
+    return (
+      latestAttachmentsRef.current.length === 0 &&
+      !hasPendingFilesRef.current &&
+      !hasPendingFolderTransfersRef.current &&
+      !waitingForFoldersRef.current &&
+      browserCommentsRef.current.length === 0 &&
+      voiceDraftTextRef.current.length === 0 &&
+      !voiceBusyOnCurrentComposerRef.current &&
+      !(draftKeyForCheck && getComposerDraft(draftKeyForCheck)?.quotes?.length)
+    );
+  };
   const waitForFolders = useCallback(async () => {
     if (waitingForFoldersRef.current) return false;
     if (!folderTransfers.hasPending) return true;
@@ -4991,6 +5069,7 @@ export function ChatInput({
     effectiveAt?.activation === 'typed' && !isRemoteSession && suppressedAtAt !== effectiveAt.from;
   const syntheticAtOpen = effectiveAt?.activation === 'synthetic';
   const atOpen = typedAtOpen || syntheticAtOpen;
+  composerMenuOpenRef.current = paletteOpen || atOpen;
 
   const closeAtPanel = useCallback(() => {
     if (effectiveAt?.activation === 'typed') {

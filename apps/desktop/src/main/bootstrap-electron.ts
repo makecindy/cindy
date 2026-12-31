@@ -6,7 +6,7 @@ import {
 } from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
-import { hasManagedRetirement, pendingManagedRetirement } from './profileHandoverLauncher.js';
+import { hasManagedRetirement, managedSwitchPostponed, pendingManagedRetirement } from './profileHandoverLauncher.js';
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from './hostHandoverSwitchIpc.js';
 import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
@@ -15,7 +15,9 @@ import { authenticatedHostAttachment } from './host-cutover-launch.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import {
   acquireScopedSingleInstanceLock,
+  buildPreReadyRelaunchArgs,
   getActiveAttachedClientData,
+  renameClientDataAfterLock,
   resolveAttachedServiceProfile,
   resolveBusinessUserDataDir,
 } from './attachedClientDataCore.js';
@@ -588,6 +590,7 @@ import { revealRemoteProgramCopy } from './remoteProgramCopy';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
+import { ensureCloudKeepalive } from './cloudKeepalive.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
@@ -830,7 +833,7 @@ import {
   clearLinuxAttentionFlash,
   refreshWindowsAppBadge,
 } from './appBadgeService';
-import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
+import { dismissReadCompletions, initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
 import {
   configureSessionNotificationPreviewHostReader,
   type HostNotificationBotSnapshot,
@@ -1666,6 +1669,7 @@ import { installEvaluationRuntime } from './cindy-evaluate/runtime.js';
 import { callEvaluate, readEvaluationImageFile } from './cindy-evaluate/service.js';
 import { withCindyGatewayKeyRejectionReport, noteCindyGatewayKeyReplaced } from './model-access/gatewayKeyRejection.js';
 import { isLocalDbOwnerCurrent } from './appSessionPolicy.js';
+import { saveMarkdownFileWithDialog } from './sessionMarkdownSave.js';
 import { getAppCapabilities, requireAppCapability } from './appCapabilities.js';
 import { refreshHostToolProviderOwner } from './mcp-integrations/hostToolCaller.js';
 import {
@@ -1983,6 +1987,7 @@ const taskProjectPicks = new WeakMap<AbortSignal, {
   owner: ReturnType<typeof projectWindowOwnerStamp>; root: ProjectRootIdentity;
 }>();
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
+let hostSessionAliveReader: ((sessionId: string) => Promise<boolean>) | null = null;
 let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
 function sendStampedSessionEvent(channel: string, payload: unknown, stamp: unknown) {
   if (!isDataOwnerPushStamp(stamp) || !stamp.dataOwnerId || isAppSessionBoundaryPending()
@@ -2103,6 +2108,14 @@ function installHostClientMode(): boolean {
       return Array.isArray(result) ? result as HostNotificationMessageSnapshot[] : [];
     },
   });
+  hostSessionAliveReader = async (sessionId) => {
+    try {
+      const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
+      return Boolean(result && typeof result === 'object' && (result as { status?: unknown }).status !== 'deleted');
+    } catch {
+      return false;
+    }
+  };
   const notifyImStatus = createClientImStatusRelay(imControl, readImOwner, (channel, snapshot) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
@@ -5573,7 +5586,7 @@ function isPathAllowed(filePath: string): boolean {
 }
 
 let mainWindowRef: BrowserWindow | null = null;
-const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, hasActiveTurn);
+const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, readRelaunchActivitySources);
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 let startupWindowCreationAllowed = false;
@@ -6392,7 +6405,8 @@ const shouldRequestLockForInstance =
     schedulerPassive: process.env.XDT_SCHEDULER_PASSIVE === '1',
   });
 const realUserDataDirForLock = resolveBusinessUserDataDir(app.getPath('userData'));
-const lockScopeDirForLock = authenticatedClientSingleton(realUserDataDirForLock, process.env) ?? (
+const serviceLockScopeDir = authenticatedClientSingleton(realUserDataDirForLock, process.env);
+const lockScopeDirForLock = serviceLockScopeDir ?? (
   getCindyVersionLockScope() === 'profile'
     ? realUserDataDirForLock
     : getCindyVersionLockScope() === 'dev'
@@ -6440,6 +6454,12 @@ const startupGate = runSingleInstanceStartupGate({
     ensureDir: (dir) => fs.mkdirSync(dir, { recursive: true }),
     layout: getActiveAttachedClientData(),
   }),
+  restartAfterLock: () => {
+    if (!renameClientDataAfterLock(getActiveAttachedClientData(), serviceLockScopeDir !== undefined)) return false;
+    app.relaunch({ args: buildPreReadyRelaunchArgs(process.argv.slice(1)) });
+    app.exit(0);
+    return true;
+  },
   onLockRejected: () => {
     if (startupUrlForLock && windowsHandoff) {
       const queued = windowsHandoff.forward(startupUrlForLock, startupRequestForLock);
@@ -7214,6 +7234,7 @@ const registerIpcHandlers = () => {
   });
 
   initAppBadgeService({
+    dismissReadCompletions,
     getWindow: () => getWindow() ?? null,
     onSessionAttentionMarked: (sessionId) => {
       getAgentIslandService()?.handleSessionAttentionMarked(sessionId);
@@ -9933,6 +9954,39 @@ const registerIpcHandlers = () => {
   );
 
   ipcMain.handle(
+    'dialog:save-markdown-file',
+    async (event: Electron.IpcMainInvokeEvent, payload: unknown) =>
+      saveMarkdownFileWithDialog(event, payload, {
+        assertTrustedSender: assertTrustedAppRendererEvent,
+        windowForSender: (sender) => BrowserWindow.fromWebContents(sender),
+        showSaveDialog: (win, options) => dialog.showSaveDialog(win, options),
+        ownerScopeKey: () =>
+          JSON.stringify([
+            activeOwnerScopeKey(),
+            authManager.getActiveAuthRealm(),
+            projectWindowOwnerStamp(),
+          ]),
+        isBoundaryPending: () =>
+          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+        sessionDbHandle: () => tryGetDbClient(),
+        isSessionAlive: async (sessionId) => {
+          const dbClient = tryGetDbClient();
+          if (dbClient) {
+            const row = await dbClient.queryOne<{ status: string }>(
+              'SELECT status FROM sessions WHERE id = ? LIMIT 1',
+              [sessionId],
+            );
+            return Boolean(row && row.status !== 'deleted');
+          }
+          if (hostSessionAliveReader) {
+            return hostSessionAliveReader(sessionId);
+          }
+          return false;
+        },
+      }),
+  );
+
+  ipcMain.handle(
     'read-file-for-attachment',
     async (
       _event: Electron.IpcMainInvokeEvent,
@@ -11923,6 +11977,21 @@ async function initializeReadyDesktop(): Promise<void> {
 
   await ensureMainAppPresence('app-ready');
 
+  void ensureCloudKeepalive({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    exePath: app.getPath('exe'),
+    homeDir: app.getPath('home'),
+    uid: process.getuid?.() ?? -1,
+    isUnattended: () => isUnattendedCloudGuest(),
+  }).then((installed) => {
+    if (installed) createLogger('cloud-keepalive').info('keepalive service is in place');
+  }).catch((error: unknown) => {
+    createLogger('cloud-keepalive').warn('keepalive service is not in place', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+
   if (!hostClientMode) {
     void desktopClaudeAuthAdapter.ensureSharedGlobalSkills().catch((error: unknown) => {
       createLogger('built-in-skills').warn('built-in Skill preparation failed', {
@@ -13072,7 +13141,7 @@ onQuit('im', async () => {
     catch (stopError) { throw new AggregateError([error, stopError], 'Managed retirement verification and IM shutdown failed'); }
     throw error;
   }
-  if (!proceed && (hasManagedRetirement() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
+  if (!proceed && (hasManagedRetirement() || managedSwitchPostponed() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
   if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
       process.env.CINDY_HOST_API || (!proceed && await routineHandover.blocked())) return stopImConnection('quit');
   const customVersion = proceed ? undefined : prepareCustomVersionForHandoverWithRollback(profileDir, process.platform);

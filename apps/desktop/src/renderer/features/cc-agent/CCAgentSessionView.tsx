@@ -15,6 +15,7 @@ import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayloa
 import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { findStopIndex } from '@/components/new-chat/pendingQueueHold';
+import { findLatestEditableQueuedMessage } from '@/components/new-chat/pendingQueueRowPresentation';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
 import { McpSetupPrompt, useMcpSetupRequest } from '@/components/new-chat/McpSetupPrompt';
@@ -2109,7 +2110,7 @@ function CCAgentSessionContent({
   useEffect(() => {
     if (rejectedByCompanionHome && !remoteDeviceId) refreshCompanionCloud();
   }, [rejectedByCompanionHome, remoteDeviceId, sessionId]);
-  const failedAgentSwitchToken = storedAgentSwitchIntent?.withdrawalToken;
+  const agentSwitchWithdrawalToken = storedAgentSwitchIntent?.withdrawalToken;
   const agentSwitchIntent = builtinAgentSwitchIntent(storedAgentSwitchIntent);
   const pluginEngineSwitchIntent = pluginEngineAgentSwitchIntent(storedAgentSwitchIntent);
   useBotIslandVisibleSession(
@@ -2117,8 +2118,8 @@ function CCAgentSessionContent({
     ownsWindowRoute && !isCompactRail && !isOrcaMode,
   );
   const beginQueueComposerEdit = useCallback(
-    (entry: QueuedMessage) => {
-      if (!sessionId || activeQueueComposerEdit) return;
+    (entry: QueuedMessage): boolean => {
+      if (!sessionId || activeQueueComposerEdit) return false;
       const prepared = queueMessageToComposerEditDraft(sessionId, entry);
       const nextEdit: QueueComposerEditState = {
         sessionId,
@@ -2135,9 +2136,10 @@ function CCAgentSessionContent({
           queueComposerEditDeviceId,
         )
       ) {
-        return;
+        return false;
       }
       queueComposerEditRef.current = nextEdit;
+      return true;
     },
     [activeQueueComposerEdit, queueComposerEditDeviceId, sessionId, setQueueEditLock],
   );
@@ -7049,6 +7051,45 @@ function CCAgentSessionContent({
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
+  const canEditLatestQueuedMessageFromComposer =
+    Boolean(sessionId) &&
+    !activeQueueComposerEdit &&
+    !queueComposerEditSaving &&
+    !readOnly &&
+    !queueAbortPending &&
+    !sessionHandoffPreparing &&
+    !remoteHandoffPreparing &&
+    session?.source !== 'review' &&
+    !creationFailed &&
+    !deferredCreationSend &&
+    !pendingReplyQuote &&
+    !sessionBinding.attached &&
+    !(sessionBinding.unavailable && !remoteDeviceId);
+  const latestEditableQueuedMessage = useMemo(
+    () =>
+      canEditLatestQueuedMessageFromComposer
+        ? findLatestEditableQueuedMessage(visiblePendingQueue, {
+            steeringClientIds: steeringQueueClientIds,
+            editLocks: queueEditLocks,
+            interactionLocks: queueInteractionLocks,
+            readOnly: readOnly || queueAbortPending,
+            editingClientId: null,
+          })
+        : null,
+    [
+      canEditLatestQueuedMessageFromComposer,
+      queueAbortPending,
+      queueEditLocks,
+      queueInteractionLocks,
+      readOnly,
+      steeringQueueClientIds,
+      visiblePendingQueue,
+    ],
+  );
+  const editLatestQueuedMessage = useCallback(() => {
+    if (!latestEditableQueuedMessage) return false;
+    return beginQueueComposerEdit(latestEditableQueuedMessage);
+  }, [beginQueueComposerEdit, latestEditableQueuedMessage]);
   const missingWorkdirClientId = blockedQueueHeadClientId ?? (
     !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
       ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
@@ -7122,7 +7163,9 @@ function CCAgentSessionContent({
       retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery ||
         (!!botChatIdentity && !retained && !remoteDeviceId && entry.remoteDelivery?.state === 'unconfirmed')}
       missingWorkdirClientId={retained ? undefined : missingWorkdirClientId}
-      simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
+      simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)}
+      editShortcut={!retained && latestEditableQueuedMessage?.clientId === entry.clientId ? '↑' : undefined}
+      onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {
         moveQueueItem(clientId, mapVisibleQueueTargetIndex(pendingQueue, visiblePendingQueue, visibleTargetIndex));
@@ -7483,6 +7526,9 @@ function CCAgentSessionContent({
     </>
   ) : undefined;
   const streamInstanceKey = JSON.stringify([rightSidebarDeviceLinkDeviceId ?? null, messageStreamKey]);
+  const showKeepCurrentModel = storedAgentSwitchIntent?.preparation === 'failed'
+    || (queuePaused && visiblePendingQueue.length > 0 && !queueAbortPending
+      && !remoteWritesBlocked && !session?.remoteHostId && !session?.agentDeviceId);
   const sessionStreamProps: SessionMessageStreamProps = {
     switchView: switchingTask && (ownsRoute || embeddedWorker)
       ? (isOrcaLeadSessionView || embeddedWorker ? 'collaboration' : 'task')
@@ -7504,7 +7550,7 @@ function CCAgentSessionContent({
     header: effectiveMessageStreamHeader,
     footer: <>
       {queueNotices}
-      {sessionId && !remoteDeviceId && !readOnly && failedAgentSwitchToken && (
+      {sessionId && !remoteDeviceId && !readOnly && showKeepCurrentModel && agentSwitchWithdrawalToken && (
         <Button
           type="button"
           size="sm"
@@ -7512,7 +7558,7 @@ function CCAgentSessionContent({
           compact
           onClick={() => {
             const owner = getDataOwnerGeneration();
-            void window.electronAPI.maker.withdrawFailedAgentSwitch(sessionId, failedAgentSwitchToken).catch(() => {
+            void window.electronAPI.maker.withdrawFailedAgentSwitch(sessionId, agentSwitchWithdrawalToken).catch(() => {
               if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
             });
           }}
@@ -8319,6 +8365,7 @@ function CCAgentSessionContent({
                   queueEditSaving={queueComposerEditSaving}
                   onQueueEditSubmit={submitQueueComposerEdit}
                   onQueueEditCancel={cancelQueueComposerEdit}
+                  onEditLatestQueuedMessage={takeoverPicker ? undefined : editLatestQueuedMessage}
                   onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
                   steeringQueueClientIds={steeringQueueClientIds}
                   completedReplyRevision={viewVisible && session?.id === sessionId && session?.lastTurnEndedAt

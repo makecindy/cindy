@@ -948,6 +948,7 @@ test('cancelling a Google AI Ultra sign-in stops Pi and keeps the saved one', { 
 test('a Google AI Ultra sign-in that loses the profile is not saved', { timeout: 30_000 }, async t => {
   const f = await ultraFixture(t);
   await f.signIn('kept');
+  const inFlight = t.mock.method(f.providerConfig.piGoogleAiUltra, 'login');
   const { terminal, done } = f.begin();
   const pi = await terminal;
   pi.say(consent + '\n');
@@ -955,6 +956,9 @@ test('a Google AI Ultra sign-in that loses the profile is not saved', { timeout:
   f.changeHold();
   pi.exit(0);
   await done.then(result => assert.equal(result.ok, false), () => {});
+  assert.equal(inFlight.mock.callCount(), 1);
+  assert.equal((await inFlight.mock.calls[0]!.result)?.ok, false);
+  inFlight.mock.restore();
   f.changeHold();
   assert.deepEqual(await f.saved(), { account: 'kept', files: 2 });
 

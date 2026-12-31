@@ -547,3 +547,12 @@ test('noDirectFrontmatterParser keeps frontmatter parsing in the shared package'
   }
   assert.equal(scanRepository(root).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length, forms.length);
 });
+
+test('noStartupBareExit keeps the Desktop startup entry from calling an exit that returns', () => {
+  const violations = (file, code) => scanFileSource(file, code).filter((hit) => hit.rule === 'noStartupBareExit').length;
+  const entry = 'apps/desktop/src/main/index.ts';
+  assert.equal(violations(entry, `import { exit } from 'node:process';\nif (stop) exit(1);`), 1);
+  assert.equal(violations(entry, `if (stop) process.exit(0);`), 1);
+  assert.equal(violations(entry, `if (stop) app.exit(0);\nprocess.once('exit', done);\nabortStartup(code => app.exit(code), 1);`), 0);
+  assert.equal(violations('apps/desktop/src/main/other.ts', `exit(1);`), 0);
+});
