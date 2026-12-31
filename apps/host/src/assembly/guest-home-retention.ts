@@ -24,10 +24,6 @@ import {
 import { effectiveGuestHomeRetentionDays, type RemoteAgentLimits } from '../../../desktop/src/shared/remoteAgentLimits.js';
 
 const LIMITS_FILE_NAME = 'remote-agent-limits.json';
-const EMPTY_GUEST_SCOPES: ActiveGuestScopesSnapshot = {
-  guestDirs: new Set<string>(),
-  nativeIds: new Set<string>(),
-};
 
 export interface HostGuestHomeRetentionPorts {
   profileDir: string;
@@ -38,8 +34,9 @@ export interface HostGuestHomeRetentionPorts {
   onAuthChanged(listener: () => void): () => void;
   onSessionInvalidated?(listener: () => void): () => void;
   onSessionStable?(listener: () => void): () => void;
-  activeGuestScopes(): ActiveGuestScopesSnapshot;
+  activeGuestScopes(): ActiveGuestScopesSnapshot | null;
   withGuestHomeLock: GuestHomeLockRunner;
+  removeFile?: (filePath: string) => Promise<void>;
   readLimits?: () => RemoteAgentLimits;
   onLimitsChanged?: (listener: () => void) => () => void;
   readOwnerScope?: () => string;
@@ -88,6 +85,7 @@ export function createHostGuestHomeRetention(
     && !isBoundaryPending()
     && isSignedIn()
     && readOwnerScope() === expectedScope
+    && ports.activeGuestScopes() !== null
   );
 
   const trackDrain = (pending: Promise<void>): void => {
@@ -173,9 +171,10 @@ export function createHostGuestHomeRetention(
         if (!canRunForScope(scope)) throw new Error('Host guest-home retention scope is not active');
         return readLimits();
       },
-      activeGuestScopes: () => (canRunForScope(scope) ? ports.activeGuestScopes() : EMPTY_GUEST_SCOPES),
+      activeGuestScopes: () => (canRunForScope(scope) ? ports.activeGuestScopes() : null),
       withGuestHomeLock: (guestDirName, fn) => ports.withGuestHomeLock(guestDirName, fn),
       canContinue: () => canRunForScope(scope),
+      removeFile: ports.removeFile,
       now: ports.now,
       initialDelayMs: ports.initialDelayMs,
       intervalMs: ports.intervalMs,
@@ -247,7 +246,7 @@ export function wireHostGuestHomeRetention(
     eventHub: { subscribe(listener: (event: { type?: string }) => void): () => void };
     deviceLink?: () => {
       remoteAgentGuestHomes: {
-        activeGuestScopes(): ActiveGuestScopesSnapshot;
+        activeGuestScopes(): ActiveGuestScopesSnapshot | null;
         withGuestHomeLock: GuestHomeLockRunner;
       };
     } | null;
@@ -267,10 +266,10 @@ export function wireHostGuestHomeRetention(
     onAuthChanged: listener => services.eventHub.subscribe(event => {
       if (event.type === 'auth_changed') listener();
     }),
-    activeGuestScopes: () => services.deviceLink?.()?.remoteAgentGuestHomes.activeGuestScopes() ?? EMPTY_GUEST_SCOPES,
+    activeGuestScopes: () => services.deviceLink?.()?.remoteAgentGuestHomes.activeGuestScopes() ?? null,
     withGuestHomeLock: (guestDirName, fn) => {
       const link = services.deviceLink?.();
-      return link ? link.remoteAgentGuestHomes.withGuestHomeLock(guestDirName, fn) : fn();
+      return link ? link.remoteAgentGuestHomes.withGuestHomeLock(guestDirName, fn) : Promise.resolve(undefined);
     },
     log: services.hostLog,
   });

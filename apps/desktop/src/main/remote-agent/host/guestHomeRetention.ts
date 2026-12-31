@@ -29,16 +29,17 @@ export interface ActiveGuestScopesSnapshot {
   nativeIds: ReadonlySet<string>;
 }
 
-export type GuestHomeLockRunner = <T>(guestDirName: string, fn: () => Promise<T>) => Promise<T>;
+export type GuestHomeLockRunner = <T>(guestDirName: string, fn: () => Promise<T>) => Promise<T | undefined>;
 
 export interface PruneExpiredGuestHomesInput {
   runsRoot: string;
   limits: Pick<RemoteAgentLimits, 'guestHomeRetentionEnabled' | 'guestHomeRetentionDays'> | null | undefined;
   activeGuestDirs?: ReadonlySet<string>;
   activeNativeIds?: ReadonlySet<string>;
-  readActiveGuestScopes?: () => ActiveGuestScopesSnapshot;
+  readActiveGuestScopes?: () => ActiveGuestScopesSnapshot | null;
   withGuestHomeLock?: GuestHomeLockRunner;
   canContinue?: () => boolean;
+  removeFile?: (filePath: string) => Promise<void>;
   now?: number;
   log?: GuestHomeRetentionLog;
 }
@@ -183,15 +184,120 @@ async function inspectGuestTree(dir: string): Promise<TreeActivity> {
   };
 }
 
+async function removeEntryFile(
+  target: string,
+  isSymbolicLink: boolean,
+  removeFile: (filePath: string) => Promise<void>,
+): Promise<void> {
+  try {
+    await removeFile(target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (process.platform === 'win32' && isSymbolicLink && (code === 'EPERM' || code === 'EISDIR')) {
+      await fsp.rmdir(target);
+      return;
+    }
+    throw error;
+  }
+}
+
+async function removeGuestDirInterruptible(
+  guestDir: string,
+  guestDirName: string,
+  readScopes: () => ActiveGuestScopesSnapshot | null,
+  shouldContinue: () => boolean,
+  removeFile: (filePath: string) => Promise<void>,
+  counters: { removedBytes: number; errors: number },
+): Promise<boolean> {
+  const canDelete = (): boolean => {
+    if (!shouldContinue()) return false;
+    const liveScopes = readScopes();
+    return liveScopes !== null && !liveScopes.guestDirs.has(guestDirName);
+  };
+
+  const removeDir = async (dir: string, isRoot: boolean): Promise<boolean> => {
+    if (!canDelete()) return false;
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (isTransientFsError(error)) return true;
+      counters.errors += 1;
+      return false;
+    }
+
+    let completed = true;
+    for (const entry of entries) {
+      if (!canDelete()) return false;
+      if (!isSafeChildName(entry.name)) {
+        counters.errors += 1;
+        completed = false;
+        continue;
+      }
+      const target = path.resolve(dir, entry.name);
+      if (!isInside(guestDir, target)) {
+        counters.errors += 1;
+        completed = false;
+        continue;
+      }
+      let stat;
+      try {
+        stat = await fsp.lstat(target);
+      } catch (error) {
+        if (!isTransientFsError(error)) {
+          counters.errors += 1;
+          completed = false;
+        }
+        continue;
+      }
+      if (stat.isDirectory()) {
+        const subCompleted = await removeDir(target, false);
+        if (!subCompleted) {
+          completed = false;
+          if (!canDelete()) return false;
+        }
+        continue;
+      }
+      if (!canDelete()) return false;
+      try {
+        await removeEntryFile(target, stat.isSymbolicLink(), removeFile);
+        if (stat.isFile()) counters.removedBytes += stat.size;
+      } catch (error) {
+        if (!isTransientFsError(error)) {
+          counters.errors += 1;
+          completed = false;
+        }
+      }
+    }
+
+    if (!completed || !canDelete()) return false;
+    try {
+      if (isRoot) {
+        const dirStat = await fsp.lstat(dir);
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+      }
+      await fsp.rmdir(dir);
+      return true;
+    } catch (error) {
+      if (isTransientFsError(error)) return true;
+      counters.errors += 1;
+      return false;
+    }
+  };
+
+  return removeDir(guestDir, true);
+}
+
 async function pruneSubtreeFiles(
   guestDir: string,
   segments: readonly string[],
   cutoffMs: number,
-  readActiveNativeIds: () => ReadonlySet<string>,
+  readScopes: () => ActiveGuestScopesSnapshot | null,
   shouldContinue: () => boolean,
+  removeFile: (filePath: string) => Promise<void>,
   counters: { removedFiles: number; removedBytes: number; errors: number },
 ): Promise<void> {
-  if (!shouldContinue()) return;
+  if (!shouldContinue() || readScopes() === null) return;
   const resolved = await resolveSafeSubdir(guestDir, segments);
   if (resolved.hadError) {
     counters.errors += 1;
@@ -201,7 +307,7 @@ async function pruneSubtreeFiles(
   const subtreeRoot = resolved.dir;
 
   const visit = async (dir: string, isRoot: boolean): Promise<void> => {
-    if (!shouldContinue()) return;
+    if (!shouldContinue() || readScopes() === null) return;
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -211,7 +317,7 @@ async function pruneSubtreeFiles(
     }
 
     for (const entry of entries) {
-      if (!shouldContinue()) return;
+      if (!shouldContinue() || readScopes() === null) return;
       if (!isSafeChildName(entry.name)) continue;
       const target = path.resolve(dir, entry.name);
       if (!isInside(subtreeRoot, target)) continue;
@@ -229,10 +335,11 @@ async function pruneSubtreeFiles(
       }
       if (!stat.isFile()) continue;
       if (stat.mtimeMs >= cutoffMs) continue;
-      if (matchesActiveNativeId(target, entry.name, readActiveNativeIds())) continue;
-      if (!shouldContinue()) return;
+      const liveScopes = readScopes();
+      if (!liveScopes || !shouldContinue()) return;
+      if (matchesActiveNativeId(target, entry.name, liveScopes.nativeIds)) continue;
       try {
-        await fsp.unlink(target);
+        await removeFile(target);
         counters.removedFiles += 1;
         counters.removedBytes += stat.size;
       } catch (error) {
@@ -240,7 +347,7 @@ async function pruneSubtreeFiles(
       }
     }
 
-    if (!isRoot && shouldContinue()) {
+    if (!isRoot && shouldContinue() && readScopes() !== null) {
       try {
         const remaining = await fsp.readdir(dir);
         if (remaining.length === 0) await fsp.rmdir(dir);
@@ -254,11 +361,19 @@ async function pruneSubtreeFiles(
 
 async function pruneExpiredCodexLogDb(
   guestDir: string,
+  guestDirName: string,
   cutoffMs: number,
+  readScopes: () => ActiveGuestScopesSnapshot | null,
   shouldContinue: () => boolean,
+  removeFile: (filePath: string) => Promise<void>,
   counters: { removedFiles: number; removedBytes: number; errors: number },
 ): Promise<void> {
-  if (!shouldContinue()) return;
+  const canDelete = (): boolean => {
+    if (!shouldContinue()) return false;
+    const liveScopes = readScopes();
+    return liveScopes !== null && !liveScopes.guestDirs.has(guestDirName);
+  };
+  if (!canDelete()) return;
   const resolvedCodex = await resolveSafeSubdir(guestDir, ['codex']);
   if (resolvedCodex.hadError) {
     counters.errors += 1;
@@ -295,9 +410,9 @@ async function pruneExpiredCodexLogDb(
   if (latestMtimeMs >= cutoffMs) return;
 
   for (const target of targets) {
-    if (!shouldContinue()) return;
+    if (!canDelete()) return;
     try {
-      await fsp.unlink(target.filePath);
+      await removeFile(target.filePath);
       counters.removedFiles += 1;
       counters.removedBytes += target.size;
     } catch (error) {
@@ -330,9 +445,10 @@ export async function pruneExpiredGuestHomes(
   const readScopes = input.readActiveGuestScopes ?? (() => fallbackScopes);
   const runWithLock: GuestHomeLockRunner = input.withGuestHomeLock ?? ((_name, fn) => fn());
   const shouldContinue = input.canContinue ?? (() => true);
+  const removeFile = input.removeFile ?? (filePath => fsp.unlink(filePath));
   const guestHomesRoot = path.resolve(input.runsRoot, 'guest-homes');
 
-  if (!shouldContinue()) {
+  if (!shouldContinue() || readScopes() === null) {
     return {
       skipped: true,
       retentionDays,
@@ -374,7 +490,7 @@ export async function pruneExpiredGuestHomes(
   const counters = { removedFiles: 0, removedBytes: 0, errors: 0 };
 
   for (const entry of entries) {
-    if (!shouldContinue()) break;
+    if (!shouldContinue() || readScopes() === null) break;
     if (!isSafeChildName(entry.name)) continue;
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
     const guestDir = path.resolve(guestHomesRoot, entry.name);
@@ -383,16 +499,31 @@ export async function pruneExpiredGuestHomes(
     await runWithLock(entry.name, async () => {
       if (!shouldContinue()) return;
       const liveScopes = readScopes();
+      if (!liveScopes) return;
       const isActive = liveScopes.guestDirs.has(entry.name);
       if (!isActive) {
         const activity = await inspectGuestTree(guestDir);
-        if (shouldContinue() && !readScopes().guestDirs.has(entry.name) && !activity.hasError && activity.latestMtimeMs !== null && activity.latestMtimeMs < cutoffMs) {
+        const postInspectScopes = readScopes();
+        if (
+          shouldContinue()
+          && postInspectScopes !== null
+          && !postInspectScopes.guestDirs.has(entry.name)
+          && !activity.hasError
+          && activity.latestMtimeMs !== null
+          && activity.latestMtimeMs < cutoffMs
+        ) {
           try {
             const dirStat = await fsp.lstat(guestDir);
-            if (!dirStat.isSymbolicLink() && dirStat.isDirectory() && shouldContinue()) {
-              await fsp.rm(guestDir, { recursive: true, force: true });
-              removedGuestDirs += 1;
-              counters.removedBytes += activity.totalBytes;
+            if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
+              const removed = await removeGuestDirInterruptible(
+                guestDir,
+                entry.name,
+                readScopes,
+                shouldContinue,
+                removeFile,
+                counters,
+              );
+              if (removed) removedGuestDirs += 1;
               return;
             }
           } catch (error) {
@@ -402,12 +533,13 @@ export async function pruneExpiredGuestHomes(
       }
 
       for (const segments of PRUNABLE_SUBDIRS) {
-        if (!shouldContinue()) return;
-        await pruneSubtreeFiles(guestDir, segments, cutoffMs, () => readScopes().nativeIds, shouldContinue, counters);
+        if (!shouldContinue() || readScopes() === null) return;
+        await pruneSubtreeFiles(guestDir, segments, cutoffMs, readScopes, shouldContinue, removeFile, counters);
       }
 
-      if (shouldContinue() && !readScopes().guestDirs.has(entry.name)) {
-        await pruneExpiredCodexLogDb(guestDir, cutoffMs, shouldContinue, counters);
+      const logScopes = readScopes();
+      if (shouldContinue() && logScopes !== null && !logScopes.guestDirs.has(entry.name)) {
+        await pruneExpiredCodexLogDb(guestDir, entry.name, cutoffMs, readScopes, shouldContinue, removeFile, counters);
       }
     });
   }
@@ -437,9 +569,10 @@ export async function pruneExpiredGuestHomes(
 export interface GuestHomeRetentionSweeperDeps {
   runsRoot: string;
   readLimits(): RemoteAgentLimits;
-  activeGuestScopes(): ActiveGuestScopesSnapshot;
+  activeGuestScopes(): ActiveGuestScopesSnapshot | null;
   withGuestHomeLock?: GuestHomeLockRunner;
   canContinue?: () => boolean;
+  removeFile?: (filePath: string) => Promise<void>;
   now?: () => number;
   initialDelayMs?: number;
   intervalMs?: number;
@@ -482,6 +615,7 @@ export function createGuestHomeRetentionSweeper(
         readActiveGuestScopes: () => deps.activeGuestScopes(),
         withGuestHomeLock: deps.withGuestHomeLock,
         canContinue: shouldContinue,
+        removeFile: deps.removeFile,
         now: deps.now?.(),
         log: deps.log,
       });

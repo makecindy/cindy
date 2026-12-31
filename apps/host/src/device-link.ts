@@ -4509,13 +4509,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     remoteAgentGuestHomes: {
       activeGuestScopes: () => {
         const host = remoteAgentHost;
-        return host && current()
-          ? host.activeGuestScopes()
-          : { guestDirs: new Set<string>(), nativeIds: new Set<string>() };
+        return host && current() ? host.activeGuestScopes() : null;
       },
-      withGuestHomeLock: <T>(guestDirName: string, fn: () => Promise<T>): Promise<T> => {
+      withGuestHomeLock: <T>(guestDirName: string, fn: () => Promise<T>): Promise<T | undefined> => {
         const host = remoteAgentHost;
-        return host && current() ? host.withGuestHomeLock(guestDirName, fn) : fn();
+        return host && current() ? host.withGuestHomeLock(guestDirName, fn) : Promise.resolve(undefined);
       },
     },
     async abortProviderShareReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {
