@@ -398,6 +398,7 @@ import { createHostMcpHarnessRefresher } from './ipc-bindings/maker-mcp.js';
 import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
 import { createHostUsagePricing } from './agent/usage-pricing.ts';
+import { createHostProviderPartyUsage } from './agent/provider-party-usage.js';
 import { createHostUsageRecording } from './agent/usage-recording.ts';
 import { createHostAnalyticsPreferenceNotifier, isHostProfileWriteBlocked, wireHostCompanyTokenReporting } from './assembly/company-token-reporting.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
@@ -1549,12 +1550,20 @@ const usagePricing = createHostUsagePricing({
 });
 let flushPendingDefaultClaudeInvalidation: (() => Promise<void>) | null = null;
 let flushPendingDefaultXaiInvalidation: (() => Promise<void>) | null = null;
+const partyUsage = createHostProviderPartyUsage({
+  isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  holdGeneration: () => inputQueue.profileHoldGeneration(),
+  selfDeviceId: () => currentDeviceId,
+  bindingOf: sessionId => hostProviderBindings.readProviderGroupBinding(sessionId),
+});
+profileWritableListeners.add(() => { void partyUsage.flush(); });
 const usageRecording = createHostUsageRecording({
   pricing: usagePricing,
   isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
   readGatewayKey: () => currentGateway()?.credential ?? null,
   codexProxyAuthInjection: () => codexRuntime?.proxy.getCodexProxyAuthInjection() ?? 'env-key',
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  recordPartyUsage: partyUsage.recordSession,
   onUsagePush: (channel, payload, ownerStamp) => eventHub.publish({
     type: 'plugin_push',
     channel,
@@ -5971,6 +5980,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     pluginManager?.disposeNotificationIndex();
     await attempt(() => retiringAvailabilityRevocation?.whenIdle());
     await attempt(() => usageRecording.drain());
+    await attempt(() => partyUsage.flush());
     await attempt(() => botDirectory.drain());
     await attempt(() => sharedGlobalSkills.drain());
     await attempt(disposeBotSkillRuntimeCache);
@@ -7367,6 +7377,7 @@ function startDeviceLink(): void {
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
     modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
+    partyUsage,
     readInheritedReserve: readInheritedAutoReservePercent,
     readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve,
     readBoundPluginEngineBelowReserve,

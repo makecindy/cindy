@@ -139,7 +139,12 @@ export function createProviderPartyUsageStore(filePath: string, options: Provide
           if (row) rows.set(keyOf(row), row);
         }
       }
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (options.transactionCheck && code && code !== 'ENOENT') {
+        rows = null;
+        throw error;
+      }
     }
     return rows;
   }
