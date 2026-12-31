@@ -1,13 +1,22 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
+import {
+  isValidStoredWindowsBootIdentity,
+  isWindowsBootIdentityV2,
+} from './localDb/schemaMigrationBootIdentity.js';
 import { restartStableLocation } from './restartStableIdentityCore.js';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
-const BOOT = /^(?:darwin|linux|win32):(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const POSIX_BOOT = /^(?:darwin|linux):(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-export function isBootIdentity(value: unknown, platform = ''): value is string {
-  return typeof value === 'string' && BOOT.test(value) && value.startsWith(platform && platform + ':');
+export function isBootIdentity(value: unknown, platform = '', allowLegacyWindows = false): value is string {
+  if (typeof value !== 'string') return false;
+  if (platform === 'win32') {
+    return allowLegacyWindows ? isValidStoredWindowsBootIdentity(value) : isWindowsBootIdentityV2(value);
+  }
+  if (platform) return POSIX_BOOT.test(value) && value.startsWith(platform + ':');
+  return POSIX_BOOT.test(value) || (allowLegacyWindows ? isValidStoredWindowsBootIdentity(value) : isWindowsBootIdentityV2(value));
 }
 
 export type RecoveryWitness = Readonly<{
