@@ -2261,6 +2261,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
+  function settlePushedRemoteClear(key: string, pending: PendingRemoteClearEntry): void {
+    const revision = pending.pushedClearRevision;
+    if (revision === undefined) return;
+    const dirty = dirtyRemoteTextByKey.get(key);
+    if (dirty?.deviceId === pending.deviceId && dirty.baseRevision !== undefined && dirty.baseRevision < revision) return;
+    settleRemoteClear(key, pending, revision);
+  }
+
   function settleRemoteClear(
     key: string,
     pending: PendingRemoteClearEntry,
@@ -2298,8 +2306,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         revision > Math.max(pending.baseRevision ?? 0, localClearedRev)) {
       lastRevisionByKey.set(revKey, revision);
       localClearRevisionByKey.set(revKey, revision);
-      if (inFlightLocal > 0) pending.pushedClearRevision = revision;
-      else settleRemoteClear(key, pending, revision);
+      pending.pushedClearRevision = revision;
+      if (!inFlightLocal) settlePushedRemoteClear(key, pending);
       return;
     }
     if (inFlightLocal > 0 || revision <= localClearedRev) {
@@ -2533,11 +2541,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       Math.max(localClearRevisionByKey.get(revKey) ?? 0, revision),
     );
     confirmedLocalWriteByRevKey.delete(revKey);
-    rememberSyncedText(revKey, revision, '', 'null', {
-      richKey: JSON.stringify(adapter.getDraftSnapshot(localKey).text ?? null),
-      edit: localEdits.get(key) ?? 0,
-    });
-    queuedLocalTextByKey.delete(key);
+    const queued = queuedLocalTextByKey.get(key);
+    const richKey = JSON.stringify(adapter.getDraftSnapshot(localKey).text ?? null);
+    if (queued && clearedAt !== undefined && effectiveDraftTime(queued) > clearedAt &&
+        JSON.stringify(queued.textDoc ?? null) === richKey) {
+      queued.clearEpoch = clearEpochByKey.get(key) ?? 0;
+      advanceQueuedLocalBaseline(key, revision);
+      rememberSyncedText(revKey, revision, '', 'null');
+    } else {
+      queuedLocalTextByKey.delete(key);
+      rememberSyncedText(revKey, revision, '', 'null', { richKey, edit: localEdits.get(key) ?? 0 });
+    }
     observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
     syncedBrowserCommentsSigByKey.delete(key);
@@ -2701,6 +2715,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return true;
     }
     const revKey = hostRevisionKey(key, pending.deviceId);
+    const pushedAtStart = pending.pushedClearRevision;
+    const baseRevision = pending.baseRevision ?? (pushedAtStart !== undefined ? 0 : undefined);
     inFlightLocalClearsByKey.set(revKey, (inFlightLocalClearsByKey.get(revKey) ?? 0) + 1);
     try {
       const res = await invokeMutate(
@@ -2709,13 +2725,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           op: 'clear',
           sessionKey: pending.sessionKey,
           reason: pending.reason,
-          ...(pending.baseRevision !== undefined ? { baseRevision: pending.baseRevision } : {}),
+          ...(baseRevision !== undefined ? { baseRevision } : {}),
           updatedAt: pending.gestureAt ?? pending.clearedAt,
         },
       );
       if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
       if (!res) {
-        if (pending.pushedClearRevision !== undefined) settleRemoteClear(key, pending, pending.pushedClearRevision);
+        settlePushedRemoteClear(key, pending);
         if (pendingRemoteClearsByKey.get(key) !== pending) return true;
         if (isRemoteDeviceRefusedOnCurrentLink(pending.deviceId)) {
           pendingRemoteClearsByKey.delete(key);
@@ -2724,7 +2740,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         return false;
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
-      if (res.applied) {
+      const confirmedEmptyRetry = pending.reason === 'manual' && pushedAtStart !== undefined &&
+        res.revision > pushedAtStart && !res.draft && res.clearedAt !== undefined;
+      if (res.applied || confirmedEmptyRetry) {
         const dirty = dirtyRemoteTextByKey.get(key);
         if (
           pendingRemoteClearsByKey.get(key) === pending &&
@@ -2743,7 +2761,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return true;
     } catch {
       if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
-      if (pending.pushedClearRevision !== undefined) settleRemoteClear(key, pending, pending.pushedClearRevision);
+      settlePushedRemoteClear(key, pending);
       return !pendingRemoteClearsByKey.has(key);
     } finally {
       if (isOwnerGenerationCurrent(ownerId, generation)) {

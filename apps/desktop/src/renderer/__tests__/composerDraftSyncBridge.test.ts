@@ -1440,6 +1440,37 @@ describe('composerDraftSyncBridge', () => {
     );
   });
 
+  it.each([
+    { op: 'setText', gestureAt: 3001, resend: true },
+    { op: 'clear', gestureAt: 3001, resend: true },
+    { op: 'setText', gestureAt: 3000, resend: false },
+    { op: 'setText', gestureAt: 2999, resend: false },
+  ])('drains only local edits newer than a delayed empty $op at 3000 (edit at $gestureAt)', async ({ op, gestureAt, resend }) => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const first = Promise.withResolvers<unknown>();
+    localMutate.mockReturnValueOnce(first.promise);
+    const writing = bridge.pushText('kept', plainTextToComposerDocument('first'));
+    const queued = plainTextToComposerDocument('next');
+    activeText.set('kept', queued);
+    bridge.stageLocalTextEdit('kept', queued);
+    await bridge.pushText('kept', queued, { gestureAt, minUpdatedAt: 4000 });
+    localPushCb?.({
+      sessionKey: 'kept', op, draft: null, revision: 7, updatedAt: 3000, clearedAt: 3000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    first.resolve({ applied: true, revision: 6, draft: null });
+    await writing;
+    expect(localMutate).toHaveBeenCalledTimes(resend ? 2 : 1);
+    if (resend) {
+      expect(localMutate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ op: 'setText', text: 'next', updatedAt: gestureAt, baseRevision: 7 }),
+        { dataOwnerId: ownerId, ownerGeneration: 1 },
+      );
+    }
+  });
+
   it('ignores a text response that was pending when a Host clear retained the local draft', async () => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
@@ -1452,7 +1483,7 @@ describe('composerDraftSyncBridge', () => {
     const pendingWrite = bridge.pushText('kept', text);
     const queued = plainTextToComposerDocument('queued before clear');
     activeText.set('kept', queued);
-    await bridge.pushText('kept', queued);
+    await bridge.pushText('kept', queued, { gestureAt: 2000 });
     localPushCb?.({
       sessionKey: 'kept', op: 'clear', draft: null, revision: 7, updatedAt: 3000, clearedAt: 3000,
     }, { dataOwnerId: ownerId, ownerGeneration: 1 });
@@ -8330,6 +8361,48 @@ describe('composerDraftSyncBridge', () => {
     push('setText', 4, 'later draft');
     expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('later draft');
   });
+
+  it.each(['push-before-timeout', 'push-after-timeout', 'missing-result', 'manual-already-empty'] as const)(
+    'reconfirms a remote clear before draining its queued successor after %s',
+    async mode => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = 'remote-sess-lost-clear';
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      const first = Promise.withResolvers<unknown>();
+      const clear = Promise.withResolvers<unknown>();
+      const clearedAt = Date.now() + 1000;
+      const reason = mode === 'manual-already-empty' ? 'manual' : 'sent';
+      remoteInvoke.mockReturnValueOnce(first.promise).mockReturnValueOnce(clear.promise)
+        .mockResolvedValueOnce({ applied: reason === 'sent', revision: 3, draft: null, clearedAt: clearedAt + 1 });
+      const writing = bridge.pushText(sessionKey, plainTextToComposerDocument('sent'));
+      const clearing = bridge.pushClear(sessionKey, reason);
+      const next = plainTextToComposerDocument('next draft');
+      activeText.set(sessionKey, next);
+      await bridge.pushText(sessionKey, next);
+      const push = () => remotePushCb?.({
+        deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: clearedAt, clearedAt },
+      });
+      if (mode !== 'push-after-timeout') push();
+      if (mode === 'missing-result') clear.resolve(null);
+      else clear.reject(new Error('timeout'));
+      await clearing;
+      if (mode === 'push-after-timeout') push();
+      expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot).toMatchObject({
+        pendingClear: { reason }, dirtyText: true, text: next,
+      });
+      first.resolve({ applied: true, revision: 1, draft: null });
+      await writing;
+      await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(4));
+      expect(remoteInvoke.mock.calls[2]).toEqual(['mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        { ...remoteInvoke.mock.calls[1][2][0], baseRevision: 0 },
+      ]]);
+      expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        expect.objectContaining({ op: 'setText', text: 'next draft', baseRevision: 3 }),
+      ]);
+    },
+  );
 
   it.each(['ack', 'push-before-ack', 'drain-before-ack', 'push-then-drain', 'rejected', 'peer-clear'] as const)(
     'advances the queued remote edit baseline only for our confirmed clear: %s',
