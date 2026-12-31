@@ -655,7 +655,7 @@ describe('remote chats on an OpenAI connection outside the account pool', () => 
       neverLoads.mockClear();
     });
 
-    async function splitPool() {
+    async function splitPool(): Promise<string> {
       const id = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-00000000000a`;
       await updatePool('openai', pool => ({ ...pool, accounts: [...pool.accounts, { id, paused: false, limit: 4, weight: 1 }] }));
       fs.cpSync(home(), accountDirectory('openai', id), { recursive: true });
@@ -664,7 +664,12 @@ describe('remote chats on an OpenAI connection outside the account pool', () => 
       return providerId;
     }
 
-    it.each([['a separate connection', async () => EXTRA], ['a split account pool', splitPool]] as const)(
+    const connectionKinds: [string, () => Promise<string>][] = [
+      ['a separate connection', async () => EXTRA],
+      ['a split account pool', splitPool],
+    ];
+
+    it.each(connectionKinds)(
       'applies the saved reserve to %s', async (_name, connect) => {
         const providerId = await connect();
         env.readUsage.mockImplementation(async () => quota(50));
@@ -679,7 +684,7 @@ describe('remote chats on an OpenAI connection outside the account pool', () => 
         expect(neverLoads).not.toHaveBeenCalled();
       });
 
-    it.each([['a separate connection', async () => EXTRA], ['a split account pool', splitPool]] as const)(
+    it.each(connectionKinds)(
       'keeps sending to %s if only another source has a reserve', async (_name, connect) => {
         saveReserves({ 'auto:claude': RESERVE });
         env.readUsage.mockImplementation(async () => quota(95));
