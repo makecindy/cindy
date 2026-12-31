@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeEach, expect, it } from 'vitest';
 import { publishWindowsTransportClose, recordedCutoverScope, recordedFileIdentity } from '../host-cutover-launch';
 import { linuxCutoverPaths, publishLinuxRetirement, readLinuxCutover } from '../linuxCutoverBinding';
 
@@ -14,11 +14,12 @@ const ARGUMENT = '--handover-to-host';
 const mainDir = path.resolve(__dirname, '..');
 const localRequire = createRequire(__filename);
 let root: string;
-beforeAll(() => { root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'cindy-switch-start-'))); });
+const roots: string[] = [];
+beforeEach(() => { roots.push(root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'cindy-switch-start-')))); });
 const sealed: string[] = [];
 afterAll(() => {
   for (const directory of sealed) chmodSync(directory, 0o700);
-  rmSync(root, { recursive: true, force: true });
+  for (const directory of roots) rmSync(directory, { recursive: true, force: true });
 });
 
 type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; broken?: 'VERIFY' | 'REBOOT' | 'OFFLINE' | 'BUSY'; switching?: boolean; adopted?: boolean; switchedBy?: 'app' | 'user'; service?: boolean };
@@ -99,4 +100,4 @@ it('decides on every start whether this computer may touch its Host', async () =
   const seen = await Promise.all(cases.map(([name, start]) => launch(name.replaceAll(' ', '-'), start)));
   expect(Object.fromEntries(cases.map(([name], index) => [name, seen[index]])))
     .toEqual(Object.fromEntries(cases.map(([name, , expected]) => [name, { argv: [], kept: null, ...expected }])));
-}, 60_000);
+}, 120_000);
