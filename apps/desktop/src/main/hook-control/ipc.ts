@@ -57,9 +57,7 @@ import {
   setWorkspaceProviderSource,
 } from './workspaceProviderSourceStore.js';
 import {
-  applyIncomingServerWorkspacePrefs,
   clearWorkspacePrefsFor,
-  listWorkspacePrefs,
   markWorkspacePrefsMigrated,
   isSharedPrefsAdopted,
   moveWorkspacePrefsToRenamed,
@@ -179,6 +177,12 @@ import { setLifecycleAnnouncementFromIpc } from './lifecycleAnnouncementIpc.js';
 import { setSlackCommunicationsFromIpc } from './slackCommunicationsIpc.js';
 import { inspectOfficialHookSettings } from './store.js';
 import { officialAccountFingerprint } from './accountFingerprint.js';
+import {
+  applyPushedWorkspacePrefs,
+  prefsBindingKey,
+  prefsProjectionTeams,
+  prefsTeamIsCurrent,
+} from './prefsChannelBinding.js';
 
 const log = createLogger('hook-control');
 
@@ -411,11 +415,7 @@ function broadcastSharedPrefs(): void {
 }
 
 function channelProjectionTeams(channel: HookPrefsChannel): Array<string | null> {
-  if (channel !== 'slack') return [null];
-  const snap = ensureInstances().manager.snapshot();
-  if (!snap.serverMultiTeam) return [null];
-  const teamIds = snap.bindings.filter((binding) => !binding.displaced).map((binding) => binding.teamId);
-  return teamIds.length > 0 ? teamIds : [null];
+  return prefsProjectionTeams(ensureInstances().manager.snapshot(), channel);
 }
 
 function syncSharedProjectPrefs(): void {
@@ -454,8 +454,7 @@ function settleChannelIntoShared(
 function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWorkspacePrefs[]): void {
   try {
     const sourcesBefore = snapshotWorkspaceProviderSources();
-    const rowsBefore = listWorkspacePrefs(channel);
-    applyIncomingServerWorkspacePrefs(channel, prefs);
+    const applied = applyPushedWorkspacePrefs(ensureInstances().manager.snapshot(), channel, prefs);
     applyRetiredProjectNames();
     rebroadcastWorkspaceProviderSources(sourcesBefore);
     remotePrefsSnapshotGenerations.set(
@@ -463,7 +462,7 @@ function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWor
       (remotePrefsSnapshotGenerations.get(channel) ?? 0) + 1,
     );
     markWorkspacePrefsMigrated(channel);
-    settleChannelIntoShared(channel, { before: rowsBefore, server: prefs });
+    settleChannelIntoShared(channel, applied);
   } catch (err) {
     log.warn(
       `local workspace prefs replace (${channel}) failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -472,37 +471,12 @@ function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWor
 }
 
 function channelLiveBindingKey(channel: HookPrefsChannel): string | null {
-  if (!hookControlAvailable()) return null;
-  const snap = ensureInstances().manager.snapshot();
-  if (channel === 'slack') {
-    if (snap.serverMultiTeam) {
-      const teamIds = snap.bindings
-        .filter((binding) => !binding.displaced)
-        .map((binding) => binding.teamId)
-        .sort();
-      return teamIds.length > 0 ? `slack:multi:${teamIds.join(',')}` : null;
-    }
-    const binding = snap.binding;
-    return binding?.state === 'confirmed'
-      ? `slack:single:${binding.slackUserId ?? ''}:${binding.teamName ?? ''}`
-      : null;
-  }
-  if (channel === 'feishu' && snap.feishu.multiBindAvailable) {
-    const ids = (snap.feishu.bindings ?? []).map((row) => row.bindingId).sort();
-    return ids.length > 0 ? `feishu:multi:${ids.join(',')}` : null;
-  }
-  const binding = snap[channel].binding;
-  return binding?.state === 'confirmed'
-    ? `${channel}:${binding.bindingId}:${binding.scopeId ?? ''}`
-    : null;
+  return hookControlAvailable() ? prefsBindingKey(ensureInstances().manager.snapshot(), channel) : null;
 }
 
 function channelMirrorTargetCurrent(channel: HookPrefsChannel, teamId: string | null): boolean {
-  if (channelLiveBindingKey(channel) === null) return false;
-  if (channel !== 'slack' || teamId === null) return true;
-  const snap = ensureInstances().manager.snapshot();
-  if (!snap.serverMultiTeam) return true;
-  return snap.bindings.some((binding) => binding.teamId === teamId && !binding.displaced);
+  return channelLiveBindingKey(channel) !== null
+    && prefsTeamIsCurrent(ensureInstances().manager.snapshot(), channel, teamId);
 }
 
 const mirrorWorkspacePrefs = createWorkspacePrefsMirror({

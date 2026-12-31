@@ -53,6 +53,7 @@ import {
   type SharedProviderCredentialTrustInfo,
 } from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
+import { applyPersonalFileCache } from '../personalFileCache';
 import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
@@ -248,6 +249,13 @@ export interface StartRemoteAgentDeps {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
   };
+}
+
+function isRemoteCacheMissError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'REMOTE_AGENT_CACHE_MISS') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return message.includes('[REMOTE_AGENT_CACHE_MISS]');
 }
 
 function parentOf(value: string): string | null {
@@ -777,9 +785,15 @@ async function prepareAndStartRemoteAgentSession(
     const probe = sharedReconnectQuotaProbe.getStore();
     if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
   };
-  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
-  const readingHttpServers = codexPath
-    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
+  const resolveCodexPath = kind === 'codex' && !hostToolsOnly && deps.codexPath
+    ? () => {
+        try { return deps.codexPath?.(); }
+        catch { return undefined; }
+      }
+    : undefined;
+  const initialCodexPath = resolveCodexPath?.();
+  const readingHttpServers = resolveCodexPath && initialCodexPath
+    ? httpServersForTask(opts, { codexPath: resolveCodexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
   let mcp: PreparedRemoteMcp;
   let httpServers: ConfiguredHttpServer[] | undefined;
   try {
@@ -854,9 +868,9 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
   };
   const activeNow = (): RemoteAgentRunClient | null => active;
-  const relay = codexPath
+  const relay = resolveCodexPath && initialCodexPath
     ? new ExecServerRelay({
-        codexPath,
+        codexPath: resolveCodexPath,
         onLocalProcess,
         cwd: workspace.workingDir,
         workspace,
@@ -1515,6 +1529,7 @@ async function prepareAndStartRemoteAgentSession(
     reconnect: boolean,
     timing: ReturnType<typeof remoteAgentStartupTiming>,
     caps: RemoteAgentCaps,
+    skipSkillCache = false,
   ): Promise<RemoteAgentOpenPayload> {
     const imageDeliveryEpoch = await timing.measure('image-epoch', async () =>
       deps.readImageDeliveryEpoch?.(opts.sessionId!),
@@ -1549,11 +1564,14 @@ async function prepareAndStartRemoteAgentSession(
       )
       .catch(() => undefined);
     requireOpen();
+    const managedSkillDigests = caps.managedSkills
+      ? caps.managedSkills.digests
+      : undefined;
     const collectedPersonal = await timing
       .measure(
         'personal-config',
-        () => (!hostToolsOnly && deps.collectPersonal?.(builtinKind, projectFiles, caps.managedSkills
-          ? { managedSkillDigests: caps.managedSkills.digests } : undefined) || Promise.resolve(null)),
+        () => (!hostToolsOnly && deps.collectPersonal?.(builtinKind, projectFiles, managedSkillDigests
+          ? { managedSkillDigests } : undefined) || Promise.resolve(null)),
       )
       .catch(() => null);
     requireOpen();
@@ -1568,6 +1586,11 @@ async function prepareAndStartRemoteAgentSession(
             .catch(() => [])
         : [];
     requireOpen();
+    const cachedPersonal = !skipSkillCache && caps.personalFileCache
+      ? applyPersonalFileCache(personal, caps.personalFileCache.digests, caps.personalFileCache.managedDigests)
+      : { personal, hitCount: 0 };
+    const finalPersonal = cachedPersonal.personal;
+    const acceptsCacheMiss = cachedPersonal.hitCount > 0;
     const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
     const homeDir = os.homedir();
@@ -1582,6 +1605,7 @@ async function prepareAndStartRemoteAgentSession(
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
       acceptsWorkspaceNames: true,
+      ...(acceptsCacheMiss ? { acceptsCacheMiss: true as const } : {}),
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions, kind),
       workspace: {
@@ -1599,7 +1623,7 @@ async function prepareAndStartRemoteAgentSession(
       ancestorFiles,
       ...(ancestorMarkers ? { ancestorMarkers } : {}),
       ...(importFiles.length ? { importFiles } : {}),
-      personal,
+      personal: finalPersonal,
       mcpServers: [...new Set([
         ...mcp.servers.keys(),
         ...(readOnlyQuery && kind !== 'claude-code' && !hostToolsOnly ? [CINDY_EXEC_MCP_SERVER] : []),
@@ -1679,10 +1703,11 @@ async function prepareAndStartRemoteAgentSession(
         return id;
       };
       const firstRun = reserveRun();
-      const payload = await buildPayload(reconnect, timing, caps);
+      let payload = await buildPayload(reconnect, timing, caps);
       requireOpen();
       let retriedRunLimit = false;
       let retriedMcpUnready = false;
+      let retriedCacheMiss = false;
       let runId = firstRun;
       for (;;) {
         try {
@@ -1693,6 +1718,18 @@ async function prepareAndStartRemoteAgentSession(
           status = 'ok';
           return client;
         } catch (error) {
+          if (payload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
+            retriedCacheMiss = true;
+            requireOpen();
+            deps.log?.warn('remote agent: retrying open with full personal and managed skills after cache miss', {
+              kind,
+              reconnect,
+            });
+            payload = await buildPayload(reconnect, timing, caps, true);
+            requireOpen();
+            runId = reserveRun();
+            continue;
+          }
           if (pluginEngine && !retriedMcpUnready && linkState !== 'closed' && isRemoteExecMcpUnreadyError(error)) {
             retriedMcpUnready = true;
             requireOpen();

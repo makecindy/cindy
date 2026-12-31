@@ -25,6 +25,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import * as schema from '../../../desktop/src/main/localDb/schema.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { CROSS_PROCESS_CLOCK_SKEW_MS } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
 import { createRegionalClientGate } from '../../../desktop/src/main/im/regionalClientHandoff.ts';
 
 test('native handover keeps the live lock, operation and push audience on the original document', { timeout: 20000 }, async t => {
@@ -550,4 +551,70 @@ test('HTTP cancellation ends only the request, preserves the document and still 
   assert.equal((await post(body)).status, 409);
   endpoint.action = () => readyReply;
   assert.equal((await post(issue())).status, 200);
+});
+
+test('regional request and WeChat reply validation tolerate 15ms forward skew without extending expiry, reject >2s skew, and block replay across the skewed window', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { open, endpoint } = await signedServer(t);
+  const { post, issue, frame } = await open('main');
+
+  assert.equal((await post(issue({ expiresAt: now + 30_000 + CROSS_PROCESS_CLOCK_SKEW_MS + 1 }))).status, 409);
+  assert.equal((await post(issue({ expiresAt: now }))).status, 409);
+
+  const skewedReq = issue({ expiresAt: now + 30_000 + 15 });
+  assert.equal((await post(skewedReq)).status, 200);
+
+  const inFlight = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  endpoint.action = () => {
+    entered.resolve();
+    return inFlight.promise;
+  };
+  const clampedReq = issue({ expiresAt: now + 30_000 + 15 });
+  const clampedReply = post(clampedReq);
+  await entered.promise;
+  now += 30_000;
+  inFlight.resolve(readyReply);
+  assert.equal((await clampedReply).status, 409);
+  endpoint.action = undefined;
+
+  const replayReq = issue({ expiresAt: now + 30_000 + 1_500 });
+  assert.equal((await post(replayReq)).status, 200);
+  now += 30_000 + 500;
+  assert.equal((await post(replayReq)).status, 409);
+
+  const id = randomUUID();
+  const wxPickReq = issue({ operation: 'wx.pick', payload: [] });
+  const wxPickEnvelope = (expiresAt) => ({
+    instance: frame.instanceId, document: frame.documentId,
+    operationId: wxPickReq.operationId, requestId: wxPickReq.requestId, epoch: wxPickReq.epoch,
+    result: { pickId: id, expiresAt },
+  });
+  assert.equal(validRegionalReply(frame, wxPickReq, { result: { pickId: id, expiresAt: now + 120_000 + 15 } }, now), true);
+  assert.equal(validRegionalReply(frame, wxPickReq, { result: { pickId: id, expiresAt: now + 120_000 + CROSS_PROCESS_CLOCK_SKEW_MS + 1 } }, now), false);
+  assert.equal(validRegionalReply(frame, wxPickReq, { result: { pickId: id, expiresAt: now } }, now), false);
+  assert.equal(decodeRegionalResponse(frame, wxPickReq, wxPickEnvelope(now + 120_000 + 15), now).result.expiresAt, now + 120_000);
+  assert.throws(() => decodeRegionalResponse(frame, wxPickReq, wxPickEnvelope(now + 120_000 + CROSS_PROCESS_CLOCK_SKEW_MS + 1), now));
+
+  const wxQueryReq = issue({ operation: 'wx.query', payload: [randomUUID()] });
+  const wxQueryEnvelope = (expiresAt) => ({
+    instance: frame.instanceId, document: frame.documentId,
+    operationId: wxQueryReq.operationId, requestId: wxQueryReq.requestId, epoch: wxQueryReq.epoch,
+    result: { status: 'committed', result: { pickId: id, expiresAt } },
+  });
+  assert.equal(decodeRegionalResponse(frame, wxQueryReq, wxQueryEnvelope(now + 120_000 + 15), now).result.result.expiresAt, now + 120_000);
+
+  const wxNextReq = issue({ operation: 'wx.next', payload: [id, 0] });
+  const openResult = (expiresAt) => ({ seq: 1, kind: 'open', openId: id, url: 'https://a.weixin.qq.com/scan', expiresAt });
+  const wxNextEnvelope = (expiresAt) => ({
+    instance: frame.instanceId, document: frame.documentId,
+    operationId: wxNextReq.operationId, requestId: wxNextReq.requestId, epoch: wxNextReq.epoch,
+    result: openResult(expiresAt),
+  });
+  assert.equal(validRegionalReply(frame, wxNextReq, { result: openResult(now + 30_000 + 15) }, now), true);
+  assert.equal(validRegionalReply(frame, wxNextReq, { result: openResult(now + 30_000 + CROSS_PROCESS_CLOCK_SKEW_MS + 1) }, now), false);
+  assert.equal(validRegionalReply(frame, wxNextReq, { result: openResult(now) }, now), false);
+  assert.equal(decodeRegionalResponse(frame, wxNextReq, wxNextEnvelope(now + 30_000 + 15), now).result.expiresAt, now + 30_000);
+  assert.throws(() => decodeRegionalResponse(frame, wxNextReq, wxNextEnvelope(now + 30_000 + CROSS_PROCESS_CLOCK_SKEW_MS + 1), now));
 });

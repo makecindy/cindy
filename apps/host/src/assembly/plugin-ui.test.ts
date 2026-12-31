@@ -800,14 +800,19 @@ test('through the real Desktop proxy a stream switch sends nothing implicitly an
   assert.equal(first.next.frames.length, 0);
   first.old!.stop();
   await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the ended stream retired its subscription');
-  await assert.rejects(d.renderer(0, '3', [statusA]), /PERMISSION_DENIED|window lifetime/,
-    'the Host keeps the document bound to the stream that opened it');
+  assert.deepEqual(await d.renderer(0, '3', [statusA]), { updates: [] },
+    'after transport disconnect the same document can explicitly resubscribe on the replacement stream');
+  await f.until(() => f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the reconnected document subscribed on the replacement stream');
+  await f.bridge.api.ui.updateContribution('status', () => ({ title: 'reconnected stream' }), { sessionId: 'sess-a' });
+  await f.until(() => window.length === 2, 'the replacement stream delivered to the reconnected document');
+  assert.deepEqual(window[1]!.updates.map(u => u.state), [{ title: 'reconnected stream' }]);
+  assert.equal(first.old!.frames.length, 2, 'the ended stream received no further frames');
 
   d.navigate(0);
   assert.deepEqual(await d.renderer(0, '1', [statusA]), { updates: [] }, 'the new document subscribes explicitly on the current stream');
   await f.bridge.api.ui.updateContribution('status', () => ({ title: 'current stream' }), { sessionId: 'sess-a' });
-  await f.until(() => window.length === 2, 'the current stream delivered to the new document');
-  assert.deepEqual(window[1]!.updates.map(u => u.state), [{ title: 'current stream' }]);
+  await f.until(() => window.length === 3, 'the current stream delivered to the new document');
+  assert.deepEqual(window[2]!.updates.map(u => u.state), [{ title: 'current stream' }]);
 
   const gate = Promise.withResolvers<void>();
   f.hostCalls.hold = gate.promise;
@@ -818,7 +823,7 @@ test('through the real Desktop proxy a stream switch sends nothing implicitly an
   await assert.rejects(inFlight, /CONNECTION_CANCELLED|PERMISSION_DENIED|MCP_APP_VIEW_UNAVAILABLE|OWNER_CHANGED/);
   await f.settle();
   assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-b' }), false, 'the late reply of the old stream changed nothing');
-  assert.equal(window.length, 2, 'the late reply never reached the window');
+  assert.equal(window.length, 3, 'the late reply never reached the window');
 
   d.navigate(0);
   assert.deepEqual(await d.renderer(0, '1', [statusA]), { updates: [] });

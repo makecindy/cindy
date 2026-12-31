@@ -54,7 +54,7 @@ export interface ProfileOccupancy {
 
 export interface HandoverGate {
   assertWritable?(): void;
-  verifyRetirement(profile: string): Promise<void>;
+  verifyRetirement(profile: string, hostOwned?: boolean): Promise<void>;
   fenceDatabases(profile: string): Promise<void>;
   prepareProfile?(profile: string): Promise<void>;
   sealRetirement?(): void;
@@ -467,7 +467,7 @@ export async function acquireHostAdmission(profile: string, gate: HandoverGate, 
       if (marker !== 'absent') throw new AdmissionError('HANDOVER_UNVERIFIED');
       assertUnfencedProfile(root, 'HANDOVER_UNVERIFIED');
     }
-    await gate.verifyRetirement(root);
+    await gate.verifyRetirement(root, state === 'host');
     checkIdentity();
     if (!state) {
       db.exec('CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)');
@@ -478,7 +478,7 @@ export async function acquireHostAdmission(profile: string, gate: HandoverGate, 
     ensureAdoptionMarker(root);
     if (state !== 'host') await gate.prepareProfile?.(root);
     await gate.fenceDatabases(root);
-    await gate.verifyRetirement(root);
+    await gate.verifyRetirement(root, state === 'host');
     checkIdentity();
     gate.sealRetirement?.();
     const completed = db.prepare("UPDATE handover SET state = 'host' WHERE state IN ('pending', 'host') AND profile = ?").run(root);

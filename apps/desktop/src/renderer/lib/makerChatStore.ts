@@ -88,6 +88,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
+import { captureRemoteInteractionRemovals } from './remoteInteractionRemovals';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity';
 import { isPluginEngineKind, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import {
@@ -537,6 +538,11 @@ import {
   type IssueConfirmDraft,
 } from '@/lib/issueConfirmDraftStore';
 import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
+import {
+  discardQueueComposerEditSession,
+  getQueueComposerEdit,
+  reconcileQueueComposerEditWithProjection,
+} from '@/lib/queueComposerEditStore';
 import {
   canStartComposerSteer,
   canStartQueuedSteer,
@@ -2844,6 +2850,7 @@ export interface SessionChatState {
   pendingTaskWakeDuringTurn: number;
   pendingTaskWakeStarted: boolean;
   awaitingContinuationStart?: boolean;
+  claudeContinuationActive?: boolean;
   pendingTaskWakeArmedAt: number | null;
   pendingTaskWakeGen: number;
   turnStoppedByUser: boolean;
@@ -4202,6 +4209,7 @@ function _purgeSession(
   if (!opts?.keepWindowCards) {
     windowSystemCards.delete(sessionId);
     clearUserMessageEditDrafts(sessionId);
+    discardQueueComposerEditSession(sessionId, { ignoreSaving: true, releaseLock: true });
   }
   localHistoryClears.delete(sessionId);
   discardPendingTextDelta(sessionId);
@@ -4266,7 +4274,8 @@ function _evictLruIfNeeded(protectSessionId?: string): void {
       return (
         s &&
         !_isSessionBusy(id, s) &&
-        !_activeViewSessions.has(id)
+        !_activeViewSessions.has(id) &&
+        !getQueueComposerEdit(id)
       );
     });
     if (!candidate) break;
@@ -6360,6 +6369,13 @@ function applyInputProjection(
   if (projectedState?.error && projectedState.errorPersistId) {
     loadActivePersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
   }
+  if (projectedState) {
+    reconcileQueueComposerEditWithProjection(
+      projection.sessionId,
+      projectedState.pendingQueue,
+      projectedState.queueEditLocks,
+    );
+  }
   logAutoResumeHandoffBanner(projection.sessionId, beforeProjection, sessions.get(projection.sessionId));
   if (deferredPersistFromProjection.payload) {
     persistTurnErrorDeferredTracked(
@@ -6855,6 +6871,25 @@ function shallowEqualChatMessage(a: ChatMessage, b: ChatMessage): boolean {
 function isoFromEpochMs(value: unknown, fallbackMs = Date.now()): string {
   const ms = typeof value === 'number' && Number.isFinite(value) ? value : fallbackMs;
   return new Date(ms).toISOString();
+}
+
+function hasToolResultForOccurrenceAfter(
+  messages: readonly ChatMessage[],
+  toolUseIdx: number,
+  toolUseId: string,
+  parentToolUseId: string | undefined,
+): boolean {
+  for (let i = toolUseIdx + 1; i < messages.length; i += 1) {
+    const row = messages[i];
+    if (
+      row.role === 'tool_result' &&
+      row.toolUseId === toolUseId &&
+      (!row.parentToolUseId || row.parentToolUseId === parentToolUseId)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function upsertToolResultMessage(
@@ -7779,20 +7814,82 @@ export function handleStreamEvent(
         role: 'tool_use', content: event.data,
       });
 
-      const { mcpToolName } = (event.data ?? {}) as { mcpToolName?: unknown };
+      const eventData = (event.data ?? {}) as {
+        mcpToolName?: unknown;
+        runtimeActivity?: unknown;
+        acpInputPatch?: unknown;
+      };
+      const { mcpToolName } = eventData;
+      const isSnapshot = eventData.runtimeActivity === 'snapshot';
+      const isAcpInputPatch = eventData.acpInputPatch === true;
+      const parentToolUseId =
+        typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid
+          ? incomingMeta.parentUuid
+          : undefined;
       const finalized = isSubagentStream ? state : finalizeStreamingInState(state);
       const clientId = event.persistId ?? crypto.randomUUID();
 
-      const existingUpdatableToolIdx =
-        toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep'
-          ? finalized.messages.findIndex(
-              (m) => m.role === 'tool_use' && m.toolName === toolName && m.toolUseId === toolUseId,
+      if (isAcpInputPatch) {
+        const patchIdx = toolUseId
+          ? finalized.messages.findLastIndex(
+              (m) =>
+                m.role === 'tool_use' &&
+                m.toolUseId === toolUseId &&
+                (m.parentToolUseId ?? undefined) === parentToolUseId,
             )
+          : -1;
+        if (
+          patchIdx < 0 ||
+          (event.persistId && finalized.messages[patchIdx].clientId !== event.persistId) ||
+          hasToolResultForOccurrenceAfter(finalized.messages, patchIdx, toolUseId!, parentToolUseId)
+        ) {
+          return finalized;
+        }
+        const assistantMetaFields = getAssistantMetaFields();
+        const messages = finalized.messages.slice();
+        messages[patchIdx] = {
+          ...messages[patchIdx],
+          content: formatToolUseSummary(toolName, input),
+          toolName,
+          ...(typeof mcpToolName === 'string' ? { mcpToolName } : {}),
+          toolInput: input,
+          acp,
+          ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
+        };
+        return {
+          ...finalized,
+          messages,
+        };
+      }
+
+      const candidateUpdatableIdx =
+        toolUseId && (toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep')
+          ? finalized.messages.findLastIndex(
+              (m) =>
+                m.role === 'tool_use' &&
+                m.toolName === toolName &&
+                m.toolUseId === toolUseId &&
+                (m.parentToolUseId ?? undefined) === parentToolUseId,
+            )
+          : -1;
+      const existingUpdatableToolIdx =
+        candidateUpdatableIdx >= 0 &&
+        (isSnapshot ||
+          (Boolean(event.source) &&
+            !acp &&
+            (!event.persistId || finalized.messages[candidateUpdatableIdx].clientId === event.persistId) &&
+            !hasToolResultForOccurrenceAfter(
+              finalized.messages,
+              candidateUpdatableIdx,
+              toolUseId!,
+              parentToolUseId,
+            )))
+          ? candidateUpdatableIdx
           : -1;
       if (existingUpdatableToolIdx >= 0) {
         const previous = finalized.messages[existingUpdatableToolIdx];
         if (toolName === 'update_plan' && !event.source &&
-            (event.data as { runtimeActivity?: unknown })?.runtimeActivity === 'snapshot' &&
+            isSnapshot &&
             (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) {
           skipCompactingFallback = true;
           return finalized;
@@ -7824,6 +7921,7 @@ export function handleStreamEvent(
         messages: appendMessage(finalized.messages, {
           clientId,
           role: 'tool_use',
+          ...(!event.source ? { persistedAgentKind: 'acp' } : {}),
           ...(remoteView && { remoteToolReceipt: {
             ...nextHistoryCacheReceipt(),
             workRevision: tail?.type === 'work' ? tail.summary.revision : undefined,
@@ -7842,9 +7940,7 @@ export function handleStreamEvent(
           ...(typeof incomingMeta?.model === 'string' && incomingMeta.model
             ? { model: incomingMeta.model }
             : {}),
-          ...(typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid
-            ? { parentToolUseId: incomingMeta.parentUuid }
-            : {}),
+          ...(parentToolUseId ? { parentToolUseId } : {}),
         }),
       };
     }
@@ -7887,9 +7983,11 @@ export function handleStreamEvent(
       }
       if (isTurnContinuationBoundaryEvent(event)) {
         const finalized = finalizeStreamingInState(state);
+        const claudeContinuation = event.source === 'claude-code' && event.turnScope !== 'background';
         return {
           ...finalized,
-          awaitingContinuationStart: event.source === 'claude-code' && event.turnScope !== 'background',
+          awaitingContinuationStart: claudeContinuation,
+          claudeContinuationActive: claudeContinuation,
           streamingText: '',
           isStreaming: true,
           lastAgentMeta: incomingMeta ?? state.lastAgentMeta,
@@ -7966,10 +8064,19 @@ export function handleStreamEvent(
         }
       }
 
+      const settlesContinuation = state.claudeContinuationActive && state.pendingTaskWakeDuringTurn > 0 &&
+        event.source === 'claude-code' &&
+        event.turnScope !== 'background' && hasBackgroundAgentWork(event.sessionId, state);
       return {
         ...finalized,
         messages: [...doneMessages],
         awaitingContinuationStart: false,
+        claudeContinuationActive: false,
+        ...(settlesContinuation ? {
+          pendingTaskWake: Math.max(0, state.pendingTaskWake - state.pendingTaskWakeDuringTurn),
+          pendingTaskWakeDuringTurn: 0,
+          pendingTaskWakeStarted: false,
+        } : {}),
         lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
@@ -8158,6 +8265,7 @@ export function handleStreamEvent(
         activeTurnRetryText: null,
         continuationTurnClientId: null,
         awaitingContinuationStart: false,
+        claudeContinuationActive: false,
         queueAbortPending: false,
         streamingText: '',
         ...permissionCards([]),
@@ -8874,6 +8982,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     continuationInFlightProjectionCapability: 'unknown',
     taskUpdates: stoppedTasks,
     awaitingContinuationStart: false,
+    claudeContinuationActive: false,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
     pendingTaskWakeStarted: false,
@@ -9061,13 +9170,17 @@ function handleStatusUpdate(
   const isTurnStart = update.isRunning && (!state.agentStatus.isRunning || opts?.forceTurnStart === true);
   const isContinuationStart =
     update.isRunning && state.awaitingContinuationStart === true && opts?.providerInitiatedTurn === true;
-  const startsWake = state.pendingTaskWake > 0 && (
-    isTurnStart ||
-    (isContinuationStart && !state.turnStoppedByUser && hasBackgroundAgentWork(update.sessionId, state))
-  );
+  const startsLocalContinuation = isContinuationStart && !state.turnStoppedByUser &&
+    hasBackgroundAgentWork(update.sessionId, state);
+  const startsWake = state.pendingTaskWake > 0 && (isTurnStart || startsLocalContinuation);
+  const settlesContinuation = isTurnComplete && state.claudeContinuationActive && state.pendingTaskWakeDuringTurn > 0 &&
+    hasBackgroundAgentWork(update.sessionId, state);
   const wakeFailedBeforeStart =
     isTurnComplete && state.pendingTaskWake > 0 && !state.agentStatus.isRunning &&
     state.pendingTaskWakeDuringTurn === 0 && !state.pendingTaskWakeStarted;
+  const consumedWakes = startsWake
+    ? (startsLocalContinuation ? Math.max(1, state.pendingTaskWakeDuringTurn) : 1)
+    : settlesContinuation ? state.pendingTaskWakeDuringTurn : wakeFailedBeforeStart ? 1 : 0;
 
   const tu = isTurnStart
     ? 0
@@ -9106,7 +9219,8 @@ function handleStatusUpdate(
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
     lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
     awaitingContinuationStart: update.isRunning && !isTurnStart && !isContinuationStart && state.awaitingContinuationStart,
-    pendingTaskWake: startsWake || wakeFailedBeforeStart ? state.pendingTaskWake - 1 : state.pendingTaskWake,
+    claudeContinuationActive: !isTurnComplete && (!isTurnStart || isContinuationStart) && state.claudeContinuationActive,
+    pendingTaskWake: Math.max(0, state.pendingTaskWake - consumedWakes),
     pendingTaskWakeDuringTurn: isTurnStart || startsWake || isTurnComplete ? 0 : state.pendingTaskWakeDuringTurn,
     pendingTaskWakeStarted: startsWake || (!isTurnComplete && state.pendingTaskWakeStarted),
     turnStoppedByUser: isTurnStart ? false : state.turnStoppedByUser,
@@ -10772,9 +10886,23 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       withdrawalReason: dismissPayload.withdrawalReason,
     };
     const sessionId = payload.sessionId;
+    const deviceId = ingress.remoteDeviceId;
+    const previous = sessions.get(sessionId);
+    const sourceDeviceId = deviceId && (getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId));
+    const applyRemovals = previous && deviceId && deviceId === sourceDeviceId
+      ? captureRemoteInteractionRemovals(sessionId, deviceId) : undefined;
     setState(sessionId, (s) =>
       handleStreamEvent(s, { sessionId, type: 'permission_dismissed', data }),
     );
+    const current = sessions.get(sessionId);
+    if (applyRemovals && previous && current && current !== previous) {
+      applyRemovals((kind, requestId) => {
+        if (requestId !== dismissPayload.requestId) return false;
+        const pending = kind === 'permission' ? allPendingPermissions : allPendingQuestions;
+        return pending(previous).some((request) => request.requestId === requestId)
+          && !pending(current).some((request) => request.requestId === requestId);
+      });
+    }
   };
   const handleLiveInteractionDismissedRaw = (raw: unknown, ingress: LiveIngressContext = {}) => {
     if (!isCurrentLiveIngress(ingress)) return;
@@ -11330,6 +11458,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               break;
             }
             const ownsSession = getStickySessionDeviceId(p.sessionId) === push.deviceId;
+            const applyDeletedRemovals = p.patch.status === 'deleted' && ownsSession
+              ? captureRemoteInteractionRemovals(p.sessionId, push.deviceId, 'deleted-session') : undefined;
             if (ownsSession && Object.prototype.hasOwnProperty.call(p.patch, 'clearedAt')) {
               observeRemoteInputClearBoundary(p.sessionId, p.patch.clearedAt);
               if (!terminal && typeof p.patch.clearedAt === 'string' && getRemoteHistoryView(p.sessionId)) {
@@ -11340,6 +11470,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             if (terminal && ownsSession) {
               removeRemoteSessionActivityEntry(p.sessionId, push.deviceId);
               _purgeSession(p.sessionId, { remoteSession: true });
+              applyDeletedRemovals?.(() => true);
               break;
             }
             if (sessions.has(p.sessionId)) {
@@ -11347,6 +11478,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             }
             if (terminal) {
               removeRemoteSessionActivityEntry(p.sessionId, push.deviceId);
+              discardQueueComposerEditSession(p.sessionId, {
+                expectedDeviceId: push.deviceId,
+                ignoreSaving: true,
+                releaseLock: true,
+              });
             }
           }
           break;
@@ -11514,8 +11650,17 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
   );
 
   const offSessionPatch = window.electronAPI.localDb.sessionsPush?.onPatched?.(({ sessionId, patch }, ownerStamp) => {
-    if (!isCurrentLocalLiveIngress(ownerStamp) || typeof patch.clearedAt !== 'string') return;
-    applyLocalHistoryClearPatch(sessionId, patch.clearedAt);
+    if (!isCurrentLocalLiveIngress(ownerStamp)) return;
+    if (patch.status === 'archived' || patch.status === 'deleted') {
+      discardQueueComposerEditSession(sessionId, {
+        expectedDeviceId: null,
+        ignoreSaving: true,
+        releaseLock: true,
+      });
+    }
+    if (typeof patch.clearedAt === 'string') {
+      applyLocalHistoryClearPatch(sessionId, patch.clearedAt);
+    }
   });
   if (offSessionPatch) ipcUnsubscribers.push(offSessionPatch);
 
@@ -12909,6 +13054,8 @@ function reconcilePendingInteractionsDetailed(
   const initialAbort = abortedOutcome();
   if (initialAbort) return Promise.resolve(initialAbort);
   try {
+    const interactionDeviceId = stickyDeviceAtStart ?? interactionOriginAtStart;
+    const applyRemovals = interactionDeviceId ? captureRemoteInteractionRemovals(sessionId, interactionDeviceId) : undefined;
     const interactionApi = stickyDeviceAtStart
       ? makerApiForDevice(stickyDeviceAtStart)
       : makerApiFor(sessionId);
@@ -13130,6 +13277,10 @@ function reconcilePendingInteractionsDetailed(
         );
       }
       _lastAppliedInteractionReconcileEpoch.set(sessionId, interactionReconcileEpochAtStart);
+      if (applyRemovals && !abortedOutcome()
+        && (getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId)) === interactionDeviceId) {
+        applyRemovals((kind, requestId) => !(kind === 'permission' ? authoritativePermissionIds : authoritativeQuestionIds).has(requestId));
+      }
       return {
         count: list.length,
         applied: true,
@@ -14754,7 +14905,9 @@ function createRemoteHistoryView(sessionId: string) {
     }
     if (!snapshot.ready) return;
     const available = historyViewLeaves(snapshot.items).flatMap((item) => item.type === 'messages' ? item.messages : []);
-    for (const detail of snapshot.details.values()) available.push(...detail.messages);
+    for (const detail of snapshot.details.values()) {
+      for (const message of detail.messages) available.push(message);
+    }
     const borrowed = deviceId && snapshot.stale ? available.map(message => ({ ...message,
       cacheHydrated: true as const, cacheReceipt: snapshot.readReceipt })) : available;
     setState(sessionId, (state) => {
@@ -15515,6 +15668,7 @@ function reloadMessages(
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
       awaitingContinuationStart: false,
+      claudeContinuationActive: false,
       turnStoppedByUser: false,
       historyLoaded: false,
       hasMoreMessages: false,
@@ -18750,6 +18904,7 @@ function stopSession(
       pendingPlanReview: null,
       taskUpdates: stopRunningAgentTasks(s.taskUpdates, 'wake'),
       awaitingContinuationStart: false,
+      claudeContinuationActive: false,
       pendingTaskWake: 0,
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
@@ -19382,6 +19537,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
         ),
         taskUpdates: new Map(),
         awaitingContinuationStart: false,
+        claudeContinuationActive: false,
         pendingTaskWake: 0,
         pendingTaskWakeDuringTurn: 0,
         pendingTaskWakeStarted: false,

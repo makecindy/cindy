@@ -121,7 +121,7 @@ beforeAll(async () => {
   const graph = createHostAgentGraph({
     userDataDir: h.userDataDir, harnessRoot,
     gateway: { endpoint: 'https://gateway.test', get credential() { return h.gatewayKey; } },
-    binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi'),
+    binaryPath: () => path.join(root, 'claude'), codexBinaryPath: () => path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi'),
     mcpRuntime: mcp, mcpProviders: [], storage: {},
     providerConfig: {
       grok: { hasGrokOAuthLogin: (id = 'xai') => h.grok.has(id), grokAccountIdentity: (id = 'xai') => (h.grok.has(id) ? `${id}@example.test` : undefined) },

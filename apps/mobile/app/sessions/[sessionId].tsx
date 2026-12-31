@@ -829,6 +829,8 @@ import { useHandheldSessionControls, useHandheldVoiceKey } from '@/handheld/hand
 import { useComposerCardTransition } from '@/session/useComposerCardTransition';
 import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoidingView';
 import { useComposerResize } from '@/session/useComposerResize';
+import { useScreenKeyboard } from '@/session/chatKeyboardFollow';
+import { KeyboardFollowScrollView } from '@/session/KeyboardFollowScrollView';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge, type ComposerPullThroughBridge } from '@/session/composerPullThrough';
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
@@ -1106,7 +1108,7 @@ import {
   chatFileChipMenuTitle,
   type ChatFileChipMenuActionKey,
 } from '@/session/chatFileChipMenuModel';
-import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
+import { appendPathToComposerDocument, mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { normalizeRemoteOpDirEntries, parentRelPath } from '@/session/fileBrowserGrid';
 import * as Clipboard from 'expo-clipboard';
@@ -1396,12 +1398,6 @@ export default function SessionScreen() {
 function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
-  const renderMessageScroll = useCallback(
-    (props: ScrollViewProps) => (
-      <ComposerPullThroughScrollView {...props} bridge={composerPullThrough} />
-    ),
-    [composerPullThrough],
-  );
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const params = useLocalSearchParams<{
@@ -1530,6 +1526,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const insets = adaptiveWindow.insets;
   const pluginScreenFocused = useIsFocused();
   const keyboardState = useMobileKeyboardState(pluginScreenFocused);
+  const [inlineEditing, setInlineEditing] = useState(false);
   const {
     getDevicePresenceEpoch,
     getPresenceAvailability,
@@ -13478,6 +13475,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return;
       case 'sendToSession': {
         const editingOtherMessage = Boolean(queueEditingRef.current || messageEditingRef.current);
+        if (editingOtherMessage) {
+          const next = appendPathToComposerDocument(composerDocumentRef.current, (target.scope ? null : target.relPath) ?? target.absPath, target.kind === 'directory' ? 'dir' : 'file');
+          if (next !== composerDocumentRef.current) applyComposerDocument(next, { persist: false });
+          composerInputRef.current?.applyDocumentAndSetSelectionToEnd(composerDocumentRef.current);
+          setChipMenuTarget(null);
+          return;
+        }
         const canSyncDraft = !editingOtherMessage
           && isComposerDraftResidentSync(sessionId)
           && (readComposerDraftSync(sessionId) ?? '') === draftRef.current
@@ -14526,6 +14530,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && adaptiveWindow.regions.length === 0
     && (sessionOperationLayout.composerSlot === 'editable' || pendingInteractionDock)
     && !shareSelectionActive && !isSharedTaskAccessRevoked;
+  const androidKeyboardFollow = Platform.OS === 'android' && pluginScreenFocused && !inlineEditing
+    && adaptiveWindow.regions.length === 0
+    && (sessionOperationLayout.composerSlot === 'editable' || pendingInteractionDock)
+    && !shareSelectionActive && !isSharedTaskAccessRevoked;
+  const chatKeyboard = useScreenKeyboard(androidKeyboardFollow, insets.bottom);
+  const renderMessageScroll = useCallback(
+    (props: ScrollViewProps) => chatKeyboard
+      ? <KeyboardFollowScrollView {...props} bridge={composerPullThrough} />
+      : <ComposerPullThroughScrollView {...props} bridge={composerPullThrough} />,
+    [chatKeyboard, composerPullThrough],
+  );
   const companionHeaderShown = companionChat && !!companionResource && !shareSelectionActive;
   const headerNode = (
     <>
@@ -14669,7 +14684,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       <PaneContentSlide detail={paneLayout.detail} live={Platform.OS === 'ios'}>
       <ComposerKeyboardAvoidingView
         keyboard={keyboardState}
-        enabled={!dockKeyboardFollow}
+        enabled={!dockKeyboardFollow && !androidKeyboardFollow}
         accessibilityElementsHidden={sessionListDrawerOverlayMounted}
         behavior={nativeShellLayout.keyboardAvoidingBehavior}
         importantForAccessibility={sessionListDrawerOverlayMounted ? 'no-hide-descendants' : 'auto'}
@@ -15551,6 +15566,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ready={topOverlayHeight > 0 && (historyView.snapshot.ready || (!historyView.cacheRestoring && (messageListItems.length > 0 || (!loading && !syncingWhileEmpty))))}
                   topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}
                   bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}
+                  keyboard={chatKeyboard}
+                  keyboardHeight={androidFrostedComposer ? undefined : chatKeyboard?.height}
                   interactive={!sessionListDrawerOverlayMounted}>
 
                 <OpenTaskPluginShortcut.Provider value={taskPlugins.open}>
@@ -15575,6 +15592,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     remoteDeviceId={deviceId}
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
+                    onInlineEditingChange={setInlineEditing}
                     contentBottomInset={resolveSessionContentBottomInset({
                       bottomOverlayHeight,
                       companionInlineInteraction,
@@ -15820,6 +15838,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           active={dockKeyboardFollow && pluginScreenFocused}
           restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
           keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
+          keyboardHeight={chatKeyboard?.height}
           pointerEvents="box-none"
           testID="session.bottomViewport"
           style={[

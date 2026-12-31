@@ -61,14 +61,16 @@ async function checkPeer(device: StatusDevice, target: UpdateQueueTarget): Promi
   if (entry.kind !== 'available' && entry.kind !== 'updating') return { kind: 'failed' };
   const activity = entry.kind === 'available' ? entry : { busy: device.busy, activeTaskCount: device.tasks };
   const idleBlockedBy = entry.kind === 'available' ? entry.idleBlockedBy : undefined;
-  const presence = idleBlockedBy === undefined
+  const sessions = sessionImpact(device);
+  const tasksMayHidePresence = idleBlockedBy === 'tasks' && !sessions.mine && sessions.others.length === 0;
+  const presence = idleBlockedBy === undefined || tasksMayHidePresence
     ? await readPresence(device.id)
     : idleBlockedBy === 'person' ? 'recent' : idleBlockedBy === 'unknown' ? 'unknown' : 'away';
   return {
     kind: 'ready',
     target: { ...target, from: entry.currentVersion, to: entry.targetVersion },
     impact: {
-      ...sessionImpact(device),
+      ...sessions,
       work: runningWork(activity),
       presence,
       password: entry.policy?.unattendedInstallSupported === false,

@@ -1899,6 +1899,26 @@ export class AgentInputCoordinator {
     };
   }
 
+  getLocalCodexBodyLimitInput(
+    sessionId: string, vendorTurnGeneration: number | undefined, sessionInstanceId: string | undefined,
+  ): string | undefined {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (!sessionInstanceId || vendorTurnGeneration === undefined || !active?.item || active.stopped
+      || !active.persisted || (active.dispatchLifecycle !== 'sending' && !isActiveTurnDispatched(active))
+      || active.vendorTurnGeneration !== vendorTurnGeneration
+      || active.preContinuationVendorTurnGeneration !== undefined || active.latestSteeringClientId
+      || queuedDeviceInputOrigin(active.item) !== 'local') return;
+    const instanceId = isActiveTurnDispatched(active)
+      ? active.dispatchedInstanceId
+      : readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId));
+    if (instanceId !== sessionInstanceId) return;
+    if (isActiveTurnDispatched(active) && !active.provenanceComplete) return;
+    const inputs = this.activeTurnDeliveredInputs(active);
+    const [input] = inputs;
+    if (inputs.length === 1 && input?.sourceKind === 'user' && input.delivery === 'turn'
+      && input.clientId === active.item.clientId && !input.mergedClientIds?.length && !input.retrySourceClientId) return input.clientId;
+  }
+
   getActiveTurnDeliveredInputs(
     sessionId: string,
     opts?: { vendorTurnGeneration?: number; sessionInstanceId?: string },
@@ -14330,6 +14350,14 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     if (this.discardSupersededScheduledAutoResume(sessionId, state, runId, retryClientId)) return;
     const recovery = state.recovery;
+    if (recovery?.kind === 'queue-head') {
+      if (this.isQueueHeadWaitingRecovery(state)) return;
+      const item = state.pendingQueue.find(entry => entry.clientId === recovery.clientId);
+      if (item?.origin?.kind === 'scheduler' && item.origin.runId === runId) {
+        this.remove(sessionId, item.clientId);
+      }
+      return;
+    }
     if (
       recovery?.kind !== 'active-turn' ||
       recovery.item.origin?.kind !== 'scheduler' ||

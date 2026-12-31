@@ -5,6 +5,7 @@ import type { Routine, RoutineState } from '@cindy/maker-scheduler';
 
 import { todoCheckRoutineId } from '../bot-autonomy/todoCheckRoutine.js';
 import { createLogger } from '../logger.js';
+import { describeProfileCheck, type ProfileCheck } from '../managedProfileCheckCore.js';
 import { TEAMMATE_V2_RECEIPT_FILE } from './botProjectMemory.js';
 import { botProfileDir } from './botProfileFolder.js';
 
@@ -58,10 +59,13 @@ export async function buddiesWithUnconvertedRoutines<T extends { id: string }>(o
 
 export function createRoutineHandoverGate(ports: {
   handingOver(): boolean;
-  busy(): boolean;
+  working(): Promise<readonly string[]>;
   ownerRoot(): string;
   waiting(): Promise<Array<{ name: string }>>;
+  check(): Promise<ProfileCheck | undefined>;
   retire(): void;
+  postpone(): void;
+  hint(): boolean;
   show(names: string[]): boolean;
   notify(names: string[]): boolean;
   onShowable(watcher: () => void): () => void;
@@ -75,10 +79,35 @@ export function createRoutineHandoverGate(ports: {
     const root = ports.ownerRoot();
     const stop = ports.onShowable(() => { if (ports.ownerRoot() !== root || ports.show(names)) stop(); });
   };
+  let postponed = false;
+  const postpone = () => {
+    if (postponed) return;
+    postponed = true;
+    ports.postpone();
+    if (ports.hint()) return;
+    const stop = ports.onShowable(() => { if (ports.hint()) stop(); });
+  };
+  const handOver = async (root: string) => {
+    if (postponed) return;
+    const before = await ports.working();
+    const result = await ports.check();
+    const working = result?.ok ? [...before, ...await ports.working()] : [];
+    if (postponed) return;
+    if (result?.ok === false) {
+      log.warn(`handover postponed to the next start: the profile check did not pass ${describeProfileCheck(result)}`);
+      postpone();
+    } else if (ports.ownerRoot() === root && (!result || ports.handingOver())) {
+      if (!working.length) ports.retire();
+      else {
+        log.info('handover postponed to the next start: work was in progress', { reasons: [...new Set(working)] });
+        postpone();
+      }
+    }
+  };
   return {
     async signedIn(): Promise<void> {
       const root = ports.ownerRoot();
-      if (!await mayHaveUnconvertedRoutines(root) && ports.ownerRoot() === root) ports.retire();
+      if (!await mayHaveUnconvertedRoutines(root) && ports.ownerRoot() === root) await handOver(root);
     },
     async upgraded(): Promise<void> {
       if (!ports.handingOver()) return;
@@ -86,8 +115,9 @@ export function createRoutineHandoverGate(ports: {
       const left = await waiting();
       if (ports.ownerRoot() !== root) return;
       if (left?.length === 0) {
-        if (ports.busy()) log.info('handover postponed to the next start: a task is running');
-        else ports.retire();
+        const reasons = await ports.working();
+        if (reasons.length) log.info('handover postponed to the next start: work is in progress', { reasons });
+        else await handOver(root);
       } else {
         log.warn('handover postponed: buddy routines not converted', { count: left?.length ?? null });
         tell(left?.map(({ name }) => name) ?? []);

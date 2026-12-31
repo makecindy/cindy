@@ -8,6 +8,8 @@ import {
   fingerprintImDefaultSettings,
   imDefaultRouteMayNeedSync,
   parseImDefaultRouteRecord,
+  parseImWorkspaceOrigin,
+  preserveImWorkspaceOrigin,
   sameImDefaultRoute,
   type ImDefaultRoute,
   type ImDefaultRouteRecord,
@@ -96,6 +98,30 @@ describe('im default route record', () => {
       route: OLD,
       manual: true,
     });
+    expect(
+      parseImDefaultRouteRecord(buildImDefaultRouteRecord('fp', OLD, undefined, { workspaceOrigin: 'settings' })),
+    ).toEqual({
+      v: 1,
+      fp: 'fp',
+      route: OLD,
+      workspaceOrigin: 'settings',
+    });
+    expect(
+      parseImDefaultRouteRecord(buildImManualRouteOverrideRecord(OLD, { workspaceOrigin: 'manual' })),
+    ).toEqual({
+      v: 1,
+      fp: '',
+      route: OLD,
+      manual: true,
+      workspaceOrigin: 'manual',
+    });
+    expect(parseImWorkspaceOrigin('{"workspaceOrigin":"manual"}')).toBe('manual');
+    expect(parseImDefaultRouteRecord('{"workspaceOrigin":"manual"}')).toBeNull();
+    expect(preserveImWorkspaceOrigin('{"workspaceOrigin":"manual"}')).toEqual({ workspaceOrigin: 'manual' });
+    expect(preserveImWorkspaceOrigin({ v: 1, fp: 'fp', route: OLD, workspaceOrigin: 'settings' })).toEqual({
+      workspaceOrigin: 'settings',
+    });
+    expect(preserveImWorkspaceOrigin(null)).toBeUndefined();
     expect(parseImDefaultRouteRecord(null)).toBeNull();
     expect(parseImDefaultRouteRecord('not json')).toBeNull();
     expect(parseImDefaultRouteRecord(JSON.stringify({ v: 2, fp: 'fp', route: OLD }))).toBeNull();

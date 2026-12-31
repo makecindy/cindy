@@ -119,7 +119,7 @@ export class AgentNetSharingClient {
   }
   private async requestWithClockRetry<T = unknown>(resource: string, options: SharingRequestOptions, retriedClockSkew: boolean, deadlineAt?: number): Promise<T> {
     this.current(options.isCurrent);
-    const resourcePath = /^\/api\/device-link\/(shared-tasks|provider-shares)(\/|$)/.test(resource)
+    const resourcePath = /^\/api\/device-link\/(shared-tasks|provider-shares|device-shares)(\/|$)/.test(resource)
       ? resource.replace('/api/device-link/', '/api/agent-net/sharing/')
       : /^\/api\/agent-net\/sharing\/transport(?:\/status)?$/.test(resource) ? resource : '';
     const path = this.options.privateSharing ? resourcePath.replace('/api/agent-net/sharing/', '/api/agent-net/private-sharing/') : resourcePath;

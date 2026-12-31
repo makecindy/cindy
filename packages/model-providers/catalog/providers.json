@@ -1507,6 +1507,26 @@
           }
         },
         {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek-V4.1-Flash-1214",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["high", "max"],
+              "defaultEffort": "high"
+            },
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "defaultEnabled": false
+        },
+        {
           "id": "deepseek-v4-pro",
           "name": "DeepSeek-V4-Pro",
           "contextWindow": 1000000,
@@ -1639,6 +1659,26 @@
               "supportsImageInput": false
             }
           }
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek-V4.1-Flash-1214",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["high", "max"],
+              "defaultEffort": "high"
+            },
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "defaultEnabled": false
         },
         {
           "id": "deepseek-v4-pro",
@@ -3550,6 +3590,24 @@
         "pi": {
           "baseUrl": "https://api.martllm.com/v1",
           "modelsUrl": "https://api.martllm.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "modelscope",
+      "name": "ModelScope",
+      "docsUrl": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+      "models": [],
+      "runtimes": {
+        "codex": {
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "modelsUrl": "https://api-inference.modelscope.cn/v1/models",
+          "wireProtocol": "openai-chat"
+        },
+        "pi": {
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "modelsUrl": "https://api-inference.modelscope.cn/v1/models",
           "wireProtocol": "openai-chat"
         }
       }
