@@ -1536,6 +1536,52 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each(['own-clear', 'later-deletion'] as const)(
+    'replays a queued successor beside an attachment using only its observed clear revision: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = 'restart-clear-attachment';
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      const clear = Promise.withResolvers<unknown>();
+      localMutate.mockReturnValueOnce(clear.promise);
+      const clearing = bridge.pushClear(sessionKey, 'sent');
+      const next = plainTextToComposerDocument('queued successor');
+      activeText.set(sessionKey, next);
+      bridge.stageLocalTextEdit(sessionKey, next);
+      await bridge.pushText(sessionKey, next);
+      const clearedAt = Date.now() + 1000;
+      localPushCb?.({
+        sessionKey, op: 'clear', revision: 2, draft: null, clearedAt, updatedAt: clearedAt,
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{
+        sessionId: sessionKey, text: next, localClearBaseline: { revision: 2, clearedAt },
+      }]);
+      bridge.resetForTest();
+      clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
+      await clearing;
+      activeText.clear();
+
+      const file = hostImage();
+      const record = { sessionKey, text: '', attachments: [file], revision: 4, updatedAt: clearedAt + 2 };
+      localList.mockResolvedValueOnce({ drafts: [record], revision: 5 });
+      const textRevision = mode === 'own-clear' ? 2 : 3;
+      localMutate.mockImplementationOnce(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op !== 'setText' || (mutation.baseRevision ?? 0) < textRevision) {
+          return { applied: false, revision: 4, draft: record };
+        }
+        return { applied: true, revision: 6, draft: { ...record, revision: 6, text: mutation.text } };
+      });
+      const restarted = createBridge({ isKnownLocalSession: () => true });
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({ op: 'setText', baseRevision: 2 });
+      expect(activeText.get(sessionKey) ?? null).toEqual(mode === 'own-clear' ? next : null);
+      expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([file.id]);
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+    },
+  );
+
   it.each([
     { hostClientMode: true, mode: 'own-after-push' as const },
     { hostClientMode: true, mode: 'peer-after-push' as const },
@@ -8816,6 +8862,7 @@ describe('composerDraftSyncBridge', () => {
     'synced-draft-unseen-peer-clear-newer-edit',
     'empty-host-missed-own-push-later-peer-push',
     'empty-host-missed-own-push-later-peer-push-newer-edit',
+    'retry-after-acknowledged-text',
     'retry-missed-push-unseen-peer-clear',
     'retry-missed-push-newer-edit',
   ] as const)(
@@ -8828,7 +8875,8 @@ describe('composerDraftSyncBridge', () => {
       const nowBase = Date.now();
       const clearedAt = nowBase + 1000;
 
-      if (mode === 'synced-draft-unseen-peer-clear' || mode === 'synced-draft-unseen-peer-clear-newer-edit') {
+      if (mode === 'synced-draft-unseen-peer-clear' || mode === 'synced-draft-unseen-peer-clear-newer-edit' ||
+          mode === 'retry-after-acknowledged-text') {
         remoteInvoke.mockResolvedValueOnce({
           applied: true,
           revision: 1,
@@ -8847,39 +8895,27 @@ describe('composerDraftSyncBridge', () => {
       }
 
       const clear = Promise.withResolvers<unknown>();
-      if (mode === 'retry-missed-push-unseen-peer-clear') {
-        remoteInvoke
-          .mockReturnValueOnce(clear.promise)
-          .mockResolvedValueOnce({ applied: false, revision: 3, draft: null, clearedAt: clearedAt + 1 });
-      } else if (mode === 'retry-missed-push-newer-edit') {
-        remoteInvoke
-          .mockReturnValueOnce(clear.promise)
-          .mockResolvedValueOnce({ applied: false, revision: 3, draft: null, clearedAt })
-          .mockResolvedValueOnce({
-            applied: true,
+      const retrySnapshot = { sessionKey, revision: 3, draft: null, clearedAt };
+      remoteInvoke.mockReturnValueOnce(clear.promise);
+      if (mode.startsWith('retry-')) {
+        remoteInvoke.mockImplementationOnce(async (_, channel) =>
+          channel === COMPOSER_DRAFT_GET_CHANNEL
+            ? retrySnapshot
+            : { applied: false, revision: 4, draft: null, clearedAt: clearedAt + 1 },
+        );
+      }
+      if (!mode.startsWith('retry-') || mode === 'retry-missed-push-newer-edit') {
+        remoteInvoke.mockResolvedValueOnce({
+          applied: true,
+          revision: 4,
+          draft: {
+            sessionKey,
+            text: 'typed after clear',
+            attachments: [],
             revision: 4,
-            draft: {
-              sessionKey,
-              text: 'typed after clear',
-              attachments: [],
-              revision: 4,
-              updatedAt: clearedAt + 500,
-            },
-          });
-      } else {
-        remoteInvoke
-          .mockReturnValueOnce(clear.promise)
-          .mockResolvedValueOnce({
-            applied: true,
-            revision: 4,
-            draft: {
-              sessionKey,
-              text: 'typed after clear',
-              attachments: [],
-              revision: 4,
-              updatedAt: clearedAt + 500,
-            },
-          });
+            updatedAt: clearedAt + 500,
+          },
+        });
       }
 
       activeText.set(sessionKey, null);
@@ -8921,18 +8957,29 @@ describe('composerDraftSyncBridge', () => {
         });
       }
 
-      if (mode === 'retry-missed-push-unseen-peer-clear' || mode === 'retry-missed-push-newer-edit') {
+      if (mode.startsWith('retry-')) {
         clear.reject(new Error('timeout'));
         await clearing;
         await writing;
         bridge.markRemoteDeviceReconnected('mac-mini');
-        if (mode === 'retry-missed-push-unseen-peer-clear') {
-          await vi.waitFor(() =>
-            expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
-              expect.objectContaining({ op: 'clear', reason: 'manual' }),
-            ]),
-          );
-          await vi.waitFor(() => expect(activeText.get(sessionKey)).toBeNull());
+        await vi.waitFor(() => expect(remoteInvoke.mock.calls[1]).toEqual([
+          'mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey],
+        ]));
+        if (mode !== 'retry-missed-push-newer-edit') {
+          expect(remoteInvoke).toHaveBeenCalledTimes(2);
+          expect(activeText.get(sessionKey)).toEqual(next);
+          expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot).toMatchObject({
+            pendingClear: { reason: 'manual' }, dirtyText: true, text: next,
+          });
+          if (mode === 'retry-after-acknowledged-text') return;
+          remotePushCb?.({
+            deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+            payload: { sessionKey, op: 'clear', draft: null, revision: 2, clearedAt: clearedAt - 1, updatedAt: clearedAt - 1 },
+          });
+          remoteInvoke.mockResolvedValueOnce(retrySnapshot);
+          await bridge.syncRemoteDraft('mac-mini', sessionKey);
+          expect(remoteInvoke.mock.calls[2]).toEqual(['mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]]);
+          expect(activeText.get(sessionKey)).toBeNull();
           expect(
             remoteInvoke.mock.calls.filter(
               ([, channel, args]) =>

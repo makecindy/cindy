@@ -162,7 +162,6 @@ interface PendingRemoteClearEntry {
   clearedAt: number;
   gestureAt?: number;
   hadSyncedDraft?: boolean;
-  overlappedTextWrite?: boolean;
   attempted?: boolean;
   latestRecord?: ComposerDraftRecord;
   pushedClearRevision?: number;
@@ -2988,7 +2987,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const pushedClearedAtAtStart = pending.pushedClearedAt;
     const attemptedAtStart = Boolean(pending.attempted);
     const verifyClear = pushedAtStart !== undefined || (
-      attemptedAtStart && pending.reason === 'manual' && pending.overlappedTextWrite &&
+      attemptedAtStart && pending.reason === 'manual' &&
       dirtyRemoteTextByKey.get(key)?.deviceId === pending.deviceId
     );
     const baseRevision = pending.baseRevision ?? (verifyClear ? 0 : undefined);
@@ -4394,6 +4393,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     updatedAt: number;
     gestureAt?: number;
     importEpoch: number;
+    localClearBaseline?: PersistedLocalClearBaseline;
     keepOnNonAttachmentOnly?: boolean;
     reconcileNonEmptyText?: boolean;
     retiresOlderMarkedReplays?: boolean;
@@ -4454,6 +4454,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       updatedAt: item.updatedAt,
       ...(item.gestureAt !== undefined ? { gestureAt: item.gestureAt } : {}),
       importEpoch,
+      ...(item.localClearBaseline ? { localClearBaseline: item.localClearBaseline } : {}),
       keepOnNonAttachmentOnly: true,
       reconcileNonEmptyText: true,
       retiresOlderMarkedReplays: inMemory,
@@ -5400,6 +5401,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           const key = prefix + entry.sessionId;
           const revKey = hostRevisionKey(key);
+          const clearRevision = entry.localClearBaseline?.revision;
+          const baseRevision = clearRevision !== undefined && clearRevision < listedDraft.revision &&
+            isNonTextOnlyHostDraft(listedDraft) ? clearRevision : 0;
           const reconciliationWrite: DraftTextWrite = {
             textDoc: entry.text,
             plain,
@@ -5414,7 +5418,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               sessionKey: entry.sessionKey,
               text: plain,
               richDoc: entry.text as Record<string, unknown>,
-              baseRevision: 0,
+              baseRevision,
               updatedAt: entry.gestureAt ?? entry.updatedAt,
             }, localOwner);
             if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) {
@@ -5433,7 +5437,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               continue;
             }
             maxRevision = Math.max(maxRevision, setTextRes.revision);
-            if (setTextRes.applied || isExactSetTextNoOpConfirmation(setTextRes, entry.sessionKey, reconciliationWrite, 0)) {
+            const confirmedNoOp = isExactSetTextNoOpConfirmation(setTextRes, entry.sessionKey, reconciliationWrite, baseRevision);
+            if (setTextRes.applied || confirmedNoOp) {
               advanceQueuedLocalBaseline(key, setTextRes.revision);
             }
             if (setTextRes.applied) {
@@ -5473,7 +5478,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               listedDrafts.set(entry.sessionKey, setTextRes.draft);
               maxRevision = Math.max(maxRevision, setTextRes.draft.revision);
               const pendingClear = isLocalClearPending(revKey);
-              if (!pendingClear || isExactSetTextNoOpConfirmation(setTextRes, entry.sessionKey, reconciliationWrite, 0)) {
+              if (!pendingClear || confirmedNoOp) {
                 lastRevisionByKey.set(
                   revKey,
                   Math.max(lastRevisionByKey.get(revKey) ?? 0, setTextRes.revision, setTextRes.draft.revision),
@@ -7169,7 +7174,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         reason,
         ...(clearBaseRevision !== undefined ? { baseRevision: clearBaseRevision } : {}),
         ...(hadSyncedRemoteDraft ? { hadSyncedDraft: true } : {}),
-        ...(inFlightText ? { overlappedTextWrite: true } : {}),
         clearedAt,
       });
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, null, clearedAt);
