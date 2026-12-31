@@ -1201,6 +1201,92 @@ describe('readDocxPreview', () => {
     expect(boundary.numberingIncomplete).toBeUndefined();
   });
 
+  describe('lvlRestart XML Schema integer spelling', () => {
+    const item = (level: number, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const parseRestart = async (
+      restartVal: string | null,
+      options: { onLevel?: 1 | 2; levels?: readonly number[] } = {},
+    ) => {
+      const { onLevel = 1, levels = [0, 1, 0, 1] } = options;
+      const restartXml = restartVal === null ? '' : `<w:lvlRestart w:val="${restartVal}"/>`;
+      const body = levels.map((level, index) => item(level, `Item ${index}`)).join('');
+      return parseDocxBuffer(await buildZip({
+        'word/document.xml': `<w:document xmlns:w="${wordNamespace}"><w:body>${body}</w:body></w:document>`,
+        'word/numbering.xml': `<w:numbering xmlns:w="${wordNamespace}">
+          <w:abstractNum w:abstractNumId="0">
+            <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+            <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/>${onLevel === 1 ? restartXml : ''}</w:lvl>
+            <w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%3."/>${onLevel === 2 ? restartXml : ''}</w:lvl>
+          </w:abstractNum>
+          <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+        </w:numbering>`,
+      }));
+    };
+    const markers = (data: Awaited<ReturnType<typeof parseDocxBuffer>>) =>
+      data.blocks.map((block) => (block.kind === 'listItem' ? block.marker : undefined));
+
+    it.each([
+      ['canonical zero', '0'],
+      ['explicit plus zero', '+0'],
+      ['space-wrapped zero', ' 0 '],
+      ['tab-wrapped zero', '\t0\t'],
+      ['LF-wrapped zero', '\n0\n'],
+      ['CR-wrapped zero', '\r0\r'],
+      ['mixed whitespace plus zero', ' \t\r\n+0\n\r\t '],
+      ['character references around zero', '&#32;+&#48;&#9;'],
+    ])('never restarts a level for %s', async (_label, raw) => {
+      const data = await parseRestart(raw);
+      expect(markers(data)).toEqual(['1.', '1.', '2.', '2.']);
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    });
+
+    it.each([
+      ['canonical nonzero', '1'],
+      ['plus nonzero', '+1'],
+      ['leading-zero plus nonzero', '+001'],
+      ['space-wrapped nonzero', ' 1 '],
+      ['mixed whitespace nonzero', ' \t\r\n+1\n\r\t '],
+      ['character references around nonzero', '&#32;+&#49;&#9;'],
+    ])('normalizes %s', async (_label, raw) => {
+      const data = await parseRestart(raw, { onLevel: 2, levels: [0, 1, 2, 1, 2] });
+      expect(markers(data)).toEqual(['1.', '1.', '1.', '2.', '2.']);
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    });
+
+    it('keeps an explicit nonzero restart threshold', async () => {
+      const data = await parseRestart(' +2 ', { onLevel: 2, levels: [0, 1, 2, 1, 2] });
+      expect(markers(data)).toEqual(['1.', '1.', '1.', '2.', '1.']);
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    });
+
+    it.each([
+      ['omitted', null],
+      ['empty', ''],
+      ['whitespace only', ' \t\r\n '],
+      ['internal space', '0 0'],
+      ['internal space plus', '+ 0'],
+      ['double plus', '++0'],
+      ['negative', '-1'],
+      ['negative zero', '-0'],
+      ['decimal', '0.0'],
+      ['exponent', '0e0'],
+      ['non-XML whitespace', '\u00a00\u00a0'],
+      ['fullwidth whitespace', '\u3000+0\u3000'],
+      ['BOM prefix', '\ufeff0'],
+      ['over upper bound', '1000001'],
+      ['over safe integer', '9007199254740993'],
+    ])('keeps default fallback semantics for %s', async (_label, raw) => {
+      const data = await parseRestart(raw);
+      expect(markers(data)).toEqual(['1.', '1.', '2.', '1.']);
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    });
+  });
+
   it.each(['bullet', 'none'])('restarts decimal children under a new %s parent unless disabled', async (format) => {
     const numberingXml = `<w:numbering>
       <w:abstractNum w:abstractNumId="1">

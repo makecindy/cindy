@@ -1119,7 +1119,8 @@ function parseNumberingLevel(lvlContent: string): NumberingLevel {
   const lvlTextTag = findOpenTag(lvlContent, 'lvlText');
   const lvlText = lvlTextTag ? readAttr(lvlTextTag, 'w:val') ?? '' : null;
   const restartRaw = readElementAttr(lvlContent, 'lvlRestart', 'val');
-  const lvlRestart = restartRaw !== null && /^\d+$/.test(restartRaw) ? Number(restartRaw) : null;
+  const normalizedRestart = restartRaw !== null ? normalizeXmlSchemaInteger(restartRaw) : null;
+  const lvlRestart = normalizedRestart !== null ? parseNonNegativeInt(normalizedRestart) : null;
   const isLglTag = findOpenTag(lvlContent, 'isLgl');
   const isLglVal = isLglTag ? readAttr(isLglTag, 'w:val') : null;
   const isLgl =
