@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -105,7 +106,7 @@ describe('fetch address context and refresh target with real git', () => {
     const { executor, root } = isolatedGit((dir) => {
       fs.writeFileSync(path.join(dir, 'inner.gitconfig'),
         '[url "https://mirror.example.test/tenant/"]\n\tinsteadOf = https://origin.example.test/acme/\n');
-      return `[includeIf "gitdir:${dir}/sources/"]\n\tpath = ${dir}/inner.gitconfig\n`;
+      return `[includeIf "gitdir:${dir.split(path.sep).join('/')}/sources/"]\n\tpath = ./inner.gitconfig\n`;
     });
     const repo = path.join(root, 'sources', 'repo');
     fs.mkdirSync(repo, { recursive: true });
@@ -121,7 +122,7 @@ describe('fetch address context and refresh target with real git', () => {
     const { executor, root } = isolatedGit((dir) => {
       fs.writeFileSync(path.join(dir, 'inner.gitconfig'),
         '[url "https://mirror.example.test/tenant/"]\n\tinsteadOf = https://origin.example.test/acme/\n');
-      return `[includeIf "onbranch:main"]\n\tpath = ${dir}/inner.gitconfig\n`;
+      return '[includeIf "onbranch:main"]\n\tpath = ./inner.gitconfig\n';
     });
     const repo = path.join(root, 'repo');
     const git = (args: string[]) => executor(args, { cwd: repo, timeoutMs: 10_000 });
@@ -144,10 +145,10 @@ describe('fetch address context and refresh target with real git', () => {
       await git(['commit', '-q', '-m', name], work);
       await git(['clone', '-q', '--bare', work, path.join(root, `${name}.git`)]);
     }
-    const configured = `file://${path.join(root, 'a.git')}`;
+    const configured = pathToFileURL(path.join(root, 'a.git')).href;
     fs.writeFileSync(path.join(root, 'inner.gitconfig'),
-      `[url "file://${path.join(root, 'b.git')}"]\n\tinsteadOf = ${configured}\n`);
-    setConfig(`[includeIf "onbranch:main"]\n\tpath = ${path.join(root, 'inner.gitconfig')}\n`);
+      `[url "${pathToFileURL(path.join(root, 'b.git')).href}"]\n\tinsteadOf = ${configured}\n`);
+    setConfig('[includeIf "onbranch:main"]\n\tpath = ./inner.gitconfig\n');
 
     const samples = [await resolveFetchUrl(configured, executor)];
     const dest = path.join(root, 'sources', 'clone');
@@ -164,8 +165,9 @@ describe('fetch address context and refresh target with real git', () => {
     expect(await hasBranchConditionalConfig(executor)).toBe(false);
   });
 
-  it('clones afresh when the rewritten repository is behind the cached commit', async () => {
-    const { executor, root, setConfig } = isolatedGit('');
+  it('clones afresh under a long cache path when the rewritten repository is behind the cached commit', async () => {
+    const { executor, root, setConfig, env } = isolatedGit('');
+    env.GIT_ALLOW_PROTOCOL = 'file';
     const git = (args: string[], cwd?: string) => executor(args, { ...(cwd ? { cwd } : {}), timeoutMs: 30_000 });
     const work = path.join(root, 'work');
     await git(['init', '-q', work]);
@@ -185,12 +187,15 @@ describe('fetch address context and refresh target with real git', () => {
     await git(['update-ref', 'refs/heads/main', first], path.join(root, 'b.git'));
 
     const configured = 'https://origin.example.test/acme/plugins.git';
-    const rewriteTo = (bare: string) => setConfig(`[url "file://${path.join(root, bare)}"]\n\tinsteadOf = ${configured}\n`);
+    const rewriteTo = (bare: string) => setConfig(
+      `[core]\n\tlongpaths = true\n[url "${pathToFileURL(path.join(root, bare)).href}"]\n\tinsteadOf = ${configured}\n`,
+    );
     rewriteTo('a.git');
     const store = new MarketSourceStore(path.join(root, 'sources.v1.json'));
-    const manager = new MarketSourceManager({ store, cloneRoot: path.join(root, 'sources'), homeDir: root, gitExecutor: executor });
+    const cloneRoot = path.join(root, 'sources').padEnd(110, 'x');
+    const manager = new MarketSourceManager({ store, cloneRoot, homeDir: root, gitExecutor: executor });
     await manager.addSource({ source: configured });
-    const slot = path.join(root, 'sources', marketCloneSlug('hub', { type: 'git', url: configured, sparsePaths: [] }));
+    const slot = path.join(cloneRoot, marketCloneSlug('hub', { type: 'git', url: configured, sparsePaths: [] }));
     const currentHead = async () => {
       const version = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
       return (await git(['rev-parse', 'HEAD'], path.join(slot, 'versions', version))).stdout.trim();
@@ -200,6 +205,8 @@ describe('fetch address context and refresh target with real git', () => {
     rewriteTo('b.git');
     await manager.refreshSource('hub');
     expect(await currentHead()).toBe(first);
+    expect(store.get('hub')?.lastRevision).toBe(first);
+    expect(fs.readdirSync(path.join(slot, 'incoming'))).toEqual([]);
     expect(marketSourceKey(store.get('hub')!.source)).toContain(configured);
   });
 });
