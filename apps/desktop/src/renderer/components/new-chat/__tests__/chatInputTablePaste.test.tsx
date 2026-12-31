@@ -14,6 +14,7 @@ import type { UseVoiceInputResult } from '@/voice-input/useVoiceInput';
 import { ChatInput } from '../ChatInput';
 import type { ExtraDirsButton } from '../ExtraDirsButton';
 import type { ModelSelector } from '../ModelSelector';
+import type { PastedTextChipAttrs } from '../PastedTextChipNode';
 import type { PermissionSelector } from '../PermissionSelector';
 import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { serializeEditorContent } from '../composerContentSerialization';
@@ -234,6 +235,20 @@ async function dispatchPaste(
   return event;
 }
 
+function expectSinglePastedTextChipAttrs(editor: Editor): PastedTextChipAttrs {
+  const paragraphContent = editor.getJSON().content?.[0]?.content ?? [];
+  expect(paragraphContent).toHaveLength(1);
+  const node = paragraphContent[0];
+  if (!node || node.type !== 'pastedTextChip' || !('attrs' in node)) {
+    throw new Error(`Expected pastedTextChip node, got ${JSON.stringify(node)}`);
+  }
+  const attrs = node.attrs as Partial<PastedTextChipAttrs> | undefined;
+  if (typeof attrs?.text !== 'string' || typeof attrs?.display !== 'string') {
+    throw new Error(`Expected pastedTextChip attrs, got ${JSON.stringify(node.attrs)}`);
+  }
+  return { text: attrs.text, display: attrs.display };
+}
+
 const SESSION_ID = 'task-table-paste-test';
 const SAMPLE_TABLE_HTML =
   '<html><body><table><tbody><tr><td>Item</td><td>Qty</td></tr><tr><td>Apple</td><td>3</td></tr></tbody></table></body></html>';
@@ -359,10 +374,7 @@ describe('ChatInput table paste integration', () => {
 
     await dispatchPaste(h.editor!, { html, text: 'Name\tNum\nRow 1\t1' });
 
-    const json = h.editor!.getJSON();
-    const paragraphContent = json.content?.[0]?.content ?? [];
-    expect(paragraphContent).toHaveLength(1);
-    expect(paragraphContent[0]?.type).toBe('pastedTextChip');
+    const chipAttrs = expectSinglePastedTextChipAttrs(h.editor!);
 
     const expectedLines = [
       '| Name | Num |',
@@ -373,8 +385,8 @@ describe('ChatInput table paste integration', () => {
       ),
     ];
     const expectedMd = expectedLines.join('\n');
-    expect(paragraphContent[0]?.attrs?.text).toBe(expectedMd);
-    expect(paragraphContent[0]?.attrs?.display).toBe(
+    expect(chipAttrs.text).toBe(expectedMd);
+    expect(chipAttrs.display).toBe(
       `newChat.pastedText.chipLabel:${expectedLines.length}`,
     );
     expect(serializeEditorContent(h.editor!).text).toBe(expectedMd);
@@ -522,9 +534,10 @@ describe('ChatInput table paste integration', () => {
       '<p data-pm-slice="1 1 []"><span data-pasted-text-chip="" data-display="Saved (2)" data-pasted-text="line1\nline2">Saved (2)</span></p>';
     const signed = signComposerHtml(chipHtml)!;
     await dispatchPaste(h.editor!, { html: signed, text: 'line1\nline2' });
-    const restoredInline = h.editor!.getJSON().content?.[0]?.content ?? [];
-    expect(restoredInline[0]?.type).toBe('pastedTextChip');
-    expect(restoredInline[0]?.attrs).toEqual({ text: 'line1\nline2', display: 'Saved (2)' });
+    expect(expectSinglePastedTextChipAttrs(h.editor!)).toEqual({
+      text: 'line1\nline2',
+      display: 'Saved (2)',
+    });
 
     await act(async () => {
       h.editor!.commands.clearContent();
