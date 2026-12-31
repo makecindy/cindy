@@ -77,6 +77,10 @@ export function localSourceMissingMessage(indexes: readonly number[]): string {
   return `Attachment transfer failed (source_missing:${indexes.join(',')})`;
 }
 
+export function withoutLocalSourceMissing(message: string): string {
+  return message.replaceAll('(source_missing:', '(remote_source_missing:');
+}
+
 export function parseLocalSourceMissing(
   ipcError: { code: string; message: string } | null | undefined,
 ): number[] | null {

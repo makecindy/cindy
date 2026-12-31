@@ -493,9 +493,10 @@ function remoteInputRefusalForError(error: unknown) {
 
 function missingAttachmentNames(error: unknown, queued: QueuedMessage): string[] | null {
   const names = parseLocalSourceMissing(extractIpcError(error))
-    ?.map((index) => safeAttachmentDisplayName(queued.files?.[index]?.originalName ?? queued.files?.[index]?.name))
-    .filter((name) => name !== undefined);
-  return names ? [...new Set(names)] : null;
+    ?.map((index) => safeAttachmentDisplayName(queued.files?.[index]?.originalName ?? queued.files?.[index]?.name));
+  if (!names) return null;
+  const known = names.filter((name) => name !== undefined);
+  return known.length === names.length ? known : [];
 }
 
 function maintenanceInputRefused(error: unknown): boolean {
@@ -14125,7 +14126,7 @@ async function dispatchRemoteOptimisticSend(
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
-        await persistRemoteDispatchState(
+        if (!missingAttachments) await persistRemoteDispatchState(
           sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
         );
         if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };

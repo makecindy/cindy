@@ -9,6 +9,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AttachedFile } from '@/lib/fileTypes';
+import type { DesktopRemoteOutboxMessageRecord } from '../../shared/desktopRemoteOutboxContract';
 import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 vi.mock('../../main/device-link/mediaTransfer.desktop', async () => {
@@ -56,6 +57,7 @@ describe('sending a message whose attachment is gone from this computer', () => 
   let sessionId: string;
   let delivered: string[];
   let beforeUpload: () => void;
+  let saved: Map<string, DesktopRemoteOutboxMessageRecord>;
   const i18n = createInstance();
 
   const attach = (name: string): AttachedFile => ({
@@ -81,6 +83,7 @@ describe('sending a message whose attachment is gone from this computer', () => 
     sessionId = `missing-attachment-${sequence++}`;
     delivered = [];
     beforeUpload = () => {};
+    saved = new Map();
     dataOwnerTesting.reset();
     setDataOwnerGeneration('owner', 0);
     __resetStickySessionOriginForTest();
@@ -91,7 +94,7 @@ describe('sending a message whose attachment is gone from this computer', () => 
     };
     window.electronAPI = {
       logToMain: () => {},
-      remoteOutbox: { list: async () => [], upsert: async () => {}, remove: async () => {}, removeSession: async () => {} },
+      remoteOutbox: { list: async () => [], upsert: async (record: DesktopRemoteOutboxMessageRecord) => { saved.set(record.clientId, record); }, remove: async () => {}, removeSession: async () => {} },
       maker: {
         onEvent: off, onStatusChanged: off, onInputProjection: off, onInteractionRequest: off, onInteractionDismissed: off,
         input: { getProjection: async () => projection },
@@ -169,6 +172,47 @@ describe('sending a message whose attachment is gone from this computer', () => 
     put('notes.txt');
     await makerChatStore.retryRemotePendingMessage(sessionId, pending()[0]!.clientId);
     await vi.waitFor(() => expect(delivered).toEqual(['look']));
+  });
+
+  it('does not send a different file that took the same name while the app was closed', async () => {
+    await send([attach('notes.txt')]);
+    await settled();
+    const record = saved.get(pending()[0]!.clientId)!;
+    makerChatStore.purgeSession(sessionId);
+    put('notes.txt');
+    remoteProjectsStore.setDeviceSessions(DEVICE, DEVICE, [{ id: sessionId } as Session]);
+    makerChatStore.enterView(sessionId);
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(record);
+    await settled();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(delivered).toEqual([]);
+    expect(shown()).toContain('发送结果未确认');
+  });
+
+  it('counts two missing files that share a name', async () => {
+    await send([attach('one/a.txt'), attach('two/a.txt')].map((file) => ({ ...file, name: 'a.txt' })));
+    await settled();
+    expect(shown()).toContain('找不到这些附件的文件：a.txt和a.txt');
+  });
+
+  it('does not single out one file when another name cannot be shown', async () => {
+    await send([attach('a.txt'), { ...attach('b.txt'), name: `${'b'.repeat(130)}.txt` }]);
+    await settled();
+    expect(shown()).toContain('找不到附件的文件');
+    expect(shown()).not.toContain('a.txt');
+  });
+
+  it('does not claim the message was unsent after an earlier attempt with an unknown result', async () => {
+    put('notes.txt');
+    beforeUpload = () => { throw new Error('[DEVICE_LINK_TIMEOUT] no answer'); };
+    await send([attach('notes.txt')]);
+    await settled();
+    rmSync(path.join(root, 'notes.txt'));
+    beforeUpload = () => {};
+    await makerChatStore.retryRemotePendingMessage(sessionId, pending()[0]!.clientId);
+    await settled();
+    expect(shown()).toContain('发送结果未确认');
+    expect(shown()).not.toContain('未发送');
   });
 
   it('names the missing file when adding to the current turn', async () => {
