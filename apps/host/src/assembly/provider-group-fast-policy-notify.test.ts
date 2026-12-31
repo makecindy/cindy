@@ -112,13 +112,11 @@ function createJointFixture(t: TestContext, options?: {
       owner: () => ({
         usage: null,
         providerConfig: null,
-        codexRuntime: {
-          fastPolicies: {
-            async notifySubscriptionFastPolicyChanged() {
-              state.notifyCalls++;
-              if (state.beforeNotifyGroup) await state.beforeNotifyGroup();
-              await fastPolicies.notifySubscriptionFastPolicyChanged();
-            },
+        fastPolicies: {
+          async notifySubscriptionFastPolicyChanged() {
+            state.notifyCalls++;
+            if (state.beforeNotifyGroup) await state.beforeNotifyGroup();
+            await fastPolicies.notifySubscriptionFastPolicyChanged();
           },
         },
         confirmations: null,
@@ -478,7 +476,7 @@ test('notification failure and retired group owner never reject a committed writ
   const result2 = await f.setFastPolicy('openai', true);
   assert.deepEqual(result2, { supported: true, allowFast: true });
   assert.equal(f.state.storeWrites, 2);
-  assert.equal(f.state.notifyCalls, 1, 'retired hostInputsCore refuses before touching codexRuntime.fastPolicies');
+  assert.equal(f.state.notifyCalls, 1, 'retired hostInputsCore refuses before touching the Fast policies');
   assert.equal(f.state.notifyErrors.length, 2);
   assert.match(String(f.state.notifyErrors[1]!.error), /Provider group owner retired/);
   assert.equal(providerFastPolicy.allows('openai'), true);

@@ -168,7 +168,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolQuotaCurrent, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolBoundReserveHold, poolQuotaCurrent, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -2802,10 +2802,7 @@ export async function readBoundSubscriptionReserveHold(
     sessionId, nativeSessionId, providerId,
   }, { boundOnly: true, nearReservePercent: reservePercent });
   if (!usage) return undefined;
-  const now = Date.now();
-  if (poolReserveHold(ref.kind, usage, model, reservePercent, now) === 'quotaUnreadable') return 'quotaUnreadable';
-  const below = poolBoundBelowReserve(ref.kind, usage, model, reservePercent, now);
-  return below === true ? 'belowReserve' : below;
+  return poolBoundReserveHold(ref.kind, usage, model, reservePercent, Date.now());
 }
 
 function usesCodexApiKeyLogin(info: AccountSnapshot): boolean {

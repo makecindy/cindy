@@ -90,7 +90,8 @@
     "WINDOW_DATA_COPY_FAILED": "이전 창 데이터(내장 브라우저 로그인, 화면 설정, 임시 저장, 창 위치 등)를 복사하지 못했습니다. 원래 폴더의 데이터는 그대로 남아 있습니다. 다시 시도하거나 복사하지 않고 Cindy를 열 수 있습니다.",
     "WINDOW_DATA_COPY_RETRY": "다시 시도",
     "WINDOW_DATA_COPY_SKIP": "복사하지 않고 계속",
-    "WINDOW_DATA_COPY_CANCEL": "종료"
+    "WINDOW_DATA_COPY_CANCEL": "종료",
+    "MAC_LOGIN_SESSION_BUSY": "macOS에서 로그아웃 후 다시 로그인했을 때 실행 중인 작업이 있어 이전 백그라운드 서비스를 유지했습니다. 작업 중에 링크, 파일 또는 시스템 창이 열리지 않을 수 있으며, 작업이 끝난 뒤 Cindy를 종료하고 다시 열면 복구됩니다."
   },
   "antigravityVerification": {
     "title": "Google 계정 확인",
@@ -20109,7 +20110,17 @@
       "ruleSeparator": ", ",
       "submitting": "확인을 제출하는 중…",
       "submissionFailed": "확인 결과를 받지 못했습니다. 연결을 확인하고 확인 창이 남아 있으면 다시 클릭하세요.",
-      "requestEnded": "이 권한 요청은 종료되었거나 이미 처리되었습니다. 최신 상태를 확인하세요."
+      "requestEnded": "이 권한 요청은 종료되었거나 이미 처리되었습니다. 최신 상태를 확인하세요.",
+      "attachmentTargetLabel": "보낼 곳",
+      "attachmentExternalBadge": "외부 그룹",
+      "attachmentExternalHint": "외부 그룹 채팅입니다. 보낸 파일은 취소할 수 없으니 대상과 첨부 파일을 확인하세요.",
+      "attachmentTopicLabel": "스레드:",
+      "attachmentFilesHeaderOne": "첨부 파일 · 총 1개",
+      "attachmentFilesHeader": "첨부 파일 · 총 {{count}}개",
+      "attachmentTotalSize": "합계 {{size}}",
+      "attachmentMoreFilesOne": "1개 더 보기",
+      "attachmentMoreFiles": "{{count}}개 더 보기",
+      "attachmentMessageNote": "메시지: {{text}}"
     },
     "deviceSwitcher": {
       "label": "기기",

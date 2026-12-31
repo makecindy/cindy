@@ -747,24 +747,26 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     if (pool.legacyCodexDefault !== true) return false;
     const gen = ports.holdGeneration();
     const epoch = codexAuthEpoch;
-    const applyPooledDefault = (accountKey: string) => {
-      if (!writable() || ports.holdGeneration() !== gen || codexAuthEpoch !== epoch) return;
+    const applyPooledDefault = (accountKey: string): Promise<void> | undefined => {
+      if (!writable() || ports.holdGeneration() !== gen || codexAuthEpoch !== epoch) return undefined;
       const prev = codexPoolSnapshots.get('default');
       const nextModels = prev?.accountKey === accountKey && prev.models.length > mapped.length ? prev.models : mapped;
       codexPoolAuth.set('default', { authenticated: true, accountKey });
       codexPoolSnapshots.set('default', { accountKey, models: nextModels, probedInSession: true });
-      pendingDefaultCodexSnapshotSave = saveCodexModelSnapshot(
+      const saved = saveCodexModelSnapshot(
         'default',
         accountKey,
         { models: nextModels, confirmedAt: Date.now() },
         () => writable() && ports.holdGeneration() === gen && codexAuthEpoch === epoch,
       ).then(() => undefined, () => undefined);
+      pendingDefaultCodexSnapshotSave = saved;
       const mergedMain = readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true });
       if (mergedMain && mergedMain.length > 0) {
         if (!applyCodexMainModels([...mergedMain], 'list', false)) notifyChanged('openai');
       } else {
         notifyChanged('openai');
       }
+      return saved;
     };
     const knownKey = codexPoolAuth.get('default')?.accountKey
       ?? ports.subscriptionAccounts?.()?.facts.known('openai', 'default')?.accountKey;
@@ -772,13 +774,14 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       applyPooledDefault(knownKey);
       return true;
     }
-    pendingDefaultCodexSnapshotSave = readCodexLocalAuthPreview(ports.codexHome()).then(preview => {
+    const identified: Promise<void> = readCodexLocalAuthPreview(ports.codexHome()).then(preview => {
       if (preview.authenticated && preview.authSource === 'oauth' && preview.accountKey) {
-        applyPooledDefault(preview.accountKey);
-        return pendingDefaultCodexSnapshotSave;
+        const newer = pendingDefaultCodexSnapshotSave === identified ? undefined : pendingDefaultCodexSnapshotSave;
+        return applyPooledDefault(preview.accountKey) ?? newer;
       }
       return undefined;
     }, () => undefined);
+    pendingDefaultCodexSnapshotSave = identified;
     return true;
   }
 

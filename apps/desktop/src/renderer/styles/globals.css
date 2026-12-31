@@ -1844,7 +1844,7 @@ body.resizing-pane [data-ghost-webview] {
       font-size: var(--text-12);
     }
     & .automation-label[data-has-name],
-    & [data-message-origin="scheduler"] > svg:last-child {
+    & [data-message-origin="scheduler"] > .automation-chevron {
       display: none;
     }
     & .automation-name {

@@ -99,6 +99,7 @@ import {
   readSubscriptionAccountName,
   resolveSubscriptionPoolProvider,
 } from '../../desktop/src/main/subscription-accounts/placement.js';
+import type { PoolReserveHold } from '../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { subscriptionUsageView } from '../../desktop/src/main/subscription-accounts/usageView.js';
 import {
   providerGroupCodexUsageFromReads,
@@ -920,15 +921,22 @@ export async function readDefaultSubscriptionPoolUsage(
 }
 
 export async function readHostBoundSubscriptionBelowReserve(
+  ...args: Parameters<typeof readHostBoundSubscriptionReserveHold>
+): Promise<boolean | undefined> {
+  const hold = await readHostBoundSubscriptionReserveHold(...args);
+  return hold === undefined ? undefined : hold !== false;
+}
+
+export async function readHostBoundSubscriptionReserveHold(
   providerId: string,
   sessionId: string,
   model: string,
   reservePercent: number,
   nativeSessionId?: string | null,
-): Promise<boolean | undefined> {
+): Promise<PoolReserveHold | false | undefined> {
   if (reservePercent <= 0) return false;
   const ref = resolveSubscriptionPoolProvider(providerId);
-  if (!ref) return await activeHostSubscriptionAccounts()?.readStandaloneReserveHold(providerId, model, reservePercent) ? true : undefined;
+  if (!ref) return await activeHostSubscriptionAccounts()?.readStandaloneReserveHold(providerId, model, reservePercent) ?? undefined;
   if (ref.apiKey) return false;
   const pool = readPool(ref.kind) ?? defaultPool();
   if (pool.disconnected && ref.providerId === ref.kind) return undefined;
@@ -944,7 +952,7 @@ export async function readHostBoundSubscriptionBelowReserve(
   if (ref.kind === 'openai' && apiKeyPoolMember(accountId)) return false;
   const member = pool.accounts.find(account => account.id === accountId);
   if (!member) return undefined;
-  const live = await activeHostSubscriptionAccounts()?.belowReserve(ref.kind, accountId, model, reservePercent).catch(() => undefined);
+  const live = await activeHostSubscriptionAccounts()?.boundReserveHold(ref.kind, accountId, model, reservePercent);
   if (live !== undefined) return live;
   const entries = await readPoolMemberUsageEntries(ref.kind, [member]);
   const entry = entries[0];
@@ -954,8 +962,9 @@ export async function readHostBoundSubscriptionBelowReserve(
     ? providerGroupMemberUsageState({ codexUsage: entry.codexUsage }, model.replace(/^chatgpt\//, ''), now, 'codex')
     : providerGroupMemberUsageState({ claudeUsage: providerGroupUsageSnapshot(entry.claudeUsage, now) }, model, now, 'claude-code');
   const limited = usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
-  if (limited) return true;
-  return usage.minWindowLeft != null ? usage.minWindowLeft <= reservePercent : undefined;
+  if (limited) return 'belowReserve';
+  if (usage.minWindowLeft == null) return undefined;
+  return usage.minWindowLeft <= reservePercent ? 'belowReserve' : false;
 }
 
 async function readSingleAccountProjectedUsage(

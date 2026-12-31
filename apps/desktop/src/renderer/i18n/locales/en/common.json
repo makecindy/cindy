@@ -90,7 +90,8 @@
     "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
     "WINDOW_DATA_COPY_RETRY": "Retry",
     "WINDOW_DATA_COPY_SKIP": "Continue without copying",
-    "WINDOW_DATA_COPY_CANCEL": "Quit"
+    "WINDOW_DATA_COPY_CANCEL": "Quit",
+    "MAC_LOGIN_SESSION_BUSY": "You signed out of macOS and back in while work was still running in Cindy, so the previous background service was kept alive. Opening links, files, or system prompts may not work until you quit and reopen Cindy after it finishes."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -20234,7 +20235,17 @@
       "ruleSeparator": ", ",
       "submitting": "Submitting your decision…",
       "submissionFailed": "No confirmation was received. Check your connection and try again if the prompt is still open.",
-      "requestEnded": "This permission request has ended or was already handled. Check the latest status."
+      "requestEnded": "This permission request has ended or was already handled. Check the latest status.",
+      "attachmentTargetLabel": "Send to",
+      "attachmentExternalBadge": "External group",
+      "attachmentExternalHint": "External group chat. Sent files cannot be recalled — check the destination and files.",
+      "attachmentTopicLabel": "Topic:",
+      "attachmentFilesHeaderOne": "Attachments · 1 file",
+      "attachmentFilesHeader": "Attachments · {{count}} files",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 more file",
+      "attachmentMoreFiles": "{{count}} more files",
+      "attachmentMessageNote": "Message: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Device",

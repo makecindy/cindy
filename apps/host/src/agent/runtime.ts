@@ -14,10 +14,12 @@ import {
   patchCodexModelMaxContextWindow, prepareCodexGuestModelCatalog,
 } from '../../../desktop/src/main/maker-host/codex-custom-context-catalog.js';
 import { CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/codex-gateway-config.js';
+import { parseCodexAccountIdentity } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.js';
@@ -96,7 +98,7 @@ import type { createHostClaudeProxyRuntime } from './claude-proxy-runtime.js';
 import { createHostModelContext } from './model-context.js';
 import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.js';
 import type { createHostCompanionStart } from './companion-start.js';
-import { createHostStartOptions } from './start-options.js';
+import { createHostStartOptions, type HostStartOptionsPorts } from './start-options.js';
 import type { createHostSessionReader } from './companion-assembly.js';
 import { consumeHostReviewerStart } from './create-runtime-session.js';
 import { readNativeRewindPoint } from './m10/nativeRewindPoint.js';
@@ -149,6 +151,7 @@ export interface HostAgentGraphOptions {
   providerGroupDevices?: Pick<import('./wave4/providerGroup/deviceDispatchCore.js').ProviderGroupDeviceDispatch, 'admitsDevice' | 'guardStarter'>;
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
+  fastPolicies?: HostStartOptionsPorts['fastPolicies'];
   sshCodex?: ReturnType<typeof createHostSshCodex>;
   claudeProxy?: ReturnType<typeof createHostClaudeProxyRuntime> | null;
   storage: MakerDeps['storage'];
@@ -587,6 +590,12 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
     },
   });
   return Object.assign(adapter, {
+    async getSignedInAccountKey(opts?: AuthAdapterOptions): Promise<string | undefined> {
+      const home = (await adapter.getAuthEnv(opts?.providerId === 'openai' ? { ...opts, providerId: null } : opts)).CODEX_HOME;
+      const login = await readFile(path.join(home, 'auth.json'), 'utf8').catch(() => '');
+      try { JSON.parse(login); } catch { return undefined; }
+      return JSON.stringify([home, parseCodexAccountIdentity(login)?.principal ?? createHash('sha256').update(login).digest('hex')]);
+    },
     verifyRecoveryWithAccountRpc: <T>(read: () => Promise<T>) => recoveryVerifier.verifyRecoveryWithAccountRpc(read),
   });
 }
@@ -738,7 +747,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const startOptions = createHostStartOptions({
     onWorktreeChanged: options.onWorktreeChanged,
     assertWritable: options.assertWritable, profileHoldGeneration: options.profileHoldGeneration,
-    modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
+    modelContext, companion: options.companion, fastPolicies: options.fastPolicies ?? null, logger: LOGGER,
     ensureProviderCatalog: options.ensureProviderCatalog,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     reloadCodexSkills: workingDir => codex ? codex.listAgentSkills({ workingDir, forceReload: true }) : Promise.resolve(),
