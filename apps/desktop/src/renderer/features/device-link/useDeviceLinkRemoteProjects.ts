@@ -1357,8 +1357,6 @@ export function useDeviceLinkRemoteProjects(
       },
     );
     wakeRemoteReconcileRef.current = periodicReconcile.wake;
-    const offUpstreamProber = registerPeerUpstreamProber((deviceId) =>
-      periodicReconcileActiveRef.current && eligible.has(deviceId) && !isRemoteSessionSyncPaused(deviceId));
     const refreshDueSessions = limitReconcilerScope(periodicReconcile, () => {
       const selection = getEffectiveSelectedMachineId();
       return (id) => selection === MACHINE_ALL || selection.includes(id) || isDeviceSessionViewed(id)
@@ -1430,6 +1428,9 @@ export function useDeviceLinkRemoteProjects(
       wakePeriodicReconcile();
       ensureRecoveryTimer();
     };
+    const offUpstreamProber = registerPeerUpstreamProber((deviceId) =>
+      periodicReconcileActiveRef.current && eligible.has(deviceId) && !isRemoteSessionSyncPaused(deviceId)
+      && (isDeviceConnected(deviceId) || recoveryTimer !== null || bootstrapTasks.has(deviceId)));
 
     const resumeAfterTransportRecovery = (deviceId: string): void => {
       makerChatStore.clearRemoteHistoryPrefetchDeviceCapability?.(deviceId);

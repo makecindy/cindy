@@ -463,6 +463,22 @@ describe('multi-device recovery lifecycle', () => {
     expect(changed).toHaveBeenCalledTimes(2);
   });
 
+  it('does not claim to probe a peer dropped by an offline reply until recovery runs again', async () => {
+    const { unmount } = renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(isPeerUpstreamProbed('slow')).toBe(true);
+    act(() => listeners.onPeerLinkReset({ deviceId: 'slow', offline: true }));
+    const subscribed = subscribe.mock.calls.length;
+    expect(isPeerUpstreamProbed('slow')).toBe(false);
+    expect(isPeerUpstreamProbed('healthy')).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(subscribe.mock.calls.slice(subscribed).some(([peer]) => peer === 'slow')).toBe(false);
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+    expect(isPeerUpstreamProbed('slow')).toBe(true);
+    unmount();
+  });
+
   it('transient sessions subscribe failure is retried by the periodic reconcile', async () => {
     subscribe.mockImplementation((peer: string) =>
       peer === 'slow' && subscribe.mock.calls.filter(([p]) => p === 'slow').length === 1
