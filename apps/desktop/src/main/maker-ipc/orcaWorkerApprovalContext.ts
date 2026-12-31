@@ -16,6 +16,7 @@ const MAX_CATALOGS_PER_INPUT = 32;
 const MAX_ROUTES_PER_CATALOG = 512;
 const LIFECYCLE_ACTION_PREFIXES = [
   '{"toolName":"mcp__cindy_orca__create_worker",',
+  '{"toolName":"mcp__cindy_orca__create_workers",',
   '{"toolName":"mcp__cindy_orca__end_team",',
   '{"toolName":"mcp__cindy_orca__call_tool",',
   '{"toolName":"mcp:cindy_orca:call_tool",',
@@ -96,13 +97,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-type LifecycleCall = { name: 'create_worker'; args: Record<string, unknown> } | { name: 'end_team' };
+type LifecycleCall =
+  | { name: 'create_worker'; args: Record<string, unknown> }
+  | { name: 'create_workers' }
+  | { name: 'end_team' };
 
 function unwrapLifecycleCall(envelope: unknown): LifecycleCall | null {
   if (!isPlainObject(envelope)) return null;
   if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return null;
   if (envelope.name === 'end_team' && (envelope.args === undefined || isPlainObject(envelope.args))) {
     return { name: 'end_team' };
+  }
+  if (envelope.name === 'create_workers' && isPlainObject(envelope.args)) {
+    return { name: 'create_workers' };
   }
   return envelope.name === 'create_worker' && isPlainObject(envelope.args)
     ? { name: 'create_worker', args: envelope.args } : null;
@@ -112,6 +119,9 @@ function extractLifecycleCall(toolName: unknown, input: unknown): LifecycleCall 
   if (toolName === 'mcp__cindy_orca__create_worker' && isPlainObject(input)) {
     return { name: 'create_worker', args: input };
   }
+  if (toolName === 'mcp__cindy_orca__create_workers' && isPlainObject(input)) {
+    return { name: 'create_workers' };
+  }
   if (toolName === 'mcp__cindy_orca__end_team' && isPlainObject(input)) return { name: 'end_team' };
   if (toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool') {
     return unwrapLifecycleCall(input);
@@ -119,6 +129,15 @@ function extractLifecycleCall(toolName: unknown, input: unknown): LifecycleCall 
   if (toolName === 'mcp:cindy_orca') {
     if (!isPlainObject(input)) return null;
     if ('serverName' in input && input.serverName !== 'cindy_orca') return null;
+    if (input.toolName === 'create_workers' && isPlainObject(input.toolParams)) {
+      return { name: 'create_workers' };
+    }
+    if (input.toolName === 'create_worker' && isPlainObject(input.toolParams)) {
+      return { name: 'create_worker', args: input.toolParams };
+    }
+    if (input.toolName === 'end_team' && (input.toolParams === undefined || isPlainObject(input.toolParams))) {
+      return { name: 'end_team' };
+    }
     if (input.toolName !== undefined && input.toolName !== 'call_tool') return null;
     return unwrapLifecycleCall(input.toolParams);
   }
@@ -150,7 +169,7 @@ async function readTeamEvidence(
 ): Promise<AutoReviewRequest['verifiedOrcaTeam']> {
   const { owner, clientId, turnGeneration, permissionGeneration, planGeneration } = input;
   const scope = [owner.clientEpoch, clientId, turnGeneration, permissionGeneration, planGeneration];
-  if (call.name === 'create_worker') {
+  if (call.name === 'create_worker' || call.name === 'create_workers') {
     const team = await owner.client.queryOne<{ id: string }>(
       "SELECT id FROM orca_teams WHERE lead_session_id=? AND status='active'", [leadId]);
     return team && { active: true, revision: JSON.stringify([...scope, team.id]) };
@@ -164,6 +183,7 @@ async function readTeamEvidence(
   return {
     active: true,
     workerCount: rows.filter(row => row.workerId !== null).length,
+    runningWorkerCount: rows.filter(row => row.status === 'running').length,
     doneWorkerCount: rows.filter(row => row.status === 'done').length,
     revision: JSON.stringify([...scope, rows]),
   };

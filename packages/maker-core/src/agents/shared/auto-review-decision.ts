@@ -300,6 +300,7 @@ export interface AutoReviewRequest {
   verifiedOrcaTeam?: {
     active: true;
     workerCount?: number;
+    runningWorkerCount?: number;
     doneWorkerCount?: number;
     revision: string;
   };
