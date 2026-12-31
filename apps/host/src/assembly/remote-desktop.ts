@@ -94,14 +94,14 @@ export function assembleHostRemoteDesktop(sources: HostRemoteDesktopSources) {
     service: getActiveRemoteDaemonBridge,
     serviceOwnsConnection: async () => await discoverRemoteDaemon(rootDir) !== null,
     startStandby: startDesktopStandby,
-    turn: client => createDesktopTurnProvisionerCore(profileDir, {
+    turn: (client, closing) => createDesktopTurnProvisionerCore(profileDir, {
       client,
       account: () => {
         const { leaving } = sources;
         return leaving && { token: leaving.token, subject: leaving.userId, deviceId: leaving.deviceId };
       },
       apiBase: () => endpoints().deviceLinkApiBaseUrl ?? '',
-      request: (route, options) => sources.request(route, options),
+      request: (route, options) => sources.request(route, { ...options, signal: closing }),
       fetch: (...args) => sources.fetch(...args),
     }),
     async loadIce(peer) {

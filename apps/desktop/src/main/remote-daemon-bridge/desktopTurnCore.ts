@@ -121,5 +121,5 @@ export function createDesktopTurnProvisionerCore(profile: string, ports: Desktop
       }
     });
   }
-  return { provision, revoke };
+  return { provision, revoke, settled: () => queue };
 }

@@ -53,6 +53,7 @@ export function startDesktopStandby(options: {
   };
   let stopped = false;
   let savingStop = false;
+  let saving = Promise.resolve();
   let revision = 0;
   let queue = Promise.resolve();
   let lastRefresh = 0;
@@ -76,7 +77,7 @@ export function startDesktopStandby(options: {
     if (stopped) return;
     if (!savingStop && options.disableDesktop && fs.existsSync(stopRequestPath(rootDir))) {
       savingStop = true;
-      void consumeDesktopStop(options.profile, options.disableDesktop)
+      saving = consumeDesktopStop(options.profile, options.disableDesktop)
         .catch(() => log.warn('could not save desktop stop request'))
         .finally(() => { savingStop = false; });
     }
@@ -127,7 +128,7 @@ export function startDesktopStandby(options: {
             log.warn('macOS remote desktop standby state', state)),
           authorized,
         } : undefined,
-        authorized, getSettings: options.settings, loadDesktopVideoIce: options.loadIce,
+        authorized, stopped: () => stopped, getSettings: options.settings, loadDesktopVideoIce: options.loadIce,
         onRemoteDesktopChanged: options.onActivity,
         onInvoke: async () => { throw new Error('DESKTOP_ONLY'); },
       })) return;
@@ -184,5 +185,5 @@ export function startDesktopStandby(options: {
     stopped = true;
     clearInterval(timer);
     off();
-  }, { settled: () => queue });
+  }, { settled: async () => { await Promise.all([queue, saving]); } });
 }

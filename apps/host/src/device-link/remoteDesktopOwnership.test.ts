@@ -109,7 +109,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
     await server.start();
     const manager = edge;
     if (knowsHost) await watchHostPresence({
-      ownsRelay: createHostPresence(profile), yieldNetwork: yielding => { manager.yieldNetwork(yielding); checks++; },
+      ownsRelay: createHostPresence(profile, { timeout: () => busy ? AbortSignal.abort() : AbortSignal.timeout(1_500) }), yieldNetwork: yielding => { manager.yieldNetwork(yielding); checks++; },
       every: check => { checkHost = check; return () => {}; },
     });
     await edge.startFromEnvOrStore();
@@ -121,13 +121,15 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
   }
 
   let held: string | null = null;
+  let busy = false;
+  let accepted = true;
   let bridge: RemoteDaemonBridgeClient | null = null;
   let desktop: HostRemoteDesktop | null = null;
   let link: ReturnType<typeof createHostDeviceLink> | null = null;
   let joinService: () => Promise<void> = async () => {};
   async function openHost(): Promise<void> {
     health = http.createServer((_request, response) =>
-      response.end(JSON.stringify({ service: 'cindy-host', ...(link ? { relay: true } : {}) })));
+      response.end(JSON.stringify({ service: 'cindy-host', ...(link?.ownsRelayConnection() ? { relay: true } : {}) })));
     health.listen(0, '127.0.0.1');
     await once(health, 'listening');
     fs.writeFileSync(endpointFile, JSON.stringify({
@@ -154,13 +156,13 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
         };
         return Object.assign(() => { bridge?.disconnect(); bridge = null; }, { settled: async () => {} });
       },
-      turn: () => ({ provision: async config => config, revoke: async () => {} }),
+      turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
       loadIce: async () => ({ kind: 'stun' }), activityChanged() {}, permissionsNeeded() {},
     });
     link = createHostDeviceLink({
       ...idlePorts,
       profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', remoteDesktop: desktop, agentNet,
-      getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
+      getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => accepted,
       invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {}, profileHold: () => held,
       createWebSocket: (address, headers) => new WebSocket(address, { headers: { ...headers, 'x-test-from': 'host' } }),
     });
@@ -172,7 +174,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
     await signIn();
   }
   async function stopHost(): Promise<void> {
-    desktop?.close();
+    await desktop?.close();
     await link?.stop();
     fs.rmSync(endpointFile, { force: true });
     health?.closeAllConnections();
@@ -207,6 +209,8 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
     },
     get kicked() { return kicked; },
     set held(reason: string | null) { held = reason; },
+    set busy(value: boolean) { busy = value; },
+    set accepted(value: boolean) { accepted = value; },
     get hostStatus() { return link?.state().status; },
     get serviceOnline() { return edge?.edge != null; },
     save(patch: Partial<typeof settings>) {
@@ -230,10 +234,17 @@ test('Host keeps its connection while the service, Host itself and the gap betwe
   assert.deepEqual(c.connections, ['service']);
 
   await c.startHost();
-  await until('the service leaves the network', () => !c.serviceOnline);
+  await c.settle();
   assert.equal(c.hostStatus, 'stopped');
+  assert.equal((await c.see()).enabled, true, 'the service keeps answering while Host waits for it');
+  c.busy = true;
+  await c.settle();
+  assert.equal((await c.see()).enabled, true, 'a Host too busy to answer has not taken the connection yet');
+  c.busy = false;
   await c.joinService();
   await until('Host is online', () => c.hostStatus === 'online');
+  await c.settle();
+  assert.equal(c.serviceOnline, false);
   assert.deepEqual(c.connections, ['service', 'host']);
   assert.deepEqual(await c.see(), { ok: true, enabled: true, error: undefined });
 
@@ -251,7 +262,7 @@ test('Host keeps its connection while the service, Host itself and the gap betwe
   await until('the restarted Host is online', () => c.hostStatus === 'online');
   assert.equal(c.serviceOnline, false);
   assert.equal((await c.see()).enabled, true);
-  assert.deepEqual(c.connections, ['service', 'host', 'host']);
+  assert.equal(c.connections.at(-1), 'host');
   assert.equal(c.kicked, 0);
 });
 
@@ -269,8 +280,12 @@ test('a Host that cannot sign in leaves the computer reachable through the servi
   await until('the restarted service is online', () => c.connections.length === 2);
   assert.equal((await c.see()).enabled, true);
 
+  c.accepted = false;
   await c.signIn();
-  await until('the service leaves the network', () => !c.serviceOnline);
+  await c.settle();
+  assert.equal(c.serviceOnline, true, 'an account that was not accepted does not take the connection');
+  assert.equal((await c.see()).enabled, true);
+  c.accepted = true;
   await c.joinService();
   await until('Host is online', () => c.hostStatus === 'online');
   assert.equal((await c.see()).enabled, true);
@@ -336,7 +351,7 @@ test('updating Cindy keeps the computer reachable throughout, and turning it off
   assert.equal((await c.see()).enabled, true);
 
   await c.startHost();
-  await until('the service leaves the network', () => !c.serviceOnline);
+  assert.equal((await c.see()).enabled, true);
   await c.joinService();
   await until('the updated Host is online', () => c.hostStatus === 'online');
   await c.stopService();
@@ -387,6 +402,7 @@ test('the service gets a renewed identity without the account token, and nothing
   }));
   const { root, bootstrap } = createPrivateNetwork('Test network', generateIdentity('test-root'));
   let signedIn = true;
+  let claimed = false;
   let lifetimeMs = 60 * 60_000;
   let bound!: HostRemoteDesktopLink;
   const agentNet = agentNetPorts(async (_base, body) => ({
@@ -401,7 +417,7 @@ test('the service gets a renewed identity without the account token, and nothing
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
     createWebSocket: () => assert.fail('unexpected connection'),
     remoteDesktop: {
-      bind: link => { bound = link; }, mayConnect: () => false, request: async () => assert.fail(), settingsChanged() {},
+      bind: link => { bound = link; }, mayConnect: () => false, claimsConnection: () => claimed, request: async () => assert.fail(), settingsChanged() {},
       signalingLost() {}, stop: async () => {},
     },
     agentNet,
@@ -412,6 +428,9 @@ test('the service gets a renewed identity without the account token, and nothing
     configureHostOwner({ userDataDir: profile, ownerId: null });
     fs.rmSync(profile, { recursive: true, force: true });
   });
+  assert.equal(host.ownsRelayConnection(), false);
+  claimed = true;
+  assert.equal(host.ownsRelayConnection(), true);
   assert.equal(await bound.edgeConfig(), null);
   await createAgentNetNode({ ...agentNet, enabled: () => true, current: () => true }).member();
   lifetimeMs = 7 * 24 * 60 * 60_000;
@@ -422,4 +441,5 @@ test('the service gets a renewed identity without the account token, and nothing
   assert.equal('fallbackWsUrl' in renewed, false);
   signedIn = false;
   assert.equal(await bound.edgeConfig(), null);
+  assert.equal(host.ownsRelayConnection(), false);
 });

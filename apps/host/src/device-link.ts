@@ -385,7 +385,7 @@ const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
   deviceShare?: { services: DeviceShareServices; endpointDir: string };
   unattended?: boolean;
-  remoteDesktop?: Pick<HostRemoteDesktop, 'bind' | 'mayConnect' | 'request' | 'settingsChanged' | 'signalingLost' | 'stop'>;
+  remoteDesktop?: Pick<HostRemoteDesktop, 'bind' | 'claimsConnection' | 'mayConnect' | 'request' | 'settingsChanged' | 'signalingLost' | 'stop'>;
   sharePeerPush?: () => SharePeerPushSource | null | undefined;
   providerDirectory?: {
     services: ProviderDirectoryServices;
@@ -4639,6 +4639,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       controllers: dispatch.getActiveControllers(),
       ...(agentNet ? { agentNet: { enabled: settings.readDeviceLinkSettings().agentNetEnabled === true, active: agentNet.active(),
         ...(agentNet.active() && compatibilityIssue ? { compatibilityIssue } : {}) } } : {}) }),
+    ownsRelayConnection: () => deps.canRegister()
+      && (delegatedToDaemon || client.getStatus() !== 'stopped' || deps.remoteDesktop?.claimsConnection() === true),
     dispatchDaemonBusinessInvoke: (src: string, channel: string, args: unknown[]) => {
       deps.maintenance?.assertAccepting();
       return deviceFiles.admit(src, channel, () => dispatch.dispatchDaemonBusinessInvoke(src, channel, args));

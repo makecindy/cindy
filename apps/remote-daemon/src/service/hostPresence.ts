@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const HOST_PRESENCE_NOTES = Object.freeze([
-  'Cindy Host and this service sign in to the relay as the same device, and the relay keeps only the newest connection. Host owns that connection once it is signed in and says so, and this service then answers through the local bridge. A Host that could not sign in or start leaves the connection to this service, so the computer stays reachable.',
-  'A crash leaves the endpoint file behind, so the recorded process must exist and answer as Cindy Host. A process that exists but answers too slowly counts as owning the connection.',
+  'Cindy Host and this service sign in to the relay as the same device, and the relay keeps only the newest connection. Host says so when it takes that connection, and this service then answers through the local bridge. A Host that is still waiting, could not sign in or did not start leaves the connection to this service, so the computer stays reachable.',
+  'A crash leaves the endpoint file behind, so the recorded process must exist and answer as Cindy Host. A Host that owned the connection at its last answer and now answers too slowly still counts as owning it.',
 ]);
 
 const ENDPOINT_FILE = 'host-endpoint.json';
@@ -63,7 +63,7 @@ export function createHostPresence(profile: string, options: HostPresenceOptions
       }
     } catch {
       if (!signal.aborted) verified = undefined;
-      return signal.aborted;
+      return verified?.key === key;
     }
     verified = { key, at: now() };
     return true;

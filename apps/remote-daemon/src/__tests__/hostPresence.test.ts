@@ -29,7 +29,7 @@ it('leaves the connection to Host only when the recorded process exists, answers
   expect(await running({ ...alive, fetchImpl: answers('cindy-host', false) })).toBe(false);
   expect(await running({ ...alive, fetchImpl: async () => { throw new TypeError('ECONNREFUSED'); } })).toBe(false);
   const busy = { ...alive, timeout: () => AbortSignal.abort(), fetchImpl: async () => { throw new DOMException('', 'AbortError'); } };
-  expect(await running(busy)).toBe(true);
+  expect(await running(busy)).toBe(false);
   const elsewhere = answers('cindy-host');
   await publish({ ...host, baseUrl: 'http://192.0.2.10:39999' });
   expect(await running({ ...alive, fetchImpl: elsewhere })).toBe(false);
@@ -50,6 +50,32 @@ it('asks Host again after a while, and at once when another process takes over',
   now = 30_000;
   await running();
   expect(fetchImpl).toHaveBeenCalledTimes(3);
+});
+
+it('trusts a Host that is too busy to answer only when it owned the connection before', async () => {
+  let now = 0;
+  let busy = false;
+  let relay = true;
+  const ownsRelay = createHostPresence(profile, {
+    now: () => now, processExists: () => true,
+    timeout: () => busy ? AbortSignal.abort() : new AbortController().signal,
+    fetchImpl: async () => { if (busy) throw new DOMException('', 'AbortError'); return answers('cindy-host', relay)(); },
+  });
+  const ask = (patch: { busy?: boolean; relay?: boolean }) => {
+    now += 30_000;
+    busy = patch.busy ?? false;
+    relay = patch.relay ?? relay;
+    return ownsRelay();
+  };
+  await publish(host);
+  expect(await ask({ busy: true })).toBe(false);
+  expect(await ask({ relay: true })).toBe(true);
+  expect(await ask({ busy: true })).toBe(true);
+  expect(await ask({ relay: false })).toBe(false);
+  expect(await ask({ busy: true })).toBe(false);
+  expect(await ask({ relay: true })).toBe(true);
+  await publish({ ...host, pid: 4343 });
+  expect(await ask({ busy: true })).toBe(false);
 });
 
 it('notices at the next check that a Host which could not sign in at first has taken the connection', async () => {

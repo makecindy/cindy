@@ -5212,7 +5212,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
 });
 
 const serverDeps = {
-  migrationProgress, ownsRelayConnection: () => deviceLink !== null, isStartupSettled: () => startupSettled, isStartupRetrying: () => startupRetry.isRunning(),
+  migrationProgress, ownsRelayConnection: () => deviceLink?.ownsRelayConnection() === true, isStartupSettled: () => startupSettled, isStartupRetrying: () => startupRetry.isRunning(),
   bots: createBotProfilesWebReads({ botDirectory, owner: getActiveDataOwnerPushStamp }),
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
@@ -7697,6 +7697,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   }
   console.log(`cindy-host listening on ${baseUrl}`);
   process.stdout.write(`cindy-host listening on ${baseUrl}\n`);
+  let signInLost = false;
   const openSavedAccount = async () => {
     await new Promise<void>(resolve => setImmediate(resolve));
     await proxyWarmup;
@@ -7725,6 +7726,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     });
     if (shuttingDown) return;
     if (resolved.mode === 'signed-out') {
+      signInLost = true;
       runtime.state = 'uninitialized';
       runtime.unavailable = null;
       warnIfNoAgentBinaries(await (harnessBinaries.readStatus?.() ?? harnessBinaries.status()));
@@ -7769,6 +7771,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     runtime.state = blocked ? 'blocked' : 'error';
     runtime.detail = error instanceof Error ? error.message : String(error);
     const classified = classifyHostStartFailureDetail(error);
+    signInLost = !blocked && classified === null;
     runtime.unavailable = classified?.reason ?? null;
     runtime.unavailableMultipleAccounts = classified?.hasMultipleAccounts === true;
     console.error('cindy-host initialization failed:', runtime.detail);
@@ -7780,10 +7783,10 @@ server.listen(PORT, '127.0.0.1', async () => {
     }
   };
   startSavedAccount = () => {
-    startupSettled = false;
+    startupSettled = signInLost = false;
     startup = openSavedAccount().catch(reportFailedStart).finally(() => {
       startupSettled = true;
-      void hostRemoteDesktop?.start();
+      void (signInLost && !isHostProfileHeldSync() ? hostRemoteDesktop?.revoke() : hostRemoteDesktop?.start());
       migrationProgress.finish();
     });
     return startup;
@@ -7816,7 +7819,8 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
   startupRetry.stop();
-  hostRemoteDesktop?.close();
+  const remoteDesktopClosed = hostRemoteDesktop?.close();
+  remoteDesktopClosed?.catch(() => {});
   hostGuestAdoption.dispose();
   hostCompanyTokenReporting.dispose();
   cloudGuestCommands.stop();
@@ -7839,7 +7843,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       } else if ((await retireRemoteDaemon('user'))?.status === 'failed') {
         errors.push(new Error('Remote daemon revocation failed'));
       }
-      const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose(), builtinDocsProvider?.close()]);
+      const settled = await Promise.allSettled([startup, remoteDesktopClosed, authRefreshFlight, hostReviewPdf.dispose(), builtinDocsProvider?.close()]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },
     dispose: async () => {

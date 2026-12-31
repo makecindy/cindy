@@ -203,6 +203,7 @@ interface DesktopBridgeOptions {
   desktopStandby?: boolean;
   serviceName?: string;
   authorized?: () => boolean;
+  stopped?: () => boolean;
   rootDir?: string;
   capabilities?: string[];
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
@@ -243,7 +244,7 @@ async function connectDesktopBridge(
   rootDir: string,
   restartingClient?: RemoteDaemonBridgeClient,
 ): Promise<RemoteDaemonBridgeClient | null> {
-  if (restartingClient && activeClient !== restartingClient) return null;
+  if (options.stopped?.() || (restartingClient && activeClient !== restartingClient)) return null;
   const loadIce = options.loadDesktopVideoIce;
   const client = new RemoteDaemonBridgeClient({
     rootDir,
@@ -319,6 +320,10 @@ async function connectDesktopBridge(
     lastSentSettings = fingerprint;
   };
   const info = await client.connect();
+  if (options.stopped?.()) {
+    client.disconnect();
+    return null;
+  }
   if (options.authorized && !options.authorized()) {
     await client.revokeEdgeAndWait('disabled').finally(() => client.disconnect());
     return null;

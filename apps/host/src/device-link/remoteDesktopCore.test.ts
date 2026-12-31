@@ -25,6 +25,10 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
   let standby!: Parameters<HostRemoteDesktopPorts['startStandby']>[0];
   let notify = () => {};
   let refused = false;
+  let writing: Promise<unknown> = Promise.resolve();
+  let granting: Promise<unknown> = Promise.resolve();
+  let edge: HostRemoteDesktopLink['edgeConfig'] = async () => null;
+  let closing!: AbortSignal;
   let turnOff = async () => { settings.remoteDesktopEnabled = false; };
   const ports: HostRemoteDesktopPorts = {
     profile: '/profile', installDir: '/app', serviceName: 'cindy',
@@ -35,9 +39,12 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
     startStandby(value) {
       standby = value;
       value.onChange(() => { calls.reconcile++; notify(); });
-      return Object.assign(() => {}, { settled: async () => {} });
+      return Object.assign(() => {}, { settled: async () => { await writing; } });
     },
-    turn: () => ({ provision: async config => config, revoke: async () => { calls.turnRevoked++; } }),
+    turn: (_client, signal) => {
+      closing = signal;
+      return { provision: async config => config, revoke: async () => { calls.turnRevoked++; }, settled: async () => { await granting; } };
+    },
     loadIce: async () => ({ kind: 'stun' }),
     activityChanged: () => { calls.notices++; },
     permissionsNeeded: () => { calls.permissions++; },
@@ -45,7 +52,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
   const link: HostRemoteDesktopLink = {
     settings: () => settings,
     identityRefused: () => refused,
-    edgeConfig: async () => null,
+    edgeConfig: () => edge(),
     agentNetClient: () => null,
     turnOff: () => turnOff(),
     connect: () => { calls.connect++; },
@@ -65,6 +72,10 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
     detach() { service = null; standby.onActivity(); },
     set account(value: HostRemoteDesktopAccount | null | undefined) { account = value; },
     set refused(value: boolean) { refused = value; },
+    set writing(value: Promise<unknown>) { writing = value; },
+    set granting(value: Promise<unknown>) { granting = value; },
+    set edge(value: HostRemoteDesktopLink['edgeConfig']) { edge = value; },
+    get closing() { return closing; },
     set turnOff(value: () => Promise<void>) { turnOff = value; },
     onChange(value: () => void) { notify = value; },
   };
@@ -88,7 +99,11 @@ test('Host does not wait for ever, and does not wait at all when no service can 
   const stuck = setup(t);
   stuck.desktop.bind(stuck.link);
   await flush();
-  t.mock.timers.tick(7_999);
+  t.mock.timers.tick(5_499);
+  assert.equal(stuck.desktop.claimsConnection(), false);
+  t.mock.timers.tick(1);
+  assert.equal(stuck.desktop.claimsConnection(), true, 'the service gets two and a half seconds to leave');
+  t.mock.timers.tick(2_499);
   assert.equal(stuck.desktop.mayConnect(), false);
   t.mock.timers.tick(1);
   assert.equal(stuck.calls.connect, 1);
@@ -163,7 +178,7 @@ test('a sign-out does not wait more than five seconds for the service', async t 
     profile: '/profile', installDir: '/app', serviceName: 'cindy', account: () => null, savedSettings: () => f.settings,
     service: () => null, serviceOwnsConnection: async () => false,
     startStandby: () => Object.assign(() => {}, { settled: () => hang.promise }),
-    turn: () => ({ provision: async config => config, revoke: async () => {} }),
+    turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
     loadIce: async () => ({ kind: 'stun' }), activityChanged() {}, permissionsNeeded() {},
   });
   let done = false;
@@ -172,7 +187,8 @@ test('a sign-out does not wait more than five seconds for the service', async t 
   assert.equal(done, false);
   t.mock.timers.tick(5_000);
   await revoked;
-  stuck.close();
+  hang.resolve();
+  await stuck.close();
 });
 
 test('other devices see and control this computer through the service', async t => {
@@ -232,7 +248,7 @@ test('losing access ends the session that is running', async t => {
   assert.deepEqual(f.calls.stopped, ['a', 'b']);
   assert.equal(f.calls.reconcile, before, 'a removed device is refused again every two seconds without another refresh');
   assert.deepEqual(f.desktop.state().active?.leases, ['a', 'b']);
-  f.desktop.close();
+  await f.desktop.close();
   await f.desktop.stop(undefined, undefined, 'disabled');
   assert.deepEqual(f.calls.stopped, ['a', 'b'], 'closing Host leaves the running session to the service');
 });
@@ -277,4 +293,54 @@ test('a stop chosen in the service menu is saved, or handed to the window that o
   await f.standby().disableDesktop!();
   assert.equal(f.desktop.state().stopRequested, false);
   assert.equal(f.settings.remoteDesktopEnabled, false);
+});
+
+test('closing Host waits until a stop request and a relay permission are written', async t => {
+  const f = setup(t);
+  f.desktop.bind(f.link);
+  await flush();
+  const settingsWritten = Promise.withResolvers<void>();
+  const permissionWritten = Promise.withResolvers<void>();
+  f.writing = settingsWritten.promise;
+  f.granting = permissionWritten.promise;
+  let closed = false;
+  const closing = f.desktop.close().then(() => { closed = true; });
+  await flush();
+  assert.equal(closed, false);
+  settingsWritten.resolve();
+  await flush();
+  assert.equal(closed, false);
+  permissionWritten.resolve();
+  await closing;
+  assert.equal(closed, true);
+});
+
+test('a write that does not finish within fifteen seconds makes closing fail', async t => {
+  const f = setup(t);
+  f.desktop.bind(f.link);
+  await flush();
+  const stuck = Promise.withResolvers<void>();
+  f.writing = stuck.promise;
+  let failure: unknown;
+  const closing = f.desktop.close().catch(error => { failure = error; });
+  await flush();
+  t.mock.timers.tick(14_999);
+  await flush();
+  assert.equal(failure, undefined);
+  t.mock.timers.tick(1);
+  await closing;
+  assert.match(String(failure), /REMOTE_DESKTOP_CLOSE_TIMED_OUT/);
+  stuck.resolve();
+});
+
+test('closing Host does not wait for a server that does not answer', async t => {
+  const f = setup(t);
+  f.desktop.bind(f.link);
+  await flush();
+  f.edge = () => new Promise(() => {});
+  f.writing = f.standby().config();
+  assert.equal(f.closing.aborted, false);
+  await f.desktop.close();
+  assert.equal(f.closing.aborted, true);
+  assert.equal(await f.standby().config(), null);
 });

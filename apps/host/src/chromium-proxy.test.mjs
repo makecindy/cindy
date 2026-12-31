@@ -12,6 +12,8 @@ import ts from 'typescript';
 import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.ts';
 import { createHostServer } from './server.mjs';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
+import { HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
+import { classifyHostStartFailureDetail } from './start-failure.ts';
 
 import {
   ANSWER_WAIT_MS, ChromiumProxyUnavailableError, FIRST_BACKOFF_MS, PING_TIMEOUT_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, WARMUP_WAIT_MS, createChromiumProxyHelper, helperEnv, helperUrl,
@@ -323,6 +325,7 @@ function launchServe(t, {
   resolveAccountUser,
   warn,
   warmHostSystemCaInBackground = () => Promise.resolve(false),
+  ...more
 }) {
   const server = createHostServer({ token: 'fixture-token' });
   const listen = server.listen.bind(server);
@@ -357,7 +360,7 @@ function launchServe(t, {
     startHostSystemProxySettings, useHostManualProxySettings, resolveAccountUser,
     warmHostSystemCaInBackground,
     unattended: undefined, hostRemoteDesktop: undefined, stop() {},
-    disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
+    disposeOwnerRuntime() {}, commitVolatileAppSession() {}, isHostProfileHeldSync: () => false, ...more,
   };
   const body = ts.transpileModule(`return async () => {
     let startup, removeEndpoint;
@@ -467,6 +470,28 @@ test('serve answers health and continues startup when system CA warmup rejects',
   await startup();
   assert.equal(loginReached, true);
   assert.deepEqual(warnings, [['[host] system CA warmup failed:', 'TypeError']]);
+});
+
+test('remote desktop loses its permission when the sign-in is known to be gone, and keeps it when that is not known', async t => {
+  const start = async (resolveAccountUser, isHostProfileHeldSync = () => false) => {
+    const calls = [];
+    const { listening } = launchServe(t, {
+      startHostSystemProxySettings: async () => undefined, resolveAccountUser, warn() {}, isHostProfileHeldSync,
+      hostRemoteDesktop: { start: async () => { calls.push('start'); }, revoke: async () => { calls.push('revoke'); } },
+      retireRemoteDaemon: async () => undefined, startupRetry: { isRunning: () => false },
+      retryStartWhenReachable() {}, classifyHostStartFailureDetail,
+    });
+    const startup = await listening;
+    await settle();
+    await startup();
+    return calls;
+  };
+  const ended = async () => { throw new HostSessionMissingError(); };
+  assert.deepEqual(await start(async () => null), ['revoke']);
+  assert.deepEqual(await start(ended), ['revoke']);
+  assert.deepEqual(await start(async () => { throw new HostRefreshDeferredError('offline', { networkFailure: true }); }), ['start']);
+  assert.deepEqual(await start(async () => { throw new Error('unexpected'); }), ['start']);
+  assert.deepEqual(await start(ended, () => true), ['start'], 'a desktop that holds the profile looks after its own permission');
 });
 
 test('startup continues at the warmup deadline with the first route unknown', async t => {
