@@ -302,7 +302,7 @@ export async function prepareSubscriptionAccountFailover(
     const current = readTaskPoolAccount(sessionId, latest);
     return current?.accountId === bound.accountId && current.providerId === bound.providerId && !deps.isRunning(sessionId);
   };
-  const reservePercent = bound.provider === 'anthropic' && bound.model
+  const reservePercent = bound.model
     ? await readModelGroupReserveForDispatch(sessionId, bound.providerId, bound.model) ?? 0 : 0;
   assertOwner();
   if (!reason && reservePercent > 0) {
@@ -330,7 +330,8 @@ export async function prepareSubscriptionAccountFailover(
   let lease: import('./runtime.js').SubscriptionAccountLease | null;
   try {
     lease = await acquireSubscriptionAccount(bound.providerId, bound.model, [], false, {
-      includeApiKeys: true, agent, exclude: new Set([bound.accountId]), planQuotaOnly: reason === 'plan-exhausted',
+      includeApiKeys: true, agent, exclude: new Set([bound.accountId]),
+      planQuotaOnly: reason === 'plan-exhausted' || (bound.provider === 'openai' && (reason === 'belowReserve' || reason === 'quotaUnreadable')),
       ...(reservePercent > 0 ? { reservePercent } : {}),
     });
   } catch {

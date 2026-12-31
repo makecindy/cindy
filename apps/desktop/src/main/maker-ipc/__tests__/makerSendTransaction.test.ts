@@ -1,3 +1,4 @@
+import { DEVICE_INPUT_ORIGIN as REVIEW_DEVICE_INPUT_ORIGIN } from '../mobileClientPromptNote.js';
 import { DeviceLinkError } from '@cindy/device-link';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
 import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
@@ -3998,6 +3999,101 @@ describe('maker SEND transaction', () => {
 
     expect(vi.mocked(session.send).mock.calls[0]?.[1]?.[MAIN_OWNED_SEND_CONTEXT])
       .toBeUndefined();
+  });
+
+  it('independent review forwards the actual local renderer Codex follow-up', async () => {
+    const { deps, session } = createDeps();
+    session.agentKind = 'codex';
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Use only the text summary.' }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: {
+          clientId: 'local-renderer',
+          content: JSON.stringify({ text: 'Use only the text summary.', images: [], files: [], slashCommandRanges: [] }),
+        },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'local-renderer', false, 'follow-up', true);
+  });
+
+  it.each(['unknown', 'local'] as const)('independent review does not treat a plugin queued input as owner follow-up (%s)', async origin => {
+    const { deps, session } = createDeps();
+    session.agentKind = 'codex';
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Synthetic plugin input.' }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: origin,
+        persistUserMessage: { clientId: 'plugin-queue', content: 'Synthetic plugin input.', sourcePlugin: { pluginId: 'fixture-plugin' } },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'plugin-queue', false);
+  });
+
+  it('passes the short Codex follow-up evidence only for a new local text message', async () => {
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    const transaction = createMakerSendTransaction(deps);
+    const text = { type: 'user' as const, content: 'Continue' };
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      persistUserMessage: { clientId: 'plain', content: 'Continue' },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'plain', false);
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+      persistUserMessage: { clientId: 'with-file', content: JSON.stringify({ text: 'Continue', files: [{ name: 'fixture.mp3' }] }) },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'with-file', false, 'follow-up');
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+      persistUserMessage: {
+        clientId: 'command-range',
+        content: JSON.stringify({ text: 'Continue', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }),
+      },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'command-range', false, 'follow-up');
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'remote',
+      persistUserMessage: { clientId: 'remote', content: 'Continue' },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'remote', false);
+  });
+
+  it.each(['{"answer":"continue"}', '[1,2,3]', '{"text":"continue","lang":"en"}', '{"text":""}'])('treats JSON-looking local text %s as a short Codex follow-up', async content => {
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: {
+          clientId: 'json-text',
+          content: JSON.stringify({ text: content, images: [], files: [], slashCommandRanges: [] }),
+        },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'json-text', false, 'follow-up', true);
+  });
+
+  it('treats pasted clipboard JSON text as a short Codex follow-up', async () => {
+    const text = JSON.stringify({ notes: Array.from({ length: 24 }, (_, index) => index) }, null, 2);
+    const content = JSON.stringify({
+      text, images: [], files: [],
+      pastedTextRanges: [{ start: 0, end: text.length, display: 'Pasted text (26 lines)' }],
+    });
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: text }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: { clientId: 'pasted-json', content },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'pasted-json', false, 'follow-up', true);
   });
 
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {

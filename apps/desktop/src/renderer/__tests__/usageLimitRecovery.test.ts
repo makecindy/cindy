@@ -82,6 +82,27 @@ describe('usage limit recovery detection', () => {
     ).toBe(new Date(2026, 0, 27, 15, 5).getTime());
   });
 
+  it.each([
+    ['2026-01-24T23:59:59.000Z', '2026-01-25T00:00:00.000Z'],
+    ['2026-01-25T00:00:00.000Z', '2026-01-25T00:00:00.000Z'],
+    ['2026-01-25T00:00:59.999Z', '2026-01-25T00:00:59.999Z'],
+    ['2026-01-25T00:01:00.000Z', '2026-01-26T00:00:00.000Z'],
+  ])('rolls an undated midnight reset forward only after its minute ends at %s', (now, expected) => {
+    const error = { message: 'Usage limit reached. Try again at 12:00 AM (UTC).' };
+    expect(extractUsageLimitRecoveryHint(error, Date.parse(now), { localTimeZoneTrusted: false })?.resetAtMs)
+      .toBe(Date.parse(expected));
+  });
+
+  it('keeps dates, structured resets and zone trust ahead of an undated current minute', () => {
+    const now = new Date(2026, 0, 24, 19, 50, 15).getTime();
+    const error = { codexErrorInfo: 'usageLimitExceeded', message: 'Try again at 7:50 PM.' };
+    expect(extractUsageLimitRecoveryHint(error, now)?.resetAtMs).toBe(now);
+    expect(extractUsageLimitRecoveryHint(error, now, { localTimeZoneTrusted: false })?.resetAtMs).toBeNull();
+    expect(extractUsageLimitRecoveryHint({ ...error, usageResetAt: now + 90_000 }, now)?.resetAtMs).toBe(now + 90_000);
+    expect(extractUsageLimitRecoveryHint({ ...error, message: 'Try again at Jan 24, 2026 7:50 PM.' }, now)?.resetAtMs)
+      .toBeNull();
+  });
+
   it.each(['1st', '2nd', '3rd', '11th', '22nd', '23rd', '27th'])('parses Codex reset dates with ordinal days (%s)', day => {
     const error = { codexErrorInfo: 'usageLimitExceeded', message: `Try again at Feb ${day}, 2026 3:05 PM.` };
     expect(extractUsageLimitRecoveryHint(error, NOW)?.resetAtMs).toBe(new Date(2026, 1, parseInt(day, 10), 15, 5).getTime());

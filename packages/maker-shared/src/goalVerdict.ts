@@ -1,5 +1,7 @@
 const FENCE_OPEN_SUFFIX = /```(?:json|jsonc)?$/i;
 const STRICT_GOAL_VERDICT_KEY = /(?:^|[^\\])(?:"goal_status"\s*:\s*"(?:complete|continue|blocked|waiting)"|"goal_setup"\s*:\s*true\b)/;
+const GOAL_STATUS_FIELDS = new Set(['goal_status', 'reason', 'refined_objective', 'note']);
+const GOAL_SETUP_FIELDS = new Set(['goal_setup', 'ready', 'objective', 'maxTurns', 'budgetTokens', 'noProgressLimit', 'note']);
 
 function hasGoalVerdictKey(inner: string): boolean {
   const lower = inner.toLowerCase();
@@ -40,5 +42,15 @@ export function stripGoalVerdictBlock(content: string): string {
 }
 
 export function stripStrictGoalVerdictBlock(content: string): string {
-  return stripGoalVerdictBlockWith(content, (inner) => STRICT_GOAL_VERDICT_KEY.test(inner));
+  return stripGoalVerdictBlockWith(content, (inner) => {
+    if (!STRICT_GOAL_VERDICT_KEY.test(inner)) return false;
+    let fields: Record<string, unknown>;
+    try {
+      fields = JSON.parse(`{${inner}}`);
+    } catch {
+      return true;
+    }
+    const allowedFields = fields.goal_setup === true ? GOAL_SETUP_FIELDS : GOAL_STATUS_FIELDS;
+    return Object.keys(fields).every((field) => allowedFields.has(field));
+  });
 }
