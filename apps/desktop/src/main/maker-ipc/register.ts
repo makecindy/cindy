@@ -2783,20 +2783,27 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
   log: (message, fields) => log.info(message, fields),
 });
 
-const hostHardOfflineMemory = createHardOfflineMemory({ now: () => Date.now(), systemOnline: () => net.isOnline() });
-let activeConnectivityProbe: Promise<boolean> | null = null;
+const hostHardOfflineMemory = createHardOfflineMemory({ now: () => Date.now() });
+type ConnectivityProbeVerdict = { online: boolean; evidence: { online: boolean } };
+let activeConnectivityProbe: Promise<ConnectivityProbeVerdict> | null = null;
 let activeConnectivityProbeInvalidated = false;
-let lastConnectivityProbeFailure: { reason: string; reportedAt: number } | null = null;
+let outboundEvidence = { online: true };
+let lastConnectivityProbeFailure: { reason: string; systemReportedOffline: boolean; reportedAt: number } | null = null;
 
-function logConnectivityProbeFailure(reason: 'system-offline' | 'gateway-5xx' | 'timeout' | 'transport'): void {
+function logConnectivityProbeFailure(reason: 'gateway-5xx' | 'timeout' | 'transport' | 'no-probe-address'): void {
   const now = Date.now();
-  if (lastConnectivityProbeFailure?.reason === reason && now - lastConnectivityProbeFailure.reportedAt < 60_000) return;
-  lastConnectivityProbeFailure = { reason, reportedAt: now };
-  log.info('outbound connectivity probe failed', { reason });
+  const systemReportedOffline = !net.isOnline();
+  const last = lastConnectivityProbeFailure;
+  if (last?.reason === reason && last.systemReportedOffline === systemReportedOffline && now - last.reportedAt < 60_000) return;
+  lastConnectivityProbeFailure = { reason, systemReportedOffline, reportedAt: now };
+  log.info('outbound connectivity probe failed', { reason, systemReportedOffline });
 }
 
-function noteHostHardOfflineFailure(): void {
+function noteHostHardOfflineFailure(signals?: Parameters<typeof classifyNetworkRecoveryReason>[0]): void {
   hostHardOfflineMemory.noteHardOffline();
+  if (signals && classifyNetworkRecoveryReason(signals) === 'remote-device') return;
+  outboundEvidence = { online: false };
+  networkRecoveryAutoResume.notifyOutboundOffline();
 }
 
 function isHostLocallyOffline(): boolean {
@@ -2817,44 +2824,56 @@ function resolveConnectivityProbeUrl(): string | null {
   return null;
 }
 
-export async function checkHostOutboundConnectivity(): Promise<boolean> {
-  if (!net.isOnline()) {
-    logConnectivityProbeFailure('system-offline');
+async function requestHostOutboundConnectivity(): Promise<boolean> {
+  const probeUrl = resolveConnectivityProbeUrl();
+  if (!probeUrl) {
+    const online = net.isOnline();
+    if (!online) logConnectivityProbeFailure('no-probe-address');
+    return online;
+  }
+  const signal = AbortSignal.timeout(OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS);
+  try {
+    const response = await outboundFetch(probeUrl, { method: 'HEAD', signal, cache: 'no-store' });
+    const online = response.status !== 502 && response.status !== 503 && response.status !== 504;
+    if (online) lastConnectivityProbeFailure = null;
+    else logConnectivityProbeFailure('gateway-5xx');
+    return online;
+  } catch (error) {
+    logConnectivityProbeFailure(signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+      ? 'timeout' : 'transport');
     return false;
   }
-  if (activeConnectivityProbe) {
-    return activeConnectivityProbeInvalidated
-      ? activeConnectivityProbe.then(checkHostOutboundConnectivity)
-      : activeConnectivityProbe;
-  }
-  activeConnectivityProbeInvalidated = false;
-  const run: Promise<boolean> = (async () => {
-    const probeUrl = resolveConnectivityProbeUrl();
-    if (!probeUrl) return true;
-    const signal = AbortSignal.timeout(OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS);
-    try {
-      const response = await outboundFetch(probeUrl, { method: 'HEAD', signal, cache: 'no-store' });
-      const online = response.status !== 502 && response.status !== 503 && response.status !== 504;
-      if (online) lastConnectivityProbeFailure = null;
-      else logConnectivityProbeFailure('gateway-5xx');
-      return online;
-    } catch (error) {
-      logConnectivityProbeFailure(signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
-        ? 'timeout' : 'transport');
-      return false;
-    }
-  })().finally(() => {
-    if (activeConnectivityProbe === run) activeConnectivityProbe = null;
-  });
-  activeConnectivityProbe = run;
-  return run;
 }
 
-async function probeHostOutboundConnectivity(): Promise<boolean> {
-  const online = await checkHostOutboundConnectivity();
-  if (online) hostHardOfflineMemory.noteOutboundOnline();
-  else noteHostHardOfflineFailure();
-  return online;
+async function probeHostOutboundConnectivity(recheckStaleSuccess: boolean): Promise<ConnectivityProbeVerdict> {
+  activeConnectivityProbeInvalidated = false;
+  const evidence = outboundEvidence;
+  const online = await requestHostOutboundConnectivity();
+  if (evidence !== outboundEvidence) {
+    if (!online || outboundEvidence.online) return { online, evidence: outboundEvidence };
+    return recheckStaleSuccess ? probeHostOutboundConnectivity(false) : { online: false, evidence: outboundEvidence };
+  }
+  if (activeConnectivityProbeInvalidated) return { online, evidence };
+  if (online) {
+    outboundEvidence = { online: true };
+    hostHardOfflineMemory.noteOutboundOnline();
+    networkRecoveryAutoResume.notifyOutboundProbeSucceeded();
+  } else noteHostHardOfflineFailure();
+  return { online, evidence: outboundEvidence };
+}
+
+export async function checkHostOutboundConnectivity(): Promise<boolean> {
+  if (activeConnectivityProbe && activeConnectivityProbeInvalidated) {
+    return activeConnectivityProbe.then(checkHostOutboundConnectivity);
+  }
+  if (!activeConnectivityProbe) {
+    const run: Promise<ConnectivityProbeVerdict> = probeHostOutboundConnectivity(true).finally(() => {
+      if (activeConnectivityProbe === run) activeConnectivityProbe = null;
+    });
+    activeConnectivityProbe = run;
+  }
+  const { online, evidence } = await activeConnectivityProbe;
+  return online && (evidence === outboundEvidence || outboundEvidence.online);
 }
 
 const networkRecoveryStore = createNetworkRecoveryStore({
@@ -3354,6 +3373,7 @@ export function notifyNetworkRecoveryRemoteDeviceOnline(agentDeviceId: string): 
 }
 
 export function notifyNetworkRecoveryConnectivityConfirmed(): void {
+  outboundEvidence = { online: true };
   hostHardOfflineMemory.noteOutboundOnline();
   networkRecoveryAutoResume.notifyConnectivityConfirmed();
 }
@@ -3810,7 +3830,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       });
     },
     isAutoResumeStopped: hasStartupAutoResumeStopped,
-    probeConnectivity: probeHostOutboundConnectivity,
+    probeConnectivity: checkHostOutboundConnectivity,
     isStillEligible: async (sessionId) => scope === activeOwnerScopeKey()
       && checkWithWorkerProvider(sessionId, isReachable => isStartupInterruptedCandidateEligible(sessionId, isReachable)),
     resumeSessionNow: (sessionId, isAttemptCurrent) => checkWithWorkerProvider(sessionId, isReachable =>
@@ -4081,7 +4101,8 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     }
   },
   isLocallyOffline: isHostLocallyOffline,
-  probeConnectivity: probeHostOutboundConnectivity,
+  isSystemReportedOffline: () => !net.isOnline(),
+  probeConnectivity: checkHostOutboundConnectivity,
   isRemoteDeviceReachable: isDeviceLinkPeerOnline,
   remoteDeviceProbe: {
     isRequired: (sessionId, token) => {
@@ -4556,8 +4577,8 @@ function waitForUsageLimitAfterGroup(
   }
   return usageLimitAutoResume.onTurnError(sessionId, signals, token, recovery).then(async (armed) => {
     if (armed) return true;
-    if (isHardOfflineFailure(signals)) noteHostHardOfflineFailure();
-    const netReason = classifyNetworkRecoveryReason({ ...signals, isOffline: isHostLocallyOffline() });
+    if (isHardOfflineFailure(signals)) noteHostHardOfflineFailure(signals);
+    const netReason = classifyNetworkRecoveryReason({ ...signals, isOffline: isHostLocallyOffline() || !net.isOnline() });
     if (netReason !== null) {
       const netToken = agentInputCoordinatorHolder?.promoteUsageLimitCandidateToNetworkRecovery(sessionId, token) ?? null;
       if (netToken !== null) {
@@ -14742,7 +14763,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       readSubscriptionAccountSwitch(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke, resolveCodexHistoryHome, orphanOnly),
     fallback: async (sessionId, signals, token, recovery) => {
       if (await usageLimitAutoResume.onTurnError(sessionId, signals, token, recovery)) return true;
-      if (isHardOfflineFailure(signals)) noteHostHardOfflineFailure();
+      if (isHardOfflineFailure(signals)) noteHostHardOfflineFailure(signals);
       const netToken = agentInputCoordinatorHolder?.promoteUsageLimitCandidateToNetworkRecovery(sessionId, token) ?? null;
       if (netToken === null) return false;
       return networkRecoveryAutoResume.onRecoverableError(sessionId, signals, netToken);
@@ -27147,7 +27168,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           holdSleepDecision('would-not-switch', { sessionId });
         }
       }
-      if (isHardOfflineFailure(signals)) noteHostHardOfflineFailure();
+      if (isHardOfflineFailure(signals)) noteHostHardOfflineFailure(signals);
       let schedulerPending: SchedulerAutoResumePending | undefined;
       if (item.origin?.kind === 'scheduler' && item.origin.runId) {
         schedulerPending = {
