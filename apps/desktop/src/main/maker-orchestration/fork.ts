@@ -478,6 +478,7 @@ function buildForkHandoff(opts: {
   rows: Array<Omit<ForkTimelineMessage, 'id' | 'rowid'> & { rowid?: number; refusedTurnStart?: { createdAt: number; rowid: number } }>;
   targetContextWindow?: number | null;
   sessionId: string;
+  sourceSessionId: string;
   includeContextBoundaries?: boolean;
 }) {
   const label = opts.agentKind === 'codex' ? 'Codex' : opts.agentKind === 'pi' ? 'Pi'
@@ -501,6 +502,7 @@ function buildForkHandoff(opts: {
     fromAgentKind: dbToMakerEngineKind(opts.agentKind),
     targetContextWindow: opts.targetContextWindow,
     sessionId: opts.sessionId,
+    companionSessionIds: [opts.sourceSessionId],
     reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
   });
 }
@@ -1776,10 +1778,10 @@ async function forkSessionAtMessage(
   const resetHandoff = nativeCodexSwitchIndex !== undefined ? buildForkHandoff({
     rows: handoffRows.slice(0, nativeCodexSwitchIndex + 1),
     agentKind: forkSource.agentKind, reason: 'native-session-recovery',
-    sessionId: newSessionId, targetContextWindow,
+    sessionId: newSessionId, sourceSessionId: source.id, targetContextWindow,
   }) : undefined;
   const recoveryMarker = needsHandoff ? buildForkRecoveryMarker({
-    source: forkSource, rows: handoffRows, sessionId: newSessionId, now, sourceMessagesDigest,
+    source: forkSource, rows: handoffRows, sessionId: newSessionId, sourceSessionId: source.id, now, sourceMessagesDigest,
     newMessageIds: newMessageIds.filter((_, index) => copyRows[index].rewindAt == null),
     agentKind: forkSource.agentKind,
     chatHistoryOnly: Boolean(selectedTarget) || rebuildSwitchHandoff,

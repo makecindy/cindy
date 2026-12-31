@@ -4992,7 +4992,7 @@ describe('forkSessionAtMessage', () => {
   });
 
   it.each(['recovery', 'switch-fallback', 'switch-native'] as const)(
-    'decodes text-only serialized user envelopes while preserving verbatim JSON (%s)',
+    'replays serialized user inputs with verbatim JSON and scoped file references (%s)',
     async (mode) => {
       const agentKind = mode === 'recovery' ? 'cc' : 'codex';
       const sdkSessionId = mode === 'recovery' ? 'claude-source' : 'fresh-codex-thread';
@@ -5020,6 +5020,18 @@ describe('forkSessionAtMessage', () => {
           role: 'user',
           content: verbatimTextOnly,
           agentMeta: JSON.stringify({ delivery: 'turn', autoReviewUserText: verbatimTextOnly }),
+        },
+        {
+          role: 'user',
+          content: serializeMessageContent('user', {
+            text: 'Review these files',
+            images: [],
+            files: [
+              { name: 'spec.pdf', url: 'xdt-image://src-session/spec.pdf' },
+              { name: 'notes.txt', path: '/cache/cc-agent/images/src-session/notes.txt' },
+              { name: 'other.pdf', url: 'xdt-image://other-session/other.pdf' },
+            ],
+          }),
         },
         { role: 'assistant', content: 'Acknowledged literal payloads' },
         ...(mode === 'recovery'
@@ -5073,6 +5085,11 @@ describe('forkSessionAtMessage', () => {
 
       const tx = txCalls.find((call) => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
       const handoff = mode === 'switch-native' ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
+      expect(handoff).toContain('file spec.pdf · xdt-image://src-session/spec.pdf');
+      expect(handoff).toContain('file notes.txt · xdt-image://src-session/notes.txt');
+      expect(handoff).not.toContain('xdt-image://other-session/');
+      expect(handoff).toContain(`"session_ids":["${forkedSessionIdFromTx()}"]`);
+      expect(handoff).not.toContain('/cache/');
       expect(handoff).toContain('[User]\n1.10\n');
       expect(handoff).toContain('[User]\n1234567890123456789\n');
       expect(handoff).toContain('[User]\n"hello"\n');
