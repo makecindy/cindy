@@ -161,3 +161,29 @@ it('prefers the busy notice over unsent when a task is running alongside unsent 
   mocks.unsent.mockImplementation(async () => { busy = true; return ['draft']; });
   await expectPostponed(createDesktopRoutineHandover(() => null, () => ({ ...idle, anySessionInTurn: () => busy }), () => false), 'busy');
 });
+
+it('does not postpone or show a busy notice after requestManagedRetirement succeeds, but still does when it fails', async () => {
+  let busy = false;
+  const accepted = createDesktopRoutineHandover(() => null, () => ({ ...idle, anySessionInTurn: () => busy }), () => false);
+  await accepted.signedIn();
+  expect(mocks.retire).toHaveBeenCalledOnce();
+  expect(mocks.app.quit).toHaveBeenCalledOnce();
+  busy = true;
+  await accepted.upgraded();
+  expect(mocks.retire).toHaveBeenCalledOnce();
+  expect(mocks.app.quit).toHaveBeenCalledOnce();
+  expect(mocks.postpone).not.toHaveBeenCalled();
+  expect(mocks.notice).not.toHaveBeenCalled();
+
+  vi.clearAllMocks();
+  busy = false;
+  mocks.retire.mockReturnValueOnce(false);
+  const notLocked = createDesktopRoutineHandover(() => null, () => ({ ...idle, anySessionInTurn: () => busy }), () => false);
+  await notLocked.signedIn();
+  expect(mocks.retire).toHaveBeenCalledOnce();
+  expect(mocks.app.quit).not.toHaveBeenCalled();
+  busy = true;
+  await notLocked.upgraded();
+  expect(mocks.postpone).toHaveBeenCalledExactlyOnceWith('busy');
+  expect(mocks.notice).toHaveBeenCalledExactlyOnceWith(null, 'profileHandover.SWITCH_POSTPONED_BUSY');
+});

@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
+const logger = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => logger }));
 
 import type { ProfileCheck } from '../../managedProfileCheckCore.js';
 import { todoCheckRoutineId } from '../../bot-autonomy/todoCheckRoutine.js';
@@ -11,7 +12,10 @@ import { buddiesWithUnconvertedRoutines, createRoutineHandoverGate, mayHaveUncon
 
 let root: string;
 const ada = { id: 'ada', name: 'Ada' }, ben = { id: 'ben', name: 'Ben' };
-beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-routine-handover-')); });
+beforeEach(async () => {
+  vi.clearAllMocks();
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-routine-handover-'));
+});
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
 
 async function save(content: string | Array<Record<string, unknown>>) {
@@ -23,7 +27,7 @@ async function receipt(id: string) {
   await fs.writeFile(path.join(root, 'bots', id, 'v2-migration.json'), '{}');
 }
 function gate(buddies = [ada, ben], handingOver = true) {
-  const retire = vi.fn(), tell = vi.fn(), notify = vi.fn(), postpone = vi.fn(), hinted = vi.fn();
+  const retire = vi.fn(() => true), tell = vi.fn(), notify = vi.fn(), postpone = vi.fn(), hinted = vi.fn();
   const check = vi.fn(async (): Promise<ProfileCheck | undefined> => undefined);
   const watchers = new Set<() => void>();
   const state = { root, busy: false, window: true, notifications: true, handingOver };
@@ -304,4 +308,128 @@ it('prefers busy over unsent when both a running task and unsent content are pre
   expect(during.retire).not.toHaveBeenCalled();
   expect(during.postpone).toHaveBeenCalledExactlyOnceWith('busy');
   expect(during.hinted).toHaveBeenCalledExactlyOnceWith('busy');
+});
+
+it('ignores running work at upgraded once signedIn has already locked in retirement', async () => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  await run.signedIn();
+  expect(run.retire).toHaveBeenCalledOnce();
+  logger.info.mockClear();
+  logger.warn.mockClear();
+
+  run.state.busy = true;
+  await run.upgraded();
+  expect(run.retire).toHaveBeenCalledOnce();
+  expect(run.postpone).not.toHaveBeenCalled();
+  expect(run.hinted).not.toHaveBeenCalled();
+  expect(logger.info).not.toHaveBeenCalled();
+  expect(logger.warn).not.toHaveBeenCalled();
+});
+
+it('ignores unsent work at upgraded once signedIn has already locked in retirement', async () => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  await run.signedIn();
+  expect(run.retire).toHaveBeenCalledOnce();
+  logger.info.mockClear();
+  logger.warn.mockClear();
+
+  run.unsent.mockResolvedValue(['draft']);
+  await run.upgraded();
+  expect(run.retire).toHaveBeenCalledOnce();
+  expect(run.postpone).not.toHaveBeenCalled();
+  expect(run.hinted).not.toHaveBeenCalled();
+  expect(logger.info).not.toHaveBeenCalled();
+  expect(logger.warn).not.toHaveBeenCalled();
+
+  const inFlight = gate();
+  const signedInCheck = Promise.withResolvers<ProfileCheck>();
+  const upgradedUnsent = Promise.withResolvers<readonly string[]>();
+  inFlight.check
+    .mockReturnValueOnce(signedInCheck.promise)
+    .mockResolvedValueOnce({ ok: true });
+  inFlight.unsent
+    .mockReturnValueOnce(upgradedUnsent.promise)
+    .mockResolvedValueOnce([]);
+  const first = inFlight.signedIn();
+  await vi.waitFor(() => expect(inFlight.check).toHaveBeenCalledTimes(1));
+  const second = inFlight.upgraded();
+  await vi.waitFor(() => expect(inFlight.unsent).toHaveBeenCalledTimes(1));
+  signedInCheck.resolve({ ok: true });
+  await first;
+  expect(inFlight.retire).toHaveBeenCalledOnce();
+  logger.info.mockClear();
+  logger.warn.mockClear();
+  upgradedUnsent.resolve(['draft']);
+  await second;
+  expect(inFlight.retire).toHaveBeenCalledOnce();
+  expect(inFlight.postpone).not.toHaveBeenCalled();
+  expect(inFlight.hinted).not.toHaveBeenCalled();
+  expect(logger.info).not.toHaveBeenCalled();
+  expect(logger.warn).not.toHaveBeenCalled();
+});
+
+it('stops the in-flight peer path and retires only once when signedIn and upgraded race', async () => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  const migrationDone = Promise.withResolvers<Array<{ id: string; name: string }>>();
+  run.waiting.mockReturnValueOnce(migrationDone.promise);
+
+  const upgrading = run.upgraded();
+  await run.signedIn();
+  expect(run.retire).toHaveBeenCalledOnce();
+  logger.info.mockClear();
+  logger.warn.mockClear();
+
+  run.state.busy = true;
+  migrationDone.resolve([]);
+  await upgrading;
+  expect(run.retire).toHaveBeenCalledOnce();
+  expect(run.postpone).not.toHaveBeenCalled();
+  expect(run.hinted).not.toHaveBeenCalled();
+  expect(logger.info).not.toHaveBeenCalled();
+  expect(logger.warn).not.toHaveBeenCalled();
+
+  const bothChecking = gate();
+  const signedInCheck = Promise.withResolvers<ProfileCheck>();
+  const upgradedUnsent = Promise.withResolvers<readonly string[]>();
+  bothChecking.check
+    .mockReturnValueOnce(signedInCheck.promise)
+    .mockResolvedValueOnce({ ok: true });
+  bothChecking.unsent
+    .mockReturnValueOnce(upgradedUnsent.promise)
+    .mockResolvedValueOnce([]);
+  const first = bothChecking.signedIn();
+  await vi.waitFor(() => expect(bothChecking.check).toHaveBeenCalledTimes(1));
+  const second = bothChecking.upgraded();
+  await vi.waitFor(() => expect(bothChecking.unsent).toHaveBeenCalledTimes(1));
+  signedInCheck.resolve({ ok: true });
+  await first;
+  expect(bothChecking.retire).toHaveBeenCalledOnce();
+  logger.info.mockClear();
+  logger.warn.mockClear();
+  upgradedUnsent.resolve([]);
+  await second;
+  expect(bothChecking.retire).toHaveBeenCalledOnce();
+  expect(bothChecking.postpone).not.toHaveBeenCalled();
+  expect(bothChecking.hinted).not.toHaveBeenCalled();
+  expect(logger.info).not.toHaveBeenCalled();
+  expect(logger.warn).not.toHaveBeenCalled();
+});
+
+it('still postpones and hints for running work when retire did not lock in', async () => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  run.retire.mockReturnValueOnce(false);
+  await run.signedIn();
+  expect(run.retire).toHaveBeenCalledOnce();
+  expect(run.postpone).not.toHaveBeenCalled();
+  expect(run.hinted).not.toHaveBeenCalled();
+
+  run.state.busy = true;
+  await run.upgraded();
+  expect(run.retire).toHaveBeenCalledOnce();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('busy');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('busy');
 });

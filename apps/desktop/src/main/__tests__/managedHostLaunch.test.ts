@@ -364,7 +364,7 @@ await import(${JSON.stringify(host('src/main.ts'))});
   const hint = vi.fn(() => true);
   const gate = createRoutineHandoverGate({
     handingOver: launcher.hasManagedRetirement, working: async () => [], unsent: async () => [], ownerRoot: () => path.join(f.source, 'owners', 'a'),
-    waiting: async () => [], check: checked, retire: () => { launcher.requestManagedRetirement(owner); },
+    waiting: async () => [], check: checked, retire: () => launcher.requestManagedRetirement(owner),
     postpone: launcher.postponeManagedSwitch, hint, show: () => false, notify: () => false, onShowable: () => () => {},
   });
   await gate.signedIn();
