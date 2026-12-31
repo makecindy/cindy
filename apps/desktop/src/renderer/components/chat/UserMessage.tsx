@@ -5,6 +5,8 @@ import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
 import { BotDmThreadPreview } from '@/features/bots/BotDmThreadPreview';
 import { useBotDmThreadForMessage } from '@/features/bots/botDmThreadsContext';
+import { letterBlockId } from '@/features/bots/silentTurnPresentation';
+import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { Badge } from '@/components/ui/badge';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
@@ -77,7 +79,7 @@ import { isPluginEngineKind } from '../../../shared/pluginEngines';
 import { ImageLightbox } from './ImageLightbox';
 import {
   joinChatQuoteTextSegments,
-  formatQuoteForSend,
+  locateChatQuoteTextSegmentStarts,
   parseChatQuoteSegments,
   stripChatQuoteMarkerLines,
   type ChatQuoteSegment,
@@ -609,24 +611,7 @@ export function projectSentInlinePlainText(
     .join('');
 }
 
-export function locateChatQuoteTextSegmentStarts(
-  content: string,
-  segments: readonly ChatQuoteSegment[],
-): Array<number | null> {
-  let cursor = 0;
-  return segments.map((segment) => {
-    if (segment.kind === 'quote') {
-      const encoded = formatQuoteForSend(segment.quote);
-      const start = content.indexOf(encoded, cursor);
-      if (start >= 0) cursor = start + encoded.length;
-      return null;
-    }
-    const start = content.indexOf(segment.text, cursor);
-    if (start < 0) return null;
-    cursor = start + segment.text.length;
-    return start;
-  });
-}
+export { locateChatQuoteTextSegmentStarts };
 
 export function projectSentRanges<T extends { start: number; end: number }>(
   ranges: readonly T[],
@@ -811,7 +796,10 @@ export function UserMessage({
     name: string;
   } | null>(null);
   const [orcaExpanded, setOrcaExpanded] = useState(false);
-  const [letterExpanded, setLetterExpanded] = useState(false);
+  const letterClientId = automationOrigin && (messageClientId ?? clientId);
+  const { expanded: letterExpanded, setExpanded: setLetterExpanded } = useExpandedBlockMemory(
+    letterClientId ? letterBlockId(letterClientId) : undefined,
+  );
   const [automationExpanded, setAutomationExpanded] = useState(false);
   const [longMessageExpanded, setLongMessageExpanded] = useState(false);
   const [pastedTextPreview, setPastedTextPreview] = useState<string | null>(null);

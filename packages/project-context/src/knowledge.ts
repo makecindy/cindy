@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument, stringifyFrontmatterDocument } from '@cindy/frontmatter';
 import { SCHEMA_VERSION, type KnowledgeFrontmatter, type KnowledgeType } from './types.js';
 
 export interface KnowledgeFile {
@@ -10,7 +11,7 @@ export interface KnowledgeFile {
 
 export function readKnowledgeFile(filePath: string): KnowledgeFile {
   const raw = fs.readFileSync(filePath, 'utf8');
-  const parsed = matter(raw);
+  const parsed = parseFrontmatterDocument(raw);
   const fm = parsed.data as Partial<KnowledgeFrontmatter>;
   if (!fm.id || !fm.type || !Array.isArray(fm.covers)) {
     throw new Error(`Invalid frontmatter in ${filePath}: missing id/type/covers`);
@@ -32,16 +33,47 @@ export function readKnowledgeFile(filePath: string): KnowledgeFile {
   };
 }
 
+export function writeFileAtomically(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  let existingMode: number | undefined;
+  try {
+    existingMode = fs.statSync(filePath).mode & 0o7777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const tmpPath = path.join(dir, `.pctx-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
+  let created = false;
+  let renamed = false;
+  try {
+    const fd = fs.openSync(tmpPath, 'wx', existingMode === undefined ? 0o666 : 0o600);
+    created = true;
+    try {
+      fs.writeFileSync(fd, content, 'utf8');
+      if (existingMode !== undefined) fs.fchmodSync(fd, existingMode);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpPath, filePath);
+    renamed = true;
+  } finally {
+    if (created && !renamed) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        void 0;
+      }
+    }
+  }
+}
+
 export function writeKnowledgeFile(
   filePath: string,
   frontmatter: KnowledgeFrontmatter,
   body: string,
 ): void {
-  const serialized = matter.stringify(body, frontmatter as unknown as Record<string, unknown>);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp`;
-  fs.writeFileSync(tmpPath, serialized, 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  const serialized = stringifyFrontmatterDocument(body, frontmatter as unknown as Record<string, unknown>);
+  writeFileAtomically(filePath, serialized);
 }
 
 export function createSkeletonBody(id: string, type: KnowledgeType): string {

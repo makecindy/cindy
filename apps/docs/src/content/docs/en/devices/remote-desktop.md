@@ -4,6 +4,9 @@ description: "Control another computer from a phone or desktop, or start a task 
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/renderer/components/settings/useRemoteDesktopSetting.ts"
+  - "apps/remote-daemon/src/service/platformService.ts"
+  - "apps/remote-daemon/native-windows/menu.rs"
   - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
@@ -53,6 +56,8 @@ Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy
 
 ## Open Remote Desktop from a phone or computer
 
+First check which devices on your account can control this computer. With device control and Remote Desktop enabled, a background service can wait for connections after you quit Cindy. Windows registers a scheduled task that starts the service when the current user signs in. Screen sharing begins only when a Remote Desktop session starts.
+
 1. [Connect your phone](/docs/en/devices/mobile/) or sign in to the same account on both computers. On the computer you want to control, enable **Allow same-account devices to control this machine** under **Settings → Remote Connection**. Check that you can open a task on the target computer.
 2. On the computer you want to control, open **Settings → Remote Connection** and turn on **Allow remote desktop**. On macOS, follow the prompts to allow screen recording and keyboard and mouse control.
 3. On the phone or another computer, select the target in the devices list and open **Remote Desktop**. Try scrolling a window once you see the screen.
@@ -63,21 +68,27 @@ On the host Mac, **Cindy Remote Desktop** has its own permissions. Click **Open 
 On **macOS 27.3 or later**, follow the steps for each missing permission.
 
 - For **screen recording**, turn on the app’s switch if it’s listed. Otherwise, click **+** below the recording list. Drag the app from the guide into the file picker. Check the selection, click **Open**, and follow the system prompts.
-- For **keyboard and mouse control**, click **+** and choose the app. If it’s already listed, click **ⓘ** next to it to review access. Remote input requires control of the entire Mac. It won’t work with access to selected apps only. Review the scope before granting permission.
+- For **keyboard and mouse control**, open **System & App Protection Override** and click **+** below the list. Drag the app from the guide into the file picker, then click **Add**. If it’s already listed, click **ⓘ** next to it to review access. Remote input requires control of the entire Mac. It won’t work with access to selected apps only. Review the scope before granting permission.
 
 On **macOS 27.2 or earlier**, turn on the app’s switch in the Screen Recording or Accessibility list. If the app is missing, drag the highlighted app card from the guide into the list and follow the prompts.
 
-If dragging has no effect, click **Copy app path** in the guide and use **+** below the list to open the file picker. Press **⇧⌘G**, paste the path, and press Return. Check the selection and click **Open**. Cindy checks the permission status automatically. If macOS asks you to reopen the app, follow the prompt.
+If dragging has no effect, click **Copy app path** in the guide and use **+** below the list to open the file picker. Press **⇧⌘G**, paste the path, and press Return. Check the selection and click **Open** or **Add**. Cindy checks the permission status automatically. If macOS asks you to reopen the app, follow the prompt.
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 
 When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, disconnects due to inactivity, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. Select **Reconnect** (or **Take over connection** when another device is connected) right in the viewer window to connect again without closing it.
 
+**Disconnect** ends the current session. Authorized devices can still reconnect. To stop standby and end the current session, turn off **Allow remote desktop** under **Settings → Remote Connection** on the host. After you quit Cindy on Windows, look for Cindy Remote Desktop in the system tray. If present, its menu shows **Waiting for a connection**, **Online**, **Screen being viewed** or **Being controlled** and offers **Turn Off Remote Desktop**.
+
+If [the device is online but tasks fail to load](/docs/en/troubleshooting/overview/#device-online-but-tasks-fail-to-load), check the main app and the latest task read. The standby service can handle Remote Desktop connections independently.
+
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
+
+When you connect from another computer, clipboard sync is on by default. If the host doesn’t support automatic sync, look for **Clipboard** in the toolbar to copy or paste manually. If the host doesn’t support manual transfers either, open **Security** in the toolbar. A message under **Clipboard sync** explains that the setting is unavailable.
 
 ## Choose whether to enable lock screen control on Windows
 
-If the viewer says it can’t control the Windows PC right now, try reconnecting first. This message can also appear when Cindy can’t tell whether the PC is locked. If the PC is locked, unlock it locally or check the lock screen control permission.
+If the viewer says it can’t control the Windows PC right now, try reconnecting first. If the PC is locked, unlock it locally or check the lock screen control permission. When Cindy can’t tell whether the PC is locked, it does not treat the PC as locked; if the screen stays visible but input is unavailable, try again later.
 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 

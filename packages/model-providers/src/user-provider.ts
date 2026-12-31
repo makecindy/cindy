@@ -1,7 +1,7 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
 import { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata, stripLegacyMiniMaxPlanMetadata } from './miniMaxPlanModelMetadata.js';
-import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
+import { compareModelVersions, generationCapabilities, parseModelGeneration, previousModelGenerations } from './modelGeneration.js';
 import { alignModelApiRoute, availableModelInterfaces, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
 import { nativeModelAgents } from './modelProtocol.js';
@@ -17,6 +17,7 @@ import {
   resolveModelMetadata,
   applyModelMetadata,
   mergeModelMetadata,
+  mergeModelMetadataLayer,
   pickModelMetadata,
   catalogModelMetadata,
   runtimeUserModelMetadata,
@@ -245,9 +246,17 @@ function toCatalogModel(
   generationDefaults?: ModelMetadata,
   liveMetadata?: ModelMetadata,
   interfaceDefaults?: ModelMetadata,
+  upstream?: string,
 ): CatalogModel {
-  const discoveredMetadata = liveMetadata
+  const mergedDiscovery = liveMetadata
     ? mergeModelMetadata(m.discoveredMetadata, liveMetadata) : m.discoveredMetadata;
+  const imageOutputFallback = isOpenRouterChatImageModel(upstream, providerDefaults)
+    ? providerDefaults?.modalities?.output : undefined;
+  const discoveredMetadata = imageOutputFallback &&
+    (mergedDiscovery?.mode === undefined || mergedDiscovery.mode === 'image_generation') &&
+    mergedDiscovery?.modalities?.output.length === 1 && mergedDiscovery.modalities.output[0] === 'text'
+    ? { ...mergedDiscovery, modalities: { ...mergedDiscovery.modalities, output: [...imageOutputFallback] } }
+    : mergedDiscovery;
   const efforts: Effort[] =
     m.reasoning === true
       ? [...(m.reasoningEfforts ?? [])]
@@ -382,6 +391,58 @@ function bareModelLimits(registry: ModelRegistry | undefined, model: ProviderRun
   return { contextWindow, maxOutputTokens, efforts, defaultEffort };
 }
 
+type PublicGenerationLayer = { version: number[]; metadata: ModelMetadata };
+
+const publicGenerationLayerCache = new WeakMap<
+  ModelRegistry,
+  {
+    baseModels: ModelRegistry['baseModels'];
+    baseCount: number;
+    models: ModelRegistry['models'];
+    modelCount: number;
+    updatedAt: string;
+    layers: Map<string, PublicGenerationLayer[]>;
+  }
+>();
+
+function publicGenerationLayersFor(source: ModelRegistry): Map<string, PublicGenerationLayer[]> {
+  const cached = publicGenerationLayerCache.get(source);
+  const baseCount = source.baseModels?.length ?? 0;
+  const modelCount = source.models.length;
+  if (
+    cached
+    && cached.baseModels === source.baseModels
+    && cached.baseCount === baseCount
+    && cached.models === source.models
+    && cached.modelCount === modelCount
+    && cached.updatedAt === source.updatedAt
+  ) {
+    return cached.layers;
+  }
+  const layers = new Map<string, PublicGenerationLayer[]>();
+  for (const base of source.baseModels ?? []) {
+    const protocol = resolveCatalogModelNativeApi(source, base.id);
+    const metadata = generationCapabilities(base.defaults);
+    for (const id of [base.id, ...base.aliases]) {
+      const generation = parseModelGeneration(id);
+      if (!generation) continue;
+      const key = JSON.stringify([protocol, generation.family]);
+      const bucket = layers.get(key) ?? [];
+      bucket.push({ version: generation.version, metadata });
+      layers.set(key, bucket);
+    }
+  }
+  publicGenerationLayerCache.set(source, {
+    baseModels: source.baseModels,
+    baseCount,
+    models: source.models,
+    modelCount,
+    updatedAt: source.updatedAt,
+    layers,
+  });
+  return layers;
+}
+
 export interface BuildUserProviderOptions {
   modelRegistry?: ModelRegistry | null;
   presets?: readonly import("./types.js").ProviderPreset[];
@@ -471,15 +532,11 @@ export function buildUserProvider(
     const followsBundledOpenCode = bundledOpenCodeRuntime &&
       withoutTrailingSlashes(resolvedBaseUrl) === withoutTrailingSlashes(bundledOpenCodeRuntime.baseUrl) &&
       (rt.wireProtocol ?? defaultWireProtocol(agent)) === (bundledOpenCodeRuntime.wireProtocol ?? defaultWireProtocol(agent));
-    const registrySources = [BUNDLED_CATALOG.modelRegistry, options.modelRegistry].filter(
-      (source): source is ModelRegistry => source != null,
-    );
-    const publicGenerationCandidates = registrySources.flatMap(source =>
-      (source.baseModels ?? []).flatMap(base => {
-        const protocol = resolveCatalogModelNativeApi(source, base.id);
-        return [base.id, ...base.aliases].map(id => ({ id, protocol, metadata: base.defaults }));
-      }),
-    );
+    const registrySources = (
+      options.modelRegistry && options.modelRegistry !== BUNDLED_CATALOG.modelRegistry
+        ? [BUNDLED_CATALOG.modelRegistry, options.modelRegistry]
+        : [BUNDLED_CATALOG.modelRegistry]
+    ).filter((source): source is ModelRegistry => source != null);
     const followsCodingPlanRoute = (model: ProviderRuntimeModelConfig) =>
       (!model.api || model.api === 'anthropic-messages') &&
       (!model.route || (model.route.wireProtocol === 'anthropic-messages' && !model.route.requestPath &&
@@ -597,30 +654,62 @@ export function buildUserProvider(
         ? m.selectedInterface.profileId : undefined;
       return { storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol, automaticProfile };
     });
-    models[agent] = resolvedModels.slice(generationModels.length - rt.models.length).map(({
-      storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol, automaticProfile,
-    }) => {
-      const generationCandidates: Array<{ id: string; metadata: ModelMetadata }> =
-        publicGenerationCandidates.filter(candidate => candidate.protocol === protocol);
-      if (imported?.inheritedFrom && imported.execution.pi.api === protocol) generationCandidates.push({
-        id: imported.inheritedFrom, metadata: providerModelMetadata(imported),
-      });
-      for (const resolvedCandidate of previousModelGenerations(m.id, resolvedModels, candidate => candidate.m.id)) {
-        const { m: candidate, protocol: candidateProtocol } = resolvedCandidate;
-        if (candidateProtocol !== protocol ||
-            withoutTrailingSlashes(candidate.route?.baseUrl ?? resolvedBaseUrl) !== withoutTrailingSlashes(m.route?.baseUrl ?? resolvedBaseUrl) ||
-            (candidate.route?.requestPath ?? rt.requestPath) !== (m.route?.requestPath ?? rt.requestPath)) continue;
-        const candidateRow = providerModelRecord(candidate.id, candidate.route?.baseUrl ?? resolvedBaseUrl, candidateProtocol);
-        const candidateFollowsConnectionRoute = !candidate.api && !candidate.piApi && !candidate.route;
-        generationCandidates.push({ id: candidate.id, metadata: mergeModelMetadata(
-          ...registrySources.map(source => candidateFollowsConnectionRoute
-            || resolveCatalogModelNativeApi(source, candidate.id) === candidateProtocol
-            ? findBaseModel(source, candidate.id)?.defaults : undefined),
-          candidateRow ? providerModelMetadata(candidateRow) : undefined,
-          candidate.discoveredMetadata,
-          runtimeUserModelMetadata(candidate),
-        ) });
+    type ResolvedModel = typeof resolvedModels[number];
+    type GenerationLayer = { version: number[]; model?: ResolvedModel; metadata?: ModelMetadata };
+    const groups = new Map<string, { family: string; shared: GenerationLayer[]; local: GenerationLayer[] }>();
+    for (const model of resolvedModels) {
+      const generation = parseModelGeneration(model.m.id);
+      if (!generation) continue;
+      const { m, protocol } = model;
+      const endpoint = withoutTrailingSlashes(m.route?.baseUrl ?? resolvedBaseUrl);
+      const key = JSON.stringify([protocol, generation.family, endpoint, m.route?.requestPath ?? rt.requestPath]);
+      let group = groups.get(key);
+      if (!group) {
+        const familyKey = JSON.stringify([protocol, generation.family]);
+        const shared: GenerationLayer[] = [];
+        for (const source of registrySources) {
+          const hit = publicGenerationLayersFor(source).get(familyKey);
+          if (hit) shared.push(...hit);
+        }
+        group = { family: generation.family, shared, local: [] };
+        groups.set(key, group);
       }
+      group.local.push({ version: generation.version, model });
+    }
+    const readGenerationLayer = ({ m: model, protocol }: ResolvedModel) => {
+      const row = providerModelRecord(model.id, model.route?.baseUrl ?? resolvedBaseUrl, protocol);
+      const followsConnectionRoute = !model.api && !model.piApi && !model.route;
+      return generationCapabilities(mergeModelMetadata(
+        ...registrySources.map(source => followsConnectionRoute || resolveCatalogModelNativeApi(source, model.id) === protocol
+          ? findBaseModel(source, model.id)?.defaults : undefined),
+        row ? providerModelMetadata(row) : undefined,
+        model.discoveredMetadata,
+        runtimeUserModelMetadata(model),
+      ));
+    };
+    const priorGenerations = new Map<ResolvedModel, {
+      family: string; version: number[]; layers: GenerationLayer[]; end: number; defaults: ModelMetadata;
+    }>();
+    for (const { family, shared, local } of groups.values()) {
+      const layers = [...shared, ...local].sort((a, b) => compareModelVersions(a.version, b.version));
+      const lastModelVersion = layers.findLast(layer => layer.model)!.version;
+      const cumulative: ModelMetadata = {};
+      let end = 0;
+      let defaults: ModelMetadata = {};
+      layers.forEach((layer, index) => {
+        if (index === 0 || compareModelVersions(layers[index - 1].version, layer.version) !== 0) {
+          end = index;
+          defaults = { ...cumulative };
+        }
+        if (layer.model) priorGenerations.set(layer.model, { family, version: layer.version, layers, end, defaults });
+        if (compareModelVersions(layer.version, lastModelVersion) < 0) {
+          if (layer.model) layer.metadata = readGenerationLayer(layer.model);
+          mergeModelMetadataLayer(cumulative, layer.metadata);
+        }
+      });
+    }
+    models[agent] = resolvedModels.slice(generationModels.length - rt.models.length).map(resolved => {
+      const { storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol, automaticProfile } = resolved;
       const baseId = m.id.endsWith('[1m]') ? m.id.slice(0, -4) : m.id;
       const codingPlanDefaults = codingPlanModels.includes(baseId) && protocol === 'anthropic-messages' && followsCodingPlanRoute(m)
         ? [...previousModelGenerations(baseId, codingPlanModels, id => id), baseId].map(id =>
@@ -642,11 +731,32 @@ export function buildUserProvider(
           ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' } : undefined,
         glmDefaults?.efforts ? { efforts: glmDefaults.efforts, defaultEffort: glmDefaults.defaultEffort } : undefined,
         ...codingPlanDefaults,
-        ...previousModelGenerations(m.id, generationCandidates, candidate => candidate.id)
-          .map(candidate => generationCapabilities(candidate.metadata)),
-        presetDefaults || catalogDefaults || (imported && !imported.inheritedFrom)
-          ? undefined : bareModelLimits(interfaceRegistry, m),
       );
+      const prior = priorGenerations.get(resolved);
+      const importedGeneration = imported?.inheritedFrom && imported.execution.pi.api === protocol
+        ? parseModelGeneration(imported.inheritedFrom) : undefined;
+      if (prior) {
+        const includeImport = importedGeneration?.family === prior.family &&
+          compareModelVersions(importedGeneration.version, prior.version) < 0;
+        if (includeImport || codingPlanDefaults.length) {
+          const layers = prior.layers.slice(0, prior.end);
+          if (includeImport && imported) {
+            const at = layers.findIndex(layer => {
+              const order = compareModelVersions(layer.version, importedGeneration.version);
+              return order > 0 || (order === 0 && layer.model !== undefined);
+            });
+            layers.splice(at < 0 ? layers.length : at, 0, {
+              version: importedGeneration.version, metadata: generationCapabilities(providerModelMetadata(imported)),
+            });
+          }
+          for (const layer of layers) mergeModelMetadataLayer(generationDefaults, layer.metadata);
+        } else {
+          Object.assign(generationDefaults, prior.defaults);
+        }
+      }
+      if (!presetDefaults && !catalogDefaults && (!imported || imported.inheritedFrom)) {
+        mergeModelMetadataLayer(generationDefaults, bareModelLimits(interfaceRegistry, m));
+      }
       const exactRelayDefaults = imported?.inheritedFrom === m.id && !registrySources.some(source =>
         findBaseModel(source, m.id) || source?.models.some(entry =>
           entry.id === m.id || entry.routes.some(route => route.modelId === m.id),
@@ -731,6 +841,7 @@ export function buildUserProvider(
         generationDefaults,
         liveMetadata,
         interfaceDefaults,
+        m.route?.baseUrl ?? resolvedBaseUrl,
       );
       const currentDeclaration = resolveDeclaration(registry);
       const declaration = currentDeclaration !== undefined ? currentDeclaration
@@ -741,7 +852,7 @@ export function buildUserProvider(
       return {
         ...(imported?.cost ? { cost: imported.cost } : {}),
         ...projected,
-        ...(storedModel.mode === undefined && projected.discoveredMetadata?.mode === 'image_generation'
+        ...(storedModel.mode === undefined
           && isOpenRouterChatImageModel(m.route?.baseUrl ?? resolvedBaseUrl, projected) ? { supportsChatOutput: true as const } : {}),
         ...(openAiSpecialized?.mode === 'web_search'
           ? { mode: openAiSpecialized.mode, interfaceUnavailable: true } : {}),

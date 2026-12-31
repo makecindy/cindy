@@ -16,6 +16,7 @@ export interface WireDiscordOrchestratorOptions {
   adapterPorts: DiscordAdapterPorts;
   instanceKey?: string;
   companionBotId?: string | (() => string | null);
+  guestFallbackAllowed?: (botContextId: string, chatId: string) => boolean;
 }
 
 export function wireDiscordOrchestrator(
@@ -31,6 +32,7 @@ export function wireDiscordOrchestrator(
     {
       ...(options.instanceKey ? { instanceKey: options.instanceKey } : {}),
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
+      ...(options.guestFallbackAllowed ? { guestFallbackAllowed: options.guestFallbackAllowed } : {}),
     },
   );
 }

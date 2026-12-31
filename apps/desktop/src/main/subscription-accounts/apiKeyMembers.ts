@@ -59,7 +59,7 @@ const store = createOverrideSettingsFile<MembershipFile>({
       pendingNativeImports[destination] = Object.fromEntries(Object.entries(sources).slice(0, 512)
         .filter(([source, ids]) => isProviderGroupProviderId(source) && Array.isArray(ids))
         .map(([source, ids]) => [source, ids.filter(id => typeof id === 'string'
-          && /^(?:default|cindy-[a-f0-9]{12}-[a-f0-9]{36})$/.test(id)).slice(0, 512)]));
+          && /^(?:default|cindy-[a-f0-9]{12}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(id)).slice(0, 512)]));
     }
     return { members, order, legacyBindings, pendingNativeImports, ...(Array.isArray(saved?.disabledAutoSwitch) ? {
       disabledAutoSwitch: [...new Set(saved.disabledAutoSwitch.filter(isProviderGroupProviderId))].slice(0, 512),
@@ -134,6 +134,12 @@ export function legacyApiKeyPoolBinding(sessionId: string | undefined, source: s
   const binding = saved && Object.hasOwn(saved, sessionId) ? saved[sessionId] : undefined;
   if (binding && (binding.source === source || binding.connectionId === source))
     return apiKeyMemberForConnection(binding.connectionId)?.id;
+}
+
+export function legacyApiKeyPoolBindingRemoved(sessionId: string, source: string): boolean {
+  const saved = read().legacyBindings;
+  const binding = saved && Object.hasOwn(saved, sessionId) ? saved[sessionId] : undefined;
+  return !!binding && [binding.source, binding.connectionId].includes(source) && !apiKeyMemberForConnection(binding.connectionId);
 }
 
 export async function clearLegacyApiKeyPoolBinding(

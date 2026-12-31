@@ -26,15 +26,17 @@ export function observedOutboxHistory(
   const storeMatch = remoteSessionStore.getSessionDeviceId(sessionId) === deviceId
     ? remoteSessionStore.getMessages(sessionId).find(matches)
     : undefined;
-  if (storeMatch) return readHistoryAnchor(storeMatch) ?? true;
+  const storeAnchor = storeMatch ? readHistoryAnchor(storeMatch) : undefined;
+  if (storeAnchor) return storeAnchor;
   const snapshot = findRemoteHistoryView(deviceId, sessionId)?.getSnapshot();
-  if (snapshot?.ready !== true) return false;
-  for (const item of historyViewLeaves(historyLoadedItems(snapshot))) {
-    if (item.type !== 'messages') continue;
-    const viewMatch = item.messages.find(matches);
-    if (viewMatch) return readHistoryAnchor(viewMatch) ?? true;
+  if (snapshot?.ready === true) {
+    for (const item of historyViewLeaves(historyLoadedItems(snapshot))) {
+      if (item.type !== 'messages') continue;
+      const viewMatch = item.messages.find(matches);
+      if (viewMatch) return readHistoryAnchor(viewMatch) ?? true;
+    }
   }
-  return false;
+  return storeMatch ? true : false;
 }
 
 export function hasObservedOutboxHistory(deviceId: string, sessionId: string, clientId: string): boolean {

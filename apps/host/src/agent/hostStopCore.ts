@@ -1,5 +1,11 @@
 export type HostStopIntent = 'upgrade' | 'uninstall' | 'user';
-export type HostStopSource = 'control' | 'sigterm' | 'sigint' | 'ownership' | 'internal';
+export type HostStopSource =
+  | 'control'
+  | 'sigterm'
+  | 'sigint'
+  | 'ownership'
+  | 'internal'
+  | 'windows-shutdown';
 
 export type HostStopOwner = Readonly<{
   source: HostStopSource;
@@ -29,6 +35,7 @@ export type HostStopTerminalPorts = {
   finishClean(): Promise<void>;
   closeAfter(): Promise<void>;
   ownershipLost(): boolean;
+  canRecordCleanExit?(): boolean;
 };
 
 export type HostStopHandoffGates = {
@@ -89,11 +96,17 @@ export function createHostStopArbiter(run: (owner: HostStopOwner) => void) {
       },
     });
   }
-  function request(source: Exclude<HostStopSource, 'control'>) {
+  function request(source: Exclude<HostStopSource, 'control' | 'windows-shutdown'>) {
     owner ??= Object.freeze({ source, intent: null, handoff: source === 'sigterm' });
     begin();
   }
-  return { accept, request, owner: () => owner, running: () => running };
+  function requestWindowsShutdown(): boolean {
+    if (running) return false;
+    owner = Object.freeze({ source: 'windows-shutdown', intent: null, handoff: false });
+    running = true;
+    return true;
+  }
+  return { accept, request, requestWindowsShutdown, owner: () => owner, running: () => running };
 }
 
 export function remoteEdgeHandoffAllowed(owner: HostStopOwner, gates: HostStopHandoffGates) {
@@ -109,10 +122,12 @@ export function requestDrainFailure(drain: unknown): HostStopDrainError | null {
 export async function settleHostStop(owner: HostStopOwner, ports: HostStopTerminalPorts): Promise<HostStopOutcome> {
   const errors: unknown[] = [];
   let lost = false;
+  let cleanAllowed = true;
   try {
     await ports.shutdown();
     lost = ports.ownershipLost();
-    if (!lost) await ports.finishClean();
+    cleanAllowed = ports.canRecordCleanExit ? ports.canRecordCleanExit() : true;
+    if (!lost && cleanAllowed) await ports.finishClean();
   } catch (error) {
     errors.push(error);
   }
@@ -121,7 +136,7 @@ export async function settleHostStop(owner: HostStopOwner, ports: HostStopTermin
   } catch (error) {
     errors.push(error);
   }
-  const status = errors.length ? 'failed' : lost ? 'aborted' : 'completed';
+  const status = errors.length ? 'failed' : (lost || !cleanAllowed) ? 'aborted' : 'completed';
   return Object.freeze({ status, owner, errors: Object.freeze(errors) });
 }
 

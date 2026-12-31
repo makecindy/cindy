@@ -1,6 +1,6 @@
 import type { ResponseObserver } from '@cindy/anthropic-compat-proxy';
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core/events';
-import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
+import { isLongRunningPluginEngineTool } from '@cindy/maker-core/background-command-kind';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('claude-bg-activity');
@@ -18,28 +18,6 @@ const PLUGIN_ENGINE_WORK_EVENT_TYPES: ReadonlySet<string> = new Set([
   'tool_result',
   'tool_result_full',
 ]);
-const PLUGIN_ENGINE_DAEMON_FLAG_KEY = /^is_?daemon$/i;
-const PLUGIN_ENGINE_COMMAND_KEYS: ReadonlySet<string> = new Set([
-  'command',
-  'commandline',
-  'command_line',
-  'cmd',
-  'script',
-]);
-
-export function isLongRunningPluginEngineTool(input: unknown): boolean {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
-  const fields = input as Record<string, unknown>;
-  for (const [key, value] of Object.entries(fields)) {
-    if (value === true && PLUGIN_ENGINE_DAEMON_FLAG_KEY.test(key)) return true;
-  }
-  for (const [key, value] of Object.entries(fields)) {
-    if (typeof value !== 'string' || !PLUGIN_ENGINE_COMMAND_KEYS.has(key.toLowerCase())) continue;
-    if (classifyBackgroundCommand(value) === 'service') return true;
-  }
-  return false;
-}
-
 interface EngineOpenToolEntry {
   waitSince: number | null;
   subagent: boolean;

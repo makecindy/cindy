@@ -1,7 +1,7 @@
 import type { PermissionMode, PermissionModeDescriptor } from '@cindy/maker-core';
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
-import { withSessionPermissionChange } from '../../maker-ipc/sessionPermissionChange.js';
+import { invalidateSessionPermissionRevision, withSessionPermissionChange } from '../../maker-ipc/sessionPermissionChange.js';
 
 import type { ImUiTextPack } from './types';
 
@@ -62,6 +62,7 @@ export async function changeSessionPermissionMode(args: {
     }
 
     const live = args.getLiveSession();
+    if (previousMode !== args.mode) invalidateSessionPermissionRevision(args.sessionId);
     let runtimeChanged = false;
     try {
       if (live) {

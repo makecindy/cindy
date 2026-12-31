@@ -1,3 +1,4 @@
+import type { LegacyPluginAccountRecord } from '../secrets/legacyPluginAccountRecordCore.js';
 import type { LegacyMigrationRead } from './legacyMigrationRead.js';
 
 export const CINDY_GITHUB_GHOST_ID = 'cindy-github';
@@ -15,6 +16,7 @@ export interface GithubAccountsMigrationDeps {
   readLegacyToken(): LegacyMigrationRead<string>;
   readLegacyConnection(): LegacyMigrationRead<{ host?: string | null }>;
   vault: GithubAccountsMigrationVault;
+  record: LegacyPluginAccountRecord;
   log?: { info(msg: string, meta?: Record<string, unknown>): void; warn(msg: string, meta?: Record<string, unknown>): void };
 }
 
@@ -26,10 +28,12 @@ export interface GithubAccountsMigrationResult {
 export function migrateGithubAccountsWithResult(
   deps: GithubAccountsMigrationDeps,
 ): GithubAccountsMigrationResult {
-  const { readLegacyToken, readLegacyConnection, vault, log } = deps;
+  const { readLegacyToken, readLegacyConnection, vault, record, log } = deps;
+
+  if (record.isHandled()) return { migrated: 0, retryPending: false };
 
   if (vault.read(CINDY_GITHUB_GHOST_ID, CINDY_GITHUB_SECRET_KEY) !== null) {
-    return { migrated: 0, retryPending: false };
+    return { migrated: 0, retryPending: !record.markHandled() };
   }
 
   const token = readLegacyToken();
@@ -54,7 +58,7 @@ export function migrateGithubAccountsWithResult(
     return { migrated: 0, retryPending: true };
   }
   log?.info('cindy-github 搬账完成:老 GitHub 集成账号已迁入意识');
-  return { migrated: 1, retryPending: false };
+  return { migrated: 1, retryPending: !record.markHandled() };
 }
 
 export function migrateGithubAccounts(deps: GithubAccountsMigrationDeps): number {

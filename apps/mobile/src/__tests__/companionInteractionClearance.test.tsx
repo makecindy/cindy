@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const phone = vi.hoisted(() => ({ os: 'android', width: 443, height: 986 }));
+vi.mock('@/session/SidebarToggleEcho', () => ({ SidebarToggleEcho: () => null, SidebarToggleTouches: ({ children }: any) => children }));
+vi.mock('react-native-reanimated', () => ({ default: {} }));
 vi.mock('expo-image', () => ({ Image: {} }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('expo-router', () => ({
@@ -22,7 +24,8 @@ vi.mock('@/theme/wallpaper', () => ({ useWallpaper: () => ({ selected: 'none', a
 vi.mock('@/session/NativeResidentHistory', () => ({
   NativeHistoryHost: null, NativeHistorySlot: null, needsResidentHistoryUpgrade: false,
 }));
-vi.mock('@/session/ResidentHomeList', () => ({ useResidentHomeListContextBridge: (children: ReactNode) => children }));
+vi.mock('@/session/ResidentHomeList', () => ({ useResidentHomeListContextBridge: (children: ReactNode) => children,
+  useSessionPaneLayout: () => ({ detail: { x: 0, width: 400 } }) }));
 vi.mock('@/session/webviewRuntimeAssets', () => ({ clearWebViewRuntimeCache: () => {} }));
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: { releaseIdleMessageCaches: () => {} },

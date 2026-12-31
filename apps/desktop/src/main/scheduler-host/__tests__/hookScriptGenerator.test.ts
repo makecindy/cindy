@@ -571,6 +571,20 @@ describe('installHookScript(统一安装通道:script/description 双模式 + �
     expect(result.test.exitCode).toBe(2);
   });
 
+  it('installHookScript honors explicit timeoutMs during self-test', async () => {
+    const result = await installHookScript(
+      { maker: null, fallbackDir: path.join(dir, 'fb'), hasSystemNode: async () => true },
+      {
+        script: 'setTimeout(() => process.exit(0), 2000);',
+        scheduleName: 'Slow Hook',
+        workingDir: dir,
+        timeoutMs: 120,
+      },
+    );
+    expect(result.test.timedOut).toBe(true);
+    expect(result.test.decision).toBe('block');
+  });
+
   it('description 模式:走生成器(stub)+ 自测返回 run(exit 0)', async () => {
     const result = await installHookScript(
       {
@@ -641,15 +655,35 @@ describe('运行时探测:缺少 Node 时保留原脚本', () => {
     expect(existsSync(fallbackDir)).toBe(false);
   });
 
-  it('script 模式:hasSystemNode=true → 维持 node 前缀', async () => {
+  it('script 模式:hasSystemNode=true → 维持 node 前缀并透传 workingDir', async () => {
+    const hasSystemNode = vi.fn(async () => true);
     const result = await installHookScript(
       {
         maker: null,
         fallbackDir: path.join(dir, 'fb'),
-        hasSystemNode: async () => true,
+        hasSystemNode,
       },
       { script: 'process.exit(0)', workingDir: dir, scheduleName: 'Plain' },
     );
+    expect(hasSystemNode).toHaveBeenCalledWith({ forceProbe: true, cwd: dir });
+    expect(result.command).toBe(`node ${shellQuote(result.filePath)}`);
+  });
+
+  it('description 模式透传 workingDir 给运行时探测并保留末尾空白', async () => {
+    const spacedDir = process.platform === 'win32' ? dir : path.join(dir, 'spaced ');
+    if (spacedDir !== dir) mkdirSync(spacedDir, { recursive: true });
+    const hasSystemNode = vi.fn(async () => true);
+    const result = await generateHookScript(
+      {
+        maker: fakeMaker,
+        fallbackDir: path.join(dir, 'fb'),
+        hasSystemNode,
+        requestText: async () => utilitySuccess('```js\nprocess.exit(0)\n```'),
+      },
+      { description: 'always run', workingDir: spacedDir, scheduleName: 'Plain' },
+    );
+    expect(hasSystemNode).toHaveBeenCalledWith({ forceProbe: true, cwd: spacedDir });
+    expect(result.filePath).toBe(path.join(spacedDir, 'scripts', 'schedule-checks', 'plain.mjs'));
     expect(result.command).toBe(`node ${shellQuote(result.filePath)}`);
   });
 

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
+import common from '@/i18n/locales/zh-CN/common.json';
+import type { Session } from '@/lib/ccAgent.types';
 import { MemoryRouter } from 'react-router-dom';
 import { _resetRemoteConnectionV2ForTests } from '@/features/remote-connection-v2/useRemoteConnectionV2';
 import { mockSharingVaultState } from './sharedTaskRelay';
@@ -15,7 +17,7 @@ import { toast } from '@/lib/toast';
 const state = vi.hoisted(() => ({ account: vi.fn(), host: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), invoke: vi.fn(), setSessions: vi.fn(), mergeSessions: vi.fn(), pin: vi.fn(), captureRead: vi.fn(), removeDevice: vi.fn(), getSessions: vi.fn(), rawSessions: vi.fn(), findById: vi.fn(), bind: vi.fn(), reset: vi.fn(), logToMain: vi.fn() }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: state.findById } }));
 vi.mock('@/lib/sessionService', () => ({ get: vi.fn() }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args?: { title?: string }) => key + (args?.title ? ':' + args.title : '') }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args?: { title?: string }) => key === 'sharedTask.inviteNotice' ? common.sharedTask.inviteNotice : key + (args?.title ? ':' + args.title : '') }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'guest', isAuthenticated: true, user: { name: 'Account Guest' } }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('../remoteProjectsStore', () => ({ remoteProjectsStore: { getDeviceName: () => undefined, setDeviceSessions: state.setSessions, mergeDeviceSessions: state.mergeSessions, pinSessionOrigin: state.pin, captureSessionRead: state.captureRead, removeDevice: state.removeDevice, getVisibleMergedRemoteSessions: state.getSessions, getDeviceSessions: state.rawSessions }, isRemoteDeviceMarkedDisconnected: () => false }));
@@ -356,6 +358,67 @@ it('enters a manually joined task directly from settings', async () => {
   expect(state.openLink).toHaveBeenCalledWith(sharedTaskHostPeer(joinedTask.sharedTaskId, joinedTask.hostDeviceId));
 });
 
+const retryCommands = () => state.account.mock.calls.map(([command]) => command).filter(command => command.action === 'retry');
+it('retries offline hosts when the user refreshes the joined list, not on polling, focus or remount', async () => {
+  vi.useFakeTimers();
+  const view = <MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>;
+  const first = render(view);
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  first.unmount();
+  render(view);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(retryCommands()).toEqual([]);
+  tab('joined');
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(retryCommands()).toEqual([{ action: 'retry' }]);
+  const original = state.account.getMockImplementation()!;
+  state.account.mockImplementation(command => command.action === 'list' ? Promise.reject(new Error('offline')) : original(command));
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  fireEvent(window, new Event('focus'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(retryCommands()).toHaveLength(1);
+  click('retryAction');
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(retryCommands()).toEqual([{ action: 'retry' }, { action: 'retry' }]);
+});
+it.each(['stays', 'closes', 'switches account'])('waits for the early retry before opening a joined task when the user %s', async change => {
+  let finish!: (value: unknown) => void;
+  const original = state.account.getMockImplementation()!;
+  state.account.mockImplementation(command => command.action === 'retry' && command.sharedTaskId
+    ? new Promise(resolve => { finish = resolve; }) : original(command));
+  const view = (open: boolean) => <MemoryRouter><SharedTaskDialog open={open} onOpenChange={vi.fn()} /></MemoryRouter>;
+  const page = render(view(true));
+  tab('joined');
+  const task = await screen.findByRole('button', { name: joinedTask.title });
+  await waitFor(() => expect((task as HTMLButtonElement).disabled).toBe(false));
+  state.openLink.mockClear();
+  fireEvent.click(task);
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(retryCommands().at(-1)).toEqual({ action: 'retry', sharedTaskId: joinedTask.sharedTaskId });
+  await act(async () => {});
+  expect(state.openLink).not.toHaveBeenCalled();
+  if (change === 'closes') page.rerender(view(false));
+  if (change === 'switches account') setDataOwnerGeneration('next');
+  await act(async () => finish({ retried: true }));
+  if (change === 'stays') await waitFor(() => expect(state.openLink).toHaveBeenCalledWith(sharedTaskHostPeer(joinedTask.sharedTaskId, joinedTask.hostDeviceId)));
+  else expect(state.openLink).not.toHaveBeenCalled();
+});
+it('opens a joined task on the next click after a merged retry could not connect', async () => {
+  const close = vi.fn();
+  render(<MemoryRouter><SharedTaskDialog open onOpenChange={close} /></MemoryRouter>);
+  tab('joined');
+  const task = () => screen.findByRole('button', { name: joinedTask.title });
+  await waitFor(async () => expect((await task() as HTMLButtonElement).disabled).toBe(false));
+  state.openLink.mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'));
+  fireEvent.click(await task());
+  await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+  expect(close).not.toHaveBeenCalled();
+  await waitFor(async () => expect((await task() as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(await task());
+  await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+  expect(retryCommands().filter(command => command.sharedTaskId)).toHaveLength(2);
+  expect(toast.error).toHaveBeenCalledOnce();
+});
 it('keeps settings tabs keyboard accessible when switching between owned and joined tasks', async () => {
   render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
   await screen.findByRole('button', { name: owned[0].title });
@@ -787,4 +850,13 @@ it.each([true, false])('recovers both settings lists after vault errors (flagged
   expect(screen.getByText(owned[0].title)).toBeTruthy();
   await act(async () => { tab('joined'); });
   expect(screen.getByText(joinedTask.title)).toBeTruthy();
+});
+
+it('explains the Worker restriction on guest messages before sharing', async () => {
+  state.host.mockResolvedValue({ available: true, detail: null });
+  const session = { id: 'new-task', title: 'New task', source: 'desktop' } as Session;
+  render(<MemoryRouter><SharedTaskDialog open session={session} onOpenChange={vi.fn()} /></MemoryRouter>);
+  await screen.findByText('sharedTask.open');
+  expect(screen.getByText(/持有邀请链接/).textContent).toContain('访客的消息沿用房主为任务选择的权限设置，包括完全访问');
+  expect(screen.getByText(/持有邀请链接/).textContent).toContain('访客的消息不能触发 Agent 向 Worker 派活');
 });

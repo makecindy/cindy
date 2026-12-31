@@ -11,13 +11,16 @@ import {
   parseRemoteMediaUrl,
   REMOTE_MEDIA_SCHEME,
 } from '../../shared/remoteMediaUrl';
+import { hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import { isSvgPreviewUrl } from '../../shared/svgPreviewUrl';
+import { isVideoCoverUrl } from '../../shared/videoCoverUrl';
 import { parseRangeHeader } from '../videoProtocol';
 import * as blobStore from '../cindy-media/blobStore.desktop';
 import * as ledger from '../cindy-media/ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse, mediaResponseBody } from '../cindy-media/rangeResponse';
 import { restrictSvg } from '../cindy-media/svgDocument';
 import { svgPreviewResponder } from '../cindy-media/svgPreview.desktop';
+import { VIDEO_COVER_MIME, videoCoverResponse } from '../cindy-media/videoCover';
 import { remoteInvoke } from './index';
 import { DeviceLinkError, DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, validFileVersion } from '@cindy/device-link';
 import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer.desktop';
@@ -526,6 +529,18 @@ async function invokeMediaFetch(
     throw new Error(`media:fetch ${res.error?.code ?? 'FAIL'}: ${res.error?.message ?? ''}`);
   }
   return res.result as MediaFetchResult;
+}
+
+async function fetchVideoCover(url: string): Promise<Buffer | null> {
+  const parsed = parseRemoteMediaUrl(url);
+  if (parsed?.origin.kind !== 'device' || !hasVideoCover(parsed.origUrl)) return null;
+  const assertCurrent = captureRemoteMediaOwner();
+  const res = await remoteInvoke(parsed.origin.deviceId, DL_MEDIA_FETCH_CHANNEL, [
+    { url: parsed.origUrl, prepareOnly: true, metadataOnly: true, thumbnail: true },
+  ]);
+  assertCurrent();
+  const cover = res.ok ? res.result as MediaFetchResult : undefined;
+  return cover?.inlineBase64 && cover.mimeType === VIDEO_COVER_MIME ? Buffer.from(cover.inlineBase64, 'base64') : null;
 }
 
 async function downloadLocalEntry(
@@ -1162,6 +1177,7 @@ let sweepTimer: ReturnType<typeof setInterval> | null = null;
 export function registerRemoteMediaProtocolHandler(svgPreviews = svgPreviewResponder): void {
   protocol.handle(REMOTE_MEDIA_SCHEME, async (request) => {
     const open = () => handleRemoteMedia(request.url, request.headers.get('range'), request.signal, false, undefined, true);
+    if (isVideoCoverUrl(request.url)) return videoCoverResponse(() => fetchVideoCover(request.url));
     if (isSvgPreviewUrl(request.url)) return svgPreviews.fromDownload(open);
     const response = await open();
     return parseRemoteMediaUrl(request.url)?.origUrl.startsWith('cindy-media:') ? restrictSvg(response) : response;
