@@ -2,6 +2,10 @@ import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { rmSync, statSync } from 'node:fs';
+import {
+  samePersistedDirectoryAuthorization,
+  samePersistedIdentity,
+} from '../../../desktop/src/main/restartStableIdentityCore.js';
 
 export interface HistoryWriteTarget {
   resources: readonly string[];
@@ -25,7 +29,65 @@ export interface HistoryWriteVerifier {
 export function physicalHistoryDirectory(directory: string): string {
   const stat = statSync(directory, { bigint: true });
   if (!stat.isDirectory() || stat.ino === 0n) throw new Error('History write directory identity is unavailable');
+  if (process.platform !== 'win32' && stat.birthtimeNs > 0n) {
+    return JSON.stringify(['directory', stat.dev.toString(), stat.ino.toString(), stat.birthtimeNs.toString()]);
+  }
   return JSON.stringify(['directory', stat.dev.toString(), stat.ino.toString()]);
+}
+
+function parseDirectoryResource(value: string): { dev: string; ino: string; birthtimeNs?: string } | null {
+  if (!value.startsWith('["directory",')) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed[0] !== 'directory' || (parsed.length !== 3 && parsed.length !== 4)) {
+    return null;
+  }
+  const dev = parsed[1];
+  const ino = parsed[2];
+  if (typeof dev !== 'string' || typeof ino !== 'string') return null;
+  if (parsed.length === 4) {
+    const birthtimeNs = parsed[3];
+    if (typeof birthtimeNs !== 'string') return null;
+    return { dev, ino, birthtimeNs };
+  }
+  return { dev, ino };
+}
+
+export function samePersistedHistoryResource(
+  live: string,
+  recorded: string,
+  options?: { readonly platform?: NodeJS.Platform },
+): boolean {
+  if (live === recorded) return true;
+  const platform = options?.platform ?? process.platform;
+  if (platform === 'win32') return false;
+  const liveParts = parseDirectoryResource(live);
+  const recParts = parseDirectoryResource(recorded);
+  if (!liveParts || !recParts || !liveParts.birthtimeNs) return false;
+  if (recParts.birthtimeNs !== undefined) {
+    return samePersistedIdentity(
+      `${liveParts.dev}:${liveParts.ino}:${liveParts.birthtimeNs}`,
+      `${recParts.dev}:${recParts.ino}:${recParts.birthtimeNs}`,
+      { expectedParts: 3, requirePositiveBirthtimeIndex: 2, platform },
+    );
+  }
+  if (!/^-?\d+$/.test(liveParts.dev) || !/^-?[1-9]\d*$/.test(liveParts.ino) || !/^[1-9]\d*$/.test(liveParts.birthtimeNs)) {
+    return false;
+  }
+  return samePersistedDirectoryAuthorization(
+    {
+      dev: BigInt(liveParts.dev),
+      ino: BigInt(liveParts.ino),
+      birthtimeNs: BigInt(liveParts.birthtimeNs),
+      isVolumeRoot: false,
+    },
+    { dev: recParts.dev, ino: recParts.ino },
+    { platform },
+  );
 }
 
 export class HistoryWriteTargetBusy extends Error {
@@ -53,6 +115,19 @@ export class HistoryWriteIsolation {
     }
   }
 
+  private findPendingExecution(resource: string): string | undefined {
+    const exact = this.db.prepare('SELECT execution FROM history_write WHERE resource = ?').get(resource) as
+      { execution: string } | undefined;
+    if (exact) return exact.execution;
+    if (process.platform === 'win32' || !resource.startsWith('["directory",')) return undefined;
+    const rows = this.db.prepare('SELECT resource, execution FROM history_write WHERE resource LIKE ?')
+      .all('["directory",%') as Array<{ resource: string; execution: string }>;
+    for (const row of rows) {
+      if (samePersistedHistoryResource(resource, row.resource)) return row.execution;
+    }
+    return undefined;
+  }
+
   claim(execution: string, target: HistoryWriteTarget): void {
     const resources = [...new Set(target.resources)];
     if (!execution || !target.executor || !target.baseline || resources.length === 0 || resources.some(key => !key)) {
@@ -63,7 +138,7 @@ export class HistoryWriteIsolation {
     this.db.transaction(() => {
       if (this.inspect(execution)) throw new Error('History write has already been dispatched');
       for (const resource of resources) {
-        if (this.db.prepare('SELECT 1 FROM history_write WHERE resource = ?').get(resource)) {
+        if (this.findPendingExecution(resource) !== undefined) {
           throw new HistoryWriteTargetBusy();
         }
         insert.run(resource, execution, target.executor, target.baseline, claimId);
@@ -79,9 +154,7 @@ export class HistoryWriteIsolation {
   }
 
   pending(resource: string): string | undefined {
-    const row = this.db.prepare('SELECT execution FROM history_write WHERE resource = ?').get(resource) as
-      { execution: string } | undefined;
-    return row?.execution;
+    return this.findPendingExecution(resource);
   }
 
   hasExecution(execution: string): boolean {

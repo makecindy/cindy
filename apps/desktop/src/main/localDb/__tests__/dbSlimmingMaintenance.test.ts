@@ -361,6 +361,43 @@ describe('runDbSlimmingMaintenance', () => {
     if (mode === 'unchanged') expect(fs.existsSync(path.join(directory, path.basename(dbFilePath) + '.slimming-backup'))).toBe(true);
   });
 
+  it.skipIf(process.platform === 'win32').each(['new-3part', 'legacy-2part'] as const)(
+    'tolerates reboot st_dev drift on a selected backup directory (%s) and still rejects replacement',
+    async (format) => {
+      createCleanupFixture();
+      const directory = path.join(tmpDir, `selected-drift-${format}`);
+      fs.mkdirSync(directory);
+      const stat = fs.statSync(directory, { bigint: true });
+      const driftedDev = (stat.dev + 11n).toString();
+      const backupDirectoryIdentity = format === 'new-3part'
+        ? `${driftedDev}:${stat.ino}:${stat.birthtimeNs}`
+        : `${driftedDev}:${stat.ino}`;
+      const pending = request({ backupEnabled: true, backupDirectory: directory, backupDirectoryIdentity });
+      const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+      expect(outcome.originalDatabaseReady).toBe(true);
+      expect(outcome.result.status).toBe('completed');
+      expect(fs.existsSync(path.join(directory, path.basename(dbFilePath) + '.slimming-backup'))).toBe(true);
+
+      const replacedDir = path.join(tmpDir, `selected-replaced-${format}`);
+      fs.mkdirSync(replacedDir);
+      const beforeStat = fs.statSync(replacedDir, { bigint: true });
+      const beforeIdentity = format === 'new-3part'
+        ? `${beforeStat.dev + 11n}:${beforeStat.ino}:${beforeStat.birthtimeNs}`
+        : `${beforeStat.dev + 11n}:${beforeStat.ino}`;
+      fs.rmSync(replacedDir, { recursive: true });
+      fs.mkdirSync(replacedDir);
+      const failed = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: request({ backupEnabled: true, backupDirectory: replacedDir, backupDirectoryIdentity: beforeIdentity }),
+        log,
+      });
+      expect(failed.originalDatabaseReady).toBe(true);
+      expect(failed.result).toMatchObject({ status: 'failed', reason: 'backup-failed' });
+      expect(fs.readdirSync(replacedDir)).toEqual([]);
+    },
+  );
+
   it('keeps the only visible turn images across repeated slimming and counts only compactable results', async () => {
     const url = (id: string) => `cindy-media://blobs/${id.repeat(64)}.png`;
     const padding = '图'.repeat(2800);

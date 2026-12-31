@@ -26,6 +26,11 @@ import type { ManagedRecycleOptions } from '../worktree/recycleMaintenanceCore.j
 import type { WorktreeMeta } from '../worktree/types.js';
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock.js';
 import { resolveWorkerWorktreeSourceSelection, WorkerWorktreeSourceMissing } from './orcaWorkerWorktreeCore.js';
+import {
+  isVolumeRootDirectory,
+  samePersistedDirectoryAuthorization,
+  samePersistedIdentity,
+} from '../restartStableIdentityCore.js';
 import { createOwnedWorkerLedger, createOwnedWorkerReceiver, isOwnedWorkerRecoveryKey, ownedWorkerRecoveryKey, ownedWorkerRetainedPath, type OpenOwnedWorker, type OwnedWorkerCheckoutIdentity, type TargetOwnedWorker } from './orcaRemoteWorkerWorktreeCore.js';
 import type { OpenedSessionRow } from '../localDb/sessionOpening.js';
 
@@ -62,15 +67,102 @@ export function assertLegacyOwnedWorkerMutationAllowed(sessionId: string) {
 function gitEntryStamp(repo: string): string {
   const dotGit = path.join(repo, '.git');
   const entry = lstatSync(dotGit, { bigint: true });
-  if (entry.isDirectory()) return `${entry.dev}:${entry.ino}`;
-  if (entry.isFile() && entry.size <= 4096n) return `${entry.dev}:${entry.ino}:${readFileSync(dotGit, 'utf8')}`;
+  if (!entry.ino) throw new Error('[INVALID_PARAMS] Cannot verify the Git project');
+  if (entry.isDirectory()) return `${entry.dev}:${entry.ino}:${entry.birthtimeNs}`;
+  if (entry.isFile() && entry.size <= 4096n) return `${entry.dev}:${entry.ino}:${entry.birthtimeNs}:${readFileSync(dotGit, 'utf8')}`;
   throw new Error('[INVALID_PARAMS] Cannot verify the Git project');
 }
 
 function directoryStamp(directory: string): string {
   const info = statSync(directory, { bigint: true });
-  if (!info.isDirectory()) throw new Error('[INVALID_PARAMS] Worker project must be a directory');
-  return `${info.dev}:${info.ino}`;
+  if (!info.isDirectory() || !info.ino) throw new Error('[INVALID_PARAMS] Worker project must be a directory');
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+}
+
+function parseTwoPartStamp(value: string): { dev: string; ino: string } | null {
+  const parts = value.split(':');
+  if (parts.length !== 2) return null;
+  if (!/^-?\d+$/.test(parts[0]!) || !/^-?[1-9]\d*$/.test(parts[1]!)) return null;
+  return { dev: parts[0]!, ino: parts[1]! };
+}
+
+function samePersistedDirectoryStamp(directory: string, recorded: string | undefined): boolean {
+  if (!recorded) return false;
+  try {
+    const info = statSync(directory, { bigint: true });
+    if (!info.isDirectory() || !info.ino) return false;
+    const live3 = `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+    const live2 = `${info.dev}:${info.ino}`;
+    if (recorded === live3 || recorded === live2) return true;
+    const legacy = parseTwoPartStamp(recorded);
+    if (legacy) {
+      const parentPath = path.dirname(directory);
+      const rawParent = parentPath === directory ? null : lstatSync(parentPath, { bigint: true, throwIfNoEntry: false });
+      const parentStat = rawParent?.isDirectory() && !rawParent.isSymbolicLink() ? rawParent : null;
+      return samePersistedDirectoryAuthorization(
+        {
+          dev: info.dev,
+          ino: info.ino,
+          birthtimeNs: info.birthtimeNs,
+          isVolumeRoot: isVolumeRootDirectory(directory, info, parentStat),
+        },
+        legacy,
+      );
+    }
+    return samePersistedIdentity(live3, recorded, { expectedParts: 3, requirePositiveBirthtimeIndex: 2 });
+  } catch {
+    return false;
+  }
+}
+
+function samePersistedGitEntryStamp(repo: string, recorded: string | undefined): boolean {
+  if (!recorded) return false;
+  try {
+    const dotGit = path.join(repo, '.git');
+    const entry = lstatSync(dotGit, { bigint: true });
+    if (!entry.ino) return false;
+    if (entry.isDirectory()) return samePersistedDirectoryStamp(dotGit, recorded);
+    if (!entry.isFile() || entry.size > 4096n) return false;
+    const content = readFileSync(dotGit, 'utf8');
+    const live3 = `${entry.dev}:${entry.ino}:${entry.birthtimeNs}`;
+    const liveNew = `${live3}:${content}`;
+    const liveLegacy = `${entry.dev}:${entry.ino}:${content}`;
+    if (recorded === liveNew || recorded === liveLegacy) return true;
+    const suffix = `:${content}`;
+    if (!recorded.endsWith(suffix)) return false;
+    const prefix = recorded.slice(0, recorded.length - suffix.length);
+    const legacy = parseTwoPartStamp(prefix);
+    if (legacy) {
+      return samePersistedDirectoryAuthorization(
+        {
+          dev: entry.dev,
+          ino: entry.ino,
+          birthtimeNs: entry.birthtimeNs,
+          isVolumeRoot: false,
+        },
+        legacy,
+      );
+    }
+    return samePersistedIdentity(live3, prefix, { expectedParts: 3, requirePositiveBirthtimeIndex: 2 });
+  } catch {
+    return false;
+  }
+}
+
+function matchPersistedGitStamp(baseRepo: string, recordedGitStamp: string | undefined): { commonPath: string } | null {
+  if (!recordedGitStamp) return null;
+  try {
+    const parsed: unknown = JSON.parse(recordedGitStamp);
+    if (!Array.isArray(parsed) || parsed.length !== 3) return null;
+    const [commonPath, commonStamp, gitMarker] = parsed;
+    if (typeof commonPath !== 'string' || typeof commonStamp !== 'string' || typeof gitMarker !== 'string') return null;
+    if (path.resolve(realpathSync(commonPath)) !== path.resolve(commonPath)) return null;
+    if (!samePersistedDirectoryStamp(commonPath, commonStamp)) return null;
+    if (!samePersistedGitEntryStamp(baseRepo, gitMarker)) return null;
+    return { commonPath };
+  } catch {
+    return null;
+  }
 }
 
 async function readWorkerProject(workingDir: string, check: () => void) {
@@ -105,20 +197,43 @@ async function readWorkerProject(workingDir: string, check: () => void) {
   return { repo, repoStamp, gitStamp, recheck };
 }
 
-function matchesCheckoutIdentity(directory: string, identity: OwnedWorkerCheckoutIdentity | undefined): boolean {
+function matchesCheckoutIdentity(
+  directory: string,
+  identity: OwnedWorkerCheckoutIdentity | undefined,
+  allowPersistedDeviceDrift = false,
+): boolean {
   if (!identity) return false;
   try {
-    return realpathSync(directory) === directory && directoryStamp(directory) === identity.directory &&
-      gitEntryStamp(directory) === identity.gitEntry && path.resolve(realpathSync(identity.commonDir)) === path.resolve(identity.commonDir) &&
-      directoryStamp(identity.commonDir) === identity.commonDirectory;
+    if (realpathSync(directory) !== directory || path.resolve(realpathSync(identity.commonDir)) !== path.resolve(identity.commonDir)) {
+      return false;
+    }
+    if (!allowPersistedDeviceDrift) {
+      return directoryStamp(directory) === identity.directory &&
+        gitEntryStamp(directory) === identity.gitEntry &&
+        directoryStamp(identity.commonDir) === identity.commonDirectory;
+    }
+    return samePersistedDirectoryStamp(directory, identity.directory) &&
+      samePersistedGitEntryStamp(directory, identity.gitEntry) &&
+      samePersistedDirectoryStamp(identity.commonDir, identity.commonDirectory);
   } catch {
     return false;
   }
 }
 
-function sameCheckoutIdentity(current: OwnedWorkerCheckoutIdentity | undefined, expected: OwnedWorkerCheckoutIdentity | undefined): boolean {
-  return !!current && !!expected && current.directory === expected.directory && current.gitEntry === expected.gitEntry &&
-    path.resolve(current.commonDir) === path.resolve(expected.commonDir) && current.commonDirectory === expected.commonDirectory;
+function samePersistedCheckoutIdentity(
+  directory: string | undefined,
+  current: OwnedWorkerCheckoutIdentity | undefined,
+  expected: OwnedWorkerCheckoutIdentity | undefined,
+): boolean {
+  if (!directory || !current || !expected) return false;
+  if (path.resolve(current.commonDir) !== path.resolve(expected.commonDir)) return false;
+  if (current.directory === expected.directory && current.gitEntry === expected.gitEntry &&
+      current.commonDirectory === expected.commonDirectory) {
+    return true;
+  }
+  return samePersistedDirectoryStamp(directory, expected.directory) &&
+    samePersistedGitEntryStamp(directory, expected.gitEntry) &&
+    samePersistedDirectoryStamp(current.commonDir, expected.commonDirectory);
 }
 
 class CheckoutIdentityUnconfirmed extends Error {
@@ -140,11 +255,11 @@ async function readCheckoutIdentity(meta: WorktreeMeta, expected: NonNullable<Ta
     );
     check();
     const [root, common] = stdout.trimEnd().split(/\r?\n/);
-    const [commonPath, commonStamp, gitMarker] = JSON.parse(expected.gitStamp);
+    const matchedGit = matchPersistedGitStamp(expected.baseRepo, expected.gitStamp);
     const actualCommon = realpathSync(common);
-    if (realpathSync(root) !== checkout || (!meta.multibox && path.resolve(actualCommon) !== path.resolve(commonPath)) ||
-        path.resolve(realpathSync(commonPath)) !== path.resolve(commonPath) || directoryStamp(commonPath) !== commonStamp ||
-        directoryStamp(expected.baseRepo) !== expected.repoStamp || gitEntryStamp(expected.baseRepo) !== gitMarker) return null;
+    if (!matchedGit || realpathSync(root) !== checkout ||
+        (!meta.multibox && path.resolve(actualCommon) !== path.resolve(matchedGit.commonPath)) ||
+        !samePersistedDirectoryStamp(expected.baseRepo, expected.repoStamp)) return null;
     const identity: OwnedWorkerCheckoutIdentity = {
       directory: directoryStamp(checkout),
       gitEntry: gitEntryStamp(checkout),
@@ -271,7 +386,8 @@ export function createOwnedWorkerReceiverHandler(ports: {
         async recycle(current) {
           if (current.generation !== generation || current.path !== meta.path || current.branch !== meta.branch) return false;
           const materialized = await readCheckoutIdentity(current, project, write);
-          if (!sameCheckoutIdentity(materialized?.identity, originalIdentity)) return false;
+          if (!samePersistedCheckoutIdentity(materialized?.checkout, materialized?.identity, originalIdentity)) return false;
+          const liveIdentity = materialized!.identity;
           const branch = await readOnlyGitExec(['symbolic-ref', '--quiet', 'HEAD'], current.path).catch(() => null);
           write();
           if (branch?.stdout.trim() !== `refs/heads/${current.branch}`) return false;
@@ -282,7 +398,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
             const directory = lstatSync(current.path, { bigint: true, throwIfNoEntry: false });
             if ((registration && (registration.generation !== generation || registration.path !== current.path ||
                 registration.branch !== current.branch)) ||
-              (directory ? !registration || !matchesCheckoutIdentity(current.path, originalIdentity) : !removalAdmitted))
+              (directory ? !registration || !matchesCheckoutIdentity(current.path, liveIdentity) : !removalAdmitted))
               throw new CheckoutIdentityUnconfirmed();
           };
           check();
@@ -321,7 +437,8 @@ export function createOwnedWorkerReceiverHandler(ports: {
         initial.recheck();
         const { repo, repoStamp, gitStamp, recheck } = project;
         if (initial.repo !== repo || initial.repoStamp !== repoStamp || initial.gitStamp !== gitStamp ||
-            (existing && (existing.baseRepo !== repo || existing.repoStamp !== repoStamp || existing.gitStamp !== gitStamp)))
+            (existing && (existing.baseRepo !== repo || !samePersistedDirectoryStamp(repo, existing.repoStamp) ||
+              !matchPersistedGitStamp(repo, existing.gitStamp))))
           throw new Error('[PRECONDITION_FAILED] Worker project changed');
         checkProject = recheck;
         write();
@@ -362,11 +479,12 @@ export function createOwnedWorkerReceiverHandler(ports: {
           if (incomingProject) {
             if ('error' in incomingProject) return 'unavailable';
             const { project } = incomingProject;
-            if (project.repo !== entry.project.baseRepo || project.repoStamp !== entry.project.repoStamp ||
-                project.gitStamp !== entry.project.gitStamp) return 'unavailable';
+            if (project.repo !== entry.project.baseRepo ||
+                !samePersistedDirectoryStamp(project.repo, entry.project.repoStamp) ||
+                !matchPersistedGitStamp(project.repo, entry.project.gitStamp)) return 'unavailable';
             try { project.recheck(); } catch { return 'unavailable'; }
           }
-          return sameCheckoutIdentity(materialized?.identity, entry.checkout.diskIdentity) &&
+          return samePersistedCheckoutIdentity(materialized?.checkout, materialized?.identity, entry.checkout.diskIdentity) &&
             ports.runtimeIdentity(entry.sessionId) === runtime ? 'bound' : 'unavailable';
         }
         if (ports.isRuntimeAlive(entry.sessionId)) return 'changed';
@@ -375,7 +493,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
       async create(entry, project) {
         const existing = metaFor(entry);
         if (existing && (existing.sourceBranch !== project.commit || existing.baseRepo !== project.baseRepo ||
-            !matchesCheckoutIdentity(existing.path, entry.checkout?.diskIdentity)))
+            !matchesCheckoutIdentity(existing.path, entry.checkout?.diskIdentity, true)))
           throw new CheckoutIdentityUnconfirmed();
         let rollbackConfirmed = false;
         const result = await createWorktree({
@@ -427,12 +545,16 @@ export function createOwnedWorkerReceiverHandler(ports: {
         if (!linked(entry, row)) return 'pending';
         if (!checkout || (!completed && (!meta || !checkout.diskIdentity || !entry.project))) return 'identity-unconfirmed';
 
+        let pinnedIdentity: OwnedWorkerCheckoutIdentity | undefined;
         const checkRemoval = (allowMissing: boolean) => {
           access();
           const current = metaFor(entry);
           const original = lstatSync(checkout.path, { bigint: true, throwIfNoEntry: false });
           if (original) {
-            if (!current || !matchesCheckoutIdentity(checkout.path, checkout.diskIdentity)) throw new CheckoutIdentityUnconfirmed();
+            const matched = pinnedIdentity
+              ? matchesCheckoutIdentity(checkout.path, pinnedIdentity)
+              : matchesCheckoutIdentity(checkout.path, checkout.diskIdentity, true);
+            if (!current || !matched) throw new CheckoutIdentityUnconfirmed();
           } else if (!allowMissing) {
             throw new CheckoutIdentityUnconfirmed();
           }
@@ -445,7 +567,8 @@ export function createOwnedWorkerReceiverHandler(ports: {
             if (!alreadyRemoved) {
               if (!meta || !entry.project) return 'identity-unconfirmed';
               const materialized = await readCheckoutIdentity(meta, entry.project, access);
-              if (!sameCheckoutIdentity(materialized?.identity, checkout.diskIdentity)) return 'identity-unconfirmed';
+              if (!samePersistedCheckoutIdentity(materialized?.checkout, materialized?.identity, checkout.diskIdentity)) return 'identity-unconfirmed';
+              pinnedIdentity = materialized!.identity;
               if (row.status === 'active') {
                 await ports.stop(entry.sessionId, access);
                 checkRemoval(false);
