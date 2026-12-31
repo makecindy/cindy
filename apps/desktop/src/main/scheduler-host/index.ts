@@ -357,6 +357,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       storage,
       getDb: deps.getDb,
       logger: deps.logger,
+      resolveRecoveredWorkingDir: (id, dir) => promptRunner.resolveRecoveredWorkingDir(id, dir),
       ...(runtime.getTeammateProjectState ? { getTeammateProjectState: runtime.getTeammateProjectState } : {}),
       supportsDesktopNotification: runtime.supportsProjectDesktopNotification,
       validateSchedule: runtime.validateProjectSchedule,

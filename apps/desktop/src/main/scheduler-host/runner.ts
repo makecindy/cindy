@@ -716,6 +716,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
     this.scheduler = scheduler;
   }
 
+  resolveRecoveredWorkingDir(sessionId: string, workingDir: string): string {
+    return this.runtime.resolveRecoveredWorkingDir?.(sessionId, workingDir) ?? workingDir;
+  }
+
   private notificationSchedule(schedule: Schedule, ctx: FireContext): Schedule {
     const savedDefinition = this.savedFireDefinitions.get(ctx);
     return ctx.resumeSessionId && savedDefinition && !savedDefinition.targetSessionId
@@ -2506,7 +2510,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     throwIfFireAborted(ctx.signal, 'workspace allocation');
     let workingDir = isHeartbeat ? heartbeatWorkingDir : schedule.workingDir;
     if (isHeartbeat && workingDir) {
-      workingDir = this.runtime.resolveRecoveredWorkingDir?.(sessionId, workingDir) ?? workingDir;
+      workingDir = this.resolveRecoveredWorkingDir(sessionId, workingDir);
     }
     const isDialogueTarget =
       !isHeartbeat &&

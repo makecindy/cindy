@@ -25,7 +25,7 @@ import Database from 'better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { BUILTIN_TEMPLATES, Scheduler } from '@cindy/maker-scheduler';
-import { schedules, sessions, scheduleRuns, scheduleSessionLatestRuns, botSessionLinks, messages, recentWorkdirs } from '../../../desktop/src/main/localDb/schema.ts';
+import { schedules, sessions, scheduleRuns, scheduleSessionLatestRuns, botSessionLinks, messages, recentWorkdirs, projectAutomationConsents } from '../../../desktop/src/main/localDb/schema.ts';
 import { getCurrentDbClientSnapshot, clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { captureTemplatePeer, templateCreateChannel } from '../../../desktop/src/main/maker-ipc/scheduleTemplateCreateCore.ts';
 import { createFromScheduleTemplate } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.ts';
@@ -43,7 +43,7 @@ async function fixture(t: test.TestContext, admitted?: string) {
   const profile = admitted ?? await realpath(await mkdtemp(path.join(os.tmpdir(), 'schedule-template-')));
   const filename = path.join(profile, 'fixture.sqlite');
   const db = new Database(filename);
-  for (const table of [schedules, sessions, scheduleRuns, scheduleSessionLatestRuns, botSessionLinks, messages, recentWorkdirs]) {
+  for (const table of [schedules, sessions, scheduleRuns, scheduleSessionLatestRuns, botSessionLinks, messages, recentWorkdirs, projectAutomationConsents]) {
     const columns = Object.values(getTableColumns(table)).map(c => c.name + ' ' + c.getSQLType() + (c.primary ? ' PRIMARY KEY' : ''));
     db.exec('CREATE TABLE ' + getTableName(table) + '(' + columns.join(',') + ')');
   }
@@ -153,19 +153,21 @@ test('a committed row survives a later hold while an account change prevents del
 
 function schedulerFixture(f: Awaited<ReturnType<typeof fixture>>, localProjects = false) {
   const changes: unknown[] = [];
+  const recoveredDirs = new Map<string, string>();
   const host = createHostScheduler({ profileHold: () => null, profileHoldGeneration: () => f.state.lease,
     logger: {}, publish: (event: { type: string }) => { if (event.type === 'changed') changes.push(event); },
     teammateProjects: localProjects ? { captureHome: async () => null, readModelChain: () => assert.fail() } : undefined,
-    agents: () => ['claude-code'], listProviders: async () => [], workingDirectory: {},
+    agents: () => ['claude-code'], listProviders: async () => [],
+    workingDirectory: { resolveRecoveredWorkingDir: (id: string, dir: string) => recoveredDirs.get(id) ?? dir },
     quietArchive: {}, schedulerQueue: () => ({}), scriptBroker: {}, modelGroupStart: {},
     agentHandoffPending: {}, onSilentStopSettled: () => () => {},
   } as never);
-  return { host, changes };
+  return { host, changes, recoveredDirs };
 }
 
-test('offline companion cleanup deletes only project schedules for the captured directory', async t => {
+test('offline companion cleanup removes schedules by effective workspace and clears only its consent', async t => {
   const f = await fixture(t);
-  const { host } = schedulerFixture(f, true);
+  const { host, recoveredDirs } = schedulerFixture(f, true);
   const lease = { assertCurrent() {} };
   const services = createMaintenanceServices({
     current: () => lease, scheduler: host, holdGeneration: () => f.state.lease,
@@ -181,22 +183,40 @@ test('offline companion cleanup deletes only project schedules for the captured 
     add.run('own', 'companion', 'project', dir);
     add.run('manual', 'manual', 'user', dir);
     add.run('peer', 'other', 'project', other);
+    const session = f.db.prepare("INSERT INTO sessions (id, status, working_dir, remote_host_id) VALUES (?, 'active', ?, ?)");
+    session.run('outside', other, null);
+    session.run('inside', path.join(dir, 'nested'), null);
+    session.run('remote', dir, 'ssh-host');
+    session.run('recovered', dir, null);
+    recoveredDirs.set('recovered', other);
+    const bound = f.db.prepare("INSERT INTO schedules (id, name, status, source, working_dir, target_session_id) VALUES (?, 'bound', 'paused', 'user', ?, ?)");
+    bound.run('moved-out', dir, 'outside');
+    bound.run('moved-in', other, 'inside');
+    bound.run('no-old-dir', null, 'inside');
+    bound.run('recovered', dir, 'recovered');
+    bound.run('remote', dir, 'remote');
+    bound.run('unknown', dir, 'missing');
+    const consent = f.db.prepare("INSERT INTO project_automation_consents (working_dir, consented_at, config_hash) VALUES (?, 1, 'hash')");
+    consent.run(dir.replaceAll('\\', '/'));
+    consent.run(other.replaceAll('\\', '/'));
     const remaining = () => f.db.prepare('SELECT id FROM schedules ORDER BY id').pluck().all();
+    const expected = ['moved-out', 'peer', 'recovered', 'remote', 'unknown'];
     const schedules = services.capture()!.companionSchedules();
     let finishes = 0;
     await schedules.remove(dir, {
       assertCurrent: lease.assertCurrent,
       async finish(check) {
         check();
-        assert.deepEqual(remaining(), ['manual', 'peer']);
+        assert.deepEqual(remaining(), expected);
+        assert.deepEqual(f.db.prepare('SELECT working_dir FROM project_automation_consents').pluck().all(), [other.replaceAll('\\', '/')]);
         finishes++;
       },
     });
     assert.equal(finishes, 1);
-    assert.deepEqual(remaining(), ['manual', 'peer']);
+    assert.deepEqual(remaining(), expected);
     host.beginStop();
     await assert.rejects(schedules.remove(other, { assertCurrent() {}, finish: async () => assert.fail() }), /Scheduler retired/);
-    assert.deepEqual(remaining(), ['manual', 'peer']);
+    assert.deepEqual(remaining(), expected);
   } finally { await services.retire(); await host.stop(); }
 });
 

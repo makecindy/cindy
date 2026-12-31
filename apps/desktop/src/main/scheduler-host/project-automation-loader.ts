@@ -5,7 +5,7 @@ import { pinDirectory } from '../utils/pinnedDirectory.js';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 
 import {
   resolveSystemTimezone,
@@ -111,6 +111,7 @@ export class ProjectAutomationLoader {
       storage: Pick<DrizzleScheduleStorage, 'list'>;
       runProjectMutation?<T>(workingDir: string, mutation: () => Promise<T>): Promise<T>;
       getDb: () => SchedulerDrizzleDb;
+      resolveRecoveredWorkingDir?: (sessionId: string, workingDir: string) => string;
       logger: Logger;
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
       supportsDesktopNotification?: boolean;
@@ -680,6 +681,23 @@ export class ProjectAutomationLoader {
     return matches;
   }
 
+  private async boundUserWorkingDirs(items: Schedule[]): Promise<Map<string, string>> {
+    const ids = [...new Set(items.map(boundUserSessionId).filter((id): id is string => !!id))];
+    const dirs = new Map<string, string>();
+    const batchSize = 500;
+    for (let i = 0; i < ids.length; i += batchSize) {
+      const rows = await this.deps.getDb()
+        .select({ id: sessions.id, workingDir: sessions.workingDir, remoteHostId: sessions.remoteHostId })
+        .from(sessions)
+        .where(inArray(sessions.id, ids.slice(i, i + batchSize)));
+      for (const { id, workingDir, remoteHostId } of rows) {
+        if (remoteHostId || !workingDir?.trim()) continue;
+        dirs.set(id, this.deps.resolveRecoveredWorkingDir?.(id, workingDir) ?? workingDir);
+      }
+    }
+    return dirs;
+  }
+
   private async workspaceSchedulesIn(workingDir: string): Promise<Schedule[]> {
     const logicalTarget = normalizedWorkingDirKey(workingDir);
     const physicalTarget = await physicalWorkingDir(workingDir);
@@ -692,13 +710,18 @@ export class ProjectAutomationLoader {
     };
     const bySpelling = new Map<string, string>();
     const matches: Schedule[] = [];
-    for (const schedule of await this.deps.storage.list()) {
-      if (schedule.source === 'bot' || !schedule.workingDir) continue;
-      const logical = normalizedWorkingDirKey(schedule.workingDir);
-      let physical = bySpelling.get(schedule.workingDir);
+    const items = await this.deps.storage.list();
+    const boundDirs = await this.boundUserWorkingDirs(items);
+    for (const schedule of items) {
+      if (schedule.source === 'bot') continue;
+      const targetId = boundUserSessionId(schedule);
+      const dir = targetId ? boundDirs.get(targetId) : schedule.workingDir;
+      if (!dir) continue;
+      const logical = normalizedWorkingDirKey(dir);
+      let physical = bySpelling.get(dir);
       if (physical === undefined) {
-        physical = await physicalWorkingDir(schedule.workingDir);
-        bySpelling.set(schedule.workingDir, physical);
+        physical = await physicalWorkingDir(dir);
+        bySpelling.set(dir, physical);
       }
       if (
         matchesTarget(logical)
@@ -897,6 +920,10 @@ async function physicalWorkingDir(workingDir: string, preserveCase = false): Pro
   }
   const normalized = normalizeWorkingDirForStorage(physical) ?? physical;
   return process.platform === 'win32' && !preserveCase ? normalized.toLowerCase() : normalized;
+}
+
+function boundUserSessionId(schedule: Schedule): string | undefined {
+  return (schedule.source ?? 'user') === 'user' ? schedule.targetSessionId : undefined;
 }
 
 function normalizedWorkingDirKey(workingDir: string): string {
