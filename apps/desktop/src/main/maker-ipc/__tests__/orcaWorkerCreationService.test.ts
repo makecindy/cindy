@@ -1,3 +1,5 @@
+import type { ModelGroupSessionStart } from '../../model-groups/sessionStart';
+import { remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -642,6 +644,84 @@ function providerRoutingContext(
     ),
   };
 }
+
+const capacityRequest = {
+  leadSessionId: 'lead-1', role: 'developer', label: 'developer-1', modelGroup: 'coding', initialTask: 'Build',
+};
+
+function capacityFixture() {
+  const first = { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: 'desk-a' };
+  const second = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'xd', agentDeviceId: 'desk-b' };
+  const token = 'receipt';
+  const retryNext = vi.fn<ModelGroupSessionStart['retryNext']>()
+    .mockResolvedValueOnce({ token, route: second }).mockResolvedValue(null);
+  const discardRejectedStart = vi.fn();
+  const { deps } = createDeps({
+    modelGroupStart: { prepare: async () => ({ token, route: first }), retryNext, discardRejectedStart },
+  });
+  return { deps, retryNext, discardRejectedStart, service: createOrcaWorkerCreationService(deps) };
+}
+
+async function rejectedOpen(limit: string): Promise<never> {
+  const invoke = remoteAgentInvoker('desk', async () => ({
+    ok: false, error: { code: 'IPC_ERROR', message: `[REMOTE_AGENT_BUSY] [${limit}] remote task limit` },
+  }));
+  await invoke([{ op: 'open' }]);
+  throw new Error('Expected a rejected open');
+}
+
+it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('revalidates the next Worker source after %s within the same reservation', async limit => {
+  const { deps, service, discardRejectedStart } = capacityFixture();
+  vi.mocked(deps.bootstrapSession).mockImplementationOnce(() => rejectedOpen(limit));
+  const result = await service.createWorker(capacityRequest);
+  expect(result).toMatchObject({ ok: true, resolved: { agent: 'codex', model: 'gpt-5.5', agentDeviceId: 'desk-b' } });
+  expect(deps.bootstrapSession).toHaveBeenCalledTimes(2);
+  expect(deps.bootstrapSession).toHaveBeenNthCalledWith(1, expect.objectContaining({ agentDeviceId: 'desk-a', id: WORKER_SESSION_ID }));
+  expect(deps.bootstrapSession).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    agentDeviceId: 'desk-b', agentKind: 'codex', id: WORKER_SESSION_ID, modelGroupStart: 'receipt',
+  }));
+  expect(deps.reserveWorkerCreation).toHaveBeenCalledOnce();
+  expect(deps.releaseWorkerCreationReservation).toHaveBeenCalledOnce();
+  expect(deps.addOrUpdateWorker).toHaveBeenCalledOnce();
+  expect(discardRejectedStart).not.toHaveBeenCalled();
+});
+
+it('releases the single reservation without a Worker when all eligible sources are full', async () => {
+  const { deps, service, discardRejectedStart } = capacityFixture();
+  vi.mocked(deps.bootstrapSession).mockImplementation(() => rejectedOpen('TOTAL_LIMIT'));
+  expect(await service.createWorker(capacityRequest)).toMatchObject({
+    ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: expect.stringContaining('capacity'),
+  });
+  expect(deps.bootstrapSession).toHaveBeenCalledTimes(2);
+  expect(deps.addOrUpdateWorker).not.toHaveBeenCalled();
+  expect(deps.reserveWorkerCreation).toHaveBeenCalledOnce();
+  expect(deps.releaseWorkerCreationReservation).toHaveBeenCalledOnce();
+  expect(discardRejectedStart).toHaveBeenCalledExactlyOnceWith('receipt', WORKER_SESSION_ID);
+});
+
+it('stops before opening the fallback when Worker creation is cancelled before route selection', async () => {
+  const { deps, service, retryNext } = capacityFixture();
+  let cancelled = false;
+  vi.mocked(deps.bootstrapSession).mockImplementationOnce(async () => {
+    cancelled = true;
+    return rejectedOpen('DEVICE_LIMIT');
+  });
+  const result = await service.createWorker(capacityRequest, async () => {
+    if (cancelled) throw new Error('creation cancelled');
+  });
+  expect(result).toMatchObject({ ok: false, message: 'creation cancelled' });
+  expect(retryNext).not.toHaveBeenCalled();
+  expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  expect(deps.releaseWorkerCreationReservation).toHaveBeenCalledOnce();
+});
+
+it.each(['[REMOTE_AGENT_BUSY] [DEVICE_LIMIT]', 'timeout', 'cancelled'])('does not retry an unconfirmed startup error %s', async message => {
+  const { deps, service, retryNext } = capacityFixture();
+  vi.mocked(deps.bootstrapSession).mockRejectedValueOnce(new Error(message));
+  expect(await service.createWorker(capacityRequest)).toMatchObject({ ok: false, errorCode: 'INTERNAL', message });
+  expect(retryNext).not.toHaveBeenCalled();
+  expect(deps.releaseWorkerCreationReservation).toHaveBeenCalledOnce();
+});
 
 it('boots a Worker with the selected group route and leaves the first dispatch receipt on that Worker', async () => {
   const { deps } = createDeps({
