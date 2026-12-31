@@ -723,10 +723,10 @@
         "title": "分享與遠程最低留額",
         "followRouting": "隨智慧路由",
         "followRoutingValue": "隨智慧路由 · {{percent}}%",
-        "hintFollowActive": "預設隨本機智慧路由（餘 ≤ {{percent}}% 達限即攔，不候隊重試），本機直選不礙。",
-        "hintFollowOff": "預設隨本機智慧路由（今為 0% 閉；設 1–99% 後達限即攔，不候隊重試），本機直選不礙。",
+        "hintFollowActive": "預設隨本機智慧路由（餘 ≤ {{percent}}% 達限即攔，不候隊重試）。本機直選者，唯 Claude 依智慧路由之最低留額而察。",
+        "hintFollowOff": "預設隨本機智慧路由（今為 0% 閉；設 1–99% 後達限即攔，不候隊重試）。本機直選者，唯 Claude 依智慧路由之最低留額而察。",
         "hintOff": "已設 0% 閉，不攔遠程與分享，可盡用其額。",
-        "hintCustom": "訂閱餘 ≤ {{percent}}% 達限即攔遠程與分享（無備則直報，不候隊重試），本機直選不礙。",
+        "hintCustom": "訂閱餘 ≤ {{percent}}% 達限即攔遠程與分享（無備則直報，不候隊重試）。本機直選者，唯 Claude 依智慧路由之最低留額而察。",
         "presetsAria": "分享最低留額檔位"
       }
     },
@@ -30238,6 +30238,7 @@
       "limitedUntil": "限額已盡，{{reset}} 復",
       "belowReserve": "已及最低留額",
       "belowReservePercent": "已及最低留額 {{percent}}%",
+      "quotaUnreadable": "暫不能讀 Claude 之額，為守最低留額，姑不發，請稍後再試",
       "tight": "五小時限額將滿，姑不用",
       "cheapest": "標價最低",
       "cheapestFree": "訂閱尚有限額，不另費錢",

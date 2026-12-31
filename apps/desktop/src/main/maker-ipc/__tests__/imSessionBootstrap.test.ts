@@ -12,7 +12,8 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => log,
 }));
 
-vi.mock('../../maker-host/override-settings-file.js', () => ({
+vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../maker-host/override-settings-file.js')>(),
   createOverrideSettingsFile: () => ({
     read: () => ({ activeMode: 'signed-out' }),
     writePatch: vi.fn(),

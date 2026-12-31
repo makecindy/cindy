@@ -723,10 +723,10 @@
         "title": "分享与远程最低保留配额",
         "followRouting": "跟随智能路由",
         "followRoutingValue": "跟随智能路由 · {{percent}}%",
-        "hintFollowActive": "默认跟随本机智能路由（剩余 ≤ {{percent}}% 达到阈值即拦截，不排队重试），本机直接选用不受影响。",
-        "hintFollowOff": "默认跟随本机智能路由（当前为 0% 关闭；设为 1–99% 后达到阈值即拦截，不排队重试），本机直接选用不受影响。",
+        "hintFollowActive": "默认跟随本机智能路由（剩余 ≤ {{percent}}% 达到阈值即拦截，不排队重试）。本机直接选用时，只有 Claude 会按智能路由的最低保留配额检查。",
+        "hintFollowOff": "默认跟随本机智能路由（当前为 0% 关闭；设为 1–99% 后达到阈值即拦截，不排队重试）。本机直接选用时，只有 Claude 会按智能路由的最低保留配额检查。",
         "hintOff": "已设为 0% 关闭，不拦截远程与分享调用，可用至配额耗尽。",
-        "hintCustom": "订阅剩余 ≤ {{percent}}% 达到阈值即拦截远程与分享调用（无可用备用时直接报错，不排队重试），本机直接选用不受影响。",
+        "hintCustom": "订阅剩余 ≤ {{percent}}% 达到阈值即拦截远程与分享调用（无可用备用时直接报错，不排队重试）。本机直接选用时，只有 Claude 会按智能路由的最低保留配额检查。",
         "presetsAria": "分享最低保留配额档位"
       }
     },
@@ -30240,6 +30240,7 @@
       "limitedUntil": "配额用完了，{{reset}} 恢复",
       "belowReserve": "已触及最低保留配额",
       "belowReservePercent": "已触及最低保留配额 {{percent}}%",
+      "quotaUnreadable": "暂时读不到 Claude 配额，为守住最低保留配额先不发送，请稍后再试",
       "tight": "5 小时配额快满了，先不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅还有配额，不另外花钱",
