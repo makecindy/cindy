@@ -4,6 +4,7 @@ import { AuthRefreshBackoff } from '../../../desktop/src/main/authRefreshBackoff
 import { watchNetworkChanges } from '../../../desktop/src/main/device-link/networkChanges.js';
 
 const CHECK_INTERVAL_MS = 5_000;
+const MAX_ASKED_WAIT_MS = 5 * 60_000;
 const MAX_SPREAD_MS = 60_000;
 const EPOCH = 0;
 
@@ -30,6 +31,8 @@ export function createStartupRetry(ports: {
   const clock = forwardClock();
   const backoff = new AuthRefreshBackoff(clock);
   let notBefore = 0;
+  let spread = 0;
+  let nudged = false;
   let phase: 'idle' | 'waiting' | 'running' | 'stopped' = 'idle';
   let timer: NodeJS.Timeout | undefined;
   let unwatch: (() => void) | undefined;
@@ -60,7 +63,8 @@ export function createStartupRetry(ports: {
       }
     }
   };
-  const remaining = () => Math.max(backoff.runtimeRemaining(EPOCH), notBefore - clock());
+  const askedWait = () => notBefore + spread - clock();
+  const remaining = () => Math.max(backoff.runtimeRemaining(EPOCH), askedWait());
   const checkAfter = (delay: number) => {
     cancelTimer();
     timer = setTimeout(check, Math.min(delay, CHECK_INTERVAL_MS));
@@ -69,6 +73,10 @@ export function createStartupRetry(ports: {
   const check = () => {
     cancelTimer();
     if (!ports.wanted()) { reset(); return; }
+    if (nudged && askedWait() <= 0) {
+      nudged = false;
+      backoff.nudgeColdStartNetworkRecovery(EPOCH);
+    }
     const delay = remaining();
     if (delay > 0 || holds > 0 || ports.busy()) { checkAfter(delay > 0 ? delay : CHECK_INTERVAL_MS); return; }
     release();
@@ -78,15 +86,22 @@ export function createStartupRetry(ports: {
   };
   const wait = () => {
     phase = 'waiting';
-    unwatch ??= (ports.watchNetwork ?? watchNetworkChanges)(nudge);
-    const asked = Math.max(0, (ports.retryAt?.() ?? 0) - Date.now());
-    notBefore = clock() + asked + Math.floor(Math.random() * Math.min(asked, MAX_SPREAD_MS));
+    unwatch ??= (ports.watchNetwork ?? watchNetworkChanges)(() => { nudge(false); });
+    const retryAt = ports.retryAt?.();
+    const asked = Number.isFinite(retryAt) ? Math.min(Math.max(0, retryAt! - Date.now()), MAX_ASKED_WAIT_MS) : 0;
+    notBefore = clock() + asked;
+    spread = Math.floor(Math.random() * Math.min(asked, MAX_SPREAD_MS));
+    nudged = false;
     backoff.deferColdStartNetwork(EPOCH);
     checkAfter(remaining());
   };
-  const nudge = () => {
+  const nudge = (byUser: boolean) => {
     if (phase === 'waiting' && !ports.wanted()) reset();
-    if (phase === 'waiting' && backoff.nudgeColdStartNetworkRecovery(EPOCH)) check();
+    if (phase === 'waiting') {
+      if (byUser) spread = 0;
+      nudged = true;
+      check();
+    }
     return phase === 'waiting' || phase === 'running';
   };
 
@@ -94,7 +109,7 @@ export function createStartupRetry(ports: {
     arm(): void {
       if (phase === 'idle' || phase === 'waiting') wait();
     },
-    nudge,
+    nudge: () => nudge(true),
     hold(): () => void {
       holds++;
       return () => { holds--; };

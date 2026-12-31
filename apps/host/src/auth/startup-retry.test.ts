@@ -77,6 +77,10 @@ for (const [name, signal] of [
     await h.fail();
     for (let second = 0; second < 60; second++) { signal(h); await h.pass(1); }
     assert.ok(h.starts.length - before <= 3, 'repeated signals do not start it over and over');
+    await h.fail();
+    const after = h.starts.length;
+    await h.pass(100);
+    assert.equal(h.starts.length, after, 'the next ones keep their interval');
   });
 }
 
@@ -145,38 +149,96 @@ test('a finished start begins the next series from the shortest wait', async (t)
   assert.ok(await h.untilNext(4) <= 4);
 });
 
-test('waits as long as the service asks, whatever happens meanwhile, and not all computers return together', async (t) => {
-  const random = t.mock.method(Math, 'random', () => 0);
+const DAY = 86_400;
+for (const [asked, share, least, most] of [
+  [30, 0.5, 45, 46],
+  [120, 0, 120, 121],
+  [120, 0.5, 150, 151],
+  [3 * DAY, 0, 300, 301],
+  [3 * DAY, 0.999, 359, 360],
+] as const) {
+  test(`a service that asks for ${asked} s is asked again after ${least} s when chance gives ${share}`, async (t) => {
+    t.mock.method(Math, 'random', () => share);
+    const h = harness(t);
+    h.retry.arm();
+    await h.untilNext(4);
+    h.state.retryAt = Date.now() + asked * 1_000;
+    await h.fail();
+    await h.pass(1);
+    h.changeNetwork();
+    const gap = 1 + await h.untilNext(400);
+    assert.ok(gap >= least && gap <= most, String(gap));
+  });
+}
+
+for (const [name, retryAt] of [
+  ['is already over', 1_700_000_000_000], ['is not a number', Number.NaN], ['never ends', Number.POSITIVE_INFINITY],
+  ['is text', 'tomorrow' as unknown as number],
+] as const) {
+  test(`a wait that ${name} leaves the usual interval`, async (t) => {
+    const h = harness(t);
+    h.state.retryAt = retryAt;
+    h.retry.arm();
+    await h.untilNext(4);
+    await h.fail();
+    const gap = await h.untilNext(7);
+    assert.ok(gap >= 3, String(gap));
+  });
+}
+
+test('opening Cindy again skips only what chance added to the wait the service asked for', async (t) => {
+  t.mock.method(Math, 'random', () => 0.9);
   const h = harness(t);
   h.retry.arm();
   await h.untilNext(4);
-  const gaps: number[] = [];
-  for (const [seconds, share] of [[120, 0], [120, 0.5], [30, 0.5], [2, 0]] as const) {
-    random.mock.mockImplementation(() => share);
-    h.state.retryAt = Date.now() + seconds * 1_000;
-    const failed = h.fail();
-    await failed;
-    const seen = h.starts.length;
-    await h.pass(1);
-    h.changeNetwork();
-    h.retry.nudge();
-    if (seconds > 2) {
-      await h.pass(seconds - 2);
-      assert.equal(h.starts.length, seen, `nothing starts before the ${seconds} s are over`);
-    }
-    gaps.push((seconds > 2 ? seconds - 1 : 1) + await h.untilNext(92));
-  }
-  assert.ok(gaps[0]! >= 120 && gaps[0]! <= 122, String(gaps));
-  assert.ok(gaps[1]! >= 150 && gaps[1]! <= 152, String(gaps));
-  assert.ok(gaps[2]! >= 45 && gaps[2]! <= 47, String(gaps));
-  assert.ok(gaps[3]! >= 2, String(gaps));
+  h.state.retryAt = Date.now() + 60_000;
+  await h.fail();
+  await h.pass(70);
+  assert.equal(h.starts.length, 1);
+  assert.equal(h.retry.nudge(), true);
+  assert.equal(h.starts.length, 2);
+
+  h.state.retryAt = Date.now() + 60_000;
+  await h.fail();
+  await h.pass(20);
+  assert.equal(h.retry.nudge(), true);
+  await h.pass(39);
+  assert.equal(h.starts.length, 2);
+  await h.untilNext(2);
 });
 
-test('a request to wait that is already over changes nothing', async (t) => {
+test('opening Cindy again while the service asks to wait keeps the short intervals that follow', async (t) => {
+  t.mock.method(Math, 'random', () => 0);
   const h = harness(t);
-  h.state.retryAt = Date.now() - 60_000;
   h.retry.arm();
-  assert.ok(await h.untilNext(4) >= 1);
+  await h.untilNext(4);
+  h.state.retryAt = Date.now() + 60_000;
+  await h.fail();
+  h.retry.nudge();
+  h.changeNetwork();
+  await h.untilNext(61);
+  h.state.retryAt = undefined;
+  await h.fail();
+  const gap = await h.untilNext(13);
+  assert.ok(gap >= 6, String(gap));
+});
+
+test('opening Cindy again while the service asks to wait is answered right after that wait', async (t) => {
+  const h = harness(t);
+  h.retry.arm();
+  for (const limit of [4, 7, 13, 121, 241]) {
+    await h.untilNext(limit);
+    await h.fail();
+  }
+  await h.untilNext(481);
+  h.state.retryAt = Date.now() + 30_000;
+  await h.fail();
+  await h.pass(5);
+  h.retry.nudge();
+  await h.pass(24);
+  const before = h.starts.length;
+  assert.ok(await h.untilNext(5) >= 1);
+  assert.equal(h.starts.length, before + 1);
 });
 
 test('open windows are told once when an attempt changes what they show, and not when it fails the same way', async (t) => {
