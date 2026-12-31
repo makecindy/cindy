@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -15,13 +16,24 @@ it('routes a restricted ACP subprocess through the task HTTP tool and closes it 
   const task = join(root, 'task');
   const home = join(root, 'home');
   const storageDirectory = join(root, 'state');
+  const authorization = 'Bearer ' + randomUUID();
   const calls: unknown[] = [];
   const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== authorization) {
+      response.writeHead(401).end();
+      return;
+    }
     let body = '';
     for await (const chunk of request) body += chunk;
     const call = JSON.parse(body);
     calls.push({ url: request.url, method: request.method, call });
-    const text = readFileSync(join(task, 'marker'), 'utf8');
+    const args = call.params?.arguments;
+    if (request.method !== 'POST' || request.url !== '/mcp/cindy_exec' || call.method !== 'tools/call'
+      || call.params?.name !== 'Read' || args?.file_path !== 'marker' || Object.keys(args).length !== 1) {
+      response.writeHead(400).end();
+      return;
+    }
+    const text = readFileSync(join(task, args.file_path), 'utf8');
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, result: { content: [{ type: 'text', text }] } }));
   });
@@ -65,7 +77,7 @@ it('routes a restricted ACP subprocess through the task HTTP tool and closes it 
       await exited;
     },
   };
-  const mcp = { type: 'http' as const, name: 'cindy_exec', url, headers: [] };
+  const mcp = { type: 'http' as const, name: 'cindy_exec', url, headers: [{ name: 'Authorization', value: authorization }] };
   const session = await openAcpSession({
     transport, cwd: model, clientInfo: { name: 'cindy', version: 'test' },
     hostToolsOnly: { mcpName: mcp.name, storageDirectory }, mcpServers: [mcp],
@@ -80,10 +92,10 @@ it('routes a restricted ACP subprocess through the task HTTP tool and closes it 
   expect(JSON.stringify(events)).toContain('ACP_HOST_TOOLS_ONLY_VIOLATION');
   expect(await exited).toEqual([0, null]);
   const state = JSON.parse(readFileSync(join(storageDirectory, 'session.json'), 'utf8'));
-  expect(state).toEqual({ pid: child.pid, cwd: realpathSync(model), home, servers: [mcp] });
+  expect(state).toEqual({ pid: child.pid, cwd: realpathSync(model), home, servers: [{ name: mcp.name, type: mcp.type, url }] });
   expect(calls).toEqual([{
     url: '/mcp/cindy_exec', method: 'POST',
-    call: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'Read', arguments: { path: 'marker' } } },
+    call: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'Read', arguments: { file_path: 'marker' } } },
   }]);
   expect(readFileSync(join(storageDirectory, 'receipt'), 'utf8')).toBe('task-only');
   expect(readdirSync(home)).toEqual([]);
