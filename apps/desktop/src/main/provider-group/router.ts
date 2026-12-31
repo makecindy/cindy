@@ -19,7 +19,7 @@ import {
 import type { ProviderGroupBinding } from './bindings.desktop.js';
 import type { ProviderGroupDirectory, ResolvedProviderGroupMember } from './directory.js';
 import type { ProviderGroupFailureCause } from './failurePolicy.js';
-import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, type SchedulableMember } from './scheduler.js';
+import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, type RouteWeightStep, type SchedulableMember } from './scheduler.js';
 import { createGuestSupportReader } from './sharedStatus.js';
 import { providerGroupMemberUsageState, providerGroupRebalanceTarget, providerGroupUsageMatches, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
   sharedClaudeQuotaAvailableSince, type ProviderGroupShareQuotaSnapshot, type ProviderGroupUsageInvalidation } from './usage.js';
@@ -78,6 +78,7 @@ export type ProviderGroupPickInput = {
   localReservePercent?: number;
   quotaRebalance?: string;
   onPicked?(memberKey: string): void;
+  reservePick?(member: ProviderGroupMember, settle: (accepted: boolean) => void): void;
   reserveFor?: string;
   preview?: true;
 } & ({ agentKind: AgentKind } | { agentKind: 'acp'; capability?: never; localTask: true });
@@ -115,6 +116,47 @@ function groupCoolingScope(providerId: string, model?: string): string {
 
 function coolKey(providerId: string, memberKey: string): string {
   return `${providerId}\u0000${memberKey}`;
+}
+
+function createPickProgress() {
+  type Round = { key: string; count: number; reset: boolean; pending: boolean; weightStep?: RouteWeightStep };
+  const rounds: Round[] = [];
+  let committedWeights: Map<string, number> | undefined;
+
+  function read() {
+    let lastPicked: string | null = null;
+    let roundPicks: number | undefined;
+    let weightCounters = committedWeights;
+    for (const round of rounds) {
+      roundPicks = !round.reset && lastPicked === round.key ? (roundPicks ?? 0) + round.count : round.count;
+      lastPicked = round.key;
+      if (round.weightStep) weightCounters = applyRouteWeightStep(weightCounters, round.weightStep);
+    }
+    return { lastPicked, roundPicks, weightCounters };
+  }
+
+  function reserve(key: string, weightStep?: RouteWeightStep) {
+    const round: Round = { key, count: 1, reset: false, pending: true, weightStep };
+    rounds.push(round);
+    return (accepted: boolean) => {
+      if (!round.pending) return;
+      round.pending = false;
+      if (!accepted) rounds.splice(rounds.indexOf(round), 1);
+      else if (weightStep) {
+        committedWeights = applyRouteWeightStep(committedWeights, weightStep);
+        round.weightStep = undefined;
+      }
+      for (let i = rounds.length - 1; i > 0; i--) {
+        const previous = rounds[i - 1], current = rounds[i];
+        if (previous.pending || current.pending) continue;
+        if (!current.reset && previous.key === current.key) current.count += previous.count;
+        current.reset ||= previous.reset || previous.key !== current.key;
+        rounds.splice(i - 1, 1);
+      }
+    };
+  }
+
+  return { read, reserve };
 }
 
 export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): ProviderGroupRouter & {
@@ -156,9 +198,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
 
   if (hasLegacyCooling) persistCooling();
 
-  const lastPicked = new Map<string, string>();
-  const roundPicks = new Map<string, number>();
-  const weightCounters = new Map<string, Map<string, number>>();
+  const progress = new Map<string, ReturnType<typeof createPickProgress>>();
   const tried = new Map<string, { at: number; keys: Set<string> }>();
   const provisional = new Map<string, { providerId: string; memberKey: string; until: number }>();
   const poolReads = new Map<string, { cooling: Record<string, number>; apply: boolean; result: Promise<boolean | null> }>();
@@ -463,9 +503,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       };
       const select = (members: SchedulableMember[]) => pickRouteMember(members, config.strategy, {
         exclude: input.exclude,
-        lastPicked: lastPicked.get(input.providerId) ?? null,
-        roundPicks: roundPicks.get(input.providerId),
-        weightCounters: weightCounters.get(input.providerId),
+        ...progress.get(input.providerId)?.read(),
         keepUnknownQuota: true,
         rotateTies: true,
       });
@@ -556,14 +594,15 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           return { kind: 'unavailable', resolved };
         }
       }
+      const chosen = resolved.find((r) => r.member.key === key)!;
       if (input.preview) {
-        const chosen = resolved.find((r) => r.member.key === key)!;
         return { kind: 'member', member: chosen.member, label: chosen.label, resolved, facts: schedulable.find((row) => row.key === key) };
       }
-      roundPicks.set(input.providerId, lastPicked.get(input.providerId) === key ? (roundPicks.get(input.providerId) ?? 0) + 1 : 1);
-      lastPicked.set(input.providerId, key);
-      if (picked.weightStep)
-        weightCounters.set(input.providerId, applyRouteWeightStep(weightCounters.get(input.providerId), picked.weightStep));
+      let state = progress.get(input.providerId);
+      if (!state) progress.set(input.providerId, state = createPickProgress());
+      const settle = state.reserve(key, picked.weightStep);
+      if (input.reservePick) input.reservePick(chosen.member, settle);
+      else settle(true);
       if (input.reserveFor) {
         provisional.set(input.reserveFor, {
           providerId: input.providerId,
@@ -572,7 +611,6 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
         });
       }
       input.onPicked?.(key);
-      const chosen = resolved.find((r) => r.member.key === key)!;
       return { kind: 'member', member: chosen.member, label: chosen.label, resolved };
     },
 
@@ -609,11 +647,11 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
 
     running,
     pickProgress(providerId) {
-      const counters = weightCounters.get(providerId);
+      const state = progress.get(providerId)?.read();
       return {
-        lastPicked: lastPicked.get(providerId) ?? null,
-        roundPicks: roundPicks.get(providerId),
-        ...(counters ? { weightCounters: new Map(counters) } : {}),
+        lastPicked: state?.lastPicked ?? null,
+        roundPicks: state?.roundPicks,
+        ...(state?.weightCounters ? { weightCounters: new Map(state.weightCounters) } : {}),
       };
     },
 

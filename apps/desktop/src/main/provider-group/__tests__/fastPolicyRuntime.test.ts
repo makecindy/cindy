@@ -10,7 +10,8 @@ import type { ProviderShareUsageStore } from '../../device-link/providerShareUsa
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import { reshareKeyFor } from '../../remote-agent/host/groupRelay.js';
 import { createProviderGroupExternalLoad } from '../externalLoad.js';
-import type { ProviderGroupPickInput, ProviderGroupPickResult, ProviderGroupRouter } from '../router.js';
+import { createProviderGroupRouter, type ProviderGroupPickInput, type ProviderGroupPickResult, type ProviderGroupRouter } from '../router.js';
+import type { ProviderView } from '@cindy/model-providers';
 import { providerShareGuestPeer, type ProviderShareOwned, type RemoteAgentFastPolicy, type RemoteAgentRequest } from '@cindy/device-link';
 
 const SLOW_FS_IO_BUDGET = {
@@ -374,6 +375,104 @@ async function installDirectHost(now?: () => number) {
 }
 const allocate = (sessionId: string) => state.hostDeps!.directGuestExecution!.allocate(guestPeer,
   { op: 'allocate', sessionId, agentKind: 'codex', model: 'gpt-5' });
+
+async function installGroupAllocator(strategy: ProviderGroupConfig['strategy']) {
+  state.skipExecutorDelegate = true;
+  state.supportsFastCache = true;
+  const config = state.config!;
+  config.strategy = strategy;
+  config.members[0].weight = 4;
+  config.members[1].weight = 5;
+  config.members.unshift({ ...config.members[1], key: 'local', kind: 'local', agentDeviceId: null });
+  const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
+  const router = createProviderGroupRouter({
+    directory: {
+      resolveMembers: async (_, group) => group.members.map(member => ({
+        member, label: member.key, state: 'ok' as const,
+        view: { id: member.providerId, connected: true, agents: ['codex'], models: { codex: [{ id: 'gpt-5' }] },
+          routing: { codex: {} } } as unknown as ProviderView,
+      })),
+      listCandidates: async () => [], readDeviceCatalog: async () => [], probe: async () => 'ok',
+      memberLabel: member => member.key, invalidate() {},
+    },
+    readGroup: () => config, listBindings: () => ({}), isTurnRunning: () => false,
+    externalRunning: externalLoad.running, externalPending: externalLoad.pending, now: Date.now,
+  });
+  const relay = realGuestRelay.createProviderGroupGuestRelay({
+    scope: () => ({ router, externalLoad, isCurrent: () => true }),
+    readLocalReservePercent: () => 0, readGroup: () => config,
+    connect: () => { throw Error('Planning must not connect'); }, now: Date.now, log: { warn() {} },
+  });
+  state.plan.mockImplementation(relay.plan);
+  await installDirectHost();
+  const open = async () => {
+    const plan = await relay.plan({ kind: 'codex', model: 'gpt-5', providerId: 'openai', exclude: new Set(), reserve: true });
+    if (!plan || plan.kind === 'unavailable') throw Error('No group member selected');
+    plan.load?.release();
+    return plan.kind === 'local' ? 'local' : plan.agentDeviceId;
+  };
+  return { open, relay, externalLoad, progress: () => router.pickProgress!('openai') };
+}
+
+describe('group allocation before a guest open', () => {
+  it('counts each task once across direct allocations and local opens for weights 5:4:5', async () => {
+    const { open, progress } = await installGroupAllocator('weighted');
+    const counts = new Map<string, number>();
+    for (let i = 0; i < 14; i++) {
+      const result = await allocate(`weighted-${i}`);
+      const device = result?.deviceId ?? await open();
+      counts.set(device, (counts.get(device) ?? 0) + 1);
+      if (!result?.deviceId) expect(device).toBe('local');
+    }
+    expect(counts).toEqual(new Map([['local', 5], ['one', 4], ['two', 5]]));
+    expect([...progress().weightCounters!.values()]).toEqual([0, 0, 0]);
+  });
+
+  it.each(['rotate', 'expiring'] as const)('keeps the local turn through standby preparation under %s', async strategy => {
+    state.agentNetStandby = true;
+    const { open, progress, externalLoad } = await installGroupAllocator(strategy);
+    const direct = state.hostDeps!.directGuestExecution!;
+    const task = { agentKind: 'codex' as const, model: 'gpt-5' };
+    await expect(direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'owner', prepareStandby: true }))
+      .resolves.toEqual({ canPrepareStandby: true });
+    await expect(direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: 'standby' }))
+      .resolves.toMatchObject({ standby: true });
+    expect(progress().lastPicked).toBeNull();
+    expect(externalLoad.running('openai', 'local')).toBe(0);
+    expect(await open()).toBe('local');
+    expect(await allocate('next')).toMatchObject({ deviceId: 'one' });
+    expect(await allocate('last')).toMatchObject({ deviceId: 'two' });
+  });
+
+  it('drops unsupported direct picks and commits only the successful retry', async () => {
+    const { open, progress, externalLoad } = await installGroupAllocator('rotate');
+    expect(await open()).toBe('local');
+    state.supportsDirect = false;
+    expect(await allocate('unsupported')).toBeNull();
+    expect(progress()).toMatchObject({ lastPicked: 'local', roundPicks: 1 });
+    state.supportsDirect = true;
+    state.offline.add('one');
+    expect(await allocate('retry')).toMatchObject({ deviceId: 'two' });
+    expect(state.plan.mock.calls.at(-1)![0].exclude).toEqual(new Set(['device:one:openai']));
+    expect(externalLoad.pending('openai', 'device:one:openai')).toBe(0);
+    expect(progress()).toMatchObject({ lastPicked: 'device:two:openai', roundPicks: 1 });
+  });
+
+  it.each([true, false])('preserves a later open when an earlier weighted allocation settles last (accepted=%s)', async accepted => {
+    const { open, relay, progress } = await installGroupAllocator('weighted');
+    expect(await open()).toBe('local');
+    const pending = await relay.plan({ kind: 'codex', model: 'gpt-5', providerId: 'openai',
+      exclude: new Set(), direct: true, reserve: true });
+    if (pending?.kind !== 'member') throw Error('Expected a direct candidate');
+    expect(pending.agentDeviceId).toBe('two');
+    expect(await open()).toBe('one');
+    pending.settlePick!(accepted);
+    pending.load?.release();
+    expect(progress()).toMatchObject({ lastPicked: 'device:one:openai', roundPicks: 1 });
+    expect([...progress().weightCounters!.values()]).toEqual(accepted ? [1, -2, 1] : [-4, -6, 10]);
+    expect(await open()).toBe(accepted ? 'local' : 'two');
+  });
+});
 
 it.each([['revoked', 'denied'], ['cleanup', 'authorization'], ['unloaded', 'authorization'], ['early-cleanup', 'authorization'], ['early-snapshot', 'authorization'], ['provider', 'history']] as const)(
   'classifies direct history refusal %s as %s without exposing private details', async (condition, reason) => {

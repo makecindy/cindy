@@ -1503,9 +1503,11 @@ export function installRemoteAgentHost(options: {
         };
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const selected = await planSelected();
+        const settlePick = selected && 'settlePick' in selected ? selected.settlePick : undefined;
         if (!selected || !('sameAccount' in selected) || !selected.sameAccount
           || (preferred && selected.agentDeviceId !== preferred)
           || attemptedFailedDevices.has(selected.agentDeviceId)) {
+          settlePick?.(false);
           if (selected && 'load' in selected) selected.load?.release();
           if (attempt > 1) return null;
           if (!preferred && canPrepare()) return { canPrepareStandby: true as const };
@@ -1538,6 +1540,7 @@ export function installRemoteAgentHost(options: {
           hadPreviousReceipt: boolean;
           rollbackRateLimited: boolean;
         } = { step: 'caps', hadPreviousReceipt: false, rollbackRateLimited: false };
+        let allocated = false;
         try {
           const assertCurrent = (generation = location?.generation) => {
             const current = directTaskContext(controller, request.sessionId);
@@ -1680,6 +1683,7 @@ export function installRemoteAgentHost(options: {
             if (previousReceipt) await retireDirectReceiptRoutes([previousReceipt]);
             assertCurrent(preparing ? undefined : receiptRoute.generation);
             assertCommittedDirectRoute(receiptRoute);
+            allocated = true;
             return { deviceId: selected.agentDeviceId, generation: granted.generation,
               ...(granted.linkedShareAgentNet ? { linkedShareExecutor: true as const } : {}),
               ...(standbyCurrent ? { standby: true as const } : {}),
@@ -1791,6 +1795,8 @@ export function installRemoteAgentHost(options: {
             throw sharedTaskRecoveryError(recoveryStage, sharedTaskFailureReason(error), error);
           }
           return null;
+        } finally {
+          settlePick?.(allocated);
         }
         }
         return null;

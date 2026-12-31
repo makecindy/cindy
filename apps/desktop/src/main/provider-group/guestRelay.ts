@@ -160,6 +160,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
         }));
       if (!scope.isCurrent()) return { kind: 'unavailable' };
       let load: GroupRelayLoad | undefined;
+      let settlePick: ((accepted: boolean) => void) | undefined;
       const localReserve = deps.readLocalReservePercent(providerId);
       const pick = await scope.router.pick({
         providerId,
@@ -169,9 +170,16 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
         ...(localReserve > 0 ? { localReservePercent: localReserve } : {}),
         exclude: skip,
         ...(exclude.size > 0 ? { fresh: true } : {}),
-        ...(reserve ? { onPicked: (memberKey: string) => { load = scope.externalLoad.trackRelay(providerId, memberKey); } } : {}),
+        ...(direct ? {
+          reservePick(member, settle) {
+            if (!reserve || member.kind !== 'device' || !member.agentDeviceId) return settle(false);
+            load = scope.externalLoad.trackRelay(providerId, member.key);
+            settlePick = settle;
+          },
+        } : reserve ? { onPicked: (memberKey: string) => { load = scope.externalLoad.trackRelay(providerId, memberKey); } } : {}),
       });
       if (!scope.isCurrent()) {
+        settlePick?.(false);
         load?.release();
         return { kind: 'unavailable' };
       }
@@ -199,6 +207,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
         agentDeviceId: member.agentDeviceId,
         providerId: member.providerId,
         sameAccount: member.kind === 'device',
+        ...(settlePick ? { settlePick } : {}),
         ...(imageModelId ? { imageModelId } : {}),
         ...(load ? { load } : {}),
       };
