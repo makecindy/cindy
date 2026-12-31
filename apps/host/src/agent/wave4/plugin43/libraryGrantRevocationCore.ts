@@ -11,6 +11,7 @@ import {
   readLibraryBindingMapForRevocations,
   readLibraryGrantRevocationsFile,
   revokedLibrarySlots,
+  sameExpectedPhysicalDirectoryId,
   type BindingRevocationSnapshot,
   type LibraryGrantRevocationsFileData,
   type PendingLibraryGrantRevocation,
@@ -87,7 +88,9 @@ export async function recordPendingLibraryGrantRevocation(input: {
         entry => entry.ghostId === ghostId
           && entry.ownerId === ownerId
           && entry.root === root
-          && isDeepStrictEqual(entry.expectedBefore, expectedBefore),
+          && entry.expectedBefore.bindingGeneration === expectedBefore.bindingGeneration
+          && entry.expectedBefore.bindingRealPath === expectedBefore.bindingRealPath
+          && sameExpectedPhysicalDirectoryId(expectedBefore.rootPhysicalId, entry.expectedBefore.rootPhysicalId),
       );
       if (duplicate) return duplicate.id;
       const id = randomUUID();
