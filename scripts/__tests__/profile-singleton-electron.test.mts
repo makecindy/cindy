@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { surviveLogoutUntilHostStops } from '../../apps/host/scripts/host-package-release.ts';
@@ -14,31 +14,50 @@ import { acquireDesktopStartupBarrier } from '../../apps/host/src/agent/platform
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const requested = process.platform === 'darwin' && process.env.CINDY_REQUIRE_REAL_ELECTRON === '1';
 
+const mac = { skip: !requested && 'needs a real Electron on a disposable Mac', timeout: 90_000 };
+
 const seenBySystem = (pid: number, key: string) =>
   execFileSync('/usr/bin/lsappinfo', ['info', '-only', key, String(pid)], { encoding: 'utf8' }).trim().replace(/^.*=/, '');
 
-test('the process that holds the profile stays until the Host lets go when macOS shuts down', {
-  skip: !requested && 'needs a real Electron on a disposable Mac', timeout: 60_000,
-}, async t => {
+function running(pid: number) {
+  try { return process.kill(pid, 0); } catch { return false; }
+}
+
+async function gone(pid: number) {
+  const deadline = Date.now() + 5_000;
+  // real-wait: another process has to end by itself
+  while (running(pid) && Date.now() < deadline) await delay(50);
+  return !running(pid);
+}
+
+async function packagedHelpers(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'cindy-singleton-')));
-  let child: ChildProcess | undefined;
+  const started = new Set<number>();
   t.after(() => {
-    child?.kill('SIGKILL');
+    for (const pid of started) try { process.kill(pid, 'SIGKILL'); } catch {}
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const executable = createRequire(path.join(repo, 'apps/desktop/package.json'))('electron') as unknown as string;
   const bundle = path.join(root, 'Electron.app');
   cpSync(path.resolve(executable, '../../..'), bundle, { recursive: true, verbatimSymlinks: true });
   surviveLogoutUntilHostStops(bundle);
-  const script = path.join(root, 'profile-singleton.cjs');
   const { build } = createRequire(path.join(repo, 'apps/host/package.json'))('esbuild') as typeof import('esbuild');
-  await build({ entryPoints: [path.join(repo, 'apps/host/scripts/profile-singleton.cts')], outfile: script,
-    bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
+  await build({ entryPoints: {
+    singleton: path.join(repo, 'apps/host/scripts/profile-singleton.cts'),
+    power: path.join(repo, 'apps/desktop/src/main/host-platform/power-worker.desktop.ts'),
+    proxy: path.join(repo, 'apps/host/src/chromium-proxy-worker.cjs'),
+  }, outdir: root, outExtension: { '.js': '.cjs' }, bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
   const profile = path.join(root, 'profile');
   mkdirSync(profile);
+  return { root, profile, started, electron: path.join(bundle, 'Contents/MacOS/Electron'), script: (name: string) => path.join(root, name + '.cjs') };
+}
 
+test('the process that holds the profile stays until the Host lets go when macOS shuts down', mac, async t => {
+  const { profile, started, electron, script } = await packagedHelpers(t);
+  let child: ChildProcess | undefined;
   const barrier = await acquireDesktopStartupBarrier(profile, directory => {
-    child = spawn(path.join(bundle, 'Contents/MacOS/Electron'), [script, directory], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    child = spawn(electron, [script('singleton'), directory], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    started.add(child.pid!);
     return child;
   });
   const pid = barrier.singletonPid!;
@@ -55,4 +74,43 @@ test('the process that holds the profile stays until the Host lets go when macOS
   const exited = once(child!, 'exit');
   await barrier.release();
   assert.deepEqual(await exited, [0, null]);
+});
+
+const parent = `
+const child = require('node:child_process').spawn(process.argv[1], JSON.parse(process.argv[2]), { stdio: JSON.parse(process.argv[3]), env: { ...process.env, ...JSON.parse(process.argv[4]) } });
+const up = () => process.send(child.pid);
+if (child.stdout) child.stdout.once('data', up); else child.once('message', up);
+setTimeout(() => process.exit(), 60_000);
+`;
+
+test('nothing started from the shared Electron outlives a Host that was killed', mac, async t => {
+  const { root, profile, started, electron, script } = await packagedHelpers(t);
+  const pipes = ['pipe', 'pipe', 'ignore'];
+  const helpers = [
+    { name: 'singleton', args: [script('singleton'), profile], stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: {}, obeysSigterm: false },
+    { name: 'power', args: [script('power')], stdio: pipes, env: { CINDY_PLATFORM_PROFILE: path.join(root, 'power') }, obeysSigterm: true },
+    { name: 'proxy', args: [script('proxy')], stdio: pipes, env: { CINDY_PROXY_WORKER_PROFILE: path.join(root, 'proxy') }, obeysSigterm: true },
+  ];
+  const start = async ({ args, stdio, env }: typeof helpers[number]) => {
+    const host = spawn(process.execPath, ['-e', parent, electron, JSON.stringify(args), JSON.stringify(stdio), JSON.stringify(env)],
+      { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    started.add(host.pid!);
+    const [pid] = await once(host, 'message') as [number];
+    started.add(pid);
+    return { host, pid };
+  };
+  for (const helper of helpers) await t.test(helper.name, async () => {
+    if (helper.obeysSigterm) {
+      const told = await start(helper);
+      process.kill(told.pid, 'SIGTERM');
+      assert.ok(await gone(told.pid), 'still running after SIGTERM');
+      told.host.kill('SIGKILL');
+    }
+    const { host, pid } = await start(helper);
+    // real-wait: Electron finishes starting after it first answers
+    await delay(1_000);
+    assert.ok(running(pid));
+    host.kill('SIGKILL');
+    assert.ok(await gone(pid), 'still running after its Host was killed');
+  });
 });
