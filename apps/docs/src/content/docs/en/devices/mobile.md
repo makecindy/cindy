@@ -61,6 +61,8 @@ verified: 2026-12-28
 verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 ---
 
+You can also [run a session on your phone](/docs/en/devices/phone/) without a computer. To control your computer from the phone, follow these steps.
+
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
 2. Install the same Cindy edition on the phone. When the desktop invites you to scan with the Cindy app, tap **Scan to sign in** below **Continue** on the phone's sign-in screen, scan the code, then check the device name on the computer and click **Allow**. If the phone is already signed in, scanning with the system camera or opening the sign-in link asks before switching accounts. Click **Refresh** if the code expires. If the QR code opens a download page instead, install the app and sign in with the same account.
 3. Look for **Allow same-account devices to control this machine** in the desktop dialog. If it shows **Enable**, open it and turn on the permission.
