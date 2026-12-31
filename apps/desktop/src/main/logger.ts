@@ -1071,8 +1071,15 @@ async function cleanupOldSessions(rootDir: string): Promise<void> {
   }
 }
 
-function foldRepeatedWarnLine(scope: string, msg: string): string | null {
+function hasStructuredContext(args: unknown[]): boolean {
+  if (args.length < 2) return false;
+  const last = args[args.length - 1];
+  return typeof last === 'object' && last !== null;
+}
+
+function foldRepeatedWarnLine(scope: string, msg: string, foldable: boolean): string | null {
   const nodeKind = NODE_PROC_WARNING_PREFIX.test(msg) ? NODE_PROC_WARNING_KIND.exec(msg)?.[1] : undefined;
+  if (!nodeKind && !foldable) return msg;
   const key = nodeKind ? `node:${nodeKind}` : `${scope}\u0000${msg}`;
   const now = performance.now();
   const fold = warnFolds.get(key);
@@ -1234,7 +1241,7 @@ function emit(level: LogLevel, scope: string, args: unknown[]): void {
   }
 
   if (level === 'warn' && !isAgentScope(scope) && mainSlot.dir) {
-    const folded = foldRepeatedWarnLine(scope, msg);
+    const folded = foldRepeatedWarnLine(scope, msg, !hasStructuredContext(args));
     if (folded === null) return;
     msg = folded;
   }
