@@ -126,7 +126,11 @@ function appendInstructions(before: string, text: string): string {
 
 function prependDeveloperInstructions(input: unknown[], developer: unknown): unknown[] {
   let index = 0;
-  while (isPlainObject(input[index]) && input[index].type === 'additional_tools') index += 1;
+  while (index < input.length) {
+    const item = input[index];
+    if (!isPlainObject(item) || item.type !== 'additional_tools') break;
+    index += 1;
+  }
   return [...input.slice(0, index), developer, ...input.slice(index)];
 }
 
