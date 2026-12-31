@@ -278,22 +278,22 @@ export async function readBotSkillForBot(
     : null;
 }
 
-export async function readBotSkillSourceForBot(botId: string, slug: string, deps: BotSkillServiceDeps = {}): Promise<string | null> {
+export async function readBotSkillSourceForBot(botId: string, slug: string, deps: BotSkillServiceDeps & { cloudRestore?: boolean } = {}): Promise<string | null> {
   const boundary = captureOwnerBoundary(deps);
-  const source = await readBotSkillSource(await skillHomeOf(deps, botId, boundary), botId, slug);
+  const source = await readBotSkillSource(await skillHomeOf(deps, botId, boundary), botId, slug, deps.cloudRestore);
   assertOwnerBoundary(deps, boundary);
   return source;
 }
 
-export async function listBotSkillSourcesForBot(botId: string, deps: BotSkillServiceDeps = {}): Promise<Array<{ slug: string; source: string; enabled: boolean }>> {
+export async function listBotSkillSourcesForBot(botId: string, deps: BotSkillServiceDeps & { readOnly?: boolean } = {}): Promise<Array<{ slug: string; source: string; enabled: boolean }>> {
   const boundary = captureOwnerBoundary(deps);
-  const sources = await listBotSkillSources(await skillHomeOf(deps, botId, boundary), botId);
+  const sources = await listBotSkillSources(await skillHomeOf(deps, botId, boundary), botId, deps.readOnly);
   assertOwnerBoundary(deps, boundary);
   return sources;
 }
 
 export async function saveBotSkillSourceForBot(botId: string, slug: string, source: string,
-  options: { enabled?: boolean; expectedUpdatedAt?: string } = {}, deps: BotSkillServiceDeps = {}): Promise<void> {
+  options: { enabled?: boolean; expectedUpdatedAt?: string; cloudRestore?: boolean } = {}, deps: BotSkillServiceDeps = {}): Promise<void> {
   const boundary = captureOwnerBoundary(deps);
   await saveBotSkillSource(await skillHomeOf(deps, botId, boundary), botId, slug, source, options);
   assertOwnerBoundary(deps, boundary);
@@ -306,15 +306,15 @@ export async function listBotSkillFilesForBot(botId: string, slug: string, enabl
   return files;
 }
 
-export async function readBotSkillFilesForBot(botId: string, slug: string, deps: BotSkillServiceDeps = {}): Promise<LocalBotSkillFile[]> {
+export async function readBotSkillFilesForBot(botId: string, slug: string, deps: BotSkillServiceDeps & { cloudRestore?: boolean } = {}): Promise<LocalBotSkillFile[]> {
   const boundary = captureOwnerBoundary(deps);
-  const files = await readBotSkillFiles(await skillHomeOf(deps, botId, boundary), botId, slug);
+  const files = await readBotSkillFiles(await skillHomeOf(deps, botId, boundary), botId, slug, deps.cloudRestore);
   assertOwnerBoundary(deps, boundary);
   return files;
 }
 
 export async function applyBotSkillFilesForBot(botId: string, slug: string, files: BotSkillFile[],
-  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[] }, deps: BotSkillServiceDeps = {}): Promise<string[]> {
+  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[]; cloudRestore?: boolean }, deps: BotSkillServiceDeps = {}): Promise<string[]> {
   const boundary = captureOwnerBoundary(deps);
   const missing = await applyBotSkillFiles(await skillHomeOf(deps, botId, boundary), botId, slug, files, fetch, options);
   assertOwnerBoundary(deps, boundary);
@@ -330,11 +330,11 @@ export async function setBotSkillEnabledForBot(botId: string, slug: string, enab
 export async function deleteBotSkillForBot(
   botId: string,
   slug: string,
-  deps: BotSkillServiceDeps = {},
+  deps: BotSkillServiceDeps & { cloudRestore?: boolean } = {},
 ): Promise<boolean> {
   const boundary = captureOwnerBoundary(deps);
   const deleted = await deleteBotSkill(await skillHomeOf(deps, botId, boundary), botId, slug, undefined,
-    () => assertOwnerBoundary(deps, boundary));
+    () => assertOwnerBoundary(deps, boundary), deps.cloudRestore);
   assertOwnerBoundary(deps, boundary);
   return deleted;
 }

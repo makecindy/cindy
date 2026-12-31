@@ -1,4 +1,4 @@
-import { promises as fs, lstatSync, mkdirSync, readFileSync, opendirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { promises as fs, lstatSync, mkdirSync, readFileSync, readlinkSync, opendirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createBotSkillFrontmatterReader, isFrontmatterBlock } from './botSkillFrontmatter.js';
@@ -389,6 +389,7 @@ export async function readBotSkill(
   botId: string,
   slug: string,
   access?: BotSkillAccess,
+  cloudRestore = false,
 ): Promise<BotSkillRecord | null> {
   let skillDir = settingsSkillDir(userDataDir, botId, slug, true, access);
   let filePath = await readSkillFilePath(skillDir, access !== undefined);
@@ -399,7 +400,7 @@ export async function readBotSkill(
     filePath = await readSkillFilePath(skillDir, access !== undefined);
   }
   if (!filePath) return null;
-  const parsed = parseBotSkillFile(await readCompatibleBotSkillSource(filePath, slug, access === undefined));
+  const parsed = parseBotSkillFile(await readCompatibleBotSkillSource(filePath, slug, access === undefined && !cloudRestore));
   return {
     slug,
     name: parsed.name || slug,
@@ -570,13 +571,14 @@ async function strictSkillFilePath(skillDir: string): Promise<string | null> {
   return null;
 }
 
-export async function readBotSkillSource(userDataDir: string, botId: string, slug: string): Promise<string | null> {
+export async function readBotSkillSource(userDataDir: string, botId: string, slug: string, cloudRestore = false): Promise<string | null> {
   const filePath = await strictSkillFilePath(resolveSkillDir(userDataDir, botId, slug))
     ?? await strictSkillFilePath(resolveSkillDir(userDataDir, botId, slug, false));
-  return filePath ? readCompatibleBotSkillSource(filePath, slug) : null;
+  if (!filePath) return cloudRestore && linkedBotSkill(userDataDir, botId, slug) ? '' : null;
+  return readCompatibleBotSkillSource(filePath, slug, !cloudRestore);
 }
 
-export async function listBotSkillSources(userDataDir: string, botId: string): Promise<Array<{ slug: string; source: string; enabled: boolean }>> {
+export async function listBotSkillSources(userDataDir: string, botId: string, readOnly = false): Promise<Array<{ slug: string; source: string; enabled: boolean }>> {
   const out: Array<{ slug: string; source: string; enabled: boolean }> = [];
   for (const enabled of [true, false]) {
     const dir = enabled ? botSkillsDir(userDataDir, botId) : path.join(botSkillRootDir(userDataDir, botId), 'disabled-skills');
@@ -587,29 +589,49 @@ export async function listBotSkillSources(userDataDir: string, botId: string): P
     for (const entry of entries.filter(item => item.isDirectory() && !item.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name))) {
       const filePath = await strictSkillFilePath(path.join(dir, entry.name));
       if (!filePath) continue;
-      out.push({ slug: entry.name, source: await readCompatibleBotSkillSource(filePath, entry.name), enabled });
+      out.push({ slug: entry.name, source: await readCompatibleBotSkillSource(filePath, entry.name, !readOnly), enabled });
     }
   }
   return out;
 }
 
+function linkedBotSkill(userDataDir: string, botId: string, slug: string): string | undefined {
+  return [true, false].map(enabled => resolveSkillDir(userDataDir, botId, slug, enabled))
+    .find(dir => lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink());
+}
+
+function backupAndRemoveSkillLink(userDataDir: string, link: string): void {
+  const target = readlinkSync(link);
+  const backups = path.join(userDataDir, 'companion-cloud-backups');
+  mkdirSync(backups, { recursive: true, mode: 0o700 });
+  writeFileSync(path.join(backups, `skill-link-${randomUUID()}.json`), JSON.stringify({ link, target }),
+    { flag: 'wx', mode: 0o600, flush: true });
+  if (readlinkSync(link) !== target) throw new Error('Skill link changed during restore');
+  unlinkSync(link);
+}
+
 export async function saveBotSkillSource(userDataDir: string, botId: string, slug: string, source: string,
-  options: { enabled?: boolean; expectedUpdatedAt?: string } = {}): Promise<void> {
+  options: { enabled?: boolean; expectedUpdatedAt?: string; cloudRestore?: boolean } = {}): Promise<void> {
   if (!normalizeBotSkillSlug(slug) || normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
   const key = botSkillRootDir(userDataDir, botId);
   const pending = (skillWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
-    const previous = await readBotSkill(userDataDir, botId, slug);
+    const previous = await readBotSkill(userDataDir, botId, slug, undefined, options.cloudRestore);
     if (options.expectedUpdatedAt !== undefined && (previous?.updatedAt ?? null) !== options.expectedUpdatedAt)
       throw new BotSkillStoreError('INVALID_ARGS', 'Skill changed during review');
     await ensureLayout(userDataDir, botId);
     const enabled = options.enabled ?? previous?.enabled !== false;
     const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
-    if (previous && (previous.enabled !== false) !== enabled) {
+    const link = options.cloudRestore && linkedBotSkill(userDataDir, botId, slug);
+    if (link || (previous && (previous.enabled !== false) !== enabled)) {
       await fs.mkdir(path.dirname(skillDir), { recursive: true });
-      await fs.rename(resolveSkillDir(userDataDir, botId, slug, !enabled), skillDir);
+      if (link) backupAndRemoveSkillLink(userDataDir, link);
+      else await fs.rename(resolveSkillDir(userDataDir, botId, slug, !enabled), skillDir);
     }
-    await fs.mkdir(skillDir, { recursive: true });
-    await fs.writeFile(path.join(skillDir, 'SKILL.md'), source, 'utf8');
+    await fs.mkdir(skillDir, { recursive: !link });
+    if (options.cloudRestore && !lstatSync(skillDir).isDirectory()) throw new Error('Skill folder changed during restore');
+    const file = path.join(skillDir, 'SKILL.md');
+    if (options.cloudRestore && lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) backupAndRemoveSkillLink(userDataDir, file);
+    await fs.writeFile(file, source, 'utf8');
     invalidateBotSkillCaches(key);
   });
   skillWrites.set(key, pending);
@@ -621,16 +643,16 @@ export async function listBotSkillFiles(userDataDir: string, botId: string, slug
   return listSkillFolderFiles(resolveSkillDir(userDataDir, botId, slug, enabled));
 }
 
-export async function readBotSkillFiles(userDataDir: string, botId: string, slug: string): Promise<LocalBotSkillFile[]> {
-  const skill = await readBotSkill(userDataDir, botId, slug);
+export async function readBotSkillFiles(userDataDir: string, botId: string, slug: string, cloudRestore = false): Promise<LocalBotSkillFile[]> {
+  const skill = await readBotSkill(userDataDir, botId, slug, undefined, cloudRestore);
   return skill ? listBotSkillFiles(userDataDir, botId, slug, skill.enabled !== false) : [];
 }
 
 export async function applyBotSkillFiles(userDataDir: string, botId: string, slug: string, files: BotSkillFile[],
-  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[] }): Promise<string[]> {
+  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[]; cloudRestore?: boolean }): Promise<string[]> {
   const key = botSkillRootDir(userDataDir, botId);
   const pending = (skillWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
-    const previous = await readBotSkill(userDataDir, botId, slug);
+    const previous = await readBotSkill(userDataDir, botId, slug, undefined, options.cloudRestore);
     if (!previous) return [];
     const missing = await applySkillFolderFiles(resolveSkillDir(userDataDir, botId, slug, previous.enabled !== false), files, fetch, options);
     invalidateBotSkillCaches(key);
@@ -839,6 +861,7 @@ export async function deleteBotSkill(
   slug: string,
   access?: BotSkillAccess,
   assertWritable = access?.assertWritable ?? (() => {}),
+  cloudRestore = false,
 ): Promise<boolean> {
   const root = botSkillRootDir(userDataDir, botId);
   return withBotSkillWrite(root, async () => {
@@ -846,6 +869,13 @@ export async function deleteBotSkill(
     const slots = [true, false].map(enabled => settingsSkillDir(userDataDir, botId, slug, enabled, access));
     const existing = slots.find(dir => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
     if (!existing) {
+      const link = cloudRestore && linkedBotSkill(userDataDir, botId, slug);
+      if (link) {
+        assertWritable();
+        backupAndRemoveSkillLink(userDataDir, link);
+        invalidateBotSkillCaches(root);
+        return true;
+      }
       if (!access) return false;
       if (normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('NOT_FOUND', 'Skill does not exist');
     }
