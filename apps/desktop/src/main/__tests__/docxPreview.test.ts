@@ -3273,6 +3273,95 @@ describe('readDocxPreview', () => {
       });
     });
 
+    it.each([
+      ['empty settings', `<w:settings xmlns:w="${wordNamespace}"/>`],
+      [
+        'nested style',
+        `<w:settings xmlns:w="${wordNamespace}"><w:style w:type="paragraph" w:styleId="Clause"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style></w:settings>`,
+      ],
+    ])(
+      'ignores an explicit styles target that is a w:settings part with %s',
+      async (_name, settingsXml) => {
+        const buffer = await buildZip({
+          'word/_rels/document.xml.rels': relationshipPart(
+            relationship('rIdStyles', stylesRelationshipType, 'settings.xml'),
+          ),
+          'word/settings.xml': settingsXml,
+          'word/styles.xml': stylesPart('1'),
+          'word/numbering.xml': numberingPart('1', 1),
+          'word/document.xml': styledDirectDocument(),
+        });
+        expect(await parseDocxBuffer(buffer)).toEqual({
+          blocks: [
+            { kind: 'paragraph', text: 'Styled clause' },
+            { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+          ],
+          truncated: false,
+          numberingIncomplete: true,
+        });
+      },
+    );
+
+    it('ignores an explicit styles target in a foreign namespace without default fallback', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStyles', stylesRelationshipType, 'foreign-styles.xml'),
+        ),
+        'word/foreign-styles.xml': '<s:styles xmlns:s="urn:not-word"><s:style s:type="paragraph" s:styleId="Clause"><s:pPr><s:numPr><s:numId s:val="1"/></s:numPr></s:pPr></s:style></s:styles>',
+        'word/styles.xml': stylesPart('1'),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'paragraph', text: 'Styled clause' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+        ],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+    });
+
+    it('ignores an explicit numbering target with a wrong root while keeping styles', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStyles', stylesRelationshipType, 'styles.xml'),
+          relationship('rIdNumbering', numberingRelationshipType, 'settings-numbering.xml'),
+        ),
+        'word/settings-numbering.xml': `<w:settings xmlns:w="${wordNamespace}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="7"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:settings>`,
+        'word/styles.xml': stylesPart('1'),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'listItem', ordered: false, level: 0, text: 'Styled clause' },
+          { kind: 'listItem', ordered: false, level: 0, text: 'Direct clause' },
+        ],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+    });
+
+    it('accepts explicit metadata parts with default or prefixed Word namespaces', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStyles', stylesRelationshipType, 'default-styles.xml'),
+          relationship('rIdNumbering', strictNumberingRelationshipType, 'prefixed-numbering.xml'),
+        ),
+        'word/default-styles.xml': `<styles xmlns="${wordNamespace}"><style type="paragraph" styleId="Clause"><pPr><numPr><numId val="1"/></numPr></pPr></style></styles>`,
+        'word/prefixed-numbering.xml': `<n:numbering xmlns:n="${strictWordNamespace}"><n:abstractNum n:abstractNumId="0"><n:lvl n:ilvl="0"><n:start n:val="1"/><n:numFmt n:val="decimal"/><n:lvlText n:val="%1."/></n:lvl></n:abstractNum><n:num n:numId="1"><n:abstractNumId n:val="0"/></n:num></n:numbering>`,
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+        ],
+        truncated: false,
+      });
+    });
+
     it('bounds relationship parts and explicit targets by the metadata XML limit', async () => {
       const relationshipsXml = relationshipPart(
         relationship('rIdStyles', stylesRelationshipType, 'paragraph-styles.xml'),

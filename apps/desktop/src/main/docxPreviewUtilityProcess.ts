@@ -641,6 +641,13 @@ function readXmlTokenAt(xml: string, start: number): XmlTagToken | null {
   };
 }
 
+function hasRootElement(xml: string, name: string): boolean {
+  const start = xml.indexOf('<');
+  if (start < 0) return false;
+  const token = readXmlTokenAt(xml, start);
+  return token !== null && !token.closing && token.name === `w:${name}`;
+}
+
 function readAttr(openTag: string, name: string): string | null {
   for (const match of openTag.matchAll(XML_ATTRIBUTE)) {
     if (match[1] === name || match[1].endsWith(`:${name}`)) {
@@ -1785,6 +1792,7 @@ export async function parseDocxBuffer(
     }
     function readMetadata(
       name: string,
+      rootName: string,
       resolution: MetadataPartResolution,
     ): { xml: string; skipped: boolean } {
       if (resolution.kind === 'unavailable') return { xml: '', skipped: true };
@@ -1795,6 +1803,9 @@ export async function parseDocxBuffer(
       try {
         const xml = decodePreviewXml(readZipEntryBytes(bytes, entry, metadataXmlLimit), deadline);
         checkDeadline(deadline);
+        if (resolution.kind === 'target' && !hasRootElement(xml, rootName)) {
+          return { xml: '', skipped: true };
+        }
         return { xml, skipped: false };
       } catch (error) {
         if (resolution.kind === 'target' && !isPreviewTimeout(error)) {
@@ -1812,9 +1823,9 @@ export async function parseDocxBuffer(
       documentRelationships,
       STYLES_RELATIONSHIP_TYPES,
     );
-    const numberingMeta = readMetadata('word/numbering.xml', numberingResolution);
+    const numberingMeta = readMetadata('word/numbering.xml', 'numbering', numberingResolution);
     const numbering = parseNumberingDefinitions(numberingMeta.xml, numberingMeta.skipped);
-    const stylesMeta = readMetadata('word/styles.xml', stylesResolution);
+    const stylesMeta = readMetadata('word/styles.xml', 'styles', stylesResolution);
     const parsedStyles = parseParagraphStyles(stylesMeta.xml, stylesMeta.skipped);
     const documentXml = decodePreviewXml(documentBytes, deadline);
     const ctx: ParseContext = {
