@@ -21,6 +21,7 @@ import {
   reconcileGeneratedImageRecovery,
   recoverGeneratedImagesForHistory,
 } from '../../../desktop/src/main/cindy-media/generatedImageRecovery.js';
+import { cleanExpiredSessionImageTransfers } from '../../../desktop/src/main/cindy-media/sessionImageTransferCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
@@ -311,4 +312,82 @@ test('resolveAccountUser forwards shutdown abort to refresh and skips getMe afte
   assert.equal(rotated, null);
   assert.equal(getMeCalls, 0);
   assert.equal(JSON.parse(records.get(AUTH_SESSION_KEY)!).refreshToken, 'rt-rotated');
+
+  let fetchCalls = 0;
+  const skipped = await resolveAccountUser({
+    realm: 'global',
+    epoch: 3,
+    baseUrl: 'https://auth.example.test',
+    expectedOwner: 'member-a',
+    profile: () => root,
+    packageRegion: () => 'global',
+    stale: () => true,
+    dispatchProfile: () => 3,
+    clearAccount: () => {},
+    mismatch: () => new Error('mismatch'),
+    setToken: () => {},
+    setDevice: () => {},
+    fetch: (async () => {
+      fetchCalls += 1;
+      throw new Error('stale startup retry must not fetch');
+    }) as never,
+  }, {
+    createCredentialStore: async () => store as never,
+    CindyAuthClient: (await import('@cindy/auth-client')).CindyAuthClient,
+    refreshHostSession: (await import('../auth/refresh.mjs')).refreshHostSession,
+    hostAccountVaultLock: () => async task => task(),
+    machineId: () => () => 'machine-1',
+  });
+  assert.equal(skipped, null);
+  assert.equal(fetchCalls, 0);
+});
+
+test('expired session image transfer cleanup stops when shutdown drain fires mid-scan even across registry reset', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-transfer-drain-')));
+  const handoverDir = path.join(root, 'media-handover');
+  fs.mkdirSync(handoverDir, { recursive: true, mode: 0o700 });
+  const idA = '11111111-1111-4111-8111-111111111111';
+  const idB = '22222222-2222-4222-8222-222222222222';
+  const fileA = path.join(handoverDir, idA);
+  const fileB = path.join(handoverDir, idB);
+  fs.writeFileSync(fileA, 'expired-a');
+  fs.writeFileSync(fileB, 'expired-b');
+  const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  fs.utimesSync(fileA, oldTime, oldTime);
+  fs.utimesSync(fileB, oldTime, oldTime);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const originalUnlink = fs.promises.unlink;
+  let releaseFirstUnlink!: () => void;
+  let firstUnlinkStarted!: () => void;
+  const firstEntered = new Promise<void>(resolve => { firstUnlinkStarted = resolve; });
+  let unlinkedCount = 0;
+  fs.promises.unlink = async function (target, ...rest) {
+    if (String(target).startsWith(handoverDir)) {
+      unlinkedCount += 1;
+      if (unlinkedCount === 1) {
+        firstUnlinkStarted();
+        await new Promise<void>(resolve => { releaseFirstUnlink = resolve; });
+      }
+    }
+    return originalUnlink.call(this, target, ...rest);
+  };
+  t.after(() => { fs.promises.unlink = originalUnlink; });
+
+  const registry = createShutdownDrainRegistry();
+  const cleaning = registry.track(signal => cleanExpiredSessionImageTransfers(root, { signal }));
+  await firstEntered;
+
+  registry.reset();
+  let drained = false;
+  const draining = registry.drain().then(() => { drained = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drained, false);
+
+  releaseFirstUnlink();
+  await draining;
+  await cleaning;
+  assert.equal(drained, true);
+  assert.equal(unlinkedCount, 1);
+  assert.equal(fs.readdirSync(handoverDir).length, 1);
 });

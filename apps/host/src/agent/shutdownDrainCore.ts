@@ -11,12 +11,16 @@ export interface ShutdownDrainRegistry {
 export function createShutdownDrainRegistry(): ShutdownDrainRegistry {
   let closing = false;
   let controller = new AbortController();
+  const activeControllers = new Set<AbortController>();
   const inFlight = new Set<Promise<unknown>>();
   const drainers = new Set<() => Promise<void> | void>();
 
   const beginDrain = (): void => {
     closing = true;
     if (!controller.signal.aborted) controller.abort();
+    for (const active of activeControllers) {
+      if (!active.signal.aborted) active.abort();
+    }
   };
 
   return {
@@ -28,14 +32,17 @@ export function createShutdownDrainRegistry(): ShutdownDrainRegistry {
     },
     track<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
       if (closing) return Promise.resolve(undefined);
+      const taskController = controller;
       let task: Promise<T>;
       try {
-        task = Promise.resolve(fn(controller.signal));
+        task = Promise.resolve(fn(taskController.signal));
       } catch (error) {
         return Promise.reject(error);
       }
+      activeControllers.add(taskController);
       const tracked = task.finally(() => {
         inFlight.delete(tracked);
+        if (inFlight.size === 0) activeControllers.clear();
       });
       inFlight.add(tracked);
       return tracked;

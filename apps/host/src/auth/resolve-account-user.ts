@@ -34,6 +34,7 @@ export async function resolveAccountUser(options: {
   signal?: AbortSignal;
 }, runtime = accountRuntime) {
   const { realm, profile, packageRegion, stale } = options;
+  if (stale()) return null;
   let sequence = 0;
   const onProfileDispatch = () => {
     if (stale()) throw new Error('Active account changed before reading its profile');
@@ -52,6 +53,7 @@ export async function resolveAccountUser(options: {
     baseUrl: options.baseUrl, region: realm, deviceId, clientType: 'desktop',
     fetch: (input, init) => options.fetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),
   });
+  if (stale()) return null;
   const { sessionToken } = await runtime.refreshHostSession({
     store,
     refresh: token => client.refresh(token, { signal: options.signal }),

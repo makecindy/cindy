@@ -1038,8 +1038,9 @@ type HostAccountRead = AccountUser & { readonly authEpoch: number; readonly sequ
 async function resolveAccountUser(
   expectedOwner: string | null = runtime.owner,
   epoch = authRefreshEpoch,
-  signal = authRefreshAbortController.signal,
+  signal = activeAuthRefreshSignal(),
 ): Promise<HostAccountRead | null> {
+  if (shuttingDown || authClosed || epoch !== authRefreshEpoch) return null;
   const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const endpoints = readAuthEndpoints(realm);
   return readHostAccountUser({
@@ -1279,6 +1280,16 @@ let logoutInFlight = false;
 let authRefreshFlight: Promise<boolean> | null = null;
 let authRefreshEpoch = 0;
 let authRefreshAbortController = new AbortController();
+function activeAuthRefreshSignal(): AbortSignal {
+  if (shuttingDown || authClosed) {
+    if (!authRefreshAbortController.signal.aborted) authRefreshAbortController.abort();
+    return authRefreshAbortController.signal;
+  }
+  if (authRefreshAbortController.signal.aborted) {
+    authRefreshAbortController = new AbortController();
+  }
+  return authRefreshAbortController.signal;
+}
 const authRefreshBackoff = new AuthRefreshBackoff();
 async function refreshAuthSession(options?: { serverRejectedToken?: boolean }): Promise<boolean> {
   if (authClosed || getActiveAppSession().mode === 'local') return false;
@@ -1329,7 +1340,7 @@ function armAuthRefreshTimer(epoch: number, delay: number): void {
 async function performAuthRefresh(): Promise<boolean> {
   if (authClosed || getActiveAppSession().mode === 'local') return false;
   const epoch = authRefreshEpoch;
-  const signal = authRefreshAbortController.signal;
+  const signal = activeAuthRefreshSignal();
   try {
     const user = await resolveAccountUser(runtime.owner, epoch, signal);
     if (authClosed || epoch !== authRefreshEpoch || getActiveAppSession().mode === 'local') return false;
@@ -1501,7 +1512,9 @@ function startCloudGuestCommands(): void {
 function endAuthRefreshes(): void {
   authRefreshEpoch += 1;
   authRefreshAbortController.abort();
-  authRefreshAbortController = new AbortController();
+  if (!shuttingDown && !authClosed) {
+    authRefreshAbortController = new AbortController();
+  }
   clearAuthRefreshTimer();
   authRefreshBackoff.clear();
 }
@@ -4715,7 +4728,7 @@ const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
   keyringApplication: () => process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   withRefreshFlight(_original, renew) {
     if (!authRefreshFlight) {
-      const signal = authRefreshAbortController.signal;
+      const signal = activeAuthRefreshSignal();
       authRefreshFlight = renew(signal).finally(() => { authRefreshFlight = null; });
     }
     return authRefreshFlight;
@@ -7658,7 +7671,8 @@ server.listen(PORT, '127.0.0.1', async () => {
     if (shuttingDown) return;
     let owner = process.env.CINDY_HOST_OWNER?.trim() || null;
     const dataDir = resolveHostDataDir();
-    void cleanExpiredSessionImageTransfers(dataDir).catch(() => hostLog.warn('Image transfer cleanup deferred'));
+    void ownerBackgroundDrain.track(signal => cleanExpiredSessionImageTransfers(dataDir, { signal }))
+      .catch(() => hostLog.warn('Image transfer cleanup deferred'));
     if (localModeCutover && localAdmission && hasLocalModeTransition(localAdmission.profile)) await localModeCutover.recover();
     const startLocal = !!localAdmission && readsLocalStartup(dataDir, localAdmission);
     const resolved = await resolveHostStartupOwner({
