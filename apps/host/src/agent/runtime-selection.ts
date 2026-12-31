@@ -197,7 +197,9 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../deskt
 import { makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { modelGroupFailureCooldown } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
 import {
+  recoverScheduledGroupBeforeSend,
   runModelGroupBeforeSend,
+  type ScheduledGroupRecovery,
   type RunModelGroupBeforeSendPorts,
   type RunModelGroupBeforeSendSessionRow,
 } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
@@ -1095,7 +1097,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getMakerIfReady: () => deps.getMakerIfReady(),
     broadcastSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   }));
-  const commitSessionPermissionMode = (sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) =>
+  const commitSessionPermissionMode = (
+    sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>, reportUnsupportedPiPermissionMode?: true,
+  ) =>
     commitSessionPermissionModeWith(explicitPorts<Parameters<typeof commitSessionPermissionModeWith>[0]>({
       maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked,
       broadcastSessionPatched: (patchedSessionId, patch) => broadcastSessionPatched(patchedSessionId, patch),
@@ -1106,7 +1110,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }),
       markRemoteSettingPersistedInsideHandler: () => {},
       log: deps.log,
-    }), sessionId, mode, remote, beforeMutation);
+    }), sessionId, mode, remote, beforeMutation, reportUnsupportedPiPermissionMode);
   const setSessionPermissionMode = createSetSessionPermissionMode(explicitPorts<Parameters<typeof createSetSessionPermissionMode>[0]>({ commitSessionPermissionMode }));
   const setSessionPlanMode = createSetSessionPlanMode(explicitPorts<Parameters<typeof createSetSessionPlanMode>[0]>({
     maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked, persistSessionFields,
@@ -1590,8 +1594,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       return result;
     },
-    commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
-      commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
+    commitSessionPermissionModeForControl: (
+      sessionId: string, mode: string, beforeMutation?: () => Promise<void>, reportUnsupportedPiPermissionMode?: true,
+    ) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation, reportUnsupportedPiPermissionMode),
     assertReviewSettingsUnlocked,
     async applyPluginRoute(id: string, route: GhostModelRoute, assertVerdict: () => void, assertTurn: () => void) {
       const sameOwner = captureRouteOwner();
@@ -1762,7 +1767,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       assertCurrent();
     },
-    async recoverBoundScheduleModelGroup(sessionId: string, modelGroupId: string, options: {
+    async recoverBoundScheduleModelGroup(sessionId: string, recovery: ScheduledGroupRecovery, options: {
       signal?: AbortSignal; assertCurrent(): void;
     }): Promise<boolean> {
       const profileSignal = deps.inputQueue.profileRouteStartupSignal();
@@ -1771,16 +1776,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         options.signal?.throwIfAborted();
         profileSignal.throwIfAborted();
       };
-      return withSendToSessionLock(sessionId, async () => {
+      return recoverScheduledGroupBeforeSend(sessionId, recovery, options.signal, routeOptions => {
         assertCurrent();
-        const result = await runHostModelGroupBeforeSend(sessionId, {
-          scheduled: true,
-          bootstrapAfterSwitch: false,
-          fallbackSelection: { type: 'route', id: modelGroupId },
-          forceCurrentUnavailable: true,
-          signal: options.signal,
-        }, assertCurrent);
-        return result.switched;
+        return runHostModelGroupBeforeSend(sessionId, routeOptions, assertCurrent);
       });
     },
     applyPendingAgentSwitchForControl: (sessionId: string, assertCurrent: () => void) =>

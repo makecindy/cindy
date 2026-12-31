@@ -2920,6 +2920,7 @@ export function registerRemoteDesktopIpc(
   });
   if (gpuCaptureEnabled()) prepareWindowsGpuCapture();
   ipcMain.handle(DESKTOP_LOCAL.GPU_CAPTURE, async (event, lease: unknown, operation?: unknown, offerId?: unknown) => {
+    if (isRetiringCaptureSender(event)) return operation === true ? null : false;
     const slot = findSlotForSender(event.sender);
     slot.captureWindow.assertSender(event);
     if (
@@ -3076,6 +3077,9 @@ export function registerRemoteDesktopIpc(
     } else if (parsed.event === 'state') {
       const { event: _event, ...fields } = parsed;
       log.info('remote-desktop host state', fields);
+    } else if (parsed.event === 'slow-heartbeat') {
+      const { event: _event, ...fields } = parsed;
+      log.info('remote-desktop host slow heartbeat', { path: 'channel', ...fields });
     } else {
       const { event: _event, ...fields } = parsed;
       log.info('remote-desktop host ice-error', fields);

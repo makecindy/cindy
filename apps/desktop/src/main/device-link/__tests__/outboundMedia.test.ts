@@ -49,6 +49,87 @@ beforeEach(() => {
   });
 });
 
+describe('attachments that are gone from this computer', () => {
+  const gone = (file: string) => Object.assign(new Error(`ENOENT: no such file or directory, stat '${file}'`),
+    { code: 'ENOENT', syscall: 'stat', path: file });
+  const queued = (...names: string[]) => ['session', {
+    files: names.map((name) => ({ name, path: `/missing-source/${name}`, size: 5 })),
+  }];
+
+  afterEach(() => { setStructuredDiagnosticRecorder(null); });
+
+  it('reports positions only and still records the original reason', async () => {
+    const recorded: unknown[] = [];
+    setStructuredDiagnosticRecorder((entry) => { recorded.push(entry); });
+    uploadLocalFile.mockImplementation(async (file: string) => { throw gone(file); });
+    const error = await rewriteOutboundMedia('maker:input:enqueue', queued('secret.txt')).catch((failure) => failure);
+    expect(error.message).toBe('Attachment transfer failed (source_missing:0)');
+    expect(error.cause).toBeUndefined();
+    expect(recorded).toMatchObject([{ meta: { reason: 'ENOENT' } }]);
+    expect(JSON.stringify(recorded)).not.toContain('secret');
+  });
+
+  it('finds every missing file even though the first failure stops the others', async () => {
+    uploadLocalFile.mockImplementation(async (file: string) => { throw gone(file); });
+    await expect(rewriteOutboundMedia('maker:input:enqueue', queued('a', 'b', 'c', 'd', 'e', 'f')))
+      .rejects.toThrow('(source_missing:0,1,2,3,4,5)');
+  });
+
+  it('does not wait for a disk that never answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const stat = vi.spyOn(fsp, 'stat').mockReturnValue(new Promise(() => {}));
+    uploadLocalFile.mockImplementation(async (file: string) => { throw gone(file); });
+    try {
+      const failure = expect(rewriteOutboundMedia('maker:input:enqueue', queued('a', 'b'))).rejects.toThrow('source_missing:0)');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await failure;
+    } finally {
+      stat.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  describe('when Windows reports the path in its own form', () => {
+    const { normalize, resolve } = path.win32;
+    const windowsQueued = (...names: string[]) => ['session', {
+      files: names.map((name) => ({ name, path: `C:/Users/me/${name}`, size: 5 })),
+    }];
+
+    beforeEach(() => {
+      vi.spyOn(path, 'resolve').mockImplementation(resolve);
+      vi.spyOn(fsp, 'stat').mockImplementation(async (file) => { throw gone(normalize(String(file))); });
+    });
+
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('recognizes the first missing file', async () => {
+      uploadLocalFile.mockImplementation(async (file: string) => { throw gone(normalize(file)); });
+      await expect(rewriteOutboundMedia('maker:input:enqueue', windowsQueued('a')))
+        .rejects.toThrow('(source_missing:0)');
+    });
+
+    it('finds the other missing files', async () => {
+      uploadLocalFile.mockImplementation(async (file: string) => { throw gone(file); });
+      await expect(rewriteOutboundMedia('maker:input:enqueue', windowsQueued('a', 'b', 'c')))
+        .rejects.toThrow('(source_missing:0,1,2)');
+    });
+
+    it('leaves a different missing path unchanged', async () => {
+      const failure = gone('C:\\Users\\me\\else');
+      uploadLocalFile.mockRejectedValue(failure);
+      await expect(rewriteOutboundMedia('maker:input:enqueue', windowsQueued('a'))).rejects.toBe(failure);
+    });
+  });
+
+  it.each([
+    ['another reason', new Error('OSS PUT failed (403)')],
+    ['a different missing path', gone('/somewhere/else')],
+  ])('leaves %s unchanged', async (_what, failure) => {
+    uploadLocalFile.mockRejectedValue(failure);
+    await expect(rewriteOutboundMedia('maker:input:enqueue', queued('a'))).rejects.toBe(failure);
+  });
+});
+
 describe('rewriteOutboundMedia — channel gating', () => {
   it('confirms the denied original and resumes its upload without changing the draft payload', async () => {
     const file = '/private/wechat/test.pdf';

@@ -140,6 +140,21 @@ describe('usage device rows wire format', () => {
     expect(parseUsageDeviceRowsRequest('2026-09-25')).toBeNull();
   });
 
+  it('passes the incremental day to the spend reader and filters older rows from a full-history reader', async () => {
+    const getAllSpendDays = vi.fn(async () => rowsFor(['2026-09-24', '2026-09-25']).spendDays);
+    const response = await readUsageDeviceRows({
+      getAllSpendDays,
+      getModelUsageSince: async () => [],
+      getSessionUsageSince: async () => ({ rows: [], tasks: [] }),
+      remoteVisibleTaskIds: async () => new Set(),
+      todayKey: () => '2026-09-25',
+    }, { sinceDay: '2026-09-25' });
+    expect(getAllSpendDays).toHaveBeenCalledExactlyOnceWith('2026-09-25');
+    const decoded = await decodeUsageDeviceRowsResponse(response);
+    if (decoded?.kind !== 'rows') throw new Error('expected rows');
+    expect(decoded.rows.spendDays.map(row => row.day)).toEqual(['2026-09-25']);
+  });
+
   it('can request all model days without reading tasks or sending account and billing fields', async () => {
     const req = parseUsageDeviceRowsRequest({ modelsOnly: true });
     expect(req).toEqual({ sinceDay: null, modelsOnly: true });

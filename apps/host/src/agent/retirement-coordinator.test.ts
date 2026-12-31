@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
@@ -22,7 +22,7 @@ import { createRecoveryStore, grantPath, removedScopePath, stopRequestPath } fro
 import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
 import { RemoteDaemonEdgeManager } from '../../../remote-daemon/src/edge/edgeManager.js';
 import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
-import { prepareRetirementCutover, sharedProfileFingerprint, type RetirementBarrier } from './retirement-coordinator.js';
+import { prepareRetirementCutover, scanSharedProfile, sharedProfileFingerprint, type RetirementBarrier } from './retirement-coordinator.js';
 import { admitHostProfile } from './handover-admission.js';
 import { createChromiumProxyHelper } from '../chromium-proxy.js';
 import { acquireHostServiceLease } from '../runtime-lock.js';
@@ -364,32 +364,34 @@ test('starting the proxy helper never changes the profile check, whether or not 
   assert.notEqual(await sharedProfileFingerprint(root), nested, 'only the folder at the top is skipped');
 });
 
-test('a proxy helper entry that is a link, a file or really elsewhere is still refused', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-proxy-helper-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const profile = join(root, 'profile');
-  const elsewhere = join(root, 'elsewhere');
-  mkdirSync(profile);
-  mkdirSync(elsewhere);
-  const entry = join(profile, 'proxy-helper');
-  symlinkSync(elsewhere, entry, directoryLinkType);
-  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'link to a folder');
-  unlinkSync(entry);
-  writeFileSync(entry, '');
-  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'plain file');
-  unlinkSync(entry);
-  mkdirSync(entry);
-  await sharedProfileFingerprint(profile);
-  const { realpath } = fsPromises;
-  const moved = t.mock.method(fsPromises, 'realpath', async (path: string) => path === entry ? elsewhere : realpath(path));
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'real path elsewhere');
-  } finally {
-    moved.mock.restore();
+for (const [name, hostOwned] of [['proxy-helper', false], ['remote-desktop-service', true]] as const) {
+  test(`a ${name} entry that is a link, a file or really elsewhere is still refused`, async t => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-program-folder-')));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const profile = join(root, 'profile');
+    const elsewhere = join(root, 'elsewhere');
+    mkdirSync(profile);
+    mkdirSync(elsewhere);
+    const entry = join(profile, name);
+    symlinkSync(elsewhere, entry, directoryLinkType);
+    await assert.rejects(scanSharedProfile(profile, hostOwned), handoverUnverified, 'link to a folder');
+    unlinkSync(entry);
+    writeFileSync(entry, '');
+    await assert.rejects(scanSharedProfile(profile, hostOwned), handoverUnverified, 'plain file');
+    unlinkSync(entry);
+    mkdirSync(entry);
+    await scanSharedProfile(profile, hostOwned);
+    const { realpath } = fsPromises;
+    const moved = t.mock.method(fsPromises, 'realpath', async (path: string) => path === entry ? elsewhere : realpath(path));
     syncBuiltinESMExports();
-  }
-});
+    try {
+      await assert.rejects(scanSharedProfile(profile, hostOwned), handoverUnverified, 'real path elsewhere');
+    } finally {
+      moved.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
 
 for (const name of ['remote-daemon', 'remote-desktop-service'] as const) {
   test(`${name} restarting at login preserves reboot evidence for first admission`, async t => {
@@ -1966,4 +1968,34 @@ test('a profile with user links is admitted after a restart, and pointing one el
   await assert.rejects(start('second'), { code: 'WRITER_RESTART_REQUIRED' });
   await start('third');
   assert.equal(realpathSync(link), join(modules, 'second'));
+});
+
+test('readManagedCodexLinks reuses cached home directory when os.homedir throws during shutdown', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-links-homedir-fallback-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const appData = join(root, 'appData');
+  const profile = join(root, 'profile');
+  const codexAuth = join(home, '.codex', 'auth.json');
+  const linkDir = join(profile, 'codex-home');
+  const authLink = join(linkDir, 'auth.json');
+  mkdirSync(dirname(codexAuth), { recursive: true });
+  mkdirSync(appData, { recursive: true });
+  mkdirSync(linkDir, { recursive: true });
+  writeFileSync(codexAuth, '{}');
+  symlinkSync(codexAuth, authLink);
+
+  let failHome = false;
+  t.mock.method(os, 'homedir', () => {
+    if (failHome) throw Object.assign(new Error('getpwuid failed'), { code: 'ERR_SYSTEM_ERROR' });
+    return home;
+  });
+
+  const beforeShutdown = await readManagedCodexLinks(profile, { appDataDir: appData, env: {} });
+  const stat = lstatSync(authLink, { bigint: true });
+  assert.equal(await beforeShutdown.verify(authLink, stat), codexAuth);
+
+  failHome = true;
+  const duringShutdown = await readManagedCodexLinks(profile, { appDataDir: appData, env: {} });
+  assert.equal(await duringShutdown.verify(authLink, stat), codexAuth);
 });
