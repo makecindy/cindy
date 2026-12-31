@@ -680,10 +680,12 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
   try {
     oldStream.write(payload, (err?: Error | null) => {
       const wasTracked = removeMainInFlight(flight);
-      if (err && wasTracked && !mainSyncMode) {
-        releaseMainLogBytes(oldDateKey, payloadBytes - fatalBytes);
-        const remaining = removeMainInFlightsForStream(oldStream);
-        retainFailedRetiredFatals([flight, ...remaining]);
+      if (err) {
+        if (wasTracked && !mainSyncMode) {
+          const remaining = removeMainInFlightsForStream(oldStream);
+          retainFailedRetiredFatals([flight, ...remaining]);
+        }
+        recomputeMainLogDayBudget(oldDateKey);
       }
     });
   } catch {
@@ -737,15 +739,12 @@ function pumpMainQueue(): void {
   let batchCount = 0;
   let hasSentinel = false;
   let payload = '';
-  let payloadBytes = 0;
-  let fatalBytes = 0;
   const fatalLines: string[] = [];
   while (batchCount < mainPendingQueue.length && mainPendingQueue[batchCount].dateKey === targetDateKey) {
     const entry = mainPendingQueue[batchCount];
     payload += entry.line;
-    payloadBytes += Buffer.byteLength(entry.line);
     if (entry.isSentinel) hasSentinel = true;
-    if (entry.isFatal) { fatalLines.push(entry.line); fatalBytes += Buffer.byteLength(entry.line); }
+    if (entry.isFatal) fatalLines.push(entry.line);
     batchCount++;
   }
   mainPendingQueue.splice(0, batchCount);
@@ -761,7 +760,6 @@ function pumpMainQueue(): void {
     stream.write(payload, (err?: Error | null) => {
       const wasTracked = removeMainInFlight(flight);
       if (err) {
-        releaseMainLogBytes(flight.dateKey, payloadBytes - fatalBytes);
         if (wasTracked && !mainSyncMode) {
           const remaining = removeMainInFlightsForStream(stream);
           const failed = [flight, ...remaining];
@@ -771,6 +769,7 @@ function pumpMainQueue(): void {
             retainFailedRetiredFatals(failed);
           }
         }
+        recomputeMainLogDayBudget(flight.dateKey);
         return;
       }
       if (hasSentinel && mainSlot.dateKey === targetDateKey) {
@@ -1071,15 +1070,40 @@ function foldRepeatedWarnLine(scope: string, msg: string): string | null {
   return suppressed > 0 ? `${msg} suppressed=${suppressed}` : msg;
 }
 
+function mainLogDayReservedBytes(dateKey: string): number {
+  let bytes = 0;
+  for (const entry of mainPendingQueue) {
+    if (entry.dateKey === dateKey) bytes += Buffer.byteLength(entry.line);
+  }
+  for (const flight of mainInFlights) {
+    if (flight.dateKey === dateKey) bytes += Buffer.byteLength(flight.payload);
+  }
+  for (const entry of mainFailedRetiredFatals) {
+    if (entry.dateKey === dateKey) bytes += Buffer.byteLength(entry.line);
+  }
+  return bytes;
+}
+
+function mainLogDayUsedBytes(dateKey: string): number {
+  let bytes = 0;
+  if (mainSlot.dir && dateKey) {
+    try {
+      bytes = fs.statSync(dailyLogPath(mainSlot, dateKey)).size;
+    } catch {
+    }
+  }
+  return bytes + mainLogDayReservedBytes(dateKey);
+}
+
 function syncMainLogDayBudget(dateKey: string): void {
   if (mainLogBudgetDateKey === dateKey) return;
   mainLogBudgetDateKey = dateKey;
-  mainLogBudgetBytes = 0;
-  if (!mainSlot.dir || !dateKey) return;
-  try {
-    mainLogBudgetBytes = fs.statSync(dailyLogPath(mainSlot, dateKey)).size;
-  } catch {
-  }
+  mainLogBudgetBytes = mainLogDayUsedBytes(dateKey);
+}
+
+function recomputeMainLogDayBudget(dateKey: string): void {
+  if (dateKey !== mainLogBudgetDateKey) return;
+  mainLogBudgetBytes = mainLogDayUsedBytes(dateKey);
 }
 
 function chargeMainLogBytes(bytes: number): void {

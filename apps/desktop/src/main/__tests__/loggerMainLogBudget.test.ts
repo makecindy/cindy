@@ -103,6 +103,126 @@ it('普通告警的折叠窗口用单调时钟,系统时钟回拨不会长期压
   }
 });
 
+it('部分写入后失败时不把已落盘的字节退回当日预算', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  const dir = path.join(root, 'partial');
+  let failing = false;
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+    const name = String(file);
+    const isMain = path.basename(name).startsWith('main-');
+    const stream = new Writable({
+      write(chunk, _encoding, done) {
+        if (isMain && failing) {
+          try { fs.appendFileSync(name, String(chunk).slice(0, 1500)); } catch { }
+          done(Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }));
+          return;
+        }
+        if (isMain) { try { fs.appendFileSync(name, String(chunk)); } catch { } }
+        done();
+      },
+    });
+    process.nextTick(() => stream.emit('open'));
+    return stream as fs.WriteStream;
+  });
+  try {
+    const { createLogger, initLogger, getLogStreamHealth, __testing, flushMainLogSync } = await import('../logger.js');
+    initLogger({ isDev: false, level: 'trace', logDir: dir });
+    __testing.setMainLogDayByteLimit(4096);
+    const logger = createLogger('partial');
+    logger.info(`kept line ${'a'.repeat(200)}`);
+    await vi.waitFor(() => {
+      const written = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+      expect(written).toBeTruthy();
+    });
+
+    failing = true;
+    logger.info(`big line ${'b'.repeat(2000)}`);
+    await vi.waitFor(() => expect(getLogStreamHealth().main.lastFailure?.code).toBe('ENOSPC'));
+
+    failing = false;
+    vi.useFakeTimers();
+    try {
+      await vi.advanceTimersByTimeAsync(1_500);
+      for (let i = 0; i < 40; i += 1) logger.info(`after recovery ${i} ${'c'.repeat(120)}`);
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    flushMainLogSync();
+    const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+    const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+    const notice = text.match(/\[[^\]]+\] \[WARN\s*\] \[logger\] main log day size limit \(4096 bytes\) reached; dropping non-fatal records\n/);
+    expect(Buffer.byteLength(text) - Buffer.byteLength(notice ? notice[0] : '')).toBeLessThanOrEqual(4096);
+  } finally {
+    open.mockRestore();
+    vi.restoreAllMocks();
+  }
+});
+
+it('时钟回拨到旧日期时保留在途写入的预留', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  const dir = path.join(root, 'rollback');
+  let mainStreams = 0;
+  let dayOneDone: ((err?: Error | null) => void) | null = null;
+  let heldChunk = '';
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+    const name = String(file);
+    const isMain = path.basename(name).startsWith('main-');
+    const holdFirstWrite = isMain && ++mainStreams === 1;
+    const stream = new Writable({
+      write(chunk, _encoding, done) {
+        if (holdFirstWrite) { heldChunk = String(chunk); dayOneDone = done; return; }
+        if (isMain) { try { fs.appendFileSync(name, String(chunk)); } catch { } }
+        done();
+      },
+    });
+    process.nextTick(() => stream.emit('open'));
+    return stream as fs.WriteStream;
+  });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 59));
+    const { createLogger, initLogger, __testing, flushMainLogSync } = await import('../logger.js');
+    initLogger({ isDev: false, level: 'trace', logDir: dir });
+    __testing.setMainLogDayByteLimit(4096);
+    const logger = createLogger('rollback');
+    logger.info(`day one big line ${'x'.repeat(3400)}`);
+    await tick();
+    expect(dayOneDone).not.toBeNull();
+
+    vi.setSystemTime(new Date(2026, 11, 31, 0, 0, 1));
+    logger.info(`day two line ${'y'.repeat(100)}`);
+    await tick();
+
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 58));
+    for (let i = 0; i < 40; i += 1) {
+      logger.info(`day one more ${i} ${'z'.repeat(120)}`);
+      await tick();
+    }
+    const dayOneFile = fs.readdirSync(dir).find((name) => name.includes('2026-12-30'));
+    expect(dayOneFile).toBeTruthy();
+    fs.appendFileSync(path.join(dir, dayOneFile!), heldChunk);
+    dayOneDone!();
+    await tick();
+    flushMainLogSync();
+    const dayOne = fs.readdirSync(dir)
+      .filter((name) => name.includes('2026-12-30'))
+      .map((name) => fs.readFileSync(path.join(dir, name), 'utf8'))
+      .join('');
+    const notice = dayOne.match(/\[[^\]]+\] \[WARN\s*\] \[logger\] main log day size limit \(4096 bytes\) reached; dropping non-fatal records\n/);
+    expect(Buffer.byteLength(dayOne) - Buffer.byteLength(notice ? notice[0] : '')).toBeLessThanOrEqual(4096);
+  } finally {
+    vi.useRealTimers();
+    open.mockRestore();
+    vi.restoreAllMocks();
+  }
+});
+
 it('跨日后旧一天的失败写入不返还新一天的预算', async () => {
   // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
   vi.resetModules();
