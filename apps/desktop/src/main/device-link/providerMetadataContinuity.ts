@@ -24,6 +24,8 @@ import {
 } from '../../shared/controlledModelCatalog.js';
 
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { logicalPoolShare } from './agentNetPoolTarget.js';
+import { noteMetadataScopeChange, type MetadataScopeChange } from './metadataScopeChange.js';
 
 const log = createLogger('device-link:metadata');
 const READ_CHANNELS = new Set<string>(MODEL_CATALOG_READ_CHANNELS);
@@ -85,7 +87,7 @@ function resolveMetadataRead(target: string, channel: string, args: unknown[]): 
 
 function sourceDeviceId(peer: string): string {
   const share = parseProviderSharePeer(peer);
-  return share?.role === 'host' ? `share:${share.shareId}` : peer;
+  return share?.role === 'host' ? `share:${logicalPoolShare(share.shareId)}` : peer;
 }
 
 class ProviderMetadataFailureError extends Error {
@@ -547,7 +549,7 @@ export async function invokeProviderMetadataContinuity(
     const originalSource = sourceVersion();
     const originalConnection = connectionVersion();
     try {
-      return await readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
+      return await readProviderMetadataOnce(target, channel, args, resolved, request, allowed, captured, options);
     } catch (error) {
       if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
       const latestSource = sourceVersion();
@@ -555,7 +557,9 @@ export async function invokeProviderMetadataContinuity(
         || latestSource.hostRoutedSource !== originalSource.hostRoutedSource;
       const reconnected = connectionVersion() !== originalConnection;
       if (!permissionScope.current() || (sourceChanged ? sourceReplaced : !reconnected)) {
-        logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
+        const changed = scopeChanges(resolved.target, captured, allowed, resolved.hostTarget);
+        noteMetadataScopeChange(error, primaryScopeChange(changed));
+        logScopeChange(resolved.target, resolved.channel, changed);
         throw error;
       }
       sourceReplaced ||= sourceChanged;
@@ -584,22 +588,32 @@ function scopeFacts(target: string, hostTarget?: string): ScopeFacts {
     ...(hostTarget ? { hostPermission: hostEpoch?.permission, hostRoutedSource: hostEpoch?.routedSource } : {}),
   };
 }
-const scopeLogAt = new Map<string, number>();
-function logScopeChange(
+const SCOPE_CHANGE_CODES = {
+  'session-boundary': 'SESSION_BOUNDARY',
+  owner: 'OWNER',
+  endpoint: 'ENDPOINT',
+  'all-targets': 'ALL_TARGETS',
+  'target-fence': 'TARGET_FENCE',
+  source: 'SOURCE',
+  'local-precondition': 'LOCAL_PRECONDITION',
+} as const satisfies Record<string, MetadataScopeChange>;
+type ScopeChange = keyof typeof SCOPE_CHANGE_CODES;
+
+function primaryScopeChange(changed: readonly ScopeChange[]): MetadataScopeChange {
+  const primary = changed.find(change => change !== 'source') ?? changed[0];
+  return primary ? SCOPE_CHANGE_CODES[primary] : 'NONE_DETECTED';
+}
+
+function scopeChanges(
   target: string,
-  channel: string,
   before: ScopeFacts,
   allowed: () => boolean,
   hostTarget?: string,
-): void {
-  const now = Date.now();
-  if (now - (scopeLogAt.get(target) ?? 0) < 60_000) return;
-  if (scopeLogAt.size >= 256) scopeLogAt.clear();
-  scopeLogAt.set(target, now);
+): ScopeChange[] {
   const after = scopeFacts(target, hostTarget);
   let allowedNow: boolean | 'threw';
   try { allowedNow = allowed(); } catch { allowedNow = 'threw'; }
-  const changed = [
+  const changed: Array<ScopeChange | false> = [
     isAppSessionBoundaryPending() && 'session-boundary',
     after.owner !== before.owner && 'owner',
     after.endpoint !== before.endpoint && 'endpoint',
@@ -607,7 +621,16 @@ function logScopeChange(
     (after.permission !== before.permission || after.hostPermission !== before.hostPermission) && 'target-fence',
     (after.source !== before.source || after.hostRoutedSource !== before.hostRoutedSource) && 'source',
     allowedNow !== true && 'local-precondition',
-  ].filter(Boolean);
+  ];
+  return changed.filter((change): change is ScopeChange => change !== false);
+}
+
+const scopeLogAt = new Map<string, number>();
+function logScopeChange(target: string, channel: string, changed: readonly ScopeChange[]): void {
+  const now = Date.now();
+  if (now - (scopeLogAt.get(target) ?? 0) < 60_000) return;
+  if (scopeLogAt.size >= 256) scopeLogAt.clear();
+  scopeLogAt.set(target, now);
   log.debug(`metadata read fenced target=${target.slice(0, 8)} channel=${channel} by=${changed.join(',') || 'unknown'}`);
 }
 
@@ -618,6 +641,7 @@ async function readProviderMetadataOnce(
   resolved: ResolvedMetadataRead,
   request: () => Promise<InvokeResultPayload>,
   allowed: () => boolean,
+  captured: ScopeFacts,
   options?: ProviderMetadataReadOptions,
 ): Promise<InvokeResultPayload> {
   const { target, hostTarget, channel, freshEligible } = resolved;
@@ -676,6 +700,9 @@ async function readProviderMetadataOnce(
   capturedScope.remainingTrustMs = (value: unknown): number => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
     return resolved.liveShareCatalog ? 0 : (readProviderMetadataContinuity(value)?.remainingMs ?? 0);
+  };
+  capturedScope.onScopeChanged = (error: Error): void => {
+    noteMetadataScopeChange(error, primaryScopeChange(scopeChanges(target, captured, allowed, hostTarget)));
   };
   if (options?.waitForRefresh) capturedScope.waitForRefresh = true;
   else if (freshEligible && !options?.ownFreshness) capturedScope.freshForMs = REMOTE_CATALOG_FRESH_MS;

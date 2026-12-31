@@ -1,8 +1,7 @@
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
-import { withPiGoogleAiUltra, type PiBundledGoogleAiUltraModel } from './pi-google-ai-ultra-catalog.js';
+import { createPiGoogleAiUltraModels } from './piGoogleAiUltraRuntimeCore.js';
 import { piGoogleAiUltraAuthFile } from './pi-google-ai-ultra.desktop.js';
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
-import { getCachedPiGoogleAiUltraModels, readPiGoogleAiUltraModels } from './piNativeProvidersCore.js';
 import { listEvaluationModels } from '../cindy-evaluate/models.js';
 import { createXaiProviderTokenReader } from './xaiProviderToken.js';
 import { createCatalogCache } from './catalogCache.js';
@@ -828,75 +827,34 @@ function notifyNativeProviderClaimed(): void {
   }
 }
 
-let lastWarmedPiUltraBinaryPath: string | null = null;
-let lastWarmedPiUltraModels: readonly PiBundledGoogleAiUltraModel[] | undefined;
+const piGoogleAiUltraModels = createPiGoogleAiUltraModels({
+  piBinaryPath: () => getReadyBinaryPath('pi'),
+  authFile: () => piGoogleAiUltraAuthFile(),
+  activeCatalog: () => getActiveCatalog(),
+  modelsChanged: () => notifyNativeProviderClaimed(),
+  log: { warn: (message, fields) => log.warn(message, fields) },
+});
 
 function piGoogleAiUltraCatalog(catalog: Catalog): Catalog {
-  return withPiGoogleAiUltra(catalog, getCachedPiGoogleAiUltraModels(getReadyBinaryPath('pi')));
+  return piGoogleAiUltraModels.project(catalog);
 }
 
-function piGoogleAiUltraCatalogSignature(
-  catalog: Catalog,
-  models?: readonly PiBundledGoogleAiUltraModel[],
-): string {
-  const provider = withPiGoogleAiUltra(catalog, models).providers.find(
-    (item) => item.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
-  );
-  return JSON.stringify(
-    (provider?.models.pi ?? []).map((model) => [
-      model.id,
-      model.name,
-      model.efforts ?? null,
-      model.defaultEffort ?? null,
-      model.contextWindow,
-      model.maxOutput ?? null,
-      model.reasoning ?? false,
-      model.status ?? null,
-      model.disabled ?? false,
-    ]),
-  );
-}
-
-export async function refreshPiGoogleAiUltraModels(): Promise<boolean> {
-  const binary = getReadyBinaryPath('pi');
-  if (!binary) return false;
-  const models = await readPiGoogleAiUltraModels(binary);
-  if (!models?.length || getReadyBinaryPath('pi') !== binary) return false;
-  const catalog = getActiveCatalog();
-  const before = piGoogleAiUltraCatalogSignature(catalog, lastWarmedPiUltraModels);
-  const after = piGoogleAiUltraCatalogSignature(catalog, models);
-  lastWarmedPiUltraBinaryPath = binary;
-  lastWarmedPiUltraModels = models;
-  return after !== before;
+export function refreshPiGoogleAiUltraModels(): Promise<boolean> {
+  return piGoogleAiUltraModels.refresh();
 }
 
 function warmPiGoogleAiUltraCatalog(): void {
-  const binary = getReadyBinaryPath('pi');
-  if (!binary || !piGoogleAiUltraAuthFile() || lastWarmedPiUltraBinaryPath === binary) return;
-  lastWarmedPiUltraBinaryPath = binary;
-  void readPiGoogleAiUltraModels(binary)
-    .then((models) => {
-      if (lastWarmedPiUltraBinaryPath !== binary || getReadyBinaryPath('pi') !== binary) return;
-      if (!models?.length) {
-        lastWarmedPiUltraBinaryPath = null;
-        return;
-      }
-      const catalog = getActiveCatalog();
-      const baseline = piGoogleAiUltraCatalogSignature(catalog, lastWarmedPiUltraModels);
-      const after = piGoogleAiUltraCatalogSignature(catalog, models);
-      lastWarmedPiUltraModels = models;
-      if (after !== baseline) notifyNativeProviderClaimed();
-    })
-    .catch((err) => {
-      log.warn('warmPiGoogleAiUltraCatalog failed', { error: err });
-      if (lastWarmedPiUltraBinaryPath === binary) lastWarmedPiUltraBinaryPath = null;
-    });
+  piGoogleAiUltraModels.warm();
 }
 
 let singleton: ProviderService | null = null;
 
 export function getDesktopSelectableCatalog(): Catalog {
   return filterLegacyGptContextProfiles(projectSubscriptionPoolCatalog(getDesktopSelectableBaseCatalog()));
+}
+
+export function getDesktopAuxiliaryRoutingCatalog(): Catalog {
+  return filterLegacyGptContextProfiles(projectSubscriptionPoolCatalog(getDesktopSelectableBaseCatalog(), false, undefined, false, true));
 }
 
 function getDesktopSelectableBaseCatalog(): Catalog {

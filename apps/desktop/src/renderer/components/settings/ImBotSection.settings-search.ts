@@ -277,6 +277,8 @@ export const imBotSettings = defineSettings({
       'settings.imBot.chats.fullAccessConfirm.title',
       'settings.imBot.chats.fullAccessConfirm.description',
       'settings.imBot.chats.members.label',
+      'settings.imBot.chats.members.permission.label',
+      'settings.imBot.chats.groupActivation.label',
       'settings.imBot.rows.groupPermissionHint',
     ],
     aliases: ['Feishu group settings', 'Lark group settings', '飞书群聊'],

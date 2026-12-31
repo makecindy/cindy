@@ -927,6 +927,21 @@ describe('direct Chat Server client', () => {
     await expect(client.media(id(1), id(2))).rejects.toThrow('INVALID_CHAT_URL');
     expect(request).toHaveBeenCalledTimes(3);
   });
+  it('round trips a plugin-only post and keeps the topic caption separate from the card', async () => {
+    const request = vi.fn().mockResolvedValue({ id: id(9) });
+    const client = createChatServerClient(request);
+    const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' } as const;
+    const input = { clientId: 'card-group', text: '', pluginCard, mentions: { all: false, botIds: [] } };
+    await client.send(id(1), input);
+    const body = request.mock.calls[0]![2];
+    expect(body.content).toEqual([pluginCard]);
+    const view = chatGroupView({ snapshot: snapshot(), messages: [{ ...message(9), content: body.content }], before: null }, id(10));
+    expect(view.messages[0]).toMatchObject({ pluginCard, content: pluginCard.fallback });
+    await client.send(id(1), { ...input, clientId: 'card-topic', threadRootId: id(9), text: 'Try this' });
+    expect(request.mock.calls.at(-1)![2]).toMatchObject({ threadRootId: id(9), content: [{ type: 'text', text: 'Try this' }, pluginCard] });
+  });
+
   it('sends text with the original operation ID and never registers an executor', async () => {
     const request = vi.fn().mockResolvedValue({ id: id(9) });
     const client = createChatServerClient(request);

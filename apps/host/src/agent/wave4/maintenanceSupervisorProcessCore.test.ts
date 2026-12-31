@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -491,6 +492,24 @@ test('a Host whose identity cannot be confirmed after observed spawn is abandone
     { failure, exited, active: h.supervisor.activeProcess() },
     { failure: 'Supervised Host process identity unavailable', exited: { nonce, exit: { code: 1 } }, active: null },
   );
+});
+
+test('supervisor launches a successor when a newer unrelated process reuses a dead launch claim pid', { skip: posixFixture, timeout: 60_000 }, async (context) => {
+  const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' });
+  context.after(() => {
+    if (unrelated.exitCode === null && !unrelated.signalCode) unrelated.kill('SIGKILL');
+  });
+  assert.ok(unrelated.pid);
+  const h = startSupervised(context);
+  fs.writeFileSync(
+    path.join(h.profileDir, 'host-maintenance-launch.json'),
+    JSON.stringify({ instanceId: 'dead-prior-instance', pid: unrelated.pid, startedAtMs: Date.now() - 60_000 }),
+    { mode: 0o600 },
+  );
+  const host1 = await h.supervisor.startInitialHost();
+  assert.notEqual(host1.instanceId, 'dead-prior-instance');
+  assert.notEqual(host1.pid, unrelated.pid);
+  assert.doesNotThrow(() => process.kill(unrelated.pid!, 0));
 });
 
 test('an unsupervised Host refuses workspace receipt registration and supervised restart without exposing maintenance control', async (context) => {

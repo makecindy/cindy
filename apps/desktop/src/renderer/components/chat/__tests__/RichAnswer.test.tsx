@@ -48,6 +48,43 @@ it('locates a rejected create between readable components without enabling actio
   expect(screen.queryByRole('button')).toBeNull();
 });
 
+it('recovers rejected source verbatim without executing it and hides recovery for valid blocks', async () => {
+  const start = line(1, { op: 'create', id: 'first', kind: 'text', props: { text: 'Before' } });
+  const end = line(3, { op: 'create', id: 'child', parent: 'group', kind: 'text', props: { text: '<img src=x>' } }) +
+    line(4, { op: 'create', id: 'last', kind: 'text', props: { text: 'After' } });
+  const source = start + '{"seq":2,\n' + end;
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  try {
+    const { container, rerender } = render(
+      <RichAnswer source={source} stateKey="broken" complete renderMarkdown={text => text} />,
+    );
+    expect(screen.getByText('Before')).toBeTruthy();
+    expect(screen.getByText('After')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toMatch(/Line 2.*Line 3/);
+    expect(container.querySelector('pre')).toBeNull();
+    fireEvent.click(screen.getByText('richAnswer.viewSource'));
+    const copy = await screen.findByRole('button', { name: 'richAnswer.copySource' });
+    expect(container.querySelector('pre')?.textContent).toBe(source);
+    expect(container.querySelector('img')).toBeNull();
+    await act(async () => { fireEvent.click(copy); });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(source);
+    expect(screen.getByText('chat.messageActionBar.copied')).toBeTruthy();
+    writeText.mockRejectedValueOnce(new Error('Clipboard unavailable'));
+    await act(async () => { fireEvent.click(copy); });
+    expect(screen.getByText('richAnswer.copySourceFailed')).toBeTruthy();
+    expect(container.querySelector('pre')?.closest('[data-chat-copy-exclude]')).toBeNull();
+    const valid = start + line(2, { op: 'create', id: 'group', kind: 'stack' }) + end;
+    rerender(<RichAnswer source={valid} stateKey="valid" complete renderMarkdown={text => text} />);
+    expect(screen.getByText('<img src=x>')).toBeTruthy();
+    expect(screen.queryByText('richAnswer.viewSource')).toBeNull();
+  } finally {
+    if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
+
 it('locates an omitted table column while keeping the other columns and actions usable', () => {
   const source =
     line(1, { op: 'create', id: 'costs', kind: 'table', props: {
@@ -673,4 +710,185 @@ it('marks model-authored buttons for wrapping while keeping icon chrome buttons 
   expect(screen.getByRole('tab', { name: '较长的页签标题' }).classList.contains('rich-answer-button')).toBe(true);
   expect(screen.getByRole('button', { name: 'richAnswer.expand' }).classList.contains('rich-answer-button')).toBe(false);
   expect(screen.getByRole('button', { name: 'richAnswer.removeRow' }).classList.contains('rich-answer-button')).toBe(false);
+});
+
+it('syncs once plugin call state across windows via storage events and preserves external records on leave', async () => {
+  const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
+  const { waitFor } = await import('@testing-library/react');
+  const { RichCallController, RichInteractionMemory } = await import('@cindy/maker-shared/rich-answer');
+  const storageKey = 'cindy.richAnswer.viewState.v1';
+  const send = vi.fn().mockResolvedValue(true);
+  const callPlugin = vi.fn().mockResolvedValue({ ok: true as const, result: { id: 'FROM-B' } });
+  const source = [
+    { id: 'note', kind: 'input', props: { label: 'Note', default: '' } },
+    { id: 'run', kind: 'button', props: { label: 'Submit once', once: true, result: 'receipt', call: { plugin: 'demo', tool: 'submit', args: { id: '1' } } } },
+    { id: 'receiptText', kind: 'text', props: { value: { ref: 'receipt.id' } } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+
+  const view = render(
+    <SessionQuickSendProvider value={{ send, callPlugin }}>
+      <RichAnswer source={source} complete stateKey="multi-window-sync" renderMarkdown={(text) => <span>{text}</span>} />
+    </SessionQuickSendProvider>,
+  );
+  expect((screen.getByRole('button', { name: 'Submit once' }) as HTMLButtonElement).disabled).toBe(false);
+
+  const otherWindowMemory = new RichInteractionMemory({
+    read: async () => localStorage.getItem(storageKey),
+    write: async (value) => { localStorage.setItem(storageKey, value); },
+  });
+  const otherWindowCalls = new RichCallController(otherWindowMemory);
+  await otherWindowCalls.call(
+    'test-owner:multi-window-sync:call:run',
+    { stateKey: 'test-owner:multi-window-sync', result: 'receipt', once: true },
+    { plugin: 'demo', tool: 'submit', args: { id: '1' } },
+    async () => ({ ok: true, result: { id: 'FROM-A' } }),
+  );
+
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey }));
+  });
+  await waitFor(() => {
+    const doneButton = screen.getByRole('button', { name: 'richAnswer.callDone' }) as HTMLButtonElement;
+    expect(doneButton.disabled).toBe(true);
+  });
+  expect(screen.getByText('FROM-A')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'richAnswer.callDone' }));
+  expect(callPlugin).not.toHaveBeenCalled();
+
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+  fireEvent(window, new Event('pagehide'));
+  view.unmount();
+  await Promise.resolve();
+  expect(setItemSpy).not.toHaveBeenCalled();
+  setItemSpy.mockRestore();
+
+  const persisted = JSON.parse(localStorage.getItem(storageKey)!);
+  expect(persisted.entries.some(([key]: [string]) => key === 'test-owner:multi-window-sync:call:run')).toBe(true);
+});
+
+it('merges local input edits without clobbering another window once record on pagehide', async () => {
+  const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
+  const { RichCallController, RichInteractionMemory } = await import('@cindy/maker-shared/rich-answer');
+  const storageKey = 'cindy.richAnswer.viewState.v1';
+  const send = vi.fn().mockResolvedValue(true);
+  const callPlugin = vi.fn().mockResolvedValue({ ok: true as const, result: { id: 'FROM-B' } });
+  const source = [
+    { id: 'note', kind: 'input', props: { label: 'Merge Note', default: '' } },
+    { id: 'run', kind: 'button', props: { label: 'Run once', once: true, result: 'receipt', call: { plugin: 'demo', tool: 'submit', args: { id: '2' } } } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+
+  const view = render(
+    <SessionQuickSendProvider value={{ send, callPlugin }}>
+      <RichAnswer source={source} complete stateKey="multi-window-merge" renderMarkdown={(text) => <span>{text}</span>} />
+    </SessionQuickSendProvider>,
+  );
+
+  const otherWindowMemory = new RichInteractionMemory({
+    read: async () => localStorage.getItem(storageKey),
+    write: async (value) => { localStorage.setItem(storageKey, value); },
+  });
+  const otherWindowCalls = new RichCallController(otherWindowMemory);
+  await otherWindowCalls.call(
+    'test-owner:multi-window-merge:call:run',
+    { stateKey: 'test-owner:multi-window-merge', result: 'receipt', once: true },
+    { plugin: 'demo', tool: 'submit', args: { id: '2' } },
+    async () => ({ ok: true, result: { id: 'FROM-A-2' } }),
+  );
+
+  fireEvent.change(screen.getByLabelText('Merge Note'), { target: { value: 'edited-in-b' } });
+  fireEvent(window, new Event('pagehide'));
+  view.unmount();
+
+  const persisted = JSON.parse(localStorage.getItem(storageKey)!);
+  const entryMap = new Map(persisted.entries as [string, Record<string, unknown>][]);
+  expect(entryMap.has('test-owner:multi-window-merge:call:run')).toBe(true);
+  expect(entryMap.get('test-owner:multi-window-merge')).toEqual({
+    receipt: { id: 'FROM-A-2' },
+    note: 'edited-in-b',
+  });
+});
+
+it('rechecks latest storage before invoking a once button when no storage event has fired yet', async () => {
+  const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
+  const { waitFor } = await import('@testing-library/react');
+  const { RichCallController, RichInteractionMemory } = await import('@cindy/maker-shared/rich-answer');
+  const storageKey = 'cindy.richAnswer.viewState.v1';
+  const send = vi.fn().mockResolvedValue(true);
+  const callPlugin = vi.fn().mockResolvedValue({ ok: true as const, result: { id: 'FROM-B' } });
+  const source = [
+    { id: 'run', kind: 'button', props: { label: 'Execute once', once: true, result: 'receipt', call: { plugin: 'demo', tool: 'submit', args: { id: '3' } } } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+
+  render(
+    <SessionQuickSendProvider value={{ send, callPlugin }}>
+      <RichAnswer source={source} complete stateKey="multi-window-click-recheck" renderMarkdown={(text) => <span>{text}</span>} />
+    </SessionQuickSendProvider>,
+  );
+
+  const otherWindowMemory = new RichInteractionMemory({
+    read: async () => localStorage.getItem(storageKey),
+    write: async (value) => { localStorage.setItem(storageKey, value); },
+  });
+  const otherWindowCalls = new RichCallController(otherWindowMemory);
+  await otherWindowCalls.call(
+    'test-owner:multi-window-click-recheck:call:run',
+    { stateKey: 'test-owner:multi-window-click-recheck', result: 'receipt', once: true },
+    { plugin: 'demo', tool: 'submit', args: { id: '3' } },
+    async () => ({ ok: true, result: { id: 'FROM-A-3' } }),
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Execute once' }));
+  await waitFor(() => {
+    const doneButton = screen.getByRole('button', { name: 'richAnswer.callDone' }) as HTMLButtonElement;
+    expect(doneButton.disabled).toBe(true);
+  });
+  expect(callPlugin).not.toHaveBeenCalled();
+});
+
+it('clears a cached local failure on a once button when another window succeeds and syncs via storage event', async () => {
+  const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
+  const { waitFor } = await import('@testing-library/react');
+  const { RichCallController, RichInteractionMemory } = await import('@cindy/maker-shared/rich-answer');
+  const storageKey = 'cindy.richAnswer.viewState.v1';
+  const send = vi.fn().mockResolvedValue(true);
+  const callPlugin = vi.fn().mockResolvedValue({ ok: false as const, message: 'Over budget' });
+  const source = [
+    { id: 'run', kind: 'button', props: { label: 'Approve once', once: true, result: 'receipt', call: { plugin: 'demo', tool: 'approve', args: { id: '4' } } } },
+    { id: 'receiptText', kind: 'text', props: { value: { ref: 'receipt.id' } } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+
+  render(
+    <SessionQuickSendProvider value={{ send, callPlugin }}>
+      <RichAnswer source={source} complete stateKey="multi-window-clear-error" renderMarkdown={(text) => <span>{text}</span>} />
+    </SessionQuickSendProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Approve once' }));
+  await waitFor(() => {
+    expect(screen.getByRole('alert').textContent).toBe('Over budget');
+  });
+  expect((screen.getByRole('button', { name: 'Approve once' }) as HTMLButtonElement).disabled).toBe(false);
+
+  const otherWindowMemory = new RichInteractionMemory({
+    read: async () => localStorage.getItem(storageKey),
+    write: async (value) => { localStorage.setItem(storageKey, value); },
+  });
+  const otherWindowCalls = new RichCallController(otherWindowMemory);
+  await otherWindowCalls.call(
+    'test-owner:multi-window-clear-error:call:run',
+    { stateKey: 'test-owner:multi-window-clear-error', result: 'receipt', once: true },
+    { plugin: 'demo', tool: 'approve', args: { id: '4' } },
+    async () => ({ ok: true, result: { id: 'FROM-A-4' } }),
+  );
+
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey }));
+  });
+  await waitFor(() => {
+    const doneButton = screen.getByRole('button', { name: 'richAnswer.callDone' }) as HTMLButtonElement;
+    expect(doneButton.disabled).toBe(true);
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('FROM-A-4')).toBeTruthy();
 });

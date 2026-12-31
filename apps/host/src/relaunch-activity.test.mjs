@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createHostRelaunchActivity } from './relaunch-activity.ts';
+import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js';
+import { createHostGuestAdoptionCoordinator } from './auth/hostGuestAdoptionCore.ts';
+import { createStartupRetry } from './auth/startup-retry.ts';
+import { createHostRelaunchActivity, isSettledWithoutAgentGraph } from './relaunch-activity.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
 
@@ -307,4 +310,254 @@ test('/api/relaunch/* authoritatively returns 200 idle ONLY when cleanly signed-
     body: '{}',
   });
   assert.equal(pausedRes.status, 409);
+});
+
+test('settled non-ready Host without agentGraph allows unlessBusy stop while still checking plugins/Pi and refusing transitions', async (t) => {
+  const baseSettled = {
+    startupSettled: true,
+    shuttingDown: false,
+    hasAgentGraph: false,
+    ensureRuntimeInFlight: false,
+    guestAdoptionBusy: false,
+    localRuntimePending: false,
+    boundaryPending: false,
+    accountSwitchBusy: false,
+    loginCommitSealed: false,
+    invalidating: false,
+    logoutInFlight: false,
+    authRefreshInFlight: false,
+    startupRetryInFlight: false,
+    deletionBusy: false,
+  };
+  assert.equal(isSettledWithoutAgentGraph(baseSettled), true);
+
+  for (const [label, override] of [
+    ['before startup settled', { startupSettled: false }],
+    ['shutting down', { shuttingDown: true }],
+    ['agentGraph present', { hasAgentGraph: true }],
+    ['ensureRuntime opening local/cloud runtime', { ensureRuntimeInFlight: true }],
+    ['hostGuestAdoption migration/activation busy', { guestAdoptionBusy: true }],
+    ['local runtime pending', { localRuntimePending: true }],
+    ['app session boundary pending', { boundaryPending: true }],
+    ['account switch in flight', { accountSwitchBusy: true }],
+    ['login commit sealed', { loginCommitSealed: true }],
+    ['owner invalidating', { invalidating: true }],
+    ['logout in flight', { logoutInFlight: true }],
+    ['auth refresh in flight', { authRefreshInFlight: true }],
+    ['offline startup retry in flight', { startupRetryInFlight: true }],
+    ['account deletion busy', { deletionBusy: true }],
+  ]) {
+    assert.equal(isSettledWithoutAgentGraph({ ...baseSettled, ...override }), false, `expected busy during ${label}`);
+  }
+
+  const token = 'test-host-stop-nonready-0123456789abcdef';
+  const instanceId = 'inst-nonready-stop-1';
+  let state = { ...baseSettled };
+  let ghostBusy = false;
+  let piBusy = false;
+  let unavailableReason = { reason: 'HOST_SIGN_IN_SERVICE_UNREACHABLE' };
+  let stopStarts = 0;
+
+  const relaunchActivity = createHostRelaunchActivity({
+    resolveSources: () => makeSources({
+      anyBackgroundBashRunning: () => !isSettledWithoutAgentGraph(state),
+      anyGhostSessionBusy: () => ghostBusy,
+      anyPiSubagentRunning: () => piBusy,
+    }),
+    listInTurnSessionIds: () => [],
+  });
+
+  const server = createHostServer({
+    token,
+    instanceId,
+    relaunchActivity,
+    isOwnerReady: () => false,
+    isCleanlySignedOutIdle: () => false,
+    ownerUnavailableReason: () => unavailableReason,
+    claimStop: () => ({ status: 'claimed', start() { stopStarts += 1; }, withdraw() {} }),
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const sendStop = () => fetch(`${baseUrl}/control/stop`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+      'x-cindy-host-instance': instanceId,
+    },
+    body: JSON.stringify({ instanceId, upgrade: false, reason: 'user', whenIdle: true, unlessBusy: true }),
+  });
+
+  state = { ...baseSettled, startupRetryInFlight: true };
+  assert.equal((await sendStop()).status, 409);
+
+  state = { ...baseSettled, ensureRuntimeInFlight: true };
+  assert.equal((await sendStop()).status, 409);
+
+  state = { ...baseSettled, guestAdoptionBusy: true };
+  assert.equal((await sendStop()).status, 409);
+
+  state = { ...baseSettled };
+  ghostBusy = true;
+  assert.equal((await sendStop()).status, 409);
+  ghostBusy = false;
+  piBusy = true;
+  assert.equal((await sendStop()).status, 409);
+  piBusy = false;
+
+  const offlineStop = await sendStop();
+  assert.equal(offlineStop.status, 202);
+  assert.deepEqual(await offlineStop.json(), { stopping: true });
+
+  unavailableReason = { reason: 'HOST_SIGN_IN_UNREADABLE' };
+  const keychainStop = await sendStop();
+  assert.equal(keychainStop.status, 202);
+  assert.deepEqual(await keychainStop.json(), { stopping: true });
+  assert.ok(stopStarts >= 2);
+});
+
+test('hostGuestAdoption coordinator reports isBusy while serialized activation runs', async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let ready = false;
+  const coordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => '/tmp/unused',
+    isUnattended: () => false,
+    waitForStartup: async () => undefined,
+    isOwnerRuntimeReady: () => ready,
+    isAwaitingOwner: () => !ready,
+    isOwnerDbOpen: () => false,
+    assertWritableForClient: () => undefined,
+    captureWritableGuard: () => () => undefined,
+    activateDeferredCloudRuntime: async () => {
+      started.resolve();
+      await release.promise;
+      ready = true;
+    },
+    adoptIntoEmptyOpenCloudRuntime: async () => undefined,
+    createDeps: () => ({
+      guestOwnerId: 'local',
+      ownerDbPath: (ownerId) => `/tmp/unused/${ownerId}.db`,
+      fileExists: (target) => String(target).endsWith('local.db'),
+      readRecord: () => null,
+      writeRecord: () => undefined,
+      readGuestDataOwner: () => ({ status: 'unclaimed' }),
+      readDbSummary: () => ({
+        tasks: 1, projects: 0, schedules: 0, partners: 0, customProviders: 0,
+      }),
+      isDbEmpty: () => true,
+      isDatabaseAdopted: () => false,
+      hasPendingDatabasePublication: () => false,
+      isOwnerDbOpen: () => false,
+      countMemoryFiles: () => 0,
+      copyOwnerFiles: async () => undefined,
+      discardCopiedOwnerFiles: async () => undefined,
+      forgetCopiedOwnerFiles: async () => undefined,
+      inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => false,
+      keepNativeSubscriptionsWithGuest: () => undefined,
+      adoptDatabase: async () => ({ status: 'adopted' }),
+      recoverDatabasePublication: async () => true,
+      now: () => Date.now(),
+    }),
+  });
+  assert.equal(coordinator.isBusy(), false);
+  const prepared = await coordinator.prepareCloudOwner('owner-1', () => undefined);
+  assert.equal(prepared.kind, 'decision-required');
+  const ensured = coordinator.ensureReadyForClient('owner-1', { accept: false });
+  await started.promise;
+  assert.equal(coordinator.isBusy(), true);
+  release.resolve();
+  assert.deepEqual(await ensured, { ready: true });
+  assert.equal(coordinator.isBusy(), false);
+});
+
+test('in-flight login startupRetry blocks unlessBusy stop while waiting between retries allows stop', async (t) => {
+  let clock = 0;
+  const backoff = new AuthRefreshBackoff(() => clock);
+  let retryStarted = Promise.withResolvers();
+  let finishRetry = Promise.withResolvers();
+  const retry = createStartupRetry({
+    start: async () => {
+      retryStarted.resolve();
+      await finishRetry.promise;
+    },
+    wanted: () => true,
+    busy: () => false,
+    readState: () => ({ ok: false }),
+    onStateChanged: () => undefined,
+    watchNetwork: () => () => undefined,
+    backoff,
+  });
+  t.after(() => retry.stop());
+
+  const relaunchActivity = createHostRelaunchActivity({
+    resolveSources: () => makeSources({
+      anyBackgroundBashRunning: () => !isSettledWithoutAgentGraph({
+        startupSettled: true,
+        shuttingDown: false,
+        hasAgentGraph: false,
+        ensureRuntimeInFlight: false,
+        guestAdoptionBusy: false,
+        localRuntimePending: false,
+        boundaryPending: false,
+        accountSwitchBusy: false,
+        loginCommitSealed: false,
+        invalidating: false,
+        logoutInFlight: false,
+        authRefreshInFlight: false,
+        startupRetryInFlight: retry.isRunning(),
+        deletionBusy: false,
+      }),
+    }),
+    isCleanlySignedOutIdle: () => false,
+  });
+
+  let stopStarts = 0;
+  const token = 'startup-retry-stop-token';
+  const instanceId = 'inst-startup-retry';
+  const server = createHostServer({
+    token,
+    instanceId,
+    relaunchActivity,
+    isOwnerReady: () => false,
+    isCleanlySignedOutIdle: () => false,
+    ownerUnavailableReason: () => ({ reason: 'HOST_SIGN_IN_SERVICE_UNREACHABLE' }),
+    claimStop: () => ({ status: 'claimed', start() { stopStarts += 1; }, withdraw() {} }),
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
+  const port = server.address().port;
+  const sendStop = () => fetch(`http://127.0.0.1:${port}/control/stop`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      'x-cindy-host-instance': instanceId,
+    },
+    body: JSON.stringify({ instanceId, upgrade: false, reason: 'user', whenIdle: true, unlessBusy: true }),
+  });
+
+  retry.arm();
+  assert.equal(retry.isRunning(), false);
+  const betweenBefore = await sendStop();
+  assert.equal(betweenBefore.status, 202);
+  assert.deepEqual(await betweenBefore.json(), { stopping: true });
+
+  clock += 10_000;
+  retry.nudge();
+  await retryStarted.promise;
+  assert.equal(retry.isRunning(), true);
+  const duringRetry = await sendStop();
+  assert.equal(duringRetry.status, 409);
+  assert.deepEqual(await duringRetry.json(), { error: 'host_tasks_running' });
+
+  finishRetry.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(retry.isRunning(), false);
+  const betweenAfter = await sendStop();
+  assert.equal(betweenAfter.status, 202);
+  assert.deepEqual(await betweenAfter.json(), { stopping: true });
+  assert.equal(stopStarts, 2);
 });

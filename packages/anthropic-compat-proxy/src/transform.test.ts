@@ -1353,11 +1353,34 @@ describe('recovery rule factories', () => {
     const rule = createEncryptedContentRecoveryRule({ enabled: () => true });
     expect(rule.id).toBe('encrypted_content');
     expect(rule.matches('... code invalid_encrypted_content ...')).toBe(true);
+    expect(rule.matches('The encrypted content for item amsg_01a2c5af-b534-75b0-92cd-f0c127908dad could not be verified.')).toBe(true);
     expect(rule.matches('Could not decrypt the provided encrypted_content. Ensure the value is the unmodified encrypted_content from a previous response.')).toBe(true);
     expect(rule.matches(JSON.stringify({ code: 'invalid-argument', error: 'Could not decrypt the provided encrypted_content.' }))).toBe(true);
     expect(rule.matches(JSON.stringify({ code: 'invalid-argument', field: 'encrypted_content' }, null, 2))).toBe(true);
     expect(rule.matches('each thinking block must contain thinking')).toBe(false);
     expect(rule.strip(buf({ input: [{ encrypted_content: 'x' }] }))).not.toBeNull();
+    const strippedAgentMessage = rule.strip(buf({
+      input: [{
+        type: 'agent_message',
+        id: 'amsg_01a2c5af-b534-75b0-92cd-f0c127908dad',
+        author: '/root/app_size_analysis',
+        recipient: '/root',
+        content: [
+          { type: 'input_text', text: 'Message Type: MESSAGE' },
+          { type: 'encrypted_content', encrypted_content: 'gAAAAABrNKfa' },
+        ],
+      }],
+    }));
+    expect(strippedAgentMessage).not.toBeNull();
+    expect(JSON.parse(strippedAgentMessage!.toString('utf8'))).toEqual({
+      input: [{
+        type: 'agent_message',
+        id: 'amsg_01a2c5af-b534-75b0-92cd-f0c127908dad',
+        author: '/root/app_size_analysis',
+        recipient: '/root',
+        content: [{ type: 'input_text', text: 'Message Type: MESSAGE' }],
+      }],
+    });
   });
 
   it('responses item id prefix rule matches OpenAI msg/rs prefix errors and strips non-canonical ids (issue #4738)', () => {

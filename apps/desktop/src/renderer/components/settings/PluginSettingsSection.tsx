@@ -80,6 +80,10 @@ export function PluginSettingsFields({ instanceId, title, fields }: {
             : <Input data-settings-search-action="Edit a plugin value indexed from the approved manifest" data-setting-id={`${root}-${field.id}`} ariaLabel={field.title} type={field.type === 'number' ? 'number' : 'text'}
               min={field.min} max={field.max} maxLength={field.maxLength} step="any" disabled={busy}
               value={String(draft[field.id] ?? '')} error={!isGhostHostUiSettingValue(field, values[field.id])}
+              onBlur={field.type === 'number' ? () => {
+                const saved = state.value[field.id];
+                if (typeof saved === 'number') setDraft(current => current[field.id] === String(saved) ? { ...current, [field.id]: saved } : current);
+              } : undefined}
               onChange={next => setDraft(value => ({ ...value, [field.id]: next }))} className="w-full max-w-72" />}
       />)}</SettingsCard>}
     {state && invalid && <p role="alert" className="text-12 text-[var(--error-fg)]">{t('pluginUi.invalidSetting')}</p>}

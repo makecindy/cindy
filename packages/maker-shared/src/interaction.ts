@@ -236,7 +236,7 @@ export function placeAnsweredAsyncQuestionsAtReplies<T>(
     const inserted = afterReply.get(index);
     if (inserted) result.push(...inserted);
   }
-  if (tail.length > 0) result.push(...tail);
+  for (const row of tail) result.push(row);
   return result;
 }
 
@@ -287,11 +287,26 @@ export function formatAsyncQuestionReplyDisplay(
   return readableQuestionReplies(resolvedReplies);
 }
 
+const CLARIFIED_LATE_ANSWER_CONTEXT = LATE_ANSWER_CONTEXT.replace(
+  'This is a delayed answer to an earlier question.',
+  'The user has now responded to an earlier question.',
+);
+
+export function clarifyAsyncQuestionReplyForModel(text: string): string {
+  if (!text.endsWith(LATE_ANSWER_CONTEXT)) return text;
+  return text.slice(0, -LATE_ANSWER_CONTEXT.length) + CLARIFIED_LATE_ANSWER_CONTEXT;
+}
+
+function stripLateAnswerContext(text: string): string {
+  if (text.endsWith(LATE_ANSWER_CONTEXT)) return text.slice(0, -LATE_ANSWER_CONTEXT.length);
+  if (text.endsWith(CLARIFIED_LATE_ANSWER_CONTEXT)) return text.slice(0, -CLARIFIED_LATE_ANSWER_CONTEXT.length);
+  return text;
+}
+
 export function parseAsyncQuestionReplyWireText(
   text: string,
 ): { displayText: string; hasAuthoredAnswer: boolean; isNativeFormat: boolean } | null {
-  const hasLateContext = text.endsWith(LATE_ANSWER_CONTEXT);
-  const body = hasLateContext ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  const body = stripLateAnswerContext(text);
   if (body.startsWith(NATIVE_REPLY_OPEN) && body.endsWith(NATIVE_REPLY_CLOSE)) {
     try {
       const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
@@ -314,15 +329,14 @@ export function parseAsyncQuestionReplyWireText(
     }
     return null;
   }
-  if (!hasLateContext || !body) return null;
+  if (body === text || !body) return null;
   const hasAuthoredAnswer = body.split('\n').some((line) => line.length > 0 && !line.startsWith('> '));
   return { displayText: body, hasAuthoredAnswer, isNativeFormat: false };
 }
 
 export function asyncQuestionReplyDisplayText(text: string): string {
   const parsed = parseAsyncQuestionReplyWireText(text);
-  if (parsed) return parsed.displayText;
-  return text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  return parsed?.displayText ?? stripLateAnswerContext(text);
 }
 
 export function codexImportUserContentForDisplay(clientId: string, content: unknown): unknown {

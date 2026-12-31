@@ -4,12 +4,15 @@ import type { TFunction } from 'i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { BotStartedTasksFooter } from '@/components/chat/BotStartedTasks';
 import { Tooltip } from '@/components/ui/tooltip';
 import { WorktreeProvider } from '@/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { hydrateDmThreadTabState } from '@/features/bots/botGroupSidebarSession';
 import { LocaleProvider } from '@/hooks/useLocale';
 import { WallpaperSettingsProvider } from '@/hooks/useWallpaperSettings';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { sessionsStore } from '@/lib/sessionsStore';
 import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
 import { GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 import { mergeSidebarWindowBack } from '../lib/mergeSidebarWindowBack';
@@ -165,5 +168,116 @@ it('keeps the companion thread and its editor across detach and merge with the a
       expect(ipc.invoke).toHaveBeenCalledWith('sidebar-tab-window:merge-back', { tabId: ctx.tabId, snapshot: null });
     }
     view.unmount();
+  }
+});
+
+it('renders a persisted Codex error banner in a detached companion thread without crashing the panel', async () => {
+  const persistedError = {
+    ...reply,
+    id: 'err-1',
+    clientId: 'err-1',
+    role: 'error',
+    content: 'Request failed with upstream error',
+  };
+  const overrides: Record<string, unknown> = {
+    'local-db:messages:list': [reply, persistedError],
+    'local-db:messages:view': {
+      version: 1,
+      items: [{ key: 'answer', type: 'messages', messages: [reply, persistedError] }],
+      nextCursor: null,
+      hasMore: false,
+    },
+    'maker:codex-runtime-route:get': { authInjection: 'oauth-bearer' },
+  };
+  ipc.invoke.mockImplementation(async (channel: string) => (
+    channel in overrides ? overrides[channel] : (responses[channel] ?? null)
+  ));
+  history.replaceState(null, '', detachedUrl);
+  await ensureHydrated(ctx.sessionId);
+  const { state } = getBucket(ctx.sessionId).tabs.find(candidate => candidate.id === ctx.tabId)!;
+  const view = render(
+    <LocaleProvider><ConfirmDialogProvider><Tooltip.Provider><WallpaperSettingsProvider desktopBackground={false}>
+      <TabBodyErrorBoundary tabId={ctx.tabId} tabKind={tab.kind} t={t}>
+        <DmThreadTabBody state={hydrateDmThreadTabState(state)} ctx={ctx} />
+      </TabBodyErrorBoundary>
+    </WallpaperSettingsProvider></Tooltip.Provider></ConfirmDialogProvider></LocaleProvider>,
+  );
+  await act(() => vi.dynamicImportSettled());
+  await waitFor(() => {
+    expect(view.container.textContent).not.toContain('rightSidebar.panelError.title');
+    expect(view.container.textContent).toContain('Existing reply');
+    expect(view.container.textContent).toContain('Could not complete the reply');
+    expect(view.container.querySelector('[contenteditable="true"]')).not.toBeNull();
+  });
+  expect(ipc.invoke).toHaveBeenCalledWith('maker:codex-runtime-route:get');
+  const routeCallsBefore = ipc.invoke.mock.calls.filter(([channel]) => channel === 'maker:codex-runtime-route:get').length;
+  const authListener = ipc.on.mock.calls.findLast(([channel]) => channel === 'maker:auth:state-changed')?.[1];
+  const routeListener = ipc.on.mock.calls.findLast(([channel]) => channel === 'maker:codex-runtime-route-changed')?.[1];
+  expect(authListener).toBeTypeOf('function');
+  expect(routeListener).toBeTypeOf('function');
+  await act(async () => {
+    routeListener?.({}, { authInjection: 'env-key' });
+    authListener?.({}, { agentKind: 'codex', authenticated: true });
+  });
+  await waitFor(() => {
+    const routeCallsAfter = ipc.invoke.mock.calls.filter(([channel]) => channel === 'maker:codex-runtime-route:get').length;
+    expect(routeCallsAfter).toBeGreaterThan(routeCallsBefore);
+  });
+  view.unmount();
+});
+
+it('shows an already-running linked task as running after syncing active turns through sidebarWindowPreload', async () => {
+  const childSessionId = 'delegated-running-task';
+  const childRecord = {
+    ...session,
+    id: childSessionId,
+    title: 'Delegated job',
+    source: 'desktop',
+  };
+  history.replaceState(null, '', detachedUrl);
+  ipc.invoke.mockImplementation(async (channel: string) => {
+    if (channel === 'local-db:sessions:list') return [childRecord];
+    if (channel === 'maker:list-active') {
+      return [{ sessionId: childSessionId, agentKind: 'claude-code', workDir: '/tmp', capabilities: {}, isTurnRunning: true }];
+    }
+    return responses[channel] ?? null;
+  });
+  sessionsStore.reset();
+  await sessionsStore.ensureByFilter('active', { fresh: true });
+  makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false, ownsRemoteListCache: false });
+  makerChatStore.syncActiveTurnsFromMain();
+
+  const view = render(
+    <MemoryRouter>
+      <BotStartedTasksFooter
+        tasks={[{ sessionId: childSessionId, title: 'Delegated job', created: true }]}
+        hostSessionId="thread"
+      />
+    </MemoryRouter>,
+  );
+  try {
+    await waitFor(() => {
+      const badge = view.getByTestId('bot-started-task-status');
+      expect(badge.getAttribute('data-status')).toBe('running');
+    });
+
+    const makerEventListener = ipc.on.mock.calls.findLast(([channel]) => channel === 'maker:event')?.[1] as
+      | ((_event: unknown, payload: unknown, ownerStamp?: unknown) => void)
+      | undefined;
+    expect(makerEventListener).toBeTypeOf('function');
+    act(() => {
+      makerEventListener?.({}, {
+        sessionId: childSessionId,
+        event: { type: 'status', data: { status: 'Idle', isRunning: false } },
+      }, { dataOwnerId: 'fixture', ownerGeneration: 1 });
+    });
+    await waitFor(() => {
+      const badge = view.getByTestId('bot-started-task-status');
+      expect(badge.getAttribute('data-status')).toBe('idle');
+    });
+  } finally {
+    view.unmount();
+    sessionsStore.reset();
+    makerChatStore.purgeSession(childSessionId);
   }
 });
