@@ -1,4 +1,5 @@
 import { buildSessionMessagePreviewIndex } from '@cindy/maker-shared/session-list';
+import { isRuntimeNoticeMeta } from '@cindy/maker-shared/runtime-notice';
 import { historyWorkSummaries, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { RemoteMessage } from './types';
 
@@ -25,7 +26,8 @@ export function hasSessionEntryPreviewMismatch(
     return !!actual && actual !== expected;
   }
 
-  const row = messages.findLast((message) => message.role === 'user' || message.role === 'assistant');
+  const row = messages.findLast((message) => message.role === 'user'
+    || message.role === 'assistant' && !isRuntimeNoticeMeta(message.agentMeta));
   if (!row || typeof row.content !== 'string'
     || /[\[\]{}<>*`#_~\\&]|^\s*(?:[-+] |\d+[.)] )/m.test(row.content)) return false;
   const actual = inline(row.content);

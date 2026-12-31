@@ -2,6 +2,7 @@ import { messageContentToPreview } from './messageNormalize.js';
 import { stripTrailingPathSeparators } from './pathText.js';
 import { presentationDate, presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { isSyntheticTriggerText } from './syntheticTrigger.js';
+import { isRuntimeNoticeMeta } from './runtimeNotice.js';
 import { getSessionListActivityAt, hasPendingSessionInterruption, type SessionActivitySource, type SessionErrorAttentionDeadline, type SessionInterruptionState } from './sessionActivity.js';
 import type { RemoteSchedule, RemoteScheduleRun } from './scheduleTypes.js';
 import { toMillis, isUnreadScheduleRun, isUnreadFailedScheduleRun, activeScheduleFailures, classifyScheduleFailure, compareFailedScheduleRuns, scheduleRunMissingPlugin, readPrecheckContext, readPrCheckDiagnosis, type FailedScheduleRunSnapshot } from './scheduleModel.js';
@@ -1165,6 +1166,7 @@ function latestSearchableMessagePreview(messages: readonly RemoteMessage[]): str
 
 function isSearchablePreviewMessage(message: RemoteMessage): boolean {
   if (message.role === 'user' && message.agentMeta?.autoResume === true) return false;
+  if (message.role === 'assistant' && isRuntimeNoticeMeta(message.agentMeta)) return false;
   return (
     message.role === 'user' ||
     message.role === 'assistant' ||
