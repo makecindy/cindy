@@ -616,8 +616,8 @@ describe('MCP token update ownership', () => {
     mountDb();
     const order: string[] = [];
     const mutation = {
-      write: vi.fn((token: string) => { order.push(`write:${token}`); return () => {}; }),
-      remove: vi.fn(() => { order.push('remove'); return () => {}; }),
+      write: vi.fn((token: string) => { order.push(`write:${token}`); return { commit: () => {}, rollback: () => {} }; }),
+      remove: vi.fn(() => { order.push('remove'); return { commit: () => {}, rollback: () => {} }; }),
     };
     const deps = makeDeps({
       captureMcpTokenMutation: vi.fn(() => mutation),
@@ -653,7 +653,10 @@ describe('MCP token update ownership', () => {
 
   it('requires a trusted renderer for token updates and forbids tokens on stdio rows', async () => {
     mountDb();
-    const mutation = { write: vi.fn(() => () => {}), remove: vi.fn(() => () => {}) };
+    const mutation = {
+      write: vi.fn(() => ({ commit: () => {}, rollback: () => {} })),
+      remove: vi.fn(() => ({ commit: () => {}, rollback: () => {} })),
+    };
     const deps = makeDeps({ captureMcpTokenMutation: vi.fn(() => mutation) });
     const harness = new IpcHarness();
     registerMcpHandlers(harness, deps);
@@ -692,8 +695,12 @@ describe('MCP token update ownership', () => {
   it('restores the previous token when the database write fails after token mutation', async () => {
     mountDb();
     const rollback = vi.fn();
+    const commit = vi.fn();
     const deps = makeDeps({
-      captureMcpTokenMutation: vi.fn(() => ({ write: () => rollback, remove: () => rollback })),
+      captureMcpTokenMutation: vi.fn(() => ({
+        write: () => ({ commit, rollback }),
+        remove: () => ({ commit, rollback }),
+      })),
       refreshProviders: vi.fn(async () => {}),
     });
     const harness = new IpcHarness();

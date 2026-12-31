@@ -45,6 +45,7 @@ import {
   createProviderSecretStore,
   providerSecretSavedForSetup,
   storeCustomMcpToken,
+  readCustomMcpToken,
   captureCustomMcpTokenMutation,
   botEnvironmentSecretIo,
   readCustomProviderHeadersForMutation,
@@ -752,11 +753,13 @@ describe('custom MCP token replacement', () => {
       fs.writeFileSync(target, 'old-A-ciphertext');
       const mutation = captureCustomMcpTokenMutation('test-mcp');
       expect(mutation).not.toBeNull();
-      const rollback = mutation!.remove();
-      expect(rollback).not.toBeNull();
+      const before = readCustomMcpToken('test-mcp');
+      const transaction = mutation!.remove();
+      expect(transaction).not.toBeNull();
+      expect(readCustomMcpToken('test-mcp')).toBe(before);
       expect(fs.existsSync(target)).toBe(false);
       sessionState.dataOwnerId = 'owner-b';
-      rollback!();
+      transaction!.rollback();
       expect(fs.existsSync(target)).toBe(false);
     } finally {
       Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);

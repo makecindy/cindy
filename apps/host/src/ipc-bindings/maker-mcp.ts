@@ -55,8 +55,8 @@ export interface HostCustomMcpIpcPort {
   ): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
-  writeCustomMcpToken?(id: string, token: string): (() => void) | null;
-  removeCustomMcpToken?(id: string): (() => void) | null;
+  writeCustomMcpToken?(id: string, token: string): { commit(): void; rollback(): void } | null;
+  removeCustomMcpToken?(id: string): { commit(): void; rollback(): void } | null;
   authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
@@ -551,6 +551,74 @@ export function makerMcpIpcBindings(
     };
   };
 
+  const updateLocks = new Map<string, Promise<void>>();
+  const withUpdateLock = async <T>(key: string, run: () => Promise<T>): Promise<T> => {
+    const previous = updateLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    updateLocks.set(key, gate);
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (updateLocks.get(key) === gate) updateLocks.delete(key);
+    }
+  };
+
+  const updateServer = async (input: unknown, rawTokenUpdate: unknown, ctx: Parameters<HostIpcBinding>[1]) => {
+    deps.assertWritable();
+    const customMcp = requireCustomMcp();
+    const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
+    if (!validation.ok) throwIpcError(validation.code, validation.message);
+    const tokenUpdate = parseTokenUpdate(rawTokenUpdate);
+    const config = input as CustomMcpConfig;
+    if (config.transport === 'stdio' && tokenUpdate?.token?.trim()) {
+      throwIpcError('INVALID_PARAMS', 'MCP token cannot be set for local stdio configuration');
+    }
+    const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
+    return withUpdateLock(config.id, async () => {
+      const tokenState: { result: { commit(): void; rollback(): void } | null } = { result: null };
+      let updated: Awaited<ReturnType<typeof customMcp.updateCustomMcpServer>>;
+      try {
+        updated = await customMcp.updateCustomMcpServer(config.id, config, () => {
+          if (!changesToken) return;
+          if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
+          const token = tokenUpdate?.token?.trim();
+          if (token) {
+            const result = customMcp.writeCustomMcpToken?.(config.id, token) ?? null;
+            if (!result) throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
+            tokenState.result = result;
+          } else if (tokenUpdate?.clearToken) {
+            const result = customMcp.removeCustomMcpToken?.(config.id) ?? null;
+            if (!result) throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
+            tokenState.result = result;
+          }
+        });
+      } catch (error) {
+        tokenState.result?.rollback();
+        throw error;
+      }
+      if (!updated) {
+        tokenState.result?.rollback();
+        throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
+      }
+      let forgetError: unknown;
+      try {
+        forgetOAuth(customMcp, config.id, updated);
+      } catch (error) {
+        forgetError = error;
+      }
+      try {
+        await afterChange(ctx.owner);
+      } finally {
+        tokenState.result?.commit();
+      }
+      if (forgetError) throw forgetError;
+      return { ok: true as const };
+    });
+  };
+
   const bindings: Record<string, HostIpcBinding> = {
     'desktop:mcp:authorize': async ([raw], ctx) => {
       deps.assertWritable();
@@ -628,24 +696,7 @@ export function makerMcpIpcBindings(
       return { ok: true as const };
     },
 
-    'maker:mcp:custom:update': async ([input], ctx) => {
-      deps.assertWritable();
-      const customMcp = requireCustomMcp();
-      const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
-      if (!validation.ok) throwIpcError(validation.code, validation.message);
-      const config = input as CustomMcpConfig;
-      const updated = await customMcp.updateCustomMcpServer(config.id, config);
-      if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
-      let forgetError: unknown;
-      try {
-        forgetOAuth(customMcp, config.id, updated);
-      } catch (error) {
-        forgetError = error;
-      }
-      await afterChange(ctx.owner);
-      if (forgetError) throw forgetError;
-      return { ok: true as const };
-    },
+    'maker:mcp:custom:update': async ([input], ctx) => updateServer(input, undefined, ctx),
 
     'maker:mcp:duplicates:choose': async ([raw], ctx) => {
       deps.assertWritable();
@@ -668,49 +719,7 @@ export function makerMcpIpcBindings(
       return duplicates ? duplicates.listMcpDuplicates() : { connections: [], complete: false };
     },
   };
-  bindings['maker:mcp:custom:update:v2'] = async ([input, rawTokenUpdate], ctx) => {
-    deps.assertWritable();
-    const customMcp = requireCustomMcp();
-    const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
-    if (!validation.ok) throwIpcError(validation.code, validation.message);
-    const tokenUpdate = parseTokenUpdate(rawTokenUpdate);
-    const config = input as CustomMcpConfig;
-    if (config.transport === 'stdio' && tokenUpdate?.token?.trim()) {
-      throwIpcError('INVALID_PARAMS', 'MCP token cannot be set for local stdio configuration');
-    }
-    const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
-    const tokenState: { rollback: (() => void) | null } = { rollback: null };
-    let updated: Awaited<ReturnType<typeof customMcp.updateCustomMcpServer>>;
-    try {
-      updated = await customMcp.updateCustomMcpServer(config.id, config, () => {
-        if (!changesToken) return;
-        if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
-        const token = tokenUpdate?.token?.trim();
-        if (token) {
-          const rollback = customMcp.writeCustomMcpToken?.(config.id, token) ?? null;
-          if (!rollback) throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
-          tokenState.rollback = rollback;
-        } else if (tokenUpdate?.clearToken) {
-          const rollback = customMcp.removeCustomMcpToken?.(config.id) ?? null;
-          if (!rollback) throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
-          tokenState.rollback = rollback;
-        }
-      });
-    } catch (error) {
-      tokenState.rollback?.();
-      throw error;
-    }
-    if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
-    let forgetError: unknown;
-    try {
-      forgetOAuth(customMcp, config.id, updated);
-    } catch (error) {
-      forgetError = error;
-    }
-    await afterChange(ctx.owner);
-    if (forgetError) throw forgetError;
-    return { ok: true as const };
-  };
+  bindings['maker:mcp:custom:update:v2'] = async ([input, rawTokenUpdate], ctx) => updateServer(input, rawTokenUpdate, ctx);
   return {
     ...bindings,
     'maker:mcp:custom:create:v2': bindings['maker:mcp:custom:create'],

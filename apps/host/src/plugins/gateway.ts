@@ -223,6 +223,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
   });
   const customMcpTokenKey = (id: string) =>
     `owner_${dataOwnerStorageKey(options.ownerId)}_${customMcpSecretStorageKey(id)}`;
+  const customMcpTokenReadOverrides = new Map<string, string | null>();
   const customMcpTokenLog = createLogger('host-custom-mcp-token');
   const customMcpTokenLogAt = new Map<string, number>();
   const logCustomMcpTokenFailure = (operation: 'write' | 'remove', stage: string, reason: string) => {
@@ -234,7 +235,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
   };
   const readCustomMcpToken = (id: string) => {
     runtime.assertCurrent();
-    return options.credentials.read(customMcpTokenKey(id));
+    const key = customMcpTokenKey(id);
+    if (customMcpTokenReadOverrides.has(key)) return customMcpTokenReadOverrides.get(key) ?? null;
+    return options.credentials.read(key);
   };
   const assertWritable = () => {
     runtime.assertCurrent();
@@ -530,18 +533,60 @@ export function createHostPluginGateway(options: GatewayOptions) {
       },
       refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
-      writeCustomMcpToken: (id: string, token: string): (() => void) | null => writeCustomMcpTokenMutation({
-        credentials: options.credentials,
-        assertCurrent: () => runtime.assertCurrent(),
-        assertWritable: options.assertWritable,
-        onFailure: logCustomMcpTokenFailure,
-      }, customMcpTokenKey(id), token),
-      removeCustomMcpToken: (id: string): (() => void) | null => removeCustomMcpTokenMutation({
-        credentials: options.credentials,
-        assertCurrent: () => runtime.assertCurrent(),
-        assertWritable: options.assertWritable,
-        onFailure: logCustomMcpTokenFailure,
-      }, customMcpTokenKey(id)),
+      writeCustomMcpToken: (id: string, token: string) => {
+        const key = customMcpTokenKey(id);
+        let previousReadable: string | null = null;
+        try {
+          previousReadable = options.credentials.read(key);
+        } catch {
+          previousReadable = null;
+        }
+        customMcpTokenReadOverrides.set(key, previousReadable);
+        const rollback = writeCustomMcpTokenMutation({
+          credentials: options.credentials,
+          assertCurrent: () => runtime.assertCurrent(),
+          assertWritable: options.assertWritable,
+          onFailure: logCustomMcpTokenFailure,
+        }, key, token);
+        if (!rollback) {
+          customMcpTokenReadOverrides.delete(key);
+          return null;
+        }
+        return {
+          commit: () => { customMcpTokenReadOverrides.delete(key); },
+          rollback: () => {
+            rollback();
+            customMcpTokenReadOverrides.delete(key);
+          },
+        };
+      },
+      removeCustomMcpToken: (id: string) => {
+        const key = customMcpTokenKey(id);
+        let previousReadable: string | null = null;
+        try {
+          previousReadable = options.credentials.read(key);
+        } catch {
+          previousReadable = null;
+        }
+        customMcpTokenReadOverrides.set(key, previousReadable);
+        const rollback = removeCustomMcpTokenMutation({
+          credentials: options.credentials,
+          assertCurrent: () => runtime.assertCurrent(),
+          assertWritable: options.assertWritable,
+          onFailure: logCustomMcpTokenFailure,
+        }, key);
+        if (!rollback) {
+          customMcpTokenReadOverrides.delete(key);
+          return null;
+        }
+        return {
+          commit: () => { customMcpTokenReadOverrides.delete(key); },
+          rollback: () => {
+            rollback();
+            customMcpTokenReadOverrides.delete(key);
+          },
+        };
+      },
       oauthState: (config: CustomMcpConfig) => customOAuth.oauthState(config),
       readInitializeIssue,
       authorizeMcp: (request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal) => {
