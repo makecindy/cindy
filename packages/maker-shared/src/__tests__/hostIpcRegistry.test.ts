@@ -161,6 +161,20 @@ describe('host IPC registry', () => {
       .toBe(`result.${identity} is not part of the contract`);
   });
 
+  it.each(['maker:bot-group:send', 'maker:chat-server:reply'])('keeps %s compatible and admits a plugin card only on v2', channel => {
+    const legacy = findHostIpcEntry(channel)!;
+    const native = findHostIpcEntry(channel + ':v2')!;
+    const input = { groupId: 'room', ...(channel.endsWith('reply') ? { rootId: 'topic' } : {}),
+      text: '', mentions: { all: false, botIds: [] }, clientId: 'send' };
+    const card = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { scope: 'public', pluginId: 'c' + 'x'.repeat(24) }, fallback: '[插件] GitHub' };
+    expect(checkHostIpcArgs(legacy, [input])).toBeNull();
+    expect(checkHostIpcArgs(legacy, [{ ...input, pluginCard: card }])).toBeTruthy();
+    expect(checkHostIpcArgs(native, [input])).toBeTruthy();
+    expect(checkHostIpcArgs(native, [{ ...input, pluginCard: card }])).toBeNull();
+    expect(checkHostIpcArgs(native, [{ ...input, pluginCard: { ...card, namespace: 'other' } }])).toBeTruthy();
+  });
+
   it('validates the SSH Codex provider and its nested model projection', () => {
     const { result } = findHostIpcEntry('maker:remote-ssh:list-codex-models')!;
     const model = {

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "ede57e66-5625-4bc5-891b-1e0984d9c17e",
+  "id": "84e55f5f-795c-4fad-96fb-6106a2374660",
   "prevId": "507f73b7-0c6f-41fb-95a5-7eaa33a9d84f",
   "tables": {
     "account_usage_snapshots": {
@@ -2110,13 +2110,6 @@
           "autoincrement": false,
           "default": "'{}'"
         },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -4163,6 +4156,14 @@
           "autoincrement": false,
           "default": 1
         },
+        "change_seq": {
+          "name": "change_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -4230,6 +4231,24 @@
           "name": "idx_orca_team_messages_merged_into",
           "columns": [
             "merged_into_message_id"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_messages_team_created_id": {
+          "name": "idx_orca_team_messages_team_created_id",
+          "columns": [
+            "team_id",
+            "created_at",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_orca_team_messages_team_change_seq": {
+          "name": "idx_orca_team_messages_team_change_seq",
+          "columns": [
+            "team_id",
+            "change_seq",
+            "id"
           ],
           "isUnique": false
         }
@@ -4315,6 +4334,30 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "board_change_seq": {
+          "name": "board_change_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "board_epoch": {
+          "name": "board_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        },
+        "peer_collab_disable_epoch": {
+          "name": "peer_collab_disable_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         },
         "completed_at": {
           "name": "completed_at",

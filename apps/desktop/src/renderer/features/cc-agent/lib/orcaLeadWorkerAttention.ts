@@ -10,6 +10,7 @@ import {
 } from '../../device-link/remoteSessionActivityStore';
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import {
+  isLocalOrcaWorkerTask,
   localOrcaWorkerSessionIds,
   resolveOrcaWorkerTaskAttention,
   subscribeOrcaWorkerPendingInteractions,
@@ -22,6 +23,7 @@ import {
 } from '@/lib/sessionAttentionStore';
 import {
   getAllWorkerProjectionVersion,
+  getWorkerProjectionSnapshot,
   listRetainedWorkerProjections,
   subscribeAllWorkerProjections,
 } from '../hooks/workerProjectionStore';
@@ -133,6 +135,10 @@ function remoteQuestionPending(id: string, device?: string): boolean {
   return activity?.phase === 'needs-interaction' && activity.interactionKind === 'ask_user_question';
 }
 
+function listedWorkerWaiting(worker: Session): boolean {
+  return worker.orcaHasPendingQuestion ?? remoteQuestionPending(worker.id, worker.deviceLinkDeviceId);
+}
+
 function refreshCache(): void {
   const attentionKinds = getSessionAttentionKinds();
   const projectionVersion = getAllWorkerProjectionVersion();
@@ -178,8 +184,7 @@ function refreshCache(): void {
   for (const worker of listedWorkers) {
     const leadId = worker.orcaLeadSessionId;
     if (!leadId) continue;
-    const waiting = worker.orcaHasPendingQuestion ?? remoteQuestionPending(worker.id, worker.deviceLinkDeviceId);
-    if (!waiting) continue;
+    if (!listedWorkerWaiting(worker)) continue;
     if (worker.deviceLinkDeviceId) {
       remoteQuestionLeadRows.add(sessionRowKey({ id: leadId, deviceLinkDeviceId: worker.deviceLinkDeviceId }));
     }
@@ -290,6 +295,37 @@ export function getOrcaLeadWorkerAttention(): ReadonlyMap<string, OrcaLeadWorker
 export function getSessionAttentionKindsWithOrcaLeads(): ReadonlyMap<string, AttentionKind> {
   refreshCache();
   return cachedMergedKinds;
+}
+
+export function listOrcaLeadWorkerSignals(leadId: string, leadDeviceId?: string | null): string[] {
+  refreshCache();
+  const statuses = makerChatStore.getRunningSnapshot();
+  const signals = new Set<string>();
+  const localIds = new Set<string>();
+  const snapshot = getWorkerProjectionSnapshot(leadId);
+  const projected = !snapshot.leadDeviceId || snapshot.leadDeviceId === leadDeviceId;
+  for (const worker of projected ? snapshot.workers : []) {
+    const { sessionId, executionDevice } = worker;
+    if (isLocalOrcaWorkerTask(worker, leadId)) {
+      localIds.add(sessionId);
+      if (getSessionAttentionKinds().get(sessionId) === 'error') signals.add(`${sessionId}:error`);
+      for (const request of statuses.get(sessionId)?.pendingRequestKeys ?? []) {
+        signals.add(`${sessionId}:${request}`);
+      }
+    } else if (
+      executionDevice &&
+      (statuses.get(executionDevice.remoteSessionId)?.hasPendingAskUser ||
+        remoteQuestionPending(executionDevice.remoteSessionId, executionDevice.deviceId))
+    ) {
+      signals.add(`${sessionId}:question`);
+    }
+  }
+  for (const worker of listedWorkers) {
+    if (worker.orcaLeadSessionId !== leadId || localIds.has(worker.id)) continue;
+    if ((worker.deviceLinkDeviceId ?? null) !== (leadDeviceId ?? null)) continue;
+    if (listedWorkerWaiting(worker)) signals.add(`${worker.id}:question`);
+  }
+  return [...signals];
 }
 
 export function shouldNotifyOrcaWorkerEvent(

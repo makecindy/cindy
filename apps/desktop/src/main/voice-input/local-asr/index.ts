@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 
+import { resolveBusinessUserDataDir } from '../../attachedClientDataCore.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { createLogger } from '../../logger.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../../security/trustedAppRenderer.js';
@@ -24,6 +25,11 @@ class LocalAsrService {
   readonly supported = isLocalAsrPlatformSupported();
   private readonly store = new LocalAsrModelStore({
     dir: () => path.join(app.getPath('userData'), MODEL_DIR),
+    fallbackDirs: () => {
+      const current = app.getPath('userData');
+      const business = resolveBusinessUserDataDir(current);
+      return business !== current ? [path.join(business, MODEL_DIR)] : [];
+    },
     cdnBaseUrl: () => {
       try {
         return getClientEndpoint('cdnBaseUrl');

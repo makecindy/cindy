@@ -331,6 +331,7 @@ export function botGroupRemoteChatData(detail: BotGroupDetail, executionAvailabl
     ...(detail.threadShareUpdates ? { threadShareUpdates: Object.fromEntries(Object.entries(detail.threadShareUpdates)
       .map(([id, share]) => [id, shareWithoutPaths(share)])) } : {}),
     supportsAttachments: executionAvailable,
+    supportsPluginCards: executionAvailable && detail.serverBacked === true && detail.conversationKind !== 'direct',
     canStopAll: false,
     supportsScopedStop: executionAvailable && detail.serverBacked === true && detail.singleSpeaker === true,
     supportsReadReceipts: detail.serverBacked === true && (executionAvailable || detail.readSequence !== undefined),
@@ -622,9 +623,12 @@ export function createBotGroupRemoteResourceProvider(
       let result: { ok: true } | BotGroupFailure;
       switch (actionId) {
         case 'send':
+          if (input.pluginCard !== undefined && (!visibleGroup.serverBacked || visibleGroup.conversationKind === 'direct'))
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
           result = await execution('sendMessage')({
             groupId,
             text: input.text,
+            ...(input.pluginCard !== undefined ? { pluginCard: input.pluginCard } : {}),
             ...(input.title !== undefined ? { title: input.title } : {}),
             mentions: input.mentions,
             clientId: input.clientId,

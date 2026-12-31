@@ -242,6 +242,43 @@ describe('companion decision panel', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'new' } });
     expect(mocks.setAskUserDraft).toHaveBeenCalledWith('task', expect.objectContaining({ attachments: ['kept'], customInput: 'new' }));
   });
+
+  it('never displays an unadopted answer as answered or flashes an unavailable placeholder during a concurrent submit race', () => {
+    const view = render(strip([question('one')]));
+    openPanel();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'alpha' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+
+    const unavailablePlaceholder: CompanionDecision = {
+      key: ':task:',
+      sessionId: 'task',
+      contentSessionId: 'task',
+      deviceId: null,
+      deviceName: null,
+      title: 'Topic one',
+      kind: 'open',
+      requestId: null,
+      reason: 'unavailable',
+      text: null,
+    };
+    view.rerender(strip([unavailablePlaceholder]));
+    expect(screen.queryByText(/bots\.decisions\.answered/)).toBeNull();
+    expect(screen.queryByText('bots.decisions.open.unavailable')).toBeNull();
+    expect(screen.queryByText('bots.decisions.elsewhere')).toBeNull();
+
+    view.rerender(strip([]));
+    expect(screen.queryByText(/bots\.decisions\.answered/)).toBeNull();
+    expect(screen.queryByText('bots.decisions.elsewhere')).toBeNull();
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    settle('one', 'ended');
+    expect(screen.getByText('bots.decisions.ended')).toBeTruthy();
+    expect(screen.queryByText(/bots\.decisions\.answered/)).toBeNull();
+    expect(screen.queryByText('bots.decisions.open.unavailable')).toBeNull();
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });
 
 describe('failed tasks', () => {

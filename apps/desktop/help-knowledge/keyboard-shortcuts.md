@@ -17,7 +17,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Previous / Next session (history)** — Mod+[ / Mod+]
 - **Quick switch to visible sessions 1–9** — Mod+1 … Mod+9 (expandable 3×3 grid in Settings)
 - **Keyboard shortcut cheatsheet** — Mod+/
-- **Show main window** — Ctrl+Alt+C on Windows or Command+Option+C on macOS brings the running Cindy window to the front from any app. Your current task and draft stay in place, and pressing it again keeps the window visible. On Linux X11, choose a shortcut in Settings to enable it.
+- **Show main window** — On macOS and Linux X11, choose a shortcut in **Settings > Keyboard Shortcuts** to enable this action. On Windows, the default is **Ctrl+Alt+C**. The shortcut brings Cindy to the front from any app and keeps your current task and draft in place. Pressing it again keeps the window visible.
 - **Open settings** — ⌘, (macOS)
 
 **Session Actions:**

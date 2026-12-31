@@ -14,13 +14,15 @@ import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { hostCindyCodexHome, scanHostLocalCli } from '../../agent/local-cli-scan.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { readDefaultSubscriptionPoolUsage } from '../../device-link-usage-plugins.js';
+import { hostOutbound } from '../../outbound.mjs';
+import { createHostProviderMediaSources } from '../provider-media.js';
 import { hostClaudeOAuthPorts } from '../../ipc-bindings/maker-provider-auth.js';
 import { resolveHostRegion } from '../../profile-path.mjs';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
 
 export interface ProfileModelsServices extends Pick<SharedWiringServices,
-  'account' | 'accountUser' | 'agentGraph' | 'hostLog' | 'inputQueue'
+  'account' | 'accountUser' | 'agentGraph' | 'currentGateway' | 'hostLog' | 'inputQueue'
   | 'ownerBoundary' | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
 > {
   readonly byokProjection: ReturnType<typeof createByokProjection> | HostByokSurface | null;
@@ -91,6 +93,11 @@ export function wireProfileModels(ports: ProfileModelsServices) {
       }
     },
     refresh: async () => { await ports.byokProjection?.refreshMedia(); },
+    sources: createHostProviderMediaSources({
+      providerConfig: () => ports.providerConfig,
+      gateway: () => ports.currentGateway(),
+      outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
+    }),
   });
   bindHostPriceProviders(() => ports.agentGraph?.modelContext.getSelectableCatalog().providers);
   return {
@@ -118,6 +125,7 @@ export function wireProfileModels(ports: ProfileModelsServices) {
       isProfileHeld: () => ports.inputQueue.isHeldForDesktop(),
       refresh: async maxAgeMs => { await ports.providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
     }),
+    onNativeOAuthCommitted: channel => { ports.providerConfig?.onNativeOAuthCommitted(channel); },
     ownerIngress: {
       isOwnerCurrent: ingress => {
         if (isAppSessionBoundaryPending()) return false;

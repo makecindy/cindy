@@ -1801,6 +1801,37 @@ describe('Chat Server result delivery and refresh', () => {
     }
     const posts = () => fixture.handle.mock.calls.filter(([route, method]) => route.endsWith('/messages') && method === 'POST');
 
+    it('posts plugin cards directly in a group and a topic, including a card without text', async () => {
+      fixture.handle.mockImplementation(quoteResponse(quoted()));
+      const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+        data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' } as const;
+      const input = { groupId: roomId, text: '', clientId: 'card-group', pluginCard, mentions: { all: false, botIds: [] } };
+      expect(await service.sendMessage(input)).toMatchObject({ ok: true });
+      expect(await service.chatServer!.reply({ ...input, rootId: quotedId, text: 'Try this', clientId: 'card-topic' })).toMatchObject({ ok: true });
+      expect(posts().map(([, , body]) => body.content)).toEqual([[pluginCard], [{ type: 'text', text: 'Try this' }, pluginCard]]);
+      expect(posts()[1]![2].threadRootId).toBe(quotedId);
+    });
+
+    it.each(['pending', 'completed'])('only reuses a %s send for the same plugin card', async phase => {
+      fixture.handle.mockImplementation(quoteResponse(quoted()));
+      const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+        data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件]' } as const;
+      const input = { groupId: roomId, text: 'Try this', clientId: 'card-retry', mentions: { all: false, botIds: [] } };
+      const first = service.sendMessage({ ...input, pluginCard });
+      if (phase === 'completed') await first;
+      const duplicate = service.sendMessage({ ...input, pluginCard: structuredClone(pluginCard) });
+      const other = { ...pluginCard, data: { ...pluginCard.data, pluginId: 'c' + 'q'.repeat(24) } };
+      const changed = service.sendMessage({ ...input, pluginCard: other });
+      const removed = service.sendMessage(input);
+      expect(await first).toEqual({ ok: true, messageId: 'saved-quote' });
+      expect(await duplicate).toEqual(await first);
+      expect(await changed).toEqual({ ok: false, errorCode: 'INVALID_PARAMS', message: 'INVALID_PARAMS' });
+      expect(await removed).toEqual({ ok: false, errorCode: 'INVALID_PARAMS', message: 'INVALID_PARAMS' });
+      expect(posts()).toHaveLength(1);
+      expect(await service.sendMessage({ ...input, clientId: 'card-next', pluginCard: other })).toMatchObject({ ok: true });
+      expect(posts()[1]![2].content).toEqual([{ type: 'text', text: input.text }, other]);
+    });
+
     it('addresses the quoted companion without creating a Thread or requiring an explicit mention', async () => {
       fixture.handle.mockImplementation(quoteResponse(quoted()));
       expect(await service.sendMessage({ groupId: roomId, text: 'Agreed', clientId: 'quote-send-1', mentions: { all: false, botIds: [] },
@@ -2374,6 +2405,64 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deps.dispatch).toHaveBeenCalledTimes(1);
     expect(await shownDir()).toBe('/projects/cindy');
 
+  });
+
+  it('ignores ordinary web links and GitHub non-repo links when routing companion lanes', async () => {
+    deps.findProjectDirsForRepos = vi.fn(async (repos: readonly groupChatContract.GroupRepository[]) => new Map<string, string[]>(repos.map((repo): [string, string[]] => {
+      if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['github.com/makecindy/cindy', ['/projects/cindy']];
+      if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['gitlab.example.com/team/app', ['/projects/app']];
+      return [repo.kind === 'github' ? `github.com/${repo.repo}`.toLowerCase() : `${repo.host}/${repo.path}`.toLowerCase(), []];
+    })));
+    deps.validateProjectDir = vi.fn(async (dir: string) => ({ ok: true as const, dir }));
+    const messages = new Map<string, string>([
+      ['50000000-0000-4000-8000-000000000011', '看一下 https://github.com/makecindy/cindy/pull/42 参考 https://docs.google.com/document/d/abc/edit 和 https://example.feishu.cn/docx/doc2/xyz'],
+      ['50000000-0000-4000-8000-000000000012', '按这个改 https://github.com/events/universe 和 https://example.feishu.cn/docx/AbCdEf123/xyz'],
+      ['50000000-0000-4000-8000-000000000013', '检查 https://github.com/settings/tokens'],
+      ['50000000-0000-4000-8000-000000000014', '改看自建仓 https://gitlab.example.com/team/app/-/merge_requests/12'],
+    ]);
+    const queue = [...messages.keys()].map((sourceMessageId, index) => ({
+      ...execution,
+      id: `20000000-0000-4000-8000-00000000001${index + 1}`,
+      source_message_id: sourceMessageId,
+      context_seq: String(index + 1),
+      access_mode: 'owner',
+    }));
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupProject: 1 } } };
+      if (route === '/executions/claim') return { body: { execution: queue.shift() ?? null } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members: [], messages: [], cursor: '1' } };
+      const msgMatch = /\/messages\/([^/]+)$/.exec(route);
+      if (msgMatch && messages.has(msgMatch[1]!)) {
+        return {
+          body: {
+            id: msgMatch[1]!, seq: '1', authorId: selfId,
+            author: { kind: 'human', name: 'Me' },
+            content: [{ type: 'text', text: messages.get(msgMatch[1]!)! }],
+            deleted: false, threadRootId: null,
+          },
+        };
+      }
+      return response(route);
+    });
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(2000);
+      const latest = vi.mocked(deps.dispatch).mock.calls.at(-1)?.[0];
+      if (latest) {
+        await service.settleLaneTurn({ ...terminal, sessionId: latest.targetSessionId, activeInputClientId: latest.clientId ?? null, resultText: 'Done' });
+      }
+    }
+    const calls = vi.mocked(deps.ensureLane).mock.calls.map(([arg]) => arg);
+    expect(calls).toHaveLength(4);
+    expect(calls[0]).toMatchObject({ projectDir: '/projects/cindy' });
+    expect(calls[0]?.continueConversation).toBeUndefined();
+    expect(calls[1]?.projectDir).toBeUndefined();
+    expect(calls[1]?.continueConversation).toBe(true);
+    expect(calls[2]?.projectDir).toBeUndefined();
+    expect(calls[2]?.continueConversation).toBe(true);
+    expect(calls[3]).toMatchObject({ projectDir: '/projects/app' });
+    expect(calls[3]?.continueConversation).toBeUndefined();
+    expect(deps.findProjectDirsForRepos).toHaveBeenCalledTimes(3);
   });
 
   it('names main-group companion tasks from the first request, falls back to quote/room, and preserves title on reuse', async () => {
@@ -4671,6 +4760,45 @@ describe('Chat Server result delivery and refresh', () => {
       await ask(5, 'Where are the docs?');
       expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: 'Group chat·Cindy · Where are the docs?', projectDir: '/buddy/cindy' });
       expect(deps.executorProject).toHaveBeenCalledWith('cindy-default');
+    });
+
+    it('keeps the group assistant project across web links and finds a PR repo alongside a doc link', async () => {
+      project = null;
+      deps.findProjectDirsForRepo = vi.fn(async repo => {
+        if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['/projects/cindy'];
+        if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['/projects/app'];
+        return [];
+      });
+      deps.validateProjectDir = vi.fn(async (dir: string) => ({ ok: true as const, dir }));
+      deps.executorProject = vi.fn(async () => null);
+
+      const send = async (n: number, text: string) => {
+        await ask(n, text);
+        const input = dispatched().at(-1)!;
+        await service.settleLaneTurn({ ...terminal, sessionId: input.targetSessionId, activeInputClientId: input.clientId, resultText: 'Done' });
+        return input;
+      };
+
+      const first = await send(2, '看一下 https://github.com/makecindy/cindy/pull/42 按这个改 https://docs.google.com/document/d/abc/edit');
+      expect(first.targetSessionId).toBe('group-task-1');
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: expect.any(String), projectDir: '/projects/cindy' });
+
+      const withGoogleDoc = await send(3, '补充下 https://docs.google.com/document/d/def/edit');
+      expect(withGoogleDoc.targetSessionId).toBe('group-task-1');
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ sessionId: 'group-task-1', title: expect.any(String), projectDir: '/projects/cindy' });
+
+      const withFeishuDoc = await send(4, '看飞书 https://example.feishu.cn/docx/AbCdEf123/xyz');
+      expect(withFeishuDoc.targetSessionId).toBe('group-task-1');
+
+      const withGithubSettings = await send(5, '检查 https://github.com/settings/tokens');
+      expect(withGithubSettings.targetSessionId).toBe('group-task-1');
+
+      const continued = await send(6, '继续');
+      expect(continued.targetSessionId).toBe('group-task-1');
+
+      const switchedGitlab = await send(7, '换看 https://gitlab.example.com/team/app/-/merge_requests/12');
+      expect(switchedGitlab.targetSessionId).toBe('group-task-2');
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: expect.any(String), projectDir: '/projects/app' });
     });
 
     it('keeps the request when a heartbeat does not get through while its task is prepared', async () => {
