@@ -178,6 +178,13 @@ test('at whatever moment the person cancels, the answer matches what was saved, 
     assert.equal(f.accountsNow()[0]!.reloginIdentity, undefined);
     checks = seen;
   }
+  f.state.log.length = 0;
+  f.box.signIn = async () => { void f.run({ action: 'cancel', loginKey: 'one' }); return { identity: 'work@example.invalid' }; };
+  assert.equal(await f.run({ action: 'login', accountId: id, loginKey: 'one' }), 'anthropic', 'cancelled before the new login is reported back');
+  assert.equal(f.accountsNow()[0]!.reloginIdentity, undefined);
+  assert.ok(f.state.log.includes(`cooling:${id}`), 'the account is no longer set aside');
+  await assert.rejects(f.run({ action: 'create', loginKey: 'one' }), { message: 'login_cancelled' });
+  assert.deepEqual(saved(), [1, 0], 'a new account is still not listed');
 });
 
 test('a sign-in still waiting for the person is stopped within a second of the desktop app taking over', async t => {
