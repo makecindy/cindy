@@ -451,7 +451,7 @@ export function AgentIslandSection() {
           />
 
           {soundSettings.enabled && (
-            <SettingsBlock className="grid gap-2">
+            <>
               <SettingsRow
                 title={t('settings.agentIsland.playWithoutDisplay')}
                 trailing={
@@ -464,36 +464,38 @@ export function AgentIslandSection() {
                   />
                 }
               />
-              <TrackbarRow
-                label={t('settings.agentIsland.soundVolume')}
-                value={t('settings.agentIsland.soundVolumeValue', {
-                  percent: Math.round(soundSettings.volume * 100),
-                })}
-              >
-                <Slider
-                  data-setting-id={agentIslandSettings.soundLabel.id}
-                  aria-label={t('settings.agentIsland.soundVolume')}
-                  aria-valuetext={t('settings.agentIsland.soundVolumeValue', {
+              <SettingsBlock className="grid gap-2">
+                <TrackbarRow
+                  label={t('settings.agentIsland.soundVolume')}
+                  value={t('settings.agentIsland.soundVolumeValue', {
                     percent: Math.round(soundSettings.volume * 100),
                   })}
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={[soundSettings.volume]}
-                  onValueChange={([volume]) => setSoundVolume(volume)}
-                />
-              </TrackbarRow>
-              {AGENT_ISLAND_SOUND_EVENTS.map((event) => (
-                <AgentIslandSoundRow
-                  key={event}
-                  event={event}
-                  value={soundSettings.sounds[event]}
-                  onChange={(sound) => setSound(event, sound)}
-                  onSelectCustom={selectSoundFile}
-                  onPreview={previewSound}
-                />
-              ))}
-            </SettingsBlock>
+                >
+                  <Slider
+                    data-setting-id={agentIslandSettings.soundLabel.id}
+                    aria-label={t('settings.agentIsland.soundVolume')}
+                    aria-valuetext={t('settings.agentIsland.soundVolumeValue', {
+                      percent: Math.round(soundSettings.volume * 100),
+                    })}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={[soundSettings.volume]}
+                    onValueChange={([volume]) => setSoundVolume(volume)}
+                  />
+                </TrackbarRow>
+                {AGENT_ISLAND_SOUND_EVENTS.map((event) => (
+                  <AgentIslandSoundRow
+                    key={event}
+                    event={event}
+                    value={soundSettings.sounds[event]}
+                    onChange={(sound) => setSound(event, sound)}
+                    onSelectCustom={selectSoundFile}
+                    onPreview={previewSound}
+                  />
+                ))}
+              </SettingsBlock>
+            </>
           )}
         </SettingsCard>
       </SettingsSection>

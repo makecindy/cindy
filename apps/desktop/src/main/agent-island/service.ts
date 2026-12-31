@@ -1716,7 +1716,7 @@ export class AgentIslandService {
   }
 
   handleNotificationMuteChanged(): void {
-    if (this.enabledSynced && this.enabled) {
+    if (this.isEnabled() || this.isSoundOnlyEnabled()) {
       for (const sessionId of this.state.sessions.keys()) {
         if (
           this.state.displaySuppressedSessionIds.has(sessionId) &&

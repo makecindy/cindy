@@ -1370,12 +1370,13 @@ describe('AgentIslandService native publishing', () => {
     expect(published.at(-1)?.sessions.map((session) => session.sessionId)).toEqual(['muted-task']);
   }, 20_000);
 
-  it('取消静音时不为静音期间已经发生的旧状态补播提示音', async () => {
+  it.each([false, true])('取消静音时不为静音期间已经发生的旧状态补播提示音 (soundOnly=%s)', async (soundOnly) => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn(() => true);
-    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice, volume?: number) => boolean>(() => true);
     const service = new AgentIslandService({
       getMainWindow: () => null,
+      playSoundWithoutHelper: playSound,
       nativeHost: {
         failed: false,
         headless: false,
@@ -1384,10 +1385,12 @@ describe('AgentIslandService native publishing', () => {
         playSound,
       },
     });
-    syncEnabledForTest(service, publish);
+    if (soundOnly) service.setEnabled(false);
+    else syncEnabledForTest(service, publish);
     service.setSoundSettings({
       volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
+      playWithoutDisplay: soundOnly,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
         start: customSound('start.wav'),
@@ -1404,6 +1407,12 @@ describe('AgentIslandService native publishing', () => {
     mocks.isSessionNotificationsMutedSync.mockReturnValue(false);
     service.handleNotificationMuteChanged();
     expect(playSound).not.toHaveBeenCalled();
+
+    const next = { sessionId: 'muted-task', agentKind: 'codex' as const };
+    service.handleUserPrompt(next, 'new task');
+    playSound.mockClear();
+    service.handleAgentEvent(next, doneEvent());
+    expect(playSound).toHaveBeenCalledExactlyOnceWith(customSound('complete.wav'), DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume);
   }, 20_000);
 
   it('publishes task-state only for lifecycle changes, keeping rapid turn transitions', async () => {
