@@ -198,6 +198,7 @@ import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
 import { requireObject, requireString } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createHostSessionActivityTracker, noteHostSessionActivity } from './agent/session-status-activity.js';
+import type { HostRestoredQuestionsHandle } from './assembly/restored-questions.js';
 import { getHostNewMakerDefaults, getHostNewMakerDefaultsByVendor } from './agent/remote-draft-preferences.js';
 import { applyHostNewMakerDraftPref, applyHostNewMakerWorktreePref } from './agent/remote-draft-preferences.js';
 import {
@@ -536,6 +537,10 @@ export interface HostDeviceLinkPorts {
     readRemoteGhostManual: RemotePluginCallServiceDeps['readRemoteGhostManual'];
     executeRemoteGhostCall: RemotePluginCallServiceDeps['executeRemoteGhostCall'];
   } | null;
+  restoredQuestions?: Pick<
+    HostRestoredQuestionsHandle,
+    'refresh' | 'dismiss' | 'listLiveEntries' | 'showsRestoredAwaiting' | 'withRestoredAwaiting'
+  >;
 }
 
 export interface RemotePushChange {
@@ -772,7 +777,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   const interactions = createInteractionProjection(supportsRemotePluginOauth);
   for (const contract of HOST_CONTRACT_CHANNELS) {
-    if (contract.hostPath.startsWith('/api/auth/accounts/')) continue;
+    if (contract.hostPath.startsWith('/api/auth/accounts/') || contract.desktopChannel.startsWith('agent-island:')) continue;
     registry.register(contract.desktopChannel, async args => {
       const invoke = async () => {
         if (contract.desktopChannel === MAKER_INVOKE.RESOLVE_INTERACTION) {
@@ -1019,17 +1024,38 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (typeof sessionId !== 'string' || !sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
     let deliveryClientIds: string[] | undefined;
     let assertDeliveryAccess: (() => void) | undefined;
+    const caller = getDeviceLinkInvokeContext();
     if (deps.inputDelivery) {
       try { deliveryClientIds = readInputDeliveryClientIds(options); }
       catch { throwIpcError('INVALID_PARAMS', 'Invalid deliveryClientIds'); }
-      const caller = getDeviceLinkInvokeContext();
       if (deliveryClientIds) assertSameAccountHistoryAccess();
       if (caller && !caller.sharedTask && !isScopedPeer(caller.controllerDeviceId) && botBoundary.hasRemoteBotSessionLookup()) {
         assertDeliveryAccess = captureResourceAccess(caller.controllerDeviceId, false);
         assertDeliveryAccess();
       }
     }
-    const projection = await call('/api/input/projection', { sessionId });
+    const summaryOnly = !deliveryClientIds && Boolean(
+      options && typeof options === 'object' && !Array.isArray(options)
+      && (options as { summary?: unknown }).summary === true,
+    );
+    let refreshed = false;
+    if (!summaryOnly && !caller?.sharedTask && deps.restoredQuestions) {
+      await deps.restoredQuestions.refresh(sessionId).catch(() => undefined);
+      refreshed = true;
+    }
+    const projection = await call('/api/input/projection', {
+      sessionId,
+      ...(summaryOnly ? { summary: true } : {}),
+      ...(refreshed ? { refreshed: true } : {}),
+    });
+    if (summaryOnly) {
+      assertCurrent();
+      const record = projection as { pendingQueue?: unknown[]; queuePaused?: unknown };
+      return {
+        queuedCount: Array.isArray(record?.pendingQueue) ? record.pendingQueue.length : 0,
+        queuePaused: record?.queuePaused === true,
+      };
+    }
     const delivery = assertDeliveryAccess ? await deps.inputDelivery?.(
       sessionId, deliveryClientIds, getDeviceLinkInvokeContext()?.supportsUnsentInputs === true,
     ) : undefined;
@@ -2735,6 +2761,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     readSessionMeta: readSessionMetaForActivity,
     hasPendingQueuedWork: deps.hasPendingQueuedWork,
+    restoredQuestions: deps.restoredQuestions,
   });
   const attachActivityToRows = (rows: unknown[], includeMissingPublishable = false) => {
     const activityMap = activityTracker.getSessionActivityMap();
@@ -2846,6 +2873,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register(TASK_ACTIVITY_SNAPSHOT, () => {
     assertCurrent();
     return activityTracker.getForegroundTaskActivity();
+  });
+  registry.register('agent-island:completion-action', ([sessionId, action, token]) => {
+    assertCurrent();
+    const caller = getDeviceLinkInvokeContext();
+    if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) {
+      throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    }
+    refuseWhileHeld();
+    if (typeof sessionId !== 'string' || !sessionId
+      || (action !== 'archive' && action !== 'mark-read' && action !== 'dismiss-restored-questions')
+      || typeof token !== 'string' || !token || token.length > 128) {
+      throwIpcError('INVALID_PARAMS', 'Invalid completion action');
+    }
+    if (action === 'dismiss-restored-questions') {
+      return deps.restoredQuestions?.dismiss(sessionId, token) ?? false;
+    }
+    return false;
   });
   dispatch.setSessionsSubscribedListener((controllerDeviceId, sessionId) => {
     if (!current()) return;
@@ -4535,6 +4579,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     ),
     releaseSilentTurnHold: (sessionId: string) => {
       if (current()) activityTracker.releaseSilentTurnHold(sessionId);
+    },
+    onRestoredQuestionsChanged: (sessionId: string, details: { cleared: boolean }) => {
+      if (current()) activityTracker.onRestoredQuestionsChanged(sessionId, details);
     },
     hasOrcaConfirmationChannel: (id: string) =>
       current() && getControllersForTopic(`session:${id}`).some(peer => {

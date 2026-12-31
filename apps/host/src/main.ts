@@ -560,6 +560,8 @@ import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { wireAsyncUserQuestions } from './assembly/async-user-questions.js';
+import { createHostRestoredQuestions } from './assembly/restored-questions.js';
+import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { createHostSchedulerScriptUsage } from './assembly/scheduler-script-usage.js';
 import { hostChatAttachments } from './media-store.js';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
@@ -1782,6 +1784,7 @@ async function ensureRuntime(
   setHistoryWorkPageReader((sid, onShape) => hostHistoryReader.page(sid, undefined, true, { workLines: true, onShape }));
   await ensureSessionFlagRegistryLoaded();
   activeOwner = ownerId;
+  hostRestoredQuestions.hydrateForOwner(dataDir, ownerId);
   await reconcileDeletedTaskViewState(client, () => activeOwner === ownerId);
   closeStorage = async () => {
     setHistoryWorkPageReader(null);
@@ -3385,12 +3388,30 @@ const asyncQuestions = wireAsyncUserQuestions({
   getInputQueue: () => inputQueue,
   getSession: id => agentGraph?.maker.getSession(id),
   interactionBroker,
+  noteUserAnswer: (sessionId, clientId) => hostRestoredQuestions.noteUserInput(sessionId, clientId),
   attachments: {
     ingestChatImageBuffer: params => hostChatAttachments.ingestChatImageBuffer(params),
     ingestChatImageFromPath: params => hostChatAttachments.ingestChatImageFromPath(params),
     onPersistFailure: info => hostLog.warn('Failed to persist ask_user_question image attachment', info),
   },
 });
+const hostRestoredQuestions = createHostRestoredQuestions({
+  getMaker: () => agentGraph?.maker ?? null,
+  pendingAsyncQuestionPersistId: (sessionId, requestId) => inputQueue.pendingAsyncQuestionPersistId(sessionId, requestId),
+  readClaudeIdleMinutes: () => readClaudeIdleMinutesFrom(profileDir),
+  readOwnerStamp: getActiveDataOwnerPushStamp,
+  isBoundaryPending: isAppSessionBoundaryPending,
+  isProfileWriteBlocked: () => isHostProfileWriteBlocked({
+    holdReason: inputQueue.profileHoldReason(),
+    coexistenceState: runtime.coexistence?.state,
+    monitorActive: coexistenceMonitor !== null,
+  }),
+  publish: event => eventHub.publish(event),
+  onProjectionChanged: sessionId => inputQueue.publishRestoredQuestions(sessionId),
+  onActivityChanged: (sessionId, details) => deviceLink?.onRestoredQuestionsChanged(sessionId, details),
+  logWarn: (message, meta) => hostLog.warn(message, meta),
+});
+eventHub.subscribe(hostRestoredQuestions.handleEvent);
 const fileConfirmation = new GhostGrantConfirmBridge({
   broadcast: (channel, payload) => eventHub.publish({
     ...(payload as Record<string, unknown>),
@@ -3432,7 +3453,17 @@ const interactions = {
       remote: origin?.remote === true,
     });
     if (asyncResult !== null) return asyncResult.accepted;
-    return interactionBroker.respond(sessionId, requestId, decision);
+    const pendingQuestion = interactionBroker.getPending(requestId);
+    const resolved = interactionBroker.respond(sessionId, requestId, decision);
+    if (
+      resolved
+      && pendingQuestion?.request.kind === 'ask_user_question'
+      && pendingQuestion.request.delivery !== 'async'
+      && !getDeviceLinkInvokeContext()?.sharedTask
+    ) {
+      hostRestoredQuestions.noteAcceptedUserInput(pendingQuestion.sessionId);
+    }
+    return resolved;
   },
   detach: (id: string, reason?: string) => {
     orca?.detach(id);
@@ -3562,7 +3593,11 @@ const inputQueue = createInputQueue({
   ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,
   memoryReceipts,
   onTurnDone: hostTaskSummary.turnDone,
-  onSessionCleared: (sessionId: string) => { companionAssembly?.runtime()?.onMessage(sessionId); },
+  onSessionCleared: (sessionId: string) => {
+    hostRestoredQuestions.forgetSession(sessionId);
+    companionAssembly?.runtime()?.onMessage(sessionId);
+  },
+  restoredQuestions: hostRestoredQuestions,
   beforeProfileReopen: () => {
     hostPrFollow.writesReopening();
     const ownerId = getActiveAppSession().dataOwnerId;
@@ -5345,9 +5380,9 @@ const serverDeps = {
   listRunningSessions: (options: unknown) => listRunningSessions(
     agentGraph?.maker,
     options,
-    deviceLink ? () => deviceLink!.getSessionActivityMap() : undefined,
+    deviceLink ? () => deviceLink!.getSessionActivityMap() : () => hostRestoredQuestions.mergeActivityMap(),
     () => hostWorktreeProvisioning?.listSnapshots() ?? [],
-    deviceLink ? () => deviceLink!.getPublishableActivityMap() : undefined,
+    deviceLink ? () => deviceLink!.getPublishableActivityMap() : () => hostRestoredQuestions.mergePublishableActivityMap(),
   ),
   refreshAuth: async () => {
     const ok = await refreshAuthSession();
@@ -5643,8 +5678,14 @@ const serverDeps = {
   input: {
     ...inputQueue,
     enqueue: enqueueUserInput,
-    projection: (sessionId: string) => inputQueue.getProjection(sessionId),
+    projection: async (sessionId: string, opts?: { summary?: boolean; refreshed?: boolean }) => {
+      if (opts?.summary !== true && opts?.refreshed !== true && !getDeviceLinkInvokeContext()?.sharedTask) {
+        await hostRestoredQuestions.refresh(sessionId).catch(() => undefined);
+      }
+      return inputQueue.getProjection(sessionId);
+    },
   },
+  restoredQuestions: hostRestoredQuestions,
   interactions,
   bindAsyncQuestionDispatcher: (session: Session) => asyncQuestions.bindSession(session),
   agentCommands: async (input: { agentKind?: string; sessionId?: string }) => {
@@ -5816,6 +5857,7 @@ function disposeOwnerRuntime(): Promise<void> {
 }
 
 async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: MaintenanceHolderRetirer): Promise<void> {
+  if (shuttingDown) hostRestoredQuestions.handOffOnShutdown();
   liveRuntime.retire();
   const retiring = productionOwner;
   productionOwner = undefined;
@@ -5947,6 +5989,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => providerGroupCutover.retire());
     await attempt(() => closeStorage?.());
   } finally {
+    hostRestoredQuestions.reset();
     platformTools = null;
     builtinDocsProvider = null;
     builtinSshProvider = null;
@@ -7552,6 +7595,7 @@ function startDeviceLink(): void {
     applySessionModelPreference,
     setExtraDirs: setLegacySessionExtraDirs,
     publish: event => eventHub.publish(event),
+    restoredQuestions: hostRestoredQuestions,
     availabilityPolicy: availabilityPolicy ?? undefined,
     disableShareAvailability,
     disableAgentNetPool: hostAvailabilityRevocation?.disableAgentNetPool,
@@ -7768,6 +7812,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       stopComposerDraftPush();
       releaseOwnerBoundary();
       hostModelGroups.dispose();
+      hostRestoredQuestions.dispose();
       hostBotGroupOutbox.dispose();
       workdirProbeHostClient.dispose();
       runtimeLease?.release();

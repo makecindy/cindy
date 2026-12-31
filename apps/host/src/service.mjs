@@ -31,6 +31,8 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/browser-backend/get-state',
     '/api/ghosts/mirrors', '/api/ghosts/composer-list',
     '/api/terminal/list', '/api/terminal/read',
+    '/api/agent-island/restored-awaiting-questions',
+    '/api/agent-island/restored-question-cards',
   ]),
   desktopControl: Object.freeze([
     '/api/plugin-engines/refresh',
@@ -339,6 +341,32 @@ function createServiceInvoke(deps) {
     if (url.pathname === '/api/notifications/list-manual-unread') {
         return { status: 200, body: await deps.listManualUnread() };
     }
+    if (url.pathname === '/api/agent-island/restored-awaiting-questions') {
+        if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        return { status: 200, body: await (deps.restoredQuestions?.listAwaiting() ?? []) };
+    }
+    if (url.pathname === '/api/agent-island/restored-question-cards') {
+        if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        if (typeof body.sessionId !== 'string' || !body.sessionId) throwIpcError('INVALID_PARAMS', 'Invalid session');
+        return { status: 200, body: await (deps.restoredQuestions?.listCards(body.sessionId, body.options) ?? null) };
+    }
+    if (url.pathname === '/api/agent-island/completion-action') {
+        if (!context.trustedNativeClient && !getDeviceLinkInvokeContext()) {
+          throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
+        const sessionId = body.sessionId;
+        const action = body.action;
+        const token = body.token;
+        if (typeof sessionId !== 'string' || !sessionId
+          || (action !== 'archive' && action !== 'mark-read' && action !== 'dismiss-restored-questions')
+          || typeof token !== 'string' || !token || token.length > 128) {
+          throwIpcError('INVALID_PARAMS', 'Invalid completion action');
+        }
+        if (action === 'dismiss-restored-questions') {
+          return { status: 200, body: Boolean(await deps.restoredQuestions?.dismiss(sessionId, token)) };
+        }
+        return { status: 200, body: false };
+    }
     if (url.pathname === '/api/messages/dismiss-error') {
         return { status: 200, body: await deps.dismissError(body.sessionId, body.clientId) };
     }
@@ -611,7 +639,10 @@ function createServiceInvoke(deps) {
         return { status: accepted ? 200 : 404, body: { ok: accepted, accepted } };
     }
     if (url.pathname === '/api/input/projection') {
-        return { status: 200, body: await deps.input.projection(String(body.sessionId ?? '')) };
+        const opts = body.summary === true || body.refreshed === true
+          ? { ...(body.summary === true ? { summary: true } : {}), ...(body.refreshed === true ? { refreshed: true } : {}) }
+          : undefined;
+        return { status: 200, body: await deps.input.projection(String(body.sessionId ?? ''), opts) };
     }
     if (url.pathname === '/api/input/enqueue') {
         const id = String(body.sessionId ?? '');

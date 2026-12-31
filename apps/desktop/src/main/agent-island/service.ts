@@ -2,17 +2,16 @@ import { DeferredSessionCompletions } from './deferredSessionCompletions.js';
 import { toSessionActivity } from './sessionActivitySnapshot.js';
 import { retireReadMobileNotifications, retireAnsweredMobileNotifications } from '../device-link/notificationDismissalHost.js';
 import { app, dialog, ipcMain, screen, BrowserWindow, type Display, type OpenDialogOptions, type WebContents } from 'electron';
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { release as getOsRelease } from 'node:os';
 import { TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import { keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedTask } from '../device-link/taskActivity.js';
-import { getCurrentDbClientSnapshot, onCurrentDbClientInstalled } from '../localDb/client/current.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { readSessionInboxFacts, readSessionInboxFactsBatch } from '../localDb/sessionInboxFacts.js';
-import { verifyRestoredAsyncQuestions } from '../localDb/restoredAsyncQuestions.js';
 import { notifyRestoredQuestionsChanged } from './restoredQuestionEvents.js';
-import { parseAskUserFollowUpClientId, RESTORED_QUESTION_ALREADY_ANSWERED } from '@cindy/maker-shared/interaction';
+import { createRestoredQuestionsController, type RestoredQuestionBatch } from './restoredQuestionsCore.js';
 import { InboxFactsCache } from './inboxFactsCache.js';
 import { SESSION_ACTIVITY_CHANNEL, type SessionActivityPayload } from '@cindy/device-link';
 import {
@@ -259,7 +258,7 @@ import {
   writeManualUnreadStore,
   type PersistedManualUnreadEntry,
 } from './manualUnreadStore.js';
-import { listPendingAsyncQuestions, registerCompletedUnreadHandoff, takeUnreadHandoff, writeCompletedUnreadHandoff, type AwaitingQuestionCard } from './completedUnreadHandoff.js';
+import { listPendingAsyncQuestions, registerCompletedUnreadHandoff, takeUnreadHandoff, writeCompletedUnreadHandoff } from './completedUnreadHandoff.js';
 import { dbToMakerEngineKind, isDbEngineKind } from '../../shared/agentKindConversion.js';
 import type { MarkSessionUnreadResult } from '../../shared/sessionAttention.js';
 
@@ -521,17 +520,25 @@ export class AgentIslandService {
   private readonly pageSessionIds = new Set<string>();
   private restoredValidationFlushScheduled = false;
   private restoredValidationEpoch = 0;
-  private readonly restoredAwaitingQuestions = new Map<string, { batch: string; cards: AwaitingQuestionCard[] }>();
-  private readonly restoredAwaitingInputs = new Map<string, Set<string>>();
-  private readonly restoredQuestionChecks = new Map<string, number>();
-  private readonly restoredQuestionDbWaits = new Map<string, () => void>();
-  private readonly restoredQuestionClaims = new Map<string, { clientId: string; preparing: boolean; committed: boolean }>();
-  private restoredQuestionCheckSeq = 0;
+  private readonly restoredQuestions = createRestoredQuestionsController({
+    isArchived: (sessionId) => this.archivedSessionIds.has(sessionId),
+    isOrcaWorker: isOrcaWorkerForActivity,
+    logWarn: (message, meta) => log.warn(message, meta),
+    onChanged: (sessionId, { cleared }) => {
+      if (cleared) {
+        const session = this.state.sessions.get(sessionId);
+        if (session?.phase === 'completed') session.completionNotification = 'silent';
+        this.replaySessionActivity(undefined, sessionId);
+      }
+      this.restoredQuestionsChanged(sessionId);
+    },
+  });
+  private get restoredAwaitingQuestions() {
+    return this.restoredQuestions.batches;
+  }
   private readonly orcaWorkerLeads = new Map<string, string | null>();
   private readonly orcaWorkerLeadsLoading = new Set<string>();
-  private restoredAwaitingTimer: ReturnType<typeof setTimeout> | undefined;
   private unreadHandoffWritten = false;
-  private handoffPendingQuestions: Map<string, AwaitingQuestionCard[]> | null = null;
   private readonly sessionHadAttentionAtRunStart = new Map<string, boolean>();
   private islandEntryAlert: {
     sessionId: string;
@@ -1231,14 +1238,8 @@ export class AgentIslandService {
     this.restoredValidationFlushScheduled = false;
     this.restoredValidationEpoch += 1;
     this.hydratedManualUnreadScopeKey = null;
-    this.restoredAwaitingQuestions.clear();
-    this.restoredAwaitingInputs.clear();
-    this.handoffPendingQuestions = null;
+    this.restoredQuestions.reset();
     this.unreadHandoffWritten = false;
-    this.restoredQuestionChecks.clear();
-    this.stopRestoredQuestionDbWaits();
-    this.restoredQuestionClaims.clear();
-    clearTimeout(this.restoredAwaitingTimer);
     this.orcaWorkerLeads.clear();
     this.userPromptRollbackTokens.clear();
     this.deferredCompletions.clear();
@@ -1952,18 +1953,8 @@ export class AgentIslandService {
       if (!this.state.sessions.has(sessionId)) this.restoredUnreadIds.add(sessionId);
     }
     const handoff = takeUnreadHandoff(scope.userDataDir, scope.ownerId, now);
-    this.restoredAwaitingQuestions.clear();
-    this.restoredAwaitingInputs.clear();
-    this.handoffPendingQuestions = null;
     this.unreadHandoffWritten = false;
-    this.restoredQuestionChecks.clear();
-    this.stopRestoredQuestionDbWaits();
-    this.restoredQuestionClaims.clear();
-    for (const { sessionId, questions } of handoff.awaitingQuestions) {
-      if (this.archivedSessionIds.has(sessionId) || !questions?.length) continue;
-      this.checkRestoredQuestions(sessionId, questions);
-    }
-    this.scheduleRestoredAwaitingExpiry();
+    this.restoredQuestions.hydrate(handoff.awaitingQuestions);
     for (const { sessionId, completionToken, completedAt } of handoff.entries) {
       if (this.archivedSessionIds.has(sessionId) || this.state.sessions.has(sessionId) || this.state.remoteUnreadTerminals.has(sessionId)) continue;
       this.state.remoteUnreadTerminals.set(sessionId, { sessionId, phase: 'completed', lastActivityAt: completedAt, completionToken, completionNotification: 'silent' });
@@ -1987,77 +1978,23 @@ export class AgentIslandService {
         if (written.has(sessionId) || this.archivedSessionIds.has(sessionId) || unread?.phase !== 'completed' || !unread.completionToken) continue;
         entries.push({ sessionId, completionToken: unread.completionToken, completedAt: unread.lastActivityAt });
       }
-      const now = Date.now();
-      const awaiting = new Map([...this.restoredAwaitingQuestions].map(([sessionId, { cards }]) => [sessionId, [...cards]]));
-      if (!this.handoffPendingQuestions) {
-        this.handoffPendingQuestions = new Map();
-        let pending: ReturnType<typeof listPendingAsyncQuestions> = [];
-        try { pending = listPendingAsyncQuestions(); } catch (err) { log.warn('async question handoff list failed', { error: String(err) }); }
-        for (const { sessionId, minutes, questions } of pending) {
+      const awaiting = this.restoredQuestions.collectForHandoff(
+        listPendingAsyncQuestions,
+        (sessionId, currentNow) => {
           const session = this.state.sessions.get(sessionId);
-          const from = session?.running ? now : session?.lastActivityAt;
-          if (from === undefined || isOrcaWorkerForActivity(sessionId)) continue;
-          const until = Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000);
-          this.handoffPendingQuestions.set(sessionId, questions.map((card) => ({ ...card, until })));
-        }
-      }
-      for (const [sessionId, pendingCards] of this.handoffPendingQuestions) {
-        const cards = awaiting.get(sessionId) ?? [];
-        for (const card of pendingCards) if (!cards.some((item) => item.clientId === card.clientId)) cards.push(card);
-        awaiting.set(sessionId, cards);
-      }
-      writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries, [...awaiting].flatMap(([sessionId, cards]) => {
-        const live = cards.filter((card) => card.until > now);
-        return live.length && !this.archivedSessionIds.has(sessionId)
-          ? [{ sessionId, until: Math.max(...live.map((card) => card.until)), questions: live }] : [];
-      }));
+          return session?.running ? currentNow : session?.lastActivityAt;
+        },
+      );
+      writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries, awaiting);
       this.unreadHandoffWritten = true;
     } catch (err) {
       log.warn('completed unread handoff failed', { error: err instanceof Error ? err.message : String(err) });
     }
   }
 
-  private checkRestoredQuestions(sessionId: string, cards: AwaitingQuestionCard[], attempt = 0): void {
-    const seq = ++this.restoredQuestionCheckSeq;
-    this.restoredQuestionChecks.set(sessionId, seq);
-    void verifyRestoredAsyncQuestions(sessionId, cards).then((valid) => {
-      if (this.restoredQuestionChecks.get(sessionId) !== seq) return;
-      this.restoredQuestionChecks.delete(sessionId);
-      this.stopRestoredQuestionDbWait(sessionId);
-      if (!valid.length || this.archivedSessionIds.has(sessionId)) return;
-      this.restoredAwaitingQuestions.set(sessionId, { batch: randomUUID(), cards: valid });
-      this.restoredQuestionsChanged(sessionId);
-    }, (error) => {
-      if (this.restoredQuestionChecks.get(sessionId) !== seq) return;
-      log.warn('restored question check failed', { sessionId, attempt, error: String(error) });
-      this.stopRestoredQuestionDbWait(sessionId);
-      const stop = onCurrentDbClientInstalled(() => {
-        stop();
-        if (this.restoredQuestionDbWaits.get(sessionId) === stop) this.restoredQuestionDbWaits.delete(sessionId);
-        if (this.restoredQuestionChecks.get(sessionId) === seq) this.checkRestoredQuestions(sessionId, cards);
-      });
-      this.restoredQuestionDbWaits.set(sessionId, stop);
-      if (attempt >= 2) return;
-      setTimeout(() => {
-        if (this.restoredQuestionChecks.get(sessionId) === seq) this.checkRestoredQuestions(sessionId, cards, attempt + 1);
-      }, 2_000 * 4 ** attempt).unref?.();
-    });
-  }
-
-  private stopRestoredQuestionDbWait(sessionId: string): void {
-    this.restoredQuestionDbWaits.get(sessionId)?.();
-    this.restoredQuestionDbWaits.delete(sessionId);
-  }
-
-  private stopRestoredQuestionDbWaits(): void {
-    for (const stop of this.restoredQuestionDbWaits.values()) stop();
-    this.restoredQuestionDbWaits.clear();
-  }
-
   private restoredQuestionsChanged(sessionId: string): void {
-    this.scheduleRestoredAwaitingExpiry();
     this.notifyTaskOverview();
-    if (this.restoredAwaitingQuestions.has(sessionId)) this.scheduleRestoredValidationFlush();
+    if (this.restoredQuestions.hasSession(sessionId)) this.scheduleRestoredValidationFlush();
     this.publishSessionActivityRelay();
     for (const win of BrowserWindow.getAllWindows()) {
       if (isAppContentWindow(win) && !win.webContents.isDestroyed()) win.webContents.send(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL);
@@ -2066,129 +2003,57 @@ export class AgentIslandService {
   }
 
   forgetRestoredAwaitingQuestion(sessionId: string): void {
-    this.restoredQuestionChecks.delete(sessionId);
-    this.stopRestoredQuestionDbWait(sessionId);
-    this.restoredAwaitingInputs.delete(sessionId);
-    this.handoffPendingQuestions?.delete(sessionId);
-    if (!this.restoredAwaitingQuestions.delete(sessionId)) return;
-    const session = this.state.sessions.get(sessionId);
-    if (session?.phase === 'completed') session.completionNotification = 'silent';
-    this.replaySessionActivity(undefined, sessionId);
-    this.restoredQuestionsChanged(sessionId);
-  }
-
-  private forgetRestoredQuestion(sessionId: string, clientId: string): void {
-    const current = this.restoredAwaitingQuestions.get(sessionId);
-    if (!current?.cards.some((card) => card.clientId === clientId)) return;
-    const cards = current.cards.filter((card) => card.clientId !== clientId);
-    if (!cards.length) return this.forgetRestoredAwaitingQuestion(sessionId);
-    this.restoredAwaitingQuestions.set(sessionId, { ...current, cards });
-    this.restoredQuestionsChanged(sessionId);
-  }
-
-  private restoredFollowUpCard(sessionId: string, clientId: unknown): AwaitingQuestionCard | undefined {
-    const requestId = parseAskUserFollowUpClientId(clientId);
-    return requestId ? this.restoredAwaitingQuestions.get(sessionId)?.cards.find((card) => card.requestId === requestId) : undefined;
+    this.restoredQuestions.forgetSession(sessionId);
   }
 
   noteUserInput(sessionId: string, clientId: string): void {
-    if (!this.restoredAwaitingQuestions.has(sessionId) && !this.handoffPendingQuestions?.has(sessionId)) return;
-    const inputs = this.restoredAwaitingInputs.get(sessionId) ?? new Set<string>();
-    inputs.add(clientId);
-    this.restoredAwaitingInputs.set(sessionId, inputs);
+    this.restoredQuestions.noteUserInput(sessionId, clientId);
   }
 
   noteInputAccepted(sessionId: string, clientId: string): void {
-    const requestId = parseAskUserFollowUpClientId(clientId);
-    const claim = requestId ? this.restoredQuestionClaims.get(`${sessionId}\u0000${requestId}`) : undefined;
-    if (requestId) {
-      if (claim?.clientId === clientId) claim.committed = true;
-      this.restoredAwaitingInputs.get(sessionId)?.delete(clientId);
-      const card = this.restoredFollowUpCard(sessionId, clientId);
-      if (card) this.forgetRestoredQuestion(sessionId, card.clientId);
-      return;
-    }
-    if (this.restoredAwaitingInputs.get(sessionId)?.has(clientId)) this.forgetRestoredAwaitingQuestion(sessionId);
+    this.restoredQuestions.noteInputAccepted(sessionId, clientId);
   }
 
   noteAcceptedUserInput(sessionId: string): void {
-    this.forgetRestoredAwaitingQuestion(sessionId);
+    this.restoredQuestions.noteAcceptedUserInput(sessionId);
   }
 
   claimRestoredQuestionFollowUp(
     sessionId: string, clientId: string, isQueued: (clientId: string) => boolean, fromRestoredBar = false,
   ): void {
-    const requestId = parseAskUserFollowUpClientId(clientId);
-    if (!requestId) return;
-    const key = `${sessionId}\u0000${requestId}`;
-    const claimed = this.restoredQuestionClaims.get(key);
-    if (claimed?.clientId === clientId) return;
-    const card = this.restoredFollowUpCard(sessionId, clientId);
-    const answeredElsewhere = !!claimed && (claimed.committed || claimed.preparing || isQueued(claimed.clientId));
-    if ((fromRestoredBar && !card) || (card && answeredElsewhere)) {
-      throwIpcError('PRECONDITION_FAILED', RESTORED_QUESTION_ALREADY_ANSWERED);
-    }
-    if (card) this.restoredQuestionClaims.set(key, { clientId, preparing: true, committed: false });
+    this.restoredQuestions.claimFollowUp(sessionId, clientId, isQueued, fromRestoredBar);
   }
 
   settleRestoredQuestionFollowUp(sessionId: string, clientId: string, isQueued: (clientId: string) => boolean): void {
-    const key = `${sessionId}\u0000${parseAskUserFollowUpClientId(clientId)}`;
-    const claimed = this.restoredQuestionClaims.get(key);
-    if (claimed?.clientId !== clientId || claimed.committed) return;
-    if (isQueued(clientId)) claimed.preparing = false;
-    else this.restoredQuestionClaims.delete(key);
+    this.restoredQuestions.settleFollowUp(sessionId, clientId, isQueued);
   }
 
   releaseRestoredQuestionFollowUp(sessionId: string, clientId: string): void {
-    const requestId = parseAskUserFollowUpClientId(clientId);
-    const key = `${sessionId}\u0000${requestId}`;
-    const claimed = requestId ? this.restoredQuestionClaims.get(key) : undefined;
-    if (claimed?.clientId === clientId && !claimed.committed) this.restoredQuestionClaims.delete(key);
+    this.restoredQuestions.releaseFollowUp(sessionId, clientId);
   }
 
   async refreshRestoredQuestions(sessionId: string): Promise<void> {
-    const current = this.restoredAwaitingQuestions.get(sessionId);
-    if (!current) return;
-    const valid = await verifyRestoredAsyncQuestions(sessionId, current.cards);
-    const latest = this.restoredAwaitingQuestions.get(sessionId);
-    if (latest !== current || valid.length === current.cards.length) return;
-    if (!valid.length) return this.forgetRestoredAwaitingQuestion(sessionId);
-    this.restoredAwaitingQuestions.set(sessionId, { ...current, cards: valid });
-    this.restoredQuestionsChanged(sessionId);
+    await this.restoredQuestions.refresh(sessionId);
   }
 
-  listRestoredQuestions(sessionId: string): { batch: string; cards: AwaitingQuestionCard[] } | null {
-    const current = this.restoredAwaitingQuestions.get(sessionId);
-    const now = Date.now();
-    const cards = current?.cards.filter((card) => card.until > now) ?? [];
-    return current && cards.length && !this.archivedSessionIds.has(sessionId) ? { batch: current.batch, cards } : null;
+  listRestoredQuestions(sessionId: string): RestoredQuestionBatch | null {
+    return this.restoredQuestions.list(sessionId);
   }
 
   dismissRestoredQuestions(sessionId: string, batch: string): boolean {
-    if (this.restoredAwaitingQuestions.get(sessionId)?.batch !== batch) return false;
-    this.forgetRestoredAwaitingQuestion(sessionId);
-    return true;
+    return this.restoredQuestions.dismiss(sessionId, batch);
   }
 
   showsRestoredAwaiting(sessionId: string, phase: unknown, restored = this.restoredAwaitingSessionIds()): boolean {
-    return restored.has(sessionId) && phase !== 'running' && phase !== 'needs-interaction';
+    return this.restoredQuestions.showsRestoredAwaiting(sessionId, phase, restored);
   }
 
   private restoredAwaitingSessionIds(): Set<string> {
-    return new Set(this.restoredAwaitingQuestions.size ? this.restoredAwaitingQuestionTasks().map((task) => task.sessionId) : []);
+    return new Set(this.restoredQuestions.hasAny() ? this.restoredAwaitingQuestionTasks().map((task) => task.sessionId) : []);
   }
 
   private withRestoredAwaiting(list: readonly AgentIslandSessionActivity[]): AgentIslandSessionActivity[] {
-    const restored = this.restoredAwaitingSessionIds();
-    if (!restored.size) return [...list];
-    const listed = new Set(list.map((activity) => activity.sessionId));
-    const missing = [...restored].filter((sessionId) => !listed.has(sessionId))
-      .map((sessionId) => ({ sessionId, phase: 'needs-interaction', attention: true, compactDetail: '', isTurnRunning: false }) as AgentIslandSessionActivity);
-    return [...list.map((activity) => {
-      if (!this.showsRestoredAwaiting(activity.sessionId, activity.phase, restored)) return activity;
-      const { completionToken: _completionToken, ...rest } = activity;
-      return { ...rest, phase: 'needs-interaction' as const, attention: true, isTurnRunning: false, currentActionSummary: null };
-    }), ...missing];
+    return this.restoredQuestions.withRestoredAwaiting(list, this.restoredAwaitingSessionIds());
   }
 
   private buildRelaySessionActivities(
@@ -2225,7 +2090,7 @@ export class AgentIslandService {
       }
     }
     if (!missingFacts) {
-      for (const sessionId of this.restoredAwaitingQuestions.keys()) {
+      for (const sessionId of this.restoredQuestions.sessionIds()) {
         if (this.archivedSessionIds.has(sessionId)) continue;
         if (this.inboxFacts.get(sessionId) === undefined) {
           missingFacts = true;
@@ -2268,25 +2133,13 @@ export class AgentIslandService {
 
   private restoredAwaitingRows(now: number): AgentIslandSessionSnapshot[] {
     this.ensureManualUnreadHydrated();
-    return [...this.restoredAwaitingQuestions].flatMap(([sessionId, { cards }]) => {
-      const until = Math.max(...cards.map((card) => card.until));
-      return until <= now ? [] : [{ sessionId, phase: 'needs-interaction', attention: true, lastActivityAt: until,
-        title: this.metadataCache.get(sessionId)?.title ?? '' } as AgentIslandSessionSnapshot];
-    });
-  }
-
-  private scheduleRestoredAwaitingExpiry(): void {
-    clearTimeout(this.restoredAwaitingTimer);
-    const next = Math.min(...[...this.restoredAwaitingQuestions.values()].flatMap(({ cards }) => cards.map((card) => card.until)));
-    if (!Number.isFinite(next)) return;
-    this.restoredAwaitingTimer = setTimeout(() => {
-      const now = Date.now();
-      const expired = [...this.restoredAwaitingQuestions].flatMap(([sessionId, { cards }]) =>
-        cards.filter((card) => card.until <= now).map((card) => [sessionId, card.clientId] as const))[0];
-      if (expired) this.forgetRestoredQuestion(expired[0], expired[1]);
-      else this.scheduleRestoredAwaitingExpiry();
-    }, Math.min(Math.max(0, next - Date.now()), 2_147_483_647));
-    this.restoredAwaitingTimer.unref?.();
+    return this.restoredQuestions.listLiveEntries(now).map(({ sessionId, until }) => ({
+      sessionId,
+      phase: 'needs-interaction',
+      attention: true,
+      lastActivityAt: until,
+      title: this.metadataCache.get(sessionId)?.title ?? '',
+    }) as AgentIslandSessionSnapshot);
   }
 
   private dropHandedOffUnread(sessionId: string): void {
@@ -2461,7 +2314,7 @@ export class AgentIslandService {
     });
     const sidebarChanged = this.syncSidebarVisibilityState();
     if (!patched && !sidebarChanged) {
-      if (this.state.remoteUnreadTerminals.has(sessionId) || this.restoredAwaitingQuestions.has(sessionId)
+      if (this.state.remoteUnreadTerminals.has(sessionId) || this.restoredQuestions.hasSession(sessionId)
         || this.leadsWithRunningWorkers().has(sessionId)) this.notifyTaskOverview();
       if (this.restoredUnreadIds.has(sessionId)) this.scheduleRestoredValidationFlush();
       return;

@@ -46,6 +46,7 @@ import {
 
 import type { ImDefaultResolutionOptions } from '../im/shared/types.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
+import { emitRestoredQuestionOwnerInputAccepted } from '../agent-island/restoredQuestionEvents.js';
 import { isBelowReserveUnavailable, isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { resolveLenientRoute } from '../maker-host/model-route-guard.js';
@@ -2449,7 +2450,7 @@ export function createMakerHookSessionRunner(
             readImRuntimePorts().pendingHandoff.consume(session.id);
           }
           if (outcome.dispatched && ownerHookSource === 'feishu' && req.laneKind !== 'group' && !req.worktreeContinuation) {
-            try { getAgentIslandService()?.noteAcceptedUserInput(session.id); } catch (err) { log.warn(`restored question reminder update failed: ${String(err)}`); }
+            try { getAgentIslandService()?.noteAcceptedUserInput(session.id); emitRestoredQuestionOwnerInputAccepted(session.id); } catch (err) { log.warn(`restored question reminder update failed: ${String(err)}`); }
           }
           if (!outcome.dispatched) {
             if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);

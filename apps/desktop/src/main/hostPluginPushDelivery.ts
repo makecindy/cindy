@@ -5,6 +5,7 @@ import {
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import { AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL } from '../shared/agentIsland.js';
 import { HOOK_CONTROL_EVENT } from '../shared/hookControlIpc.js';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../shared/modelAccess.js';
 import { PLUGIN_ENGINES_PUSH } from '../shared/pluginEngines.js';
@@ -63,7 +64,8 @@ export function isHostActiveOwnerPush(channel: string): boolean {
     || channel === MARKET_REMOVAL_NOTICE_PUSH_CHANNEL
     || channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL
     || channel === 'maker:cross-agent:step'
-    || channel === 'worktree:changed';
+    || channel === 'worktree:changed'
+    || channel === AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL;
 }
 
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {

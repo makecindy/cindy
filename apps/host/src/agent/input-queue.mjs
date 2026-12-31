@@ -72,9 +72,9 @@ import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-sourc
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { requireQueueHoldReleaseClientId, requireQueueMoveAnchor } from '../../../desktop/src/main/maker-ipc/inputQueueEditCore.ts';
-import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
-import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isAutomaticInputOriginKind, normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
 import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
@@ -532,7 +532,8 @@ export function createInputQueue(deps) {
       if (states.get(id)?.removalHolds) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
     }
     function project(projection) {
-      const value = { ...projection, hostProjectionVersion: nextHostProjectionVersion() };
+      const restored = deps.restoredQuestions?.projection(projection.sessionId);
+      const value = { ...projection, ...(restored ?? {}), hostProjectionVersion: nextHostProjectionVersion() };
       const error = states.get(value.sessionId)?.persistenceError;
       if (!error) {
         if (!value.error) return value;
@@ -1863,6 +1864,8 @@ export function createInputQueue(deps) {
       accountSelectionReplay: (id, clientId) => coordinator.accountSelectionReplay(id, clientId),
       scheduledQuotaOrigin: (id, clientId) => coordinator.scheduledQuotaOrigin(id, clientId),
       projection: id => project(coordinator.getProjection(id)),
+      publishRestoredQuestions: id => { if (isCurrent()) publish(coordinator.getProjection(id)); },
+      pendingAsyncQuestionPersistId: (id, requestId) => executor.pendingAsyncQuestionPersistId(id, requestId),
       isExecutionPaused: id => coordinator.isExecutionPaused(id),
       isPausedForUncertainDelivery: id => coordinator.isPausedForUncertainDelivery(id),
       isActiveInputGuestScoped: id => Boolean(coordinator.getActiveInputClientId(id)) && !coordinator.isActiveInputAccountScoped(id),
@@ -2207,23 +2210,44 @@ export function createInputQueue(deps) {
           }
           if (handoff && handoff.revalidatesOnAccept !== true) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           if (ssh) queued.createOpts.remoteHostId = ssh.authority.remoteHostId;
-          const prepared = await prepareAttachments(id, queued, admission, undefined, handoff?.assertTaskPending);
-          if (schedulerContinuation) {
-            prepared.item.origin = schedulerContinuation.origin;
-            if (schedulerContinuation.inheritTargetPlanMode) {
-              prepared.item.createOpts.planMode = Boolean(stored.planModeEnabled);
-            }
-            markManualSchedulerContinuation(prepared.item);
-            schedulerContinuation.onQueuedPermissions?.(prepared.item.createOpts);
-            acceptedCallbacks.register(item.clientId, () => schedulerContinuation.onAccepted({
-              permissionMode: prepared.item.createOpts.permissionMode,
-              planMode: prepared.item.createOpts.planMode,
-            }), schedulerContinuation.onAcceptedRollback);
-          }
+          const isOwnerUserInput = ordinaryInput
+            && !schedulerContinuation
+            && !claimsRemoteAssignment
+            && !isAutomaticInputOriginKind(item?.origin?.kind)
+            && !item?.channelGuestInput
+            && !item?.silent
+            && !getDeviceLinkInvokeContext()?.sharedTask;
+          let claimedFollowUp = false;
           let accepted = false;
           let writeStarted = false;
           let releaseFirstGroupInput;
+          let prepared;
           try {
+            if (isOwnerUserInput && deps.restoredQuestions) {
+              deps.restoredQuestions.claimFollowUp(
+                id,
+                queued.clientId,
+                other => coordinator.hasKnownClientId(id, other),
+                userInputOptions?.restoredQuestion === true,
+              );
+              claimedFollowUp = true;
+              if (!isSyntheticTriggerText(queued.text) && !isRemoteExecBackgroundWakeupClientId(queued.clientId)) {
+                deps.restoredQuestions.noteUserInput(id, queued.clientId);
+              }
+            }
+            prepared = await prepareAttachments(id, queued, admission, undefined, handoff?.assertTaskPending);
+            if (schedulerContinuation) {
+              prepared.item.origin = schedulerContinuation.origin;
+              if (schedulerContinuation.inheritTargetPlanMode) {
+                prepared.item.createOpts.planMode = Boolean(stored.planModeEnabled);
+              }
+              markManualSchedulerContinuation(prepared.item);
+              schedulerContinuation.onQueuedPermissions?.(prepared.item.createOpts);
+              acceptedCallbacks.register(item.clientId, () => schedulerContinuation.onAccepted({
+                permissionMode: prepared.item.createOpts.permissionMode,
+                planMode: prepared.item.createOpts.planMode,
+              }), schedulerContinuation.onAcceptedRollback);
+            }
             if (handoff) await handoff.taskActionDeliveryGuard();
             if (assertCompanionInput) checkCompanion(await deps.readSession(id, readOptions));
             check();
@@ -2363,13 +2387,19 @@ export function createInputQueue(deps) {
             }
             return projection;
           } catch (error) {
+            if (claimedFollowUp && !accepted && !coordinator.hasKnownClientId(id, queued.clientId)) {
+              deps.restoredQuestions?.releaseFollowUp(id, queued.clientId);
+            }
             if (remoteAssignment && writeStarted)
               throw new Error('[DELIVERY_UNKNOWN] Worker assignment was not confirmed. Check this input before retrying.');
             throw error;
           } finally {
+            if (claimedFollowUp) {
+              deps.restoredQuestions?.settleFollowUp(id, queued.clientId, other => coordinator.hasKnownClientId(id, other));
+            }
             if (!accepted) releaseFirstGroupInput?.();
             if (!accepted && schedulerContinuation) acceptedCallbacks.discard(item.clientId);
-            if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
+            if (!accepted && prepared?.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
           }
         };
         try {
@@ -2617,11 +2647,32 @@ export function createInputQueue(deps) {
             assertSteerReady();
             if (row.origin?.kind === 'orca') steerOptions.beforeMutation = () => coordinatorDeps.assertQueuedOrcaAuthority(id, row);
           }
-          const prepared = steersStoredRow ? { item: composed, ownerId: null } : await prepareAttachments(id, composed, admission);
+          const isOwnerSteerInput = !control
+            && !steersStoredRow
+            && !isAutomaticInputOriginKind(item?.origin?.kind)
+            && !item?.sharedTask
+            && !item?.channelGuestInput
+            && !item?.silent
+            && !getDeviceLinkInvokeContext()?.sharedTask;
+          let claimedFollowUp = false;
+          let prepared = null;
           let ownerActivated = false;
           let previous = null;
           let accepted = false;
           try {
+            if (isOwnerSteerInput && deps.restoredQuestions) {
+              deps.restoredQuestions.claimFollowUp(
+                id,
+                composed.clientId,
+                other => coordinator.hasKnownClientId(id, other),
+                options?.restoredQuestion === true,
+              );
+              claimedFollowUp = true;
+              if (!isSyntheticTriggerText(composed.text) && !isRemoteExecBackgroundWakeupClientId(composed.clientId)) {
+                deps.restoredQuestions.noteUserInput(id, composed.clientId);
+              }
+            }
+            prepared = steersStoredRow ? { item: composed, ownerId: null } : await prepareAttachments(id, composed, admission);
             assertSteerReady();
             if (control?.taskActionDeliveryGuard) bindTaskActionInput(id, prepared.item, control.taskActionDeliveryGuard);
             const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, row ?? prepared.item);
@@ -2652,8 +2703,16 @@ export function createInputQueue(deps) {
               commitAutoTitle?.();
             }
             return accepted;
+          } catch (error) {
+            if (claimedFollowUp && !accepted && !coordinator.hasKnownClientId(id, composed.clientId)) {
+              deps.restoredQuestions?.releaseFollowUp(id, composed.clientId);
+            }
+            throw error;
           } finally {
-            if (!accepted && prepared.ownerId) {
+            if (claimedFollowUp) {
+              deps.restoredQuestions?.settleFollowUp(id, composed.clientId, other => coordinator.hasKnownClientId(id, other));
+            }
+            if (!accepted && prepared?.ownerId) {
               if (ownerActivated) attachmentOwnership.restoreCurrentOwner(id, item.clientId, previous);
               await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
             }

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "agent-island:completion-action",
+  "row": "| `agent-island:completion-action` | invoke | contract | — | 0 | `agent-island/service.ts` |",
+  "retiredDebt": false
+}

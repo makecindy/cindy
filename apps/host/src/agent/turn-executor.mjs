@@ -1950,6 +1950,7 @@ export function createTurnExecutor(deps) {
     sessionDbAgentKind: id => histories.get(id)?.getSessionDbAgentKind(id) ?? null,
     liveHistory: id => histories.get(id)?.getSessionThinkingSnapshots(id) ?? [],
     liveTextSnapshot: id => histories.get(id)?.getSessionTextSnapshot(id) ?? null,
+    pendingAsyncQuestionPersistId: (id, requestId) => histories.get(id)?.pendingAsyncQuestionPersistId(id, requestId),
     drainRecoveriesForShutdown: () => recovery?.drainForShutdown(),
     noteRecoveryRebuilt: id => recovery?.noteRebuilt(id),
     replay,
