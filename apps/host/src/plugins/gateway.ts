@@ -527,34 +527,52 @@ export function createHostPluginGateway(options: GatewayOptions) {
       },
       refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
-      writeCustomMcpToken: (id: string, token: string) => {
+      writeCustomMcpToken: (id: string, token: string): (() => void) | null => {
         if (!options.credentials.write) {
           logCustomMcpTokenFailure('write', 'store', 'unavailable');
-          return false;
+          return null;
         }
         try {
           runtime.assertCurrent();
           options.assertWritable?.();
-          options.credentials.write(customMcpTokenKey(id), token.trim(), () => runtime.assertCurrent());
-          return true;
+          const key = customMcpTokenKey(id);
+          const previous = options.credentials.read(key);
+          options.credentials.write(key, token.trim(), () => runtime.assertCurrent());
+          return () => {
+            try {
+              if (previous === null) options.credentials.remove?.(key);
+              else options.credentials.write?.(key, previous);
+            } catch {
+              logCustomMcpTokenFailure('write', 'rollback', 'rollback_failed');
+            }
+          };
         } catch {
           logCustomMcpTokenFailure('write', 'store', 'write_failed');
-          return false;
+          return null;
         }
       },
-      removeCustomMcpToken: (id: string) => {
+      removeCustomMcpToken: (id: string): (() => void) | null => {
         if (!options.credentials.remove) {
           logCustomMcpTokenFailure('remove', 'store', 'unavailable');
-          return false;
+          return null;
         }
         try {
           runtime.assertCurrent();
           options.assertWritable?.();
-          options.credentials.remove(customMcpTokenKey(id), () => runtime.assertCurrent());
-          return true;
+          const key = customMcpTokenKey(id);
+          const previous = options.credentials.read(key);
+          options.credentials.remove(key, () => runtime.assertCurrent());
+          return () => {
+            if (previous === null) return;
+            try {
+              options.credentials.write?.(key, previous);
+            } catch {
+              logCustomMcpTokenFailure('remove', 'rollback', 'rollback_failed');
+            }
+          };
         } catch {
           logCustomMcpTokenFailure('remove', 'store', 'remove_failed');
-          return false;
+          return null;
         }
       },
       oauthState: (config: CustomMcpConfig) => customOAuth.oauthState(config),

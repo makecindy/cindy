@@ -55,8 +55,8 @@ export interface HostCustomMcpIpcPort {
   ): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
-  writeCustomMcpToken?(id: string, token: string): boolean;
-  removeCustomMcpToken?(id: string): boolean;
+  writeCustomMcpToken?(id: string, token: string): (() => void) | null;
+  removeCustomMcpToken?(id: string): (() => void) | null;
   authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
@@ -679,20 +679,27 @@ export function makerMcpIpcBindings(
       throwIpcError('INVALID_PARAMS', 'MCP token cannot be set for local stdio configuration');
     }
     const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
-    const updated = await customMcp.updateCustomMcpServer(config.id, config, () => {
-      if (!changesToken) return;
-      if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
-      const token = tokenUpdate?.token?.trim();
-      if (token) {
-        if (!customMcp.writeCustomMcpToken?.(config.id, token)) {
-          throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
+    const tokenState: { rollback: (() => void) | null } = { rollback: null };
+    let updated: Awaited<ReturnType<typeof customMcp.updateCustomMcpServer>>;
+    try {
+      updated = await customMcp.updateCustomMcpServer(config.id, config, () => {
+        if (!changesToken) return;
+        if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
+        const token = tokenUpdate?.token?.trim();
+        if (token) {
+          const rollback = customMcp.writeCustomMcpToken?.(config.id, token) ?? null;
+          if (!rollback) throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
+          tokenState.rollback = rollback;
+        } else if (tokenUpdate?.clearToken) {
+          const rollback = customMcp.removeCustomMcpToken?.(config.id) ?? null;
+          if (!rollback) throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
+          tokenState.rollback = rollback;
         }
-      } else if (tokenUpdate?.clearToken) {
-        if (!customMcp.removeCustomMcpToken?.(config.id)) {
-          throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
-        }
-      }
-    });
+      });
+    } catch (error) {
+      tokenState.rollback?.();
+      throw error;
+    }
     if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
     let forgetError: unknown;
     try {

@@ -616,8 +616,8 @@ describe('MCP token update ownership', () => {
     mountDb();
     const order: string[] = [];
     const mutation = {
-      write: vi.fn((token: string) => { order.push(`write:${token}`); return true; }),
-      remove: vi.fn(() => { order.push('remove'); return true; }),
+      write: vi.fn((token: string) => { order.push(`write:${token}`); return () => {}; }),
+      remove: vi.fn(() => { order.push('remove'); return () => {}; }),
     };
     const deps = makeDeps({
       captureMcpTokenMutation: vi.fn(() => mutation),
@@ -653,7 +653,7 @@ describe('MCP token update ownership', () => {
 
   it('requires a trusted renderer for token updates and forbids tokens on stdio rows', async () => {
     mountDb();
-    const mutation = { write: vi.fn(() => true), remove: vi.fn(() => true) };
+    const mutation = { write: vi.fn(() => () => {}), remove: vi.fn(() => () => {}) };
     const deps = makeDeps({ captureMcpTokenMutation: vi.fn(() => mutation) });
     const harness = new IpcHarness();
     registerMcpHandlers(harness, deps);
@@ -676,7 +676,7 @@ describe('MCP token update ownership', () => {
   it('aborts the configuration update when the token mutation fails', async () => {
     mountDb();
     const deps = makeDeps({
-      captureMcpTokenMutation: vi.fn(() => ({ write: () => false, remove: () => false })),
+      captureMcpTokenMutation: vi.fn(() => ({ write: () => null, remove: () => null })),
       refreshProviders: vi.fn(async () => {}),
     });
     const harness = new IpcHarness();
@@ -687,6 +687,24 @@ describe('MCP token update ownership', () => {
       { ...validConfig, name: 'Changed' }, { clearToken: true })).rejects.toThrow(/PRECONDITION_FAILED/);
     expect(deps.refreshProviders).not.toHaveBeenCalled();
     expect((await listCustomMcpServers())[0]?.name).toBe('My Tools');
+  });
+
+  it('restores the previous token when the database write fails after token mutation', async () => {
+    mountDb();
+    const rollback = vi.fn();
+    const deps = makeDeps({
+      captureMcpTokenMutation: vi.fn(() => ({ write: () => rollback, remove: () => rollback })),
+      refreshProviders: vi.fn(async () => {}),
+    });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    vi.mocked(deps.refreshProviders).mockClear();
+    raw!.exec("CREATE TRIGGER reject_mcp_update BEFORE UPDATE ON custom_mcp_servers BEGIN SELECT RAISE(ABORT, 'update rejected'); END;");
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { clearToken: true })).rejects.toThrow('update rejected');
+    expect(rollback).toHaveBeenCalledOnce();
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
   });
 });
 

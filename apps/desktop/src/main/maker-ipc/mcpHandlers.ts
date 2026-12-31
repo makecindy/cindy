@@ -38,7 +38,7 @@ export interface McpHandlerDeps {
   invalidateCodex?(): Promise<void>;
   getReservedMcpIds?(): string[];
   storeMcpToken?(mcpId: string, token: string): boolean;
-  captureMcpTokenMutation?(mcpId: string): { write(token: string): boolean; remove(): boolean } | null;
+  captureMcpTokenMutation?(mcpId: string): { write(token: string): (() => void) | null; remove(): (() => void) | null } | null;
 }
 
 const tokenUpdateSchema = z.object({
@@ -232,15 +232,26 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     if (changesToken && !tokenMutation) {
       throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
     }
-    const updated = await updateCustomMcpServer(config.id, config, undefined, () => {
-      if (!tokenMutation) return;
-      const token = tokenUpdate?.token?.trim();
-      if (token) {
-        if (!tokenMutation.write(token)) throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
-      } else if (tokenUpdate?.clearToken) {
-        if (!tokenMutation.remove()) throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
-      }
-    });
+    const tokenState: { rollback: (() => void) | null } = { rollback: null };
+    let updated: Awaited<ReturnType<typeof updateCustomMcpServer>>;
+    try {
+      updated = await updateCustomMcpServer(config.id, config, undefined, () => {
+        if (!tokenMutation) return;
+        const token = tokenUpdate?.token?.trim();
+        if (token) {
+          const rollback = tokenMutation.write(token);
+          if (!rollback) throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
+          tokenState.rollback = rollback;
+        } else if (tokenUpdate?.clearToken) {
+          const rollback = tokenMutation.remove();
+          if (!rollback) throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
+          tokenState.rollback = rollback;
+        }
+      });
+    } catch (error) {
+      tokenState.rollback?.();
+      throw error;
+    }
     if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
     deps.forgetMcpOAuth?.(config.id, updated);
     await afterChange();

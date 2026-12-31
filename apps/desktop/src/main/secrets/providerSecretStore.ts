@@ -657,9 +657,49 @@ export function storeCustomMcpToken(mcpId: string, value: string): boolean {
   return writeScopedCustomMcpToken(scopedKey, value);
 }
 
+function readScopedCustomMcpToken(scopedKey: string): string | null {
+  const filepath = path.join(secretDir(), `${scopedKey}.enc`);
+  try {
+    return fs.readFileSync(filepath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function restoreScopedCustomMcpToken(scopedKey: string, ciphertext: string | null): void {
+  const directory = secretDir();
+  const target = path.join(directory, `${scopedKey}.enc`);
+  oauthAccountsManifestCache.delete(target);
+  if (ciphertext === null) {
+    try {
+      fs.unlinkSync(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    return;
+  }
+  fs.mkdirSync(directory, { recursive: true });
+  const temporary = `${target}.${randomBytes(16).toString('hex')}.tmp`;
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, ciphertext, 'utf-8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temporary, target);
+  } finally {
+    try {
+      fs.unlinkSync(temporary);
+    } catch {
+    }
+  }
+}
+
 export interface CustomMcpTokenMutation {
-  write(token: string): boolean;
-  remove(): boolean;
+  write(token: string): (() => void) | null;
+  remove(): (() => void) | null;
 }
 
 export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMutation | null {
@@ -671,29 +711,52 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
     !isAppSessionBoundaryPending()
     && getActiveAppSession().dataOwnerId === ownerId
     && resolveOwnerScopedSecretStorageKey(logicalKey) === scopedKey;
+  const rollback = (previous: string | null, operation: 'write' | 'remove') => () => {
+    try {
+      restoreScopedCustomMcpToken(scopedKey, previous);
+    } catch {
+      logCustomMcpTokenMutationFailure(operation, 'rollback', 'rollback_failed');
+    }
+  };
   return {
-    write(token: string): boolean {
+    write(token: string): (() => void) | null {
       if (!current()) {
         logCustomMcpTokenMutationFailure('write', 'owner', 'owner_changed');
-        return false;
+        return null;
       }
-      return writeScopedCustomMcpToken(scopedKey, token.trim());
+      let previous: string | null;
+      try {
+        previous = readScopedCustomMcpToken(scopedKey);
+      } catch {
+        logCustomMcpTokenMutationFailure('write', 'snapshot', 'read_failed');
+        return null;
+      }
+      if (!writeScopedCustomMcpToken(scopedKey, token.trim())) return null;
+      return rollback(previous, 'write');
     },
-    remove(): boolean {
+    remove(): (() => void) | null {
       if (!current()) {
         logCustomMcpTokenMutationFailure('remove', 'owner', 'owner_changed');
-        return false;
+        return null;
+      }
+      let previous: string | null;
+      try {
+        previous = readScopedCustomMcpToken(scopedKey);
+      } catch {
+        logCustomMcpTokenMutationFailure('remove', 'snapshot', 'read_failed');
+        return null;
       }
       const filepath = path.join(secretDir(), `${scopedKey}.enc`);
       oauthAccountsManifestCache.delete(filepath);
       try {
         fs.unlinkSync(filepath);
-        return true;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-        logCustomMcpTokenMutationFailure('remove', 'unlink', 'remove_failed');
-        return false;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          logCustomMcpTokenMutationFailure('remove', 'unlink', 'remove_failed');
+          return null;
+        }
       }
+      return rollback(previous, 'remove');
     },
   };
 }
