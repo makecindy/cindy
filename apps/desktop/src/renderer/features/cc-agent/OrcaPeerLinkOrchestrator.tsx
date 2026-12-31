@@ -204,6 +204,27 @@ function sameDurableTeamScope(
   );
 }
 
+type WireHoverTargetKind = 'connectable' | 'linked' | 'pending_add' | 'remote' | 'self' | 'lead' | null;
+
+type SaveConfirmOpenerKey = 'save' | 'conflict_override' | 'back' | 'cancel' | null;
+
+type DraftFocusIntent =
+  | { kind: 'restore_pending_remove'; peerSessionId: string; prevIndex: number }
+  | { kind: 'cancel_pending_add'; prevIndex: number }
+  | { kind: 'undo_emptied' };
+
+const NON_BREAKING_COUNT_RE = /(\d+\s*(?:条|條|件|건|个|個|处|處|人)|\b\d+\s+[A-Za-z]+)/g;
+
+function renderNonBreakingCounts(text: string): ReactNode {
+  const parts = text.split(NON_BREAKING_COUNT_RE);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) => (
+    idx % 2 === 1
+      ? <span key={idx} className="whitespace-nowrap">{part}</span>
+      : part
+  ));
+}
+
 export function OrcaPeerLinkOrchestrator({
   teamId,
   leadSessionId,
@@ -251,7 +272,7 @@ export function OrcaPeerLinkOrchestrator({
   const [armedSessionId, setArmedSessionId] = useState<string | null>(null);
   const [pointerClient, setPointerClient] = useState<{ x: number; y: number } | null>(null);
   const [hoverTargetSessionId, setHoverTargetSessionId] = useState<string | null>(null);
-  const [hoverTargetKind, setHoverTargetKind] = useState<'connectable' | 'linked' | 'remote' | 'self' | 'lead' | null>(null);
+  const [hoverTargetKind, setHoverTargetKind] = useState<WireHoverTargetKind>(null);
   const [hoveredWirePairKey, setHoveredWirePairKey] = useState<string | null>(null);
   const [ambiguousWireHovered, setAmbiguousWireHovered] = useState(false);
   const [wires, setWires] = useState<MeasuredWire[]>([]);
@@ -264,10 +285,20 @@ export function OrcaPeerLinkOrchestrator({
   const wiresSvgRef = useRef<SVGSVGElement | null>(null);
   const cardRefs = useRef(new Map<string, HTMLButtonElement>());
   const portRefs = useRef(new Map<string, HTMLButtonElement>());
+  const disconnectChipRefs = useRef(new Map<string, HTMLButtonElement>());
+  const restoreChipRefs = useRef(new Map<string, HTMLButtonElement>());
+  const cancelAddChipRefs = useRef(new Map<string, HTMLButtonElement>());
+  const footerChipsContainerRef = useRef<HTMLDivElement | null>(null);
+  const undoButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const saveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const backButtonRef = useRef<HTMLButtonElement | null>(null);
+  const conflictOverrideButtonRef = useRef<HTMLButtonElement | null>(null);
+  const draftFocusIntentRef = useRef<DraftFocusIntent | null>(null);
   const dragStateRef = useRef<{ startX: number; startY: number; moved: boolean } | null>(null);
   const lastWirePointerRef = useRef<{ x: number; y: number } | null>(null);
   const disconnectOpenerRef = useRef<{ element: HTMLElement | null; chipIndex: number; peerSessionId: string } | null>(null);
-  const saveConfirmOpenerRef = useRef<{ element: HTMLElement | null; testId: string | null } | null>(null);
+  const saveConfirmOpenerRef = useRef<{ element: HTMLElement | null; key: SaveConfirmOpenerKey } | null>(null);
   const leaveGuardOpenerRef = useRef<HTMLElement | null>(null);
   const reloadConfirmOpenerRef = useRef<HTMLElement | null>(null);
   const suppressNextPortClickSessionRef = useRef<string | null>(null);
@@ -1238,33 +1269,47 @@ export function OrcaPeerLinkOrchestrator({
     [measureViewportCardsAndBoard],
   );
 
+  const classifyWireTarget = useCallback(
+    (sourceSessionId: string, targetSessionId: string): WireHoverTargetKind => {
+      if (targetSessionId === sourceSessionId) {
+        return 'self';
+      }
+      const targetMember = memberBySessionId.get(targetSessionId);
+      if (!targetMember || !targetMember.connectable) {
+        return 'remote';
+      }
+      const visualState = getPairVisualState(draftRef.current, sourceSessionId, targetSessionId);
+      if (visualState === 'saved') {
+        return 'linked';
+      }
+      if (visualState === 'pending_add') {
+        return 'pending_add';
+      }
+      return 'connectable';
+    },
+    [memberBySessionId],
+  );
+
   const inspectPointTarget = useCallback(
     (clientX: number, clientY: number, sourceSessionId: string) => {
       if (typeof document.elementFromPoint !== 'function') {
-        return { sessionId: null, kind: null as typeof hoverTargetKind };
+        return { sessionId: null, kind: null as WireHoverTargetKind };
       }
       const el = document.elementFromPoint(clientX, clientY);
-      if (!el) return { sessionId: null, kind: null as typeof hoverTargetKind };
+      if (!el) return { sessionId: null, kind: null as WireHoverTargetKind };
       if (el.closest('[data-peer-lead="true"]')) {
         return { sessionId: null, kind: 'lead' as const };
       }
       const card = el.closest<HTMLElement>('[data-peer-session-id]');
-      if (!card) return { sessionId: null, kind: null as typeof hoverTargetKind };
+      if (!card) return { sessionId: null, kind: null as WireHoverTargetKind };
       const targetSessionId = card.dataset.peerSessionId ?? null;
-      if (!targetSessionId) return { sessionId: null, kind: null as typeof hoverTargetKind };
-      if (targetSessionId === sourceSessionId) {
-        return { sessionId: targetSessionId, kind: 'self' as const };
-      }
-      const targetMember = memberBySessionId.get(targetSessionId);
-      if (!targetMember || !targetMember.connectable) {
-        return { sessionId: targetSessionId, kind: 'remote' as const };
-      }
-      if (isPairActiveInDraft(draftRef.current, sourceSessionId, targetSessionId)) {
-        return { sessionId: targetSessionId, kind: 'linked' as const };
-      }
-      return { sessionId: targetSessionId, kind: 'connectable' as const };
+      if (!targetSessionId) return { sessionId: null, kind: null as WireHoverTargetKind };
+      return {
+        sessionId: targetSessionId,
+        kind: classifyWireTarget(sourceSessionId, targetSessionId),
+      };
     },
-    [memberBySessionId],
+    [classifyWireTarget],
   );
 
   const syncArmedPointerVisuals = useCallback(
@@ -1356,14 +1401,16 @@ export function OrcaPeerLinkOrchestrator({
         suppressCardClickUntilRef.current = performance.now() + 260;
         suppressNextPortClickSessionRef.current = null;
         const hit = inspectPointTarget(event.clientX, event.clientY, armedSessionId);
-        if (hit.kind === 'connectable' && hit.sessionId) {
+        if (
+          hit.sessionId
+          && (
+            hit.kind === 'connectable'
+            || hit.kind === 'linked'
+            || hit.kind === 'pending_add'
+            || hit.kind === 'remote'
+          )
+        ) {
           completeWireToTarget(armedSessionId, hit.sessionId);
-        } else if (hit.kind === 'linked') {
-          toast.info(t('orca.peerLink.alreadyConnectedToast'));
-          cancelWire();
-        } else if (hit.kind === 'remote') {
-          toast.error(t('orca.peerLink.remoteUnconnectableToast'));
-          cancelWire();
         } else {
           cancelWire();
         }
@@ -1704,9 +1751,76 @@ export function OrcaPeerLinkOrchestrator({
     };
   }, []);
 
+  const getOrderedEnabledFooterChips = useCallback((): HTMLButtonElement[] => {
+    const ordered: HTMLButtonElement[] = [];
+    for (const peerId of activeMemberRelations.savedPeers) {
+      const btn = disconnectChipRefs.current.get(peerId);
+      if (btn?.isConnected && !btn.disabled) ordered.push(btn);
+    }
+    for (const peerId of activeMemberRelations.pendingRemovePeers) {
+      const btn = restoreChipRefs.current.get(peerId);
+      if (btn?.isConnected && !btn.disabled) ordered.push(btn);
+    }
+    for (const peerId of activeMemberRelations.pendingAddPeers) {
+      const btn = cancelAddChipRefs.current.get(peerId);
+      if (btn?.isConnected && !btn.disabled) ordered.push(btn);
+    }
+    return ordered;
+  }, [activeMemberRelations]);
+
+  useEffect(() => {
+    const intent = draftFocusIntentRef.current;
+    if (!intent) return;
+    draftFocusIntentRef.current = null;
+    if (intent.kind === 'undo_emptied') {
+      if (draft.undoStack.length > 0 && undoButtonRef.current?.isConnected && !undoButtonRef.current.disabled) {
+        return;
+      }
+      const activeCard = activeSessionId ? cardRefs.current.get(activeSessionId) : null;
+      if (activeCard?.isConnected && !activeCard.disabled) {
+        activeCard.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (intent.kind === 'restore_pending_remove') {
+      const sameMemberChip = disconnectChipRefs.current.get(intent.peerSessionId);
+      if (sameMemberChip?.isConnected && !sameMemberChip.disabled) {
+        sameMemberChip.focus({ preventScroll: true });
+        return;
+      }
+      const chips = getOrderedEnabledFooterChips();
+      const nearest = chips.length > 0
+        ? chips[Math.max(0, Math.min(intent.prevIndex, chips.length - 1))]
+        : null;
+      const fallback = nearest ?? (activeSessionId ? cardRefs.current.get(activeSessionId) : null);
+      if (fallback?.isConnected && !fallback.disabled) {
+        fallback.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const chips = getOrderedEnabledFooterChips();
+    const nearest = chips.length > 0
+      ? chips[Math.max(0, Math.min(intent.prevIndex, chips.length - 1))]
+      : null;
+    const fallback = nearest ?? (activeSessionId ? cardRefs.current.get(activeSessionId) : null);
+    if (fallback?.isConnected && !fallback.disabled) {
+      fallback.focus({ preventScroll: true });
+    }
+  }, [activeSessionId, draft, disabledExternally, saving, getOrderedEnabledFooterChips]);
+
   const handleCancelPendingAdd = (peerSessionId: string) => {
     if (!activeSessionId || armedSessionId || disabledExternally || saving) return;
     if (getPairVisualState(draftRef.current, activeSessionId, peerSessionId) !== 'pending_add') return;
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLElement && footerChipsContainerRef.current?.contains(activeEl)) {
+      const chips = getOrderedEnabledFooterChips();
+      const btn = cancelAddChipRefs.current.get(peerSessionId);
+      const prevIndex = btn ? chips.indexOf(btn) : chips.length - 1;
+      draftFocusIntentRef.current = {
+        kind: 'cancel_pending_add',
+        prevIndex: prevIndex >= 0 ? prevIndex : Math.max(0, chips.length - 1),
+      };
+    }
     const nextDraft = applyPeerLinkChangeToDraft(draftRef.current, activeSessionId, peerSessionId, 'disconnect').draft;
     reconcileDraftConflictsAfterLocalEdit(nextDraft);
     setSaveError(null);
@@ -1715,6 +1829,17 @@ export function OrcaPeerLinkOrchestrator({
   const handleRestorePendingRemove = (peerSessionId: string) => {
     if (!activeSessionId || armedSessionId || disabledExternally || saving) return;
     if (getPairVisualState(draftRef.current, activeSessionId, peerSessionId) !== 'pending_remove') return;
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLElement && footerChipsContainerRef.current?.contains(activeEl)) {
+      const chips = getOrderedEnabledFooterChips();
+      const btn = restoreChipRefs.current.get(peerSessionId);
+      const prevIndex = btn ? chips.indexOf(btn) : 0;
+      draftFocusIntentRef.current = {
+        kind: 'restore_pending_remove',
+        peerSessionId,
+        prevIndex: prevIndex >= 0 ? prevIndex : 0,
+      };
+    }
     const nextDraft = applyPeerLinkChangeToDraft(draftRef.current, activeSessionId, peerSessionId, 'connect').draft;
     reconcileDraftConflictsAfterLocalEdit(nextDraft);
     setSaveError(null);
@@ -1910,9 +2035,19 @@ export function OrcaPeerLinkOrchestrator({
     if (disabledExternallyRef.current || savingRef.current) return;
     const openerEl =
       triggerElement ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    const openerKey: SaveConfirmOpenerKey =
+      allowOverrideConflicts || openerEl === conflictOverrideButtonRef.current
+        ? 'conflict_override'
+        : openerEl === saveButtonRef.current
+          ? 'save'
+          : openerEl === cancelButtonRef.current
+            ? 'cancel'
+            : openerEl === backButtonRef.current
+              ? 'back'
+              : null;
     saveConfirmOpenerRef.current = {
       element: openerEl,
-      testId: openerEl?.getAttribute('data-testid') ?? null,
+      key: openerKey,
     };
     if (armedSessionId) cancelWire();
     const currentDelta = computePeerLinkDeltaChanges(draftRef.current);
@@ -2632,6 +2767,9 @@ export function OrcaPeerLinkOrchestrator({
         to: memberDisplay(hoverTargetSessionId),
       });
     }
+    if (hoverTargetKind === 'pending_add') {
+      return t('orca.peerLink.wireHintAlreadyPendingAdd');
+    }
     if (hoverTargetKind === 'linked') {
       return t('orca.peerLink.wireHintAlreadyLinked');
     }
@@ -2733,72 +2871,80 @@ export function OrcaPeerLinkOrchestrator({
     if (opener?.element?.isConnected && !opener.element.hasAttribute('disabled')) {
       return opener.element;
     }
-    const shell = shellRef.current;
-    if (shell) {
-      if (opener?.peerSessionId) {
-        const samePeerChip = shell.querySelector<HTMLButtonElement>(
-          `[data-testid="peer-link-chip-disconnect-${opener.peerSessionId}"]`,
-        );
-        if (samePeerChip?.isConnected && !samePeerChip.disabled) {
-          return samePeerChip;
-        }
+    if (opener?.peerSessionId) {
+      const samePeerChip = disconnectChipRefs.current.get(opener.peerSessionId);
+      if (samePeerChip?.isConnected && !samePeerChip.disabled) {
+        return samePeerChip;
       }
-      const chips = Array.from(
-        shell.querySelectorAll<HTMLButtonElement>('[data-testid^="peer-link-chip-disconnect-"]'),
-      ).filter((chip) => !chip.disabled);
-      if (chips.length > 0) {
-        const idx = opener ? Math.min(opener.chipIndex, chips.length - 1) : 0;
-        return chips[Math.max(0, idx)] ?? null;
+    }
+    const disconnectChips = activeMemberRelations.savedPeers
+      .map((peerId) => disconnectChipRefs.current.get(peerId))
+      .filter((chip): chip is HTMLButtonElement => Boolean(chip?.isConnected && !chip.disabled));
+    if (disconnectChips.length > 0) {
+      const idx = opener ? Math.min(opener.chipIndex, disconnectChips.length - 1) : 0;
+      return disconnectChips[Math.max(0, idx)] ?? null;
+    }
+    if (opener?.peerSessionId) {
+      const restoreChip = restoreChipRefs.current.get(opener.peerSessionId);
+      if (restoreChip?.isConnected && !restoreChip.disabled) {
+        return restoreChip;
       }
-      if (opener?.peerSessionId) {
-        const restoreChip = shell.querySelector<HTMLButtonElement>(
-          `[data-testid="peer-link-chip-restore-${opener.peerSessionId}"]`,
-        );
-        if (restoreChip?.isConnected && !restoreChip.disabled) {
-          return restoreChip;
-        }
-      }
-      const saveBtn = shell.querySelector<HTMLButtonElement>('[data-testid="peer-link-save"]');
-      if (saveBtn?.isConnected && !saveBtn.disabled) {
-        return saveBtn;
-      }
+    }
+    const anyFooterChip = getOrderedEnabledFooterChips()[0];
+    if (anyFooterChip) {
+      return anyFooterChip;
     }
     if (activeSessionId) {
       const activeCard = cardRefs.current.get(activeSessionId);
-      if (activeCard?.isConnected) return activeCard;
+      if (activeCard?.isConnected && !activeCard.disabled) return activeCard;
     }
-    return (
-      shell?.querySelector<HTMLButtonElement>('[data-testid="peer-link-cancel"]')
-      ?? shell?.querySelector<HTMLButtonElement>('[data-testid="peer-link-back-button"]')
-      ?? null
-    );
-  }, [activeSessionId]);
+    if (saveButtonRef.current?.isConnected && !saveButtonRef.current.disabled) {
+      return saveButtonRef.current;
+    }
+    if (cancelButtonRef.current?.isConnected && !cancelButtonRef.current.disabled) {
+      return cancelButtonRef.current;
+    }
+    return backButtonRef.current?.isConnected && !backButtonRef.current.disabled
+      ? backButtonRef.current
+      : null;
+  }, [activeMemberRelations.savedPeers, activeSessionId, getOrderedEnabledFooterChips]);
 
   const restoreSaveConfirmFocusTarget = useCallback((): HTMLElement | null => {
     const opener = saveConfirmOpenerRef.current;
     if (opener?.element?.isConnected && !opener.element.hasAttribute('disabled')) {
       return opener.element;
     }
-    const shell = shellRef.current;
-    if (shell && opener?.testId) {
-      const remounted = shell.querySelector<HTMLElement>(`[data-testid="${opener.testId}"]`);
-      if (remounted?.isConnected && !remounted.hasAttribute('disabled')) {
-        return remounted;
-      }
+    const keyedTarget =
+      opener?.key === 'conflict_override'
+        ? conflictOverrideButtonRef.current
+        : opener?.key === 'save'
+          ? saveButtonRef.current
+          : opener?.key === 'cancel'
+            ? cancelButtonRef.current
+            : opener?.key === 'back'
+              ? backButtonRef.current
+              : null;
+    if (keyedTarget?.isConnected && !keyedTarget.disabled) {
+      return keyedTarget;
     }
-    const saveBtn = shell?.querySelector<HTMLButtonElement>('[data-testid="peer-link-save"]');
-    if (saveBtn?.isConnected && !saveBtn.disabled) {
-      return saveBtn;
+    if (saveButtonRef.current?.isConnected && !saveButtonRef.current.disabled) {
+      return saveButtonRef.current;
     }
-    return shell?.querySelector<HTMLButtonElement>('[data-testid="peer-link-back-button"]') ?? null;
-  }, []);
+    if (backButtonRef.current?.isConnected && !backButtonRef.current.disabled) {
+      return backButtonRef.current;
+    }
+    const activeCard = activeSessionId ? cardRefs.current.get(activeSessionId) : null;
+    return activeCard?.isConnected && !activeCard.disabled ? activeCard : null;
+  }, [activeSessionId]);
 
   const restoreLeaveGuardFocusTarget = useCallback((): HTMLElement | null => {
     const opener = leaveGuardOpenerRef.current;
     if (opener?.isConnected && !opener.hasAttribute('disabled')) {
       return opener;
     }
-    return shellRef.current?.querySelector<HTMLButtonElement>('[data-testid="peer-link-back-button"]') ?? null;
+    return backButtonRef.current?.isConnected && !backButtonRef.current.disabled
+      ? backButtonRef.current
+      : null;
   }, []);
 
   const restoreReloadConfirmFocusTarget = useCallback((): HTMLElement | null => {
@@ -2806,7 +2952,9 @@ export function OrcaPeerLinkOrchestrator({
     if (opener?.isConnected && !opener.hasAttribute('disabled')) {
       return opener;
     }
-    return shellRef.current?.querySelector<HTMLButtonElement>('[data-testid="peer-link-back-button"]') ?? null;
+    return backButtonRef.current?.isConnected && !backButtonRef.current.disabled
+      ? backButtonRef.current
+      : null;
   }, []);
 
   const displayedSaveChanges = saveConfirmOpen && confirmedSaveChanges.length > 0
@@ -2838,6 +2986,7 @@ export function OrcaPeerLinkOrchestrator({
       <header className="flex h-[68px] shrink-0 min-w-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <Button
+            ref={backButtonRef}
             type="button"
             size="sm"
             variant="secondary"
@@ -2948,7 +3097,7 @@ export function OrcaPeerLinkOrchestrator({
           onClick={(event) => event.stopPropagation()}
         >
           <div className="flex min-w-0 flex-1 items-start gap-2">
-            <AlertTriangle size={15} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" aria-hidden />
+            <AlertTriangle size={15} className="mt-0.5 shrink-0 text-[var(--peer-pending-remove)]" aria-hidden />
             <div className="min-w-0 space-y-1">
               <p className="font-medium text-[var(--text-primary)]">
                 {t('orca.peerLink.conflictTitle', { count: conflicts.length })}
@@ -2958,7 +3107,7 @@ export function OrcaPeerLinkOrchestrator({
                   role="status"
                   data-testid="peer-link-conflict-reverify-notice"
                   data-reverify-count={conflictReverifyCount}
-                  className="font-medium text-[var(--warning-fg)]"
+                  className="font-medium text-[var(--peer-pending-remove)]"
                 >
                   {conflictReverifyNotice}
                 </p>
@@ -3001,6 +3150,7 @@ export function OrcaPeerLinkOrchestrator({
               {t('orca.peerLink.reloadLatest')}
             </Button>
             <Button
+              ref={conflictOverrideButtonRef}
               type="button"
               size="sm"
               variant="cta"
@@ -3043,11 +3193,11 @@ export function OrcaPeerLinkOrchestrator({
         <div
           role="status"
           data-testid="peer-link-refresh-warning-banner"
-          className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface-elevated)] px-5 py-2.5 text-12 text-[var(--warning-fg)]"
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface-elevated)] px-5 py-2.5 text-12 text-[var(--text-primary)]"
           onClick={(event) => event.stopPropagation()}
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <AlertTriangle size={14} className="shrink-0" aria-hidden />
+            <AlertTriangle size={14} className="shrink-0 text-[var(--peer-pending-remove)]" aria-hidden />
             <span className="min-w-0">{refreshWarning}</span>
           </div>
           {!disabledExternally && (
@@ -3158,7 +3308,10 @@ export function OrcaPeerLinkOrchestrator({
                   <Network size={16} aria-hidden />
                 </span>
                 <div className="min-w-0">
-                  <p className="truncate text-13 font-semibold text-[var(--text-primary)]">
+                  <p
+                    className="truncate text-13 font-semibold text-[var(--text-primary)]"
+                    title={t('orca.peerLink.leadCardTitle', { name: leadName })}
+                  >
                     {t('orca.peerLink.leadCardTitle', { name: leadName })}
                   </p>
                   <p className="truncate text-12 text-[var(--text-secondary)]">
@@ -3254,7 +3407,7 @@ export function OrcaPeerLinkOrchestrator({
                               ? undefined
                               : hoverTargetKind === 'connectable'
                                 ? 'connectable'
-                                : hoverTargetKind === 'remote' || hoverTargetKind === 'linked'
+                                : hoverTargetKind === 'remote' || hoverTargetKind === 'linked' || hoverTargetKind === 'pending_add'
                                   ? 'blocked'
                                   : undefined;
                             const subtitle = member.projectLabel
@@ -3277,6 +3430,31 @@ export function OrcaPeerLinkOrchestrator({
                                   data-wire-target={wireTargetState}
                                   data-unconnectable={!member.connectable ? 'true' : undefined}
                                   aria-pressed={isOrigin}
+                                  title={formatMemberWithDisambiguator(member)}
+                                  onFocus={() => {
+                                    if (!armedSessionId) return;
+                                    const nextKind = classifyWireTarget(armedSessionId, member.sessionId);
+                                    hoverTargetSessionIdRef.current = member.sessionId;
+                                    hoverTargetKindRef.current = nextKind;
+                                    setHoverTargetSessionId(member.sessionId);
+                                    setHoverTargetKind(nextKind);
+                                  }}
+                                  onBlur={(event) => {
+                                    if (!armedSessionId) return;
+                                    const nextFocus = event.relatedTarget;
+                                    if (
+                                      nextFocus instanceof HTMLElement
+                                      && nextFocus.hasAttribute('data-peer-session-id')
+                                    ) {
+                                      return;
+                                    }
+                                    if (hoverTargetSessionIdRef.current === member.sessionId) {
+                                      hoverTargetSessionIdRef.current = null;
+                                      hoverTargetKindRef.current = null;
+                                      setHoverTargetSessionId(null);
+                                      setHoverTargetKind(null);
+                                    }
+                                  }}
                                   onClick={(event) => handleCardClick(member, event)}
                                   className="peer-link-card flex w-full min-w-0 flex-col gap-1 rounded-xl border px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                                 >
@@ -3286,7 +3464,10 @@ export function OrcaPeerLinkOrchestrator({
                                     ) : (
                                       <Bot size={15} className="shrink-0" aria-hidden />
                                     )}
-                                    <span className="min-w-0 flex-1 truncate text-14 font-semibold">
+                                    <span
+                                      className="min-w-0 flex-1 truncate text-14 font-semibold"
+                                      title={formatMemberWithDisambiguator(member)}
+                                    >
                                       {member.displayName}
                                     </span>
                                     {pairVisualState === 'pending_add' && (
@@ -3300,7 +3481,7 @@ export function OrcaPeerLinkOrchestrator({
                                     {pairVisualState === 'pending_remove' && (
                                       <span
                                         data-testid={`peer-link-card-badge-${member.workerId}`}
-                                        className="shrink-0 rounded-full border border-[var(--warning-fg)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-11 font-medium text-[var(--warning-fg)]"
+                                        className="shrink-0 rounded-full border border-[var(--peer-pending-remove)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-11 font-medium text-[var(--peer-pending-remove)]"
                                       >
                                         {`− ${t('orca.peerLink.cardPendingRemoveBadge')}`}
                                       </span>
@@ -3512,39 +3693,54 @@ export function OrcaPeerLinkOrchestrator({
                 || activeMemberRelations.pendingRemovePeers.length > 0
                 || activeMemberRelations.pendingAddPeers.length > 0
               ) && (
-                <div className="flex min-w-0 max-h-[54px] flex-wrap items-center gap-1.5 overflow-y-auto">
+                <div
+                  ref={footerChipsContainerRef}
+                  className="flex min-w-0 max-h-[54px] flex-wrap items-center gap-1.5 overflow-y-auto"
+                >
                   {activeMemberRelations.savedPeers.map((peerSessionId) => (
                     <button
                       key={`saved-${peerSessionId}`}
+                      ref={(node) => {
+                        if (node) disconnectChipRefs.current.set(peerSessionId, node);
+                        else disconnectChipRefs.current.delete(peerSessionId);
+                      }}
                       type="button"
                       data-testid={`peer-link-chip-disconnect-${peerSessionId}`}
+                      title={memberDisplay(peerSessionId)}
                       aria-label={t('orca.peerLink.disconnectWireAria', {
                         memberA: formatMemberWithDisambiguator(activeMember),
                         memberB: memberDisplay(peerSessionId),
                       })}
                       disabled={disabledExternally || saving}
                       onClick={(event) => handleAskDisconnect(peerSessionId, event.currentTarget)}
-                      className="inline-flex max-w-[200px] items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-0.5 text-11 text-[var(--text-secondary)] hover:border-[var(--error-fg)] hover:text-[var(--error-fg)]"
+                      className="inline-flex max-w-[200px] items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-0.5 text-11 text-[var(--text-secondary)] hover:border-[var(--error-fg)] hover:text-[var(--error-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                     >
                       <Unlink2 size={11} className="shrink-0" aria-hidden />
-                      <span className="truncate">{memberDisplay(peerSessionId)}</span>
+                      <span className="truncate" title={memberDisplay(peerSessionId)}>
+                        {memberDisplay(peerSessionId)}
+                      </span>
                     </button>
                   ))}
                   {activeMemberRelations.pendingRemovePeers.map((peerSessionId) => (
                     <button
                       key={`pending-remove-${peerSessionId}`}
+                      ref={(node) => {
+                        if (node) restoreChipRefs.current.set(peerSessionId, node);
+                        else restoreChipRefs.current.delete(peerSessionId);
+                      }}
                       type="button"
                       data-testid={`peer-link-chip-restore-${peerSessionId}`}
+                      title={memberDisplay(peerSessionId)}
                       aria-label={t('orca.peerLink.restorePendingRemoveWireAria', {
                         memberA: formatMemberWithDisambiguator(activeMember),
                         memberB: memberDisplay(peerSessionId),
                       })}
                       disabled={disabledExternally || saving}
                       onClick={() => handleRestorePendingRemove(peerSessionId)}
-                      className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-dashed border-[var(--warning-fg)] bg-[var(--surface-elevated)] px-2 py-0.5 text-11 text-[var(--warning-fg)] hover:border-[var(--status-info)] hover:text-[var(--status-info)]"
+                      className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-dashed border-[var(--peer-pending-remove)] bg-[var(--surface-elevated)] px-2 py-0.5 text-11 text-[var(--peer-pending-remove)] hover:border-[var(--status-info)] hover:text-[var(--status-info)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                     >
                       <RotateCcw size={11} className="shrink-0" aria-hidden />
-                      <span className="truncate">
+                      <span className="truncate" title={memberDisplay(peerSessionId)}>
                         {`− ${memberDisplay(peerSessionId)} · ${t('orca.peerLink.cardPendingRemoveBadge')}`}
                       </span>
                     </button>
@@ -3552,18 +3748,23 @@ export function OrcaPeerLinkOrchestrator({
                   {activeMemberRelations.pendingAddPeers.map((peerSessionId) => (
                     <button
                       key={`pending-add-${peerSessionId}`}
+                      ref={(node) => {
+                        if (node) cancelAddChipRefs.current.set(peerSessionId, node);
+                        else cancelAddChipRefs.current.delete(peerSessionId);
+                      }}
                       type="button"
                       data-testid={`peer-link-chip-cancel-add-${peerSessionId}`}
+                      title={memberDisplay(peerSessionId)}
                       aria-label={t('orca.peerLink.cancelPendingAddWireAria', {
                         memberA: formatMemberWithDisambiguator(activeMember),
                         memberB: memberDisplay(peerSessionId),
                       })}
                       disabled={disabledExternally || saving}
                       onClick={() => handleCancelPendingAdd(peerSessionId)}
-                      className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-dashed border-[var(--status-info)] bg-[var(--surface-elevated)] px-2 py-0.5 text-11 text-[var(--status-info)] hover:border-[var(--error-fg)] hover:text-[var(--error-fg)]"
+                      className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-dashed border-[var(--status-info)] bg-[var(--surface-elevated)] px-2 py-0.5 text-11 text-[var(--status-info)] hover:border-[var(--error-fg)] hover:text-[var(--error-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                     >
                       <X size={11} className="shrink-0" aria-hidden />
-                      <span className="truncate">
+                      <span className="truncate" title={memberDisplay(peerSessionId)}>
                         {`+ ${memberDisplay(peerSessionId)} · ${t('orca.peerLink.cardPendingAddBadge')}`}
                       </span>
                     </button>
@@ -3587,6 +3788,7 @@ export function OrcaPeerLinkOrchestrator({
 
         <div className="flex shrink-0 items-center gap-2">
           <Button
+            ref={undoButtonRef}
             type="button"
             size="md"
             variant="secondary"
@@ -3595,6 +3797,12 @@ export function OrcaPeerLinkOrchestrator({
             onClick={() => {
               if (disabledExternallyRef.current || savingRef.current) return;
               const nextDraft = undoPeerLinkDraft(draftRef.current);
+              if (
+                document.activeElement === undoButtonRef.current
+                && nextDraft.undoStack.length === 0
+              ) {
+                draftFocusIntentRef.current = { kind: 'undo_emptied' };
+              }
               reconcileDraftConflictsAfterLocalEdit(nextDraft);
               setSaveError(null);
             }}
@@ -3604,6 +3812,7 @@ export function OrcaPeerLinkOrchestrator({
           </Button>
           {isDirty && (
             <Button
+              ref={cancelButtonRef}
               type="button"
               size="md"
               variant="secondary"
@@ -3615,6 +3824,7 @@ export function OrcaPeerLinkOrchestrator({
             </Button>
           )}
           <Button
+            ref={saveButtonRef}
             type="button"
             size="md"
             variant="cta"
@@ -3657,7 +3867,12 @@ export function OrcaPeerLinkOrchestrator({
           }
         }}
         title={t('orca.peerLink.disconnectDialogTitle')}
-        description={disconnectDialogDescription}
+        describeContent
+        content={(
+          <p className="text-base text-[var(--confirm-desc)]">
+            {renderNonBreakingCounts(disconnectDialogDescription)}
+          </p>
+        )}
         cancelText={t('orca.peerLink.keepConnected')}
         confirmText={t('orca.peerLink.confirmDisconnect')}
         confirmVariant="destructive"
@@ -3680,129 +3895,139 @@ export function OrcaPeerLinkOrchestrator({
         maxWidth={500}
         loading={saving}
         onConfirm={() => void executeSave()}
-        content={(
-          <div className="space-y-3 text-13" data-testid="peer-link-save-preview">
-            <ul className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-3">
-              {displayedSaveChanges.map((change) => {
-                const saveKind = classifyPeerLinkSaveChangeKind({
-                  change,
-                  baselineByPair: saveDialogBaseline,
-                  overrideUpgradeKeys: confirmedOverrideUpgradeKeys,
-                });
-                const badgeText = saveKind === 'add'
-                  ? t('orca.peerLink.actionConnectBadge')
-                  : saveKind === 'disconnect'
-                    ? t('orca.peerLink.actionDisconnectBadge')
-                    : saveKind === 'keep_connected_user_override'
-                      ? t('orca.peerLink.actionKeepConnectedOverrideBadge')
-                      : t('orca.peerLink.actionKeepDisconnectedOverrideBadge');
-                const overrideNote = saveKind === 'keep_connected_user_override'
-                  ? t('orca.peerLink.actionKeepConnectedOverrideNote')
-                  : saveKind === 'keep_disconnected_user_override'
-                    ? t('orca.peerLink.actionKeepDisconnectedOverrideNote')
-                    : null;
-                return (
-                  <li
-                    key={change.pairKey}
-                    data-save-kind={saveKind}
-                    className="flex flex-col gap-0.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="min-w-0 flex-1 break-words font-medium text-[var(--text-primary)]">
-                        {`${memberDisplay(change.memberASessionId)} ↔ ${memberDisplay(change.memberBSessionId)}`}
-                      </span>
-                      <Badge
-                        tone={saveKind === 'add' || saveKind === 'keep_connected_user_override' ? 'accent' : 'outline'}
-                        className="shrink-0 text-11"
-                      >
-                        {badgeText}
-                      </Badge>
-                    </div>
-                    {overrideNote && (
-                      <p className="text-11 text-[var(--text-secondary)]">
-                        {overrideNote}
-                      </p>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-
-            {displayedSaveImpacts.length > 0 && (
-              <div
-                role="status"
-                data-testid="peer-link-disconnect-impact-warning"
-                className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 text-12 text-[var(--warning-fg)]"
-              >
-                <p className="font-medium">{t('orca.peerLink.saveImpactHeading')}</p>
-                <ul className="mt-1 space-y-0.5">
-                  {displayedSaveImpacts.flatMap((impact) => {
-                    const memberA = memberDisplay(impact.memberASessionId);
-                    const memberB = memberDisplay(impact.memberBSessionId);
-                    const uncertainCount = impact.uncertainCount ?? 0;
-                    const rows: ReactNode[] = [];
-                    if (impact.incomplete && impact.pendingCount > 0) {
-                      rows.push(
-                        <li key={`${impact.pairKey}-incomplete`}>
-                          {t('orca.peerLink.saveImpactIncompleteItem', {
-                            memberA,
-                            memberB,
-                            count: impact.pendingCount,
-                          })}
+        content={(() => {
+          const saveImpactByPair = new Map(displayedSaveImpacts.map((impact) => [impact.pairKey, impact]));
+          const firstImpactPairKey = displayedSaveChanges.find((change) => {
+            const kind = classifyPeerLinkSaveChangeKind({
+              change,
+              baselineByPair: saveDialogBaseline,
+              overrideUpgradeKeys: confirmedOverrideUpgradeKeys,
+            });
+            return kind === 'disconnect' && saveImpactByPair.has(change.pairKey);
+          })?.pairKey ?? null;
+          return (
+            <div className="peer-link-save-preview space-y-3 text-13" data-testid="peer-link-save-preview">
+              <ul className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-3">
+                {displayedSaveChanges.map((change) => {
+                  const saveKind = classifyPeerLinkSaveChangeKind({
+                    change,
+                    baselineByPair: saveDialogBaseline,
+                    overrideUpgradeKeys: confirmedOverrideUpgradeKeys,
+                  });
+                  const badgeText = saveKind === 'add'
+                    ? t('orca.peerLink.actionConnectBadge')
+                    : saveKind === 'disconnect'
+                      ? t('orca.peerLink.actionDisconnectBadge')
+                      : saveKind === 'keep_connected_user_override'
+                        ? t('orca.peerLink.actionKeepConnectedOverrideBadge')
+                        : t('orca.peerLink.actionKeepDisconnectedOverrideBadge');
+                  const overrideNote = saveKind === 'keep_connected_user_override'
+                    ? t('orca.peerLink.actionKeepConnectedOverrideNote')
+                    : saveKind === 'keep_disconnected_user_override'
+                      ? t('orca.peerLink.actionKeepDisconnectedOverrideNote')
+                      : null;
+                  const pairImpact = saveKind === 'disconnect' ? saveImpactByPair.get(change.pairKey) : undefined;
+                  const impactRows: ReactNode[] = [];
+                  if (pairImpact) {
+                    const uncertainCount = pairImpact.uncertainCount ?? 0;
+                    if (pairImpact.incomplete && pairImpact.pendingCount > 0) {
+                      impactRows.push(
+                        <li key={`${pairImpact.pairKey}-incomplete`}>
+                          {renderNonBreakingCounts(t('orca.peerLink.saveImpactIncompleteItem', {
+                            count: pairImpact.pendingCount,
+                          }))}
                         </li>,
                       );
-                    } else if (impact.incomplete) {
-                      rows.push(
-                        <li key={`${impact.pairKey}-incomplete-zero`}>
-                          {t('orca.peerLink.saveImpactIncompleteZeroItem', { memberA, memberB })}
+                    } else if (pairImpact.incomplete) {
+                      impactRows.push(
+                        <li key={`${pairImpact.pairKey}-incomplete-zero`}>
+                          {renderNonBreakingCounts(t('orca.peerLink.saveImpactIncompleteZeroItem'))}
                         </li>,
                       );
-                    } else if (impact.pendingCount > 0) {
-                      rows.push(
-                        <li key={`${impact.pairKey}-pending`}>
-                          {t('orca.peerLink.saveImpactItem', {
-                            memberA,
-                            memberB,
-                            count: impact.pendingCount,
-                          })}
+                    } else if (pairImpact.pendingCount > 0) {
+                      impactRows.push(
+                        <li key={`${pairImpact.pairKey}-pending`}>
+                          {renderNonBreakingCounts(t('orca.peerLink.saveImpactItem', {
+                            count: pairImpact.pendingCount,
+                          }))}
                         </li>,
                       );
                     }
                     if (uncertainCount > 0) {
-                      rows.push(
-                        <li key={`${impact.pairKey}-uncertain`}>
-                          {t('orca.peerLink.saveImpactUncertainItem', {
-                            memberA,
-                            memberB,
+                      impactRows.push(
+                        <li key={`${pairImpact.pairKey}-uncertain`}>
+                          {renderNonBreakingCounts(t('orca.peerLink.saveImpactUncertainItem', {
                             count: uncertainCount,
-                          })}
+                          }))}
                         </li>,
                       );
                     }
-                    if (impact.consumingCount > 0) {
-                      rows.push(
-                        <li key={`${impact.pairKey}-consuming`}>
-                          {t('orca.peerLink.saveImpactConsumingItem', {
-                            memberA,
-                            memberB,
-                            count: impact.consumingCount,
-                          })}
+                    if (pairImpact.consumingCount > 0) {
+                      impactRows.push(
+                        <li key={`${pairImpact.pairKey}-consuming`}>
+                          {renderNonBreakingCounts(t('orca.peerLink.saveImpactConsumingItem', {
+                            count: pairImpact.consumingCount,
+                          }))}
                         </li>,
                       );
                     }
-                    return rows;
-                  })}
-                </ul>
-              </div>
-            )}
+                  }
+                  return (
+                    <li
+                      key={change.pairKey}
+                      data-save-kind={saveKind}
+                      className="flex flex-col gap-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="min-w-0 flex-1 break-words font-medium text-[var(--text-primary)]">
+                          {`${memberDisplay(change.memberASessionId)} ↔ ${memberDisplay(change.memberBSessionId)}`}
+                        </span>
+                        <Badge
+                          tone={saveKind === 'add' || saveKind === 'keep_connected_user_override' ? 'accent' : 'outline'}
+                          className="shrink-0 text-11"
+                        >
+                          {badgeText}
+                        </Badge>
+                      </div>
+                      {overrideNote && (
+                        <p className="text-11 text-[var(--text-secondary)]">
+                          {overrideNote}
+                        </p>
+                      )}
+                      {impactRows.length > 0 && (
+                        <div
+                          role="status"
+                          data-testid={
+                            change.pairKey === firstImpactPairKey
+                              ? 'peer-link-disconnect-impact-warning'
+                              : `peer-link-pair-impact-${change.pairKey}`
+                          }
+                          data-pair-impact={change.pairKey}
+                          className="mt-0.5 flex items-start gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-2 text-12 text-[var(--text-primary)]"
+                        >
+                          <AlertTriangle
+                            size={14}
+                            className="mt-0.5 shrink-0 text-[var(--peer-pending-remove)]"
+                            aria-hidden
+                          />
+                          <ul className="min-w-0 flex-1 space-y-0.5">
+                            {impactRows}
+                          </ul>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
 
-            <p className="text-12 text-[var(--text-secondary)]">
-              {hasOwnershipOverrideInSave
-                ? t('orca.peerLink.saveDialogAssuranceWithPriority')
-                : t('orca.peerLink.saveDialogAssurance')}
-            </p>
-          </div>
-        )}
+              <p className="text-12 text-[var(--text-secondary)]">
+                {hasOwnershipOverrideInSave
+                  ? t('orca.peerLink.saveDialogAssuranceWithPriority')
+                  : t('orca.peerLink.saveDialogAssurance')}
+              </p>
+            </div>
+          );
+        })()}
       />
 
       <ConfirmDialog

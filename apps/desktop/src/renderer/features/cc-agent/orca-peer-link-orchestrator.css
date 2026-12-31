@@ -1,3 +1,8 @@
+.peer-link-shell,
+.peer-link-save-preview {
+  --peer-pending-remove: color-mix(in srgb, var(--warning-fg) 52%, var(--text-primary));
+}
+
 .peer-link-shell {
   isolation: isolate;
   background: var(--surface);
@@ -96,7 +101,7 @@
 
 .peer-link-card[data-link-state='pending-remove'] {
   background: color-mix(in srgb, var(--warning-fg) 8%, var(--surface));
-  border-color: color-mix(in srgb, var(--warning-fg) 65%, var(--border-default));
+  border-color: var(--peer-pending-remove);
   border-style: dashed;
 }
 
@@ -107,7 +112,7 @@
 }
 
 .peer-link-card[data-wire-target='blocked'] {
-  border-color: var(--warning-fg);
+  border-color: var(--peer-pending-remove);
   cursor: not-allowed;
 }
 
@@ -178,7 +183,7 @@
 }
 
 .peer-link-wire-path[data-link-state='pending-remove'] {
-  stroke: var(--warning-fg);
+  stroke: var(--peer-pending-remove);
   stroke-dasharray: 3 4;
 }
 
@@ -203,7 +208,7 @@
 }
 
 .peer-link-wire-badge-bg[data-link-state='pending-remove'] {
-  stroke: var(--warning-fg);
+  stroke: var(--peer-pending-remove);
 }
 
 .peer-link-wire-badge-glyph {
@@ -218,7 +223,7 @@
 }
 
 .peer-link-wire-badge-glyph[data-link-state='pending-remove'] {
-  stroke: var(--warning-fg);
+  stroke: var(--peer-pending-remove);
 }
 
 .peer-link-wire-hit {

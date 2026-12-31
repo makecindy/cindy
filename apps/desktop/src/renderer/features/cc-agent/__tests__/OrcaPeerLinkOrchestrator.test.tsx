@@ -3473,4 +3473,291 @@ describe('WorkerTeamView peer orchestration gate (6.01)', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(api.setTeamLinks).toHaveBeenCalledTimes(0);
   });
+
+  it('treats pending-add as pending rather than connected across hover, drag-release onPointerUp, click, keyboard focus, and swapped endpoints while restoring pending-remove cleanly', async () => {
+    const members = buildPeerLinkMembers({
+      existingMembers: [
+        makeMember('w1', 'Frontend', { projectPath: '/repo/web' }),
+        makeMember('w2', 'Backend', { projectPath: '/repo/api' }),
+        makeMember('w3', 'QA', { projectPath: '/repo/qa' }),
+        makeMember('w4', 'Long Cross-Functional Design Review Specialist (EMEA)', { projectPath: '/repo/design' }),
+      ],
+      existingNames: new Map(),
+      devices: [],
+      localDeviceName: 'Studio Mac',
+      localPlatform: 'darwin',
+      unknownDeviceName: 'Remote',
+    });
+    const api = installPeerCollabApi({
+      links: [
+        makeLink('session-w1', 'session-w2'),
+        makeLink('session-w1', 'session-w3'),
+      ],
+    });
+    renderOrchestrator({ members });
+    await screen.findByTestId('peer-link-chip-disconnect-session-w2');
+
+    fireEvent.click(screen.getByTestId('peer-link-chip-disconnect-session-w2'));
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.peerLink.confirmDisconnect' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w4'));
+    expect(screen.getByTestId('peer-link-effective-count').textContent).toBe('orca.peerLink.connectedCount[count=2]');
+    expect(screen.getByTestId('peer-link-draft-summary').textContent).toContain('pendingAddCount[count=1]');
+    expect(screen.getByTestId('peer-link-draft-summary').textContent).toContain('pendingDisconnectCount[count=1]');
+    expect(screen.getByTestId('peer-link-member-w4').getAttribute('title')).toContain('Long Cross-Functional Design Review Specialist (EMEA)');
+    expect(screen.getByTestId('peer-link-chip-cancel-add-session-w4').getAttribute('title')).toContain('Long Cross-Functional Design Review Specialist (EMEA)');
+
+    const origElementFromPoint = document.elementFromPoint;
+    const setHitTarget = (el: Element | null) => {
+      document.elementFromPoint = vi.fn(() => el);
+    };
+    let fakeNow = 1_000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+    try {
+      const w4Card = screen.getByTestId('peer-link-member-w4');
+      fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+      fireEvent.focus(w4Card);
+      expect(screen.getByTestId('peer-link-wire-hint').textContent).toBe('orca.peerLink.wireHintAlreadyPendingAdd');
+      fireEvent.click(w4Card);
+      expect(toast.info).toHaveBeenCalledWith('orca.peerLink.alreadyPendingAddToast');
+      expect(toast.info).not.toHaveBeenCalledWith('orca.peerLink.alreadyConnectedToast');
+
+      vi.mocked(toast.info).mockClear();
+      setHitTarget(w4Card);
+      fireEvent.pointerDown(screen.getByTestId('peer-link-port-w1'), { button: 0, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(window, { clientX: 80, clientY: 80 });
+      expect(screen.getByTestId('peer-link-wire-hint').textContent).toBe('orca.peerLink.wireHintAlreadyPendingAdd');
+      expect(w4Card.getAttribute('data-wire-target')).toBe('blocked');
+      fireEvent.pointerUp(window, { clientX: 80, clientY: 80 });
+      expect(toast.info).toHaveBeenCalledWith('orca.peerLink.alreadyPendingAddToast');
+      expect(toast.info).not.toHaveBeenCalledWith('orca.peerLink.alreadyConnectedToast');
+      expect(screen.getByTestId('peer-link-effective-count').textContent).toBe('orca.peerLink.connectedCount[count=2]');
+
+      vi.mocked(toast.info).mockClear();
+      const w3Card = screen.getByTestId('peer-link-member-w3');
+      setHitTarget(w3Card);
+      fireEvent.pointerDown(screen.getByTestId('peer-link-port-w1'), { button: 0, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(window, { clientX: 80, clientY: 80 });
+      expect(screen.getByTestId('peer-link-wire-hint').textContent).toBe('orca.peerLink.wireHintAlreadyLinked');
+      fireEvent.pointerUp(window, { clientX: 80, clientY: 80 });
+      expect(toast.info).toHaveBeenCalledWith('orca.peerLink.alreadyConnectedToast');
+
+      fakeNow += 300;
+      vi.mocked(toast.info).mockClear();
+      fireEvent.click(w4Card);
+      expect(screen.getByTestId('peer-link-effective-count').textContent).toBe('orca.peerLink.connectedCount[count=0]');
+      const w1Card = screen.getByTestId('peer-link-member-w1');
+      fireEvent.click(screen.getByTestId('peer-link-port-w4'));
+      fireEvent.focus(w1Card);
+      expect(screen.getByTestId('peer-link-wire-hint').textContent).toBe('orca.peerLink.wireHintAlreadyPendingAdd');
+      fireEvent.click(w1Card);
+      expect(toast.info).toHaveBeenCalledWith('orca.peerLink.alreadyPendingAddToast');
+      expect(toast.info).not.toHaveBeenCalledWith('orca.peerLink.alreadyConnectedToast');
+
+      vi.mocked(toast.info).mockClear();
+      setHitTarget(w1Card);
+      fireEvent.pointerDown(screen.getByTestId('peer-link-port-w4'), { button: 0, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(window, { clientX: 80, clientY: 80 });
+      expect(screen.getByTestId('peer-link-wire-hint').textContent).toBe('orca.peerLink.wireHintAlreadyPendingAdd');
+      fireEvent.pointerUp(window, { clientX: 80, clientY: 80 });
+      expect(toast.info).toHaveBeenCalledWith('orca.peerLink.alreadyPendingAddToast');
+      expect(toast.info).not.toHaveBeenCalledWith('orca.peerLink.alreadyConnectedToast');
+
+      fakeNow += 300;
+      vi.mocked(toast.info).mockClear();
+      fireEvent.click(screen.getByTestId('peer-link-member-w2'));
+      setHitTarget(w1Card);
+      fireEvent.pointerDown(screen.getByTestId('peer-link-port-w2'), { button: 0, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(window, { clientX: 80, clientY: 80 });
+      expect(screen.getByTestId('peer-link-wire-hint').textContent).toContain('orca.peerLink.wireHintConnect');
+      fireEvent.pointerUp(window, { clientX: 80, clientY: 80 });
+      expect(screen.getByTestId('peer-link-draft-summary').textContent).toContain('pendingAddCount[count=1]');
+      expect(screen.getByTestId('peer-link-draft-summary').textContent).not.toContain('pendingDisconnectCount');
+      expect(screen.getByTestId('peer-link-member-w1').getAttribute('data-link-state')).toBe('saved');
+      expect(api.setTeamLinks).toHaveBeenCalledTimes(0);
+    } finally {
+      nowSpy.mockRestore();
+      document.elementFromPoint = origElementFromPoint;
+    }
+  });
+
+  it('keeps keyboard focus continuous across pending-remove restore, pending-add cancel, empty chips, and final undo without stealing focus from non-chip paths', async () => {
+    const members = buildPeerLinkMembers({
+      existingMembers: [
+        makeMember('w1', 'Frontend', { projectPath: '/repo/web' }),
+        makeMember('w2', 'Backend', { projectPath: '/repo/api' }),
+        makeMember('w3', 'QA', { projectPath: '/repo/qa' }),
+        makeMember('w4', 'Design', { projectPath: '/repo/design' }),
+        makeMember('w5', 'Docs', { projectPath: '/repo/docs' }),
+      ],
+      existingNames: new Map(),
+      devices: [],
+      localDeviceName: 'Studio Mac',
+      localPlatform: 'darwin',
+      unknownDeviceName: 'Remote',
+    });
+    installPeerCollabApi({
+      links: [
+        makeLink('session-w1', 'session-w2'),
+        makeLink('session-w1', 'session-w3'),
+      ],
+    });
+    renderOrchestrator({ members });
+    await screen.findByTestId('peer-link-chip-disconnect-session-w2');
+
+    fireEvent.click(screen.getByTestId('peer-link-chip-disconnect-session-w2'));
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.peerLink.confirmDisconnect' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w4'));
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w5'));
+
+    const restoreChipB = screen.getByTestId('peer-link-chip-restore-session-w2');
+    restoreChipB.focus();
+    fireEvent.click(restoreChipB);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('peer-link-chip-disconnect-session-w2'));
+    });
+
+    const cancelAddD = screen.getByTestId('peer-link-chip-cancel-add-session-w4');
+    cancelAddD.focus();
+    fireEvent.click(cancelAddD);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('peer-link-chip-cancel-add-session-w5'));
+    });
+
+    const cancelAddE = screen.getByTestId('peer-link-chip-cancel-add-session-w5');
+    cancelAddE.focus();
+    fireEvent.click(cancelAddE);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('peer-link-chip-disconnect-session-w3'));
+    });
+
+    fireEvent.click(screen.getByTestId('peer-link-member-w4'));
+    fireEvent.click(screen.getByTestId('peer-link-port-w4'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w5'));
+    const onlyCancelChip = screen.getByTestId('peer-link-chip-cancel-add-session-w5');
+    onlyCancelChip.focus();
+    fireEvent.click(onlyCancelChip);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('peer-link-member-w4'));
+    });
+
+    fireEvent.click(screen.getByTestId('peer-link-port-w4'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w5'));
+    const zoomInBtn = screen.getByTestId('peer-link-zoom-in');
+    zoomInBtn.focus();
+    fireEvent.click(screen.getByTestId('peer-link-chip-cancel-add-session-w5'));
+    expect(document.activeElement).toBe(zoomInBtn);
+
+    cleanup();
+    installPeerCollabApi({
+      links: [makeLink('session-w1', 'session-w2')],
+    });
+    renderOrchestrator({ members });
+    await screen.findByTestId('peer-link-chip-disconnect-session-w2');
+
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w4'));
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w5'));
+    const undoBtn = screen.getByTestId('peer-link-undo');
+    undoBtn.focus();
+    fireEvent.click(undoBtn);
+    expect(document.activeElement).toBe(undoBtn);
+    expect((undoBtn as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(undoBtn);
+    await waitFor(() => {
+      expect((undoBtn as HTMLButtonElement).disabled).toBe(true);
+      expect(document.activeElement).toBe(screen.getByTestId('peer-link-member-w1'));
+    });
+  });
+
+  it('renders inline per-pair disconnect impacts with high-contrast text, keeps single priority rule on overrides, and avoids 待投 wording in zh-CN/zh-TW catalogs', async () => {
+    const members = buildPeerLinkMembers({
+      existingMembers: [
+        makeMember('w1', 'Frontend', { projectPath: '/repo/web' }),
+        makeMember('w2', 'Backend', { projectPath: '/repo/api' }),
+        makeMember('w3', 'QA', { projectPath: '/repo/qa' }),
+        makeMember('w4', 'Design', { projectPath: '/repo/design' }),
+      ],
+      existingNames: new Map(),
+      devices: [],
+      localDeviceName: 'Studio Mac',
+      localPlatform: 'darwin',
+      unknownDeviceName: 'Remote',
+    });
+    installPeerCollabApi({
+      links: [
+        makeLink('session-w1', 'session-w2'),
+        makeLink('session-w1', 'session-w3'),
+      ],
+      disconnectPreviewByPair: {
+        'session-w1::session-w2': {
+          pairKey: 'session-w1::session-w2',
+          memberASessionId: 'session-w1',
+          memberBSessionId: 'session-w2',
+          voidableMessageIds: ['m-1', 'm-2'],
+          uncertainMessageIds: ['m-u1'],
+          inFlightMessageIds: [],
+        },
+        'session-w1::session-w3': {
+          pairKey: 'session-w1::session-w3',
+          memberASessionId: 'session-w1',
+          memberBSessionId: 'session-w3',
+          voidableMessageIds: [],
+          uncertainMessageIds: [],
+          inFlightMessageIds: ['m-c1'],
+        },
+      },
+    });
+    renderOrchestrator({ members });
+    await screen.findByTestId('peer-link-chip-disconnect-session-w2');
+
+    fireEvent.click(screen.getByTestId('peer-link-chip-disconnect-session-w2'));
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.peerLink.confirmDisconnect' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('peer-link-chip-disconnect-session-w3'));
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.peerLink.confirmDisconnect' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w4'));
+
+    fireEvent.click(screen.getByTestId('peer-link-save'));
+    const preview = await screen.findByTestId('peer-link-save-preview');
+    expect(preview.textContent).not.toContain('saveImpactHeading');
+    const impactW2 = preview.querySelector('[data-pair-impact="session-w1::session-w2"]');
+    const impactW3 = preview.querySelector('[data-pair-impact="session-w1::session-w3"]');
+    expect(impactW2).toBeTruthy();
+    expect(impactW3).toBeTruthy();
+    expect(impactW2?.className).toContain('text-[var(--text-primary)]');
+    expect(impactW2?.textContent).toContain('orca.peerLink.saveImpactItem[count=2');
+    expect(impactW2?.textContent).toContain('orca.peerLink.saveImpactUncertainItem[count=1');
+    expect(impactW2?.textContent).not.toContain('saveImpactConsumingItem');
+    expect(impactW3?.textContent).toContain('orca.peerLink.saveImpactConsumingItem[count=1');
+    expect(impactW3?.textContent).not.toContain('saveImpactItem');
+    expect(preview.querySelector('[data-pair-impact="session-w1::session-w4"]')).toBeNull();
+    expect(impactW2?.closest('li')?.textContent).toContain('Backend');
+    expect(impactW3?.closest('li')?.textContent).toContain('QA');
+
+    const zhCn = (await import('@/i18n/locales/zh-CN/common.json')).default.orca.peerLink;
+    const zhTw = (await import('@/i18n/locales/zh-TW/common.json')).default.orca.peerLink;
+    expect(zhCn.actionKeepConnectedOverrideNote).not.toContain('优先于 Lead');
+    expect(zhCn.actionKeepDisconnectedOverrideNote).not.toContain('优先于 Lead');
+    expect(zhCn.actionKeepDisconnectedOverrideNote).toContain('不会再次取消消息');
+    expect(zhCn.saveDialogAssuranceWithPriority).toContain('手动设置优先于 Lead');
+    expect(zhCn.disconnectImpactIncomplete).toContain('保存时会重新核对。若仍无法确认，本次更改不会保存。');
+    expect(zhCn.errors.confirmImpactChanged).not.toContain('待投');
+    expect(zhCn.errors.preconditionConflictImpact).not.toContain('待投');
+    expect(zhCn.errors.queueEvidenceUnavailable).toContain('等待发送的消息');
+    expect(zhTw.disconnectImpactIncomplete).not.toContain('發送');
+    expect(zhTw.errors.confirmImpactChanged).not.toContain('待投');
+  });
 });
