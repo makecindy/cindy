@@ -52,6 +52,15 @@ export interface ClosedSidebarTabRecord {
   seq: number;
 }
 
+export interface CapturedClosedSidebarTab {
+  kind: RestorableClosedTabKind;
+  state: unknown;
+  index: number;
+  groupId: TabGroupId;
+  groupIndex: number;
+  generation: number;
+}
+
 export interface ClaimedClosedSidebarTab {
   record: ClosedSidebarTabRecord;
   generation: number;
@@ -184,7 +193,7 @@ export function captureClosedTabRecord(
   tab: TabState,
   tabs: readonly TabState[],
   index: number,
-): Omit<ClosedSidebarTabRecord, 'seq'> | null {
+): CapturedClosedSidebarTab | null {
   syncOwnerScope();
   if (isReopenDisabledSession(sessionId)) return null;
   if (isSidebarTabWindow()) return null;
@@ -210,18 +219,23 @@ export function captureClosedTabRecord(
     index,
     groupId,
     groupIndex,
+    generation: closedTabsGeneration,
   };
 }
 
 export function recordClosedTab(
   sessionId: string,
-  candidate: Omit<ClosedSidebarTabRecord, 'seq'>,
+  candidate: CapturedClosedSidebarTab,
 ): void {
   syncOwnerScope();
-  if (isReopenDisabledSession(sessionId)) return;
+  if (isReopenDisabledSession(sessionId) || candidate.generation !== closedTabsGeneration) return;
   const stack = closedTabsBySession.get(sessionId) ?? [];
   stack.push({
-    ...candidate,
+    kind: candidate.kind,
+    state: candidate.state,
+    index: candidate.index,
+    groupId: candidate.groupId,
+    groupIndex: candidate.groupIndex,
     seq: nextClosedTabSeq++,
   });
   if (stack.length > MAX_CLOSED_TABS_PER_SESSION) {

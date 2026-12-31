@@ -672,6 +672,16 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     [activeTabId, handleActivate, sessionId, shellVisible, soloMode, tabs],
   );
 
+  const currentShellStateRef = useRef({ sessionId, shellVisible, mounted: true });
+  currentShellStateRef.current.sessionId = sessionId;
+  currentShellStateRef.current.shellVisible = shellVisible;
+  useEffect(() => {
+    currentShellStateRef.current.mounted = true;
+    return () => {
+      currentShellStateRef.current.mounted = false;
+    };
+  }, []);
+
   const canReopenClosedTab =
     !soloMode &&
     isPrimaryGroup &&
@@ -680,7 +690,12 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     (!isSidebarWindow() || shellVisible);
   const handleReopenClosedTab = useCallback((): boolean => {
     if (!canReopenClosedTab || !sessionId) return false;
-    return triggerReopenClosedSidebarTab(sessionId);
+    return triggerReopenClosedSidebarTab(sessionId, {
+      isCurrentSession: () =>
+        currentShellStateRef.current.mounted &&
+        currentShellStateRef.current.sessionId === sessionId &&
+        (!isSidebarWindow() || currentShellStateRef.current.shellVisible),
+    });
   }, [canReopenClosedTab, sessionId]);
 
   useAppShortcut('right-tab-prev', () => handleCycleTab('prev'), {

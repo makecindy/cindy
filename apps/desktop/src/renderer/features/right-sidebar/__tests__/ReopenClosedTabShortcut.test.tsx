@@ -49,7 +49,11 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
 
 import { getAppShortcutCombos } from '@/lib/appShortcutStore';
 import { setTerminalPreferCtrlShortcuts } from '@/lib/terminalShortcutPriority';
-import { __resetGlobalTabsForTest } from '../globalTabs';
+import {
+  __resetGlobalTabsForTest,
+  setActiveSidebarSessionId,
+  subscribeRevealSessionTab,
+} from '../globalTabs';
 import { _resetClosedTabsForTests, hasClosedTabs } from '../lib/closedTabs';
 import { _resetNativePopupTabsForTests } from '../lib/nativePopupTabs';
 import { _resetPopupRouterForTests } from '../lib/popupRouter';
@@ -622,6 +626,72 @@ describe('Reopen closed right-sidebar tab shortcut integration', () => {
       );
     } finally {
       document.removeEventListener('keydown', documentHandler);
+    }
+  });
+
+  it('does not reveal or expand when detached sidebar window switches session mid-reopen', async () => {
+    window.history.replaceState({}, '', '?sidebarWindow=1');
+    const ipc = makeTabsIpc();
+    installElectronApi(ipc, 'darwin');
+
+    await ensureHydrated('s1');
+    const tab = await addTab('s1', 'file-browser', { selectedFilePath: 'detached-bg.ts' });
+    await closeTab('s1', tab.id, { recordClosed: true });
+
+    let releaseUpsert!: () => void;
+    ipc.upsert.mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true }>((resolve) => {
+          releaseUpsert = () => resolve({ ok: true });
+        }),
+    );
+
+    const visibilityEvents: string[] = [];
+    const revealEvents: Array<{ sessionId: string; tabId: string }> = [];
+    const offVis = onRequestRightSidebarVisibility((vis) => visibilityEvents.push(vis));
+    const offReveal = subscribeRevealSessionTab((sessionId, tabId) => {
+      revealEvents.push({ sessionId, tabId });
+    });
+
+    try {
+      setActiveSidebarSessionId('s1');
+      const view = render(
+        <RightSidebarShell
+          sessionId="s1"
+          workdir="/tmp/repo"
+          remoteHostId={null}
+          shellVisible
+          isMac
+        />,
+      );
+
+      const event = pressReopenShortcut(window, 'darwin');
+      expect(event.defaultPrevented).toBe(true);
+      await waitFor(() => expect(releaseUpsert).toBeTypeOf('function'));
+
+      setActiveSidebarSessionId('s2');
+      view.rerender(
+        <RightSidebarShell
+          sessionId="s2"
+          workdir="/tmp/repo"
+          remoteHostId={null}
+          shellVisible
+          isMac
+        />,
+      );
+
+      releaseUpsert();
+      await waitFor(() => {
+        expect(getBucket('s1').tabs).toHaveLength(1);
+      });
+      expect((getBucket('s1').tabs[0].state as { selectedFilePath: string }).selectedFilePath).toBe(
+        'detached-bg.ts',
+      );
+      expect(visibilityEvents).toEqual([]);
+      expect(revealEvents).toEqual([]);
+    } finally {
+      offVis();
+      offReveal();
     }
   });
 });

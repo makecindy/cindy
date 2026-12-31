@@ -21,12 +21,19 @@ import {
 } from '../../../shared/botGroupChat';
 import { botGroupMemberBaseName, botGroupMemberDisplayName } from './BotGroupTimelineModel';
 
-export {
+import {
   BOT_GROUP_SIDEBAR_SESSION_PREFIX,
   botGroupSidebarSessionId,
   groupIdFromBotGroupSidebarSessionId,
   isBotGroupSidebarSessionId,
 } from './botGroupSidebarSessionId';
+
+export {
+  BOT_GROUP_SIDEBAR_SESSION_PREFIX,
+  botGroupSidebarSessionId,
+  groupIdFromBotGroupSidebarSessionId,
+  isBotGroupSidebarSessionId,
+};
 
 export interface GroupThreadTabState {
   groupId: string;

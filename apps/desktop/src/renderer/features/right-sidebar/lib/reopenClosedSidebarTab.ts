@@ -1,9 +1,10 @@
 import { createLogger } from '@/lib/logger';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { toast } from '@/lib/toast';
 import { hasPanelKind, isPanelKindParked } from '@/panels/registry';
 import { tabGroupPanelKind } from '../../../../shared/layoutTree';
-import { getGlobalTabs, requestRevealSessionTab } from '../globalTabs';
+import { getGlobalTabs, isSidebarSessionActive, requestRevealSessionTab } from '../globalTabs';
 import { getTabKind } from '../registry';
 import { addTab, ensureHydrated, getBucket, reorderTabs, setActiveTab } from '../store';
 import {
@@ -56,8 +57,26 @@ function isEdgeTabGroupPresent(sessionId: string, groupId: TabGroupId): boolean 
   return getGlobalTabs().some((tab) => tabGroupOf(assignments, tab.id) === groupId);
 }
 
-function revealRestoredTab(sessionId: string, tabId: string, groupId: TabGroupId): void {
+export interface ReopenClosedSidebarTabOptions {
+  isCurrentSession?: () => boolean;
+}
+
+function isOriginSessionStillCurrent(
+  sessionId: string,
+  options?: ReopenClosedSidebarTabOptions,
+): boolean {
+  if (!isSidebarSessionActive(sessionId)) return false;
+  return options?.isCurrentSession ? options.isCurrentSession() : true;
+}
+
+function revealRestoredTab(
+  sessionId: string,
+  tabId: string,
+  groupId: TabGroupId,
+  options?: ReopenClosedSidebarTabOptions,
+): void {
   setGroupActiveTabId(groupId, sessionId, tabId);
+  if (!isOriginSessionStillCurrent(sessionId, options)) return;
   requestRevealSessionTab(sessionId, tabId);
   if (groupId === DEFAULT_TAB_GROUP) {
     requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
@@ -75,6 +94,7 @@ async function notifyTabLimitReached(error: unknown): Promise<boolean> {
 async function executeReopenClaim(
   sessionId: string,
   claimed: ClaimedClosedSidebarTab,
+  options?: ReopenClosedSidebarTabOptions,
 ): Promise<TabState | null> {
   const { record, generation } = claimed;
   if (generation !== getClosedTabsGeneration()) return null;
@@ -96,14 +116,16 @@ async function executeReopenClaim(
   if (isSingleton) {
     const existing = getBucket(sessionId).tabs.find((tab) => tab.kind === record.kind);
     if (existing) {
-      try {
-        await setActiveTab(sessionId, existing.id, { userInitiated: true });
-      } catch (err) {
-        restoreClosedTabRecord(sessionId, record, generation);
-        log.warn('reopen singleton tab focus failed', { sessionId, kind: record.kind, err });
-        return null;
+      if (!isTabPoppedOut(existing.id) || isOriginSessionStillCurrent(sessionId, options)) {
+        try {
+          await setActiveTab(sessionId, existing.id, { userInitiated: true });
+        } catch (err) {
+          restoreClosedTabRecord(sessionId, record, generation);
+          log.warn('reopen singleton tab focus failed', { sessionId, kind: record.kind, err });
+          return null;
+        }
       }
-      revealRestoredTab(sessionId, existing.id, getTabGroup(existing.id));
+      revealRestoredTab(sessionId, existing.id, getTabGroup(existing.id), options);
       return existing;
     }
   }
@@ -145,18 +167,24 @@ async function executeReopenClaim(
     }
   }
 
-  revealRestoredTab(sessionId, restoredTab.id, targetGroupId);
+  revealRestoredTab(sessionId, restoredTab.id, targetGroupId, options);
   return restoredTab;
 }
 
-function claimAndEnqueueReopen(sessionId: string): Promise<TabState | null> | null {
+function claimAndEnqueueReopen(
+  sessionId: string,
+  options?: ReopenClosedSidebarTabOptions,
+): Promise<TabState | null> | null {
   const claimed = popClosedTab(sessionId);
   if (!claimed) return null;
-  return enqueueReopenMutation(sessionId, () => executeReopenClaim(sessionId, claimed));
+  return enqueueReopenMutation(sessionId, () => executeReopenClaim(sessionId, claimed, options));
 }
 
-export function triggerReopenClosedSidebarTab(sessionId: string): boolean {
-  const pending = claimAndEnqueueReopen(sessionId);
+export function triggerReopenClosedSidebarTab(
+  sessionId: string,
+  options?: ReopenClosedSidebarTabOptions,
+): boolean {
+  const pending = claimAndEnqueueReopen(sessionId, options);
   if (!pending) return false;
   void pending.catch((err) => {
     log.warn('reopen closed tab unexpected failure', { sessionId, err });
@@ -164,6 +192,9 @@ export function triggerReopenClosedSidebarTab(sessionId: string): boolean {
   return true;
 }
 
-export function reopenClosedSidebarTab(sessionId: string): Promise<TabState | null> {
-  return claimAndEnqueueReopen(sessionId) ?? Promise.resolve(null);
+export function reopenClosedSidebarTab(
+  sessionId: string,
+  options?: ReopenClosedSidebarTabOptions,
+): Promise<TabState | null> {
+  return claimAndEnqueueReopen(sessionId, options) ?? Promise.resolve(null);
 }

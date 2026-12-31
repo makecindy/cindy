@@ -26,7 +26,11 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
 
 import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createIpcError } from '../../../../../shared/ipc-errors';
-import { __resetGlobalTabsForTest } from '../../globalTabs';
+import {
+  __resetGlobalTabsForTest,
+  setActiveSidebarSessionId,
+  subscribeRevealSessionTab,
+} from '../../globalTabs';
 import {
   _resetStore,
   addTab,
@@ -45,6 +49,7 @@ import {
 import {
   _resetClosedTabsForTests,
   getClosedTabCount,
+  getClosedTabsGeneration,
   hasClosedTabs,
   MAX_CLOSED_TABS_PER_SESSION,
   recordClosedTab,
@@ -297,6 +302,7 @@ describe('reopenClosedSidebarTab', () => {
       index: 0,
       groupId: 'right',
       groupIndex: 0,
+      generation: getClosedTabsGeneration(),
     });
     expect(await reopenClosedSidebarTab('s1')).toBeNull();
   });
@@ -469,5 +475,148 @@ describe('reopenClosedSidebarTab', () => {
     expect(hasClosedTabs('s1')).toBe(true);
     const restored = await reopenClosedSidebarTab('s1');
     expect((restored?.state as { url: string }).url).toBe('https://example.com/task-doc');
+  });
+
+  it('discards stale close records if cache invalidates or account switches while closeTab awaits IPC', async () => {
+    const ipc = installTabsIpc();
+    await ensureHydrated('s1');
+
+    let releaseNormalClose!: () => void;
+    const tab1 = await addTab('s1', 'web-browser', { url: 'https://example.com/owner-a-1', title: 'A1' });
+    ipc.close.mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true }>((resolve) => {
+          releaseNormalClose = () => resolve({ ok: true });
+        }),
+    );
+    const closeNormal = closeTab('s1', tab1.id, { recordClosed: true });
+    await vi.waitFor(() => expect(ipc.close).toHaveBeenCalledTimes(1));
+    invalidateSessionCaches();
+    releaseNormalClose();
+    await closeNormal;
+    expect(hasClosedTabs('s1')).toBe(false);
+
+    await ensureHydrated('s1');
+    let releaseOwnerSwitchClose!: () => void;
+    const tab2 = await addTab('s1', 'web-browser', { url: 'https://example.com/owner-a-2', title: 'A2' });
+    ipc.close.mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true }>((resolve) => {
+          releaseOwnerSwitchClose = () => resolve({ ok: true });
+        }),
+    );
+    const closeOwnerSwitch = closeTab('s1', tab2.id, { recordClosed: true });
+    await vi.waitFor(() => expect(ipc.close).toHaveBeenCalledTimes(2));
+    setDataOwnerGeneration('owner-b', 2);
+    releaseOwnerSwitchClose();
+    await closeOwnerSwitch;
+    expect(hasClosedTabs('s1')).toBe(false);
+
+    await ensureHydrated('s1');
+    let rejectNotFoundClose!: () => void;
+    const tab3 = await addTab('s1', 'web-browser', { url: 'https://example.com/owner-b-3', title: 'B3' });
+    ipc.close.mockImplementationOnce(
+      () =>
+        new Promise<never>((_, reject) => {
+          rejectNotFoundClose = () => reject(createIpcError('NOT_FOUND', 'already deleted'));
+        }),
+    );
+    const closeMissing = closeTab('s1', tab3.id, { recordClosed: true });
+    await vi.waitFor(() => expect(ipc.close).toHaveBeenCalledTimes(3));
+    invalidateSessionCaches();
+    rejectNotFoundClose();
+    await closeMissing;
+    expect(hasClosedTabs('s1')).toBe(false);
+
+    await ensureHydrated('s1');
+    let rejectUpsert!: () => void;
+    ipc.upsert.mockImplementationOnce(
+      () =>
+        new Promise<never>((_, reject) => {
+          rejectUpsert = () => reject(createIpcError('INTERNAL', 'create failed'));
+        }),
+    );
+    const pendingAdd = addTab('s1', 'file-browser', { selectedFilePath: 'pending.ts' }).catch(
+      () => null,
+    );
+    await vi.waitFor(() => expect(getBucket('s1').tabs).toHaveLength(1));
+    const pendingTabId = getBucket('s1').tabs[0].id;
+    const closePending = closeTab('s1', pendingTabId, { recordClosed: true });
+    invalidateSessionCaches();
+    rejectUpsert();
+    await Promise.all([pendingAdd, closePending]);
+    expect(hasClosedTabs('s1')).toBe(false);
+  });
+
+  it('restores tabs in background without revealing or expanding when active session changes mid-reopen', async () => {
+    const ipc = installTabsIpc();
+    await ensureHydrated('s1');
+    const tab1 = await addTab('s1', 'file-browser', { selectedFilePath: 'bg-one.ts' });
+    const tab2 = await addTab('s1', 'file-browser', { selectedFilePath: 'bg-two.ts' });
+    await closeTab('s1', tab1.id, { recordClosed: true });
+    await closeTab('s1', tab2.id, { recordClosed: true });
+
+    const visibilityEvents: Array<{ vis: string; sessionId?: string | null }> = [];
+    const revealEvents: Array<{ sessionId: string; tabId: string }> = [];
+    const offVis = onRequestRightSidebarVisibility((vis, opts) => {
+      visibilityEvents.push({ vis, sessionId: opts.sessionId });
+    });
+    const offReveal = subscribeRevealSessionTab((sessionId, tabId) => {
+      revealEvents.push({ sessionId, tabId });
+    });
+
+    try {
+      let releaseFirstUpsert!: () => void;
+      ipc.upsert.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: true }>((resolve) => {
+            releaseFirstUpsert = () => resolve({ ok: true });
+          }),
+      );
+
+      setActiveSidebarSessionId('s1');
+      const p1 = reopenClosedSidebarTab('s1');
+      const p2 = reopenClosedSidebarTab('s1');
+      await vi.waitFor(() => expect(releaseFirstUpsert).toBeTypeOf('function'));
+
+      setActiveSidebarSessionId('s2');
+      releaseFirstUpsert();
+
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect((r1?.state as { selectedFilePath: string }).selectedFilePath).toBe('bg-two.ts');
+      expect((r2?.state as { selectedFilePath: string }).selectedFilePath).toBe('bg-one.ts');
+      expect(getBucket('s1').tabs).toHaveLength(2);
+      expect(visibilityEvents).toEqual([]);
+      expect(revealEvents).toEqual([]);
+
+      const review1 = await addTab('s1', 'review', { descriptor: { kind: 'unstaged' } });
+      await closeTab('s1', review1.id, { recordClosed: true });
+      const review2 = await addTab('s1', 'review', { descriptor: { kind: 'unstaged' } });
+      await setActiveTab('s1', r1!.id);
+
+      let releaseSingletonSetActive!: () => void;
+      ipc.setActive.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: true }>((resolve) => {
+            releaseSingletonSetActive = () => resolve({ ok: true });
+          }),
+      );
+
+      setActiveSidebarSessionId('s1');
+      const pSingleton = reopenClosedSidebarTab('s1');
+      await vi.waitFor(() => expect(releaseSingletonSetActive).toBeTypeOf('function'));
+
+      setActiveSidebarSessionId('s2');
+      releaseSingletonSetActive();
+
+      const focused = await pSingleton;
+      expect(focused?.id).toBe(review2.id);
+      expect(getBucket('s1').activeTabId).toBe(review2.id);
+      expect(visibilityEvents).toEqual([]);
+      expect(revealEvents).toEqual([]);
+    } finally {
+      offVis();
+      offReveal();
+    }
   });
 });
