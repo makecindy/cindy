@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,15 +8,19 @@ import {
   ATTACHED_CLIENT_DATA_PARENT,
   acquireScopedSingleInstanceLock,
   applyAttachedClientElectronPaths,
+  ensureAttachedClientDataDirs,
   flushAttachedClientStorageSafely,
   getActiveAttachedClientData,
   isIsolatedClientWriteTarget,
   isPathInsideForbiddenProfile,
+  peekAttachedClientDataRoot,
   prepareAttachedClientDataDir,
   readAttachedFallbackJson,
   resetAttachedClientDataForTest,
+  resolveAttachedClientDataPlan,
   resolveBusinessUserDataDir,
 } from '../attachedClientDataCore.js';
+import { recordedCutoverScope } from '../host-cutover-launch.js';
 import { startMainCompileCache, type MainCompileCacheRuntime } from '../mainCompileCache.js';
 
 const tempRoots: string[] = [];
@@ -56,7 +60,7 @@ describe('attachedClientDataCore', () => {
     });
     expect(layout).not.toBeNull();
     expect(layout!.profileDir).toBe(profileDir);
-    expect(layout!.root).toBe(path.join(appDataDir, ATTACHED_CLIENT_DATA_PARENT, `global-${layout!.scope.slice(0, 16)}`));
+    expect(layout!.root).toBe(path.join(appDataDir, ATTACHED_CLIENT_DATA_PARENT, `global-${recordedCutoverScope(profileDir).slice(0, 16)}`));
     expect(layout!.sessionDataDir).toBe(path.join(layout!.root, 'session'));
     expect(layout!.crashDumpsDir).toBe(path.join(layout!.root, 'Crashpad'));
     expect(existsSync(path.join(layout!.root, 'settings.json'))).toBe(false);
@@ -69,6 +73,63 @@ describe('attachedClientDataCore', () => {
       sameDirectoryCutover: true,
     });
     expect(again?.root).toBe(layout!.root);
+  });
+
+  it('keeps the window data an unattended service client saved under the name that included the disk number', () => {
+    const root = mkRoot('cindy-g3-renamed-');
+    const appDataDir = path.join(root, 'appData');
+    const profileDir = path.join(root, 'service', 'profile');
+    mkdirSync(appDataDir, { mode: 0o700 });
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    const input = {
+      appDataDir, profileDir, region: 'global' as const, platform: process.platform, sameDirectoryCutover: false,
+      unattendedService: true as const,
+    };
+    const open = () => prepareAttachedClientDataDir(input)!;
+    const first = open();
+    expect(first.firstServiceConnection).toBe(true);
+    const parent = path.join(appDataDir, ATTACHED_CLIENT_DATA_PARENT);
+    const previous = path.join(parent, `global-${first.scope.slice(0, 16)}`);
+    writeFileSync(path.join(first.root, 'Preferences'), 'saved');
+    renameSync(first.root, previous);
+    mkdirSync(path.join(parent, 'global-0123456789abcdef'), { mode: 0o700 });
+
+    expect(peekAttachedClientDataRoot(input)).toBe(previous);
+    expect(existsSync(previous)).toBe(true);
+    const updated = open();
+    expect(peekAttachedClientDataRoot(input)).toBe(first.root);
+    expect(updated.root).toBe(first.root);
+    expect(updated.firstServiceConnection).toBeUndefined();
+    expect(readFileSync(path.join(updated.root, 'Preferences'), 'utf8')).toBe('saved');
+    expect(readdirSync(parent).sort()).toEqual([path.basename(first.root), 'global-0123456789abcdef'].sort());
+
+    mkdirSync(previous, { mode: 0o700 });
+    writeFileSync(path.join(previous, 'Preferences'), 'older');
+    expect(readFileSync(path.join(open().root, 'Preferences'), 'utf8')).toBe('saved');
+    expect(readFileSync(path.join(previous, 'Preferences'), 'utf8')).toBe('older');
+  });
+
+  it('keeps the saved window data when two clients start at the same time', () => {
+    const root = mkRoot('cindy-g3-rename-race-');
+    const appDataDir = path.join(root, 'appData');
+    const profileDir = path.join(root, 'service', 'profile');
+    mkdirSync(appDataDir, { mode: 0o700 });
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    const plan = resolveAttachedClientDataPlan({
+      appDataDir, profileDir, region: 'global', platform: process.platform, sameDirectoryCutover: false, unattendedService: true,
+    })!;
+    mkdirSync(plan.previousRoot, { mode: 0o700 });
+    writeFileSync(path.join(plan.previousRoot, 'Preferences'), 'saved');
+    const { previousRoot } = plan;
+    let reads = 0;
+    const late = { ...plan, get previousRoot() {
+      reads += 1;
+      if (reads === 2) renameSync(previousRoot, plan.root);
+      return previousRoot;
+    } };
+    expect(ensureAttachedClientDataDirs(late, process.platform).root).toBe(plan.root);
+    expect(reads).toBe(2);
+    expect(readFileSync(path.join(plan.root, 'Preferences'), 'utf8')).toBe('saved');
   });
 
   it('returns null for non-managed mode and Linux cutover without touching paths', () => {

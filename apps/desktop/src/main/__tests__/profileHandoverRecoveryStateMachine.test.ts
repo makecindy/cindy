@@ -14,7 +14,7 @@ import {
   type HandoverGate,
 } from '@cindy/maker-core/handover-gate';
 import {
-  cutoverProof, cutoverScope, cutoverSocket, proofMatches, publishWindowsTransportClose, retirementFileIdentity,
+  cutoverProof, cutoverScope, cutoverSocket, proofMatches, publishWindowsTransportClose, recordedCutoverScope, recordedFileIdentity,
 } from '../host-cutover-launch';
 import { linuxCutoverPaths, publishLinuxRecord, publishLinuxRetirement, readLinuxCutover } from '../linuxCutoverBinding';
 import { recoveryMessage, recoveryStage } from '../profileHandoverRecovery';
@@ -75,7 +75,7 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
     try {
       db.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
       db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)')
-        .run(randomBytes(24).toString('hex'), boot1, cutoverScope(source), retirementFileIdentity(file), 'owner-mac', 7);
+        .run(randomBytes(24).toString('hex'), boot1, recordedCutoverScope(source), recordedFileIdentity(file), 'owner-mac', 7);
     } finally { db.close(); }
   } else {
     publishLinuxRetirement(paths, source, boot1, 'owner-linux', 3);
@@ -788,7 +788,7 @@ posixReceipt('G2 fail-closed negative matrix on darwin: late process and lost st
   let storedLate: ReturnType<ProfileHandoverPorts['load']> = null;
   const { transport, reboot } = readManagedReceipt(fLate.file, false);
   const lateCp = (await import('node:crypto')).createHash('sha256')
-    .update(JSON.stringify([fLate.context().platform, fLate.context().version, fLate.context().region, fLate.context().machine, cutoverScope(fLate.source), cutoverScope(fLate.target)]))
+    .update(JSON.stringify([fLate.context().platform, fLate.context().version, fLate.context().region, fLate.context().machine, recordedCutoverScope(fLate.source), recordedCutoverScope(fLate.target)]))
     .digest('hex');
   storedLate = {
     id: transport.id, owner: transport.owner, generation: transport.generation, boot: transport.boot,

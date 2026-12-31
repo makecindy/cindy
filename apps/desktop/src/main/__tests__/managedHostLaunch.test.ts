@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cutoverScope, retirementFileIdentity } from '../host-cutover-launch';
+import { recordedCutoverScope, recordedFileIdentity } from '../host-cutover-launch';
 import { recoveryFailure, recoveryStage } from '../handoverFailureCore';
 import { linuxCutoverPaths } from '../linuxCutoverBinding';
 import { sendCredentialKey } from '../managedCredentialKey';
@@ -62,8 +62,8 @@ function recordSwitch(source: string) {
   const db = new DatabaseSync(file);
   try {
     db.exec('CREATE TABLE transport_close(id,boot,scope,identity,owner,generation)');
-    db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)').run(id, 'darwin:fixture', cutoverScope(source),
-      retirementFileIdentity(file, 1n, false), owner.dataOwnerId, owner.generation);
+    db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)').run(id, 'darwin:fixture', recordedCutoverScope(source),
+      recordedFileIdentity(file, 1n, false), owner.dataOwnerId, owner.generation);
   } finally { db.close(); }
   return id;
 }

@@ -60,6 +60,7 @@ async function detach(directory: string) {
       return;
     } catch (error) {
       if (!left) throw error;
+      // real-wait: the system can keep a real disk image busy for a moment before it lets go.
       await delay(500);
     }
   }

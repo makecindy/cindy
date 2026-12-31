@@ -9,7 +9,7 @@ import test, { type TestContext } from 'node:test';
 import {
   AdmissionError, enterLegacyWriter, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
-import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { replacementStopPorts } from '../assembly/host-replacement-stop.js';
 import { captureCutoverStartup, startHostProfileCutover } from './production-cutover.js';
@@ -49,7 +49,7 @@ function fixture(t: TestContext, journal: 'delete' | 'wal' = 'delete') {
   const stat = lstatSync(file, { bigint: true });
   db.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
   db.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)')
-    .run(randomBytes(24).toString('hex'), state.boot, cutoverScope(profile), [stat.dev, stat.ino, stat.birthtimeNs].join('/'), 'fixture', 3);
+    .run(randomBytes(24).toString('hex'), state.boot, recordedCutoverScope(profile), [stat.ino, stat.birthtimeNs].join('/'), 'fixture', 3);
   db.close();
   const ports: WindowsCutoverPorts = {
     async boot() { return { boot: state.boot, machine: state.machine }; },

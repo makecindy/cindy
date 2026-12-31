@@ -19,7 +19,8 @@ import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { createServer } from 'node:http';
 import {
-  CLIENT_REGISTRY_DIRECTORY, cutoverScope, cutoverSocket, cutoverProof, proofMatches, hasCutoverWitness, retirementFileIdentity,
+  CLIENT_REGISTRY_DIRECTORY, cutoverScope, cutoverSocket, cutoverProof, proofMatches, hasCutoverWitness, recordedCutoverScope,
+  recordedFileIdentity, retirementFileIdentity,
   type CutoverEndpoint,
 } from '../../../desktop/src/main/host-cutover-launch.js';
 import { cutoverProofV2, parseCutoverReleaseIdentity } from '../../../desktop/src/main/hostReleaseIdentityCore.js';
@@ -178,7 +179,7 @@ function readDesktopRetirement(profile: string) {
     db.exec('PRAGMA trusted_schema=OFF');
     const rows = db.prepare('SELECT * FROM transport_close').all();
     const row = rows[0];
-    if (rows.length !== 1 || row.scope !== cutoverScope(profile) || row.identity !== identity ||
+    if (rows.length !== 1 || row.scope !== recordedCutoverScope(profile) || row.identity !== recordedFileIdentity(file, links) ||
         identity !== retirementFileIdentity(file, links) || typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) ||
         typeof row.boot !== 'string' || !row.boot || typeof row.owner !== 'string' || !row.owner ||
         !Number.isSafeInteger(row.generation)) throw new AdmissionError('HANDOVER_UNVERIFIED');

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { recoveryFailure } from './handoverFailureCore.js';
+import { restartStableScope } from './restartStableIdentityCore.js';
 
 export const ATTACHED_CLIENT_DATA_PARENT = 'CindyClient';
 export const PRE_READY_RELAUNCH_ARG = '--cindy-pre-ready-relaunch=1';
@@ -76,6 +77,7 @@ export interface AttachedClientDataPlan {
   readonly profileDir: string;
   readonly scope: string;
   readonly root: string;
+  readonly previousRoot: string;
   readonly sessionDataDir: string;
   readonly crashDumpsDir: string;
 }
@@ -164,7 +166,7 @@ export function isPathInsideForbiddenProfile(
     || isSameOrDescendantPath(forbiddenProfileDir, resolvedCandidate, platform);
 }
 
-function directoryScope(directory: string): { realDir: string; scope: string } {
+function directoryScope(directory: string): { realDir: string; scope: string; recorded: string } {
   try {
     const realDir = realpathSync.native(directory);
     const stat = lstatSync(realDir, { bigint: true });
@@ -172,11 +174,15 @@ function directoryScope(directory: string): { realDir: string; scope: string } {
     const scope = createHash('sha256')
       .update(JSON.stringify([realDir, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]))
       .digest('hex');
-    return { realDir, scope };
+    return { realDir, scope, recorded: restartStableScope(realDir, stat) };
   } catch (error) {
     if (error instanceof Error && error.name === 'AdmissionError') throw error;
     throw recoveryFailure('DIRECTORY');
   }
+}
+
+function clientDataName(region: CindyRegion, scope: string): string {
+  return `${region}-${scope.slice(0, 16)}`;
 }
 
 function verifyOwnedRealDirectory(directory: string, checkPermissions: boolean): string {
@@ -246,7 +252,7 @@ export function peekAttachedClientDataRoot(input: {
   if (!input.unattendedService && (!input.sameDirectoryCutover || input.platform === 'linux')) return null;
   if (input.region !== 'global' && input.region !== 'cn' && input.region !== 'dev') return null;
   try {
-    const { realDir: realProfile, scope } = directoryScope(input.profileDir);
+    const { realDir: realProfile, scope, recorded } = directoryScope(input.profileDir);
     const realAppData = realpathSync.native(input.appDataDir);
     verifyOwnedRealDirectory(realAppData, false);
     if (isSameOrDescendantPath(realProfile, realAppData, input.platform)) return null;
@@ -259,8 +265,10 @@ export function peekAttachedClientDataRoot(input: {
     ) {
       return null;
     }
-    const root = path.join(verifiedParent, `${input.region}-${scope.slice(0, 16)}`);
-    if (!lstatSync(root, { bigint: true, throwIfNoEntry: false })) return null;
+    const root = (input.unattendedService ? [recorded, scope] : [recorded])
+      .map(value => path.join(verifiedParent, clientDataName(input.region, value)))
+      .find(candidate => lstatSync(candidate, { bigint: true, throwIfNoEntry: false }));
+    if (!root) return null;
     const verifiedRoot = verifyOwnedRealDirectory(root, true);
     if (
       isSameOrDescendantPath(realProfile, verifiedRoot, input.platform)
@@ -279,7 +287,7 @@ export function resolveAttachedClientDataPlan(input: AttachedClientDataInput): A
   if (input.region !== 'global' && input.region !== 'cn' && input.region !== 'dev') {
     throw recoveryFailure('DIRECTORY');
   }
-  const { realDir: realProfile, scope } = directoryScope(input.profileDir);
+  const { realDir: realProfile, scope, recorded } = directoryScope(input.profileDir);
   if (input.expectedScope && input.expectedScope !== scope) throw recoveryFailure('DIRECTORY');
   let realAppData: string;
   try {
@@ -292,7 +300,7 @@ export function resolveAttachedClientDataPlan(input: AttachedClientDataInput): A
     throw recoveryFailure('DIRECTORY');
   }
   const parent = ensureIsolatedChildDir(realAppData, ATTACHED_CLIENT_DATA_PARENT, realProfile, input.platform);
-  const name = `${input.region}-${scope.slice(0, 16)}`;
+  const name = clientDataName(input.region, recorded);
   const root = path.join(parent, name);
   return Object.freeze({
     ...(input.unattendedService ? { unattendedService: true as const } : {}),
@@ -301,15 +309,26 @@ export function resolveAttachedClientDataPlan(input: AttachedClientDataInput): A
     profileDir: realProfile,
     scope,
     root,
+    previousRoot: path.join(parent, clientDataName(input.region, scope)),
     sessionDataDir: path.join(root, 'session'),
     crashDumpsDir: path.join(root, 'Crashpad'),
   });
+}
+
+function keepPreviousRoot(plan: AttachedClientDataPlan): void {
+  if (existsSync(plan.root) || !existsSync(plan.previousRoot)) return;
+  try {
+    renameSync(verifyOwnedRealDirectory(plan.previousRoot, true), plan.root);
+  } catch (error) {
+    if (!existsSync(plan.root)) throw error;
+  }
 }
 
 export function ensureAttachedClientDataDirs(
   plan: AttachedClientDataPlan,
   platform: NodeJS.Platform,
 ): AttachedClientDataLayout {
+  if (plan.unattendedService) keepPreviousRoot(plan);
   const firstServiceConnection = plan.unattendedService && !existsSync(plan.root);
   const root = ensureIsolatedChildDir(plan.parent, plan.name, plan.profileDir, platform);
   const sessionDataDir = ensureIsolatedChildDir(root, 'session', plan.profileDir, platform);
