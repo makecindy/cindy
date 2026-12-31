@@ -13585,6 +13585,7 @@ describe('AgentInputCoordinator send transaction', () => {
           canDispatchImmediately: (sessionId) => h.coordinator.canDispatchImmediately(sessionId),
           isIdleForRouteApply: routeIdle,
           pendingNativeWakes: () => 0,
+          hasUnfinishedTurn: () => false,
         }),
         prepare: (id) => h.coordinator.ensureQueueRestored(id),
         send: async (input) => {

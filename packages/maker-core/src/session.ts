@@ -1390,6 +1390,7 @@ export class Session {
 
   reconcileStaleIdleTurnBoundary(): boolean {
     if (this.status !== 'active' || this.isTurnRunning()) return false;
+    this.handle.dismissUnfinishedTurn?.();
     const control = this.turnControlState;
     if (!control) return false;
     this.clearTurnControl(control.generation);
@@ -1565,6 +1566,10 @@ export class Session {
   countPendingWakeContinuations(): number {
     if (this.status === 'closed' || this.status === 'error') return 0;
     return this.handle.countPendingWakeContinuations?.() ?? 0;
+  }
+
+  hasUnfinishedHandleTurn(): boolean {
+    return this.status !== 'closed' && this.handle.hasUnfinishedTurn?.() === true;
   }
 
   isAwaitingBackgroundTasks(): boolean {

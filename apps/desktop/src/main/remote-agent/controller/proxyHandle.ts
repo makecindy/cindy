@@ -49,7 +49,7 @@ import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessa
 import { clearRemoteSendRejection, rememberRemoteSendRejection, type RemoteSendHop } from '../sendDiagnostics';
 import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
-import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
+import { endsRemoteProductTurn, RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
 
 const MAX_REMEMBERED_SEND_CALLBACKS = 64;
 
@@ -436,6 +436,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let activeTurn = state.turnRunning === true;
   let turnWasSent = false;
   let turnHasOutput = false;
+  let runningReported = activeTurn;
+  let unfinishedTurnDismissed = false;
   let pendingTerminalDeliveries = 0;
   let interruption = 0;
   let lastCloseDiagnostic: { reason: string; runId?: string; recoveryReason?: string } | null = null;
@@ -448,9 +450,41 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     || (Array.isArray(state.backgroundTasks) && state.backgroundTasks.length > 0)
     || (typeof state.pendingWake === 'number' && state.pendingWake > 0);
 
-  const isBusyForSettlement = () => hasActiveProductTurn()
-    || pendingTerminalDeliveries > 0
-    || reportsAgentActivity();
+  const hasUnfinishedTurn = () => pendingTerminalDeliveries > 0
+    || (activeTurn && !abortRequested && !unfinishedTurnDismissed && (turnWasSent || (turnHasOutput && runningReported)));
+
+  const isBusyForSettlement = () => hasUnfinishedTurn() || reportsAgentActivity();
+
+  const reportSettledAfter = (wasBusy: boolean) => {
+    if (!wasBusy || disposed || isBusyForSettlement()) return;
+    try {
+      deps.onAgentSettled?.();
+    } catch (error) {
+      deps.log?.warn('remote agent: settled observer failed', { errorName: error instanceof Error ? error.name : typeof error });
+    }
+  };
+
+  const trackTerminalDelivery = () => {
+    pendingTerminalDeliveries += 1;
+    queue.push(() => {
+      pendingTerminalDeliveries -= 1;
+      reportSettledAfter(true);
+      return [];
+    });
+  };
+
+  const forgetTurnEvidence = () => {
+    turnWasSent = false;
+    turnHasOutput = false;
+    runningReported = false;
+    unfinishedTurnDismissed = false;
+  };
+
+  const noteRunningReport = (wasRunning: boolean, turnRunning: unknown) => {
+    if (turnRunning !== true || wasRunning) return;
+    runningReported = true;
+    unfinishedTurnDismissed = false;
+  };
 
   const syncTurnFromState = (turnRunning: unknown) => {
     if (turnRunning === true && !activeTurn && !terminalEventDelivered && !abortRequested) {
@@ -486,15 +520,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     const currentTerminal = terminalOwnership.observe(typed);
     const productProgress = startsRemoteProductTurn(typed);
     if (productProgress && liveQuotaProgress) liveQuotaProgress.observed = true;
-    if (productProgress) {
-      turnHasOutput = true;
-      if (terminalEventDelivered) {
-        abortRequested = false;
-        terminalEventDelivered = false;
-        activeTurn = true;
-      } else if (!abortRequested) {
-        activeTurn = true;
-      }
+    if (productProgress && !typed.standaloneText) turnHasOutput = true;
+    if (terminalEventDelivered && productProgress) {
+      abortRequested = false;
+      terminalEventDelivered = false;
+      activeTurn = true;
     }
     if (currentTerminal) terminalEventDelivered = true;
     if (typed.type === 'image' && typed.source === 'codex'
@@ -503,20 +533,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     }
     if (currentTerminal) {
       activeTurn = false;
-      turnWasSent = false;
-      turnHasOutput = false;
+      forgetTurnEvidence();
     }
     if (currentTerminal && typed.type === 'done') rewindPending = false;
-    const settlingTerminal = currentTerminal && wasBusy && !abortRequested;
-    if (settlingTerminal) pendingTerminalDeliveries += 1;
     for (const projected of projection.project(deps.mapEvent ? deps.mapEvent(typed) : typed)) queue.push(projected);
-    if (settlingTerminal) {
-      queue.push(() => {
-        pendingTerminalDeliveries = Math.max(0, pendingTerminalDeliveries - 1);
-        if (!disposed && !abortRequested && !isBusyForSettlement()) deps.onAgentSettled?.();
-        return [];
-      });
-    }
+    if (wasBusy && !abortRequested && (currentTerminal || endsRemoteProductTurn(typed))) trackTerminalDelivery();
   };
 
   const dispose = (finalEvent?: () => AgentEvent | undefined): Promise<void> => {
@@ -682,10 +703,12 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     const previousOwnerOptions = sendOwnerOptions;
     const previousTurnWasSent = turnWasSent;
     const previousTurnHadOutput = turnHasOutput;
+    const previousTurnDismissed = unfinishedTurnDismissed;
     if (method === 'send') {
       const previousActive = hasActiveProductTurn();
       turnWasSent = true;
       turnHasOutput = false;
+      unfinishedTurnDismissed = false;
       terminalOwnership.beginSend(previousActive || abortRequested, callId, previousActive, abortRequested);
       sendOwnerOptions = opts;
       abortRequested = false;
@@ -740,10 +763,12 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             activeTurn = !abortRequested && previous?.active === true;
             turnWasSent = activeTurn && previousTurnWasSent;
             turnHasOutput = activeTurn && (previousTurnHadOutput || turnHasOutput);
+            runningReported = activeTurn && runningReported;
+            unfinishedTurnDismissed = activeTurn && previousTurnDismissed;
             if (state.turnRunning !== true) syncTurnFromState(false);
             terminalEventDelivered = previous?.terminal === true;
             sendOwnerOptions = previousOwnerOptions;
-            if (wasBusy && !isBusyForSettlement()) deps.onAgentSettled?.();
+            reportSettledAfter(wasBusy);
           }
           if (rejected) {
             rememberRemoteSendRejection(deps.sendDiagnosticHop, 'peer-rejected', error);
@@ -1028,6 +1053,12 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       resolver = next;
     },
     isTurnRunning: () => state.turnRunning === true,
+    hasUnfinishedTurn,
+    dismissUnfinishedTurn: () => {
+      const wasBusy = isBusyForSettlement();
+      unfinishedTurnDismissed = true;
+      reportSettledAfter(wasBusy);
+    },
     isPreparingUserTurn: () => state.preparing === true,
     getCurrentTurnId: () => (typeof state.currentTurnId === 'string' ? state.currentTurnId : null),
     getPlanMode: () => (typeof state.planMode === 'boolean' ? state.planMode : null),
@@ -1185,7 +1216,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       if (disposed) return;
       const wasBusy = isBusyForSettlement();
       const previousCapabilities = state.negotiatedCapabilities;
+      const wasRunning = state.turnRunning === true;
       state = { ...state, ...next };
+      noteRunningReport(wasRunning, next.turnRunning);
       syncTurnFromState(next.turnRunning);
       if (carriedUsage !== undefined) {
         if (state.turnRunning === true || !isEmptyUsage(state.usage)) carriedUsage = undefined;
@@ -1193,7 +1226,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       }
       notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities);
-      if (wasBusy && !isBusyForSettlement()) deps.onAgentSettled?.();
+      reportSettledAfter(wasBusy);
     },
     readState: () => state,
     isQuiet: () => !hasActiveProductTurn() && !rewindPending
@@ -1213,6 +1246,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         delete nextState.requiresRuntimeRecycleForExtraDirs;
       }
       state = nextState;
+      forgetTurnEvidence();
+      noteRunningReport(false, state.turnRunning);
       syncTurnFromState(state.turnRunning === true);
       if (!isEmptyUsage(previousUsage) && isEmptyUsage(state.usage) && state.turnRunning !== true) {
         carriedUsage = previousUsage;
@@ -1220,7 +1255,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       }
       notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities, methodsChanged);
-      if (wasBusy && !isBusyForSettlement()) deps.onAgentSettled?.();
+      reportSettledAfter(wasBusy);
     },
     notifyResumeLost() {
       if (disposed) return;
@@ -1311,17 +1346,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const running = hasActiveProductTurn();
       const wasBusy = isBusyForSettlement();
       activeTurn = false;
-      turnWasSent = false;
-      turnHasOutput = false;
+      forgetTurnEvidence();
       state = { ...state, ...idleAgentActivity() };
-      const reportSettled = () => {
-        if (wasBusy) queue.push(() => {
-          if (!disposed && !isBusyForSettlement()) deps.onAgentSettled?.();
-          return [];
-        });
-      };
       if (!running) {
-        reportSettled();
+        if (wasBusy) trackTerminalDelivery();
         return;
       }
       const interruptionReason = endedRun === 'native' ? REMOTE_RUN_ENDED_REASON
@@ -1345,7 +1373,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           sdkError: `Remote agent stream closed (${reason}); runId: ${runId}`,
         } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
       });
-      reportSettled();
+      if (wasBusy) trackTerminalDelivery();
     },
     onClosed(reason, message, runId = deps.client?.runId, errorCode) {
       if (disposed) return;

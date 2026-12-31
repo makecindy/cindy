@@ -701,6 +701,7 @@ describe('BackgroundWakeDeferral', () => {
       isTurnRunning: () => false,
       listBackgroundTasks: () => [{ backgroundCommandKind: 'work' } as never],
       countPendingWakeContinuations: () => 0,
+      hasUnfinishedHandleTurn: () => false,
     }, { canDispatchImmediately: true, hasPendingInteraction: false })).toBeNull();
   });
 
@@ -728,17 +729,19 @@ describe('BackgroundWakeDeferral', () => {
     { name: 'no command', change: {}, tasks: [], held: null },
     { name: 'also a task of the agent', change: {}, tasks: ['bash_a', 'agent-task'], held: null },
     { name: 'a running turn', change: { turn: true }, tasks: ['bash_a'], held: null },
+    { name: 'a turn that has not really ended', change: { unfinished: true }, tasks: ['bash_a'], held: null },
     { name: 'a pending question', change: { question: true }, tasks: ['bash_a'], held: null },
     { name: 'a queued message', change: { queued: true }, tasks: ['bash_a'], held: null },
     { name: 'a pending native wake', change: { nativeWakes: 1 }, tasks: ['bash_a'], held: null },
   ])('attributes the wait to other commands only when nothing else blocks: $name', ({ change, tasks, held }) => {
-    const c: { turn?: boolean; question?: boolean; queued?: boolean; nativeWakes?: number } = change;
+    const c: { turn?: boolean; unfinished?: boolean; question?: boolean; queued?: boolean; nativeWakes?: number } = change;
     expect(countCommandsHoldingWake({
       agentKind: 'pi',
       isTurnRunning: () => c.turn === true,
       listBackgroundTasks: () => tasks.map((taskId) => ({ taskId,
         ...(taskId.startsWith('bash_') ? { taskType: 'local_bash', backgroundCommandKind: 'service' as const } : { taskType: 'local_agent' }) })),
       countPendingWakeContinuations: () => c.nativeWakes ?? 0,
+      hasUnfinishedHandleTurn: () => c.unfinished === true,
     }, { canDispatchImmediately: c.queued !== true, hasPendingInteraction: c.question === true })).toEqual(held);
   });
 });

@@ -270,12 +270,14 @@ export interface BackgroundWakeGates {
   canDispatchImmediately(sessionId: string): boolean;
   isIdleForRouteApply(sessionId: string): boolean;
   pendingNativeWakes(sessionId: string): number;
+  hasUnfinishedTurn(sessionId: string): boolean;
 }
 
 export function canStartBackgroundWake(sessionId: string, gates: BackgroundWakeGates): boolean {
   return gates.canDispatchImmediately(sessionId)
     && gates.isIdleForRouteApply(sessionId)
-    && gates.pendingNativeWakes(sessionId) === 0;
+    && gates.pendingNativeWakes(sessionId) === 0
+    && !gates.hasUnfinishedTurn(sessionId);
 }
 
 export interface CommandsHoldingWake {
@@ -284,11 +286,11 @@ export interface CommandsHoldingWake {
 }
 
 export function countCommandsHoldingWake(
-  session: Pick<Session, 'agentKind' | 'isTurnRunning' | 'listBackgroundTasks' | 'countPendingWakeContinuations'>,
+  session: Pick<Session, 'agentKind' | 'isTurnRunning' | 'listBackgroundTasks' | 'countPendingWakeContinuations' | 'hasUnfinishedHandleTurn'>,
   gates: { canDispatchImmediately: boolean; hasPendingInteraction: boolean },
 ): CommandsHoldingWake | null {
   if (!gates.canDispatchImmediately || gates.hasPendingInteraction || session.isTurnRunning()
-    || session.countPendingWakeContinuations() > 0) return null;
+    || session.countPendingWakeContinuations() > 0 || session.hasUnfinishedHandleTurn()) return null;
   const tasks = session.listBackgroundTasks();
   return tasks.length > 0 && tasks.every((task) => typeof task.taskId === 'string' && task.taskId.startsWith('bash_') && task.backgroundCommandKind !== undefined)
     ? { engine: session.agentKind, running: tasks.length }
@@ -331,6 +333,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   private readonly abandoned = new Map<string, Set<string>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly delivering = new Map<string, string>();
+  private readonly signalledWhileDelivering = new Set<string>();
 
   constructor(private readonly opts: BackgroundWakeDeferralOptions) {
     this.settleMs = Math.max(0, Math.floor(opts.settleMs ?? DEFAULT_BACKGROUND_WAKE_SETTLE_MS));
@@ -365,6 +368,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   }
 
   onSessionMaybeIdle(sessionId: string): void {
+    if (this.delivering.has(sessionId)) this.signalledWhileDelivering.add(sessionId);
     if (!this.held.has(sessionId) || this.timers.has(sessionId)) return;
     const timer = setTimeout(() => {
       this.timers.delete(sessionId);
@@ -526,7 +530,11 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
       if (result.ok) this.noteQueued(input);
       return result;
     } catch (error) {
-      if (notReady) return this.hold(wake);
+      if (notReady) {
+        const held = this.hold(wake);
+        if (this.signalledWhileDelivering.has(sessionId)) this.onSessionMaybeIdle(sessionId);
+        return held;
+      }
       if (superseded) throw error;
       this.opts.log?.debug?.('remote-exec background wake delivery failed', {
         sessionId,
@@ -536,6 +544,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
       return { ok: false };
     } finally {
       this.delivering.delete(sessionId);
+      this.signalledWhileDelivering.delete(sessionId);
     }
   }
 }

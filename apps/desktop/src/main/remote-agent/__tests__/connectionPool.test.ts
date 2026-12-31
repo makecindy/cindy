@@ -2485,6 +2485,7 @@ describe('remote connection pool with a real host', () => {
           isIdleForRouteApply: () => !!session && !session.isTurnRunning()
             && session.listBackgroundTasks().length === 0 && !pendingInteraction(),
           pendingNativeWakes: () => session?.countPendingWakeContinuations() ?? 0,
+          hasUnfinishedTurn: () => session?.hasUnfinishedHandleTurn() ?? false,
         }),
         send: async (input) => {
           input.assertDispatchCurrent?.();
@@ -2574,6 +2575,43 @@ describe('remote connection pool with a real host', () => {
         .map((call) => (call.args[0] as { content: string }).content)).toEqual(['bg', woken[0]]), { timeout: 5_000 });
       expect(scenario.started).toHaveLength(startedRuns + 1);
       expect(session.listBackgroundTasks()).toEqual([]);
+    } finally {
+      intercept = null;
+    }
+  }, 15_000);
+
+  it('delivers a held wake once when the run is lost before the turn it was running could end', async () => {
+    let loseRun = false;
+    const lost = new Set<string>();
+    intercept = (request) => request.op !== 'poll'
+      ? undefined
+      : host.handle(CONTROLLER, request).then((result) => {
+        const polled = request.runs as Array<{ runId: string; cursor: number }>;
+        if (loseRun && lost.size === 0) for (const run of polled) lost.add(run.runId);
+        return polled.some((run) => lost.has(run.runId))
+          ? { runs: polled.map((run) => ({ ...run, missing: true })) }
+          : result;
+      });
+    try {
+      const { session, woken, finishCommandWhileBusy } = await startWithWakes();
+      scenario.pendingWake = 1;
+      await finishCommandWhileBusy();
+      const interrupted = session.send({ type: 'user', content: 'hold' }).catch(() => undefined);
+      await vi.waitFor(() => {
+        expect(scenario.calls.filter((call) => call.method === 'send')).toHaveLength(2);
+        expect(session.isTurnRunning()).toBe(true);
+        expect(session.hasUnfinishedHandleTurn()).toBe(true);
+      }, { timeout: 5_000 });
+      scenario.pendingWake = 0;
+      await vi.waitFor(() => expect(session.countPendingWakeContinuations()).toBe(0), { timeout: 5_000 });
+      expect(woken).toEqual([]);
+      loseRun = true;
+      await host.abortAll();
+      await interrupted;
+      await vi.waitFor(() => expect(woken).toHaveLength(1), { timeout: 5_000 });
+      await vi.waitFor(() => expect(scenario.calls.filter((call) => call.method === 'send')
+        .map((call) => (call.args[0] as { content: string }).content)).toEqual(['bg', 'hold', woken[0]]), { timeout: 5_000 });
+      expect(session.hasUnfinishedHandleTurn()).toBe(false);
     } finally {
       intercept = null;
     }

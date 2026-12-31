@@ -106,16 +106,24 @@ describe('remote agent settled signal', () => {
     await f.session.close();
   });
 
-  it('does not report settled on idle reconnect while a sent or output turn still awaits done', async () => {
+  it('reports settled on reconnect only when the new run is idle, since the end of a turn on the old run can no longer arrive', async () => {
+    const lost = fixture();
+    await lost.session.send({ type: 'user', content: 'work' });
+    lost.deliver({ t: 'state', state: { turnRunning: true } });
+    reconnect(lost, { turnRunning: false });
+    expect(lost.settled).toHaveBeenCalledOnce();
+    await lost.session.close();
+
     const f = fixture();
     await f.session.send({ type: 'user', content: 'work' });
     f.deliver({ t: 'state', state: { turnRunning: true } });
-    reconnect(f, { turnRunning: false });
-    expect(f.controller.hasActiveTurn()).toBe(true);
+    reconnect(f, { turnRunning: true });
+    f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
+    f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.settled).not.toHaveBeenCalled();
     f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
     await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
-    expect(f.seen.map((event) => event.type)).toEqual(['done']);
+    expect(f.seen.map((event) => event.type)).toEqual(['text', 'done']);
     await f.session.close();
   });
 
@@ -136,7 +144,6 @@ describe('remote agent settled signal', () => {
   it('reports a turn whose output came before its state as unfinished when the run ends', async () => {
     const f = fixture();
     f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
-    expect(f.controller.hasActiveTurn()).toBe(true);
     f.deliver({ t: 'state', state: { turnRunning: true } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.hasActiveTurn()).toBe(true);
@@ -157,6 +164,102 @@ describe('remote agent settled signal', () => {
     f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
     expect(f.controller.hasActiveTurn()).toBe(false);
     await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
+    await f.session.close();
+  });
+
+  const done = { t: 'event', event: { type: 'done', source: 'codex', data: {} } };
+  const text = { t: 'event', event: { type: 'text', source: 'codex', data: { text: 'x' } } };
+  const turn = (turnRunning: boolean, more = {}) => ({ t: 'state', state: { turnRunning, ...more } });
+  const drain = (f: ReturnType<typeof fixture>) => new Promise<void>((resolve) => f.controller.afterQueuedEvents(resolve));
+  const rejectNextSend = (f: ReturnType<typeof fixture>, before: () => void) =>
+    f.invoke.mockImplementationOnce(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
+      options?.beforeDispatch?.();
+      before();
+      f.deliver({ t: 'result', callId: (args[0] as { callId: string }).callId, ok: false,
+        error: { code: 'TURN_DISPATCH_REJECTED', message: 'busy' } });
+      return {};
+    });
+
+  it('is not kept busy by a startup warning that belongs to no turn', async () => {
+    const f = fixture();
+    const data = { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE', message: 'cindy_helper is unavailable' };
+    f.deliver(turn(false, { pendingWake: 1 }));
+    f.deliver({ t: 'event', event: { type: 'error', source: 'codex', data: { ...data, isTerminal: false } } });
+    f.deliver({ t: 'event', event: { type: 'text', source: 'codex', standaloneText: true, data: { text: data.message, isFinal: true } } });
+    f.deliver(turn(false, { pendingWake: 0 }));
+    await drain(f);
+    expect(f.controller.hasActiveTurn()).toBe(false);
+    expect(f.controller.isQuiet()).toBe(true);
+    expect(f.settled).toHaveBeenCalledOnce();
+    f.deliver(turn(true));
+    f.deliver(turn(false));
+    expect(f.controller.hasActiveTurn()).toBe(false);
+    expect(f.settled).toHaveBeenCalledTimes(2);
+    await f.session.close();
+  });
+
+  it.each([0, 5])('hands over the end of the earlier turn before reporting settled when the next message is rejected with %s events queued', async (backlog) => {
+    const f = fixture();
+    await f.session.send('first');
+    f.deliver(turn(true));
+    f.deliver(text);
+    await drain(f);
+    f.deliver(turn(false));
+    const order: string[] = [];
+    f.settled.mockImplementation(() => order.push('settled'));
+    rejectNextSend(f, () => {
+      for (let i = 0; i < backlog; i += 1) f.deliver({ t: 'event', event: { type: 'account_usage', source: 'codex', data: {} } });
+      f.controller.afterQueuedEvents(() => order.push('reached the end event'));
+      f.deliver(done);
+    });
+    expect(await f.session.send('second')).toMatchObject({ accepted: false });
+    await drain(f);
+    expect(f.controller.hasActiveTurn()).toBe(false);
+    expect(f.session.hasUnfinishedHandleTurn()).toBe(false);
+    expect(order).toEqual(['reached the end event', 'settled']);
+    expect(f.session.getObservedCurrentTurnTerminal().kind).toBe('done');
+    if (backlog > 0) expect(f.seen.at(-1)?.type).toBe('done');
+    await f.session.close();
+  });
+
+  it('reports settled once when a turn ends and its run restarts in the same batch', async () => {
+    const f = fixture();
+    await f.session.send({ type: 'user', content: 'work' });
+    f.client.onData(Buffer.from([turn(true), done, turn(false), { t: 'closed', reason: 'provider-restarting' }]
+      .map((item) => `${JSON.stringify(item)}\n`).join('')), false);
+    await drain(f);
+    expect(f.seen.map((event) => event.type)).toEqual(['done']);
+    expect(f.settled).toHaveBeenCalledOnce();
+    await f.session.close();
+  });
+
+  it('stays unfinished until the end made up for a lost run is delivered', async () => {
+    const f = fixture();
+    const unfinished: Array<[string, boolean]> = [];
+    f.session.onEvent((event) => unfinished.push([event.type, f.session.hasUnfinishedHandleTurn()]));
+    await f.session.send({ type: 'user', content: 'work' });
+    f.controller.onInterrupted({ reason: 'missing', runId: 'old' });
+    expect(f.session.hasUnfinishedHandleTurn()).toBe(true);
+    await drain(f);
+    expect(unfinished).toEqual([['error', true], ['done', true]]);
+    expect(f.session.hasUnfinishedHandleTurn()).toBe(false);
+    expect(f.settled).toHaveBeenCalledOnce();
+    await f.session.close();
+  });
+
+  it('keeps the task, the rejection and later events intact when the settled observer throws', async () => {
+    const f = fixture();
+    f.settled.mockImplementation(() => { throw new Error('observer'); });
+    f.client.onData(Buffer.from([turn(true), turn(false), text, done].map((item) => `${JSON.stringify(item)}\n`).join('')), false);
+    await drain(f);
+    expect(f.seen.map((event) => event.type)).toEqual(['text', 'done']);
+    rejectNextSend(f, () => {});
+    await expect(f.controller.handle.send({ type: 'user', content: 'work' })).rejects.toThrow('busy');
+    await f.session.send({ type: 'user', content: 'work' });
+    f.deliver(done);
+    await drain(f);
+    expect(f.settled).toHaveBeenCalledTimes(3);
+    expect(f.session.getStatus()).toBe('active');
     await f.session.close();
   });
 
