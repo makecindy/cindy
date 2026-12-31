@@ -6,7 +6,7 @@ import {
 } from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
-import { hasManagedRetirement, pendingManagedRetirement } from './profileHandoverLauncher.js';
+import { hasManagedRetirement, managedSwitchPostponed, pendingManagedRetirement } from './profileHandoverLauncher.js';
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from './hostHandoverSwitchIpc.js';
 import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
@@ -5573,7 +5573,7 @@ function isPathAllowed(filePath: string): boolean {
 }
 
 let mainWindowRef: BrowserWindow | null = null;
-const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, hasActiveTurn);
+const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, readRelaunchActivitySources);
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 let startupWindowCreationAllowed = false;
@@ -13072,7 +13072,7 @@ onQuit('im', async () => {
     catch (stopError) { throw new AggregateError([error, stopError], 'Managed retirement verification and IM shutdown failed'); }
     throw error;
   }
-  if (!proceed && (hasManagedRetirement() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
+  if (!proceed && (hasManagedRetirement() || managedSwitchPostponed() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
   if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
       process.env.CINDY_HOST_API || (!proceed && await routineHandover.blocked())) return stopImConnection('quit');
   const customVersion = proceed ? undefined : prepareCustomVersionForHandoverWithRollback(profileDir, process.platform);

@@ -5,9 +5,11 @@ const mocks = vi.hoisted(() => ({
   app: { isPackaged: true, relaunch: vi.fn(), quit: vi.fn() },
   installed: vi.fn(),
   trusted: vi.fn(),
+  postponed: vi.fn(() => false),
 }));
 vi.mock('electron', () => ({ app: mocks.app, ipcMain: { handle: (name: string, run: () => unknown) => { mocks.handlers.set(name, run); } } }));
 vi.mock('../hostHandoverSwitchCore.js', () => ({ installedHandoverSwitch: mocks.installed }));
+vi.mock('../profileHandoverLauncher.js', () => ({ managedSwitchPostponed: mocks.postponed }));
 vi.mock('../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: mocks.trusted }));
 vi.mock('../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
@@ -25,6 +27,7 @@ beforeEach(() => {
   mocks.app.isPackaged = true;
   vi.clearAllMocks();
   mocks.trusted.mockImplementation(() => {});
+  mocks.postponed.mockReturnValue(false);
 });
 
 it('is offered only by a packaged app that carries a Host, runs on its own and may still switch', () => {
@@ -46,11 +49,11 @@ it('reads and saves the choice, and restarts only when asked', () => {
   const choice = current();
   mocks.installed.mockReturnValue(choice);
   registerHandoverSwitchIpc(true);
-  expect(call('get')).toEqual({ enabled: false, failed: false });
+  expect(call('get')).toEqual({ enabled: false, failed: false, postponed: false });
   failed = true;
-  expect(call('get')).toEqual({ enabled: false, failed: true });
+  expect(call('get')).toEqual({ enabled: false, failed: true, postponed: false });
   failed = false;
-  expect(call('set', true)).toEqual({ enabled: true, failed: false });
+  expect(call('set', true)).toEqual({ enabled: true, failed: false, postponed: false });
   expect(mocks.app.relaunch).not.toHaveBeenCalled();
   call('relaunch');
   expect(mocks.app.relaunch).toHaveBeenCalledExactlyOnceWith({ args: process.argv.slice(1) });
@@ -59,6 +62,15 @@ it('reads and saves the choice, and restarts only when asked', () => {
   expect(choice.choose).toHaveBeenCalledOnce();
   choice.choose.mockImplementation(() => { throw new Error('/private/path is read-only'); });
   expect(() => call('set', false)).toThrow(/^(?!.*private).*INTERNAL/);
+});
+
+it('tells that the switch waits for the next start only while it is on', () => {
+  mocks.installed.mockReturnValue(current());
+  registerHandoverSwitchIpc(true);
+  mocks.postponed.mockReturnValue(true);
+  open = true;
+  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true });
+  expect(call('set', false)).toEqual({ enabled: false, failed: false, postponed: false });
 });
 
 it('answers only the app window', () => {
