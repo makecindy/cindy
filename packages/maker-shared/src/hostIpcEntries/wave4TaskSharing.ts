@@ -44,7 +44,6 @@ const sharedTaskAccountInput = either(
   object({ action: choice('close'), sharedTaskId: optional(id), all: optional(flag) }),
   object({ action: choice('join'), invitation: { ...text, maxLength: 16384, nonBlank: true }, displayName: { ...text, maxLength: 256, nonBlank: true } }),
   object({ action: choice('get', 'leave'), sharedTaskId: id }),
-  object({ action: choice('retry'), sharedTaskId: optional(id) }),
 );
 
 const sharedTaskHostInput = either(

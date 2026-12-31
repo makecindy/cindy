@@ -90,6 +90,7 @@ import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAg
   legacyProviderShareSource, newProviderShareSource, ownedProviderShareSource, providerShareSourceConfirmed, reachableProviderShareSources } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 import { forgetSharedTaskList, sharedTaskApi } from '../sharedTaskApi.js';
+import { ServerApiError } from '../../serverApiClient.js';
 import { dispatchSharedTaskAccountCommand, executeSharedTaskAccountCommand } from '../sharedTaskAccountCore.js';
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
@@ -5786,7 +5787,8 @@ it('keeps Desktop shared-task half-open probes running on repeated AGENT_NET_SHA
 });
 
 describe('early shared-task retry requested by the user', () => {
-  type HostMode = 'pending' | 'ready' | 'forbidden' | 'unauthorized' | 'untrusted' | 'network' | 'rate-limited';
+  type HostMode = 'pending' | 'ready' | 'forbidden' | 'unauthorized' | 'untrusted' | 'network' | 'rate-limited'
+    | 'card-offline' | 'gateway-html' | 'gateway-wait' | 'forbidden-html';
   const MINUTE = 60_000;
   let primary: RoutedDeviceLinkClient | undefined;
   let stop: (() => void) | undefined;
@@ -5804,6 +5806,11 @@ describe('early shared-task retry requested by the user', () => {
     const control = { mode: 'pending' as HostMode, calls: [] as { id: string; at: number }[], hold: undefined as Promise<void> | undefined };
     const receipts = ids.map((resourceId, index) => ({ v: 2 as const, kind: 'shared-task' as const, resourceId, invitation: 'R'.repeat(43),
       networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: owners[index % hosts].deviceId, region: 'global' as const }));
+    state.card.mockImplementation(async () => {
+      if (control.mode !== 'card-offline') return unitIdentityCard();
+      control.calls.push({ id: 'identity-card', at: Date.now() });
+      throw new ServerApiError('NETWORK_ERROR', 0, 'offline');
+    });
     let joining = '';
     state.http.mockImplementation(async (url: string, init?: RequestInit) => {
       const { pathname } = new URL(String(url));
@@ -5819,7 +5826,11 @@ describe('early shared-task retry requested by the user', () => {
       control.calls.push({ id: body.resourceId, at: Date.now() });
       const mode = control.mode;
       await control.hold;
+      if (mode === 'card-offline') throw new Error('Transport must not be reached without an identity card');
       if (mode === 'network') throw new TypeError('fetch failed');
+      if (mode === 'gateway-html') return new Response('<html>Bad gateway</html>', { status: 502 });
+      if (mode === 'gateway-wait') return new Response('<html>Unavailable</html>', { status: 503, headers: { 'retry-after': '300' } });
+      if (mode === 'forbidden-html') return new Response('<html>Forbidden</html>', { status: 403 });
       if (mode === 'forbidden') return Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 });
       if (mode === 'unauthorized') return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
       if (mode === 'rate-limited') return Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'retry-after': '300' } });
@@ -5847,16 +5858,27 @@ describe('early shared-task retry requested by the user', () => {
       setTimeout(() => socket.emit('open'), 0);
       return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
     });
-    for (const receipt of receipts) {
-      joining = receipt.resourceId;
-      await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
-    }
+    const joinAll = async () => {
+      for (const receipt of receipts) {
+        joining = receipt.resourceId;
+        await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
+      }
+    };
+    await joinAll();
     const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
       getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
       createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
     primary = new RoutedDeviceLinkClient(options);
     stop = bindAgentNetSharing(primary, options);
     primary.start();
+    const switchAccount = async (key: string) => {
+      state.key = key;
+      stop?.(); primary?.stop();
+      await joinAll();
+      primary = new RoutedDeviceLinkClient(options);
+      stop = bindAgentNetSharing(primary, options);
+      primary.start();
+    };
     const status = (index = 0) => primary!.connectionFor(sharedTaskHostPeer(receipts[index].resourceId, receipts[index].hostDeviceId)).getStatus();
     const retry = async (sharedTaskId?: string) => {
       const command = { action: 'retry', ...(sharedTaskId ? { sharedTaskId } : {}) };
@@ -5880,7 +5902,7 @@ describe('early shared-task retry requested by the user', () => {
       control.calls.length = 0;
       return last;
     };
-    return { control, receipts, status, retry, reachLongestWait };
+    return { control, receipts, status, retry, reachLongestWait, switchAccount };
   }
 
   it('recovers at once when the user opens a task waiting on the 60-minute step', async () => {
@@ -5917,7 +5939,7 @@ describe('early shared-task retry requested by the user', () => {
     expect(f.control.calls.slice(2).map(call => call.id)).toEqual(['host-a-2']);
   });
 
-  it.each(['pending', 'network'] as const)('keeps the waiting step and the scheduled retry after a failed early attempt (%s)', async mode => {
+  it.each(['pending', 'network', 'card-offline', 'gateway-html'] as const)('keeps the waiting step and the scheduled retry after a failed early attempt (%s)', async mode => {
     const f = await offlineTasks(['failed-probe']);
     const scheduled = await f.reachLongestWait() + 60 * MINUTE;
     await vi.advanceTimersByTimeAsync(20 * MINUTE);
@@ -5946,7 +5968,7 @@ describe('early shared-task retry requested by the user', () => {
     expect(f.control.calls[1].at - f.control.calls[0].at).toBeLessThan(15_000);
   });
 
-  it.each(['forbidden', 'unauthorized', 'untrusted', 'rate-limited'] as const)('keeps the cooldown after an explicit %s answer', async mode => {
+  it.each(['forbidden', 'forbidden-html', 'unauthorized', 'untrusted', 'rate-limited', 'gateway-wait'] as const)('keeps the cooldown after an explicit %s answer', async mode => {
     const f = await offlineTasks(['refused-task']);
     await f.reachLongestWait();
     f.control.mode = mode;
@@ -5979,6 +6001,70 @@ describe('early shared-task retry requested by the user', () => {
     await retryAgentNetSharedTask('closing-task').catch(() => false);
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(f.control.calls).toHaveLength(1);
+  });
+
+  it.each(['network', 'card-offline', 'gateway-html'] as const)('lets the user retry early again a minute after a connection failure (%s)', async mode => {
+    const f = await offlineTasks(['flaky-task']);
+    await f.reachLongestWait();
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    f.control.mode = mode;
+    await expect(f.retry('flaky-task')).resolves.toEqual({ retried: true });
+    f.control.mode = 'ready';
+    await expect(f.retry('flaky-task')).resolves.toEqual({ retried: false });
+    expect(f.control.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await expect(f.retry('flaky-task')).resolves.toEqual({ retried: true });
+    expect(f.status()).toBe('online');
+  });
+
+  it('lets the user open another task of a host right after an early attempt was authorized', async () => {
+    const f = await offlineTasks(['first-task', 'second-task']);
+    await f.reachLongestWait();
+    f.control.mode = 'ready';
+    await expect(f.retry()).resolves.toEqual({ retried: true });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(f.control.calls.map(call => call.id)).toEqual(['first-task']);
+    expect(f.status(1)).not.toBe('online');
+    await expect(f.retry('second-task')).resolves.toEqual({ retried: true });
+    expect(f.control.calls.map(call => call.id)).toEqual(['first-task', 'second-task']);
+    expect(f.status(1)).toBe('online');
+  });
+
+  it('keeps the host limit while an attempt is in flight and leaves the other task ready for the next click', async () => {
+    const f = await offlineTasks(['slow-task', 'waiting-task']);
+    await f.reachLongestWait();
+    f.control.mode = 'ready';
+    let release!: () => void;
+    f.control.hold = new Promise(resolve => { release = resolve; });
+    const first = f.retry('slow-task');
+    await expect(f.retry('waiting-task')).resolves.toEqual({ retried: false });
+    expect(f.control.calls.map(call => call.id)).toEqual(['slow-task']);
+    release();
+    await expect(first).resolves.toEqual({ retried: true });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.status()).toBe('online');
+    await expect(f.retry('waiting-task')).resolves.toEqual({ retried: true });
+    expect(f.status(1)).toBe('online');
+  });
+
+  it('does not lift the limit of a new account when an old account attempt is authorized late', async () => {
+    const f = await offlineTasks(['old-account-task', 'new-account-task']);
+    await f.reachLongestWait();
+    f.control.mode = 'ready';
+    let release!: () => void;
+    f.control.hold = new Promise(resolve => { release = resolve; });
+    await f.retry('old-account-task');
+    f.control.mode = 'pending';
+    f.control.hold = undefined;
+    await f.switchAccount('owner-b');
+    await f.reachLongestWait();
+    await expect(f.retry('old-account-task')).resolves.toEqual({ retried: true });
+    release();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(f.retry('new-account-task')).resolves.toEqual({ retried: false });
+    expect(f.control.calls.map(call => call.id)).toEqual(['old-account-task']);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await expect(f.retry('new-account-task')).resolves.toEqual({ retried: true });
   });
 
   it('does not retry a computer whose control is turned off on this device', async () => {

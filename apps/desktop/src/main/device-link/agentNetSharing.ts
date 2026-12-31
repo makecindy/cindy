@@ -108,11 +108,18 @@ function hostUnavailableBackoffDelayMs(streak: number, kind: AgentNetSharingRout
 function isHostUnavailableError(error: unknown): boolean {
   return errorCodeOf(error, '') === 'AGENT_NET_SHARING_HOST_UNAVAILABLE';
 }
+function responseContextOf(error: unknown): { status?: number; retryAt?: number } {
+  const row = error as { responseStatus?: unknown; responseRetryAt?: unknown } | null | undefined;
+  return {
+    status: httpStatusOf(error) ?? (typeof row?.responseStatus === 'number' ? row.responseStatus : undefined),
+    retryAt: typeof row?.responseRetryAt === 'number' ? row.responseRetryAt : undefined,
+  };
+}
 function isConnectivityError(error: unknown): boolean {
-  const status = httpStatusOf(error);
-  if (status !== undefined) return status >= 500;
+  const { status } = responseContextOf(error);
+  if (status !== undefined) return status === 0 || status >= 500;
   return error instanceof Error && (['TypeError', 'AbortError', 'TimeoutError'].includes(error.name)
-    || error.message.startsWith('net::ERR_') || error.message === 'AGENT_NET_SHARING_ABORTED');
+    || errorCodeOf(error, '') === 'AGENT_NET_SHARING_ABORTED');
 }
 interface TransportServerRetry {
   readonly wallUntil: number;
@@ -230,7 +237,7 @@ interface Session {
   verifiedNativeAccountLists: Map<string, { confirmedAt: { wall: number; mono: number }; shareIds: Set<string> }>;
   transportControls: Map<string, TransportBackoffControl>;
   retiredTaskRetries: Map<string, TransportServerRetry>;
-  userRetryHosts: Map<string, number>;
+  userRetryHosts: Map<string, { key: string; at: number }>;
   parkedTransportSnapshots: Map<string, ParkedTransportSnapshot>;
   lastParkedListSequence: Map<string, number>;
   admissionEpoch: Map<string, number>;
@@ -2929,6 +2936,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
             if (lease && identity) {
               const delegation = await lease.acquire(); guard();
               if (control) {
+                if (control.userRetryResumeAt !== undefined) releaseUserRetryHost(state, route);
                 if (hadFailureState) control.wasUnavailable = true;
                 control.failures = 0; control.notFoundStreak = 0; control.hostUnavailableStreak = 0;
                 control.hostUnavailableRetryAt = undefined; control.userRetryResumeAt = undefined;
@@ -2979,6 +2987,8 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
               throw deferred;
             }
             if (stage === 'acquire' && control && resumeAt !== undefined) {
+              const { retryAt } = responseContextOf(error);
+              if (retryAt !== undefined) recordTransportRetry(control, route.kind, { code: errorCodeOf(error, 'AGENT_NET_SHARING_FAILED'), retryAt });
               control.retryAt = Math.max(control.serverRetryAt, resumeAt);
               if (isConnectivityError(error)) control.hostUnavailableRetryAt = control.retryAt;
             }
@@ -3201,6 +3211,11 @@ export function wakeAgentNetSharing(): void {
   }
   wakeProviderShareDelegationRechecks();
 }
+const userRetryHostKey = (route: AgentNetSharingRoute) => JSON.stringify([listIdentityKey(route), route.hostDeviceId]);
+function releaseUserRetryHost(state: Session, route: AgentNetSharingRoute): void {
+  const host = userRetryHostKey(route);
+  if (state.userRetryHosts.get(host)?.key === keyOf(route.kind, route.resourceId)) state.userRetryHosts.delete(host);
+}
 function waitsForUnavailableHost(state: Session, route: AgentNetSharingRoute): boolean {
   if (route.kind !== 'shared-task' || !route.memberId || route.retired) return false;
   const key = keyOf(route.kind, route.resourceId), control = state.transportControls.get(key), now = Date.now();
@@ -3219,11 +3234,11 @@ export async function retryAgentNetSharedTask(sharedTaskId?: string): Promise<bo
   const retryAt = (route: AgentNetSharingRoute) => state.transportControls.get(keyOf(route.kind, route.resourceId))?.retryAt ?? 0;
   let retried = false;
   for (const route of waiting.sort((a, b) => retryAt(b) - retryAt(a))) {
-    const host = JSON.stringify([listIdentityKey(route), route.hostDeviceId]);
+    const host = userRetryHostKey(route), key = keyOf(route.kind, route.resourceId);
     const now = performance.now(), last = state.userRetryHosts.get(host);
-    if (last !== undefined && now - last < USER_RETRY_HOST_FLOOR_MS) continue;
-    if (!wakeTransportControl(state, keyOf(route.kind, route.resourceId), { userRetry: true })) continue;
-    state.userRetryHosts.set(host, now);
+    if (last && now - last.at < USER_RETRY_HOST_FLOOR_MS) continue;
+    if (!wakeTransportControl(state, key, { userRetry: true })) continue;
+    state.userRetryHosts.set(host, { key, at: now });
     retried = true;
   }
   if (sharedTaskId !== undefined) {

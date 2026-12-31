@@ -403,6 +403,22 @@ it.each(['stays', 'closes', 'switches account'])('waits for the early retry befo
   if (change === 'stays') await waitFor(() => expect(state.openLink).toHaveBeenCalledWith(sharedTaskHostPeer(joinedTask.sharedTaskId, joinedTask.hostDeviceId)));
   else expect(state.openLink).not.toHaveBeenCalled();
 });
+it('opens a joined task on the next click after a merged retry could not connect', async () => {
+  const close = vi.fn();
+  render(<MemoryRouter><SharedTaskDialog open onOpenChange={close} /></MemoryRouter>);
+  tab('joined');
+  const task = () => screen.findByRole('button', { name: joinedTask.title });
+  await waitFor(async () => expect((await task() as HTMLButtonElement).disabled).toBe(false));
+  state.openLink.mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'));
+  fireEvent.click(await task());
+  await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+  expect(close).not.toHaveBeenCalled();
+  await waitFor(async () => expect((await task() as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(await task());
+  await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+  expect(retryCommands().filter(command => command.sharedTaskId)).toHaveLength(2);
+  expect(toast.error).toHaveBeenCalledOnce();
+});
 it('keeps settings tabs keyboard accessible when switching between owned and joined tasks', async () => {
   render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
   await screen.findByRole('button', { name: owned[0].title });

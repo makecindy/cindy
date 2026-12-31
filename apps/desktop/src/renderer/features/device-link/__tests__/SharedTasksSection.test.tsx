@@ -289,6 +289,16 @@ it.each(['another', 'joined-1'])('asks for one early retry only when the user cl
   await act(async () => {});
   expect(retries()).toEqual([[{ action: 'retry', sharedTaskId: 'share-1' }]]);
 });
+it('does not send an early retry to a separate host process that has no guest transport', async () => {
+  Object.assign(window.electronAPI, { hostClientMode: true });
+  const select = vi.fn();
+  render(<SharedTasksSection activeSessionId="another" onSelect={select} />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: /Joined task/ }));
+  await act(async () => {});
+  expect(select).toHaveBeenCalledWith('joined-1');
+  expect(state.account.mock.calls.filter(([command]) => command.action === 'retry')).toEqual([]);
+});
 it('shows the owned group alone for a host, with local task navigation', async () => {
   state.sessions=[]; state.account.mockResolvedValue([{ sharedTaskId: 'owned-1', sessionId: 'host-task', local: true, title: 'Hosted task' }]);
   const select=vi.fn(); render(<SharedTasksSection onSelect={select} />);
