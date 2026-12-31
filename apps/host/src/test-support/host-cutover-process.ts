@@ -127,8 +127,11 @@ export function resolve(specifier: string, context: ResolveHookContext, next: Ne
 
 export function load(url: string, context: LoadHookContext, next: NextLoad): LoadHookResult | Promise<LoadHookResult> {
   if (PROXY_HELPER && url.split('?')[0] === cutoverUrl) {
-    const withProcessTable = (loaded: LoadHookResult): LoadHookResult => ({ ...loaded,
-      source: Buffer.from(loaded.source as string | Uint8Array).toString('utf8') + '\nexport { userProcessTable };\n' });
+    const withProcessTable = (loaded: LoadHookResult): LoadHookResult => {
+      const source = Buffer.from(loaded.source as string | Uint8Array).toString('utf8');
+      return /^export (?:async )?function userProcessTable\b/m.test(source) ? { ...loaded, source }
+        : { ...loaded, source: source + '\nexport { userProcessTable };\n' };
+    };
     const loaded = next(url, context) as LoadHookResult | Promise<LoadHookResult>;
     return loaded instanceof Promise ? loaded.then(withProcessTable) : withProcessTable(loaded);
   }
@@ -163,9 +166,9 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       };
       const startedHere = (rows, pid) => pid !== process.pid && above(rows, pid).includes(process.pid);
       const ownProcesses = rows => new Map([...rows].filter(([pid]) => above(rows, process.pid).includes(pid) || startedHere(rows, pid)));
-      const inventory = async () => {
+      const inventory = async profile => {
         if (!realProcesses) return new Map();
-        const rows = ownProcesses(await realProcesses());
+        const rows = ownProcesses(await realProcesses(profile));
         logHostProcessEvent({ type: 'process_check', desktop: [...rows].filter(([pid, row]) => row.desktop && startedHere(rows, pid)).length });
         return rows;
       };
@@ -180,7 +183,7 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
         return snapshot;
       }
       export async function startHostProfileCutover(profile, startup, drizzle, held, releaseServiceLease) {
-        const cutover = await realOpen(profile, startup, undefined, inventory)
+        const cutover = await realOpen(profile, startup, undefined, () => inventory(profile))
           .catch(error => { releaseServiceLease(); throw error; });
         const occupancy = await admitHostProfile(profile, drizzle, cutover?.cutover, held).catch(async error => {
           try { await cutover?.release(); } finally { releaseServiceLease(); }
