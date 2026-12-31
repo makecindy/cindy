@@ -1,0 +1,320 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('expo-constants', () => ({
+  default: {
+    nativeAppVersion: '1.2.3',
+    expoConfig: { version: '1.2.3' },
+  },
+}));
+vi.mock('@/config/env', () => ({
+  AUTH_REGION: 'global',
+  VOICE_API_BASE_URL: 'https://voice.example.com/',
+}));
+vi.mock('@/auth/secureStorage', () => ({
+  getSecureItem: vi.fn(async () => null),
+  setSecureItem: vi.fn(async () => undefined),
+  deleteSecureItem: vi.fn(async () => undefined),
+}));
+vi.mock('@/session/mobileVoiceDictionaryCache', () => ({
+  readCachedMobileVoiceDictionary: vi.fn(() => []),
+}));
+vi.mock('@/session/mobileRealtimeAudio', () => ({
+  startMobileRealtimeAudio: vi.fn(async () => async () => undefined),
+}));
+
+import type { MobileVoiceControllerSession } from '@/session/mobileVoiceController';
+import {
+  consumePendingVoiceKeyboardArm,
+  isVoiceKeyboardArmDeepLink,
+  parseVoiceKeyboardCommand,
+  receiveVoiceKeyboardArmDeepLink,
+  type VoiceKeyboardState,
+} from '@/voice-keyboard/protocol';
+import {
+  buildVoiceKeyboardTranslationPrompt,
+  SwitchableVoiceKeyboardRefiner,
+} from '@/voice-keyboard/translationPrompt';
+import {
+  VoiceKeyboardRunner,
+  type VoiceKeyboardNativeBridge,
+} from '@/voice-keyboard/voiceKeyboardRunner';
+
+function createFakeNative(): {
+  native: VoiceKeyboardNativeBridge;
+  states: VoiceKeyboardState[];
+  setArmedUntil: (value: number) => void;
+  captureEvents: boolean[];
+} {
+  let armedUntil = 0;
+  const states: VoiceKeyboardState[] = [];
+  const captureEvents: boolean[] = [];
+  const native: VoiceKeyboardNativeBridge = {
+    armBackgroundAudio: vi.fn((seconds: number) => {
+      armedUntil = 1_000_000 + seconds * 1000;
+      return armedUntil;
+    }),
+    disarmBackgroundAudio: vi.fn(() => {
+      armedUntil = 0;
+    }),
+    getArmedUntilMs: vi.fn(() => armedUntil),
+    setAudioCaptureActive: vi.fn((active: boolean) => {
+      captureEvents.push(active);
+    }),
+    publishState: vi.fn((json: string) => {
+      states.push(JSON.parse(json) as VoiceKeyboardState);
+      return true;
+    }),
+  };
+  return {
+    native,
+    states,
+    setArmedUntil: (value: number) => {
+      armedUntil = value;
+    },
+    captureEvents,
+  };
+}
+
+describe('voice-keyboard protocol', () => {
+  it('parses valid commands and rejects malformed payloads', () => {
+    expect(parseVoiceKeyboardCommand('not-json')).toBeNull();
+    expect(parseVoiceKeyboardCommand(JSON.stringify({ id: '', action: 'start' }))).toBeNull();
+    expect(parseVoiceKeyboardCommand(JSON.stringify({ id: '1', action: 'unknown' }))).toBeNull();
+
+    const parsed = parseVoiceKeyboardCommand(JSON.stringify({
+      id: 'cmd-1',
+      action: 'stop',
+      deliveryMode: 'translate',
+      targetLanguage: 'en',
+      contextBefore: 'Hello team',
+      sentAtMs: 12345,
+    }));
+    expect(parsed).toEqual({
+      id: 'cmd-1',
+      action: 'stop',
+      deliveryMode: 'translate',
+      targetLanguage: 'en',
+      contextBefore: 'Hello team',
+      sentAtMs: 12345,
+    });
+  });
+
+  it('recognizes CN, Global, and Dev arm deep links and buffers pending arm state', () => {
+    expect(isVoiceKeyboardArmDeepLink('cindycn://voice-keyboard/arm')).toBe(true);
+    expect(isVoiceKeyboardArmDeepLink('cindy://voice-keyboard/arm')).toBe(true);
+    expect(isVoiceKeyboardArmDeepLink('cindydev://voice-keyboard/arm?src=kb')).toBe(true);
+    expect(isVoiceKeyboardArmDeepLink('cindy://session/abc')).toBe(false);
+
+    expect(receiveVoiceKeyboardArmDeepLink('cindycn://voice-keyboard/arm')).toBe(true);
+    expect(consumePendingVoiceKeyboardArm()).toBe(true);
+    expect(consumePendingVoiceKeyboardArm()).toBe(false);
+  });
+});
+
+describe('SwitchableVoiceKeyboardRefiner', () => {
+  it('bypasses same-language divergence guard in translate mode and switches dynamically before stop', async () => {
+    const calls: Array<{ system: string }> = [];
+    const client = {
+      async requestJson<T>(input: { system: string }): Promise<T> {
+        calls.push({ system: input.system });
+        return {
+          text: 'Let us ship the TestFlight voice keyboard build today so we can test translation.',
+        } as T;
+      },
+    };
+    const refiner = new SwitchableVoiceKeyboardRefiner(
+      { client, model: 'auto' },
+      'refine',
+      'auto',
+    );
+    refiner.setDelivery('translate', 'en');
+
+    const result = await refiner.refine({
+      text: '我们今天把每日测试版语音输入法打出来测一下翻译润色效果',
+      runId: 'run-1',
+      segmentIds: ['seg-1'],
+    });
+
+    expect(result.accepted).toBe(true);
+    expect(result.refinedText).toBe(
+      'Let us ship the TestFlight voice keyboard build today so we can test translation.',
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.system).toBe(buildVoiceKeyboardTranslationPrompt('en'));
+  });
+});
+
+describe('VoiceKeyboardRunner', () => {
+  it('switches from default refine to right-swipe translate on stop and commits final text', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    let capturedOptions: Parameters<typeof import('@/session/mobileVoiceController').createMobileVoiceControllerSession>[0] | undefined;
+
+    const fakeSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => {
+        capturedOptions?.onLiveTranscript?.({ settled: '今天把翻译输入法', pending: '发测试版', source: 'cloud' });
+        capturedOptions?.onAudioLevel?.(0.62);
+      }),
+      stop: vi.fn(async () => {
+        const refiner = capturedOptions?.refiner as SwitchableVoiceKeyboardRefiner | undefined;
+        expect(refiner?.getDeliveryMode()).toBe('translate');
+        expect(refiner?.getTargetLanguage()).toBe('en');
+        return 'Ship the translation keyboard to TestFlight today.';
+      }),
+      cancel: vi.fn(async () => undefined),
+      currentDraft: vi.fn(() => ''),
+    };
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: (options) => {
+        capturedOptions = options;
+        return fakeSession;
+      },
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-1',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      contextBefore: 'Hi team, ',
+      sentAtMs: 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-1',
+      action: 'stop',
+      deliveryMode: 'translate',
+      targetLanguage: 'en',
+      sentAtMs: 1_002_000,
+    });
+
+    expect(captureEvents).toEqual([true, false]);
+    expect(states.some((s) => s.phase === 'listening' && s.settled === '今天把翻译输入法')).toBe(true);
+    expect(states.some((s) => s.phase === 'translating')).toBe(true);
+    const committed = states.at(-1);
+    expect(committed?.phase).toBe('committed');
+    expect(committed?.finalText).toBe('Ship the translation keyboard to TestFlight today.');
+    expect(committed?.finalMode).toBe('translate');
+  });
+
+  it('translates existing input text without starting microphone capture', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    const sseBody = [
+      `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify({ text: 'Could we push the release to tomorrow?' }) } }] })}`,
+      '',
+      'data: [DONE]',
+      '',
+    ].join('\n');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(sseBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    );
+    try {
+      const fakeContext = {
+        createAsrConnection: vi.fn(async () => ({
+          websocketUrl: 'wss://voice.example.com/asr',
+          authorizationToken: 'ticket',
+        })),
+        createRefinerTarget: vi.fn(async () => ({
+          url: 'https://voice.example.com/api/voice/sessions/s1/refine?provider=auto',
+          authorization: 'Bearer token',
+        })),
+        refineRequestBudget: vi.fn(() => ({ sessionKey: 's1', limit: 6 })),
+        maxSessionMs: vi.fn(() => 180_000),
+      };
+      const runner = new VoiceKeyboardRunner({
+        native,
+        isAuthenticated: () => true,
+        getAccessToken: async () => 'token',
+        refreshAccessToken: async () => 'token',
+        apiFetch: vi.fn(),
+        createVoiceContext: () => fakeContext as never,
+        now: () => 1_000_000,
+      });
+
+      await runner.handleCommand({
+        id: 'utt-text',
+        action: 'translate_text',
+        deliveryMode: 'translate',
+        targetLanguage: 'en',
+        textToTranslate: '我们能不能把发布推迟到明天',
+        sentAtMs: 1_000_000,
+      });
+
+      expect(captureEvents).toEqual([]);
+      expect(states.some((s) => s.phase === 'translating')).toBe(true);
+      expect(states.at(-1)?.phase).toBe('committed');
+      expect(states.at(-1)?.finalText).toBe('Could we push the release to tomorrow?');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('publishes error when user is signed out', async () => {
+    const { native, states } = createFakeNative();
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => false,
+      getAccessToken: async () => null,
+      refreshAccessToken: async () => null,
+      apiFetch: vi.fn(),
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-unauth',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+
+    expect(states.at(-1)?.phase).toBe('error');
+    expect(states.at(-1)?.errorMessage).toContain('sign in');
+  });
+
+  it('cancels active capture cleanly and disarms capture flag', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    const cancelSpy = vi.fn(async () => undefined);
+    const fakeSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => ''),
+      cancel: cancelSpy,
+      currentDraft: vi.fn(() => ''),
+    };
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: () => fakeSession,
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-cancel',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-cancel',
+      action: 'cancel',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_001_000,
+    });
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(captureEvents).toEqual([true, false]);
+    expect(states.at(-1)?.phase).toBe('idle');
+  });
+});

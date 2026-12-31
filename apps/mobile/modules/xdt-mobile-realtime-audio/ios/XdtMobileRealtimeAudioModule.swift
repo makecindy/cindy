@@ -333,7 +333,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       round: voiceProcessing ? numericOption(options, key: "captureRound").flatMap(validCaptureRound) ?? 0 : 0
     )
     capture.dictationStartCueEnabled = !voiceProcessing && (options?["enableStartCue"] as? Bool == true)
-    let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)
+    let allowBackground = (options?["allowBackground"] as? Bool) ?? false
     let playbackSampleRate = numericOption(options, key: "playbackSampleRate") ?? 24_000.0
     voicePlaybackSampleRate = playbackSampleRate
     captureId = options?["captureId"] as? String ?? ""
