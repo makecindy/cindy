@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration, __testing as ownerTesting } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
+import { projectAgentFacingText } from '@cindy/maker-shared/agent-input-projection';
+
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import type { Session } from '@/lib/ccAgent.types';
 import { buildSessionMessageDeepLink } from '@/lib/deepLink';
@@ -131,6 +133,93 @@ describe('message link source', () => {
     await expect(outcome(href)).resolves.toEqual(resolved(href, body));
   });
 
+  it.each([
+    [
+      'a valid verdict block',
+      'Done.\n{"goal_status":"complete","reason":"ok"}',
+      'Done.',
+    ],
+    [
+      'a valid goal_setup block',
+      'Need details.\n{"goal_setup":true,"ready":true}',
+      'Need details.',
+    ],
+    [
+      'a non-verdict draft status',
+      '{"goal_status":"draft","count":2}',
+      '{"goal_status":"draft","count":2}',
+    ],
+    [
+      'ordinary JSON with goal_setup set to a string',
+      '{"goal_setup":"ready"}',
+      '{"goal_setup":"ready"}',
+    ],
+    [
+      'prose with non-verdict goal JSON',
+      'Payload: {"goal_status":"draft","count":2}',
+      'Payload: {"goal_status":"draft","count":2}',
+    ],
+    [
+      'verdict words in the reason of a non-verdict status',
+      '{"goal_status":"draft","reason":"\\"goal_status\\":\\"complete\\""}',
+      '{"goal_status":"draft","reason":"\\"goal_status\\":\\"complete\\""}',
+    ],
+  ])('shows the right link preview and send body for %s', async (_name, raw, expected) => {
+    mocks.local.mockResolvedValue(rows(raw));
+    const href = link('self');
+    await expect(outcome(href)).resolves.toEqual(resolved(href, expected));
+  });
+
+  it.each([
+    [
+      'ordinary trailing JSON with goal words only as values',
+      '{"field":"goal_status","count":2}',
+      '{"field":"goal_status","count":2}',
+    ],
+    [
+      'ordinary trailing JSON with goal_setup ready',
+      '{"goal_setup":"ready"}',
+      '{"goal_setup":"ready"}',
+    ],
+    [
+      'a non-verdict draft status',
+      '{"goal_status":"draft","count":2}',
+      '{"goal_status":"draft","count":2}',
+    ],
+    [
+      'prose with non-verdict goal JSON',
+      'Payload: {"goal_status":"draft","count":2}',
+      'Payload: {"goal_status":"draft","count":2}',
+    ],
+    [
+      'verdict words in the reason of a non-verdict status',
+      '{"goal_status":"draft","reason":"\\"goal_status\\":\\"complete\\""}',
+      '{"goal_status":"draft","reason":"\\"goal_status\\":\\"complete\\""}',
+    ],
+    [
+      'a real goal verdict block',
+      'Done.\n```json\n{"goal_status":"complete","reason":"ok"}\n```',
+      'Done.',
+    ],
+    [
+      'a real goal_setup block',
+      'Need details.\n```json\n{"goal_setup":true,"ready":false,"objective":"x"}\n```',
+      'Need details.',
+    ],
+  ])('keeps the right cross-device quoted message content in the send projection for %s', async (_name, raw, expected) => {
+    mirror('target');
+    mocks.remote.mockImplementation(async () => rows(raw));
+    const href = link('target');
+    const editor = paste(href);
+    await resolveSessionMessageReferencesForSend(editor);
+    const { text, agentReferences } = serializeEditorContent(editor);
+    const [snapshot] = await resolveSerializedSessionMessageReferencesForSend(agentReferences);
+    expect(snapshot).toMatchObject({ text: expected });
+    const projected = projectAgentFacingText({ text, agentReferences: snapshot ? [snapshot] : [] });
+    expect(projected).toContain(`Content:\n${expected}`);
+    expect(projected).not.toContain('(message content unavailable)');
+    if (expected !== raw) expect(projected).not.toContain('goal_status');
+  });
   it.each([
     ['the account changes', 'self', () => setDataOwnerGeneration('another-owner', 2)],
     ['the device identity changes', 'self', () => setCurrentAuthDeviceId('another-device')],

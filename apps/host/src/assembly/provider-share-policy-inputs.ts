@@ -7,14 +7,20 @@ import { readLegacyCodexProviderId, readPool, readOpenAiLegacyAccountsIfReadable
 import { currentProviderPartyUsageStore, type ProviderPartyUsageStore } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { readStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { readHostCodexAccountUsage } from '../agent/codexAccountUsageCore.js';
 import { createSharePolicyInputs, type SharePolicyInputs } from '../agent/wave4/providerSharePolicyInputsCore.js';
 import {
   createShareQuotaInputs, readShareQuotaPool, shareQuotaLoginTargets, type SharePoolPlacement, type ShareQuotaInputs,
 } from '../agent/wave4/providerShareQuotaInputsCore.js';
 
 export interface HostShareQuotaInputs extends
-  Omit<ShareQuotaInputs, 'pluginEngineSuspended' | 'pluginEnginePoolUsages' | 'prepareLogins' | 'pool' | 'liveUsage' | 'readUsage' | 'legacyCodexProvider'> {
-  prepareLogin(kind: SubscriptionProvider, accountId: string, check: () => void): Promise<void>;
+  Omit<ShareQuotaInputs, 'pluginEngineSuspended' | 'pluginEnginePoolUsages' | 'prepareLogins' | 'pool' | 'liveUsage' | 'readUsage' | 'legacyCodexProvider' | 'codexCachedUsage'> {
+  prepareLogin(
+    kind: SubscriptionProvider,
+    accountId: string,
+    check: () => void,
+    options?: { cacheOnly?: boolean },
+  ): Promise<void>;
   subscriptionLogin: SharePoolPlacement['login'];
   subscriptionUsage(
     kind: SubscriptionProvider, accountId: string, login: NonNullable<ReturnType<SharePoolPlacement['login']>>,
@@ -49,13 +55,17 @@ export function createHostShareQuotaInputs(inputs: HostShareQuotaInputs) {
     ...inputs,
     pluginEngineSuspended: key => readPluginEnginePrefs(key).suspended === true,
     pluginEnginePoolUsages: readPluginEnginePoolAccountUsages,
-    async prepareLogins(id, check) {
+    async prepareLogins(id, check, options) {
       const targets = shareQuotaLoginTargets(id, placement);
-      if (targets) await Promise.all(targets.accountIds.map(accountId => inputs.prepareLogin(targets.kind, accountId, check)));
+      if (targets) {
+        const loginOptions = options?.cacheOnly ? { cacheOnly: true } : undefined;
+        await Promise.all(targets.accountIds.map(accountId => inputs.prepareLogin(targets.kind, accountId, check, loginOptions)));
+      }
     },
     pool: id => readShareQuotaPool(id, placement),
     liveUsage: (kind, { id, identity, generation }) => inputs.subscriptionUsage(kind, id, { usageFingerprint: identity, generation }),
     readUsage: readStoredAccountUsage,
     legacyCodexProvider: readLegacyCodexProviderId,
+    codexCachedUsage: id => readHostCodexAccountUsage(id),
   });
 }

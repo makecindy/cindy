@@ -23,7 +23,7 @@ import { resolveRemoteContextWindow } from '../../../shared/sessionContextWindow
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
-import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
+import { Folder, ImageIcon, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -56,8 +56,10 @@ import {
   handleComposerListTab,
   handleComposerTextPaste,
   hasTrailingPlainListParagraph,
+  isSelectionInListOrCodeBlock,
   promoteTrailingPlainListParagraph,
 } from './ComposerListNodes';
+import { dispatchPastedTablePaste, pastedTableToMarkdown } from './pastedTableMarkdown';
 import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
 import { ComposerLineEdgeKeymap } from './ComposerLineEdgeKeymap';
 import {
@@ -128,6 +130,7 @@ import type {
 import {
   commentPreviewTag,
   formatBrowserCommentsForSend,
+  hasBrowserCommentScreenshot,
   removeBrowserCommentAndRepairChains,
   type BrowserCommentDraftItem,
 } from '@/lib/browserComments';
@@ -438,6 +441,7 @@ import {
 import { createComposerFrameScheduler } from './composerFrameScheduler';
 import {
   serializeEditorContent,
+  serializeComposerDocumentPrefix,
   serializeEditorSlice,
   transformComposerCopiedSlice,
   type SerializedComposerContent,
@@ -708,12 +712,14 @@ interface ChatInputProps {
   queuePaused?: boolean;
   queueHoldPerMessage?: boolean;
   queueEditingClientId?: string | null;
+  queueEditSaving?: boolean;
   onQueueEditSubmit?: (
     clientId: string,
     content: SerializedComposerContent,
     files: AttachedFile[],
   ) => Promise<boolean>;
   onQueueEditCancel?: () => void;
+  onEditLatestQueuedMessage?: () => boolean;
   onQueueSteer?: (clientId: string) => Promise<boolean>;
   steeringQueueClientIds?: string[];
   messages?: Array<{ role: string; content: string; quotesEncoded?: boolean }>;
@@ -1042,8 +1048,10 @@ export function ChatInput({
   queuePaused = false,
   queueHoldPerMessage = false,
   queueEditingClientId = null,
+  queueEditSaving = false,
   onQueueEditSubmit,
   onQueueEditCancel,
+  onEditLatestQueuedMessage,
   onQueueSteer,
   steeringQueueClientIds = [],
   messages,
@@ -1355,6 +1363,14 @@ export function ChatInput({
   queueEditingClientIdRef.current = queueEditingClientId;
   const onQueueEditCancelRef = useRef(onQueueEditCancel);
   onQueueEditCancelRef.current = onQueueEditCancel;
+  const onEditLatestQueuedMessageRef = useRef(onEditLatestQueuedMessage);
+  onEditLatestQueuedMessageRef.current = onEditLatestQueuedMessage;
+  const hasPendingFilesRef = useRef(hasPendingFiles);
+  hasPendingFilesRef.current = hasPendingFiles;
+  const hasPendingFolderTransfersRef = useRef(false);
+  const queueEditArrowUpBlockedRef = useRef(disabled || sendBlocked);
+  const composerMenuOpenRef = useRef(false);
+  const composerEmptyForQueueEditRef = useRef<() => boolean>(() => false);
   const queueEditCancelAllowedRef = useRef(true);
   const mergedCardRef = useRef<HTMLDivElement | null>(null);
   const paletteAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -1473,9 +1489,12 @@ export function ChatInput({
     setSyntheticAtAnchorState(next);
   }, []);
   const slashBuddyNameRef = useRef(buddy?.name);
+  const inlineSkillFromRef = useRef<number | null>(null);
   slashBuddyNameRef.current = buddy?.name;
   const composerTriggerSnapshotOf = (ed: Editor): TriggerState => {
-    const typed = detectTrigger(ed.state, slashBuddyNameRef.current);
+    if (isRestoringRef.current) inlineSkillFromRef.current = null;
+    const typed = detectTrigger(ed.state, slashBuddyNameRef.current, inlineSkillFromRef.current);
+    if (typed.kind !== 'slash' || !typed.inlineSkill) inlineSkillFromRef.current = null;
     if (typed.kind !== 'none') return typed;
     const anchor = syntheticAtAnchorRef.current;
     if (anchor != null) {
@@ -2053,8 +2072,10 @@ export function ChatInput({
   });
   const { waiting: waitingForRemoteModels, start: waitForRemoteModels } = remoteModelSendWait;
   const [allowTypeDuringSend, setAllowTypeDuringSend] = useState(false);
-  queueEditCancelAllowedRef.current = !sendDispatchInFlight && !waitingForFolders && !waitingForRemoteModels;
-  const composerEditorLocked = disabled || sendDispatchInFlight || waitingForFolders || waitingForRemoteModels;
+  const queueEditSaveInFlight = Boolean(queueEditingClientId && queueEditSaving);
+  const queueEditBusy = sendDispatchInFlight || queueEditSaveInFlight;
+  queueEditCancelAllowedRef.current = !queueEditBusy && !waitingForFolders && !waitingForRemoteModels;
+  const composerEditorLocked = disabled || queueEditBusy || waitingForFolders || waitingForRemoteModels;
   const composerMutationLockedRef = useRef(composerEditorLocked);
   composerMutationLockedRef.current = composerEditorLocked;
   useEffect(() => storageKey && localAttachmentPickerEnabled
@@ -2149,7 +2170,8 @@ export function ChatInput({
     editorProps: {
       transformCopied: transformComposerCopiedSlice,
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
-      handleTextInput: (view, from, _to, text) => {
+      handleTextInput: (view, from, to, text) => {
+        if (text === '/' && from === to && !view.composing) inlineSkillFromRef.current = from;
         markComposerTypingActivity();
         pulseComposerTypingActive(companionTypingSessionIdRef.current);
         const leadingSlash = (from === 1 ? text : view.state.doc.textContent).startsWith('/');
@@ -2224,10 +2246,16 @@ export function ChatInput({
         const leadingSlash = (view.state.selection.from <= 1 && pastedStart
           ? pastedStart : view.state.doc.textContent).startsWith('/');
         onComposerTypingRef.current?.(leadingSlash);
+        const text = event.clipboardData?.getData('text/plain');
+        const html = event.clipboardData?.getData('text/html');
+        const carriesChips = !!html && htmlCarriesOwnChipMarkup(html);
+        const isOwnSignedChips = carriesChips && resolveOwnComposerHtml(html) !== null;
+
         const items = event.clipboardData?.items;
+        const clipboardImages: File[] = [];
         if (items && items.length > 0) {
           const filesWithPath: File[] = [];
-          let handledAny = false;
+          let handledRealFile = false;
           for (let i = 0; i < items.length; i++) {
             const item = items[i];
             if (item.kind !== 'file') continue;
@@ -2242,7 +2270,7 @@ export function ChatInput({
               }
               if (folderPath) {
                 addFolderPathRef.current(folderPath, file);
-                handledAny = true;
+                handledRealFile = true;
               }
               continue;
             }
@@ -2253,22 +2281,41 @@ export function ChatInput({
             }
             if (realPath) {
               filesWithPath.push(file);
-              handledAny = true;
+              handledRealFile = true;
             } else if (item.type.startsWith('image/')) {
-              addClipboardImageRef.current(file);
-              handledAny = true;
+              clipboardImages.push(file);
             }
           }
           if (filesWithPath.length > 0) addFilesRef.current(filesWithPath);
-          if (handledAny) {
+          if (handledRealFile) {
+            for (const image of clipboardImages) addClipboardImageRef.current(image);
             return true;
           }
         }
-        const text = event.clipboardData?.getData('text/plain');
-        const html = event.clipboardData?.getData('text/html');
 
-        const carriesChips = !!html && htmlCarriesOwnChipMarkup(html);
-        if (carriesChips && resolveOwnComposerHtml(html) !== null) return false;
+        const markdownTable =
+          html &&
+          !isOwnSignedChips &&
+          !isSelectionInListOrCodeBlock(
+            view,
+            serializeComposerDocumentPrefix(view.state.doc, view.state.selection.from),
+          )
+            ? pastedTableToMarkdown(html, text)
+            : null;
+        if (markdownTable) {
+          event.preventDefault();
+          dispatchPastedTablePaste(view, markdownTable, (lines) =>
+            tRef.current('newChat.pastedText.chipLabel', { lines }),
+          );
+          return true;
+        }
+
+        if (clipboardImages.length > 0) {
+          for (const image of clipboardImages) addClipboardImageRef.current(image);
+          return true;
+        }
+
+        if (isOwnSignedChips) return false;
 
         if (text && isLongPasteText(text)) {
           event.preventDefault();
@@ -2480,15 +2527,40 @@ export function ChatInput({
         }
 
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          const history = userHistoryRef.current.entries;
-          if (history.length === 0) return false;
+          if (queueEditingClientIdRef.current) return false;
 
           const editorInstance = view.state.doc;
           const idx = historyIndexRef.current;
+          const isEmpty = composerDocIsEmpty(editorInstance);
+          if (
+            event.key === 'ArrowUp' &&
+            idx === -1 &&
+            isEmpty &&
+            view.editable &&
+            !event.shiftKey &&
+            !event.altKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.repeat &&
+            !event.isComposing &&
+            event.keyCode !== 229 &&
+            !view.composing &&
+            !imeCompositionTokenRef.current &&
+            !composerMenuOpenRef.current &&
+            !queueEditArrowUpBlockedRef.current &&
+            composerEmptyForQueueEditRef.current() &&
+            onEditLatestQueuedMessageRef.current?.()
+          ) {
+            event.preventDefault();
+            return true;
+          }
+
+          const history = userHistoryRef.current.entries;
+          if (history.length === 0) return false;
+
           const isUnmodifiedHydratedHistory =
             idx >= 0 && hydratedHistoryDocumentRef.current?.eq(editorInstance) === true;
-          if (!isUnmodifiedHydratedHistory && !composerDocIsEmpty(editorInstance)) return false;
-          const isEmpty = composerDocIsEmpty(editorInstance);
+          if (!isUnmodifiedHydratedHistory && !isEmpty) return false;
           const replaceWithHistoryEntry = (entry: ComposerHistoryEntry) => {
             const historyDocument = view.state.schema.nodeFromJSON(
               composerHistoryEntryToDocument(entry),
@@ -2703,7 +2775,7 @@ export function ChatInput({
         if (!panelHoverRef.current) {
           const ed = editorRef.current;
           if (!ed) return;
-          const t = detectTrigger(ed.state, slashBuddyNameRef.current);
+          const t = detectTrigger(ed.state, slashBuddyNameRef.current, inlineSkillFromRef.current);
           if (t.kind === 'slash') setSuppressedSlashAt(t.from);
           else if (t.kind === 'at') setSuppressedAtAt(t.from);
           setSyntheticAtAnchor(null);
@@ -2881,8 +2953,14 @@ export function ChatInput({
   const installedGhosts = useInstalledGhosts(deviceLinkDeviceId === null);
   const installedGhostsRef = useRef(installedGhosts);
   installedGhostsRef.current = installedGhosts;
-  const trigger: TriggerState = editor ? detectTrigger(editor.state, buddy?.name) : NONE_TRIGGER;
-  const pluginCompletionKey = pluginUiCandidates.completion.length && trigger.kind !== 'none' &&
+  const inlineSkillFrom = editorStorageKeyRef.current === storageKey && isDataOwnerIdCurrent(editorDataOwnerRef.current)
+    ? inlineSkillFromRef.current
+    : null;
+  const trigger: TriggerState = editor
+    ? detectTrigger(editor.state, buddy?.name, inlineSkillFrom)
+    : NONE_TRIGGER;
+  const inlineSkill = trigger.kind === 'slash' && trigger.inlineSkill === true;
+  const pluginCompletionKey = !inlineSkill && pluginUiCandidates.completion.length && trigger.kind !== 'none' &&
     (trigger.kind === 'at' || trigger.sigil === '/') && !remoteHostId && !deviceLinkDeviceId
     ? JSON.stringify([storageKey, pluginCompletionAuthority, trigger.kind, trigger.from, trigger.query]) : '';
   pluginCompletionKeyRef.current = pluginCompletionKey;
@@ -3070,6 +3148,7 @@ export function ChatInput({
   });
   voiceBusyOnCurrentComposerRef.current = voiceBusyOnCurrentComposer;
   const composerMutationLocked = composerEditorLocked || voiceBusyOnCurrentComposer;
+  queueEditArrowUpBlockedRef.current = composerMutationLocked || sendBlocked;
   const canReceiveComposerDrag = () => !!sessionId && storageKey === sessionId && !sharedGuest &&
     !composerMutationLocked && !remoteHostId && !deviceLinkDeviceId && !getSessionDeviceId(sessionId) &&
     typeof window.electronAPI?.maker?.redeemComposerAttachmentDrag === 'function';
@@ -3821,6 +3900,9 @@ export function ChatInput({
     const dataOwnerAtTransition = getDataOwnerGeneration();
     latestStorageKeyRef.current = storageKey;
     const prevEditorKey = editorStorageKeyRef.current;
+    if (prevEditorKey !== storageKey || !isDataOwnerIdCurrent(editorDataOwnerRef.current)) {
+      inlineSkillFromRef.current = null;
+    }
     const storageKeyFocusAnchor = document.activeElement;
     if (prevEditorKey === storageKey) {
       storageKeyTransitionRecoveryRef.current = null;
@@ -4216,6 +4298,20 @@ export function ChatInput({
     },
   });
   const hasPreparedOrPendingAttachments = hasAttachments || hasPendingFiles || folderTransfers.hasPending;
+  hasPendingFolderTransfersRef.current = folderTransfers.hasPending;
+  composerEmptyForQueueEditRef.current = () => {
+    const draftKeyForCheck = storageKeyForDraftRef.current;
+    return (
+      latestAttachmentsRef.current.length === 0 &&
+      !hasPendingFilesRef.current &&
+      !hasPendingFolderTransfersRef.current &&
+      !waitingForFoldersRef.current &&
+      browserCommentsRef.current.length === 0 &&
+      voiceDraftTextRef.current.length === 0 &&
+      !voiceBusyOnCurrentComposerRef.current &&
+      !(draftKeyForCheck && getComposerDraft(draftKeyForCheck)?.quotes?.length)
+    );
+  };
   const waitForFolders = useCallback(async () => {
     if (waitingForFoldersRef.current) return false;
     if (!folderTransfers.hasPending) return true;
@@ -4539,11 +4635,15 @@ export function ChatInput({
   }, [ghostSourceLabels, ghostsForCommand, isGhostSigil, t]);
   const pluginSkillSetupEntries = pluginSkillSetup?.entries;
   const slashPaletteCommands = useMemo(
-    () =>
-      slashCommandsReady && pluginSkillSetupEntries
+    () => {
+      const commands = slashCommandsReady && pluginSkillSetupEntries
         ? addPluginSkillSetupCommands(composerSlashCommands, pluginSkillSetupEntries)
-        : composerSlashCommands,
-    [composerSlashCommands, pluginSkillSetupEntries, slashCommandsReady],
+        : composerSlashCommands;
+      return inlineSkill
+        ? commands.filter(cmd => cmd.kind === 'agent-skill' && cmd.source === 'skill')
+        : commands;
+    },
+    [composerSlashCommands, inlineSkill, pluginSkillSetupEntries, slashCommandsReady],
   );
   const paletteCommands = isGhostSigil ? ghostCommandItems : slashPaletteCommands;
   const slashPaletteBuddy = isGhostSigil ? undefined : buddy;
@@ -4893,6 +4993,13 @@ export function ChatInput({
   }, [effectiveAt?.activation, effectiveAt?.from, runAtScan, workingDir]);
 
   const [slashFocus, setSlashFocus] = useState(0);
+  const [inlineFocus, setInlineFocus] = useState<{ name: string; keyboard: boolean } | null>(null);
+  const focusedSlashIndex = inlineSkill
+    ? inlineFocus ? filteredCommands.findIndex(command => command.name === inlineFocus.name) : -1
+    : slashFocus;
+  const inlineFrom = inlineSkill ? trigger.from : null;
+  const inlineQuery = inlineSkill ? trigger.query : null;
+  useEffect(() => setInlineFocus(null), [inlineFrom, inlineQuery]);
   const [atFocus, setAtFocus] = useState(0);
 
   useEffect(() => {
@@ -4953,11 +5060,14 @@ export function ChatInput({
     }
   }, [trigger, suppressedSlashAt, suppressedAtAt]);
 
-  const slashOpen = trigger.kind === 'slash' && suppressedSlashAt !== trigger.from;
+  const slashTriggered = trigger.kind === 'slash' && suppressedSlashAt !== trigger.from;
+  const slashOpen = slashTriggered && !inlineSkill;
+  const paletteOpen = slashTriggered && (!inlineSkill || filteredCommands.length > 0);
   const typedAtOpen =
     effectiveAt?.activation === 'typed' && !isRemoteSession && suppressedAtAt !== effectiveAt.from;
   const syntheticAtOpen = effectiveAt?.activation === 'synthetic';
   const atOpen = typedAtOpen || syntheticAtOpen;
+  composerMenuOpenRef.current = paletteOpen || atOpen;
 
   const closeAtPanel = useCallback(() => {
     if (effectiveAt?.activation === 'typed') {
@@ -4974,7 +5084,7 @@ export function ChatInput({
     );
   }, [deviceLinkDeviceId, paletteAgentKind, slashOpen, reloadSlashCommands]);
   useEffect(() => {
-    if (!slashOpen) {
+    if (!slashTriggered) {
       piRuntimeRetryRef.current = 0;
       return;
     }
@@ -4996,7 +5106,7 @@ export function ChatInput({
     piRuntimeLoadRevision,
     reloadSlashCommands,
     sessionId,
-    slashOpen,
+    slashTriggered,
   ]);
 
   const panelBridgeRef = useRef<{
@@ -5004,13 +5114,30 @@ export function ChatInput({
   } | null>(null);
 
   useEffect(() => {
+    const moveSlashFocus = (delta: 1 | -1) => {
+      if (!inlineSkill) {
+        setSlashFocus((i) => nextAvailableSlashCommandIndex(filteredCommands, i, delta));
+        return;
+      }
+      const start = focusedSlashIndex < 0 && delta === -1 ? 0 : focusedSlashIndex;
+      const command = filteredCommands[nextAvailableSlashCommandIndex(filteredCommands, start, delta)];
+      if (command) setInlineFocus({ name: command.name, keyboard: true });
+    };
     panelBridgeRef.current = {
       captureKey: (e) => {
-        if (!slashOpen && !atOpen) return false;
-        switch (resolveComposerSuggestionKey(e)) {
+        const key = resolveComposerSuggestionKey(e);
+        if (
+          key === 'Enter' && inlineSkill && inlineFocus?.keyboard &&
+          focusedSlashIndex < 0 && suppressedSlashAt !== trigger.from
+        ) {
+          setInlineFocus(null);
+          return true;
+        }
+        if (!paletteOpen && !atOpen) return false;
+        switch (key) {
           case 'ArrowDown':
-            if (slashOpen && filteredCommands.length > 0) {
-              setSlashFocus((i) => nextAvailableSlashCommandIndex(filteredCommands, i, 1));
+            if (paletteOpen && filteredCommands.length > 0) {
+              moveSlashFocus(1);
               return true;
             }
             if (atOpen && filteredAt.length > 0) {
@@ -5019,8 +5146,8 @@ export function ChatInput({
             }
             return false;
           case 'ArrowUp':
-            if (slashOpen && filteredCommands.length > 0) {
-              setSlashFocus((i) => nextAvailableSlashCommandIndex(filteredCommands, i, -1));
+            if (paletteOpen && filteredCommands.length > 0) {
+              moveSlashFocus(-1);
               return true;
             }
             if (atOpen && filteredAt.length > 0) {
@@ -5030,14 +5157,19 @@ export function ChatInput({
             return false;
           case 'Enter':
           case 'Tab':
-            if (slashOpen) {
-              const focusedCommand = filteredCommands[slashFocus];
+            if (paletteOpen) {
+              if (inlineSkill && e.key === 'Enter' && !inlineFocus?.keyboard) return false;
+              if (inlineSkill && key === 'Tab' && (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey)) return false;
+              const focusedCommand = filteredCommands[
+                focusedSlashIndex < 0 ? firstAvailableSlashCommandIndex(filteredCommands) : focusedSlashIndex
+              ];
               if (!focusedCommand) {
                 if (trigger.kind === 'slash') setSuppressedSlashAt(trigger.from);
                 return true;
               }
               if (isSlashCommandUnavailable(focusedCommand)) {
-                setSlashFocus(firstAvailableSlashCommandIndex(filteredCommands));
+                if (inlineSkill) moveSlashFocus(1);
+                else setSlashFocus(firstAvailableSlashCommandIndex(filteredCommands));
                 if (!hasAvailableSlashCommand(filteredCommands) && trigger.kind === 'slash') {
                   setSuppressedSlashAt(trigger.from);
                 }
@@ -5056,7 +5188,7 @@ export function ChatInput({
             }
             return false;
           case 'Escape':
-            if (slashOpen && trigger.kind === 'slash') {
+            if (paletteOpen && trigger.kind === 'slash') {
               setSuppressedSlashAt(trigger.from);
               return true;
             }
@@ -5093,6 +5225,16 @@ export function ChatInput({
         return;
       }
       const { from } = trigger;
+      if (trigger.inlineSkill) {
+        if (cmd.kind !== 'agent-skill' || cmd.source !== 'skill') return;
+        const current = detectTrigger(editor.state, slashBuddyNameRef.current, inlineSkillFromRef.current);
+        if (current.kind !== 'slash' || !current.inlineSkill || current.from !== from || current.query !== trigger.query) return;
+        editor.chain().focus().command(({ tr }) => {
+          tr.insertText(` /${cmd.name} `, from, tr.selection.from);
+          return true;
+        }).run();
+        return;
+      }
       if (cmd.name.startsWith('plugin-completion:')) {
         const choice = pluginSlashChoices.find(choice => choice.command === cmd);
         if (!choice || !canInsertPluginCompletion(from, trigger.query, pluginCompletionKey)) return;
@@ -5756,7 +5898,9 @@ export function ChatInput({
           }
         }
 
-        const commentScreenshots = commentsForSend.map((c) => c.screenshot);
+        const commentScreenshots = commentsForSend
+          .filter(hasBrowserCommentScreenshot)
+          .map((c) => c.screenshot);
         const filesToSend =
           attachmentsForSend.length > 0 || commentScreenshots.length > 0
             ? [...attachmentsForSend, ...commentScreenshots]
@@ -6772,8 +6916,9 @@ export function ChatInput({
       memoryProviderId = effectiveSourceId,
     ): Promise<boolean> => {
       if (settingsLocked) return false;
-      if (sessionId && builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))) {
-        const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))!;
+      const intent = sessionId ? builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId)) : null;
+      if (intent && (intent.target === 'pi' || intent.target !== runtimeAgentKind ||
+          (intent.agentDeviceId !== undefined && intent.agentDeviceId !== agentDeviceId))) {
         return (
           (await performAgentSwitchRef.current(intent.target, intent.model, intent.providerId, {
             fastMode: enabled,
@@ -6814,6 +6959,8 @@ export function ChatInput({
       persistFastModeChange,
       syncSessionDraftModelPrefs,
       settingsLocked,
+      runtimeAgentKind,
+      agentDeviceId,
     ],
   );
 
@@ -8047,8 +8194,9 @@ export function ChatInput({
   const handleEffortChange = useCallback(
     async (newEffort: Effort, options?: EffortChangeOptions): Promise<boolean> => {
       if (settingsLocked) return false;
-      if (sessionId && builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))) {
-        const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))!;
+      const intent = sessionId ? builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId)) : null;
+      if (intent && (intent.target === 'pi' || intent.target !== runtimeAgentKind ||
+          (intent.agentDeviceId !== undefined && intent.agentDeviceId !== agentDeviceId))) {
         return (
           (await performAgentSwitch(intent.target, intent.model, intent.providerId, {
             effort: newEffort,
@@ -8140,6 +8288,8 @@ export function ChatInput({
       performAgentSwitch,
       settingsLocked,
       modelGroups?.managedMeta,
+      runtimeAgentKind,
+      agentDeviceId,
     ],
   );
 
@@ -9314,7 +9464,7 @@ export function ChatInput({
           }} />}
       {pluginUiCandidates.completion.length > 0 && <PluginUiCompletionBridge
         entries={pluginUiCandidates.completion} sessionId={sessionId ?? null} onResult={setPluginCompletionResult}
-        request={pluginCompletionKey && !composerMutationLocked && (slashOpen || typedAtOpen) && trigger.kind !== 'none'
+        request={pluginCompletionKey && !composerMutationLocked && (paletteOpen || typedAtOpen) && trigger.kind !== 'none'
           ? { key: pluginCompletionKey, trigger: trigger.kind === 'at' ? '@' : '/', query: trigger.query, from: trigger.from } satisfies PluginUiCompletionRequest
           : null} />}
       {makePreflight && makePreflight.sessionId === sessionId && (
@@ -9566,13 +9716,26 @@ export function ChatInput({
                   >
                     {browserComments.map((item) => (
                       <div key={item.id} className="flex min-w-0 items-start gap-2">
-                        <img
-                          src={item.screenshot.url}
-                          alt=""
-                          className="h-9 w-14 shrink-0 rounded-lg border object-cover"
-                          style={{ borderColor: 'var(--border-default)' }}
-                          draggable={false}
-                        />
+                        {item.screenshot.url ? (
+                          <img
+                            src={item.screenshot.url}
+                            alt=""
+                            className="h-9 w-14 shrink-0 rounded-lg border object-cover"
+                            style={{ borderColor: 'var(--border-default)' }}
+                            draggable={false}
+                          />
+                        ) : (
+                          <span
+                            className="flex h-9 w-14 shrink-0 items-center justify-center rounded-lg border"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              backgroundColor: 'var(--surface-chip)',
+                              color: 'var(--text-tertiary)',
+                            }}
+                          >
+                            <ImageIcon className="h-4 w-4" aria-hidden />
+                          </span>
+                        )}
                         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                           <span className="flex items-center gap-1.5">
                             <span
@@ -9995,7 +10158,7 @@ export function ChatInput({
                       <button
                         type="button"
                         onClick={onQueueEditCancel}
-                        disabled={sendDispatchInFlight}
+                        disabled={queueEditBusy}
                         className={cn(
                           'flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full',
                           'border border-[var(--border-default)] bg-[var(--composer-pill-bg)] text-[var(--composer-pill-icon)]',
@@ -10145,15 +10308,20 @@ export function ChatInput({
           onMouseEnter={() => setPalettePanelHover(true)}
           onMouseLeave={() => setPalettePanelHover(false)}
         >
-          {slashOpen && trigger.kind === 'slash' && (
+          {paletteOpen && trigger.kind === 'slash' && (
             <SlashCommandPalette
               query={trigger.query}
               commands={paletteCommands}
               additionalCommands={pluginSlashCommands}
-              showBuddyNewHint={showBuddyNewHint && trigger.sigil === '/' && trigger.query === 'new'}
+              showBuddyNewHint={showBuddyNewHint && !inlineSkill && trigger.sigil === '/' && trigger.query === 'new'}
               buddy={slashPaletteBuddy}
-              focusedIndex={slashFocus}
-              onFocusedIndexChange={setSlashFocus}
+              focusedIndex={focusedSlashIndex}
+              onFocusedIndexChange={inlineSkill
+                ? index => {
+                    const command = filteredCommands[index];
+                    if (command) setInlineFocus({ name: command.name, keyboard: false });
+                  }
+                : setSlashFocus}
               onSelect={(cmd) => insertSlashCommand(cmd)}
               allowProjectSkillDetails={!!sessionId}
               onOpenSkillDetails={!isRemoteSession && !deviceLinkDeviceId ? (cmd) => {

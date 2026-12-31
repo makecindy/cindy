@@ -1,3 +1,4 @@
+import { agentNetPoolGuest, beginPoolTurn, capturePoolExecution, isAgentNetPoolGuest, poolModelAllowed } from '../../device-link/agentNetPoolGuest.js';
 import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/providerShareAvailabilityUsage.js';
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
 import {
@@ -13,7 +14,7 @@ import { generateSharedSubscriptionImage } from '../../cindy-media/providerMedia
 import { listHostedDecisionModels, runHostedDecision } from '../../cindy-evaluate/remoteDecisionHost.js';
 import { listRemoteHostedDecisions, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
 import { decisionsNativeFirst, unprefixDecisionModelId } from '../../cindy-evaluate/decisionModelExecution.js';
-import { listRemoteHostedUtilityModels, type RemoteHostedUtilityModel } from '../../utility-model/remoteUtilityTextClient.js';
+import { listRemoteHostedUtilityModels, pickHostedUtilityModel, type RemoteHostedUtilityModel } from '../../utility-model/remoteUtilityTextClient.js';
 import { listHostedUtilityModels, runHostedUtilityText } from '../../utility-model/remoteUtilityTextHost.js';
 import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState } from './limitsStore.js';
 import { createGuestHomeRetentionSweeper, type GuestHomeRetentionSweeper } from './guestHomeRetention.js';
@@ -65,9 +66,12 @@ import { groupFastPolicyStore } from '../../provider-group/fastPolicyStore.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { createSubscriptionFastPolicy } from '../../maker-host/subscription-fast-policy.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
-import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineBelowReserve } from '../../plugin-engine-accounts/runtime.js';
-import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionBelowReserve } from '../../subscription-accounts/runtime.js';
-import { readHostProviderShareReserve, resolveDesktopHostedReservePercent } from '../../device-link/providerShareReserveRuntime.js';
+import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineReserveHold } from '../../plugin-engine-accounts/runtime.js';
+import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionReserveHold } from '../../subscription-accounts/runtime.js';
+import { resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
+import { readStandaloneCodexReserveHold } from '../../subscription-accounts/standaloneCodexReserve.js';
+import { UNKNOWN_RESERVE_HOLD_PERCENT } from '../../device-link/providerShareReserveCore.js';
+import { readHostProviderShareReserve, requireDesktopHostedReservePercent, resolveDesktopHostedReservePercent } from '../../device-link/providerShareReserveRuntime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -82,7 +86,7 @@ import { bindHostedSessionProvider, hasHostedSessionModelAccess } from '../../ma
 import { hostedProviderOffersModel } from '../../maker-host/guest-provider-route-store.js';
 import { isRemoteProviderInvocationAllowed } from '../../maker-host/remote-provider-access-store.js';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from './providerAccess';
-import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RunUsageRecord } from './runHost';
+import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RemoteAgentHostDeps, type RunUsageRecord } from './runHost';
 import { relayKeyFor, reshareKeyForGuest } from './groupRelay.js';
 import { purgeClaudeHostedSessionArtifacts, purgeClaudeHostedTranscripts, purgePiHostedSubagentRuns } from './transcripts';
 import { captureGeneratedImageStorage, generatedImageErrorCode, handleGeneratedImageArtifacts, prepareGeneratedImageTransport } from '../../cindy-media/generatedImageStorage';
@@ -129,6 +133,7 @@ function guestAllows(controller: string, providerId: string, sessionId?: string)
 
 function shareTaskModelAllowed(controller: string, model: string, sessionId?: string): boolean {
   if (!isProviderSharePeer(controller)) return true;
+  if (isAgentNetPoolGuest(controller)) return poolModelAllowed(controller, model);
   if (delegatedProviderShareGuestAccess(controller)) {
     return delegatedProviderShareModelAllowed(controller, model, sessionId);
   }
@@ -136,10 +141,12 @@ function shareTaskModelAllowed(controller: string, model: string, sessionId?: st
 }
 
 export function installRemoteAgentHost(options: {
+  getTextGenerator?: RemoteAgentHostDeps['getTextGenerator'];
   getMaker: () => Maker;
   userDataDir: string;
   managedSkills?: () => Promise<Array<{ command: string; dir: string }>>;
   settleContextWindowBudget: HostedContextWindowBudgetResolver;
+  refreshModelCatalog?: () => Promise<unknown>;
   directRouteLimits?: {
     maxRoutes?: number;
     maxStandbyRoutes?: number;
@@ -316,6 +323,8 @@ export function installRemoteAgentHost(options: {
     capacityWarnState.set(bucket, { lastAt: now, suppressed: 0 });
     log.warn(message, { ...meta, suppressed });
   };
+  const reportReserveFailure = (stage: string, code: string) =>
+    warnCapacity(`hosted_reserve:${stage}:${code}`, 'hosted reserve check could not read the quota', { stage, code });
   type DirectRouteEntry = NonNullable<ReturnType<typeof directRoutes.get>>;
   const expiredRevocations = new Map<string, DirectRouteEntry>();
   let drainingExpiredRevocations = 0;
@@ -962,6 +971,8 @@ export function installRemoteAgentHost(options: {
   };
 
   host = createRemoteAgentHost({
+    getTextGenerator: options.getTextGenerator,
+    textReservePercent: providerId => resolveDesktopHostedReservePercent({ providerId, guest: false }),
     runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
@@ -1035,7 +1046,7 @@ export function installRemoteAgentHost(options: {
       },
       restricted: (providerId, controller, sessionId) => {
         try {
-          if (delegatedProviderShareGuestAccess(controller)) return true;
+          if (isAgentNetPoolGuest(controller) || delegatedProviderShareGuestAccess(controller)) return true;
           const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
           const rule = remoteModelAccess.read(providerId, access?.memberId);
           return rule.models !== null || rule.providerModels !== null || hasActiveMemberBudgetRestriction(rule);
@@ -1061,7 +1072,7 @@ export function installRemoteAgentHost(options: {
             },
             kind,
             model,
-            delegated ? undefined : providerId,
+            delegated || isAgentNetPoolGuest(controller) ? undefined : providerId,
             context,
           );
         }
@@ -1071,19 +1082,22 @@ export function installRemoteAgentHost(options: {
           assertQuota: assertOwnerTokenLimit,
         });
       },
-      isAllowed: (providerId, controller, model, sessionId) => {
+      isAllowed: (providerId, controller, model, sessionId, purpose) => {
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
-        return (isProviderSharePeer(controller) ? guestAllows(controller, providerId, sessionId) : isRemoteProviderInvocationAllowed(providerId))
-          && shareTaskModelAllowed(controller, model ?? '', sessionId)
-          && remoteModelAccess.allows(providerId, model ?? '', access?.memberId)
-          && (isProviderSharePeer(controller) ? assertMemberBudget(providerId, model ?? '', access?.memberId) : assertOwnerTokenLimit(providerId), true);
+        const guest = isProviderSharePeer(controller);
+        if (!(guest ? guestAllows(controller, providerId, sessionId) : isRemoteProviderInvocationAllowed(providerId))
+          || !shareTaskModelAllowed(controller, model ?? '', sessionId)
+          || !remoteModelAccess.allows(providerId, model ?? '', access?.memberId)) return false;
+        if (guest) assertMemberBudget(providerId, model ?? '', access?.memberId);
+        else if (purpose !== 'text-result') assertOwnerTokenLimit(providerId);
+        return true;
       },
     },
     bindGuestProviderRoute: createGuestProviderRouteBinder({
       readProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
       guestAccess: guestAccessForTask,
       modelAllowed: shareTaskModelAllowed,
-      modelRestricted: (controller, sessionId) => delegatedProviderShareTaskAccess(controller, sessionId) !== null,
+      modelRestricted: (controller, sessionId) => isAgentNetPoolGuest(controller) || delegatedProviderShareTaskAccess(controller, sessionId) !== null,
       ownerAllowed: isControllerAuthorized,
       providerAllowed: isRemoteProviderInvocationAllowed,
       modelAccess: remoteModelAccess,
@@ -1091,7 +1105,9 @@ export function installRemoteAgentHost(options: {
       memberBudgetDenial,
       receiptMeteringAllowed: (controller, sessionId) => delegatedProviderShareTaskAccess(controller, sessionId) === null,
       recordRequestUsage: (controller, providerId, kind, sample) => {
-        const peer = parseProviderSharePeer(controller);
+        const pool = agentNetPoolGuest(controller);
+        const peer = parseProviderSharePeer(pool?.grant.upstream ?? controller);
+        if (isAgentNetPoolGuest(controller) && !pool) return;
         if (peer?.role === 'guest' && peer.memberId) usage.record(peer.shareId, peer.memberId,
           { providerId, kind, memberKey: 'local', samples: [{ ...sample, turns: 0, sdkCostUsd: 0 }] });
       },
@@ -1107,6 +1123,8 @@ export function installRemoteAgentHost(options: {
       await purgePiHostedSubagentRuns(hostSessionIds, path.join(options.userDataDir, 'pi-agent-home'));
       await groupFastPolicyStore.forgetSessions(hostSessionIds, assertCurrent);
     },
+    capturePoolGuestExecution: controller => capturePoolExecution(controller,
+      (shareId, memberId, sample) => usage.record(shareId, memberId, sample)),
     recordGuestUsage: (controller, sample, sessionId) => {
       const peer = parseProviderSharePeer(controller);
       if (peer?.role === 'guest' && peer.memberId) {
@@ -1192,9 +1210,12 @@ export function installRemoteAgentHost(options: {
         }
         return [...merged.values()];
       },
-      supportsLocalModel: (providerId, model) => listHostedUtilityModels({ isGuest: true, guestProviderId: providerId, isAllowed: () => true })
-        .some(item => unprefixDecisionModelId(item.id) === unprefixDecisionModelId(model)),
-      run: (request, assertAllowed, signal, onUsage) => runHostedUtilityText({ request, assertAllowed, signal, onUsage }),
+      supportsLocalModel: (providerId, model, agentKind) => !!pickHostedUtilityModel(
+        listHostedUtilityModels({ isGuest: true, guestProviderId: providerId, isAllowed: () => true }),
+        { model, agentKind },
+      ),
+      run: (request, assertAllowed, signal, onUsage, ownComputer) =>
+        runHostedUtilityText({ request, assertAllowed, signal, onUsage, ownComputer }),
     },
     decisionMemberAllowed: (providerId, member, reshareKey) => {
       const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);
@@ -1204,11 +1225,18 @@ export function installRemoteAgentHost(options: {
           && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
     },
     canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId, trust, controllerReservePercent }) => {
-      const reservePercent = resolveDesktopHostedReservePercent({
-        providerId,
-        controllerReserve: controllerReservePercent,
-        guest: trust === 'guest',
-      }) ?? 0;
+      let reservePercent: number;
+      try {
+        reservePercent = await requireDesktopHostedReservePercent({
+          providerId,
+          controllerReserve: controllerReservePercent,
+          guest: trust === 'guest',
+          refreshCatalog: options.refreshModelCatalog,
+        }) ?? 0;
+      } catch {
+        reportReserveFailure('replacement-reserve-setting', 'UNREADABLE');
+        return false;
+      }
       if (isPluginEngineProviderIdShape(providerId)) {
         return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId, reservePercent);
       }
@@ -1217,22 +1245,41 @@ export function installRemoteAgentHost(options: {
         && readProviderGroup(providerId)?.autoSwitch !== false;
     },
     checkHostedReserve: async ({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) => {
-      const effectiveReserve = resolveDesktopHostedReservePercent({
-        providerId,
-        controllerReserve: controllerReservePercent,
-        guest: trust === 'guest',
-      });
-      if (!effectiveReserve) return 'ok';
-      if (isPluginEngineProviderIdShape(providerId)) {
-        const below = await readBoundPluginEngineBelowReserve(
-          providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
-        ).catch(() => undefined);
-        return below === true ? 'below-reserve' : 'ok';
+      let effectiveReserve: number | undefined;
+      let settingUnreadable = false;
+      try {
+        effectiveReserve = await requireDesktopHostedReservePercent({
+          providerId,
+          controllerReserve: controllerReservePercent,
+          guest: trust === 'guest',
+          refreshCatalog: options.refreshModelCatalog,
+        });
+      } catch {
+        reportReserveFailure('reserve-setting', 'UNREADABLE');
+        settingUnreadable = true;
+        effectiveReserve = UNKNOWN_RESERVE_HOLD_PERCENT;
       }
-      const below = await readBoundSubscriptionBelowReserve(
-        providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
-      ).catch(() => undefined);
-      return below === true ? 'below-reserve' : 'ok';
+      if (!effectiveReserve) return 'ok';
+      let stage = 'plugin-account';
+      try {
+        let hold: Awaited<ReturnType<typeof readBoundPluginEngineReserveHold>> | null;
+        if (isPluginEngineProviderIdShape(providerId)) {
+          hold = await readBoundPluginEngineReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId);
+        } else {
+          stage = 'account-pool-lookup';
+          const pooled = resolveSubscriptionPoolProvider(providerId);
+          stage = pooled ? 'pool-account' : 'separate-login';
+          hold = await (pooled
+            ? readBoundSubscriptionReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId)
+            : readStandaloneCodexReserveHold(providerId, model, effectiveReserve, reportReserveFailure));
+        }
+        if (!hold) return 'ok';
+        if (settingUnreadable) return 'check-failed';
+        return hold === 'quotaUnreadable' ? 'quota-unreadable' : 'below-reserve';
+      } catch {
+        reportReserveFailure(stage, 'FAILED');
+        return 'check-failed';
+      }
     },
     groupContinuity: hasProviderGroupContinuityHandler,
     directGuestExecution: {
@@ -1242,6 +1289,7 @@ export function installRemoteAgentHost(options: {
       },
       acceptDelegated: acceptShareAvailability,
       async beginDelegatedTurn(controller, sessionId, executionId, complete) {
+        if (isAgentNetPoolGuest(controller)) return beginPoolTurn(controller, complete);
         await beginShareAvailabilityTurn(controller, sessionId, executionId, complete);
         await beginAgentNetStandbyTurn(controller, sessionId, readProviderRunningTurnsByProvider, complete);
       },
@@ -1291,7 +1339,7 @@ export function installRemoteAgentHost(options: {
           finish();
         }
       },
-      async allocate(controller, request) {
+      async allocate(controller, request, onPolicy) {
         await usage.preload?.();
         const preparing = request.op === 'standby-prepare';
         const requestedExecutor = request.op === 'allocate' ? request.preferredExecutorDeviceId : undefined;
@@ -1368,8 +1416,11 @@ export function installRemoteAgentHost(options: {
         const access = ownedProviderShareGuestAccess(controller);
         if (peer?.role !== 'guest' || !access || !isRemoteProviderInvocationAllowed(access.providerId)) return unavailable('denied');
         if (!remoteModelAccess.allowsDelegatedExecution(access.providerId, request.model, access.memberId)) {
-          return unavailable(remoteModelAccess.allows(access.providerId, request.model, access.memberId) ? 'policy' : 'model');
+          if (!remoteModelAccess.allows(access.providerId, request.model, access.memberId)) return unavailable('model');
+          onPolicy?.(false);
+          return unavailable('policy');
         }
+        onPolicy?.(true);
         if (!directRoutes.has(routeKey)) {
           if (directRoutes.size + reservedDirectRoutes.size >= maxDirectRoutes) {
             const now = Date.now();
@@ -2081,9 +2132,9 @@ export function installRemoteAgentHost(options: {
           finish();
         }
       },
-      sessionAllowed: (controller, sessionId, agentKind) => ownedProviderShareGuestAccess(controller) !== null
+      sessionAllowed: (controller, sessionId, agentKind) => !!agentNetPoolGuest(controller) || ownedProviderShareGuestAccess(controller) !== null
         || delegatedProviderShareSessionAllowed(controller, sessionId, agentKind),
-      sessionDelegated: (controller, sessionId) => delegatedProviderShareTaskAccess(controller, sessionId) !== null,
+      sessionDelegated: (controller, sessionId) => isAgentNetPoolGuest(controller) || delegatedProviderShareTaskAccess(controller, sessionId) !== null,
       async usage(controller, request) {
         const ownerDeviceId = getSelfDeviceId();
         if (!ownerDeviceId) throw new Error('REMOTE_AGENT_INVALID');
@@ -2093,7 +2144,7 @@ export function installRemoteAgentHost(options: {
       forget: revokeDelegatedProviderShareGuest,
     },
     reshare: { canUse: (controller) => ownedProviderShareGuestAccess(controller) !== null,
-      sync: handleProviderShareReshare, allows: providerShareReshareAllows },
+      sync: handleProviderShareReshare, allows: (controller, key) => !isAgentNetPoolGuest(controller) && providerShareReshareAllows(controller, key) },
     captureOwner: captureDataOwnerBroadcastScope,
     isOwnerCurrent: (owner) => isDataOwnerBroadcastScopeCurrent(owner as DataOwnerBroadcastScope),
     runsRoot,
@@ -2124,6 +2175,14 @@ export function installRemoteAgentHost(options: {
     handle: async (controller, raw) => {
       await previousHostDisposal;
       if (host !== current) throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent host has been replaced');
+      if (isAgentNetPoolGuest(controller)) {
+        const op = (raw as { op?: unknown } | null)?.op;
+        if (!agentNetPoolGuest(controller) || typeof op !== 'string'
+          || !['caps', 'open', 'call', 'close', 'poll', 'reply', 'push', 'upload', 'images',
+            'worker-archive', 'company-reporting-challenge', 'company-reporting-grant'].includes(op)) {
+          throw new Error('[REMOTE_AGENT_UNAVAILABLE] Pool request not authorized');
+        }
+      }
       return current.handle(controller, raw);
     },
     abortAll: (reason) => {

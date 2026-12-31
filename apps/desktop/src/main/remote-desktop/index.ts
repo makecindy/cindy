@@ -150,14 +150,17 @@ import {
   displayNeededForWork,
   hostAwayAfterMs,
   isAwayCoverUp,
+  notifyLinuxAwayFailure,
   privacyScreenAvailable,
   privacyScreenEnabled,
+  setLinuxAwayBackgroundFailure,
   setLinuxPrivacyAvailable,
   supportsRemoteExitPrivacy,
   WINDOWS_PRIVACY_SCREEN_ENABLED,
 } from './awayGuardService';
 import { ControlledOverlay } from './controlledOverlay';
 import {
+  hasLinuxScreenLocker,
   LinuxAwayCoverController,
   LinuxPrivacyScreen,
   prepareLinuxPrivacy,
@@ -2917,6 +2920,7 @@ export function registerRemoteDesktopIpc(
   });
   if (gpuCaptureEnabled()) prepareWindowsGpuCapture();
   ipcMain.handle(DESKTOP_LOCAL.GPU_CAPTURE, async (event, lease: unknown, operation?: unknown, offerId?: unknown) => {
+    if (isRetiringCaptureSender(event)) return operation === true ? null : false;
     const slot = findSlotForSender(event.sender);
     slot.captureWindow.assertSender(event);
     if (
@@ -3073,6 +3077,9 @@ export function registerRemoteDesktopIpc(
     } else if (parsed.event === 'state') {
       const { event: _event, ...fields } = parsed;
       log.info('remote-desktop host state', fields);
+    } else if (parsed.event === 'slow-heartbeat') {
+      const { event: _event, ...fields } = parsed;
+      log.info('remote-desktop host slow heartbeat', { path: 'channel', ...fields });
     } else {
       const { event: _event, ...fields } = parsed;
       log.info('remote-desktop host ice-error', fields);
@@ -3386,6 +3393,7 @@ export function startLinuxAwayCover(): void {
     coverActive: () => linuxPrivacy.active,
     remoteSessionActive: () => Boolean(remoteDesktop.state),
     isUnlocked: isLinuxDesktopUnlocked,
+    hasLocker: hasLinuxScreenLocker,
     prepare: () => prepareLinuxPrivacy(() => true, true),
     readIdleMs: readLinuxPhysicalIdleMs,
     awayAfterMs: () => hostAwayAfterMs() ?? 10 * 60_000,
@@ -3393,9 +3401,20 @@ export function startLinuxAwayCover(): void {
     keepAwake: setLinuxAwayAwake,
     now: Date.now,
     onError: (error) => log.warn('Hyprland away cover unavailable', error),
+    notifyFailure: notifyLinuxAwayFailure,
+    clearFailure: () => setLinuxAwayBackgroundFailure(undefined),
   });
   void supportsLinuxPrivacy().then((available) => {
-    setLinuxPrivacyAvailable(available, available ? () => linuxPrivacy.lockOnExit() : null);
+    setLinuxPrivacyAvailable(
+      available,
+      available ? () => linuxPrivacy.lockOnExit() : null,
+      available
+        ? async () => {
+            awayCover.resetBackoff();
+            await awayCover.tick();
+          }
+        : null,
+    );
     if (!available) return;
     const timer = setInterval(() => void awayCover.tick(), 2000);
     timer.unref();

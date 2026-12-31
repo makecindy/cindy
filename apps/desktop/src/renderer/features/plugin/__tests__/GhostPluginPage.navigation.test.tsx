@@ -837,7 +837,48 @@ it('shows the full catalog publish label while announcing unread review updates'
   expect(markReviewRead).not.toHaveBeenCalled();
 });
 
+it('deals fresh recommendations on market re-entry, preserving them on detail back', async () => {
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      if (target.matches('[data-featured="true"]')) {
+        this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+    }
+    disconnect() {}
+    unobserve() {}
+  });
+  const pool = Array.from({ length: 9 }, (_, index) => ({ ...detail, pluginId: `pick-${index}`,
+    ghostId: `pick-${index}`, name: `Pick ${index}` }));
+  const recommendations = vi.fn(async () => pool);
+  window.electronAPI.pluginMarket.recommendations = recommendations;
+  loadDetail.mockImplementation(async (id?: string) => pool.find(item => item.pluginId === id)!);
+  render(page('/plugins'));
+  const openMarket = () => fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  const cards = () => Array.from(document.querySelectorAll<HTMLElement>('[data-recommendation-id]'),
+    card => card.dataset.recommendationId!);
+  openMarket();
+  await waitFor(() => expect(cards()).toHaveLength(3));
+  const first = cards();
+  const firstPick = pool.find(item => item.pluginId === first[0])!;
+  fireEvent.click(screen.getByRole('button', { name: firstPick.name }));
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.detail.backToList' }));
+  expect(cards()).toEqual(first);
+  const featured = [first[0]];
+  for (let i = 1; i < pool.length; i++) {
+    const before = cards();
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.installedSection/ }));
+    openMarket();
+    expect(cards()).toHaveLength(3);
+    if (i < 3) expect(cards().some(id => before.includes(id))).toBe(false);
+    featured.push(cards()[0]);
+  }
+  expect(new Set(featured)).toEqual(new Set(pool.map(item => item.pluginId)));
+  expect(recommendations).toHaveBeenCalledOnce();
+});
+
 it('installs a community recommendation and fills its slot from the original pool', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.99);
   const pool = Array.from({ length: 5 }, (_, index): PluginMarketDetail => ({ ...detail, pluginId: `pool-${index}`,
     ghostId: `pool-${index}`, name: `Pool ${index}`, publisherKind: index === 0 ? 'personal' : 'official', namespace: null,
     manifest: { ...detail.manifest, id: `pool-${index}`, name: `Pool ${index}` } }));
@@ -3058,6 +3099,66 @@ describe('plugin use details and independent author management', () => {
     expect(screen.queryByRole('region', { name: `${prefix}.publicationProgress` })).toBeNull();
   });
 
+  it.each([
+    'CONTRIBUTION_UPLOAD_UNCONFIRMED',
+    'CONTRIBUTION_RESULT_UNCONFIRMED',
+    'CONTRIBUTION_PENDING_OTHER_PACKAGE',
+  ] as const)(
+    'keeps an inline alert in the publish dialog after %s even when online refresh succeeds',
+    async (code) => {
+      auth.mode = 'cloud';
+      const installed = localAuthorInstallation('1.3.0');
+      window.electronAPI.ghosts.listSync = () => ({ ghosts: [installed] });
+      const api = authorApi();
+      const own = await api.detail();
+      own.plugin.latestSubmission = null;
+      const prepared: ContributionTransferView['prepared'] = {
+        preparedId: 'submit-package',
+        instanceId: installed.instanceKey!,
+        pluginId: detail.pluginId,
+        ghostId: detail.ghostId,
+        name: 'Local Author Plugin',
+        description: '',
+        version: '1.3.0',
+        releaseNotes: 'Complete changes',
+        sha256: 'a'.repeat(64),
+        sizeBytes: 100,
+        expiresAt: '2099-01-01T00:00:00Z',
+        preflight: {
+          subject: { authority: 'https://issuer.test', membershipId: 'member-A' },
+          queriedAt: '2026-10-21T00:00:00Z',
+          policyVersion: 2,
+          target: { pluginId: detail.pluginId, ghostId: detail.ghostId, version: '1.3.0', expectedRelease: null },
+          pendingRelease: null,
+          blockers: [],
+          actions: { canSubmit: true },
+        },
+      };
+      api.prepare.mockResolvedValue(prepared);
+      api.submit.mockResolvedValue({
+        localId: prepared.preparedId,
+        prepared,
+        stage: 'complete',
+        errorCode: code,
+        operation: null,
+      });
+      const error = vi.spyOn(toast, 'error').mockReturnValue('submit-error');
+      Object.assign(window.electronAPI, {
+        pluginContributions: { ...api, status: vi.fn(), discard: vi.fn().mockResolvedValue(undefined) },
+      });
+      render(page(`/plugins?ghost=${installed.instanceKey}`));
+      await screen.findByRole('heading', { name: 'Local Author Plugin' });
+      const picker = await openLocalPublishing();
+      const submit = await within(picker).findByRole('button', { name: `${prefix}.submitVersion` });
+      fireEvent.click(submit);
+
+      await waitFor(() => expect(error).toHaveBeenCalledWith(`${prefix}.errors.${code}`));
+      await waitFor(() => expect(api.prepare).toHaveBeenCalledTimes(2));
+      const alert = await within(picker).findByRole('alert');
+      expect(alert.textContent).toBe(`${prefix}.errors.${code}`);
+    },
+  );
+
   it.each(['cancelled', 'rejected', 'approved', 'pending'] as const)(
     'hides the installed-version submit action after a %s submission', async reviewStatus => {
       auth.mode = 'cloud';
@@ -3913,4 +4014,53 @@ it.each(['market', 'installed'] as const)('allows history forward out of %s deta
   expect(await screen.findByText('Forward destination')).toBeTruthy();
   expect(router.state.location.pathname).toBe('/origin');
   router.dispose();
+});
+
+it('shows both chat and panel toggle in detail for a plugin with command and tab panel', async () => {
+  const hybrid: InstalledGhost = {
+    manifest: {
+      schemaVersion: 3,
+      id: 'xd-oa',
+      name: 'XD OA Assistant',
+      version: '1.4.1',
+      kind: 'chip',
+      entry: 'main.js',
+      command: 'xdoa',
+      panel: { title: 'OA', html: 'ui/oa.html', position: 'tab' },
+      mainView: { title: 'OA', html: 'ui/oa.html' },
+    },
+    dir: '/plugins/xd-oa',
+    enabled: true,
+    approval: { state: 'approved', revision: 'hybrid-1' },
+  };
+  window.electronAPI.ghosts.listSync = () => ({ ghosts: [hybrid] });
+  window.electronAPI.ghosts.setupStatus = vi.fn().mockResolvedValue({
+    ready: true, missingGroups: [], reauth: [],
+  });
+  window.electronAPI.pluginMarket.snapshot = async () => ({
+    items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+  });
+  clearDraft(NEW_MAKER_DRAFT_KEY);
+
+  render(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <GhostPluginPage />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(await screen.findByRole('button', { name: 'XD OA Assistant' }));
+  const chat = await screen.findByRole('button', { name: 'settings.ghosts.detail.chatAction' });
+  const openPanel = screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' });
+  expect(screen.queryByTestId('replacement-panel')).toBeNull();
+
+  fireEvent.click(openPanel);
+  expect(await screen.findByTestId('replacement-panel')).toBeTruthy();
+  const closePanel = screen.getByRole('button', { name: 'settings.ghosts.detail.closePanelAction' });
+
+  fireEvent.click(closePanel);
+  expect(screen.queryByTestId('replacement-panel')).toBeNull();
+  expect(screen.getByRole('button', { name: 'settings.ghosts.detail.openPanelAction' })).toBeTruthy();
+
+  fireEvent.click(chat);
+  await waitFor(() => expect(getDraft(NEW_MAKER_DRAFT_KEY)?.pendingGhostId).toBe('xd-oa'));
 });

@@ -1,3 +1,4 @@
+import { createDeviceShareTunnel } from '../host/deviceShareTunnelCore.js';
 import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume.js';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import type { RemoteRunEndedClaim, RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
@@ -57,6 +58,7 @@ import { allocateShareAvailability } from '../../device-link/providerShareAvaila
 import { RemoteExecutor, executorCcToolDefinitions } from '../executor/executor';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { createDeviceAgentStarter, liveDirectGuestSession } from '../controller/service';
+import { replacePoolTargets } from '../../device-link/agentNetPoolTarget.js';
 import { credentialGrantFor, forgetCredentialGrants } from '../executor/credentialGrants';
 import {
   cancelPendingRemoteStart,
@@ -149,18 +151,18 @@ vi.mock('../../device-link/providerShareCrossRegion.js', () => ({
 }));
 const guestPermission = vi.hoisted(() => ({ epoch: 0, status: 'active', unavailable: false, left: false, removed: false,
   confirmedIds: null as ReadonlySet<string> | null,
-  availabilityOwner: undefined as { hostDeviceId: string; hostOnline: boolean; standbyOnline?: boolean; memberId?: string } | undefined,
+  availabilityOwner: undefined as { hostDeviceId: string; hostOnline: boolean; standbyOnline?: boolean; memberId?: string; providerId?: string } | undefined,
   listeners: new Set<() => void>() }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   parseProviderShareAgentDeviceId: (device: string) => device.startsWith('share:') ? device.slice(6) : null,
-  findReceivedShare: (_shareId: string, opts?: { existingLease?: true; retainUnavailable?: true }) =>
+  findReceivedShare: (shareId: string, opts?: { existingLease?: true; retainUnavailable?: true }) =>
     (!opts?.retainUnavailable && guestPermission.unavailable) || guestPermission.left
       ? null
-      : ({ status: guestPermission.status, ...guestPermission.availabilityOwner }),
-  findReceivedShareForExecution: (_shareId: string, opts?: { existingLease?: true }) =>
+      : ({ shareId, status: guestPermission.status, ...guestPermission.availabilityOwner }),
+  findReceivedShareForExecution: (shareId: string, opts?: { existingLease?: true }) =>
     (!opts?.existingLease && guestPermission.unavailable) || guestPermission.left
       ? null
-      : ({ status: guestPermission.status, ...guestPermission.availabilityOwner }),
+      : ({ shareId, status: guestPermission.status, ...guestPermission.availabilityOwner }),
   assertReceivedShareNotRemoved: () => { if (guestPermission.removed) throw new Error('REMOTE_AGENT_SHARE_REMOVED'); },
   getConfirmedReceivedShareIds: () => guestPermission.confirmedIds,
   isReceivedShareExplicitlyLeft: () => guestPermission.left,
@@ -171,7 +173,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => historyLogger }));
 const standbyPlacement = vi.hoisted(() => ({ directory: '', real: false, failClear: false, write: vi.fn() }));
 vi.mock('../../appSessionState.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../appSessionState.js')>();
-  return { ...actual, ownerScopedUserDataPath: (...parts: string[]) => parts[0] === 'agent-net-standby-placements'
+  return { ...actual, ownerScopedUserDataPath: (...parts: string[]) => parts[0] === 'agent-net-standby-placements' || parts[0] === 'agent-net-pool-placements'
     ? path.join(standbyPlacement.directory, ...parts) : actual.ownerScopedUserDataPath(...parts) };
 });
 vi.mock('../controller/agentNetStandbyPlacement.js', async importOriginal => {
@@ -398,6 +400,67 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  it.each([
+    ['pi', true], ['claude-code', true], ['pi', false], ['claude-code', false],
+  ] as const)('routes same-account %s model calls with shared workspace support %s', async (kind, supported) => {
+    const host = createHost();
+    const invoke = vi.fn(async () => ({ text: 'shared-only' }));
+    const controller = new AbortController();
+    const shared = await createDeviceShareTunnel({
+      agentKind: kind, signal: controller.signal, modelDeviceId: 'mine', invoke, authorize: async () => false,
+      binding: { workspaceId: 'w', shareId: 's', permissionMode: 'plan', localDir: project,
+        platform: 'linux', projectRoot: '/shared', workingDir: '/shared/repo', projectContext: '{"documents":[]}' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const deps = makeDeps(host);
+      const invokeHost = deps.invoke;
+      const sent: unknown[] = [];
+      deps.invoke = async args => {
+        const request = args[0] as { op: string; payload?: { json?: { workspace?: unknown } } };
+        if (request.op === 'open') sent.push(request.payload?.json?.workspace);
+        const reply = await invokeHost(args);
+        if (request.op === 'caps' && !supported) delete (reply as { deviceShareWorkspace?: true }).deviceShareWorkspace;
+        return reply;
+      };
+      const prepareMcp = vi.fn(deps.prepareMcp);
+      handle = await startRemoteAgentSession(kind, {
+        sessionId: 'device-share', workingDir: project, deviceHosted: shared.deviceHosted, model: 'm',
+      }, { ...deps, runtimeSelectionDeviceId: 'mine', prepareMcp });
+      expect(prepareMcp).not.toHaveBeenCalled();
+      const { tunnel, shadowDir, workspace } = hostInputs[0];
+      expect(sent).toStrictEqual([{
+        workingDir: '/shared/repo', extraDirs: [], writableDirs: [], platform: 'linux', shell: '/bin/sh', isGitRepo: false,
+        ...(supported ? { projectContext: '{"documents":[]}' } : {}),
+        ...(supported && kind === 'pi' ? { piReadRanges: true } : {}),
+      }]);
+      expect(workspace.piReadRanges).toBe(supported && kind === 'pi' ? true : undefined);
+      expect(shared.deviceHosted.tunnelUrl).toBe('');
+      expect(workspace.projectContext).toBe(supported ? '{"documents":[]}' : undefined);
+      const range = workspace.piReadRanges ? { offset: 2, limit: 3 } : {};
+      const read = (file: string) => fetch(tunnel.url + (kind === 'pi' ? '/exec/fs.read' : '/mcp/cindy_exec'), {
+        method: 'POST', headers: { authorization: 'Bearer ' + tunnel.token, 'content-type': 'application/json' },
+        body: JSON.stringify(kind === 'pi' ? { path: file, ...range } : {
+          jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'Read', arguments: { file_path: file } },
+        }),
+      });
+      const response = await read(path.join(shadowDir, 'hello.txt'));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(kind === 'pi' ? Buffer.from('shared-only').toString('base64') : 'shared-only');
+      expect(invoke).toHaveBeenCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/repo/hello.txt', ...range } }));
+      const parent = await read(path.resolve(shadowDir, '../package.json'));
+      expect(await parent.text()).toContain(kind === 'pi' ? Buffer.from('shared-only').toString('base64') : 'shared-only');
+      expect(invoke).toHaveBeenLastCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/package.json', ...range } }));
+      const outside = await read(path.resolve(shadowDir, '../../secret'));
+      await outside.text();
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      shared.close();
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
   it('reports Google AI Ultra as unsupported remotely when Pi filters the resolved local sign-in', async () => {
     const native = buildPiGoogleAiUltraProvider({ file: path.join(root, 'auth.json'), assertCurrent: vi.fn() });
     const agent = new PiAgent({
@@ -3357,6 +3420,7 @@ describe('a plugin engine of another computer', () => {
       if (guest) {
         expect(caps).toMatchObject({ pluginEngines: true });
         expect(caps).not.toHaveProperty('pluginEngineGroupAssigned');
+        expect(caps).not.toHaveProperty('deviceShareWorkspace');
       }
       await expect(host.handle(controller, {
         op: 'open', runId: randomUUID(), agentKind: 'acp',
@@ -8853,6 +8917,130 @@ it.each(['authorized', 'timeout', 'cancelled'] as const)('gates send on a pendin
   }
 });
 
+it('resumes and sends a pool-backed shared task directly on the approved pool host', async () => {
+  standbyPlacement.directory = root;
+  const lookup = vi.spyOn(availability, 'lookupShareAvailability').mockResolvedValue(null);
+  const shareId = 'pool-share';
+  const resourceId = 'pool-00000000-0000-4000-8000-000000000001';
+  const poolHost = 'pool-host';
+  const poolPeer = providerShareHostPeer(resourceId, poolHost);
+  const poolGuest = providerShareGuestPeer(resourceId, 'member-c', 'guest-device');
+  const poolProvider = 'pool-provider';
+  const sends: string[] = [];
+  const calls: Array<{ device: string; op: string }> = [];
+  const disallowed = new Set(['allocate', 'direct-locate', 'direct-status', 'direct-release', 'standby-admit', 'direct-switch']);
+  guestPermission.status = 'active';
+  guestPermission.availabilityOwner = { hostDeviceId: poolHost, hostOnline: true, memberId: 'member-c', providerId: poolProvider };
+  const poolTargetB = { pin: { certificate: {} as never, signature: 'sig' }, resourceId,
+    networkId: 'account:pool', rootPublicKey: 'A'.repeat(43), hostDeviceId: poolHost, memberId: 'member-c',
+    providerId: poolProvider, hostDeviceOnline: true, shareHostDeviceId: 'owner-host', shareProviderId: 'owner-provider' };
+  replacePoolTargets(new Map([[shareId, poolTargetB]]));
+  const member = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok' as const, readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
+    startHosted: async input => {
+      const events = queue();
+      let running = false;
+      return {
+        ...fakeHostedAgent(input), id: 'pool-native', events: () => events,
+        async send(message: UserMessage) {
+          sends.push(typeof message.content === 'string' ? message.content : 'structured');
+          running = false;
+          events.push({ type: 'done', source: input.kind, data: {} } as AgentEvent);
+        },
+        isTurnRunning: () => running,
+        async close() { events.end(); },
+      };
+    },
+    controllerTrust: () => 'guest', isControllerAuthorized: () => true,
+    providerAccess: { resolve: async () => poolProvider, isAllowed: () => true },
+    bindGuestProviderRoute: async () => ({ providerId: poolProvider, routeToken: 'fixture', modelIds: ['m'], release() {} }),
+    directGuestExecution: {
+      ownerScope: () => 'pool-owner', locate: async () => null, allocate: async () => null, status: () => {},
+      release: async () => {}, switch: async () => ({}), usage: () => {}, delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => true,
+      beginDelegatedTurn: async (_controller, _session, _execution, complete) => complete(async () => {}, true),
+    },
+    captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+  });
+  historyInvoke.mockImplementation(async (device, _channel, [request]) => {
+    calls.push({ device, op: request.op });
+    if (request.op === 'direct-locate') return { ok: false, error: { code: 'REMOTE_AGENT_INVALID', message: 'No pool history location' } };
+    if (device !== poolPeer) return { ok: false, error: { code: 'REMOTE_AGENT_INVALID', message: 'unexpected device' } };
+    if (disallowed.has(request.op)) return { ok: false, error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'Pool request not authorized' } };
+    try {
+      const result = await member.handle(poolGuest, JSON.parse(JSON.stringify(request)));
+      return { ok: true, result: request.op === 'caps' ? { ...result as object, directGuestExecution: true } : result };
+    } catch (error) {
+      return { ok: false, error: { message: String(error) } };
+    }
+  });
+  historyOpenLink.mockResolvedValue(undefined);
+  const start = createDeviceAgentStarter({
+    remoteInvoke: historyInvoke, rgPath: () => RG, mcpProviders: () => [],
+    prepareMcpBridge: async () => null, makerMemory: () => undefined,
+    captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
+    isSharedProviderDevice: () => true, logger: historyLogger, renewSharedProviderLink: peer => historyOpenLink(peer),
+  });
+  let handle: AgentSessionHandle | undefined;
+  try {
+    const ownerCalls = calls.length;
+    await expect(start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'owner-history-task', workingDir: project, model: 'm', resumeSessionId: 'owner-native' } })).rejects.toThrow();
+    expect(calls.slice(ownerCalls).some(call => call.op === 'direct-locate')).toBe(true);
+    expect(calls.slice(ownerCalls).some(call => call.op === 'open' && call.device === poolPeer)).toBe(false);
+    const poolCalls = calls.length;
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm' } });
+    await handle.send({ type: 'user', content: 'first' });
+    expect(sends).toEqual(['first']);
+    expect(liveSharedTaskTarget('pool-task', `share:${shareId}`)).toBe(poolPeer);
+    const nativeId = handle.id;
+    await handle.close();
+    expect(liveSharedTaskTarget('pool-task', `share:${shareId}`)).toBeNull();
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
+    await handle.send({ type: 'user', content: 'second' });
+    expect(sends).toEqual(['first', 'second']);
+    await handle.close();
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', hostOnline: true, memberId: 'member-c', providerId: 'owner-provider' };
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
+    await handle.send({ type: 'user', content: 'third' });
+    expect(sends).toEqual(['first', 'second', 'third']);
+    await handle.close();
+    const secondResourceId = 'pool-00000000-0000-4000-8000-000000000002';
+    const secondTarget = { ...poolTargetB, resourceId: secondResourceId, hostDeviceId: 'pool-host-2', providerId: 'pool-provider-2' };
+    guestPermission.availabilityOwner = { hostDeviceId: 'pool-host-2', hostOnline: true, memberId: 'member-c', providerId: 'pool-provider-2' };
+    replacePoolTargets(new Map([[shareId, secondTarget]]), [{ shareId, target: secondTarget }, { shareId, target: poolTargetB }]);
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
+    await handle.send({ type: 'user', content: 'fourth' });
+    expect(sends).toEqual(['first', 'second', 'third', 'fourth']);
+    expect(calls.slice(poolCalls).every(call => call.device === poolPeer)).toBe(true);
+    expect(calls.slice(poolCalls).some(call => disallowed.has(call.op))).toBe(false);
+    await handle.close();
+    const offlineCalls = calls.length;
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', hostOnline: true, memberId: 'member-c', providerId: 'owner-provider' };
+    replacePoolTargets(new Map());
+    await expect(start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } }))
+      .rejects.toThrow('Shared pool executor is unavailable');
+    expect(calls.slice(offlineCalls).some(call => call.op === 'open')).toBe(false);
+    guestPermission.status = 'paused';
+    await expect(authorizeSharedTaskHistory('share:' + shareId, 'pool-task', 'codex', 'm')).rejects.toThrow();
+    guestPermission.status = 'active';
+    for (const listener of guestPermission.listeners) listener();
+    expect(sends).toEqual(['first', 'second', 'third', 'fourth']);
+  } finally {
+    await handle?.close();
+    await member.dispose();
+    lookup.mockRestore();
+    guestPermission.availabilityOwner = undefined;
+    replacePoolTargets(new Map());
+    historyInvoke.mockReset(); historyOpenLink.mockReset();
+  }
+});
+
 it.each([false, true])('rechecks reporting capability when local policy becomes available (supported=%s)', async supported => {
   const { installExecutionReporting } = await import('../../usage/companyTokenFacts');
   let policyReady = false;
@@ -8889,5 +9077,133 @@ it.each([false, true])('rechecks reporting capability when local policy becomes 
     await handle?.close();
     host.dispose();
     installExecutionReporting(undefined);
+  }
+});
+
+it('drives remote ExecutorGate from executionPlanMode so Full Access writes succeed while armed planMode stays preserved', async () => {
+  let armedPlanMode = true;
+  let execPlanMode = true;
+  const events = queue();
+  const host = createHost(undefined, undefined, (input) => ({
+    ...fakeHostedAgent(input),
+    getPlanMode: () => armedPlanMode,
+    getExecutionPlanMode: () => execPlanMode,
+    async setPlanMode(enabled: boolean) {
+      armedPlanMode = enabled;
+    },
+    async send(_msg, opts) {
+      execPlanMode = opts?.planMode ?? armedPlanMode;
+      if (execPlanMode && !opts?.preservePlanMode) armedPlanMode = false;
+      events.push({ type: 'status', source: input.kind, data: { status: 'Working', isRunning: true } });
+    },
+    events: () => events,
+    async close() { events.end(); },
+  }));
+  let handle: AgentSessionHandle | undefined;
+  const confirmations: InteractionRequest[] = [];
+  try {
+    handle = await startRemoteAgentSession('codex', {
+      sessionId: 'remote-exec-gate-plan-mode',
+      workingDir: project,
+      model: 'gpt-5',
+      permissionMode: 'bypassPermissions',
+      planMode: true,
+    }, makeDeps(host));
+    handle.setInteractionResolver(async (req) => {
+      confirmations.push(req);
+      return { kind: 'permission', behavior: 'allow' } as InteractionDecision;
+    });
+
+    const input = hostInputs[0];
+    const writeFile = (name: string, content: string) =>
+      fetch(`${input.tunnel.url}/exec/fs.write`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${input.tunnel.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ path: name, data: Buffer.from(content).toString('base64') }),
+      });
+
+    await handle.send({ type: 'user', content: 'protected plan retry' }, { planMode: true, preservePlanMode: true });
+    await vi.waitFor(() => expect(handle!.getExecutionPlanMode?.()).toBe(true));
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    const duringPlan = await writeFile('during-plan.txt', 'blocked by plan gate');
+    expect(duringPlan.status).toBe(200);
+    expect(confirmations).toHaveLength(1);
+
+    execPlanMode = false;
+    events.push({ type: 'text', source: 'codex', data: { text: 'implementing approved plan' } });
+    await vi.waitFor(() => expect(handle!.getExecutionPlanMode?.()).toBe(false));
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    const duringImpl = await writeFile('during-impl.txt', 'allowed in full access');
+    expect(duringImpl.status).toBe(200);
+    expect(confirmations).toHaveLength(1);
+    expect(fs.readFileSync(path.join(project, 'during-impl.txt'), 'utf8')).toBe('allowed in full access');
+    expect(handle.getPlanMode?.()).toBe(true);
+  } finally {
+    await handle?.close();
+    host.dispose();
+  }
+});
+
+it('keeps remote Full Access ExecutorGate active for an ACP supplier whose negotiated capabilities do not support Plan mode', async () => {
+  const events = queue();
+  const acpProviderId = 'acp-plugin:_root__cindy-acp-no-plan:agent';
+  const startedTunnels: Array<{ url: string; token: string }> = [];
+  const host = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok' as const,
+    isAgentAvailable: () => true,
+    startHosted: async (input) => fakeHostedAgent(input),
+    pluginEngines: {
+      isOffered: (providerId: string) => providerId === acpProviderId,
+      start: async (input) => {
+        startedTunnels.push(input.tunnel);
+        await connectStartupTools(input.tunnel);
+        return {
+          ...fakeHostedAgent({ ...input, kind: 'pi' }),
+          agentKind: 'acp' as const,
+          negotiatedCapabilities: {
+            permissionModes: [{ id: 'bypassPermissions', displayName: 'Full Access' }],
+            planMode: { supported: false, reason: 'sdk-missing' },
+          } as unknown as AgentSessionHandle['negotiatedCapabilities'],
+          getPlanMode: () => null,
+          events: () => events,
+          async close() { events.end(); },
+        };
+      },
+    },
+    isControllerAuthorized: () => authorized,
+    captureOwner: () => 'owner',
+    isOwnerCurrent: () => true,
+    runsRoot: hostRoot,
+  });
+  let handle: AgentSessionHandle | undefined;
+  const confirmations: InteractionRequest[] = [];
+  try {
+    handle = await startRemoteAgentSession('acp', {
+      sessionId: 'remote-acp-unsupported-plan-gate',
+      workingDir: project,
+      model: 'default',
+      providerId: acpProviderId,
+      permissionMode: 'bypassPermissions',
+    }, makeDeps(host));
+    handle.setInteractionResolver(async (req) => {
+      confirmations.push(req);
+      return { kind: 'permission', behavior: 'allow' } as InteractionDecision;
+    });
+
+    const tunnel = startedTunnels[0];
+    expect(tunnel).toBeDefined();
+    const response = await fetch(`${tunnel.url}/exec/fs.write`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ path: 'acp-write.txt', data: Buffer.from('ok without plan').toString('base64') }),
+    });
+    expect(response.status).toBe(200);
+    expect(confirmations).toHaveLength(0);
+    expect(fs.readFileSync(path.join(project, 'acp-write.txt'), 'utf8')).toBe('ok without plan');
+  } finally {
+    await handle?.close();
+    host.dispose();
   }
 });

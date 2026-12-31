@@ -32,6 +32,7 @@ import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory';
 import { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../localDb/contextRebuildQueries';
 import {
   compactOversizedCompanionSession, COMPACT_STILL_TOO_LARGE_MARKER, COMPACT_RECOVERY_FAILED_MARKER,
+  tryCompactOversizedCompanionWithPorts,
 } from '../maker-ipc/companionRequestTooLargeRecovery';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -392,7 +393,10 @@ describe.each([
       updateDeferredRouteFastMode: vi.fn(async () => deferredRoute),
       sessions: {}, eq: vi.fn(), getDbClient: () => ({ drizzle: { select: () => query } }),
       remoteResponse: response, persistSessionFields: persist, agentSwitchPending: pending,
-      readSessionRuntimeProfiles: async () => ({ effective: { providerId: 'next-provider', agentDeviceId: null } }),
+      readSessionRuntimeProfiles: async () => ({
+        baseline: { providerId: 'next-provider', agentDeviceId: null },
+        effective: { providerId: 'next-provider', agentDeviceId: null },
+      }),
       getSessionProvider: () => 'next-provider',
       getPendingCredentialSwitchHolder: () => null,
       createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
@@ -1322,7 +1326,7 @@ describe('session runtime control wiring', () => {
     expect(stage).toBeLessThan(body.indexOf('prepareModelWindowSwitch('));
     expect(stage).toBeLessThan(body.indexOf('applyRuntimeSetModelChange({'));
     const earlyStart = body.indexOf(
-      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
+      'const stagePendingSelection = async () => {',
     );
     expect(earlyStart).toBeGreaterThan(-1);
     const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
@@ -1339,7 +1343,7 @@ describe('session runtime control wiring', () => {
   it('carries the Pi thinking intent through every staged selection replay', () => {
     const body = setModelSource();
     const earlyStart = body.indexOf(
-      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
+      'const stagePendingSelection = async () => {',
     );
     expect(earlyStart).toBeGreaterThan(-1);
     const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
@@ -1426,7 +1430,9 @@ describe('session runtime control wiring', () => {
       expect(body).toContain('return withSendToSessionLock(sessionId');
       expect(body).toContain("runtimeStatus.status !== 'active' && runtimeStatus.status !== 'archived'");
       const archiveStart = body.indexOf("if (runtimeStatus.status === 'archived')");
-      expect(archiveStart).toBeGreaterThan(body.indexOf('if (isUserPendingAgentSwitchIntent(userIntent))'));
+      const pendingSelectionStart = body.indexOf('if (userIntent?.rememberAgentSelection || isUserPendingAgentSwitchIntent(userIntent))');
+      expect(pendingSelectionStart).toBeGreaterThan(-1);
+      expect(archiveStart).toBeGreaterThan(pendingSelectionStart);
       const archiveEnd = body.indexOf('const livePatch:', archiveStart);
       const archive = body.slice(archiveStart, archiveEnd);
       expect(archive).toContain(`await ${persist}();`);
@@ -2113,7 +2119,7 @@ function recoveryFixture() {
     applySessionRuntimeOverrideForStart: vi.fn(), readProviderGroupBinding: vi.fn(),
     readCodexThreadStorageReadOnly: vi.fn(async () => ({ rolloutPath: '/fixture/history' })),
     classifyCodexHistoryOversized: vi.fn(async () => 'healthy'),
-    DEFAULT_MODEL_COMPACTION_PCT: 80, getActiveCatalog: vi.fn(), dbToMakerAgentKind: (x: unknown) => x,
+    DEFAULT_MODEL_COMPACTION_PCT: 80, getActiveCatalog: vi.fn(), getDesktopProviderModelAccessCatalog: vi.fn(), dbToMakerAgentKind: (x: unknown) => x,
     resolveConfiguredContextWindow: vi.fn(), resolveDesktopHandoffWindow: vi.fn(async () => null),
     listMessagesForAgentHandoff: vi.fn(),
     listBotRecallSessionIds: vi.fn(), COMPANION_SESSION_IDS_LIMIT: 10,
@@ -2230,7 +2236,7 @@ describe('cold companion compaction request ownership', () => {
         getDbClient: () => client, sessions: schema.sessions, eq, readContextRecoverySession: async () => row,
         withSendToSessionLock: (_id: string, run: () => unknown) => run(),
         isBotChatContext: () => true, throwIpcError, errorContentToData,
-        compactOversizedCompanionSession, readPiRequestBodyRejectionError, COMPACT_RECOVERY_FAILED_MARKER,
+        compactOversizedCompanionSession, tryCompactOversizedCompanionWithPorts, readPiRequestBodyRejectionError, COMPACT_RECOVERY_FAILED_MARKER,
         listMessagesForAgentHandoff, findLatestContextRebuildMeta,
         findLatestUserMessageForRebuild: readRequest,
         contextOverflowRolloverHolder: { prepareUnhealthySession: rebuild },

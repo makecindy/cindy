@@ -348,6 +348,21 @@ describe('createXaiSubscriptionUsageReader', () => {
     expect(fetchSnapshot).toHaveBeenCalledTimes(5);
   });
 
+  it('marks only a manual refresh as a user action when it reads credentials', async () => {
+    const { deps } = makeDeps();
+    const reader = createXaiSubscriptionUsageReader(deps);
+    await reader.read();
+    reader.triggerRefresh();
+    await settle();
+    expect(deps.readCredentials).toHaveBeenCalledWith({ trigger: 'background' });
+    expect(deps.readCredentials).not.toHaveBeenCalledWith({ trigger: 'user' });
+
+    const manual = makeDeps();
+    createXaiSubscriptionUsageReader(manual.deps).triggerRefresh({ manual: true });
+    await settle();
+    expect(manual.deps.readCredentials).toHaveBeenNthCalledWith(1, { trigger: 'user' });
+  });
+
   it('applies exponential failure backoff on transient null and generic errors instead of waiting 25m idle TTL', async () => {
     let now = 1_000_000;
     const fetchSnapshot = vi.fn()
@@ -383,5 +398,28 @@ describe('createXaiSubscriptionUsageReader', () => {
     await settle();
     expect(fetchSnapshot).toHaveBeenCalledTimes(3);
     expect(recordSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns cached snapshot in cacheOnly mode without fetching or refreshing credentials', async () => {
+    let loggedIn = true;
+    const cached = makeSnapshot(12);
+    const { deps, fetchSnapshot, clearSnapshot } = makeDeps({ cached });
+    const reader = createXaiSubscriptionUsageReader({
+      ...deps,
+      hasCredentials: () => loggedIn,
+    });
+
+    await expect(reader.read({ cacheOnly: true })).resolves.toBe(cached);
+    await settle();
+    expect(deps.readCredentials).not.toHaveBeenCalled();
+    expect(fetchSnapshot).not.toHaveBeenCalled();
+    expect(clearSnapshot).not.toHaveBeenCalled();
+
+    loggedIn = false;
+    await expect(reader.read({ cacheOnly: true })).resolves.toBeNull();
+    await settle();
+    expect(deps.readCredentials).not.toHaveBeenCalled();
+    expect(fetchSnapshot).not.toHaveBeenCalled();
+    expect(clearSnapshot).not.toHaveBeenCalled();
   });
 });

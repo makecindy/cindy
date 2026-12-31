@@ -51,6 +51,8 @@ export interface AuthAdapter {
 
   getAuthEnv(options?: AuthAdapterOptions): Promise<Record<string, string>>;
 
+  getSignedInAccountKey?(options?: AuthAdapterOptions): Promise<string | undefined>;
+
   getOneShotAuth?(): Promise<{ apiKey: string; baseURL?: string } | null>;
 
   getFreshSubscriptionToken?(staleToken?: string, providerId?: string): Promise<string | null>;

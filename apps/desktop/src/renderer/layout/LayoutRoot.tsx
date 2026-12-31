@@ -1697,17 +1697,9 @@ export function LayoutRoot({
     const leftmostIndex = visible.findIndex(
       ({ node }) => !isNodeCollapsedByRightTabs(node, rightTabsCollapsed),
     );
-    const usesMainLayoutMaximize =
-      !isColumnRoot &&
-      visible.some(({ node }) => node.type === 'pane' && node.panelKind === 'right-tabs') &&
-      visible.every(
-        ({ node }) => node.type === 'pane' && (node.panelKind === 'chat-main' || node.panelKind === 'right-tabs'),
-      );
     const effectiveMaximizedKind =
       maximizedKind ??
-      (!usesMainLayoutMaximize && rightTabsMaximized && !rightTabsCollapsed && !suppressNonChatPanels
-        ? 'right-tabs'
-        : null);
+      (rightTabsMaximized && !rightTabsCollapsed && !suppressNonChatPanels ? 'right-tabs' : null);
     const maximizedEntry =
       effectiveMaximizedKind === null
         ? undefined

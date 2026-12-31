@@ -72,8 +72,8 @@ test('every engine the Host assembles resolves per-model context the way the des
     harnessRoot: fixtureHarnessRoot(profile),
     gateway: null,
     readInstalledPlugins: () => installedPlugins,
-    binaryPath: path.join(profile, 'claude'),
-    codexBinaryPath: path.join(profile, 'codex'),
+    binaryPath: () => path.join(profile, 'claude'),
+    codexBinaryPath: () => path.join(profile, 'codex'),
     piBinaryPath: path.join(profile, 'pi'),
     mcpRuntime: mcp,
     mcpProviders: [],
@@ -185,7 +185,7 @@ test('every engine the Host assembles skips the Skills the user disabled and get
   const graph = createHostAgentGraph({
     userDataDir: profile, harnessRoot: fixtureHarnessRoot(profile), gateway: null, getGhostRosterPrompt: rosterPrompt,
     getManagedSkills: managedSkills,
-    binaryPath: path.join(profile, 'claude'), codexBinaryPath: path.join(profile, 'codex'), piBinaryPath: path.join(profile, 'pi'),
+    binaryPath: () => path.join(profile, 'claude'), codexBinaryPath: () => path.join(profile, 'codex'), piBinaryPath: path.join(profile, 'pi'),
     mcpRuntime: mcp, mcpProviders: [], storage: {},
     providerConfig: {
       grok: { hasGrokOAuthLogin: () => false, grokAccountIdentity: () => null },
@@ -224,7 +224,7 @@ test('every engine the Host assembles gets the desktop runtime config: product p
     oauth: { readCachedGenericOAuthAccessToken: () => null },
     codexAccounts: { setCodexAccountRetirement: () => {}, isCodexAccountProvider: () => false, codexAccountState: () => ({ authenticated: false }) },
   };
-  const engines = { binaryPath: path.join(profile, 'claude'), codexBinaryPath: path.join(profile, 'codex'), piBinaryPath: path.join(profile, 'pi') };
+  const engines = { binaryPath: () => path.join(profile, 'claude'), codexBinaryPath: () => path.join(profile, 'codex'), piBinaryPath: path.join(profile, 'pi') };
   const graph = createHostAgentGraph({
     userDataDir: profile, harnessRoot, gateway: { endpoint: 'https://gateway.test/v1', credential: 'fixture-key' },
     ...engines, mcpRuntime: mcp, mcpProviders: [], storage: {}, providerConfig,
@@ -301,7 +301,7 @@ test('without the bundled ripgrep the Host fails the way the desktop does', { ti
   };
   const base = { userDataDir: profile, harnessRoot: missing, gateway: null, mcpRuntime: mcp, mcpProviders: [], storage: {}, providerConfig };
   assert.throws(() => createHostAgentGraph({ ...base, piBinaryPath: path.join(profile, 'pi') }), { message });
-  const graph = createHostAgentGraph({ ...base, codexBinaryPath: path.join(profile, 'codex') });
+  const graph = createHostAgentGraph({ ...base, codexBinaryPath: () => path.join(profile, 'codex') });
   assert.throws(() => graph.codex.deps.runtimeConfig.pathPrepends, { message });
 });
 
@@ -318,7 +318,7 @@ test('with the loopback proxy, Claude and Pi use its endpoint and Pi registers i
   const graph = createHostAgentGraph({
     userDataDir: profile, harnessRoot: fixtureHarnessRoot(profile), claudeProxy,
     gateway: { endpoint: 'https://gateway.test/v1', credential: 'fixture-key' },
-    binaryPath: path.join(profile, 'claude'), piBinaryPath: path.join(profile, 'pi'),
+    binaryPath: () => path.join(profile, 'claude'), piBinaryPath: path.join(profile, 'pi'),
     mcpRuntime: mcp, mcpProviders: [], storage: {},
     providerConfig: {
       grok: { hasGrokOAuthLogin: () => false, grokAccountIdentity: () => null },

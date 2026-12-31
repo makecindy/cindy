@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
 
+import type { ProfileCheck } from '../../managedProfileCheckCore.js';
 import { todoCheckRoutineId } from '../../bot-autonomy/todoCheckRoutine.js';
 import { buddiesWithUnconvertedRoutines, createRoutineHandoverGate, mayHaveUnconvertedRoutines, v1RoutinesFile } from '../v1RoutineHandoverCore.js';
 
@@ -22,12 +23,15 @@ async function receipt(id: string) {
   await fs.writeFile(path.join(root, 'bots', id, 'v2-migration.json'), '{}');
 }
 function gate(buddies = [ada, ben], handingOver = true) {
-  const retire = vi.fn(), tell = vi.fn(), notify = vi.fn();
+  const retire = vi.fn(), tell = vi.fn(), notify = vi.fn(), postpone = vi.fn(), hinted = vi.fn();
+  const check = vi.fn(async (): Promise<ProfileCheck | undefined> => undefined);
   const watchers = new Set<() => void>();
-  const state = { root, busy: false, window: true, notifications: true };
+  const state = { root, busy: false, window: true, notifications: true, handingOver };
+  const unsent = vi.fn(async (): Promise<readonly string[]> => []);
   const waiting = vi.fn(async () => buddiesWithUnconvertedRoutines(root, buddies));
-  return { retire, tell, notify, watchers, state, waiting, ...createRoutineHandoverGate({
-    handingOver: () => handingOver, busy: () => state.busy, ownerRoot: () => state.root, waiting, retire,
+  return { retire, tell, notify, watchers, state, waiting, check, unsent, postpone, hinted, ...createRoutineHandoverGate({
+    unsent, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
+    hint(reason) { if (state.window) hinted(reason); return state.window; },
     show(names) { if (state.window) tell(names); return state.window; },
     notify(names) { if (state.notifications) notify(names); return state.notifications; },
     onShowable(watcher) { watchers.add(watcher); return () => { watchers.delete(watcher); }; } }) };
@@ -135,4 +139,124 @@ it('tells the user once a window can show it when notifications are off, unless 
   await notified.upgraded();
   expect(notified.notify).toHaveBeenCalledExactlyOnceWith(['Ada']);
   expect(notified.watchers.size).toBe(0);
+});
+
+const refused: ProfileCheck = { ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind: 'socket', path: '/private/x' };
+
+it('hands over only after the profile check passed', async () => {
+  const run = gate();
+  const checked = Promise.withResolvers<ProfileCheck>();
+  run.check.mockReturnValue(checked.promise);
+  const signedIn = run.signedIn();
+  await vi.waitFor(() => expect(run.check).toHaveBeenCalledOnce());
+  expect(run.retire).not.toHaveBeenCalled();
+  checked.resolve({ ok: true });
+  await signedIn;
+  expect(run.retire).toHaveBeenCalledOnce();
+  expect(run.hinted).not.toHaveBeenCalled();
+});
+
+it('stays on Desktop for the rest of this run when the check did not pass, and says so once', async () => {
+  const run = gate();
+  run.check.mockResolvedValue(refused);
+  run.state.window = false;
+  await Promise.all([run.signedIn(), run.upgraded()]);
+  for (const watcher of run.watchers) watcher();
+  expect(run.hinted).not.toHaveBeenCalled();
+  run.state.window = true;
+  for (const watcher of run.watchers) watcher();
+  const checks = run.check.mock.calls.length;
+  run.check.mockResolvedValue({ ok: true });
+  await run.signedIn();
+  await run.upgraded();
+  expect(run.check).toHaveBeenCalledTimes(checks);
+  expect(run.hinted).toHaveBeenCalledOnce();
+  expect(run.watchers.size).toBe(0);
+  expect(run.postpone).toHaveBeenCalledOnce();
+  expect(run.retire).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['the switch was turned off', { handingOver: false }],
+  ['another account signed in', { root: 'another-account' }],
+])('does not hand over when %s during the check', async (_, change) => {
+  const run = gate();
+  run.check.mockImplementation(async () => { Object.assign(run.state, change); return { ok: true }; });
+  await run.signedIn();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.hinted).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['was already running and still runs', true, true],
+  ['was already running and ended during the check', true, false],
+  ['started during the check', false, true],
+])('does not close Desktop under a task that %s', async (_, before, after) => {
+  const run = gate();
+  run.state.busy = before;
+  run.check.mockImplementation(async () => { run.state.busy = after; return { ok: true }; });
+  await run.signedIn();
+  run.state.busy = false;
+  await run.signedIn();
+  await run.upgraded();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledOnce();
+  expect(run.hinted).toHaveBeenCalledOnce();
+});
+
+it('hands over as before at sign-in where nothing is checked', async () => {
+  const run = gate();
+  run.state.busy = true;
+  await run.signedIn();
+  expect(run.retire).toHaveBeenCalledOnce();
+  expect(run.hinted).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['after the profile check', { ok: true } as ProfileCheck],
+  ['where nothing is checked', undefined],
+])('keeps Desktop open for unsent work %s, and does not ask again in this run', async (_, checked) => {
+  const run = gate();
+  run.check.mockResolvedValue(checked);
+  run.unsent.mockResolvedValue(['draft']);
+  await run.signedIn();
+  expect(run.unsent).toHaveBeenCalledOnce();
+  expect(run.check.mock.invocationCallOrder[0]).toBeLessThan(run.unsent.mock.invocationCallOrder[0]);
+  run.unsent.mockResolvedValue([]);
+  await run.signedIn();
+  await run.upgraded();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('unsent');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('unsent');
+});
+
+it('postpones with check reason when a window does not respond', async () => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  run.unsent.mockResolvedValue(['window-not-responding']);
+  await run.signedIn();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('check');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('check');
+});
+
+it('does not ask windows about unsent work once the check has already failed', async () => {
+  const run = gate();
+  run.check.mockResolvedValue(refused);
+  await run.signedIn();
+  expect(run.unsent).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('check');
+});
+
+it.each([
+  ['a task started', { busy: true }, 1],
+  ['the switch was turned off', { handingOver: false }, 0],
+  ['another account signed in', { root: 'another-account' }, 0],
+])('does not hand over when %s while windows were answering', async (_, change, hints) => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  run.unsent.mockImplementation(async () => { Object.assign(run.state, change); return []; });
+  await run.signedIn();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.hinted).toHaveBeenCalledTimes(hints);
 });

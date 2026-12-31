@@ -2,6 +2,7 @@ import { useUninstallPlugin } from './lib/useUninstallPlugin';
 import { CatalogDeviceScope, type CatalogDeviceControl } from './useCatalogDevice';
 import { RemotePluginCatalogSource } from './RemotePluginCatalogSource';
 import { PluginCatalogView } from './PluginCatalogView';
+import { PluginDetailUseActions } from './GhostPluginDetailView';
 import { PluginDetailEnableControl } from './PluginDetailHero';
 import { clearPluginReviewLocation } from './PluginReviewPage';
 import { PluginQuestionContext } from './PluginAskCindy';
@@ -10,6 +11,7 @@ import { LocalPluginShareView } from './LocalPluginShareView';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { rememberContributionIntent, consumeContributionIntent, matchesContributionIntent } from './lib/contributionIntent';
 import { MyPluginsPage, contributionErrorKey, type MyPluginsPageCache, type PluginSubmitOptions } from './MyPluginsPage';
+import { contributionSubmitErrorKey } from './lib/useContributionPreview';
 import { localPublishingUnavailableKey, teamPublishingUnavailableKey } from './lib/ghostPluginDetailModel';
 import { PluginPublishDialog, type PluginPublishDialogRequest } from './PluginPublishDialog';
 import type { MyPluginView } from '../../../shared/pluginContributions';
@@ -1490,12 +1492,31 @@ function LocalPluginCatalogSource({
     [confirm, ghosts, navigate, openGhostConfiguration, t],
   );
 
+  const handleOpenPanel = useCallback(
+    (id: string) => {
+      if (openPanelId !== id) setPanelActivation(capturePluginViewIntent(id, 'panel'));
+      setOpenPanelId(id);
+    },
+    [openPanelId],
+  );
+
+  const handleTogglePanel = useCallback(
+    (id: string) => {
+      if (openPanelId === id) {
+        setOpenPanelId(null);
+        setPanelActivation(undefined);
+        return;
+      }
+      handleOpenPanel(id);
+    },
+    [handleOpenPanel, openPanelId],
+  );
+
   const handlePrimaryAction = useCallback(
     (item: Pick<GhostPluginListItem, 'id' | 'name' | 'tabPanel' | 'canUse'>) => {
       const action = ghostPrimaryAction(item);
       if (action === 'panel') {
-        if (openPanelId !== item.id) setPanelActivation(capturePluginViewIntent(item.id, 'panel'));
-        setOpenPanelId(item.id);
+        handleOpenPanel(item.id);
         return;
       }
       if (action === 'command') {
@@ -1504,7 +1525,7 @@ function LocalPluginCatalogSource({
       }
       setSelectedId(item.id);
     },
-    [handleUseGhost, openPanelId],
+    [handleOpenPanel, handleUseGhost],
   );
 
   const handleMainViewSidebarVisibleChange = useCallback(
@@ -1524,10 +1545,15 @@ function LocalPluginCatalogSource({
   );
 
   const handleUse = useCallback(() => {
-    if (selectedGhost && selectedDetail) {
-      handlePrimaryAction(selectedDetail);
+    if (!selectedGhost || !selectedDetail) return;
+    if (selectedDetail.canUse) {
+      void handleUseGhost(selectedDetail.id, selectedDetail.name);
+      return;
     }
-  }, [handlePrimaryAction, selectedDetail, selectedGhost]);
+    if (selectedDetail.tabPanel) {
+      handleTogglePanel(selectedDetail.id);
+    }
+  }, [handleTogglePanel, handleUseGhost, selectedDetail, selectedGhost]);
 
   const handleExport = useCallback(async () => {
     if (!selectedDetail) return;
@@ -2064,7 +2090,9 @@ function LocalPluginCatalogSource({
       }
       if (!contributionMounted.current || contributionOwnerRef.current !== owner) return false;
       if (result.operation?.status !== 'succeeded' || !result.operation.receipt) {
-        toast.error(t(`settings.ghosts.contribution.errors.${result.operation?.failure?.code ?? result.errorCode ?? 'INTERNAL'}`, {
+        const errorKey = contributionSubmitErrorKey(result.operation?.failure?.code ?? result.errorCode);
+        options?.onError?.(errorKey);
+        toast.error(t(errorKey, {
           defaultValue: t('settings.ghosts.contribution.submitFailed'),
         }));
         return false;
@@ -2075,7 +2103,11 @@ function LocalPluginCatalogSource({
         openMyPlugins(result.operation.receipt.pluginId);
       return true;
     } catch (error) {
-      if (contributionOwnerRef.current === owner) { toast.error(t(contributionErrorKey(error), { defaultValue: t('settings.ghosts.contribution.loadFailed') })); }
+      if (contributionOwnerRef.current === owner) {
+        const errorKey = contributionErrorKey(error);
+        options?.onError?.(errorKey);
+        toast.error(t(errorKey, { defaultValue: t('settings.ghosts.contribution.loadFailed') }));
+      }
       return false;
     } finally {
       if (preparedId && contributionOwnerRef.current === owner) void window.electronAPI.pluginContributions.discard(preparedId).catch(() => undefined);
@@ -2303,18 +2335,24 @@ function LocalPluginCatalogSource({
       marketPresentationForInstalledGhost(boundGhost, marketDetail)) : undefined;
     const approved = boundGhost && boundDetail?.approvalState === 'approved';
     const enabled = approved ? effectiveEnabled(boundDetail.id, boundGhost.enabled) : false;
-    const action = boundDetail ? ghostPrimaryAction(boundDetail) : 'manage';
+    const hasUseActions = Boolean(boundDetail && (boundDetail.canUse || boundDetail.tabPanel));
     const installedControls = approved ? {
       restartRequired: boundGhost.restartRequired,
       enable: <PluginDetailEnableControl name={boundDetail.name} enabled={enabled}
         disabled={boundGhost.restartRequired || (scopeDir !== null && !boundGhost.enabled)}
         onToggle={next => void handleToggle(boundDetail.id, next, boundDetail.name)} />,
-      use: action !== 'manage' ? <Button type="button"
-        variant={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || boundGhost.oauthScopeStale ? 'secondary' : 'cta'}
-        size="lg" disabled={!enabled || boundGhost.restartRequired} onClick={() => handlePrimaryAction(boundDetail)}>
-        {action === 'command' ? <MessageCircle size={14} aria-hidden="true" /> : null}
-        {t(action === 'panel' ? 'settings.ghosts.detail.useAction' : 'settings.ghosts.detail.chatAction')}
-      </Button> : undefined,
+      use: hasUseActions ? (
+        <PluginDetailUseActions
+          canUse={boundDetail.canUse}
+          tabPanel={boundDetail.tabPanel}
+          panelOpen={openPanelId === boundDetail.id}
+          enabled={enabled}
+          restartRequired={boundGhost.restartRequired === true}
+          demotePrimary={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || Boolean(boundGhost.oauthScopeStale)}
+          onChat={() => void handleUseGhost(boundDetail.id, boundDetail.name)}
+          onTogglePanel={() => handleTogglePanel(boundDetail.id)}
+        />
+      ) : undefined,
     } : undefined;
     return (
       <PluginQuestionContext value={question}>
@@ -2393,6 +2431,8 @@ function LocalPluginCatalogSource({
       },
       onToggle: enabled => void handleToggle(selectedDetail.id, enabled, selectedDetail.name),
       onUse: handleUse,
+      onTogglePanel: () => handleTogglePanel(selectedDetail.id),
+      panelOpen: openPanelId === selectedDetail.id,
       mainViewSidebarVisible: selectedMainViewSidebarVisible,
       onMainViewSidebarVisibleChange: handleMainViewSidebarVisibleChange,
       onUpdate: () => void handleUpdate(),

@@ -14,6 +14,7 @@ import type { createAnthropicResponsesBridgeHost } from '../../../desktop/src/ma
 import type { createPiSubscriptionWebSocket } from '../../../desktop/src/main/maker-host/piSubscriptionWebSocketCore.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
+import { ensureHostSystemCa } from '../tls-system-ca.ts';
 
 type HttpResponse = { headersSent?: boolean; writeHead(status: number, headers: Record<string, string>): unknown; end(body: string): unknown };
 
@@ -125,7 +126,10 @@ export function createHostClaudeProxyRuntime(options: {
   });
 
   return {
-    ready: () => proxy.ensureAnthropicCompatProxyReady(),
+    ready: () => {
+      ensureHostSystemCa();
+      return proxy.ensureAnthropicCompatProxyReady();
+    },
     isReady: () => proxy.isAnthropicCompatProxyHandleReady(),
     endpoint: () => proxy.getClaudeEndpoint(),
     resolveAgentEndpoint: () => proxy.resolveClaudeAgentEndpoint(),
