@@ -140,6 +140,12 @@ function expiredBeforeDelivery(outcome: SessionResult): boolean {
   return !outcome.ok && outcome.error.code === 'INVOKE_TIMEOUT' && outcome.error.message === EXPIRED_BEFORE_DELIVERY;
 }
 
+function linkNotOpenError(message: string, inFlight = false): DeviceLinkError {
+  const error = new DeviceLinkError('LINK_NOT_OPEN', message);
+  error.inFlight = inFlight;
+  return error;
+}
+
 function toDeviceLinkError(code: string, message: string): DeviceLinkError {
   return new DeviceLinkError(transportFailure[code] ?? (code as DeviceLinkErrorCode), message);
 }
@@ -569,7 +575,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       cancelWhileQueued?: AbortSignal; playbackDemand?: () => boolean; onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
-    if (!this.live(dst)) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
+    if (!this.live(dst)) throw linkNotOpenError('no Agent-Net session with the target');
     const queuedAt = performance.now();
     const priority = resolveInvokePriority(payload.channel, options?.background, payload.args);
     const effectiveTimeoutMs = timeoutMs ?? this.requestTimeout();
@@ -1010,7 +1016,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     admissionMs = 0,
   ): Promise<InvokeResultPayload> {
     let session = this.live(dst);
-    if (!session) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
+    if (!session) throw linkNotOpenError('no Agent-Net session with the target');
     const peer = this.peer(dst);
     const { channel, args, ...extra } = payload;
     const subscriptionChange = channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
@@ -1041,6 +1047,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     let sentPath = this.options.path?.(dst);
     this.maybeWatchDirectNullRtt(dst, peer, DIRECT_NULL_RTT_STALL_MS, sentPath);
     let attempts = 0;
+    let everSent = false;
     let cancelledByCaller = false;
     let outcome: SessionResult = { ok: false, error: { code: 'NOT_SENT', message: 'not sent' } };
     try {
@@ -1063,7 +1070,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
             requestArgs = [{ ...subscription, topics: current }, ...requestArgs.slice(1)];
           }
         }
-        if (peer.outboundClosed && !unlinkedSessions) throw new DeviceLinkError('LINK_NOT_OPEN', 'control link closed locally');
+        if (peer.outboundClosed && !unlinkedSessions) throw linkNotOpenError('control link closed locally', everSent);
         const fileRead = isFilePeerStreamRead(payload);
         const fileWatch = fileRead ? this.watchFileRead(dst, peer, activeSession, foregroundRead) : undefined;
         const finishRead = fileRead ? fileWatch?.finish : this.watchRead(dst, peer, activeSession, channel);
@@ -1084,7 +1091,10 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         } finally {
           finishRead?.();
         }
-        if (outcome.ok || outcome.error.code !== 'NOT_SENT') onWritten?.();
+        if (outcome.ok || outcome.error.code !== 'NOT_SENT') {
+          everSent = true;
+          onWritten?.();
+        }
         if (resumeOnlyReplay && outcome.ok) {
           const result = outcome.result as InvokeResultPayload;
           if (result?.ok === false && result.error?.code === 'INVOKE_TIMEOUT') {
@@ -1159,7 +1169,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       const error = lost && idempotentRead
         ? new DeviceLinkError('PEER_RESET', `Agent-Net session lost: ${outcome.error.message}`)
         : toDeviceLinkError(code, outcome.error.message);
-      if (code !== 'NOT_SENT') error.inFlight = true;
+      error.inFlight = everSent || code !== 'NOT_SENT';
       if (expiredBeforeDelivery(outcome)) error.expiredBeforeDelivery = true;
       throw error;
     }

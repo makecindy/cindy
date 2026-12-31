@@ -13,7 +13,7 @@ import { desktopMain, desktopTargetVersion, managedHostBuild, stageManagedHost }
 import { signPackagedWindowsBinaries } from '../../apps/desktop/forge-windows-signing.ts';
 import { build as viteBuild } from 'vite';
 import { parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs';
-import { coldStartVerifier, checksumPin, treeObserverHeaderMatches } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
+import { coldStartVerifier, checksumPin, treeObserverHeaderMatches, verifyHostRelease } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
 import { linuxCutoverPaths } from '../../apps/desktop/src/main/linuxCutoverBinding.ts';
 import { enterManagedDesktop, managedRoute, pendingManagedRetirement, requestManagedRetirement } from '../../apps/desktop/src/main/profileHandoverLauncher.ts';
 import { writeChecksums } from '../../apps/host/scripts/host-package-release.ts';
@@ -23,17 +23,19 @@ import { inspectTreeObserverExecutable } from '../../apps/host/src/agent/wave4/m
 const { join } = path;
 const commit = 'a'.repeat(40);
 const config = createRequire(import.meta.url)('../../apps/desktop/vite.main.config.ts').default;
-function compiledPin(selection?: string) {
+function compiled(name: '__CINDY_MANAGED_RELEASE__' | '__CINDY_PACKAGED_HANDOVER__', selection?: string) {
   const prior = process.env.CINDY_FORGE_HANDOVER;
   try {
     if (selection) process.env.CINDY_FORGE_HANDOVER = selection;
     else delete process.env.CINDY_FORGE_HANDOVER;
-    return JSON.parse(config({ mode: 'production' }).define.__CINDY_MANAGED_RELEASE__);
+    return JSON.parse(config({ mode: 'production' }).define[name]);
   } finally {
     if (prior === undefined) delete process.env.CINDY_FORGE_HANDOVER;
     else process.env.CINDY_FORGE_HANDOVER = prior;
   }
 }
+
+const compiledPin = (selection?: string) => compiled('__CINDY_MANAGED_RELEASE__', selection);
 
 async function compileEntry(pin: unknown, minify: boolean) {
   const entry = fileURLToPath(new URL('../../apps/desktop/src/main/index.ts', import.meta.url));
@@ -88,6 +90,7 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
   fs.writeFileSync(join(root, 'bin', 'host.mjs'), 'throw Error("fixture must not run")');
   fs.writeFileSync(join(root, 'release.json'), JSON.stringify(release));
   const observer = join(root, 'resources', 'native', 'cindy-tree-observer');
+  if (platform !== 'linux') fs.writeFileSync(join(root, 'bin', 'electron-codec.cjs'), 'credential helper fixture');
   if (platform !== 'win32') {
     fs.mkdirSync(path.dirname(observer), { recursive: true });
     fs.writeFileSync(observer, observerHeader(platform, arch), { mode: 0o755 });
@@ -133,6 +136,25 @@ test('ordinary builds have no managed pin and release selection requires a compl
   for (const invalid of [pair.slice(0, 2), pair.slice(2), [...pair, '--no-sign'], [...pair, '--allow-unsigned'],
     [...pair, '--ci-artifact'], [...pair, ...pair]]) assert.throws(() => args([...base, ...invalid]));
   assert.throws(() => args(pair));
+  assert.equal(compiled('__CINDY_PACKAGED_HANDOVER__'), null);
+  assert.equal('managedHostSwitch' in parsed, false);
+  for (const value of ['off', 'on', 'stop']) {
+    const chosen = args([...base, ...pair, '--managed-host-switch', value]);
+    assert.equal('managedHostSwitch' in chosen && chosen.managedHostSwitch, value);
+  }
+  assert.throws(() => args([...base, ...pair, '--managed-host-switch', 'yes']), /--managed-host-switch/);
+  assert.throws(() => args([...base, ...pair, '--managed-host-switch']));
+  assert.throws(() => args([...base, ...pair, '--managed-host-switch', 'on', '--managed-host-switch', 'on']), /只能传一次/);
+  assert.throws(() => args([...base, '--managed-host-switch', 'on']), /--managed-host /);
+});
+
+test('the packaged switch default is compiled into the app and is off unless the build says otherwise', async t => {
+  const f = await fixture(t);
+  const selection = (handover?: unknown) => JSON.stringify({ root: f.root, publicKey: f.publicKey, commit, handover });
+  assert.equal(compiled('__CINDY_PACKAGED_HANDOVER__', selection()), 'off');
+  for (const value of ['off', 'on', 'stop']) assert.equal(compiled('__CINDY_PACKAGED_HANDOVER__', selection(value)), value);
+  for (const value of ['yes', '', null, true]) assert.throws(() => managedHostBuild(selection(value)), /Unknown managed Host switch/);
+  assert.deepEqual(compiledPin(selection('on')), compiledPin(selection()));
 });
 
 for (const platform of ['darwin', 'win32', 'linux'] as const) {
@@ -159,6 +181,26 @@ for (const platform of ['darwin', 'win32', 'linux'] as const) {
     await assert.rejects(f.verify());
   });
 }
+
+test('the Mac app carries the Host without its credential helper while the release keeps it', async t => {
+  const mac = await fixture(t, 'darwin', 'arm64');
+  await mac.stage();
+  const helper = join('bin', 'electron-codec.cjs');
+  assert.ok(fs.existsSync(join(mac.root, helper)));
+  assert.equal(fs.existsSync(join(mac.installed, helper)), false);
+  assert.deepEqual(fs.readFileSync(join(mac.installed, 'SHA256SUMS.json')), fs.readFileSync(join(mac.root, 'SHA256SUMS.json')));
+  (await mac.verify())();
+  await verifyHostRelease(fs, mac.root, mac.target, mac.build.pin);
+  await assert.rejects(verifyHostRelease(fs, mac.installed, mac.target, mac.build.pin));
+  fs.copyFileSync(join(mac.root, helper), join(mac.installed, helper));
+  await assert.rejects(mac.verify());
+
+  const windows = await fixture(t, 'win32', 'x64');
+  await windows.stage();
+  assert.ok(fs.existsSync(join(windows.installed, helper)));
+  fs.unlinkSync(join(windows.installed, helper));
+  await assert.rejects(windows.verify());
+});
 
 test('unselected, new, remote, development, custom and reset launches cannot start retirement', async t => {
   const f = await fixture(t);

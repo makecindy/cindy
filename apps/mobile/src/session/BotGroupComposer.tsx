@@ -16,15 +16,15 @@ import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'rea
 import { GeometryContext } from '@/platform/geometryContext';
 import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { randomUUID } from 'expo-crypto';
-import { groupPluginMessage, organizationPluginReference } from '@cindy/maker-shared/botGroupChat';
+import { buildBotGroupPluginCard, type BotGroupPluginCard } from '@cindy/maker-shared/botGroupChat';
 import { useAuth } from '@/auth/AuthContext';
-import { prepareGroupPluginShare, readOrganizationGroupPlugin } from '@/plugins/groupPluginShare';
+import { readOrganizationGroupPlugin } from '@/plugins/groupPluginShare';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { GroupPluginPicker } from './GroupPluginShare';
 import { Camera, Puzzle, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
-import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupQuoteView, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import { useTopicTitleInput } from './useTopicTitleInput';
 import { formatMobileBotGroupSlowmodeDuration, useMobileBotGroupSlowmodeCooldown } from './botGroupSlowmode';
 import {
@@ -70,6 +70,29 @@ import { ComposerAttachmentPreview } from './ComposerAttachmentPreview';
 import { ComposerToolbarLeftGroup, ComposerToolbarSpacer } from './MobileComposerInputRow';
 import { CompanionFadeIn } from './CompanionEntering';
 import { nextBotGroupSendAttempt, type BotGroupSendAttempt } from './botGroupRemote';
+import {
+  attachBotGroupPendingSubmissionAttempt,
+  beginBotGroupPendingSubmission,
+  BotGroupDraftStorageError,
+  deferBotGroupDraftToRecovered,
+  failBotGroupPendingSubmission,
+  getBotGroupComposerDraftEpoch,
+  getBotGroupReplyQuoteDraftEpoch,
+  isBotGroupDraftHydrated,
+  queueBotGroupPreHydrationDraftTransform,
+  readBotGroupDraft,
+  readBotGroupDraftSync,
+  saveBotGroupComposerDraft,
+  saveBotGroupComposerDraftFields,
+  setBotGroupComposerHasAttachments,
+  settleBotGroupPendingSubmission,
+  subscribeBotGroupDraft,
+  type BotGroupComposerDraftPartialPatch,
+  type BotGroupComposerDraftPatch,
+  type BotGroupDraft,
+  type BotGroupDraftPlugin,
+  type BotGroupDraftScope,
+} from './botGroupDraftStore';
 import { canBrowsePhotoLibraryDirectly } from './photoLibraryPolicy';
 import type { RemoteSerializedAttachment } from './types';
 import { useBotGroupComposerAttachments } from './useBotGroupComposerAttachments';
@@ -88,8 +111,10 @@ const CONTROL_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 } as const;
 const PICKER_VISIBLE_ROWS = BOT_GROUP_MENTION_PICKER_VISIBLE_ROWS;
 
 export interface BotGroupSendInput {
+  pluginCard?: BotGroupPluginCard;
   text: string;
   title?: string;
+  quote?: BotGroupQuoteView | null;
   mentions: BotGroupMention;
   clientId: string;
   division: boolean;
@@ -116,6 +141,7 @@ export interface BotGroupComposerHandle {
   mentionMember(botId: string): void;
   replyToAuthor(authorId: string | null): void;
   addSelectionQuote(quote: BotGroupSelectionQuote): void;
+  syncReplyQuote?(quote: BotGroupQuoteView | null): void;
 }
 
 function focusFromTimeline(input: TextInputInstance | null) {
@@ -124,8 +150,21 @@ function focusFromTimeline(input: TextInputInstance | null) {
   input.focus();
 }
 
+type ComposerDraftField = 'text' | 'title' | 'selectionQuotes' | 'plugin' | 'alsoSendToMain';
+
+function hasVisibleTopicDraft(draft: BotGroupDraft | undefined): boolean {
+  if (!draft) return false;
+  return (
+    draft.text.length > 0
+    || (draft.title?.length ?? 0) > 0
+    || (draft.selectionQuotes?.length ?? 0) > 0
+    || Boolean(draft.plugin)
+    || Boolean(draft.replyTo)
+  );
+}
+
 export function BotGroupComposer({
-  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, mentionContext = null, topChromeReserve, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate,
+  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, topicId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, mentionContext = null, topChromeReserve, running, canStop = true, stopPending = false, planState, attachmentsSupported, pluginCardsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, replyQuote, onClearReplyQuote, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   resolveRemoteMedia?: import('./remoteMedia').ResolveRemoteMediaFn;
@@ -133,6 +172,7 @@ export function BotGroupComposer({
   screenFocused?: boolean;
   pullThrough?: ComposerPullThroughBridge;
   groupId?: string;
+  topicId?: string;
   maskIndicator?: import('react').ReactNode;
   postingNotice?: import('react').ReactNode;
   slowmodeSeconds?: number;
@@ -154,6 +194,7 @@ export function BotGroupComposer({
   stopPending?: boolean;
   planState: BotGroupComposerPlanState | null;
   attachmentsSupported: boolean;
+  pluginCardsSupported: boolean;
   supportsOutboxUploadHandoff?: boolean;
   uploadAttachment?: UseMobileLocalAttachmentsOptions['upload'];
   topic?: boolean;
@@ -161,6 +202,8 @@ export function BotGroupComposer({
   allowAlsoSend?: boolean;
   placeholder?: string;
   quoteMessageId?: string;
+  replyQuote?: BotGroupQuoteView | null;
+  onClearReplyQuote?(quote: BotGroupQuoteView): void;
   incomingShareDestination?: string;
   onSend(input: BotGroupSendInput): Promise<void>;
   onStop(): Promise<void>;
@@ -169,17 +212,54 @@ export function BotGroupComposer({
   const { apiFetch } = useAuth();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const [text, setText] = useState('');
-  const [selectionQuotes, setSelectionQuotes] = useState<readonly BotGroupSelectionQuote[]>([]);
-  const [title, setTitle] = useState('');
-  const [topicComposerOpen, setTopicComposerOpen] = useState(false);
-  const [caret, setCaret] = useState(0);
+  const showTopicTitleControls = topicMode && !topic;
+  const draftScope = useMemo<BotGroupDraftScope | null>(
+    () => (groupId ? { deviceId, groupId, topicId: topicId ?? '' } : null),
+    [deviceId, groupId, topicId],
+  );
+  const draftOwnerRef = useRef(getMobileAuthOwner());
+  const mountedRef = useRef(true);
+  const composerDirtyRef = useRef(false);
+  const lastSavedComposerEpochRef = useRef<number | null>(null);
+  const hasAttachmentsRef = useRef(false);
+  const attachmentOwnerTokenRef = useRef<symbol | null>(null);
+  if (!attachmentOwnerTokenRef.current) {
+    attachmentOwnerTokenRef.current = Symbol('bot-group-composer-attachments');
+  }
+  const hasReplyQuoteProp = replyQuote !== undefined;
+  const replyQuoteRef = useRef<BotGroupQuoteView | null>(replyQuote ?? null);
+  replyQuoteRef.current = replyQuote ?? null;
+  const quoteMessageIdRef = useRef(quoteMessageId);
+  quoteMessageIdRef.current = quoteMessageId;
+  const onClearReplyQuoteRef = useRef(onClearReplyQuote);
+  onClearReplyQuoteRef.current = onClearReplyQuote;
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
+  const conversationKindRef = useRef(conversationKind);
+  conversationKindRef.current = conversationKind;
+  const draftScopeKey = draftScope
+    ? `${draftScope.deviceId}\0${draftScope.groupId}\0${draftScope.topicId ?? ''}`
+    : null;
+  const [initialDraft] = useState<BotGroupDraft | undefined>(() => readBotGroupDraftSync(draftScope));
+  const [draftHydrated, setDraftHydrated] = useState(
+    () => !draftScope || Boolean(initialDraft) || isBotGroupDraftHydrated(draftScope),
+  );
+  const draftHydratedRef = useRef(draftHydrated);
+  draftHydratedRef.current = draftHydrated;
+  const hydratedScopeKeyRef = useRef<string | null>(draftHydrated ? draftScopeKey : null);
+  const dirtyFieldsRef = useRef<Set<ComposerDraftField>>(new Set());
+  const queuedTransformFieldsRef = useRef<Set<ComposerDraftField>>(new Set());
+  const [text, setText] = useState(() => initialDraft?.text ?? '');
+  const [selectionQuotes, setSelectionQuotes] = useState<readonly BotGroupSelectionQuote[]>(() => initialDraft?.selectionQuotes ?? []);
+  const [title, setTitle] = useState(() => (showTopicTitleControls ? (initialDraft?.title ?? '') : ''));
+  const [topicComposerOpen, setTopicComposerOpen] = useState(() => showTopicTitleControls && hasVisibleTopicDraft(initialDraft));
+  const [caret, setCaret] = useState(() => initialDraft?.text.length ?? 0);
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [focused, setFocused] = useState(false);
   const focusedRef = useRef(false);
   const suppressBlurAutocorrectRef = useRef(false);
-  const trackedMentions = useRef<BotGroupTrackedMention[]>([]);
-  const [alsoSendToMain, setAlsoSendToMain] = useState(false);
+  const trackedMentions = useRef<BotGroupTrackedMention[]>(initialDraft?.trackedMentions ? [...initialDraft.trackedMentions] : []);
+  const [alsoSendToMain, setAlsoSendToMain] = useState(() => (topic && allowAlsoSend ? Boolean(initialDraft?.alsoSendToMain) : false));
   const [sending, setSending] = useState(false);
   const [waitingUploads, setWaitingUploads] = useState(false);
   const waitForLeaveDecision = useConfirmLeaveWhileUploading(waitingUploads);
@@ -187,13 +267,119 @@ export function BotGroupComposer({
   const inputRef = useRef<TextInputInstance>(null);
   const textRef = useRef(text);
   const titleRef = useRef(title);
+  const selectionQuotesRef = useRef(selectionQuotes);
+  const alsoSendToMainRef = useRef(alsoSendToMain);
+  const showTopicTitleControlsRef = useRef(showTopicTitleControls);
+  showTopicTitleControlsRef.current = showTopicTitleControls;
+  const allowAlsoSendRef = useRef(topic && allowAlsoSend);
+  allowAlsoSendRef.current = topic && allowAlsoSend;
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [choosingPlugin, setChoosingPlugin] = useState(false);
+  const [plugin, setPlugin] = useState<BotGroupDraftPlugin | undefined>(() => initialDraft?.plugin);
+  const pluginRef = useRef(plugin);
+  const inFlightPluginRef = useRef<BotGroupDraftPlugin | undefined>(undefined);
+  const inFlightAlsoSendRef = useRef(false);
+  const selectionRef = useRef({ start: initialDraft?.text.length ?? 0, end: initialDraft?.text.length ?? 0 });
+  const sendingRef = useRef(false);
+  const stoppingRef = useRef(false);
+  const attemptRef = useRef<BotGroupSendAttempt | null>(
+    initialDraft?.sendAttempt
+      ? { ...initialDraft.sendAttempt, attachmentIds: [...initialDraft.sendAttempt.attachmentIds] }
+      : null,
+  );
+  const buildComposerDraftPatch = (): BotGroupComposerDraftPatch => ({
+    text: textRef.current,
+    title: showTopicTitleControlsRef.current ? titleRef.current : undefined,
+    trackedMentions: trackedMentions.current,
+    selectionQuotes: selectionQuotesRef.current,
+    plugin: inFlightPluginRef.current && pluginRef.current === inFlightPluginRef.current ? undefined : pluginRef.current,
+    alsoSendToMain: allowAlsoSendRef.current && alsoSendToMainRef.current && !inFlightAlsoSendRef.current,
+    sendAttempt: attemptRef.current ?? undefined,
+  });
+  const buildDirtyComposerDraftPatch = (): BotGroupComposerDraftPartialPatch => {
+    const dirty = dirtyFieldsRef.current;
+    const patch: BotGroupComposerDraftPartialPatch = {};
+    if (dirty.has('text')) {
+      patch.text = textRef.current;
+      patch.trackedMentions = trackedMentions.current;
+    }
+    if (dirty.has('title')) {
+      patch.title = showTopicTitleControlsRef.current ? titleRef.current : undefined;
+    }
+    if (dirty.has('selectionQuotes')) {
+      patch.selectionQuotes = selectionQuotesRef.current;
+    }
+    if (dirty.has('plugin')) {
+      patch.plugin = inFlightPluginRef.current && pluginRef.current === inFlightPluginRef.current
+        ? undefined
+        : pluginRef.current;
+    }
+    if (dirty.has('alsoSendToMain')) {
+      patch.alsoSendToMain = allowAlsoSendRef.current && alsoSendToMainRef.current && !inFlightAlsoSendRef.current;
+      patch.sendAttempt = undefined;
+    }
+    return patch;
+  };
+  const persistComposerDraft = (options?: { immediate?: boolean }) => {
+    if (!draftScope || !isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
+    if (!draftHydratedRef.current) {
+      if (dirtyFieldsRef.current.size === 0) return;
+      saveBotGroupComposerDraftFields(draftScope, buildDirtyComposerDraftPatch(), options);
+      lastSavedComposerEpochRef.current = getBotGroupComposerDraftEpoch(draftScope);
+      return;
+    }
+    saveBotGroupComposerDraft(draftScope, buildComposerDraftPatch(), options);
+    lastSavedComposerEpochRef.current = getBotGroupComposerDraftEpoch(draftScope);
+  };
   const updateText = (value: string) => {
     textRef.current = value;
     setText(value);
   };
-  const updateTitle = (value: string) => {
+  const updateTitle = (value: string, persist = true) => {
     titleRef.current = value;
     setTitle(value);
+    if (persist) {
+      dirtyFieldsRef.current.add('title');
+      composerDirtyRef.current = true;
+      persistComposerDraft();
+    }
+  };
+  const updateSelectionQuotes = (
+    next: readonly BotGroupSelectionQuote[] | ((current: readonly BotGroupSelectionQuote[]) => readonly BotGroupSelectionQuote[]),
+    persist = true,
+  ) => {
+    const resolved = typeof next === 'function' ? next(selectionQuotesRef.current) : next;
+    selectionQuotesRef.current = resolved;
+    setSelectionQuotes(resolved);
+    if (persist) {
+      dirtyFieldsRef.current.add('selectionQuotes');
+      composerDirtyRef.current = true;
+      persistComposerDraft();
+    }
+  };
+  const updatePlugin = (next: BotGroupDraftPlugin | undefined, persist = true) => {
+    pluginRef.current = next;
+    setPlugin(next);
+    if (persist) {
+      dirtyFieldsRef.current.add('plugin');
+      composerDirtyRef.current = true;
+      persistComposerDraft();
+    }
+  };
+  const updateAlsoSendToMain = (
+    next: boolean | ((current: boolean) => boolean),
+    persist = true,
+  ) => {
+    const resolved = typeof next === 'function' ? next(alsoSendToMainRef.current) : next;
+    const changed = resolved !== alsoSendToMainRef.current;
+    alsoSendToMainRef.current = resolved;
+    setAlsoSendToMain(resolved);
+    if (persist) {
+      if (changed) attemptRef.current = null;
+      dirtyFieldsRef.current.add('alsoSendToMain');
+      composerDirtyRef.current = true;
+      persistComposerDraft();
+    }
   };
   const titleInput = useTopicTitleInput(title, updateTitle);
   const topicComposerOpenRef = useRef(topicComposerOpen);
@@ -201,23 +387,159 @@ export function BotGroupComposer({
     topicComposerOpenRef.current = open;
     setTopicComposerOpen(open);
   };
-  const showTopicTitleControls = topicMode && !topic;
   useLayoutEffect(() => {
     if (!showTopicTitleControls) {
-      updateTitle('');
+      if (titleRef.current) updateTitle('', true);
       updateTopicComposerOpen(false);
     }
   }, [showTopicTitleControls]);
   useEffect(() => {
-    if (!allowAlsoSend) setAlsoSendToMain(false);
+    if (!allowAlsoSend && alsoSendToMainRef.current) updateAlsoSendToMain(false, true);
   }, [allowAlsoSend]);
-  const selectionRef = useRef({ start: 0, end: 0 });
-  const sendingRef = useRef(false);
-  const stoppingRef = useRef(false);
-  const attemptRef = useRef<BotGroupSendAttempt | null>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [choosingPlugin, setChoosingPlugin] = useState(false);
-  const [plugin, setPlugin] = useState<{ pluginId: string; name: string; organization: boolean; reference?: string }>();
+  const applyRestoredComposerDraft = (
+    restored: BotGroupDraft,
+    skipFields?: ReadonlySet<ComposerDraftField>,
+    preserveAttempt = true,
+  ) => {
+    if (!skipFields?.has('text')) {
+      updateText(restored.text);
+      const nextCaret = restored.text.length;
+      selectionRef.current = { start: nextCaret, end: nextCaret };
+      setCaret(nextCaret);
+      trackedMentions.current = restored.trackedMentions ? [...restored.trackedMentions] : [];
+    }
+    if (!skipFields?.has('selectionQuotes')) {
+      updateSelectionQuotes(restored.selectionQuotes ?? [], false);
+    }
+    if (!skipFields?.has('plugin')) {
+      updatePlugin(restored.plugin, false);
+    }
+    if (showTopicTitleControlsRef.current) {
+      if (!skipFields?.has('title')) {
+        updateTitle(restored.title ?? '', false);
+      }
+      if (hasVisibleTopicDraft(restored)) updateTopicComposerOpen(true);
+    }
+    if (allowAlsoSendRef.current && !skipFields?.has('alsoSendToMain')) {
+      updateAlsoSendToMain(Boolean(restored.alsoSendToMain), false);
+    }
+    if (
+      preserveAttempt
+      && !skipFields?.has('text')
+      && !skipFields?.has('title')
+      && !skipFields?.has('selectionQuotes')
+      && !skipFields?.has('plugin')
+    ) {
+      attemptRef.current = restored.sendAttempt
+        ? { ...restored.sendAttempt, attachmentIds: [...restored.sendAttempt.attachmentIds] }
+        : null;
+    }
+  };
+  const finishHydration = (scopeKey: string, latest: BotGroupDraft | undefined) => {
+    if (hydratedScopeKeyRef.current === scopeKey) {
+      draftHydratedRef.current = true;
+      setDraftHydrated(true);
+      return;
+    }
+    if (latest) {
+      const skipFields = new Set(dirtyFieldsRef.current);
+      for (const field of queuedTransformFieldsRef.current) {
+        skipFields.delete(field);
+      }
+      const touchedIdentityFields = dirtyFieldsRef.current.has('text')
+        || dirtyFieldsRef.current.has('title')
+        || dirtyFieldsRef.current.has('selectionQuotes')
+        || dirtyFieldsRef.current.has('plugin')
+        || queuedTransformFieldsRef.current.has('text')
+        || queuedTransformFieldsRef.current.has('selectionQuotes');
+      applyRestoredComposerDraft(latest, skipFields, !touchedIdentityFields);
+    }
+    dirtyFieldsRef.current.clear();
+    queuedTransformFieldsRef.current.clear();
+    hydratedScopeKeyRef.current = scopeKey;
+    draftHydratedRef.current = true;
+    setDraftHydrated(true);
+  };
+  const finishHydrationRef = useRef(finishHydration);
+  finishHydrationRef.current = finishHydration;
+  useEffect(() => {
+    if (!draftScope || !draftScopeKey) {
+      hydratedScopeKeyRef.current = null;
+      queuedTransformFieldsRef.current.clear();
+      draftHydratedRef.current = true;
+      setDraftHydrated(true);
+      return;
+    }
+    if (hydratedScopeKeyRef.current === draftScopeKey) {
+      draftHydratedRef.current = true;
+      setDraftHydrated(true);
+      return;
+    }
+    if (isBotGroupDraftHydrated(draftScope)) {
+      finishHydrationRef.current(draftScopeKey, readBotGroupDraftSync(draftScope));
+      return;
+    }
+    draftHydratedRef.current = false;
+    setDraftHydrated(false);
+    const owner = draftOwnerRef.current;
+    let cancelled = false;
+    void readBotGroupDraft(draftScope).then((restored) => {
+      if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
+      if (!isBotGroupDraftHydrated(draftScope)) return;
+      finishHydrationRef.current(draftScopeKey, readBotGroupDraftSync(draftScope) ?? restored);
+    }, () => {
+      if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
+      draftHydratedRef.current = false;
+      setDraftHydrated(false);
+    });
+    return () => { cancelled = true; };
+  }, [draftScope, draftScopeKey]);
+  useEffect(() => {
+    if (!draftScope || !draftScopeKey) return;
+    const owner = draftOwnerRef.current;
+    return subscribeBotGroupDraft(draftScope, (restored) => {
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!draftHydratedRef.current && isBotGroupDraftHydrated(draftScope)) {
+        finishHydrationRef.current(draftScopeKey, readBotGroupDraftSync(draftScope) ?? restored);
+        return;
+      }
+      if (hasAttachmentsRef.current) {
+        if (restored && !sendingRef.current) {
+          deferBotGroupDraftToRecovered(draftScope);
+        }
+        return;
+      }
+      if (
+        !restored
+        || sendingRef.current
+        || textRef.current.length > 0
+        || titleRef.current.length > 0
+        || selectionQuotesRef.current.length > 0
+        || Boolean(pluginRef.current)
+        || (Boolean(replyQuoteRef.current) && replyQuoteRef.current?.messageId !== restored.replyTo?.messageId)
+      ) {
+        return;
+      }
+      applyRestoredComposerDraft(restored);
+      composerDirtyRef.current = false;
+      lastSavedComposerEpochRef.current = null;
+    });
+  }, [draftScope, draftScopeKey]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (!draftScope || !composerDirtyRef.current) return;
+      if (!isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
+      if (
+        lastSavedComposerEpochRef.current !== null
+        && getBotGroupComposerDraftEpoch(draftScope) !== lastSavedComposerEpochRef.current
+      ) {
+        return;
+      }
+      persistComposerDraft({ immediate: true });
+    };
+  }, [draftScope]);
   const pluginDraft = useRef(false);
   useLayoutEffect(() => {
     pluginDraft.current = true;
@@ -230,6 +552,28 @@ export function BotGroupComposer({
     upload: uploadAttachment,
     onPicked: () => { setSheetOpen(false); focusInput(); },
   });
+  const hasLocalAttachments = tray.count > 0
+    || tray.attachmentsRef.current.length > 0
+    || tray.pendingUploads.length > 0
+    || tray.pastePlaceholderCount > 0;
+  hasAttachmentsRef.current = hasLocalAttachments;
+  useLayoutEffect(() => {
+    if (!draftScope || !isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
+    const token = attachmentOwnerTokenRef.current;
+    if (!token) return;
+    setBotGroupComposerHasAttachments(draftScope, token, hasLocalAttachments, {
+      promoteIfIdle: !hasLocalAttachments,
+    });
+  }, [draftScope, hasLocalAttachments]);
+  useLayoutEffect(() => {
+    if (!draftScope) return;
+    const token = attachmentOwnerTokenRef.current;
+    const owner = draftOwnerRef.current;
+    return () => {
+      if (!token || !isMobileAuthOwnerCurrent(owner)) return;
+      setBotGroupComposerHasAttachments(draftScope, token, false, { promoteIfIdle: false });
+    };
+  }, [draftScope]);
   const mediaSelection = useContextSheetMediaSelection({
     open: sheetOpen,
     getRemainingSlots: tray.getRemainingSlots,
@@ -249,6 +593,8 @@ export function BotGroupComposer({
     () => sortBotGroupMentionCandidates(mentionMembers.filter(isActiveBotGroupMember)),
     [mentionMembers],
   );
+  const mentionCandidatesRef = useRef(mentionCandidates);
+  mentionCandidatesRef.current = mentionCandidates;
   const contextIds = useMemo(
     () => collectBotGroupMentionContextIds(mentionCandidates, mentionContext),
     [mentionCandidates, mentionContext],
@@ -285,11 +631,14 @@ export function BotGroupComposer({
     intervalSeconds: slowmodeSeconds,
     selfLastSentAt: slowmodeSelfLastSentAt,
   });
-  const outgoingText = groupPluginMessage(formatBotGroupSelectionQuotes(selectionQuotes, text.trim()), plugin?.reference);
+  const outgoingText = formatBotGroupSelectionQuotes(selectionQuotes, text.trim());
   const tooLong = outgoingText.length > BOT_GROUP_MESSAGE_MAX_CHARS;
   const hasMembers = activeMembers.length > 0;
   const hasAttachments = tray.count > 0;
-  const canSendDraft = (draft: string) => online && !slowmodeCooldown.active && (draft.length > 0 || !!plugin || hasAttachments)
+  const canPickPlugin = pluginCardsSupported && conversationKind !== 'direct';
+  const canSendDraft = (draft: string) => online && !slowmodeCooldown.active && draftHydratedRef.current
+    && (draft.length > 0 || !!plugin || hasAttachments)
+    && (!plugin || canPickPlugin)
     && draft.length <= BOT_GROUP_MESSAGE_MAX_CHARS && hasMembers && (attachmentsSupported || !hasAttachments);
   const canSend = canSendDraft(outgoingText);
   const showStop = !plugin && canStop && running && outgoingText.length === 0 && !hasAttachments;
@@ -357,12 +706,15 @@ export function BotGroupComposer({
 
   useIncomingShareComposer({
     destination: incomingShareDestination ?? '',
-    ready: Boolean(incomingShareDestination) && online && !topic && hasMembers && !sending,
+    ready: Boolean(incomingShareDestination) && online && !topic && hasMembers && !sending && draftHydrated,
     attachmentsSupported,
     appendText: (incoming) => {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
       const next = [textRef.current, incoming].filter(Boolean).join('\n\n');
       applyTextAndCaret({ text: next, caret: next.length });
+      dirtyFieldsRef.current.add('text');
+      composerDirtyRef.current = true;
+      persistComposerDraft();
     },
     attachmentCount: tray.attachments.length,
     enqueueUploads: (...args) => {
@@ -373,7 +725,12 @@ export function BotGroupComposer({
     onError: tray.setError,
   });
 
-  const insertMention = (option: MentionOption, draft: string, range: { start: number; end: number }) => {
+  const insertMention = (
+    option: MentionOption,
+    draft: string,
+    range: { start: number; end: number },
+    immediate = false,
+  ) => {
     const next = insertBotGroupMention(draft, range, option.label);
     applyTextAndCaret(next);
     const remaining = retainBotGroupTrackedMentions(draft, next.text, {
@@ -383,6 +740,9 @@ export function BotGroupComposer({
     trackedMentions.current = option.kind === 'member'
       ? [...remaining, { botId: option.member.botId, label: option.label, start: range.start }]
       : remaining;
+    dirtyFieldsRef.current.add('text');
+    composerDirtyRef.current = true;
+    persistComposerDraft(immediate ? { immediate: true } : undefined);
   };
 
   const choose = (option: MentionOption) => {
@@ -391,21 +751,56 @@ export function BotGroupComposer({
     inputRef.current?.focus();
   };
 
+  const applyReplyMentionForAuthor = (authorId: string | null, immediate = false) => {
+    if (!onlineRef.current || conversationKindRef.current === 'direct') return;
+    const author = authorId ? mentionCandidatesRef.current.find(member => member.botId === authorId) : undefined;
+    const next = botGroupReplyMention(textRef.current, trackedMentions.current, author);
+    if (!next) return;
+    applyTextAndCaret(next);
+    trackedMentions.current = next.tracked;
+    dirtyFieldsRef.current.add('text');
+    composerDirtyRef.current = true;
+    persistComposerDraft(immediate ? { immediate: true } : undefined);
+  };
+
   useImperativeHandle(ref, () => ({
+    syncReplyQuote(quote) {
+      replyQuoteRef.current = quote;
+    },
     addSelectionQuote(quote) {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
-      setSelectionQuotes(current => [...current, quote]);
+      if (!draftHydratedRef.current && draftScope && isMobileAuthOwnerCurrent(draftOwnerRef.current)) {
+        dirtyFieldsRef.current.delete('selectionQuotes');
+        queuedTransformFieldsRef.current.add('selectionQuotes');
+        queueBotGroupPreHydrationDraftTransform(draftScope, (draft) => ({
+          ...draft,
+          selectionQuotes: [...(draft.selectionQuotes ?? []), quote],
+        }));
+        return;
+      }
+      updateSelectionQuotes(current => [...current, quote]);
     },
     replyToAuthor(authorId) {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
-      if (online && conversationKind !== 'direct') {
-        const author = mentionCandidates.find(member => member.botId === authorId);
-        const next = botGroupReplyMention(textRef.current, trackedMentions.current, author);
-        if (next) {
-          applyTextAndCaret(next);
-          trackedMentions.current = next.tracked;
+      if (!draftHydratedRef.current && draftScope && isMobileAuthOwnerCurrent(draftOwnerRef.current)) {
+        if (online && conversationKind !== 'direct') {
+          const author = authorId ? mentionCandidates.find(member => member.botId === authorId) : undefined;
+          dirtyFieldsRef.current.delete('text');
+          queuedTransformFieldsRef.current.add('text');
+          queueBotGroupPreHydrationDraftTransform(draftScope, (draft) => {
+            const next = botGroupReplyMention(draft.text, draft.trackedMentions ?? [], author);
+            if (!next) return draft;
+            return {
+              ...draft,
+              text: next.text,
+              trackedMentions: next.tracked,
+            };
+          });
         }
+        focusFromTimeline(inputRef.current);
+        return;
       }
+      applyReplyMentionForAuthor(authorId);
       focusFromTimeline(inputRef.current);
     },
     mentionMember(botId) {
@@ -414,6 +809,34 @@ export function BotGroupComposer({
       if (!canMentionBotGroupMember(member, { assistantEnabled, direct: conversationKind === 'direct' })) return;
       if (showTopicTitleControls) updateTopicComposerOpen(true);
       onParticipate?.();
+      if (!draftHydratedRef.current && draftScope && isMobileAuthOwnerCurrent(draftOwnerRef.current)) {
+        const membersSnapshot = mentionMembers;
+        const allLabelSnapshot = allLabel;
+        const allBotLabelsSnapshot = allBotLabels;
+        dirtyFieldsRef.current.delete('text');
+        queuedTransformFieldsRef.current.add('text');
+        queueBotGroupPreHydrationDraftTransform(draftScope, (draft) => {
+          const current = draft.text;
+          const base = current && !/\s$/.test(current) ? `${current} ` : current;
+          const range = { start: base.length, end: base.length };
+          const next = insertBotGroupMention(base, range, member.name.trim());
+          const remaining = retainBotGroupTrackedMentions(base, next.text, {
+            members: membersSnapshot,
+            allLabels: [allLabelSnapshot],
+            allBotLabels: allBotLabelsSnapshot,
+            tracked: draft.trackedMentions ?? [],
+            editStart: range.start,
+            editEnd: range.end,
+          });
+          return {
+            ...draft,
+            text: next.text,
+            trackedMentions: [...remaining, { botId: member.botId, label: member.name.trim(), start: range.start }],
+          };
+        });
+        focusFromTimeline(inputRef.current);
+        return;
+      }
       const current = textRef.current;
       const draft = current && !/\s$/.test(current) ? `${current} ` : current;
       insertMention({ kind: 'member', label: member.name.trim(), member }, draft, { start: draft.length, end: draft.length });
@@ -424,13 +847,17 @@ export function BotGroupComposer({
   const send = async (keepFocus = false) => {
     const keepEditor = keepFocus && !showTopicTitleControls;
     const draft = textRef.current;
-    const draftQuotes = selectionQuotes;
-    let draftText = formatBotGroupSelectionQuotes(draftQuotes, draft.trim());
+    const draftQuotes = selectionQuotesRef.current;
+    const draftText = formatBotGroupSelectionQuotes(draftQuotes, draft.trim());
     if (!canSendDraft(draftText) || sendingRef.current) return;
     const draftTitle = showTopicTitleControls ? titleRef.current : '';
     const draftComposerOpen = showTopicTitleControls && topicComposerOpenRef.current;
     const normalizedTitle = showTopicTitleControls ? normalizeBotGroupTopicTitle(draftTitle) : null;
     const draftTracked = trackedMentions.current;
+    const draftQuote = replyQuoteRef.current;
+    const draftQuoteMessageId = draftQuote?.messageId ?? quoteMessageIdRef.current;
+    const sendScope = draftScope;
+    const sendOwner = draftOwnerRef.current;
     const [ambiguousName] = ambiguousBotGroupMentionLabels(draft, {
       members: mentionMembers,
       allLabels: [allLabel], allBotLabels, tracked: draftTracked,
@@ -441,20 +868,12 @@ export function BotGroupComposer({
     }
     sendingRef.current = true;
     setSending(true);
-    if (plugin) {
+    const sentPlugin = pluginRef.current;
+    if (sentPlugin?.organization) {
       const owner = getMobileAuthOwner();
       try {
-        const reference = plugin.organization
-          ? organizationPluginReference((await readOrganizationGroupPlugin(plugin.pluginId, apiFetch)).id)
-          : plugin.reference ?? await prepareGroupPluginShare(plugin.pluginId);
+        await readOrganizationGroupPlugin(sentPlugin.pluginId, apiFetch);
         if (!pluginDraft.current || !isMobileAuthOwnerCurrent(owner) || textRef.current !== draft) {
-          sendingRef.current = false;
-          setSending(false);
-          return;
-        }
-        setPlugin({ ...plugin, reference });
-        draftText = groupPluginMessage(draftText, reference);
-        if (!canSendDraft(draftText)) {
           sendingRef.current = false;
           setSending(false);
           return;
@@ -466,9 +885,23 @@ export function BotGroupComposer({
         return;
       }
     }
+    const sentAlsoSendToMain = topic && allowAlsoSend && alsoSendToMainRef.current;
+    const priorAttempt = attemptRef.current;
+    attemptRef.current = null;
+    const submittedDraftPatch: BotGroupComposerDraftPatch = {
+      text: draft,
+      title: showTopicTitleControls ? draftTitle : undefined,
+      trackedMentions: draftTracked,
+      selectionQuotes: draftQuotes,
+      plugin: sentPlugin,
+      alsoSendToMain: sentAlsoSendToMain,
+      ...(priorAttempt ? { sendAttempt: priorAttempt } : {}),
+    };
+    inFlightPluginRef.current = sentPlugin;
+    inFlightAlsoSendRef.current = sentAlsoSendToMain;
     updateText('');
-    setSelectionQuotes([]);
-    updateTitle('');
+    updateSelectionQuotes([], false);
+    updateTitle('', false);
     updateTopicComposerOpen(false);
     setCaret(0);
     trackedMentions.current = [];
@@ -483,13 +916,87 @@ export function BotGroupComposer({
       setFocused(false);
       Keyboard.dismiss();
     }
+    const pendingSubmission = sendScope && isMobileAuthOwnerCurrent(sendOwner)
+      ? beginBotGroupPendingSubmission(sendScope, {
+        ...submittedDraftPatch,
+        replyTo: draftQuote ?? undefined,
+      })
+      : null;
+    dirtyFieldsRef.current.clear();
+    queuedTransformFieldsRef.current.clear();
+    composerDirtyRef.current = false;
+    lastSavedComposerEpochRef.current = null;
+    let submissionSettled = false;
+    const settlePendingSubmission = () => {
+      if (submissionSettled) return;
+      submissionSettled = true;
+      if (pendingSubmission && sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
+        settleBotGroupPendingSubmission(sendScope, pendingSubmission.submissionId);
+      }
+    };
+    let submittedAttempt: BotGroupSendAttempt | undefined;
     const restoreDraft = () => {
-      setSelectionQuotes(current => [...draftQuotes, ...current]);
-      if (textRef.current) return;
-      updateText(draft);
-      if (draftTitle) updateTitle(draftTitle);
-      if (draftComposerOpen) updateTopicComposerOpen(true);
-      trackedMentions.current = draftTracked;
+      submissionSettled = true;
+      sendingRef.current = false;
+      inFlightPluginRef.current = undefined;
+      inFlightAlsoSendRef.current = false;
+      const currentComposerEpoch = sendScope ? getBotGroupComposerDraftEpoch(sendScope) : 0;
+      const composerEpochMatches = !pendingSubmission || !sendScope
+        || currentComposerEpoch === pendingSubmission.composerEpoch
+        || (lastSavedComposerEpochRef.current !== null && currentComposerEpoch === lastSavedComposerEpochRef.current);
+      const replyQuoteEpochMatches = !pendingSubmission || !sendScope
+        || getBotGroupReplyQuoteDraftEpoch(sendScope) === pendingSubmission.replyQuoteEpoch;
+      const scopeEpochMatches = composerEpochMatches && replyQuoteEpochMatches;
+      const canRestoreIntoMountedComposer = mountedRef.current
+        && !textRef.current
+        && !titleRef.current
+        && selectionQuotesRef.current.length === 0
+        && (!pluginRef.current || pluginRef.current === sentPlugin)
+        && scopeEpochMatches;
+      if (canRestoreIntoMountedComposer) {
+        updateSelectionQuotes(current => [...draftQuotes, ...current], false);
+        updateText(draft);
+        if (draftTitle) updateTitle(draftTitle, false);
+        if (draftComposerOpen) updateTopicComposerOpen(true);
+        trackedMentions.current = draftTracked;
+        attemptRef.current = submittedAttempt ?? priorAttempt ?? null;
+      } else if (!mountedRef.current) {
+        updateSelectionQuotes(current => [...draftQuotes, ...current], false);
+        if (!textRef.current) {
+          updateText(draft);
+          if (draftTitle) updateTitle(draftTitle, false);
+          if (draftComposerOpen) updateTopicComposerOpen(true);
+          trackedMentions.current = draftTracked;
+        }
+      }
+      if (sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
+        if (mountedRef.current) {
+          if (canRestoreIntoMountedComposer) {
+            if (pendingSubmission) {
+              failBotGroupPendingSubmission(
+                sendScope,
+                pendingSubmission.submissionId,
+                draftQuote
+                  ? { replyTo: { quote: draftQuote, expectedEpoch: pendingSubmission.replyQuoteEpoch } }
+                  : undefined,
+              );
+            }
+            dirtyFieldsRef.current.add('text');
+            composerDirtyRef.current = true;
+            saveBotGroupComposerDraft(sendScope, buildComposerDraftPatch(), { immediate: true });
+            lastSavedComposerEpochRef.current = getBotGroupComposerDraftEpoch(sendScope);
+          } else if (pendingSubmission) {
+            failBotGroupPendingSubmission(sendScope, pendingSubmission.submissionId, {
+              preserveInRecovered: true,
+            });
+          }
+        } else if (pendingSubmission) {
+          failBotGroupPendingSubmission(sendScope, pendingSubmission.submissionId, {
+            composer: { patch: submittedDraftPatch, expectedEpoch: pendingSubmission.composerEpoch },
+            replyTo: { quote: draftQuote, expectedEpoch: pendingSubmission.replyQuoteEpoch },
+          });
+        }
+      }
     };
     let release: (() => void) | null = null;
     let handoff: MobileAttachmentHandoff | null = null;
@@ -509,21 +1016,33 @@ export function BotGroupComposer({
         pendingUploads = await handoff.prepare();
         const discarded = await waitForLeaveDecision();
         setWaitingUploads(false);
-        if (discarded) return;
+        if (discarded) {
+          if (draftQuote) {
+            onClearReplyQuoteRef.current?.(draftQuote);
+            if (replyQuoteRef.current === draftQuote) replyQuoteRef.current = null;
+          }
+          return;
+        }
         attachments = [...tray.attachmentsRef.current];
       } else {
         setWaitingUploads(true);
         const { failedCount, abandoned } = await tray.waitForPendingUploads();
         const discarded = abandoned || await waitForLeaveDecision();
         setWaitingUploads(false);
-        if (discarded) return;
+        if (discarded) {
+          if (draftQuote) {
+            onClearReplyQuoteRef.current?.(draftQuote);
+            if (replyQuoteRef.current === draftQuote) replyQuoteRef.current = null;
+          }
+          return;
+        }
         attachments = attachmentsSupported ? [...tray.attachmentsRef.current] : [];
-        if (failedCount > 0 || (!draftText && attachments.length === 0)) {
+        if (failedCount > 0 || (!draftText && !sentPlugin && attachments.length === 0)) {
           restoreDraft();
           return;
         }
       }
-      if (!draftText && attachments.length === 0 && pendingUploads.length === 0) {
+      if (!draftText && !sentPlugin && attachments.length === 0 && pendingUploads.length === 0) {
         restoreDraft();
         return;
       }
@@ -537,11 +1056,28 @@ export function BotGroupComposer({
         allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
+      const pluginCard = sentPlugin ? buildBotGroupPluginCard(sentPlugin.pluginId, sentPlugin.organization ? 'organization' : 'public',
+        sentPlugin.name, t(sentPlugin.organization ? 'groupChat.composer.organizationPlugins' : 'plugins.title')) : undefined;
       const attempt = nextBotGroupSendAttempt(
-        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined,
+        priorAttempt, draftText, false, randomUUID, attemptAttachmentIds, mentions, draftQuoteMessageId, normalizedTitle ?? undefined, pluginCard,
       );
-      attemptRef.current = attempt;
+      submittedAttempt = attempt;
+      submittedDraftPatch.sendAttempt = attempt;
       release = tray.holdForSend(attachmentIds);
+      if (pendingSubmission && sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
+        try {
+          await attachBotGroupPendingSubmissionAttempt(sendScope, pendingSubmission.submissionId, attempt);
+        } catch (error) {
+          if (error instanceof BotGroupDraftStorageError) {
+            tray.setError(t('groupChat.composer.sendFailed'));
+          }
+          throw error;
+        }
+        if (!isMobileAuthOwnerCurrent(sendOwner)) {
+          restoreDraft();
+          return;
+        }
+      }
       const commitHandoff = (adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => {
         if (!handoff || handoffCommitted) return;
         handoffCommitted = true;
@@ -549,7 +1085,9 @@ export function BotGroupComposer({
       };
       await onSend({
         text: attempt.text,
+        ...(pluginCard ? { pluginCard } : {}),
         ...(normalizedTitle ? { title: normalizedTitle } : {}),
+        ...(hasReplyQuoteProp ? { quote: draftQuote } : {}),
         mentions,
         clientId: attempt.clientId,
         division: attempt.division,
@@ -565,13 +1103,19 @@ export function BotGroupComposer({
         ...(topic && allowAlsoSend && alsoSendToMain ? { alsoSendToMain: true as const } : {}),
       });
       if (handoff && !handoffCommitted) commitHandoff();
-      attemptRef.current = null;
-      setPlugin(undefined);
-      setAlsoSendToMain(false);
+      inFlightPluginRef.current = undefined;
+      inFlightAlsoSendRef.current = false;
+      if (pluginRef.current === sentPlugin) updatePlugin(undefined, false);
+      if (sentAlsoSendToMain && alsoSendToMainRef.current) updateAlsoSendToMain(false, false);
+      if (draftQuote && replyQuoteRef.current === draftQuote) replyQuoteRef.current = null;
       tray.clearSent(attachmentIds);
+      sendingRef.current = false;
+      settlePendingSubmission();
     } catch {
       restoreDraft();
     } finally {
+      inFlightPluginRef.current = undefined;
+      inFlightAlsoSendRef.current = false;
       if (handoff && !handoffCommitted) {
         handoff.release(false);
       }
@@ -579,6 +1123,7 @@ export function BotGroupComposer({
       release?.();
       sendingRef.current = false;
       setSending(false);
+      settlePendingSubmission();
     }
   };
 
@@ -623,7 +1168,7 @@ export function BotGroupComposer({
     testID="botGroup.composer.more">
     <Plus size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
   </Pressable>;
-  const plus = attachmentsSupported || conversationKind !== 'direct' ? plusButton(() => {
+  const plus = attachmentsSupported || canPickPlugin ? plusButton(() => {
     if (attachmentsSupported) tray.armMediaTap();
     setChoosingPlugin(false);
     setSheetOpen(true);
@@ -759,7 +1304,7 @@ export function BotGroupComposer({
       {selectionQuotes.map((quote, index) => <View key={index} style={styles.selectionQuote} testID="botGroup.composer.selectionQuote">
         <Text numberOfLines={1} style={styles.selectionQuoteText}>{`${quote.authorName}: ${quote.text.slice(0, 200).replace(/\s+/g, ' ')}`}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t('message.quote.remove')} disabled={sending}
-          onPress={() => setSelectionQuotes(current => current.filter(item => item !== quote))}
+          onPress={() => updateSelectionQuotes(current => current.filter(item => item !== quote))}
           style={({ pressed }) => [styles.selectionQuoteRemove, pressed && mobileInteractionStyles.pressed]}
           testID="botGroup.composer.removeSelectionQuote">
           <X size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
@@ -809,6 +1354,18 @@ export function BotGroupComposer({
           editStart,
           editEnd,
         });
+        if (
+          !value
+          && !titleRef.current
+          && selectionQuotesRef.current.length === 0
+          && !pluginRef.current
+          && tray.attachmentsRef.current.length === 0
+        ) {
+          attemptRef.current = null;
+        }
+        dirtyFieldsRef.current.add('text');
+        composerDirtyRef.current = true;
+        persistComposerDraft();
       }}
       onSelectionChange={(event) => {
         selectionRef.current = event.nativeEvent.selection;
@@ -867,7 +1424,7 @@ export function BotGroupComposer({
           </Pressable>
         </View> : null}
         {plugin ? <Pressable accessibilityRole="button" accessibilityLabel={t('groupChat.composer.removePlugin')} disabled={sending}
-          onPress={() => setPlugin(undefined)} style={styles.pickerChip} testID="botGroup.pluginDraft">
+          onPress={() => updatePlugin(undefined)} style={styles.pickerChip} testID="botGroup.pluginDraft">
           <Puzzle size={iconSize.sm} color={colors.textSecondary} />
           <Text numberOfLines={1} style={styles.pickerChipName}>{plugin.name}</Text>
           <X size={iconSize.sm} color={colors.textSecondary} />
@@ -881,7 +1438,7 @@ export function BotGroupComposer({
       toolbar={cardActive ? <>
         <ComposerToolbarLeftGroup>{plus}{topic && allowAlsoSend ? <Pressable accessibilityRole="checkbox"
           accessibilityState={{ checked: alsoSendToMain, disabled: sending || !online }} disabled={sending || !online}
-          onPress={() => { setAlsoSendToMain(value => !value); attemptRef.current = null; }}
+          onPress={() => { attemptRef.current = null; updateAlsoSendToMain(value => !value); }}
           style={styles.topicOption} testID="botGroup.thread.alsoSend">
           {alsoSendToMain ? <CircleCheck size={iconSize.lg} color={colors.textPrimary} /> : <Circle size={iconSize.lg} color={colors.textSecondary} />}
           <Text style={styles.topicOptionText}>{t('groupChat.thread.alsoSend')}</Text>
@@ -910,7 +1467,7 @@ export function BotGroupComposer({
       testID="botGroup.contextSheet"
     >
       {sheetOpen && choosingPlugin ? <GroupPluginPicker onPick={item => {
-        setPlugin({ pluginId: item.id, name: item.name, organization: item.scope === 'organization' });
+        updatePlugin({ pluginId: item.id, name: item.name, organization: item.scope === 'organization' });
         setSheetOpen(false);
         focusInput();
       }} /> : <>
@@ -925,7 +1482,7 @@ export function BotGroupComposer({
           icon={<Folder color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
           label={t('session.common.file')} onPress={() => void tray.addDocument()} testID="botGroup.contextSheetFileRow" />
       </ContextSheetGroup> : null}
-      {conversationKind !== 'direct' ? <ContextSheetGroup label="">
+      {canPickPlugin ? <ContextSheetGroup label="">
         <ContextSheetRow icon={<Puzzle color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
           label={t('groupChat.composer.sendPlugin')} disabled={sending} onPress={() => setChoosingPlugin(true)} testID="botGroup.contextSheetPluginRow" />
       </ContextSheetGroup> : null}

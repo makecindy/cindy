@@ -3611,6 +3611,7 @@ describe('MakerScheduleRunner model selection', () => {
         { sessionAlive: true },
       );
 
+      const onRunnerNotified = vi.fn();
       await expect(
         harness.runner.fire(
           baseSchedule({
@@ -3619,11 +3620,98 @@ describe('MakerScheduleRunner model selection', () => {
             providerId: 'byom-a',
             targetSessionId: 'scheduler-session',
           }),
-          createFireContext(),
+          { ...createFireContext(), onRunnerNotified },
         ),
       ).rejects.toThrow('schedule Pi route sync failed before dispatch');
       expect(h.send).not.toHaveBeenCalled();
       expect(mocks.setSessionProvider).not.toHaveBeenCalled();
+      expect(onRunnerNotified).toHaveBeenCalledWith('failure');
+      expect(harness.notifier.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'schedule-1' }),
+        expect.objectContaining({
+          status: 'failed',
+          sessionId: 'scheduler-session',
+          errorMsg: expect.stringContaining('schedule Pi route sync failed before dispatch'),
+        }),
+      );
+    });
+
+    it('cold Pi heartbeat route sync failure notifies before rejecting dispatch', async () => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'xd' });
+      mocks.getSessionProvider.mockReturnValue('xd');
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentKind: 'pi', model: 'deepseek/deepseek-flash' });
+      const applyPiModelSelectionUnderLock = vi.fn().mockRejectedValue(
+        new Error('Pi model selection needs confirmation for its smaller context window'),
+      );
+      const harness = createRunnerHarness(
+        h,
+        {
+          agentKind: 'pi',
+          model: 'deepseek/deepseek-flash',
+          workDir: '/work',
+          sdkSessionId: 'sdk-pi-cold',
+        },
+        { sessionAlive: false, applyPiModelSelectionUnderLock },
+      );
+      const onRunnerNotified = vi.fn();
+
+      await expect(
+        harness.runner.fire(
+          baseSchedule({
+            agentKind: 'pi',
+            targetSessionId: 'scheduler-session',
+          }),
+          { ...createFireContext(), onRunnerNotified },
+        ),
+      ).rejects.toThrow('Pi model selection needs confirmation for its smaller context window');
+      expect(harness.createSession).not.toHaveBeenCalled();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(onRunnerNotified).toHaveBeenCalledWith('failure');
+      expect(harness.notifier.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'schedule-1' }),
+        expect.objectContaining({
+          status: 'failed',
+          sessionId: 'scheduler-session',
+          errorMsg: 'Pi model selection needs confirmation for its smaller context window',
+        }),
+      );
+    });
+
+    it('post-create Pi live route rejection notifies before rejecting dispatch', async () => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'xd' });
+      mocks.getSessionProvider.mockReturnValue('xd');
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentKind: 'pi', model: 'deepseek/deepseek-flash' });
+      const checkModelRoute = vi.fn()
+        .mockResolvedValueOnce({ kind: 'pass' as const })
+        .mockResolvedValueOnce({ kind: 'reject' as const, reason: 'model-unavailable' });
+      const harness = createRunnerHarness(
+        h,
+        null,
+        { checkModelRoute },
+      );
+      const onRunnerNotified = vi.fn();
+
+      await expect(
+        harness.runner.fire(
+          baseSchedule({
+            agentKind: 'pi',
+            model: 'deepseek/deepseek-flash',
+          }),
+          { ...createFireContext(), onRunnerNotified },
+        ),
+      ).rejects.toThrow('schedule route unavailable:');
+      expect(h.send).not.toHaveBeenCalled();
+      expect(onRunnerNotified).toHaveBeenCalledWith('failure');
+      expect(harness.notifier.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'schedule-1' }),
+        expect.objectContaining({
+          status: 'failed',
+          sessionId: 'scheduler-session',
+          errorMsg: expect.stringContaining('schedule route unavailable:'),
+        }),
+      );
     });
 
     it('heartbeat 复用本地 Codex 且跨 credential family → 先关闭再按新来源重建', async () => {
