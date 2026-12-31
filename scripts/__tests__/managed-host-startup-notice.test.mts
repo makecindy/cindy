@@ -6,9 +6,11 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { retireDesktopTransports } from '../../apps/desktop/src/main/host-cutover-launch.js';
 import { markStartupNoticeStart, processAlive, startupNoticeDone, type ChainEnvironment } from '../../apps/desktop/src/main/startupNoticeChain.js';
+import { runBehindHostUntilItStops } from '../../apps/host/scripts/host-package-release.js';
 import { admitHostProfile } from '../../apps/host/src/agent/handover-admission.js';
 import { captureCutoverStartup, openProductionCutover } from '../../apps/host/src/agent/production-cutover.js';
 import { startHostStartupNotice } from '../../apps/host/src/agent/startup-notice.js';
@@ -59,14 +61,26 @@ async function waitForNoticeShown(child: ChildProcess): Promise<void> {
   }
 }
 
+async function waitForProcessGone(pid: number): Promise<boolean> {
+  const deadline = Date.now() + 5_000;
+  // real-wait: another Electron process has to end by itself
+  while (processAlive(pid) && Date.now() < deadline) await delay(50);
+  return !processAlive(pid);
+}
+
 test('macOS real Electron startup notice passes cutover with real /bin/ps, has no detached helpers, and closes cleanly', {
   skip: skipReal || (process.platform !== 'darwin' && 'macOS-only real Electron check'),
-  timeout: 60_000,
+  timeout: 90_000,
 }, async () => {
   assert.ok(electronBinary, 'real Electron binary is required');
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-notice-mac-')));
   let notice: ReturnType<typeof startHostStartupNotice> | undefined;
+  const extraPids = new Set<number>();
   try {
+    const bundle = path.join(root, 'Electron.app');
+    fs.cpSync(path.resolve(electronBinary, '../../..'), bundle, { recursive: true, verbatimSymlinks: true });
+    runBehindHostUntilItStops(bundle);
+    const packagedElectron = path.join(bundle, 'Contents/MacOS/Electron');
     const noticeBundle = path.join(root, 'startup-notice.cjs');
     bundleElectronScript('apps/host/scripts/startup-notice.cts', noticeBundle);
 
@@ -105,13 +119,16 @@ test('macOS real Electron startup notice passes cutover with real /bin/ps, has n
     markStartupNoticeStart({ region: 'global', platform: 'darwin', text: 'Starting Cindy…', startedAt: Date.now() - 5000, environment: env });
     let noticeChild: ChildProcess | undefined;
     notice = startHostStartupNotice({
-      region: 'global', platform: 'darwin', electronBinary, scriptPath: noticeBundle, environment: env,
+      region: 'global', platform: 'darwin', electronBinary: packagedElectron, scriptPath: noticeBundle, environment: env,
       spawnChild: (bin, args) => (noticeChild = spawn(bin, args, { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: cleanElectronEnv() })),
     });
     assert.ok(noticeChild);
     await waitForNoticeShown(noticeChild);
     const noticePid = notice.pid();
     assert.ok(noticePid && processAlive(noticePid));
+    const appType = execFileSync('/usr/bin/lsappinfo', ['info', '-only', 'ApplicationType', String(noticePid)], { encoding: 'utf8' })
+      .trim().replace(/^.*=/, '');
+    assert.notEqual(appType, '"Foreground"', 'shared Electron notice must stay out of the Dock');
 
     const blockedAt = performance.now();
     const blocked = (await openProductionCutover(first.dir, first.nextBoot, barrier))!;
@@ -142,8 +159,54 @@ test('macOS real Electron startup notice passes cutover with real /bin/ps, has n
     await notice.close();
     assert.equal(notice.pid(), undefined);
     assert.equal(processAlive(noticePid), false);
+
+    const spawnPackagedNotice = (tag: string) => {
+      const helperChain = path.join(root, `chain-${tag}`);
+      fs.mkdirSync(helperChain, { mode: 0o700 });
+      const helperEnv: ChainEnvironment = { root: helperChain, uid: process.getuid?.(), now: () => Date.now(), alive: processAlive, updating: () => false };
+      markStartupNoticeStart({ region: 'global', platform: 'darwin', text: 'Starting Cindy…', startedAt: Date.now() - 5000, environment: helperEnv });
+      const startedAt = Date.now() - 5000;
+      const chainDir = path.join(helperChain, fs.readdirSync(helperChain)[0]!);
+      const profileDir = path.join(chainDir, `p-${tag}`);
+      const args = [
+        noticeBundle, '--disable-crash-reporter', '--disable-breakpad', '--disable-background-networking',
+        `--cindy-notice-profile=${profileDir}`, `--cindy-notice-dir=${chainDir}`,
+        `--cindy-notice-started=${startedAt}`,
+      ];
+      return { args };
+    };
+
+    const sigtermCase = spawnPackagedNotice('sigterm');
+    const sigtermChild = spawn(packagedElectron, [...sigtermCase.args, `--cindy-notice-host=${process.pid}`], {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: cleanElectronEnv(),
+    });
+    assert.ok(sigtermChild.pid);
+    extraPids.add(sigtermChild.pid);
+    await waitForNoticeShown(sigtermChild);
+    sigtermChild.kill('SIGTERM');
+    assert.equal(await waitForProcessGone(sigtermChild.pid), true, 'startup notice must exit on SIGTERM');
+
+    const sigkillCase = spawnPackagedNotice('sigkill');
+    const parentScript = `
+const { spawn } = require('node:child_process');
+const child = spawn(process.argv[1], [...JSON.parse(process.argv[2]), '--cindy-notice-host=' + process.pid], {
+  stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: process.env,
+});
+child.on('message', m => { if (m === 'shown') process.send(child.pid); });
+setTimeout(() => process.exit(0), 60000);
+`;
+    const fakeHost = spawn(process.execPath, ['-e', parentScript, packagedElectron, JSON.stringify(sigkillCase.args)], {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: cleanElectronEnv(),
+    });
+    assert.ok(fakeHost.pid);
+    extraPids.add(fakeHost.pid);
+    const [orphanPid] = await once(fakeHost, 'message', { signal: AbortSignal.timeout(15_000) }) as [number];
+    extraPids.add(orphanPid);
+    fakeHost.kill('SIGKILL');
+    assert.equal(await waitForProcessGone(orphanPid), true, 'startup notice must exit when its Host is killed');
   } finally {
     await notice?.close();
+    for (const pid of extraPids) try { process.kill(pid, 'SIGKILL'); } catch {}
     startupNoticeDone();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

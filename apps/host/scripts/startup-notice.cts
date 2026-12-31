@@ -38,6 +38,7 @@ const finish = () => {
   void (handle?.close().catch(ignoreFailure) ?? Promise.resolve()).finally(() => app.exit(0));
 };
 process.once('disconnect', finish);
+process.once('SIGTERM', finish);
 process.on('message', message => { if (message === 'close') finish(); });
 if (!parentAlive()) app.exit(0);
 
