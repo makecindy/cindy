@@ -1,4 +1,5 @@
 import { attachmentSummary, type AttachmentSummary } from './teammateAttachmentRefs.js';
+import type { DirectGroupAttachmentBinding } from './chatServerGroupAttachmentsCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
@@ -483,9 +484,22 @@ export function taskActionFingerprint(call: Pick<Call, 'tool' | 'args'>): string
 }
 
 const confirmationAttachments = new WeakMap<object, AttachmentSummary>();
+const directAttachmentContext = new AsyncLocalStorage<DirectGroupAttachmentBinding>();
+const pendingDirectAttachmentBindings = new WeakMap<
+  object,
+  {
+    fingerprint: string;
+    binding?: DirectGroupAttachmentBinding;
+    assertCurrent?: () => void | Promise<void>;
+  }
+>();
 
 export function getConfirmationAttachments(input: unknown) {
   return input && typeof input === 'object' ? confirmationAttachments.get(input) : undefined;
+}
+
+export function getConfirmedDirectAttachmentBinding(): DirectGroupAttachmentBinding | undefined {
+  return directAttachmentContext.getStore();
 }
 
 export function hasGroupAttachments(call: Call): boolean {
@@ -504,7 +518,15 @@ export type DirectGroupAttachmentSummarizer = (
   sessionId: string,
   thread: boolean,
   args: Record<string, unknown>,
-) => Promise<{ ok: true; summary: AttachmentSummary } | { ok: false; errorCode: string; message?: string }>;
+) => Promise<
+  | {
+      ok: true;
+      summary: AttachmentSummary;
+      binding?: DirectGroupAttachmentBinding;
+      assertCurrent?: () => void | Promise<void>;
+    }
+  | { ok: false; errorCode: string; message?: string }
+>;
 
 type TaskActionCapture = TaskActionScope | null
   | { rejected: Extract<Decision, { ok: false }> }
@@ -549,7 +571,7 @@ export function createTaskActionAuthorizer(deps: {
     const scope = scheduled ? captured.scheduledAttachment : captured;
     const refAttached = hasGroupAttachments(call);
     const directAttached = !refAttached && hasDirectGroupAttachments(call);
-    if (!scope && !refAttached) return { ok: true };
+    if (!scope && !refAttached && !directAttached) return { ok: true };
     if (!call.sessionId) return denied();
     const fingerprint = taskActionFingerprint(call);
     if (scheduled && ((!refAttached && !directAttached) || captured.fingerprint !== fingerprint)) {
@@ -568,31 +590,69 @@ export function createTaskActionAuthorizer(deps: {
       confirmationAttachments.set(input, result.summary);
       if (!(await deps.confirm(call.sessionId, call.tool, input))) return denied('USER_CANCELLED');
       if (taskActionFingerprint(call) !== fingerprint) return denied();
-    } else if (directAttached && scope) {
-      if (!scheduled && !scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
+    } else if (directAttached) {
+      if (!scheduled && scope && !scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
+      if (!deps.summarizeDirectGroupAttachments) return denied('ATTACHMENT_UNAVAILABLE');
       const input = structuredClone(call.args) as Record<string, unknown>;
-      if (deps.summarizeDirectGroupAttachments) {
-        const result = await deps.summarizeDirectGroupAttachments(
-          call.sessionId,
-          call.tool === 'reply_group_thread',
-          input,
-        );
-        if (!result.ok) return denied(result.errorCode, result.message);
-        confirmationAttachments.set(input, result.summary);
-      }
+      const result = await deps.summarizeDirectGroupAttachments(
+        call.sessionId,
+        call.tool === 'reply_group_thread',
+        input,
+      );
+      if (!result.ok) return denied(result.errorCode, result.message);
       if (scheduled) {
         const admission = await admitTaskAction(call, captured.scheduledAttachment, fingerprint);
         if (!admission.ok) return admission;
         if (taskActionFingerprint(call) !== fingerprint) return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
       }
+      confirmationAttachments.set(input, result.summary);
       if (!(await deps.confirm(call.sessionId, call.tool, input))) return denied('USER_CANCELLED');
       if (taskActionFingerprint(call) !== fingerprint) return denied();
+      if (result.assertCurrent) {
+        try {
+          await result.assertCurrent();
+        } catch {
+          return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
+        }
+      }
+      if (result.binding || result.assertCurrent) {
+        pendingDirectAttachmentBindings.set(call, {
+          fingerprint,
+          ...(result.binding ? { binding: result.binding } : {}),
+          ...(result.assertCurrent ? { assertCurrent: result.assertCurrent } : {}),
+        });
+      }
     } else if (scope && !scope.delegated) {
       if (!scope.ownerInput) return denied(undefined, scope.deniedReason);
       if (!(await deps.confirm(call.sessionId, call.tool, structuredClone(call.args))))
         return denied('USER_CANCELLED');
     }
-    return scope ? admitTaskAction(call, scope, fingerprint) : { ok: true };
+    if (scope) return admitTaskAction(call, scope, fingerprint);
+    if (directAttached && pendingDirectAttachmentBindings.has(call)) {
+      let consumed = false;
+      return {
+        ok: true,
+        async run<T>(operation: () => Promise<T>): Promise<T> {
+          if (consumed || fingerprint !== taskActionFingerprint(call))
+            throw new TaskActionAuthorizationError();
+          consumed = true;
+          const pending = pendingDirectAttachmentBindings.get(call);
+          pendingDirectAttachmentBindings.delete(call);
+          if (!pending || pending.fingerprint !== fingerprint) throw new TaskActionAuthorizationError();
+          if (pending.assertCurrent) {
+            try {
+              await pending.assertCurrent();
+            } catch {
+              throw new TaskActionAuthorizationError();
+            }
+          }
+          return pending.binding
+            ? directAttachmentContext.run(pending.binding, operation)
+            : operation();
+        },
+      };
+    }
+    return { ok: true };
   };
 }
 
@@ -647,7 +707,19 @@ export async function admitTaskAction(
       try {
         scope.startRewind?.();
         await scope.assertCurrent();
-        const result = actionContext.run(
+        const pendingDirect = pendingDirectAttachmentBindings.get(call);
+        if (pendingDirect) {
+          pendingDirectAttachmentBindings.delete(call);
+          if (pendingDirect.fingerprint !== fingerprint) throw new TaskActionAuthorizationError();
+          if (pendingDirect.assertCurrent) {
+            try {
+              await pendingDirect.assertCurrent();
+            } catch {
+              throw new TaskActionAuthorizationError();
+            }
+          }
+        }
+        const invoke = () => actionContext.run(
           {
             sessionId: call.sessionId!,
             tool: call.tool,
@@ -661,6 +733,9 @@ export async function admitTaskAction(
           },
           operation,
         );
+        const result = pendingDirect?.binding
+          ? directAttachmentContext.run(pendingDirect.binding, invoke)
+          : invoke();
         return scope.finishRewind ? await result : result;
       } finally { scope.finishRewind?.(); }
     },
@@ -707,11 +782,11 @@ export function runTaskActionRewindBoundary<T>(
 }
 
 export function runTaskActionRequest<T>(operation: () => Promise<T>): Promise<T> {
-  return actionContext.exit(operation);
+  return actionContext.exit(() => directAttachmentContext.exit(operation));
 }
 
 export function runOutsideTaskActionContext<T>(operation: () => T): T {
-  return actionContext.exit(operation);
+  return actionContext.exit(() => directAttachmentContext.exit(operation));
 }
 
 export function isolateTaskActionAuthorizer(authorize: ToolCallAuthorizer): ToolCallAuthorizer {

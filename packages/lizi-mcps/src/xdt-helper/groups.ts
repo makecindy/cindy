@@ -287,7 +287,7 @@ export function registerGroupChatTools(
     category: 'groups',
     description:
       '在群主时间线发送消息、图片或文件附件，或引用回复某条消息（传 quote_message_id）。默认以登录用户身份发言。用户明确要求以当前伙伴身份发言时，传 as_teammate=true；从伙伴私聊或向其他群发言时指定 group_id。' +
-      '发图或发文件时把当前任务工作目录内文件路径或当前会话的 cindy-media:// / xdt-image:// 媒体地址传入 attachments（可省略 text 单发附件）。' +
+      '发图或发文件时把当前任务工作目录内文件路径或当前会话的 cindy-media:// / xdt-image:// 媒体地址传入 attachments（可省略 text 单发附件）。带附件只能发内部群，每次需要用户确认。' +
       '以伙伴身份主动 @ 其他伙伴时，teammate_execution_status=unconfirmed 表示消息已发出，无法确认对方是否开始处理。不要据此宣称对方已接手或重复发送。' +
       '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。' +
       '需要群成员回答后才能继续当前任务时，传 follow_replies=true：发出后宿主跟进这条消息，他人在它的话题里回复或引用它回复时，把回复送回当前任务并唤醒继续。' +
@@ -325,7 +325,7 @@ export function registerGroupChatTools(
     category: 'groups',
     description:
       '在群内「生成新话题」或「回复已有话题」，支持同时附带图片或文件附件。默认以当前登录人类用户本人身份发言；用户明确要求以当前伙伴身份回复时，传 as_teammate=true；从伙伴私聊或向其他群回复时指定 group_id。' +
-      '发图或发文件时把当前任务工作目录内文件路径或当前会话的 cindy-media:// / xdt-image:// 媒体地址传入 attachments（可省略 text 单发附件）。' +
+      '发图或发文件时把当前任务工作目录内文件路径或当前会话的 cindy-media:// / xdt-image:// 媒体地址传入 attachments（可省略 text 单发附件）。带附件只能发内部群，每次需要用户确认。' +
       'target_message_id 传主群普通消息 ID 时，自动围绕该消息开启新话题；传已有话题的根消息 ID 或话题内任意子回复 ID 时，自动归一到该话题根消息并追加回复；' +
       'also_share_to_main=true 时会将本次话题回复同步转发到主群时间线。',
     inputShape: {

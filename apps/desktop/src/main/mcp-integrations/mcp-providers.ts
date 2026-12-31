@@ -236,7 +236,7 @@ import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.j
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
 import { parseBlobUrl, readFile as readAvatarBlob, resolveSafe as resolveMediaSafe } from '../cindy-media/blobStore.desktop.js';
-import { summarizeDirectGroupAttachments } from '../maker-ipc/chatServerGroupAttachmentsCore.js';
+import { resolveDirectAttachmentDefaultGroupId, summarizeDirectGroupAttachments } from '../maker-ipc/chatServerGroupAttachmentsCore.js';
 import { sessionCanRead } from '../cindy-media/ledger.js';
 import { authorizeGroupAvatar, authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
 import { parseSessionCreatedBy, resolveDispatchGroupOrigin } from '../../shared/sessionOrigin.js';
@@ -794,22 +794,43 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       getUiLocale: getResolvedMainLocale,
       sharedTaskGuestsMayDelegate,
       input: getTaskActionInputState, getSession: getTaskActionSession, confirm: confirmTaskAction,
-      summarizeDirectGroupAttachments: (sessionId, thread, args) =>
-        summarizeDirectGroupAttachments(sessionId, thread, args, {
+      summarizeDirectGroupAttachments: (sessionId, thread, args) => {
+        const db = isAppSessionBoundaryPending() ? null : tryGetDbClient();
+        const assertCurrent = () => {
+          if (isAppSessionBoundaryPending() || !db || db !== tryGetDbClient()) {
+            throw new Error('OWNER_SCOPE_CHANGED');
+          }
+        };
+        return summarizeDirectGroupAttachments(sessionId, thread, args, {
+          assertCurrent,
           blobStore: {
             parseBlobUrl: url => parseBlobUrl(url),
             readFile: url => readAvatarBlob(url),
             resolveSafe: url => resolveMediaSafe(url),
           },
-          resolveGroupName: async (callerSessionId, selector) => {
-            const service = tryGetBotGroupChatService()?.agentTools;
-            if (!service) return undefined;
-            const target = selector ?? service.defaultGroupForSession(callerSessionId);
-            if (!target) return undefined;
-            const group = await service.getGroup({ groupId: target });
-            return group.ok && typeof group.name === 'string' && group.name ? group.name : undefined;
-          },
-        }),
+          resolveGroupTarget: (callerSessionId, selector, targetMessageId) =>
+            withAccountDataAccess(callerSessionId, async assertAccess => {
+              assertCurrent();
+              const service = tryGetBotGroupChatService()?.agentTools;
+              if (!service?.resolveDirectAttachmentTarget) return null;
+              const defaultGroupId = await resolveDirectAttachmentDefaultGroupId(callerSessionId, {
+                defaultGroupForSession: id => service.defaultGroupForSession(id),
+                authorizeGroupLane: (sid, botId) => authorizeGroupTool(sid, botId, 'owner-action'),
+                readLiveGroupSource: sid => readGroupToolSource(sid),
+              });
+              await assertAccess();
+              assertCurrent();
+              const target = await service.resolveDirectAttachmentTarget({
+                ...(selector ? { groupId: selector } : {}),
+                ...(defaultGroupId ? { defaultGroupId } : {}),
+                ...(targetMessageId ? { targetMessageId } : {}),
+              });
+              await assertAccess();
+              assertCurrent();
+              return target;
+            }),
+        });
+      },
     }),
   });
   const botReadsAccountHistory = async (sessionId: string | undefined): Promise<boolean> => {

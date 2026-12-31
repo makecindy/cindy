@@ -2740,6 +2740,14 @@ describe('cindy_helper groups progressive tools', () => {
       expect(described.tool?.name).toBe('search_group_messages');
       expect(described.tool?.inputSchema).toMatchObject({ type: 'object' });
 
+      for (const toolName of ['send_group_message', 'reply_group_thread'] as const) {
+        const toolDetail = parsePayload(
+          await client.callTool({ name: 'list_tools', arguments: { name: toolName } }),
+        ) as { ok: boolean; tool?: { name: string; description?: string } };
+        expect(toolDetail.ok).toBe(true);
+        expect(toolDetail.tool?.description).toContain('带附件只能发内部群，每次需要用户确认');
+      }
+
       const call = async (name: string, args: Record<string, unknown>) =>
         parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
       const image = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';

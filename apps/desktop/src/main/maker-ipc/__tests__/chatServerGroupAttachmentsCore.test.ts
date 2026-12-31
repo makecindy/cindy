@@ -230,33 +230,149 @@ describe('chatServerGroupAttachmentsCore', () => {
     expect(prepared.attachments[0]?.category).toBe('image');
   });
 
-  it('builds a trusted confirmation summary and fails closed for disallowed paths', async () => {
+  it('builds a trusted confirmation summary for internal groups and fails closed on external, unmarked, or disallowed inputs without reading files', async () => {
     const file = path.join(workDir, 'deck.pdf');
     await fs.writeFile(file, Buffer.from('%PDF-1.7\ncontent'));
     const blobStore = makeBlobStore();
+    const readFileSpy = vi.spyOn(blobStore, 'readFile');
+    const resolveSafeSpy = vi.spyOn(blobStore, 'resolveSafe');
 
-    const ok = await summarizeDirectGroupAttachments(
+    const okMain = await summarizeDirectGroupAttachments(
       'sess-1',
-      true,
-      { group_id: 'group-uuid', target_message_id: 'msg-1', attachments: ['deck.pdf'] },
-      { blobStore, resolveGroupName: async () => '产品研发群' },
+      false,
+      { group_id: 'group-uuid', attachments: ['deck.pdf'] },
+      {
+        blobStore,
+        resolveGroupTarget: async () => ({ groupId: 'group-uuid', groupName: '产品研发群', isExternal: false }),
+      },
     );
-    expect(ok).toEqual({
+    expect(okMain).toMatchObject({
       ok: true,
       summary: {
         groupName: '产品研发群',
         isExternal: false,
-        threadTitle: 'msg-1',
         files: [{ name: 'deck.pdf', size: 16 }],
         totalBytes: 16,
       },
+      binding: {
+        sessionId: 'sess-1',
+        groupId: 'group-uuid',
+        files: [{ name: 'deck.pdf', size: 16, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }],
+      },
     });
+
+    const okThread = await summarizeDirectGroupAttachments(
+      'sess-1',
+      true,
+      { group_id: 'group-uuid', target_message_id: 'msg-1', attachments: ['deck.pdf'] },
+      {
+        blobStore,
+        resolveGroupTarget: async () => ({
+          groupId: 'group-uuid',
+          groupName: '产品研发群',
+          isExternal: false,
+          threadRootId: 'root-1',
+          threadTitle: 'Q4 财报复核',
+        }),
+      },
+    );
+    expect(okThread).toMatchObject({
+      ok: true,
+      summary: {
+        groupName: '产品研发群',
+        isExternal: false,
+        threadTitle: 'Q4 财报复核',
+        files: [{ name: 'deck.pdf', size: 16 }],
+        totalBytes: 16,
+      },
+      binding: {
+        sessionId: 'sess-1',
+        groupId: 'group-uuid',
+        threadRootId: 'root-1',
+        files: [{ name: 'deck.pdf', size: 16, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }],
+      },
+    });
+
+    let scopeActive = true;
+    const expiredScope = await summarizeDirectGroupAttachments(
+      'sess-1',
+      false,
+      { group_id: 'group-uuid', attachments: ['deck.pdf'] },
+      {
+        blobStore,
+        assertCurrent: () => {
+          if (!scopeActive) throw new Error('OWNER_SCOPE_CHANGED');
+        },
+        resolveGroupTarget: async () => {
+          scopeActive = false;
+          return { groupId: 'group-uuid', groupName: '产品研发群', isExternal: false };
+        },
+      },
+    );
+    expect(expiredScope).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' });
+
+    const externalDenied = await summarizeDirectGroupAttachments(
+      'sess-1',
+      false,
+      { group_id: 'ext-uuid', attachments: ['../outside/secret.txt'] },
+      {
+        blobStore,
+        resolveGroupTarget: async () => ({ groupName: '外部合作群', isExternal: true }),
+      },
+    );
+    expect(externalDenied).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+
+    const unmarkedDenied = await summarizeDirectGroupAttachments(
+      'sess-1',
+      false,
+      { group_id: 'unmarked-uuid', attachments: ['../outside/secret.txt'] },
+      {
+        blobStore,
+        resolveGroupTarget: async () => ({ groupName: '未标记群' }),
+      },
+    );
+    expect(unmarkedDenied).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+
+    const missingResolverDenied = await summarizeDirectGroupAttachments(
+      'sess-1',
+      false,
+      { group_id: 'group-uuid', attachments: ['deck.pdf'] },
+      { blobStore },
+    );
+    expect(missingResolverDenied).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+
+    const missingThreadTitleDenied = await summarizeDirectGroupAttachments(
+      'sess-1',
+      true,
+      { group_id: 'group-uuid', target_message_id: 'msg-1', attachments: ['../outside/secret.txt'] },
+      {
+        blobStore,
+        resolveGroupTarget: async () => ({ groupName: '产品研发群', isExternal: false }),
+      },
+    );
+    expect(missingThreadTitleDenied).toMatchObject({ ok: false, errorCode: 'TARGET_MISMATCH' });
+
+    const readSpyOnExternalBlob = await summarizeDirectGroupAttachments(
+      'sess-1',
+      false,
+      { group_id: 'ext-uuid', attachments: ['cindy-media://blobs/' + 'a'.repeat(64) + '.png'] },
+      {
+        blobStore,
+        resolveGroupTarget: async () => ({ groupName: '外部合作群', isExternal: true }),
+      },
+    );
+    expect(readSpyOnExternalBlob).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+    expect(readFileSpy).not.toHaveBeenCalled();
+    expect(resolveSafeSpy).not.toHaveBeenCalled();
 
     const denied = await summarizeDirectGroupAttachments(
       'sess-1',
       false,
       { group_id: 'group-uuid', attachments: ['../outside/secret.txt'] },
-      { blobStore },
+      {
+        blobStore,
+        resolveGroupTarget: async () => ({ groupName: '产品研发群', isExternal: false }),
+      },
     );
     expect(denied).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
   });

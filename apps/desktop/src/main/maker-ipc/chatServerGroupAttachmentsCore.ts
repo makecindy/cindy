@@ -12,7 +12,7 @@ import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { isPathWithin } from '../cindy-media/taskImageMarkdown.js';
 import { toolResultImageUrls } from '../companion-cloud/replyArtifacts.js';
 import { getCurrentDbClientSnapshot, type getDbClient } from '../localDb/client/current.js';
-import { messages, sessions } from '../localDb/schema.js';
+import { botSessionLinks, messages, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
 import { fileRefusedHere } from './chatServerErrors.js';
 import { CHAT_MEDIA_MAX_BYTES, type ChatUploadAttachment } from './chatServerMediaCore.js';
 import {
@@ -441,43 +441,232 @@ export async function prepareExplicitGroupAttachments(
   };
 }
 
+export interface DirectGroupAttachmentTarget {
+  groupId?: string;
+  groupName: string;
+  isExternal?: boolean;
+  threadRootId?: string;
+  threadTitle?: string;
+}
+
+export interface DirectGroupAttachmentFileBinding {
+  name: string;
+  size: number;
+  sha256: string;
+}
+
+export interface DirectGroupAttachmentBinding {
+  sessionId: string;
+  groupId?: string;
+  threadRootId?: string;
+  files: DirectGroupAttachmentFileBinding[];
+}
+
+export async function resolveDirectAttachmentDefaultGroupId(
+  callerSessionId: string,
+  deps: {
+    db?: () => { drizzle: ReturnType<typeof getDbClient>['drizzle'] } | null | undefined;
+    defaultGroupForSession(sessionId: string): string | undefined;
+    authorizeGroupLane?(
+      sessionId: string,
+      botId: string,
+    ): Promise<{ sourceGroup?: { groupId?: string }; assertCurrent(): void }>;
+    readLiveGroupSource?(sessionId: string): { groupId?: string } | null | undefined;
+  },
+): Promise<string | undefined> {
+  if (!callerSessionId) return undefined;
+  const db = deps.db ? deps.db() : getCurrentDbClientSnapshot()?.client;
+  const checkSessionLink = async (sessionId: string): Promise<string | undefined> => {
+    if (!db) return undefined;
+    const [link] = await db.drizzle
+      .select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
+      .from(botSessionLinks)
+      .where(eq(botSessionLinks.sessionId, sessionId))
+      .limit(1);
+    if (link?.role === 'group') {
+      if (!deps.authorizeGroupLane) {
+        throw new GroupAttachmentError('PERMISSION_DENIED', 'Group lane authorization is unavailable.');
+      }
+      const grant = await deps.authorizeGroupLane(sessionId, link.botId);
+      grant.assertCurrent();
+      return grant.sourceGroup?.groupId;
+    }
+    return undefined;
+  };
+
+  const directLaneGroup = await checkSessionLink(callerSessionId);
+  let defaultGroupId =
+    directLaneGroup ??
+    deps.readLiveGroupSource?.(callerSessionId)?.groupId ??
+    deps.defaultGroupForSession(callerSessionId);
+
+  if (db) {
+    const [workerLead] = await db.drizzle
+      .select({ leadSessionId: orcaTeams.leadSessionId })
+      .from(orcaWorkers)
+      .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+      .where(and(eq(orcaWorkers.sessionId, callerSessionId), eq(orcaTeams.status, 'active')))
+      .limit(1);
+    if (workerLead?.leadSessionId) {
+      const leadLaneGroup = await checkSessionLink(workerLead.leadSessionId);
+      if (!defaultGroupId) {
+        defaultGroupId =
+          leadLaneGroup ??
+          deps.readLiveGroupSource?.(workerLead.leadSessionId)?.groupId ??
+          deps.defaultGroupForSession(workerLead.leadSessionId);
+      }
+    }
+  }
+
+  return defaultGroupId;
+}
+
+export async function verifyPreparedExplicitGroupAttachments(
+  attachments: readonly ChatUploadAttachment[],
+  expectedFiles: readonly DirectGroupAttachmentFileBinding[],
+  assertCurrent?: () => Promise<void> | void,
+): Promise<ChatUploadAttachment[]> {
+  if (attachments.length !== expectedFiles.length) {
+    throw new GroupAttachmentError('FILE_CHANGED', '确认后附件文件列表已变更，请重新发送。');
+  }
+  const verified: ChatUploadAttachment[] = [];
+  for (let index = 0; index < attachments.length; index += 1) {
+    const item = attachments[index]!;
+    const expected = expectedFiles[index]!;
+    if (item.name !== expected.name || item.size !== expected.size) {
+      throw new GroupAttachmentError('FILE_CHANGED', '确认后附件文件内容已变更，请重新发送。');
+    }
+    if (!item.readBytes) {
+      throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '无法读取待发送的群附件。');
+    }
+    await assertCurrent?.();
+    const bytes = await item.readBytes();
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    if (bytes.length !== expected.size || sha256 !== expected.sha256) {
+      throw new GroupAttachmentError('FILE_CHANGED', '确认后附件文件内容已变更，请重新发送。');
+    }
+    await assertCurrent?.();
+    verified.push({
+      ...item,
+      readBytes: async () => {
+        await assertCurrent?.();
+        return bytes;
+      },
+    });
+  }
+  return verified;
+}
+
 export async function summarizeDirectGroupAttachments(
   sessionId: string,
   thread: boolean,
   args: Record<string, unknown>,
   deps: GroupAttachmentResolverDeps & {
-    resolveGroupName?: (sessionId: string, groupSelector?: string) => Promise<string | undefined>;
+    assertCurrent?: () => void | Promise<void>;
+    resolveGroupTarget?: (
+      sessionId: string,
+      groupSelector?: string,
+      targetMessageId?: string,
+    ) => Promise<DirectGroupAttachmentTarget | null | undefined>;
   },
-): Promise<{ ok: true; summary: AttachmentSummary } | { ok: false; errorCode: string; message?: string }> {
+): Promise<
+  | {
+      ok: true;
+      summary: AttachmentSummary;
+      binding: DirectGroupAttachmentBinding;
+      assertCurrent?: () => void | Promise<void>;
+    }
+  | { ok: false; errorCode: string; message?: string }
+> {
   const raw = args.attachments;
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > BOT_GROUP_ATTACHMENTS_MAX
     || raw.some(item => typeof item !== 'string' || !item.trim() || item.length > 4096)) {
     return { ok: false, errorCode: 'INVALID_ATTACHMENT', message: '附件列表格式无效。' };
   }
+  if (args.group_id !== undefined && (typeof args.group_id !== 'string' || !args.group_id.trim())) {
+    return { ok: false, errorCode: 'INVALID_ATTACHMENT', message: '目标群参数无效。' };
+  }
+  const selector = typeof args.group_id === 'string' ? args.group_id.trim() : undefined;
+  if (thread && (typeof args.target_message_id !== 'string' || !args.target_message_id.trim())) {
+    return { ok: false, errorCode: 'TARGET_MISMATCH', message: '缺少有效的话题目标消息编号。' };
+  }
+  const targetMessageId = thread ? (args.target_message_id as string).trim() : undefined;
+  const checkCurrent = async () => {
+    await deps.assertCurrent?.();
+  };
+  try {
+    await checkCurrent();
+  } catch {
+    return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: '当前会话或账号上下文已变更。' };
+  }
+  const target = deps.resolveGroupTarget
+    ? await deps.resolveGroupTarget(sessionId, selector, targetMessageId).catch(() => null)
+    : null;
+  try {
+    await checkCurrent();
+  } catch {
+    return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: '当前会话或账号上下文已变更。' };
+  }
+  if (!target || target.isExternal !== false || !target.groupName.trim()) {
+    return {
+      ok: false,
+      errorCode: 'EXTERNAL_GROUP',
+      message: '带附件的群发送仅支持已明确标记为内部群的群聊。',
+    };
+  }
+  if (thread && (!target.threadTitle || !target.threadTitle.trim())) {
+    return {
+      ok: false,
+      errorCode: 'TARGET_MISMATCH',
+      message: '无法解析目标话题标题，请确认目标消息有效。',
+    };
+  }
   try {
     const prepared = await prepareExplicitGroupAttachments(
-      { sessionId, attachments: raw as string[] },
+      { sessionId, attachments: raw as string[], assertCurrent: checkCurrent },
       deps,
     );
-    const selector = typeof args.group_id === 'string' && args.group_id.trim() ? args.group_id.trim() : undefined;
-    const resolvedName = await deps.resolveGroupName?.(sessionId, selector).catch(() => undefined);
-    const groupName = resolvedName || selector || 'current';
-    const targetMessageId = thread && typeof args.target_message_id === 'string' && args.target_message_id.trim()
-      ? args.target_message_id.trim()
-      : undefined;
+    const boundFiles: DirectGroupAttachmentFileBinding[] = [];
+    for (const item of prepared.attachments) {
+      if (!item.readBytes) {
+        throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '无法读取待发送的群附件。');
+      }
+      await checkCurrent();
+      const bytes = await item.readBytes();
+      boundFiles.push({
+        name: item.name,
+        size: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      });
+    }
+    await checkCurrent();
+    const groupName = target.groupName.trim();
+    const threadTitle = thread ? target.threadTitle!.trim() : undefined;
     return {
       ok: true,
       summary: {
         groupName,
         isExternal: false,
-        ...(targetMessageId ? { threadTitle: targetMessageId } : {}),
-        files: prepared.summary.files,
-        totalBytes: prepared.summary.totalBytes,
+        ...(threadTitle ? { threadTitle } : {}),
+        files: boundFiles.map(({ name, size }) => ({ name, size })),
+        totalBytes: boundFiles.reduce((sum, file) => sum + file.size, 0),
       },
+      binding: {
+        sessionId,
+        ...(target.groupId ? { groupId: target.groupId } : {}),
+        ...(thread && target.threadRootId ? { threadRootId: target.threadRootId } : {}),
+        files: boundFiles,
+      },
+      ...(deps.assertCurrent ? { assertCurrent: deps.assertCurrent } : {}),
     };
   } catch (error) {
     if (error instanceof GroupAttachmentError) {
       return { ok: false, errorCode: error.errorCode, message: error.message };
+    }
+    try {
+      await checkCurrent();
+    } catch {
+      return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: '当前会话或账号上下文已变更。' };
     }
     return { ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE', message: '无法读取待发送的群附件。' };
   }

@@ -21,6 +21,7 @@ import {
   copyTaskActionDeliveryCallbacks,
   preserveLocalTaskActionDeliveryGuard,
   createTaskActionAuthorizer,
+  type DirectGroupAttachmentSummarizer,
   getConfirmationAttachments,
   localTaskActionAuthDigest,
   readPersistedLocalTaskActionAuth,
@@ -350,7 +351,8 @@ afterEach(() => {
   releases.splice(0).forEach((release) => release());
 });
 function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUiLocale?: () => SupportedLocale,
-  sharedTaskGuestsMayDelegate?: () => boolean) {
+  sharedTaskGuestsMayDelegate?: () => boolean,
+  summarizeDirectGroupAttachments?: DirectGroupAttachmentSummarizer) {
   const caller = {
     source: 'bot',
     role: kind === 'group' ? 'group' : 'canonical',
@@ -413,6 +415,7 @@ function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUi
   const getSession = vi.fn((): typeof runtime | undefined => runtime);
   const authorize = createDesktopTaskActionAuthorizer({
     input: () => ({ ...activeInput }), confirm, getSession, getUiLocale, sharedTaskGuestsMayDelegate,
+    ...(summarizeDirectGroupAttachments ? { summarizeDirectGroupAttachments } : {}),
   });
   return { authorize, confirm, activeInput, caller, rows, runtime, getSession };
 }
@@ -657,8 +660,8 @@ describe('self rewind admission across its own Stop', () => {
   });
 });
 
-function scheduledFixture() {
-  const h = desktopFixture('automatic');
+function scheduledFixture(summarizeDirectGroupAttachments?: DirectGroupAttachmentSummarizer) {
+  const h = desktopFixture('automatic', undefined, undefined, summarizeDirectGroupAttachments);
   h.caller.botId = null;
   h.caller.source = 'scheduler';
   const origin: SendOrigin = { kind: 'scheduler', runId: 'run-1' };
@@ -2266,9 +2269,17 @@ describe('group attachment confirmation', () => {
   });
 
   describe.each(['send_group_message', 'reply_group_thread'])('direct attachments %s', tool => {
-    it('requires confirmation with a trusted summary in delegated turns and fails closed on invalid attachments', async () => {
-      const confirm = vi.fn<(sessionId: string, tool: string, args: unknown) => Promise<boolean>>(async () => true);
-      const summarizeDirectGroupAttachments = vi.fn(async (_sessionId: string, thread: boolean, args: Record<string, unknown>) => {
+    const baseArgs = {
+      group_id: 'group-1',
+      ...(tool === 'reply_group_thread' ? { target_message_id: 'msg-1' } : {}),
+      text: '附上图表',
+    };
+    const makeSummarizer = (onSummarize?: () => void): DirectGroupAttachmentSummarizer =>
+      vi.fn(async (_sessionId: string, thread: boolean, args: Record<string, unknown>) => {
+        onSummarize?.();
+        if (args.group_id === 'outside') {
+          return { ok: false as const, errorCode: 'EXTERNAL_GROUP', message: 'external group' };
+        }
         if ((args.attachments as string[])[0] === '../secret.txt') {
           return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'outside workdir' };
         }
@@ -2277,50 +2288,176 @@ describe('group attachment confirmation', () => {
           summary: {
             groupName: '产品研发群',
             isExternal: false,
-            ...(thread ? { threadTitle: String(args.target_message_id ?? '') } : {}),
+            ...(thread ? { threadTitle: '发版复盘' } : {}),
             files: [{ name: 'chart.png', size: 512 }],
             totalBytes: 512,
           },
         };
       });
+
+    it('requires confirmation without a task scope, blocks on denial or summary failure, and fails closed without a summarizer', async () => {
+      const confirm = vi.fn<(sessionId: string, tool: string, args: unknown) => Promise<boolean>>(async () => true);
+      const summarizeDirectGroupAttachments = makeSummarizer();
+      const authorize = createTaskActionAuthorizer({
+        capture: async () => null,
+        confirm,
+        summarizeDirectGroupAttachments,
+      });
+      const effect = vi.fn(async () => 'sent');
+
+      expect(await withToolCallAuthority(authorize, { ...call(tool), args: baseArgs }, effect)).toBe('sent');
+      expect(confirm).not.toHaveBeenCalled();
+      expect(effect).toHaveBeenCalledTimes(1);
+
+      expect(await withToolCallAuthority(authorize, {
+        ...call(tool),
+        args: { ...baseArgs, group_id: 'outside', attachments: ['chart.png'] },
+      }, effect)).toMatchObject({ isError: true });
+      expect(await authorize({
+        ...call(tool),
+        args: { ...baseArgs, group_id: 'outside', attachments: ['chart.png'] },
+      })).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+      expect(confirm).not.toHaveBeenCalled();
+      expect(effect).toHaveBeenCalledTimes(1);
+
+      confirm.mockResolvedValueOnce(false);
+      expect(await withToolCallAuthority(authorize, {
+        ...call(tool),
+        args: { ...baseArgs, attachments: ['chart.png'] },
+      }, effect)).toMatchObject({ isError: true });
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(effect).toHaveBeenCalledTimes(1);
+
+      expect(await withToolCallAuthority(authorize, {
+        ...call(tool),
+        args: { ...baseArgs, attachments: ['chart.png'] },
+      }, effect)).toBe('sent');
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(effect).toHaveBeenCalledTimes(2);
+      expect(getConfirmationAttachments(confirm.mock.calls[1]![2])).toEqual({
+        groupName: '产品研发群',
+        isExternal: false,
+        ...(tool === 'reply_group_thread' ? { threadTitle: '发版复盘' } : {}),
+        files: [{ name: 'chart.png', size: 512 }],
+        totalBytes: 512,
+      });
+
+      const noSummarizerConfirm = vi.fn(async () => true);
+      const failClosedAuthorize = createTaskActionAuthorizer({
+        capture: async () => null,
+        confirm: noSummarizerConfirm,
+      });
+      expect(await failClosedAuthorize({
+        ...call(tool),
+        args: { ...baseArgs, attachments: ['chart.png'] },
+      })).toMatchObject({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+      expect(noSummarizerConfirm).not.toHaveBeenCalled();
+
+      let accountStillCurrent = true;
+      const accountSwitchConfirm = vi.fn(async () => {
+        accountStillCurrent = false;
+        return true;
+      });
+      const accountSwitchAuthorize = createTaskActionAuthorizer({
+        capture: async () => null,
+        confirm: accountSwitchConfirm,
+        summarizeDirectGroupAttachments: async () => ({
+          ok: true as const,
+          summary: {
+            groupName: '产品研发群',
+            isExternal: false,
+            ...(tool === 'reply_group_thread' ? { threadTitle: '发版复盘' } : {}),
+            files: [{ name: 'chart.png', size: 512 }],
+            totalBytes: 512,
+          },
+          assertCurrent: () => {
+            if (!accountStillCurrent) throw new Error('OWNER_SCOPE_CHANGED');
+          },
+        }),
+      });
+      expect(await accountSwitchAuthorize({
+        ...call(tool),
+        args: { ...baseArgs, attachments: ['chart.png'] },
+      })).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' });
+      expect(accountSwitchConfirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('requires confirmation with a trusted summary in delegated turns and fails closed on invalid attachments', async () => {
+      const confirm = vi.fn<(sessionId: string, tool: string, args: unknown) => Promise<boolean>>(async () => true);
+      const summarizeDirectGroupAttachments = makeSummarizer();
       const authorize = createTaskActionAuthorizer({
         capture: async () => ({ key: 'task', delegated: true, ownerInput: false, assertCurrent: async () => {} }),
         confirm,
         summarizeDirectGroupAttachments,
       });
-      const baseArgs = {
-        group_id: 'group-1',
-        ...(tool === 'reply_group_thread' ? { target_message_id: 'msg-1' } : {}),
-        text: '附上图表',
-      };
+      const effect = vi.fn(async () => 'sent');
+
       expect(await authorize({ ...call(tool), args: { ...baseArgs, attachments: ['../secret.txt'] } })).toMatchObject({
         ok: false,
         errorCode: 'PERMISSION_DENIED',
       });
+      expect(await authorize({ ...call(tool), args: { ...baseArgs, group_id: 'outside', attachments: ['chart.png'] } })).toMatchObject({
+        ok: false,
+        errorCode: 'EXTERNAL_GROUP',
+      });
       expect(confirm).not.toHaveBeenCalled();
 
-      expect(await authorize({ ...call(tool), args: { ...baseArgs, attachments: ['chart.png'] } })).toMatchObject({ ok: true });
-      expect(confirm).toHaveBeenCalledTimes(1);
-      expect(getConfirmationAttachments(confirm.mock.calls[0]![2])).toMatchObject({
+      confirm.mockResolvedValueOnce(false);
+      expect(await withToolCallAuthority(authorize, { ...call(tool), args: { ...baseArgs, attachments: ['chart.png'] } }, effect))
+        .toMatchObject({ isError: true });
+      expect(effect).not.toHaveBeenCalled();
+
+      expect(await withToolCallAuthority(authorize, { ...call(tool), args: { ...baseArgs, attachments: ['chart.png'] } }, effect))
+        .toBe('sent');
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(effect).toHaveBeenCalledTimes(1);
+      expect(getConfirmationAttachments(confirm.mock.calls[1]![2])).toMatchObject({
         groupName: '产品研发群',
+        isExternal: false,
+        ...(tool === 'reply_group_thread' ? { threadTitle: '发版复盘' } : {}),
         files: [{ name: 'chart.png', size: 512 }],
         totalBytes: 512,
       });
     });
 
-    it('requires confirmation for scheduled direct attachments even when auto-review allows', async () => {
-      const h = scheduledFixture();
+    it('requires confirmation for scheduled direct attachments even when auto-review allows and rejects external groups before prompting', async () => {
+      const h = scheduledFixture(makeSummarizer());
       h.runtime.reviewHostPermissionAction.mockResolvedValue({ verdict: 'allow' });
+      const effect = vi.fn(async () => 'sent');
+
+      expect(await h.authorize({
+        ...call(tool),
+        args: { ...baseArgs, group_id: 'outside', attachments: ['chart.png'] },
+      })).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+      expect(h.confirm).not.toHaveBeenCalled();
+
       const request = {
         ...call(tool),
-        args: {
-          group_id: 'group-1',
-          ...(tool === 'reply_group_thread' ? { target_message_id: 'msg-1' } : {}),
-          attachments: ['chart.png'],
-        },
+        args: { ...baseArgs, attachments: ['chart.png'] },
       };
-      expect(await withToolCallAuthority(h.authorize, request, async () => 'sent')).toBe('sent');
-      expect(h.confirm).toHaveBeenCalledTimes(1);
+      h.confirm.mockResolvedValueOnce(false);
+      expect(await withToolCallAuthority(h.authorize, request, effect)).toMatchObject({ isError: true });
+      expect(effect).not.toHaveBeenCalled();
+
+      expect(await withToolCallAuthority(h.authorize, request, effect)).toBe('sent');
+      expect(h.confirm).toHaveBeenCalledTimes(2);
+      expect(effect).toHaveBeenCalledTimes(1);
+      const confirmedArgs = h.confirm.mock.calls[1] as unknown[];
+      expect(getConfirmationAttachments(confirmedArgs[2])).toMatchObject({
+        groupName: '产品研发群',
+        isExternal: false,
+        ...(tool === 'reply_group_thread' ? { threadTitle: '发版复盘' } : {}),
+      });
+
+      const expiring = scheduledFixture(makeSummarizer(() => {
+        expiring.runtime.getCurrentTurnOrigin = () => null;
+      }));
+      expiring.runtime.reviewHostPermissionAction.mockResolvedValue({ verdict: 'allow' });
+      expect(await expiring.authorize(request)).toMatchObject({
+        ok: false,
+        errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+      });
+      expect(expiring.confirm).not.toHaveBeenCalled();
     });
   });
 });

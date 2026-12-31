@@ -34,7 +34,7 @@ const MSG_MAIN_BOT = '30000000-0000-4000-8000-000000000002';
 const MSG_THREAD_REPLY_1 = '30000000-0000-4000-8000-000000000003';
 const MSG_SHARED = '30000000-0000-4000-8000-000000000098';
 
-function makeRoom(id: string, name: string, topic = ''): Room {
+function makeRoom(id: string, name: string, topic = '', external?: boolean): Room {
   return {
     id,
     kind: 'group',
@@ -52,6 +52,7 @@ function makeRoom(id: string, name: string, topic = ''): Room {
     archived: false,
     dissolved_at: null,
     public_address: id === ROOM_ALPHA ? 'alpha-team' : null,
+    ...(external !== undefined ? { external } : {}),
   };
 }
 
@@ -241,11 +242,12 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       onPostMessage?: (roomId: string, payload: Record<string, unknown>) => { id: string; seq: string } | void;
       uploadMedia?: ChatServerAgentToolsPorts['uploadMedia'];
       attachments?: ChatServerAgentToolsPorts['attachments'];
+      alphaExternal?: boolean;
     } = {},
   ) {
     let supportsMessageSearch = opts.supportsMessageSearch ?? true;
     const rooms = [
-      makeRoom(ROOM_ALPHA, 'Cindy 研发讨论', '桌面与云端同步'),
+      makeRoom(ROOM_ALPHA, 'Cindy 研发讨论', '桌面与云端同步', opts.alphaExternal),
       makeRoom(ROOM_BETA, '设计评审群', '视觉走查'),
       ...(opts.extraRooms ?? []),
     ];
@@ -1825,6 +1827,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       );
       let failOnce = false;
       const h = createHarness({
+        alphaExternal: false,
         uploadMedia,
         attachments: { blobStore, prepareReplyImages },
         onPostMessage: () => {
@@ -1909,6 +1912,110 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         idempotencyKey: 'idem-thread-att-1',
       });
       expect(conflicted).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects direct attachments to external or unmarked groups with zero uploads while leaving plain sends unchanged and resolving real targets', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-agent-group-ext-att-'));
+    const workDir = path.join(tmpDir, 'work');
+    await fs.mkdir(workDir, { recursive: true });
+    try {
+      await fs.writeFile(path.join(workDir, 'spec.pdf'), Buffer.from('%PDF-1.7\nspec'));
+      const sqlQuote = (v: string) => `'${v.replaceAll("'", "''")}'`;
+      await db.exec(
+        `UPDATE sessions SET working_dir = ${sqlQuote(workDir)}, status = 'active', remote_host_id = NULL, cleared_at = NULL WHERE id = 'bot-private'`,
+      );
+      const blobStore = {
+        parseBlobUrl: () => null,
+        resolveSafe: () => { throw new Error('unused'); },
+        readFile: async () => { throw new Error('unused'); },
+      };
+      const prepareReplyImages = createChatReplyImagePreparer({
+        blobStore,
+        db: () => db,
+        materializeTaskImageTextResult: async (_sid, text) => ({ text, replacements: new Map(), failures: [] }),
+      });
+
+      for (const externalFlag of [true, undefined] as const) {
+        const uploadMedia = vi.fn<NonNullable<ChatServerAgentToolsPorts['uploadMedia']>>(async () => []);
+        const h = createHarness({
+          alphaExternal: externalFlag,
+          uploadMedia,
+          attachments: { blobStore, prepareReplyImages },
+        });
+
+        for (const asTeammate of [false, true]) {
+          expect(await h.callbacks.sendMessage({
+            callerSessionId: 'bot-private',
+            groupId: ROOM_ALPHA,
+            text: '附文件',
+            attachments: ['spec.pdf'],
+            asTeammate,
+          })).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+
+          expect(await h.callbacks.replyThread({
+            callerSessionId: 'bot-private',
+            groupId: ROOM_ALPHA,
+            targetMessageId: MSG_MAIN_USER,
+            text: '话题附文件',
+            attachments: ['spec.pdf'],
+            asTeammate,
+          })).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+        }
+        expect(uploadMedia).not.toHaveBeenCalled();
+        expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages'))).toHaveLength(0);
+
+        const plainMain = await h.callbacks.sendMessage({
+          callerSessionId: 'bot-private',
+          groupId: ROOM_ALPHA,
+          text: '纯文字主群消息',
+        });
+        expect(plainMain).toMatchObject({ ok: true, group_id: ROOM_ALPHA, author_actor_id: SELF_ID });
+
+        const plainThread = await h.callbacks.replyThread({
+          callerSessionId: 'bot-private',
+          groupId: ROOM_ALPHA,
+          targetMessageId: MSG_MAIN_USER,
+          text: '纯文字话题回复',
+        });
+        expect(plainThread).toMatchObject({ ok: true, group_id: ROOM_ALPHA, thread_root_id: MSG_MAIN_USER });
+        expect(uploadMedia).not.toHaveBeenCalled();
+
+        const target = await h.service.resolveDirectAttachmentTarget!({ groupId: ROOM_ALPHA });
+        expect(target).toEqual({
+          groupId: ROOM_ALPHA,
+          groupName: 'Cindy 研发讨论',
+          ...(externalFlag === true ? { isExternal: true } : {}),
+        });
+      }
+
+      const internal = createHarness({ alphaExternal: false });
+      expect(await internal.service.resolveDirectAttachmentTarget!({ groupId: ROOM_ALPHA })).toEqual({
+        groupId: ROOM_ALPHA,
+        groupName: 'Cindy 研发讨论',
+        isExternal: false,
+      });
+      expect(await internal.service.resolveDirectAttachmentTarget!({
+        groupId: 'current',
+        defaultGroupId: ROOM_ALPHA,
+        targetMessageId: MSG_THREAD_REPLY_1,
+      })).toEqual({
+        groupId: ROOM_ALPHA,
+        groupName: 'Cindy 研发讨论',
+        isExternal: false,
+        threadRootId: MSG_MAIN_USER,
+        threadTitle: '今天下午发版计划确认了吗？',
+      });
+      expect(await internal.service.resolveDirectAttachmentTarget!({
+        groupId: ROOM_ALPHA,
+        targetMessageId: 'not-a-uuid',
+      })).toEqual({
+        groupId: ROOM_ALPHA,
+        groupName: 'Cindy 研发讨论',
+        isExternal: false,
+      });
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

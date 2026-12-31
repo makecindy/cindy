@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
+import { botGroupMessageHeadline } from '@cindy/maker-shared/botGroupChat';
 import { botGroupMentionAudience, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
@@ -27,9 +28,12 @@ import {
   GroupAttachmentError,
   prepareExplicitGroupAttachments,
   prepareScheduledGroupReply,
+  verifyPreparedExplicitGroupAttachments,
+  type DirectGroupAttachmentFileBinding,
   type GroupAttachmentResolverDeps,
   type ScheduledGroupTurnContext,
 } from './chatServerGroupAttachmentsCore.js';
+import { getConfirmedDirectAttachmentBinding } from './taskActionAuthorization.js';
 import type { createChatMediaCore } from './chatServerMediaCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
 import {
@@ -211,6 +215,11 @@ export interface GroupChatAgentService {
   searchMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['searchMessages']>[0]>): Promise<GroupToolOutcome>;
   readMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['readMessages']>[0]>): Promise<GroupToolOutcome>;
   listThreads(input: StripCaller<Parameters<GroupChatToolCallbacks['listThreads']>[0]>): Promise<GroupToolOutcome>;
+  resolveDirectAttachmentTarget?(input: {
+    groupId?: string;
+    defaultGroupId?: string;
+    targetMessageId?: string;
+  }): Promise<{ groupId?: string; groupName: string; isExternal?: boolean; threadRootId?: string; threadTitle?: string } | null>;
   sendMessage(input: WriteInput<Parameters<GroupChatToolCallbacks['sendMessage']>[0]>): Promise<GroupToolOutcome>;
   replyThread(input: WriteInput<Parameters<GroupChatToolCallbacks['replyThread']>[0]>): Promise<GroupToolOutcome>;
   setReaction(input: WriteInput<Parameters<GroupChatToolCallbacks['setReaction']>[0]>): Promise<GroupToolOutcome>;
@@ -452,6 +461,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     callerSessionId: string | undefined,
     rawAttachments: readonly string[] | undefined,
     guard: GroupMessageWriteGuard,
+    expectedFiles?: readonly DirectGroupAttachmentFileBinding[],
   ): Promise<ChatContentBlock[]> {
     if (!rawAttachments?.length) return [];
     const parsed = explicitAttachmentListParam.parse(rawAttachments);
@@ -470,11 +480,14 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       { sessionId: callerSessionId, attachments: parsed, assertCurrent },
       ports.attachments,
     );
+    const verifiedAttachments = expectedFiles
+      ? await verifyPreparedExplicitGroupAttachments(prepared.attachments, expectedFiles, assertCurrent)
+      : prepared.attachments;
     await assertCurrent();
     return ports.uploadMedia(
       roomId,
       `agent-tool:${operationId}`,
-      prepared.attachments,
+      verifiedAttachments,
       authorActorId,
       assertCurrent,
     );
@@ -484,6 +497,15 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     ports.projection.attachmentName
       ? ports.projection.attachmentName(block)
       : chatAttachmentName(block, () => '文件');
+
+  const resolveThreadTitle = (root: Message): string => {
+    const headline = botGroupMessageHeadline({ title: root.title, content: bodyText(root) }).trim();
+    if (headline) return headline.slice(0, 120);
+    const preview = threadPreviewText(root).trim();
+    if (preview) return preview.slice(0, 120);
+    const files = threadPreviewAttachments(root, attachmentLabel).map(file => file.name).join(', ').trim();
+    return (files || root.id).slice(0, 120);
+  };
 
   const readSingleMessage = async (roomId: string, messageId: string): Promise<Message | null> => {
     if (ports.readMessage) return (await ports.readMessage(roomId, messageId)) ?? null;
@@ -1458,6 +1480,49 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         };
       }),
 
+    resolveDirectAttachmentTarget: async input => {
+      try {
+        await ports.ensureReady();
+        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
+        const s = await ports.recentSnapshot(roomId);
+        if (!isGroupRoom(s.room) || s.room.archived || s.room.dissolved_at) return null;
+        if (s.room.external !== false) {
+          return {
+            groupId: roomId,
+            groupName: s.room.name,
+            ...(typeof s.room.external === 'boolean' ? { isExternal: s.room.external } : {}),
+          };
+        }
+        let threadRootId: string | undefined;
+        let threadTitle: string | undefined;
+        if (input.targetMessageId) {
+          const parsedTargetId = chatId.safeParse(input.targetMessageId);
+          if (!parsedTargetId.success) {
+            return { groupId: roomId, groupName: s.room.name, isExternal: false };
+          }
+          const target = await readSingleMessage(roomId, parsedTargetId.data);
+          if (!target || target.deleted || target.origin === 'system') {
+            return { groupId: roomId, groupName: s.room.name, isExternal: false };
+          }
+          const rootId = target.threadRootId ?? target.id;
+          const root = target.threadRootId !== null ? await readSingleMessage(roomId, rootId) : target;
+          if (!root || root.deleted) {
+            return { groupId: roomId, groupName: s.room.name, isExternal: false };
+          }
+          threadRootId = rootId;
+          threadTitle = resolveThreadTitle(root);
+        }
+        return {
+          groupId: roomId,
+          groupName: s.room.name,
+          isExternal: false,
+          ...(threadRootId && threadTitle ? { threadRootId, threadTitle } : {}),
+        };
+      } catch {
+        return null;
+      }
+    },
+
     sendMessage: input =>
       runSafe(async () => {
         await ports.ensureReady();
@@ -1485,6 +1550,13 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         }
         const hasAttachments = Boolean(input.attachments?.length);
         const text = z.string().trim().min(input.pluginId || hasAttachments ? 0 : 1).max(8000).parse(input.text);
+        const confirmedDirectBinding = hasAttachments ? getConfirmedDirectAttachmentBinding() : undefined;
+        if (hasAttachments && s.room.external !== false) {
+          throw new AgentGroupToolError('EXTERNAL_GROUP', '带附件的群发送仅支持已明确标记为内部群的群聊。');
+        }
+        if (confirmedDirectBinding?.groupId && confirmedDirectBinding.groupId !== roomId) {
+          throw new AgentGroupToolError('TARGET_MISMATCH', '目标群在确认后已变化，请重新发送。');
+        }
         const quotedId = input.quoteMessageId ? chatId.parse(input.quoteMessageId) : null;
         const operationId = input.idempotencyKey ?? randomUUID();
         const authorActorId = postActorId ?? ports.selfId();
@@ -1533,6 +1605,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             input.callerSessionId,
             input.attachments,
             guard,
+            confirmedDirectBinding?.files,
           );
           postBody = {
             operationId,
@@ -1615,6 +1688,13 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const authorActorId = postActorId ?? ports.selfId();
         const hasAttachments = Boolean(input.attachments?.length);
         const text = z.string().trim().min(input.pluginId || hasAttachments ? 0 : 1).max(8000).parse(input.text);
+        const confirmedDirectBinding = hasAttachments ? getConfirmedDirectAttachmentBinding() : undefined;
+        if (hasAttachments && s.room.external !== false) {
+          throw new AgentGroupToolError('EXTERNAL_GROUP', '带附件的群发送仅支持已明确标记为内部群的群聊。');
+        }
+        if (confirmedDirectBinding?.groupId && confirmedDirectBinding.groupId !== roomId) {
+          throw new AgentGroupToolError('TARGET_MISMATCH', '目标群在确认后已变化，请重新发送。');
+        }
         const targetId = chatId.parse(input.targetMessageId);
         const target = await readSingleMessage(roomId, targetId);
         if (!target || target.deleted || target.origin === 'system') {
@@ -1624,6 +1704,9 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           );
         }
         const rootId = target.threadRootId ?? target.id;
+        if (confirmedDirectBinding?.threadRootId && confirmedDirectBinding.threadRootId !== rootId) {
+          throw new AgentGroupToolError('TARGET_MISMATCH', '目标话题在确认后已变化，请重新发送。');
+        }
         const createdNewThread = target.threadRootId === null && (target.replyCount ?? 0) === 0
           && ports.projection.shownMessages(
             s.messages.filter(message => message.threadRootId === rootId && !message.deleted && message.origin !== 'system'),
@@ -1674,6 +1757,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             input.callerSessionId,
             input.attachments,
             guard,
+            confirmedDirectBinding?.files,
           );
           body = {
             operationId,
