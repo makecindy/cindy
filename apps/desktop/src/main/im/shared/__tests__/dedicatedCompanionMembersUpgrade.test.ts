@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   root: '',
   failQueries: false,
   online: true,
+  afterBuddiesRead: null as (() => void) | null,
   client: null as { drizzle: unknown } | null,
   answered: [] as string[],
   feishuHandlers: {} as Record<string, (data: unknown) => Promise<unknown>>,
@@ -74,7 +75,7 @@ import { runInScope } from '../../../../../../../packages/lizi-im/src/feishu/mod
 import { IM_CHAT_COMPANION_MEMBER_GATE_INTRODUCED_AT as GATE_AT } from '../../../../shared/imChatSettings';
 import type { BotImConnectionRecord } from '../../../../shared/botImConnection';
 import { createDrizzleProxy } from '../../../localDb/client/drizzleProxy';
-import { botSessionLinks, messages, sessions } from '../../../localDb/schema';
+import { botProfiles, botSessionLinks, messages, sessions } from '../../../localDb/schema';
 import * as control from '../../../maker-ipc/register';
 import { activateImAccountBoundary } from '../../accountBoundary';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
@@ -126,11 +127,16 @@ function saveConnection(channel: Channel, createdAt: number, extra: Partial<BotI
   }));
 }
 
+async function addBuddy(id: string): Promise<void> {
+  await drizzle.insert(botProfiles).values({ id, displayName: id, createdAt: BEFORE, updatedAt: BEFORE }).onConflictDoNothing();
+}
+
 async function usedGroup(channel: Channel, name: string, at: number, options: {
   buddy?: string; archived?: boolean; memberSpokeAt?: number;
 } = {}): Promise<void> {
   nextId += 1;
   const id = `task-${nextId}`;
+  await addBuddy(options.buddy ?? BUDDY);
   await drizzle.insert(sessions).values({
     id, title: '项目群', source: 'bot', status: options.archived ? 'archived' : 'active', createdAt: at, updatedAt: at,
   } as typeof sessions.$inferInsert);
@@ -238,9 +244,10 @@ beforeEach(() => {
   h.answered = [];
   h.failQueries = false;
   h.online = true;
+  h.afterBuddiesRead = null;
   closers = [];
   sqlite = new Database(':memory:');
-  sqlite.exec([sessions, botSessionLinks, messages].map(tableSql).join(';'));
+  sqlite.exec([botProfiles, sessions, botSessionLinks, messages].map(tableSql).join(';'));
   const transport = {
     send: async (op: string, args?: unknown) => {
       if (h.failQueries) throw new Error('database unavailable');
@@ -248,7 +255,11 @@ beforeEach(() => {
       const stmt = sqlite.prepare(sql);
       if (op === 'query') return stmt.all(...(params as never[]));
       if (op === 'queryOne') return stmt.get(...(params as never[]));
-      if (op === 'rawAll') return stmt.raw().all(...(params as never[]));
+      if (op === 'rawAll') {
+        const rows = stmt.raw().all(...(params as never[]));
+        if (sql.includes('from "bot_profiles"')) h.afterBuddiesRead?.();
+        return rows;
+      }
       if (op === 'rawGet') return stmt.raw().get(...(params as never[]));
       return stmt.run(...(params as never[]));
     },
@@ -373,10 +384,17 @@ describe('an iMessage group handed to another buddy', () => {
   const OTHER = 'buddy-2';
   const group = chat('imessage', 'old');
 
-  async function handOver(from: string[]): Promise<void> {
+  const routeTo = (botId: string, revision: string): void =>
     saveConnection('imessage', BEFORE, { iMessageGroupRoutes: { [group]: {
-      botId: OTHER, revision: '0000000000d1', authorization: 'a'.repeat(64), replyMode: 'mention',
+      botId, revision, authorization: 'a'.repeat(64), replyMode: 'mention',
     } } });
+  const setMembers = (members: boolean) =>
+    saveImChatSettings('imessage', group, { members }, null, undefined, CONNECTION);
+  const store = (buddy: string, members: boolean, botId = BOTS.imessage) =>
+    writeImChatSettings('imessage', imCompanionSettingsKey(botId, buddy), group, { members }, null);
+
+  async function handOver(from: string[]): Promise<void> {
+    routeTo(OTHER, '0000000000d1');
     for (const buddy of [...from, OTHER]) await usedGroup('imessage', 'old', BEFORE, { buddy });
     const transport = { kind: 'imessage', im: fakeIm('imessage') } as unknown as BotImTransportInstance;
     closers.push(registerBotImChatSourceResolver((channel, id) => buildBotImConnectionChatSource({
@@ -399,6 +417,17 @@ describe('an iMessage group handed to another buddy', () => {
     expect(stored('imessage', 'old', OTHER)?.members).not.toBe(true);
   });
 
+  it('stays closed when members were turned off offline after the current buddy was already recorded', async () => {
+    await handOver([BUDDY]);
+    await listImChatSettingsForUi('imessage', { connectionId: CONNECTION });
+    expect(stored('imessage', 'old', OTHER)?.members).toBe(true);
+    h.online = false;
+    await saveImChatSettings('imessage', group, { members: false }, null, undefined, CONNECTION);
+    h.online = true;
+    await say('imessage', 'old', 'member');
+    expect(h.answered).toEqual([]);
+  });
+
   it('stays closed when an earlier buddy in between had members turned off', async () => {
     await handOver([BUDDY, 'buddy-3']);
     writeImChatSettings('imessage', imCompanionSettingsKey(BOTS.imessage, 'buddy-3'), group, { members: false }, null);
@@ -414,5 +443,94 @@ describe('an iMessage group handed to another buddy', () => {
     await say('imessage', 'old', 'member');
     expect(h.answered).toEqual(['member']);
     expect(stored('imessage', 'old', OTHER)).toMatchObject({ members: true });
+  });
+
+  it('stays closed when the group later returns to an earlier buddy or its buddy is deleted', async () => {
+    await handOver([BUDDY]);
+    await addBuddy('buddy-3');
+    store('buddy-3', true);
+    await listImChatSettingsForUi('imessage', { connectionId: CONNECTION });
+    await setMembers(false);
+
+    routeTo('buddy-3', '0000000000d2');
+    await say('imessage', 'old', 'member after another handover');
+    sqlite.prepare('delete from bot_profiles where id <> ?').run(BUDDY);
+    saveConnection('imessage', BEFORE);
+    await say('imessage', 'old', 'member after the buddy was deleted');
+    expect(h.answered).toEqual([]);
+  });
+
+  it('stays closed for the main buddy that was never recorded once the buddy that closed it is deleted', async () => {
+    await handOver([BUDDY]);
+    await setMembers(false);
+    sqlite.prepare('delete from bot_profiles where id = ?').run(OTHER);
+    sqlite.prepare('delete from bot_session_links where bot_id = ?').run(OTHER);
+    saveConnection('imessage', BEFORE);
+    await say('imessage', 'old', 'member');
+    expect(h.answered).toEqual([]);
+  });
+
+  it('opens again only for the buddy the user opened it under', async () => {
+    await handOver([BUDDY]);
+    await listImChatSettingsForUi('imessage', { connectionId: CONNECTION });
+    h.online = false;
+    await setMembers(false);
+    await setMembers(true);
+    h.online = true;
+    await say('imessage', 'old', 'opened while offline');
+    expect(h.answered).toEqual([]);
+    await setMembers(false);
+    await setMembers(true);
+    await say('imessage', 'old', 'opened while connected');
+    expect(h.answered).toEqual(['opened while connected']);
+    expect(stored('imessage', 'old')?.members).toBe(false);
+  });
+
+  it('does not open under an earlier buddy after being closed and opened again under the main buddy', async () => {
+    await handOver([BUDDY]);
+    saveConnection('imessage', BEFORE);
+    await setMembers(false);
+    await setMembers(true);
+    await say('imessage', 'old', 'main buddy');
+    routeTo(OTHER, '0000000000d2');
+    await say('imessage', 'old', 'earlier buddy');
+    expect(h.answered).toEqual(['main buddy']);
+  });
+
+  it('leaves the same group on another connection unchanged', async () => {
+    await handOver([BUDDY]);
+    store(BUDDY, true, 'imsg_other');
+    store(OTHER, true, 'imsg_other');
+    await setMembers(false);
+    for (const buddy of [BUDDY, OTHER]) {
+      expect(readImChatSettings('imessage', imCompanionSettingsKey('imsg_other', buddy), group)?.members).toBe(true);
+    }
+  });
+
+  it('asks to retry instead of missing a buddy that took the group while it was being closed', async () => {
+    await handOver([BUDDY]);
+    h.afterBuddiesRead = () => {
+      h.afterBuddiesRead = null;
+      sqlite.prepare("insert into bot_profiles (id, display_name, created_at, updated_at) values ('buddy-3', 'buddy-3', 1, 1)").run();
+      store('buddy-3', true);
+      routeTo(OTHER, '0000000000d3');
+    };
+    await expect(setMembers(false)).rejects.toThrow('not configured');
+    await setMembers(false);
+    for (const buddy of [BUDDY, OTHER, 'buddy-3']) expect(stored('imessage', 'old', buddy)?.members).toBe(false);
+  });
+
+  it('records the closed group for the main buddy even when its saved groups are full', async () => {
+    await handOver([]);
+    store(BUDDY, true);
+    const file = imChatSettingsFile('imessage');
+    const document = JSON.parse(fs.readFileSync(file, 'utf8'));
+    document.bots[imCompanionSettingsKey(BOTS.imessage, BUDDY)] = { groups: Object.fromEntries(
+      Array.from({ length: 500 }, (_, index) => [chat('imessage', `full-${index}`), { members: true }])) };
+    fs.writeFileSync(file, JSON.stringify(document));
+    storeTesting.resetCache();
+    await setMembers(false);
+    expect(stored('imessage', 'old')?.members).toBe(false);
+    expect(stored('imessage', 'full-499')?.members).toBe(true);
   });
 });

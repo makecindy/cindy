@@ -14,8 +14,8 @@ import { listBotImConnections, readBotImConnection } from './botImConnectionStor
 import { imChatIdOfLane } from './chatLanes.js';
 import { readPersonalChannelChoice } from './personalChannelStore.js';
 import {
+  allCompanionIds,
   companionImChatsOpenToMembersBeforeGate,
-  companionsUsedWithImBot,
   imChatSource,
   locallyUsedImChats,
   type ImChatEntry,
@@ -67,22 +67,19 @@ function dedicatedConnection(channel: ImChatSettingsChannel, botId: string, comp
       || Object.values(record.iMessageGroupRoutes ?? {}).some((route) => route.botId === companionId)));
 }
 
-async function findLegacyCompanionChats(
+function withoutChatsTurnedOff(
   channel: ImChatSettingsChannel,
   botId: string,
-  companionId: string,
   connection: BotImConnectionRecord,
-): Promise<ImChatEntry[]> {
-  const [chats, usedBy] = await Promise.all([
-    companionImChatsOpenToMembersBeforeGate(channel, botId, companionId, connection.createdAt),
-    companionsUsedWithImBot(channel, botId),
-  ]);
+  companionIds: readonly string[],
+  chats: readonly ImChatEntry[],
+): ImChatEntry[] {
   const current = readBotImConnection(connection.id) ?? connection;
   const companions = new Set([
     connection.botId,
     current.botId,
     ...Object.values(current.iMessageGroupRoutes ?? {}).map((route) => route.botId),
-    ...usedBy,
+    ...companionIds,
   ]);
   const settingsBotIds = [botId, ...[...companions].map((id) => imCompanionSettingsKey(botId, id))];
   return chats.filter(({ chatId }) =>
@@ -106,13 +103,17 @@ export function ensureImChatMembersSeeded(
   const run = (async () => {
     const connection = companionId ? dedicatedConnection(channel, botId, companionId) : null;
     if (companionId && !connection) return;
-    const chats = companionId && connection
-      ? await findLegacyCompanionChats(channel, botId, companionId, connection)
-      : unsavedSeeds.get(key) ?? await findLegacyChats(channel, botId);
+    const [found, companionIds] = companionId && connection
+      ? await Promise.all([
+          companionImChatsOpenToMembersBeforeGate(channel, botId, companionId, connection.createdAt),
+          allCompanionIds(),
+        ])
+      : [unsavedSeeds.get(key) ?? await findLegacyChats(channel, botId), []];
     if (imChatSettingsFile(channel) !== file) throw new Error('IM_CHAT_SETTINGS_OWNER_CHANGED');
     if (companionId && dedicatedConnection(channel, botId, companionId)?.id !== connection?.id) {
       throw new Error('IM_CONNECTION_CHANGED');
     }
+    const chats = connection ? withoutChatsTurnedOff(channel, botId, connection, companionIds, found) : found;
     if (!companionId) unsavedSeeds.set(key, chats);
     seedImChatMembers(channel, settingsBotId, chats.map(({ chatId, name }) => ({ chatId, name })), undefined, assertWriter);
     unsavedSeeds.delete(key);

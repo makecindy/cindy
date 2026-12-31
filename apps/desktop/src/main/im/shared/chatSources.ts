@@ -7,7 +7,7 @@ import {
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
 import { getDbClient } from '../../localDb/client/current.js';
-import { botSessionLinks, messages, sessions } from '../../localDb/schema.js';
+import { botProfiles, botSessionLinks, messages, sessions } from '../../localDb/schema.js';
 import { imChatIdOfLane } from './chatLanes.js';
 import { companionConnectionRouteKeyPrefix, parseLaneRouteKey } from './imBotBindingRoute.js';
 
@@ -23,6 +23,7 @@ export interface ImChatSource {
   connected(): boolean;
   companionBotId?(): string | null;
   companionBotIdForChat?(chatId: string): string | null;
+  recordedCompanions?(chatId: string): { botIds: string[]; revision: string | null };
   remote?(refresh: boolean): Promise<ImChatEntry[]>;
   known?(botId: string): Promise<ImChatEntry[]>;
   cachedAvatar?(botId: string, chatId: string): string | null;
@@ -157,15 +158,9 @@ export function locallyUsedCompanionImChats(
   ));
 }
 
-export async function companionsUsedWithImBot(channel: ImChatSettingsChannel, botId: string): Promise<string[]> {
-  const rows = await getDbClient().drizzle
-    .selectDistinct({ companionId: botSessionLinks.botId })
-    .from(botSessionLinks)
-    .where(and(
-      eq(botSessionLinks.role, 'channel'),
-      like(botSessionLinks.routeKey, `${companionConnectionRouteKeyPrefix(channel, botId)}g:%`),
-    ));
-  return rows.map((row) => row.companionId);
+export async function allCompanionIds(): Promise<string[]> {
+  const rows = await getDbClient().drizzle.select({ id: botProfiles.id }).from(botProfiles);
+  return rows.map((row) => row.id);
 }
 
 export function companionImChatsOpenToMembersBeforeGate(

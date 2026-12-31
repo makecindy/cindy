@@ -21,6 +21,7 @@ import { botSessionPermissionMode } from '../../localDb/ipc/botSessionCore.js';
 import { createLogger } from '../../logger.js';
 import { listImProjectProviders, resolveImProjectRoute } from './chatOverrides.js';
 import {
+  allCompanionIds,
   locallyUsedCompanionImChats,
   locallyUsedImChats,
   resolveImChatSource,
@@ -554,8 +555,16 @@ export async function saveImChatSettings(
     checkBinding();
     await source.groupActivation.set(chatId, patch.groupActivation);
   }
+  let membersOffFor: string[] = [];
+  if (patch.members === false && source?.recordedCompanions) {
+    const { revision } = source.recordedCompanions(chatId);
+    const companionIds = await allCompanionIds();
+    const recorded = source.recordedCompanions(chatId);
+    if (recorded.revision !== revision) throw new ImChatSettingsError('not-configured');
+    membersOffFor = [...new Set([...recorded.botIds, ...companionIds])].map((id) => imCompanionSettingsKey(botId, id));
+  }
   const saved = Object.keys(update).length
-    ? writeImChatSettings(channel, settingsBotId, chatId, update, name, undefined, checkBinding)
+    ? writeImChatSettings(channel, settingsBotId, chatId, update, name, undefined, checkBinding, membersOffFor)
     : readImChatSettings(channel, settingsBotId, chatId);
   if (patch.members !== undefined || patch.memberLimit !== undefined) {
     resetImChatMemberStreak(channel, settingsBotId, chatId);

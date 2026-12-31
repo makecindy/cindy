@@ -225,6 +225,7 @@ export function writeImChatSettings(
   name: string | null,
   rootPath?: string,
   assertWriter?: () => void,
+  membersOffFor: readonly string[] = [],
 ): StoredImChatSettings | null {
   if (!BOT_ID_RE.test(botId) || !isImChatSettingsKey(channel, chatId)) throw new Error('IM_CHAT_SETTINGS_INVALID');
   const doc = readDocumentStrict(channel, rootPath);
@@ -263,6 +264,12 @@ export function writeImChatSettings(
   if (Object.keys(nextGroups).length > 0 || bot?.seeded) {
     bots[botId] = { groups: nextGroups, ...(bot?.seeded ? { seeded: true as const } : {}) };
   } else delete bots[botId];
+  for (const otherId of membersOffFor) {
+    if (otherId === botId || !BOT_ID_RE.test(otherId)) continue;
+    const other = bots[otherId];
+    const entry = normalizeEntry({ ...other?.groups[chatId], members: false });
+    if (entry) bots[otherId] = { ...other, groups: { ...other?.groups, [chatId]: entry } };
+  }
   assertWriter?.();
   writeDocument(channel, { version: VERSION, bots }, rootPath);
   return keep ? next : null;

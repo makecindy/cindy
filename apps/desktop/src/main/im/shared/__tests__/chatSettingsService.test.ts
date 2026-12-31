@@ -36,7 +36,7 @@ let db: ReturnType<typeof drizzle>;
 vi.mock('../../../localDb/client/current', () => ({ getDbClient: () => ({ drizzle: db }) }));
 
 const { encodeFeishuLaneUserId, encodeWecomGroupLane } = await import('@cindy/im');
-const { botSessionLinks, messages, sessions } = await import('../../../localDb/schema');
+const { botProfiles, botSessionLinks, messages, sessions } = await import('../../../localDb/schema');
 const { IM_CHAT_COMPANION_MEMBER_GATE_INTRODUCED_AT, parseImChatSettingsPatch } = await import('../../../../shared/imChatSettings');
 const { imChatRouteOverride, withImChatOverrides } = await import('../chatOverrides');
 const { listImChatSettingsForUi, saveImChatSettings, resumeImChatMembers, ImChatSettingsError } =
@@ -85,7 +85,7 @@ beforeEach(async () => {
   projectDir = path.join(h.root, 'project-a');
   h.projects = [{ workingDir: projectDir, displayName: 'project-a', latestActivityMs: 1 }];
   const raw = new Database(':memory:');
-  raw.exec([sessions, botSessionLinks, messages].map(createTableSql).join(';'));
+  raw.exec([botProfiles, sessions, botSessionLinks, messages].map(createTableSql).join(';'));
   db = drizzle(raw);
   __testing.resetCache();
   storeTesting.resetCache();
