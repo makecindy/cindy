@@ -287,11 +287,14 @@ describe('share pages left open while the system is locked', () => {
     await pass(0);
     expect(screen.getByTestId('first').textContent).toBe('shown');
     await setLocked(true);
+    reads.length = 0;
     await pass(60_000);
     view.rerender(views(false));
     await pass(60_000);
+    expect(count(INSIGHTS)).toBe(0);
     expect(screen.getByTestId('first').textContent).toBe('empty');
     await setLocked(false);
+    expect(count(INSIGHTS)).toBe(1);
     expect(screen.getByTestId('first').textContent).toBe('shown');
   });
 

@@ -6,18 +6,17 @@ export const SCREEN_LOCK_RECHECK_MS = 5 * 60_000;
 
 export interface InstallScreenLockedBroadcastOptions {
   powerMonitorSource?: PowerMonitorEventSource | null;
-  readStillLocked?: () => Promise<boolean>;
 }
 
 const windows = new Set<BrowserWindow>();
 let locked = false;
 let epoch = 0;
 let checkingEpoch: number | null = null;
+let checkAgain = false;
 let recheck: ReturnType<typeof setInterval> | undefined;
 let stopEvents: (() => void) | null = null;
-let readStillLocked = readSystemStillLocked;
 
-async function readSystemStillLocked(): Promise<boolean> {
+async function readStillLocked(): Promise<boolean> {
   if (!app.isPackaged || (process.platform !== 'darwin' && process.platform !== 'win32')) return false;
   const { probeDesktopLockState } = await import('./remote-desktop/inputHost.js');
   return (await probeDesktopLockState()) === 'locked';
@@ -45,13 +44,19 @@ function setLocked(next: boolean): void {
 }
 
 function verify(): void {
-  if (!locked || checkingEpoch === epoch) return;
+  if (!locked) return;
+  if (checkingEpoch === epoch) {
+    checkAgain = true;
+    return;
+  }
+  checkAgain = false;
   const started = epoch;
   checkingEpoch = started;
   void readStillLocked().catch(() => false).then((stillLocked) => {
     if (started !== epoch) return;
     checkingEpoch = null;
     if (!stillLocked) setLocked(false);
+    else if (checkAgain) verify();
   });
 }
 
@@ -61,7 +66,6 @@ export function installScreenLockedBroadcast(
 ): void {
   windows.add(win);
   if (!stopEvents) {
-    readStillLocked = options.readStillLocked ?? readSystemStillLocked;
     const source = 'powerMonitorSource' in options ? { source: options.powerMonitorSource } : undefined;
     const stops = [
       onPowerMonitorEvent('lock-screen', () => setLocked(true), source),
