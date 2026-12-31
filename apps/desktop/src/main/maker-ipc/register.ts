@@ -1866,6 +1866,7 @@ import { isTextOnlyCodexRoute } from '../maker-host/sessionImageInputCore.js';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError.js';
 import { getActiveCatalog, getXdGatewayModelAccessSnapshot, isXdSilentSwitchPreviewSettled, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
 import { createSilentGatewaySwitchForSend } from './silentGatewaySwitch.js';
+import type { IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { createSubscriptionFastPolicy } from '../maker-host/subscription-fast-policy.js';
 import { DEFAULT_MODEL_COMPACTION_PCT, modelCompactionTarget } from '../../shared/modelContextLimit.js';
 import { resolveModelDefaultContextWindow } from '../maker-host/catalog-to-descriptors.js';
@@ -6795,6 +6796,8 @@ function queueLibraryReadonlyExtraDirSync(
 }
 
 let agentInputCoordinatorHolder: AgentInputCoordinator | null = null;
+const isAwaitingCodexAccount: IsAwaitingCodexAccount = (sessionId, source) =>
+  agentInputCoordinatorHolder?.isAwaitingCodexAccount(sessionId, source) ?? false;
 let handoffProvisioningHolder: HandoffProvisioningService | null = null;
 
 export function getHandoffProvisioningService(): HandoffProvisioningService | null {
@@ -14782,6 +14785,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readAutoRebalance: readProviderGroupAutoRebalance,
     writeAutoRebalance: (sessionId) => writeProviderGroupAutoRebalance(sessionId),
     readRebalanceDisabled: readProviderGroupRebalanceDisabled,
+    isAwaitingCodexAccount,
     writeRebalanceEnabled: async (sessionId, enabled) => {
       const ownerScope = captureDataOwnerBroadcastScope();
       await writeProviderGroupRebalanceEnabled(sessionId, enabled);
@@ -22814,6 +22818,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
     }),
     onSelectionAccepted: (sessionId, expectedBaseline) => updateScheduledPreference(sessionId, null, expectedBaseline),
+    isAwaitingCodexAccount,
     withSessionLock: withSendToSessionLock,
     pickModelGroup: async (groupId, _saved, { localOnly, ...options }) => {
       const pick = await pickModelGroupRoute(groupId, { ...options, ...(localOnly ? { readOnlyLocal: true } : {}) });
@@ -23354,6 +23359,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readDesktopModelGroupTaskAccount,
+        isAwaitingCodexAccount,
         applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
