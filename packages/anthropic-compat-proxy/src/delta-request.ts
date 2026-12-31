@@ -181,15 +181,10 @@ export class RequestDeltaStore {
     private readonly now = Date.now) {}
 
   clear(): void {
-    this.discardBases();
-    this.#gateways.clear();
-    this.#gatewayGroups.clear();
-  }
-
-  discardBases(): void {
     for (const scope of this.scopes.values()) this.dropBase(scope);
     this.scopes.clear();
-    for (const gateway of this.#gateways.keys()) gateway.cooldownUntil = 0;
+    this.#gateways.clear();
+    this.#gatewayGroups.clear();
     this.scheduleExpiry();
   }
 
@@ -429,5 +424,3 @@ export const clearManagedRequestDeltas = (): void => requestDeltas.clear();
 
 export const clearManagedRequestDeltaGateway = (gateway: string, credential: string, providerId?: string): void =>
   requestDeltas.clearGateway(gateway, credential, providerId);
-
-export const discardManagedRequestDeltaBases = (): void => requestDeltas.discardBases();

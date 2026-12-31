@@ -37,7 +37,7 @@ const header = (headers: Readonly<Record<string, string>>, name: string): string
 
 export function createHostClaudeProxyRuntime(options: {
   profileDir: string;
-  gateway: () => { credential?: string | null; endpoint?: string | null; requestDeltaEnabled?: boolean } | null | undefined;
+  gateway: () => { credential?: string | null; endpoint?: string | null } | null | undefined;
   fastRequestPolicy: ReturnType<typeof createSubscriptionFastRequestPolicy>;
   runtimeModelRequestPolicy?: ReturnType<typeof import('../../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>;
   isOpenAiSubscriptionProviderId(providerId?: string | null): boolean;
@@ -84,7 +84,6 @@ export function createHostClaudeProxyRuntime(options: {
   const recovery = createAttachmentRecoveryService({ getUserDataDir,
     media: { ...hostBlobStore, ...hostMediaIngest, ...hostMediaJournal } });
   const ports: AnthropicCompatProxyHostPorts = {
-    isRequestDeltaEnabled: () => current() && options.gateway()?.requestDeltaEnabled === true,
     createAttachmentRecovery: (...args) => recovery.createAttachmentRecovery(...args),
     createRequestSizeController: (...args) => recovery.createRequestSizeController(...args),
     outboundFetch: (...args) => hostOutbound.outboundFetch(...args),

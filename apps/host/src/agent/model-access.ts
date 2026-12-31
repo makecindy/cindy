@@ -4,9 +4,8 @@ import type { AuthRegion } from '@cindy/auth-client';
 import { createCredentialsSync, type CredentialsPayload, type CredentialsRotationScope } from '../../../desktop/src/main/model-access/credentialsSync.js';
 import { getModelAccessCredentialsStore } from '../../../desktop/src/main/model-access/credentialsStore.js';
 import { createGatewayKeyRejectionReporter, keyFingerprint } from '../../../desktop/src/main/model-access/gatewayKeyRejectionCore.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
-import { bindRequestDeltaCredentialScope, createRequestDeltaStatus } from '../../../desktop/src/main/model-access/requestDeltaStatusCore.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import type { ModelAccessStatus } from '../../../desktop/src/shared/modelAccess.js';
 import { heldCredentialMessage } from './held-credentials.js';
@@ -18,11 +17,6 @@ export function createHostModelAccess(options: {
   cloudAuthenticated?: boolean;
   readKey(): string | null; writeKey(value: string, assertCommit?: () => void): boolean;
   request(path: string, method: 'GET' | 'POST', signal?: AbortSignal): Promise<CredentialsPayload>;
-  requestDelta?: {
-    baseUrl(): string | undefined;
-    hasReadyByokCredentials?(): boolean;
-    query(baseUrl: string, signal: AbortSignal): Promise<unknown>;
-  };
   publish(status: ModelAccessStatus): void;
   onKeyChanged(): void;
   isProfileHeld(): boolean;
@@ -37,33 +31,8 @@ export function createHostModelAccess(options: {
   const current = () => !closed && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
   const check = () => { if (!current()) throw new Error('MODEL_ACCESS_OWNER_CHANGED'); };
   const enabled = () => cloudAuthenticated && current() && !isProviderDisabled(readModelDisableOverrides(), 'xd');
-  const deltaStatus = createRequestDeltaStatus({ maxTimerMs: 30_000 });
-  let requestDeltaPlatformReady = false;
-  const requestDelta = options.requestDelta;
-  const deltaCredentials = requestDelta && bindRequestDeltaCredentialScope(
-    deltaStatus,
-    () => {
-      if (!cloudAuthenticated || !current()) return;
-      const platformEndpoint = requestDeltaPlatformReady && enabled()
-        ? metadata.getServerEndpoint() ?? undefined : undefined;
-      if (!platformEndpoint && !requestDelta.hasReadyByokCredentials?.()) return;
-      const baseUrl = requestDelta.baseUrl();
-      return baseUrl ? { key: JSON.stringify([owner, baseUrl]), baseUrl, platformEndpoint } : undefined;
-    },
-    (baseUrl, signal) => requestDelta.query(baseUrl, signal),
-  );
-  const resetDeltaCredentials = () => { requestDeltaPlatformReady = false; deltaCredentials?.reset(); };
-  const stopDeltaSession = requestDelta ? onAppSessionInvalidated(resetDeltaCredentials) : undefined;
   const held = () => options.isProfileHeld();
 
-  function noteRequestDeltaCredentials(status: ModelAccessStatus): void {
-    if (status.source !== 'server' || status.state === 'disabled' || status.state === 'unsupported' || status.state === 'idle') {
-      requestDeltaPlatformReady = false;
-    } else if (status.state === 'ok') {
-      requestDeltaPlatformReady = true;
-    }
-    deltaCredentials?.refresh();
-  }
   let pendingSync: 'silent' | 'normal' | null = null;
   const heldRefusal = () => holdError(heldCredentialMessage('the Cindy AI Key is not synchronized'));
   const resume = () => {
@@ -116,7 +85,6 @@ export function createHostModelAccess(options: {
     store,
     onStatusChange: status => {
       if (!current()) return;
-      noteRequestDeltaCredentials(status);
       options.publish(status);
     },
     log,
@@ -130,7 +98,6 @@ export function createHostModelAccess(options: {
     log,
   });
   const gateway = {
-    get requestDeltaEnabled() { return deltaStatus.isEnabled(); },
     get endpoint() { return cloudAuthenticated && current() ? metadata.getServerEndpoint()?.replace(/\/+$/, '') ?? '' : ''; },
     get credential() { return enabled() && metadata.getSource() === 'server' ? options.readKey() ?? '' : ''; },
   };
@@ -158,7 +125,6 @@ export function createHostModelAccess(options: {
       return status;
     },
     resumeAfterProfileHold: resume,
-    refreshRequestDeltaScope: () => deltaCredentials?.refresh(),
     async start() {
       check();
       if (!cloudAuthenticated) {
@@ -166,13 +132,10 @@ export function createHostModelAccess(options: {
         return sync.getStatus();
       }
       sync.handleAuthChange({ isAuthenticated: true, userId: options.ownerId, realm: options.region });
-      deltaCredentials?.refresh();
       const status = await sync.sync(); check(); return status;
     },
     close() {
       closed = true;
-      stopDeltaSession?.();
-      resetDeltaCredentials();
       sync.handleAuthChange({ isAuthenticated: false, userId: null, realm: null });
       replaced.clear();
     },

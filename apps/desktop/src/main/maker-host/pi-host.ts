@@ -58,7 +58,6 @@ import {
   shouldApplyQwen38Overlay,
 } from '../local-model-runtime/qwenProfile.js';
 import { readCustomProviderKey } from '../secrets/providerSecretStore.js';
-import { desktopRequestDeltaStatus } from '../model-access/requestDeltaStatus.desktop.js';
 import {
   desktopClaudeAuthAdapter,
   desktopCodexAuthAdapter,
@@ -151,7 +150,6 @@ const piNativeProviderResolver = createPiNativeProviderResolver({
   getCatalog: () => getDesktopProviderModelAccessCatalog(),
   getClaudeEndpoint: () => getClaudeEndpoint(),
   isAnthropicCompatProxyHandleReady: () => isAnthropicCompatProxyHandleReady(),
-  isRequestDeltaEnabled: () => desktopRequestDeltaStatus.isEnabled(),
   ensureAnthropicCompatProxyReady: () => ensureAnthropicCompatProxyReady(),
   resolvePiBinaryPath: () => resolvePiBinaryPath(),
   isOpenAiSubscriptionProviderId: (...args) => isOpenAiSubscriptionProviderId(...args),

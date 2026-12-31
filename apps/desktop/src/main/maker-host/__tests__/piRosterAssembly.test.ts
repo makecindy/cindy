@@ -12,7 +12,6 @@ const state = vi.hoisted(() => ({
   ripgrepPath: '',
   userDataPath: '',
   remoteByom: false,
-  byokDeltaEnabled: false,
   byokKey: null as string | null,
 }));
 
@@ -134,10 +133,6 @@ vi.mock('../custom-provider-header-secrets.js', () => ({
 
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomProviderKey: (provider: string) => provider === 'byok-fixture' ? state.byokKey : null,
-}));
-
-vi.mock('../../model-access/requestDeltaStatus.desktop.js', () => ({
-  desktopRequestDeltaStatus: { isEnabled: () => state.byokDeltaEnabled },
 }));
 
 vi.mock('../memory-settings-store.js', () => ({
@@ -268,7 +263,7 @@ describe('buildPiAgent roster prompt assembly', () => {
     }
   });
 
-  it('only routes host-issued local Pi BYOK credentials through the proxy when the rollout is enabled', async () => {
+  it('routes host-issued local Pi BYOK credentials through the proxy', async () => {
     const id = 'byok-fixture';
     const model = 'fixture-enterprise/messages';
     const endpoint = 'https://fixture-gateway.invalid';
@@ -293,10 +288,9 @@ describe('buildPiAgent roster prompt assembly', () => {
       return { provider, key: result.env[provider.apiKeyEnvVar!] };
     };
     try {
-      const direct = await launch();
+      const direct = await launch('remote-test-host');
       expect(direct.provider.models[0]?.baseUrl ?? direct.provider.baseUrl).toBe(endpoint);
       expect(direct.key).toBe(key);
-      state.byokDeltaEnabled = true;
       const proxied = await launch();
       expect(proxied.provider.models[0]?.baseUrl).toBe('http://127.0.0.1:9');
       expect(proxied.provider.headers?.['x-cindy-pi-provider-id']).toBe(id);
@@ -306,7 +300,6 @@ describe('buildPiAgent roster prompt assembly', () => {
       state.byokKey = 'fixture-key-from-a-different-source';
       expect((await launch()).provider).toEqual(direct.provider);
     } finally {
-      state.byokDeltaEnabled = false;
       state.byokKey = null;
       setManagedProviders([]);
       setByokCredentialReader(() => null);

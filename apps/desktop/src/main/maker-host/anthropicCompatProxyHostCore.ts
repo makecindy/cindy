@@ -137,7 +137,6 @@ import { createXdToolResultImageNoticeTransform } from './xd-tool-result-image-n
 import { createPiResponsesVerbosityTransform } from './pi-responses-verbosity.js';
 
 export interface AnthropicCompatProxyHostPorts {
-  isRequestDeltaEnabled(): boolean;
   createAttachmentRecovery: typeof import('./oversized-attachment-recovery.js').createAttachmentRecovery;
   createRequestSizeController: typeof import('./oversized-attachment-recovery.js').createRequestSizeController;
   outboundFetch: typeof import('./outbound-fetch.desktop.js').outboundFetch;
@@ -1176,7 +1175,6 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
     };
     const handle = await createAnthropicCompatProxy({
       upstream: () => claudeUpstreamEndpoint(),
-      isRequestDeltaEnabled: () => ports.isRequestDeltaEnabled(),
       resolveDeltaContext: outbound => {
         const { request, route } = outbound;
         if (ownerBoundDispatchUnsafe(request) || headerValue(request.headers, GUEST_ROUTE_HEADER)) return null;

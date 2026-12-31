@@ -395,7 +395,6 @@ import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
 import { createHostUsagePricing } from './agent/usage-pricing.ts';
 import { createHostUsageRecording } from './agent/usage-recording.ts';
-import { REQUEST_DELTA_PATH, requestDeltaApiOptions } from '../../desktop/src/main/model-access/requestDeltaStatusCore.js';
 import { createHostAnalyticsPreferenceNotifier, isHostProfileWriteBlocked, wireHostCompanyTokenReporting } from './assembly/company-token-reporting.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
@@ -1881,7 +1880,6 @@ async function ensureRuntime(
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     assertWritable: assertHostIpcWritable,
     beforeDispatch: () => modelOperation.current(),
-    onReadyCredentialsChanged: () => modelAccess?.refreshRequestDeltaScope(),
     onCatalogChanged: () => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
       agentGraph?.refreshModels();
@@ -1912,11 +1910,6 @@ async function ensureRuntime(
       const beforeDispatch = modelOperation.current();
       return serverApi(route, { baseUrl, method, signal, redactErrorDetails: true, beforeDispatch,
         authAdmission: beforeDispatch && (() => { beforeDispatch(); return true; }) });
-    },
-    requestDelta: {
-      baseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
-      hasReadyByokCredentials: () => byokProjection?.hasReadyCredentials() ?? false,
-      query: (baseUrl, signal) => serverApi(REQUEST_DELTA_PATH, requestDeltaApiOptions(baseUrl, signal)),
     },
     publish: status => {
       eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status,

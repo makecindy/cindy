@@ -1001,7 +1001,6 @@ export interface PiNativeProviderPorts {
   getCatalog(): Catalog;
   getClaudeEndpoint(): string;
   isAnthropicCompatProxyHandleReady(): boolean;
-  isRequestDeltaEnabled(): boolean;
   ensureAnthropicCompatProxyReady?(): Promise<void>;
   resolvePiBinaryPath(): string | null;
   isOpenAiSubscriptionProviderId(providerId?: string | null): boolean;
@@ -1126,7 +1125,7 @@ async function resolvePiNativeProviders(ctx: {
     throw new PiNativeProviderProxyNotReadyError();
   }
   const useByokProxy = () => !ctx.remoteHostId && !!ctx.sessionId
-    && !guestProviderRouteForSession(ctx.sessionId) && ports.isRequestDeltaEnabled();
+    && !guestProviderRouteForSession(ctx.sessionId);
   if (!compatProxyReady && ctx.purpose !== 'preview' && useByokProxy()
     && getCatalog().providers.some(provider => (ctx.providerId ? provider.id === ctx.providerId
       : ctx.providerId === undefined && provider.models.pi?.some(model => model.id === ctx.model))

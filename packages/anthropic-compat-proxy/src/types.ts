@@ -158,7 +158,6 @@ export interface ManagedDeltaContext {
 type WebSocketTransformCtx = Pick<RequestTransformCtx, 'url' | 'headers' | 'upstreamBase'>;
 
 export interface ProxyOptions {
-  isRequestDeltaEnabled?: () => boolean;
   resolveDeltaContext?: (ctx: OutboundDeltaContext) => ManagedDeltaContext | null;
   upstream: string | null | undefined | (() => string | null | undefined);
   transformRequest?: RequestTransform[];

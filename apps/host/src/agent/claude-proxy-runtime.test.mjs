@@ -72,10 +72,9 @@ async function fixture(t, owner, negotiate = false) {
   const gatewayEndpoint = `http://127.0.0.1:${upstream.address().port}`;
   const tasks = new Map();
   let gatewayKey = GATEWAY_KEY;
-  let requestDeltaEnabled = true;
   const start = async (extra = {}) => {
     const runtime = createHostClaudeProxyRuntime({ ...extra, profileDir: profile,
-      gateway: () => ({ credential: gatewayKey, endpoint: gatewayEndpoint, requestDeltaEnabled }),
+      gateway: () => ({ credential: gatewayKey, endpoint: gatewayEndpoint }),
       fastRequestPolicy: { subscriptionRequestAllowsFast: () => false, withSubscriptionFastRequestPolicy: decision => decision },
       isOpenAiSubscriptionProviderId: id => id === 'openai',
       resolveTaskId: sdk => tasks.get(sdk) ?? null,
@@ -85,7 +84,7 @@ async function fixture(t, owner, negotiate = false) {
     return runtime;
   };
   return { requests, upgrades: () => upgrades, gatewayEndpoint, tasks, start, profile,
-    setGatewayKey: key => { gatewayKey = key; }, setRequestDeltaEnabled: enabled => { requestDeltaEnabled = enabled; } };
+    setGatewayKey: key => { gatewayKey = key; } };
 }
 
 const post = (runtime, headers, body = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] }, url = '/v1/messages') =>
@@ -284,12 +283,6 @@ test('platform and two hosted BYOK providers keep independent deltas while shari
   assert.deepEqual(concurrent.map(request => request.url).sort(), ['/v1/chat/completions', '/v1/messages?beta=true', '/v1/messages?beta=true']);
   assert.equal(concurrent.filter(request => request.headers.authorization === 'Bearer ' + key).length, 2);
   assert.ok(concurrent.every(request => request.headers['x-cindy-pi-session-token'] === undefined));
-  env.setRequestDeltaEnabled(false);
-  await send('enterprise', 'next-enterprise');
-  const full = env.requests.at(-1);
-  assert.equal(full.body, concurrent.find(request => request.body.includes('/next-enterprise')).body);
-  assert.ok(full.wireBytes >= 1_000_000);
-  assert.ok(!Object.keys(full.headers).some(name => name.startsWith('x-delta-')));
 });
 
 test('closing one host proxy preserves another proxy’s managed delta session', { timeout: TEST_TIMEOUT_MS }, async t => {

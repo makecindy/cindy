@@ -414,7 +414,7 @@ test('cutover exclusive BYOK exposes enterprise models in selector, routes sends
   assert.equal(serialized.includes(FAKE_KEY_A), false, 'enterprise secret key must never appear in views, events, replies, or logs');
 });
 
-test('local Pi uses the real BYOK compat route only while request delta is enabled', async t => {
+test('local Pi uses the real BYOK compat route when the local managed provider can use the proxy', async t => {
   const providerId = 'byok-native-fixture';
   const model = 'fixture-enterprise/responses';
   const f = await createHostByokFixture(t, {
@@ -431,26 +431,23 @@ test('local Pi uses the real BYOK compat route only while request delta is enabl
   });
   f.runtime.setOwner(OWNER_A, REALM, ORG_A, 1);
   assert.equal(await f.runtime.sync(), true);
-  let enabled = false;
   let ready = false;
   let starts = 0;
   const endpoint = 'http://127.0.0.1:43121';
   const pi = createHostPiNativeProviders({
     userDataDir: process.cwd(), piBinaryPath: null, getCatalog: getActiveCatalog, endpoint: () => endpoint,
-    isRequestDeltaEnabled: () => enabled,
     claudeProxy: { isReady: () => ready, async ready() { starts++; ready = true; } },
     providerConfig: f.providerConfig,
   });
   const resolve = (remoteHostId?: string, purpose?: 'startup' | 'preview' | 'live-refresh') =>
     pi.resolvePiNativeProviders({ sessionId: 'native-fixture', workingDir: process.cwd(), providerId, model, remoteHostId, purpose });
-  const direct = await resolve();
+  const direct = await resolve('remote-fixture');
   const original = direct.providers.find(value => value.id === providerId)!;
   assert.ok(original);
   assert.equal(original.models[0]?.baseUrl ?? original.baseUrl, 'https://enterprise-gateway.invalid/v1');
   assert.ok(Object.values(direct.env).includes(FAKE_KEY_A));
   assert.equal(starts, 0);
 
-  enabled = true;
   const proxied = await resolve();
   const selected = proxied.providers.find(value => value.id === providerId)!;
   assert.ok(selected);
@@ -462,10 +459,7 @@ test('local Pi uses the real BYOK compat route only while request delta is enabl
   assert.equal(starts, 1);
   assert.deepEqual(await resolve('remote-fixture'), direct);
   assert.deepEqual(await resolve(undefined, 'preview'), proxied);
-  enabled = false;
-  const disabled = await resolve(undefined, 'live-refresh');
-  assert.deepEqual(disabled.providers.find(value => value.id === providerId), original);
-  assert.equal(disabled.env[original.apiKeyEnvVar!], FAKE_KEY_A);
+  assert.deepEqual(await resolve(undefined, 'live-refresh'), proxied);
 });
 
 test('admin model revocation, unavailable managed provider, and org departure fail closed without falling back to local keys', async (t) => {

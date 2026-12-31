@@ -114,40 +114,6 @@ describe('BYOK Main runtime', () => {
     }
   });
 
-  it('ignores cached credentials for rollout readiness and clears live authority after revocation', async () => {
-    const readiness = vi.fn();
-    const cachedCatalog = directory as ByokProvidersResponse;
-    const cached = { provider: cachedCatalog.providers[0]!, credential: { ...credentials.credentials[0]!, status: 'ready' as const } };
-    const runtime = createByokRuntime(undefined, {
-      load: () => ({ catalog: cachedCatalog, connections: [cached] }),
-      save: vi.fn(),
-      clearGuideCopy: vi.fn(),
-    }, undefined, undefined, undefined, undefined, readiness);
-    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
-    try {
-      expect(state.reader?.(provider.id, 'pi')).toBe(cached.credential.apiKey);
-      let confirm!: (value: typeof credentials) => void;
-      state.fetch.mockResolvedValueOnce(directory).mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
-      const syncing = runtime.sync();
-      await vi.waitFor(() => expect(state.fetch).toHaveBeenCalledTimes(2));
-      expect(runtime.hasReadyCredentials()).toBe(false);
-      expect(readiness).not.toHaveBeenCalled();
-      confirm(credentials);
-      await syncing;
-      expect(runtime.hasReadyCredentials()).toBe(true);
-      expect(readiness).toHaveBeenCalledTimes(1);
-      state.fetch.mockResolvedValueOnce(directory).mockResolvedValueOnce(credentials);
-      await runtime.sync();
-      expect(readiness).toHaveBeenCalledTimes(1);
-      state.fetch.mockResolvedValueOnce(directory).mockResolvedValueOnce({ ...credentials, credentials: [
-        { providerId: provider.id, connectionRevision: 1, status: 'error', code: 'REVOKED' },
-      ] });
-      await runtime.sync();
-      expect(runtime.hasReadyCredentials()).toBe(false);
-      expect(readiness).toHaveBeenCalledTimes(2);
-    } finally { runtime.setOwner(null); }
-  });
-
   it('exposes ready organization authority only with a matching installed credential', async () => {
     const runtime = createByokRuntime();
     runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
