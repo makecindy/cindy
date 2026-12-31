@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
+import type { RemoteAgentFastPolicy } from '@cindy/device-link';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -150,6 +151,15 @@ async function openProfile(context: TestContext, account: { mode: 'local' | 'clo
         });
         assert.equal(response.status, 200, `${await response.text()}\n${host.getLogs()}`);
       },
+      fastPolicyFromDesk: (command: RemoteAgentFastPolicy) => new Promise<unknown>(resolve => {
+        const read = (packet: { type?: string; reply?: unknown } | null) => {
+          if (packet?.type !== 'cindy-test-fast-policy') return;
+          host.child.off('message', read);
+          resolve(packet.reply);
+        };
+        host.child.on('message', read);
+        host.child.send({ type: 'cindy-test-fast-policy', command });
+      }),
       waitUntil: async (reached: () => boolean) =>
         assert.ok(await awaitCondition(reached, 60_000), `${JSON.stringify(turns())}\n${host.getLogs()}`),
       async stop() {
@@ -220,7 +230,7 @@ test('the real Host builds a group, edits it, stops a grouped task at the usage 
   assert.deepEqual(userRows(task), ['first message', 'second message', 'third message']);
 });
 
-test('the real Host moves a grouped task to the other computer at the usage limit and keeps it there after a restart', options, async context => {
+test('the real Host moves a grouped task to the other computer at the usage limit, keeps it there after a restart, and saves the Fast switch another computer sends', options, async context => {
   const { start, startTask, setLimited, turns, userRows } = await openProfile(context, {
     mode: 'cloud', owner: 'provider-group-owner', env: { CINDY_TEST_SIGNED_IN_OWNER: 'provider-group-owner', XDT_DEVICE_ID_OVERRIDE: THIS_COMPUTER },
   });
@@ -247,6 +257,9 @@ test('the real Host moves a grouped task to the other computer at the usage limi
   await after.waitUntil(() => turns().length === 4);
   assert.deepEqual([turns()[3]!.kind, turns()[3]!.host], ['answered', STAND_IN_COMPUTER]);
   assert.match(turns()[3]!.text!, /third message/);
+  assert.deepEqual(await after.fastPolicyFromDesk({ group: GROUP, revision: 1, allowFast: false }), { revision: 1, allowFast: false });
+  const { sources } = JSON.parse(fs.readFileSync(ownerScopedUserDataPath('provider-group-fast-policy.json'), 'utf8')) as { sources: Record<string, { allowFast: boolean }> };
+  assert.equal(sources[JSON.stringify(['desk', GROUP])]?.allowFast, false);
   await after.stop();
   assert.deepEqual(userRows(task), ['first message', 'second message', { continuedOn: 'Mini', cause: 'usage-limit' }, 'third message']);
 });

@@ -20,7 +20,7 @@ test('without the group command in the contract nothing of the group is built, s
   commitVolatileAppSession('cloud', 'group-cutover-owner', true);
   t.after(() => commitVolatileAppSession('signed-out', null, true));
   const cutover = createHostProviderGroupCutover(untouched<HostProviderGroupRecoverySources>('recovery'), { entries: [] });
-  assert.deepEqual([cutover.graphPorts, cutover.queuePorts, cutover.selectionPorts, cutover.linkPorts], [{}, {}, {}, {}]);
+  assert.deepEqual([cutover.graphPorts, cutover.queuePorts, cutover.selectionPorts, cutover.linkPorts, cutover.hostingPorts], [{}, {}, {}, {}, {}]);
   cutover.start(untouched<HostProviderGroupHostServices>('services'), untouched<HostProviderGroupCutoverDeps>('deps'));
   assert.equal(cutover.owner(), null);
   assert.deepEqual([cutover.storage.groups.readProviderGroup('anthropic'), cutover.storage.bindings.readProviderGroupBinding('task')], [null, null]);
@@ -31,10 +31,12 @@ test('without the group command in the contract nothing of the group is built, s
   assert.deepEqual(fs.readdirSync(profile, { recursive: true }), []);
 });
 
-test('the contract that ships declares the group command, so every port the Host hands on is there before the owner starts', () => {
+test('the contract that ships declares the group command, so every port the Host hands on is there before the owner starts', async () => {
   assert.deepEqual(HOST_IPC_ENTRIES.filter(entry => entry.channel === PROVIDER_GROUP_COMMAND_IPC.channel), [PROVIDER_GROUP_COMMAND_IPC]);
   const cutover = createHostProviderGroupCutover(null);
-  assert.deepEqual([cutover.graphPorts, cutover.queuePorts, cutover.selectionPorts, cutover.linkPorts].map(ports => Object.keys(ports).length > 0), [true, true, true, true]);
+  assert.deepEqual([cutover.graphPorts, cutover.queuePorts, cutover.selectionPorts, cutover.linkPorts, cutover.hostingPorts].map(ports => Object.keys(ports).length > 0), [true, true, true, true, true]);
+  await assert.rejects(cutover.hostingPorts.receiveGroupFastPolicy!('desk', { group: 'anthropic', revision: 1, allowFast: false }), /REMOTE_AGENT_UNAVAILABLE/);
+  await assert.rejects(cutover.hostingPorts.forgetGroupFastPolicy!(['task']), /REMOTE_AGENT_UNAVAILABLE/);
   assert.equal(cutover.owner(), null);
 });
 

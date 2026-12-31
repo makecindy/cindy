@@ -68,6 +68,8 @@ export interface HostBuiltinRemoteHostingPorts {
     requireGroupPolicy?: boolean,
   ): StartSessionOptions['fastModePolicy'] | undefined;
   bindLocalGroupFastPolicy?(providerId: string, hostSessionId: string): Promise<void>;
+  receiveGroupFastPolicy?: RemoteAgentHostDeps['fastPolicy'];
+  forgetGroupFastPolicy?(hostSessionIds: readonly string[]): Promise<void>;
   purge?: {
     claudeTranscripts(hostSessionIds: readonly string[]): Promise<void>;
     claudeArtifacts(nativeIds: readonly string[]): Promise<void>;
@@ -84,7 +86,7 @@ export type HostBuiltinRemoteHosting = Required<Pick<RemoteAgentHostDeps,
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
->> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator' | 'textAdmission' | 'textReservePercent'>;
+>> & Pick<RemoteAgentHostDeps, 'fastPolicy' | 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator' | 'textAdmission' | 'textReservePercent'>;
 
 const DEFAULT_PURGE: NonNullable<HostBuiltinRemoteHostingPorts['purge']> = {
   claudeTranscripts: ids => purgeClaudeHostedTranscripts(ids),
@@ -119,6 +121,7 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
     catch { return false; }
   };
   return {
+    ...(ports.receiveGroupFastPolicy ? { fastPolicy: ports.receiveGroupFastPolicy } : {}),
     textAdmission: ports.textAdmission,
     getTextGenerator: () => ports.textAdmission ? ports.getOneShot?.()?.requestExplicitUtilityText : undefined,
     isAgentAvailable: kind => {
@@ -143,6 +146,9 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
             () => getSessionProvider(input.hostSessionId) ?? input.options.providerId,
             input.requireGroupFastPolicy,
           );
+          if (input.requireGroupFastPolicy && !fastModePolicy) {
+            throw new Error('[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy is not ready');
+          }
           return maker().startHostedAgentSession(input.kind, {
             ...hostedStartOptions(input),
             ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
@@ -197,6 +203,7 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       await purge.claudeTranscripts(hostSessionIds);
       await purge.claudeArtifacts(nativeIds);
       await purge.piSubagentRuns(hostSessionIds, ports.piAgentHome());
+      await ports.forgetGroupFastPolicy?.(hostSessionIds);
     },
     async checkHostedReserve({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) {
       const hostReserve = hostReserveFor(providerId);

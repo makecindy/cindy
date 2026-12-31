@@ -2705,7 +2705,7 @@ async function ensureRuntime(
     if (hasClaudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
-        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings }).requestPolicy,
+        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? fastPoliciesWithoutCodex.requestPolicy,
         runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
@@ -3371,6 +3371,7 @@ const providerGroupCutover = createHostProviderGroupCutover({
   log: hostLog,
 });
 const { groups: hostProviderGroups, bindings: hostProviderBindings } = providerGroupCutover.storage;
+const fastPoliciesWithoutCodex = createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings });
 const { assertProviderExecutionSupported, isProviderGroupTask } = providerGroupCutover;
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
@@ -7322,7 +7323,8 @@ function startDeviceLink(): void {
         settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
       ) ?? null,
     createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
-      codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
+      (codexRuntime?.fastPolicies ?? fastPoliciesWithoutCodex.policies).createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
+    ...providerGroupCutover.hostingPorts,
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,

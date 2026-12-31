@@ -1,3 +1,4 @@
+import type { RemoteAgentFastPolicy } from '@cindy/device-link';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostProviderExecutionCheck, createProviderGroupTaskCheck } from '../../agent/send-preflight.js';
 import type { ProviderGroupExecutionGate } from '../../agent/wave4/providerGroup/executionGateCore.js';
@@ -25,6 +26,8 @@ export interface HostProviderGroupCutoverEvidence {
 
 export type HostProviderGroupCutoverDeps = Omit<HostProviderGroupHostDeps, 'createAccountPorts' | 'executionGate' | 'recoveryLease' | 'remoteModelAccess'>
   & Pick<HostProviderGroupAccountPortsDeps, 'remoteModelAccess'>;
+
+const notReady = (): never => { throw new Error('[REMOTE_AGENT_UNAVAILABLE] Provider groups are not ready on this computer'); };
 
 const PRODUCTION: HostProviderGroupCutoverEvidence = { entries: HOST_IPC_ENTRIES, executionGate: { open: () => true } };
 
@@ -57,6 +60,12 @@ export function createHostProviderGroupCutover(
       nativeHistoryRelocation: () => host.execution.nativeHistoryRelocation(),
     } : {},
     linkPorts: host ? { providerGroupRemote: host.remoteHandler } : {},
+    hostingPorts: host ? {
+      receiveGroupFastPolicy: async (origin: string, command: RemoteAgentFastPolicy) =>
+        (owner?.providerGroupCommand()?.receiveFastPolicy ?? notReady())(origin, command),
+      forgetGroupFastPolicy: async (hostSessionIds: readonly string[]) =>
+        (owner?.providerGroupCommand()?.forgetFastPolicy ?? notReady())(hostSessionIds),
+    } : {},
     start(given: HostProviderGroupHostServices, deps: HostProviderGroupCutoverDeps): void {
       if (!host) return;
       services = given;

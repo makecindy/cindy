@@ -14,7 +14,7 @@ export const STAND_IN_MEMBER = {
 };
 export const THIS_COMPUTER = 'this-computer';
 
-function hostedAgent(input: HostedStartInput, record: (text: string) => void): AgentSessionHandle {
+export function hostedAgent(input: Pick<HostedStartInput, 'hostSessionId' | 'kind'> & { options: { model: string } }, record: (text: string) => void): AgentSessionHandle {
   const items: AgentEvent[] = [];
   let wake: (() => void) | null = null, ended = false;
   const push = (event?: AgentEvent) => { if (event) items.push(event); else ended = true; wake?.(); wake = null; };
