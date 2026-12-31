@@ -64,6 +64,7 @@ export function registerGetCapabilitiesTool(
         .describe('能力 key 或帮助文档 key(从不传 key 的目录返回中获取)。不传 = 返回目录。'),
     },
     handler: async ({ key, scope, server, category, toolQuery, offset, toolName, operation, cursor }) => {
+      const has = (name: string) => registry.get(name) !== undefined;
       if (scope === 'control') {
         if (server !== undefined || offset !== undefined || toolName !== undefined) return textResult({ ok: false, errorCode: 'INVALID_ARGS', message: 'control 使用 key、category、toolQuery、operation、cursor；server、offset、toolName 属于 runtime。' }, true);
         const result = readControl ? await readControl({ key, category, toolQuery, operation, cursor }) : { ok: false, errorCode: 'CONTROL_UNAVAILABLE' };
@@ -82,7 +83,7 @@ export function registerGetCapabilitiesTool(
               type: 'text' as const,
               text: JSON.stringify({
                 ok: true,
-                capabilities: listCapabilityIndex(),
+                capabilities: listCapabilityIndex(has),
                 hint: '挑感兴趣的能力用 get_capabilities({key}) 取 detail。',
               }),
             },
@@ -90,7 +91,7 @@ export function registerGetCapabilitiesTool(
         };
       }
 
-      const entry = findCapability(key);
+      const entry = findCapability(key, has);
       if (!entry) {
         return {
           content: [
@@ -101,7 +102,7 @@ export function registerGetCapabilitiesTool(
                 errorCode: 'UNKNOWN_KEY',
                 data: {
                   requested: key,
-                  available: listCapabilityIndex().map((c) => c.key),
+                  available: listCapabilityIndex(has).map((c) => c.key),
                   hint: '请用 available 列表里的 key 重试。',
                 },
               }),

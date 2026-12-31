@@ -84,6 +84,8 @@ test('a local Git project moves there and back with history, staging, edits, del
   assert.deepEqual(await files(back.dir.dir), before.files);
   checkTaskGit(source, back.dir.dir);
   assert.equal(taskGitStamp(there.dir.dir), there.stamp);
+  await fs.writeFile(path.join(there.dir.dir, 'notes', 'plan.md'), 'edited in place');
+  assert.throws(() => there.dir.verify(), /TARGET_UNKNOWN/);
   t.diagnostic(JSON.stringify({ restored: Object.keys(before.files).length, git: readdirSync(path.join(back.dir.dir, '.git')).sort() }));
 
   const plain = path.join(root, 'plain');
@@ -93,6 +95,21 @@ test('a local Git project moves there and back with history, staging, edits, del
   assert.equal(copied.stamp, undefined);
   assert.deepEqual(await files(copied.dir.dir), { readme: 'no repository' });
   await assert.rejects(send(root, source, false), /TASK_UNSUPPORTED/);
+});
+
+test('a Git project with its own repository inside a parent repository moves there and back', { timeout: 60000 }, async t => {
+  const { root, source } = await setup(t);
+  setupLocalTaskGit(root);
+  const before = { stamp: taskGitStamp(source), files: await files(source) };
+  const there = await receive(root, await send(root, source));
+  assert.ok(there.stamp);
+  assert.deepEqual(await files(there.dir.dir), before.files);
+  checkTaskGit(source, there.dir.dir);
+  assert.equal(taskGitStamp(source), before.stamp);
+  const plain = path.join(root, 'plain-sub');
+  mkdirSync(plain);
+  await fs.writeFile(path.join(plain, 'readme'), 'no repository');
+  await assert.rejects(send(root, plain, false), /TASK_UNSUPPORTED/);
 });
 
 test('a moved repository survives an index refresh but not a real change, and the source must hold still until it is sent', { timeout: 60000 }, async t => {

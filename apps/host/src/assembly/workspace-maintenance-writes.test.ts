@@ -743,8 +743,18 @@ test('workspace migration rolls back on interrupted switching phase and serializ
     { botId: f.botId, grantId: preview.grantId, restartNow: false },
   ]);
   await bindEntered.promise;
+  const cancelEnqueued = Promise.withResolvers<void>();
+  f.state.afterEnqueue = () => {
+    f.state.afterEnqueue = undefined;
+    cancelEnqueued.resolve();
+  };
+  let cancelSettled = false;
   const queuedCancel = winA.call(TEST_PREPARE_WS_CANCEL, [f.botId]);
+  const settle = () => { cancelSettled = true; };
+  queuedCancel.then(settle, settle);
+  await cancelEnqueued.promise;
   const queuedRestart = winA.call(WS_RESTART, [f.botId]);
+  assert.equal(cancelSettled, false);
   releaseBind.resolve();
 
   const [schedRes, cancelRes, restartRes] = await Promise.all([

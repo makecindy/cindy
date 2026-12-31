@@ -1,7 +1,7 @@
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
-import { matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
+import { conversationSearchStatusScope, matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
 import { isTeammateTaskSession } from '../../shared/sessionSource';
 import { conversationSearchTitle } from '../../shared/conversationSearch';
 import type {
@@ -311,6 +311,7 @@ export function searchCachedSessionsByTitle(
 
   const parsed = parseConversationSearchQuery(query);
   const filters = request.filters ?? {};
+  const status = conversationSearchStatusScope(request);
   const sessionIds = normalizeSessionIds(filters.sessionIds);
   if (sessionIds && sessionIds.length === 0) {
     return emptyConversationSearchResponse(query);
@@ -327,12 +328,12 @@ export function searchCachedSessionsByTitle(
   }> = [];
 
   sessions.forEach((session, index) => {
-    if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || !isSearchableSession(session)) return;
+    if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || !isSearchableSession(session, status)) return;
     if (projectTasksOnly && session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return;
     if (allowed && !allowed.has(session.id)) return;
     if (!matchesPluginSessionSource(session, filters.pluginSource)) return;
     if (!matchesWorkingDirSet(sessionTaskProjectDirectory(session), workingDirs)) return;
-    if (!matchesStatus(session.status, filters.status ?? 'all')) return;
+    if (!matchesStatus(session.status, status)) return;
     if (
       filters.agentKind &&
       filters.agentKind !== 'all' &&
@@ -428,14 +429,14 @@ export function filterResultsByWorkingDirs(
 
 export function filterResultsByRequestFilters(
   response: ConversationSearchResponse,
-  request: Pick<ConversationSearchRequest, 'filters'>,
+  request: Pick<ConversationSearchRequest, 'filters' | 'includeArchived'>,
   projectTasksOnly = false,
 ): ConversationSearchResponse {
   const filters = request.filters ?? {};
   const allowedDirs = normalizeWorkingDirSet(filters.workingDirs);
   const allowedIds = filters.sessionIds && new Set(filters.sessionIds);
   const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all');
-  const status = filters.status ?? 'all';
+  const status = conversationSearchStatusScope(request);
   const agentKind = filters.agentKind ?? 'all';
   return {
     ...response,
@@ -445,7 +446,7 @@ export function filterResultsByRequestFilters(
       if (!CINDY_MAKE_ENABLED && isCindyMakeSource(item.session.source)) return false;
       if (!matchesPluginSessionSource(item.session, filters.pluginSource)) return false;
       if (!matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowedDirs)) return false;
-      if (!isSearchableSession(item.session)) return false;
+      if (!isSearchableSession(item.session, status)) return false;
       if (!matchesStatus(item.session.status, status)) return false;
       if (agentKind !== 'all' && item.session.agentKind !== agentKind) return false;
       if (activityCutoff !== null && sessionActivityMs(item.session) < activityCutoff) {

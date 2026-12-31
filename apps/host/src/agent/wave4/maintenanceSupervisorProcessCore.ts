@@ -15,6 +15,7 @@ import {
   type MaintenanceMachine,
 } from '../../maintenance-exit-proof.js';
 import { createMaintenanceSpawn, type BoundReceipt } from '../../maintenance-launch.js';
+import { hasLaunchClaimExited } from '../../maintenance-launch-claim.js';
 import {
   proveColdStartExit,
   registerObservedReceipt,
@@ -31,8 +32,10 @@ import {
   readMaintenanceProfileIdentity,
 } from './hostMaintenanceBootstrapCore.js';
 import {
+  createMaintenanceLeftoverLookup,
   DEFAULT_MAINTENANCE_RECEIPT_KINDS,
   MANAGED_MAINTENANCE_TOKEN_PREFIX,
+  resolveBoundReceiptKind,
   resolveMaintenanceReceiptKind,
   type MaintenanceReceiptKind,
   type ReceiptDiskState,
@@ -218,6 +221,7 @@ async function classifyReceiptOnDisk(
   pinnedOwnerId: string | undefined,
   item: BoundReceipt,
   registrarToken: string | undefined,
+  registeredKind?: string,
 ): Promise<ReceiptDiskState> {
   if (
     !item.target.receipt.ownerId.trim() ||
@@ -236,8 +240,8 @@ async function classifyReceiptOnDisk(
   if (item.target.receipt.profileIdentity !== liveProfileIdentity) {
     return { state: 'unknown', reason: 'Bound receipt profile identity mismatch' };
   }
-  const kind = resolveMaintenanceReceiptKind(kinds, item.target.receipt.botId);
-  if (!kind) return { state: 'unknown', reason: 'Bound receipt kind unsupported' };
+  const kind = resolveBoundReceiptKind(kinds, item.target.receipt.botId, registeredKind);
+  if ('unknown' in kind) return { state: 'unknown', reason: kind.unknown };
   return kind.classifyOnDisk({ profileDir, target: item.target, registrarToken });
 }
 
@@ -795,7 +799,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     const maintenanceSpawn = createMaintenanceSpawn({
       store,
       ownerRoot: launchOwnerRoot,
-      hasExited: async (host) => !processStillAlive(host.pid),
+      hasExited: (host) => hasLaunchClaimExited(host),
       machine,
       prior,
       ...(coldStart && nextGeneration === 1 ? {
@@ -803,6 +807,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
           prove: proveLeftoverExit,
           owner: () => ({ profileIdentity: readMaintenanceProfileIdentity(profileDir), ownerId: launchOwnerId }),
           hostExecutables: [command],
+          lookupLeftover: createMaintenanceLeftoverLookup(receiptKinds, profileDir),
           retired(receipts) {
             options.onEvent?.({ type: 'leftover-receipts-retired', receipts });
           },
@@ -1063,6 +1068,9 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       ...old.boundReceipts,
       ...[...old.registeredReceipts.values()].map(({ target, stamp }) => ({ target, stamp })),
     ];
+    const registeredKinds = new Map(
+      [...old.registeredReceipts.values()].map(({ stamp, kind }) => [stamp.receipt, kind] as const),
+    );
     const dedup = new Map<string, BoundReceipt>();
     for (const item of allReceipts) {
       dedup.set(item.stamp.receipt, item);
@@ -1077,7 +1085,14 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     const classifications: Array<{ item: BoundReceipt; verdict: ReceiptDiskState }> = [];
     for (const item of dedup.values()) {
       const token = registrarTokensByReceipt.get(item.target.receipt.receiptId);
-      const verdict = await classifyReceiptOnDisk(receiptKinds, profileDir, pinnedOwnerId, item, token);
+      const verdict = await classifyReceiptOnDisk(
+        receiptKinds,
+        profileDir,
+        pinnedOwnerId,
+        item,
+        token,
+        registeredKinds.get(item.stamp.receipt),
+      );
       if (verdict.state === 'unknown') {
         throw new Error(verdict.reason);
       }

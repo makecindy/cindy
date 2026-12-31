@@ -607,6 +607,34 @@ describe('SidebarTabWindowsController', () => {
     });
   });
 
+  it.each([
+    { before: false, moved: true, after: true },
+    { before: true, moved: false, after: true },
+    { before: false, moved: false, after: false },
+  ])('keeps a hosted Subagents tab reachable when a move-in reports $moved after $before', ({ before, moved, after }) => {
+    const h = makeHarness();
+    const withSubagents = (tabId: string, subagentsAvailable: boolean) => ({
+      ...request(tabId),
+      context: { ...request(tabId).context, subagentsAvailable },
+    });
+    h.controller.open(withSubagents('files', before));
+    const win = h.created[0];
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markPresentationReady(h.wc(win));
+
+    h.controller.open({ ...withSubagents('subagents', moved), targetWindowId: 'w1' });
+    const statePatch = { selectedRunId: 'child', selectedProvider: 'acp' };
+    h.controller.focus('subagents', { statePatch });
+
+    expect(h.created).toHaveLength(1);
+    expect(h.sends.filter((s) => s.channel === SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL).at(-1)?.payload).toMatchObject({
+      sessionId: 's1',
+      context: { workdir: '/repo', subagentsAvailable: after },
+      revealTabId: 'subagents',
+      revealStatePatch: statePatch,
+    });
+  });
+
   it('drops returned snapshots that are not bound to the tab and its assigned session', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));
@@ -1019,5 +1047,58 @@ describe('SidebarTabWindowsController', () => {
     winS1.close = vi.fn();
     h.controller.mergeBack(h.wc(winS1), 'tab-s1-a', null);
     expect(h.controller.getReadOnlyTabHostsForSession('s1')).toEqual([]);
+  });
+});
+
+describe('reload handoff', () => {
+  const tab = (id: string, url = id) => ({ id, kind: 'web-browser', state: { url } });
+  const handoff = (...tabs: ReturnType<typeof tab>[]) => ({
+    sessionId: 's1', tabs, activeTabId: tabs[0].id, persistable: false,
+  });
+
+  it('pushes and returns each assigned tab from its own transfer after reload', () => {
+    const h = makeHarness();
+    h.controller.open({ ...request('a'), handoff: handoff(tab('a'), tab('outside')) });
+    const win = h.created[0];
+    const wc = h.wc(win);
+    h.controller.markRendererReady(wc);
+    h.controller.markPresentationReady(wc);
+    h.controller.open({ ...request('b'), targetWindowId: 'w1', handoff: handoff(tab('b'), tab('a', 'stale')) });
+    h.controller.adoptTab(wc, 'c', 's1', { sessionId: 's1', tab: tab('c') });
+    const live = h.sends.filter(s => s.channel === SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL).at(-1)?.payload;
+    expect(live).toMatchObject({
+      tabs: [{ tabId: 'a' }, { tabId: 'b' }, { tabId: 'c' }],
+      handoff: { tabs: [tab('a'), tab('b')] },
+    });
+    win.emitWebContentsEvent('did-start-navigation', {}, 'file:///app', false, true);
+    h.sends.length = 0;
+    h.controller.markRendererReady(wc);
+    const pushed = h.sends.find((s) => s.channel === SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL)?.payload;
+    const expected = { sessionId: 's1', persistable: false, tabs: [tab('a'), tab('b'), tab('c')] };
+    expect(pushed).toMatchObject({ handoff: expected });
+    expect(h.controller.getAssignment(wc)?.handoff).toMatchObject(expected);
+  });
+
+  it.each(['merge', 'close'])('forgets transfers after %s and isolates a reused window', (action) => {
+    const h = makeHarness();
+    h.controller.open(request('global', null));
+    const win = h.created[0];
+    const wc = h.wc(win);
+    h.controller.markRendererReady(wc);
+    h.controller.markPresentationReady(wc);
+    h.controller.open({ ...request('b'), targetWindowId: 'w1', handoff: handoff(tab('b')) });
+    if (action === 'merge') h.controller.mergeBack(wc, 'b', null);
+    else h.controller.closeForTab('b');
+    win.emitWebContentsEvent('did-start-navigation', {}, 'file:///app', false, true);
+    expect(h.controller.getAssignment(wc)?.handoff).toBeNull();
+    h.controller.markRendererReady(wc);
+    h.controller.open({ ...request('b', 's2'), targetWindowId: 'w1', handoff: handoff(tab('b')) });
+    expect(h.controller.getAssignment(wc)?.handoff).toBeNull();
+    win.emitWebContentsEvent('render-process-gone', {}, { reason: 'crashed' });
+    win.emitWebContentsEvent('render-process-gone', {}, { reason: 'crashed' });
+    expect(h.returned.filter((item) => item.reason === 'crash')).toMatchObject([
+      { tabId: 'global', sessionId: null, snapshot: null },
+      { tabId: 'b', sessionId: 's2', snapshot: null },
+    ]);
   });
 });

@@ -1,3 +1,4 @@
+mod audio_encoder;
 mod capture_clock;
 mod encoder;
 mod input_order;
@@ -10,6 +11,8 @@ mod video_feedback;
 mod video_flight;
 mod video_pacer;
 mod video_repair;
+#[cfg(target_os = "windows")]
+mod windows_audio;
 mod windows_capture;
 #[cfg(target_os = "windows")]
 mod windows_gpu;
@@ -93,20 +96,32 @@ async fn main() {
             Err(_) => std::process::exit(1),
         }
     }
+    if args.iter().any(|a| a == "--check-audio") {
+        #[cfg(target_os = "windows")]
+        let available = windows_audio::has_default_render_endpoint();
+        #[cfg(not(target_os = "windows"))]
+        let available = true;
+        println!("{}", json!({ "available": available }));
+        if !available {
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!(
             "{}",
             json!({
                 "name": "cindy-remote-media",
                 "version": VERSION,
-                "codecs": ["H264"],
+                "codecs": ["H264", "OPUS"],
                 "features": [
                     "trickleIce",
                     "dataChannel",
                     "h264Passthrough",
                     "openh264",
                     "synthetic",
-                    "pliKeyframe"
+                    "pliKeyframe",
+                    "systemAudio"
                 ]
             })
         );
@@ -122,7 +137,7 @@ async fn main() {
 
     let _ = events_tx.send(HostEvent::Ready {
         version: VERSION,
-        codecs: vec!["H264"],
+        codecs: vec!["H264", "OPUS"],
         features: vec![
             "trickleIce",
             "dataChannel",
@@ -130,6 +145,7 @@ async fn main() {
             "openh264",
             "synthetic",
             "pliKeyframe",
+            "systemAudio",
         ],
     });
 

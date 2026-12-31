@@ -354,6 +354,12 @@ it("ignores foreign-app keyboard events and late keyboardDidShow after keyboardW
   expect(result.value).toBe(350);
   emit("keyboardDidChangeFrame", frame(420), { isEventFromThisApp: false });
   expect(result.value).toBe(350);
+  emit("keyboardWillHide", frame(0), { isEventFromThisApp: false });
+  expect(result.value).toBe(350);
+  emit("keyboardDidHide", frame(0), { isEventFromThisApp: false });
+  expect(result.value).toBe(350);
+  emit("keyboardDidChangeFrame", frame(280));
+  expect(result.value).toBe(280);
 
   emit("keyboardWillHide");
   native.keyboard.state.value = 4;

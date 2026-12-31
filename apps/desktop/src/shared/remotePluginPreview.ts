@@ -1,3 +1,5 @@
+import { isLoopbackHost } from '@cindy/browser-control-runtime/network-address';
+
 export const REMOTE_PLUGIN_PREVIEW_OPEN = 'device-link:plugin-preview:open';
 export const REMOTE_PLUGIN_PREVIEW_CLOSE = 'device-link:plugin-preview:close';
 
@@ -16,9 +18,9 @@ export function classifyRemotePluginPreviewUrl(value: unknown): 'loopback' | 'ex
   try {
     const url = new URL(value);
     if (url.username || url.password) return null;
-    const loopback = REMOTE_PREVIEW_HOSTS.has(url.hostname.replace(/\.$/, ''));
-    if (loopback && (url.protocol === 'http:' || url.protocol === 'https:')) return 'loopback';
-    return url.protocol === 'https:' ? 'external' : null;
+    const host = url.hostname.replace(/\.$/, '');
+    if (REMOTE_PREVIEW_HOSTS.has(host) && (url.protocol === 'http:' || url.protocol === 'https:')) return 'loopback';
+    return url.protocol === 'https:' && host !== '0.0.0.0' && host !== '[::]' && !isLoopbackHost(host) ? 'external' : null;
   } catch {
     return null;
   }

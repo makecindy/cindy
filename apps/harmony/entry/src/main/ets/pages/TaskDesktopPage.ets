@@ -221,6 +221,26 @@ export struct TaskDesktopPage {
     this.send([{ kind: 'key', down: true, code }, { kind: 'key', down: false, code }]);
   }
 
+  private async switchInputSource(): Promise<void> {
+    const viewer = this.viewer;
+    if (!viewer || !this.controlling || this.changing || (!this.source && !this.rtc)) return;
+    try {
+      await viewer.switchInputSource();
+    } catch (error) {
+      if (viewer === this.viewer && this.controlling) this.fail(error as Error);
+    }
+  }
+
+  private async submitText(): Promise<void> {
+    const value = this.inputText;
+    if (!value) {
+      this.pressKey('Enter');
+      return;
+    }
+    this.inputText = '';
+    await this.send([{ kind: 'text', text: value }]);
+  }
+
   @Builder
   controls() {
     Row({ space: 6 }) {
@@ -232,7 +252,11 @@ export struct TaskDesktopPage {
       if (this.controlling) {
         IconAction({ icon: $r('sys.symbol.keyboard'), label: $r('app.string.task_desktop_keyboard'), controlId: 'task-desktop-keyboard',
           onTap: () => { this.typing = !this.typing; } })
+        Button('文/A').id('task-desktop-switch-ime').height(44).accessibilityText($r('app.string.task_desktop_switch_ime')).backgroundColor(Color.Transparent)
+          .fontColor($r('app.color.ink')).onClick(() => { this.switchInputSource(); })
         Button('Esc').id('task-desktop-escape').height(44).backgroundColor(Color.Transparent).fontColor($r('app.color.ink')).onClick(() => this.pressKey('Escape'))
+        Button('⌫').id('task-desktop-backspace').height(44).accessibilityText($r('app.string.task_desktop_backspace')).backgroundColor(Color.Transparent)
+          .fontColor($r('app.color.ink')).onClick(() => this.pressKey('Backspace'))
         Button('↵').id('task-desktop-enter').height(44).accessibilityText($r('app.string.task_desktop_enter')).backgroundColor(Color.Transparent)
           .fontColor($r('app.color.ink')).onClick(() => this.pressKey('Enter'))
       }
@@ -254,12 +278,9 @@ export struct TaskDesktopPage {
       Row({ space: 4 }) {
         TextInput({ text: this.inputText, placeholder: $r('app.string.task_desktop_text') }).id('task-desktop-text').layoutWeight(1).maxLength(4096)
           .onChange((value: string) => { this.inputText = value; })
+          .onSubmit(() => { this.submitText(); })
         Button($r('app.string.task_type_text')).id('task-desktop-type').enabled(!!this.inputText)
-          .onClick(async () => {
-            const value = this.inputText;
-            this.inputText = '';
-            await this.send([{ kind: 'text', text: value }]);
-          })
+          .onClick(() => { this.submitText(); })
       }.width('100%').padding({ left: 12, right: 12 })
     }
   }

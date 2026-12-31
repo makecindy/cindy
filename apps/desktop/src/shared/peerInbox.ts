@@ -163,6 +163,7 @@ export interface PeerInboxMessage {
   requestedAt?: string | null;
   attempts?: number;
   claimed?: boolean;
+  routeDeviceId?: string | null;
 }
 
 export interface PeerInboxServerSettings {
@@ -199,7 +200,7 @@ export type PeerInboxAction =
   | { kind: 'seen' }
   | { kind: 'refresh' }
   | { kind: 'preferences'; patch: PeerInboxPreferencePatch }
-  | { kind: 'handle'; messageId: string }
+  | { kind: 'handle'; messageId: string; here?: boolean }
   | { kind: 'mark'; messageId: string; state: 'handled' | 'new' }
   | { kind: 'recall'; messageId: string }
   | { kind: 'send'; to: string; text: string; replyToId?: string; sessionId?: string }

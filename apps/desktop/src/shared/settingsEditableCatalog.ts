@@ -33,6 +33,8 @@ export type ModelPreferenceDomain = typeof MODEL_PREFERENCE_DOMAINS[number];
 export function isModelPreferenceDomain(domain: string): domain is ModelPreferenceDomain { return MODEL_PREFERENCE_DOMAINS.includes(domain as ModelPreferenceDomain); }
 const modelTarget = backend.extend({ harness: z.enum(['claude-code', 'codex', 'pi']) });
 export const PLUGIN_CINDY_FIELDS = { imageGenerate: 'image.generate', imageEdit: 'image.edit', videoGenerate: 'video.generate', videoEdit: 'video.edit', textOneshot: 'text.oneshot', embedText: 'embed.text' } as const;
+const pluginErrandPermission = z.enum(['plan', 'acceptEdits', 'auto']);
+export const isEditablePluginErrandPermission = (value: unknown) => pluginErrandPermission.safeParse(value).success;
 const pluginPin = z.array(z.strictObject({ ghostId: routeId, model: z.string().min(1).max(768) })).max(128);
 export const MODEL_SETTINGS_DOMAINS = ['subagentModel', 'auxiliaryModel', 'visionBridge', 'botModelChain', ...IM_SETTINGS_DOMAINS, ...MODEL_PREFERENCE_DOMAINS] as const;
 export type ModelSettingsDomain = typeof MODEL_SETTINGS_DOMAINS[number];
@@ -46,7 +48,7 @@ export const additionalSettingsSchemas = {
   wecomNotifications: z.strictObject({ enabled: bool }),
   officialHooks: z.strictObject({ lifecycleAnnouncement: bool, telegramDefaultWorkspace: routeId.nullable(), xDefaultWorkspace: routeId.nullable() }),
   telegramGroups: z.strictObject({ always: z.array(z.string().regex(/^-?\d+$/).max(64)).max(256) }),
-  pluginErrand: z.strictObject({ routes: z.array(z.strictObject({ ghostId: routeId, harness: z.enum(['claude-code', 'codex', 'pi']).nullable(), providerId: routeId.max(128).nullable(), modelId: routeId.max(128).nullable(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']).nullable(), fastMode: bool.nullable() })).max(128), permissions: z.array(z.strictObject({ ghostId: routeId, permissionMode: z.enum(['plan', 'acceptEdits', 'auto']) })).max(128), workspaces: z.array(z.strictObject({ ghostId: routeId, workspaceId: routeId })).max(128) }),
+  pluginErrand: z.strictObject({ routes: z.array(z.strictObject({ ghostId: routeId, harness: z.enum(['claude-code', 'codex', 'pi']).nullable(), providerId: routeId.max(128).nullable(), modelId: routeId.max(128).nullable(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']).nullable(), fastMode: bool.nullable() })).max(128), permissions: z.array(z.strictObject({ ghostId: routeId, permissionMode: pluginErrandPermission })).max(128), workspaces: z.array(z.strictObject({ ghostId: routeId, workspaceId: routeId })).max(128) }),
   pluginCindy: z.strictObject({ imageGenerate: pluginPin, imageEdit: pluginPin, videoGenerate: pluginPin, videoEdit: pluginPin, textOneshot: pluginPin, embedText: pluginPin, inflightLimits: z.array(z.strictObject({ ghostId: routeId, limit: int(1, Number.MAX_SAFE_INTEGER) })).max(128) }),
   pluginSidebar: z.strictObject({ hidden: z.array(routeId).max(128) }),
   ...Object.fromEntries(IM_SETTINGS_DOMAINS.map(domain => [domain, imSettings])) as Record<ImSettingsDomain, typeof imSettings>,
@@ -57,9 +59,9 @@ export const additionalSettingsSchemas = {
   modelContext: z.strictObject({ entries: z.array(modelTarget.extend({ limit: int(1000, 100_000_000) }).strict()).max(256) }),
   modelAccess: z.strictObject({ models: z.array(backend.strict()).max(256), providers: z.array(routeId).max(256) }),
   providerNames: z.strictObject({ entries: z.array(z.strictObject({ providerId: routeId, name: z.string().trim().min(1).max(128) })).max(256) }),
-  modelPrices: z.strictObject({ entries: z.array(modelTarget.extend({ currency: z.enum(['USD', 'CNY']), inputPerMtok: z.number().finite().min(0), outputPerMtok: z.number().finite().min(0), cacheReadPerMtok: z.number().finite().min(0).nullable(), cacheCreatePerMtok: z.number().finite().min(0).nullable() }).strict()).max(256) }),
+  modelPrices: z.strictObject({ entries: z.array(modelTarget.extend({ currency: z.enum(['USD', 'CNY']), inputPerMtok: z.number().finite().min(0), outputPerMtok: z.number().finite().min(0), cacheReadPerMtok: z.number().finite().min(0).nullable(), cacheCreatePerMtok: z.number().finite().min(0).nullable(), timeOfUse: z.strictObject({ schedule: z.literal('deepseek-official'), offPeak: z.strictObject({ inputPerMtok: z.number().finite().min(0), outputPerMtok: z.number().finite().min(0), cacheReadPerMtok: z.number().finite().min(0).nullable().optional(), cacheCreatePerMtok: z.number().finite().min(0).nullable().optional() }) }).optional() }).strict()).max(256) }),
   collaboration: z.strictObject({ workerSoftLimit: int(1, 20), workerHardLimit: int(1, 20), workerIdleReleaseMinutes: int(0, 120) }),
-  agentResource: z.strictObject({ maxConcurrentCommands: int(0, 64), processPriority: z.enum(['normal', 'low', 'lowest']), capToolchainThreads: bool }),
+  agentResource: z.strictObject({ maxConcurrentCommands: int(0, 64), processPriority: z.enum(['normal', 'low', 'lowest']), capToolchainThreads: bool, maxDelegationDepth: int(0, 16) }),
   gitSafety: z.strictObject({ autoSnapshotEnabled: bool }),
   gitSafetyMode: z.strictObject({ mode: z.enum(['off', 'existing-git', 'all-projects']) }),
   memory: z.strictObject({ maker: bool, claudeCode: bool, codex: bool, pi: bool.optional() }),

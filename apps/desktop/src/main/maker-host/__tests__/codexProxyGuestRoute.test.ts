@@ -34,9 +34,10 @@ vi.mock('../../logger.js', () => {
   const logger = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   return { createLogger: () => logger, getLogLevel: () => 'info', getLogDir: () => '/tmp/cindy-codex-guest-test/logs' };
 });
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock('../logger-adapter', () => ({
   createMakerLogger: () => ({
-    trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(),
+    trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn, error: vi.fn(),
     child: vi.fn(function self() { return { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: self }; }),
   }),
   desktopMakerLogger: {
@@ -181,6 +182,47 @@ describe('Codex proxy guard for shared-provider guests', () => {
     expect(await request()).toMatchObject({ upstreamOverride: 'https://chatgpt.com/backend-api/codex' });
     allowed = false;
     expect(await statusOf(await request())).toBe(403);
+  });
+
+  it.each([
+    ['a failed check', (): Promise<boolean> => Promise.reject(new Error('timeout')), 503, 'shared_provider_check_failed'],
+    ['an explicit refusal', (): boolean => false, 403, 'shared_provider_only'],
+  ] as const)('answers %s with its own status and lets a later allowed request through', async (_label, first, status, code) => {
+    let calls = 0;
+    registerGuestProviderRoute('flaky-guest', 'shared-a', (): boolean | Promise<boolean> => (calls++ === 0 ? first() : true));
+    registerComposed('flaky-guest', 'flaky-thread', 'prompt');
+    const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'flaky-guest');
+    warn.mockClear();
+    registerReviewerRouteContext('flaky-guest', 'flaky-thread', 'shared-model');
+    const request = () => guard({ model: 'codex-auto-review', input: 'private-input' }, ctx('/responses?token=private-query', {
+      'thread-id': 'flaky-thread', 'x-openai-subagent': 'guardian', 'x-codex-parent-thread-id': 'flaky-thread',
+      authorization: 'Bearer private-header',
+    }));
+    let seen = 0;
+    let body = '';
+    await (await request())!.localHandler!({ res: {
+      writeHead: (value: number) => { seen = value; },
+      end: (value: string) => { body = value; },
+    } } as never);
+    expect(seen).toBe(status);
+    expect(JSON.parse(body).error.code).toBe(code);
+    expect(warn).toHaveBeenCalledWith('shared provider request refused', {
+      reqId: 1, path: '/responses', requestModel: 'codex-auto-review', checkedModel: 'shared-model',
+      stage: status === 503 ? 'check-failed' : 'denied',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private-');
+    expect(await request()).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    unregister('flaky-guest');
+  });
+
+  it('keeps refusing when the grant is released while its check fails', async () => {
+    const guest = registerGuestProviderRoute('released-guest', 'shared-a', async () => {
+      guest.release();
+      throw new Error('timeout');
+    });
+    const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'released-guest');
+    expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses')))).toBe(403);
   });
 
   it('lets a guest request for a shared model continue to the session route', async () => {
@@ -563,7 +605,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       ...(declared ? { readbackTool: 'read_original' } : {}),
     }));
     const control = createRuntimePluginControl({ readSettings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen });
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => control, readSettings });
+    const policy = createRuntimeModelRequestProxyPolicy({ diagnose: vi.fn(), control: () => control, readSettings });
     const probe = vi.fn(async () => true);
     const host = createLiveCodexHost({ upstreamUrl: upstream.url, policyPorts: {
       transformWebSocketModelRequest: policy.transformWebSocketModelRequest,
@@ -610,7 +652,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       };
     });
     const control = createRuntimePluginControl({ readSettings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen });
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => control, readSettings });
+    const policy = createRuntimeModelRequestProxyPolicy({ diagnose: vi.fn(), control: () => control, readSettings });
     const probe = vi.fn(async () => readable);
     const host = createLiveCodexHost({ upstreamUrl: upstream.url, policyPorts: {
       withRuntimeModelRequestPolicy: policy.withScopedRuntimeModelRequestPolicy,
@@ -755,7 +797,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       ...(declared ? { readbackTool: 'read_original' } : {}),
     }));
     const control = createRuntimePluginControl({ readSettings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen });
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => control, readSettings });
+    const policy = createRuntimeModelRequestProxyPolicy({ diagnose: vi.fn(), control: () => control, readSettings });
     const probe = vi.fn(async () => false);
     const host = createLiveCodexHost({ upstreamUrl: upstream.url, policyPorts: {
       withRuntimeModelRequestPolicy: policy.withScopedRuntimeModelRequestPolicy,
@@ -895,7 +937,36 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     });
     expect(httpRes.status).toBe(403);
     const httpJson = await httpRes.json() as { error: { code: string; message: string } };
-    expect(httpJson.error).toMatchObject({ code: budgetCode, message: budgetMsg });
+    expect(httpJson.error.code).toBe(budgetCode);
+    expect(httpJson.error.message).toContain(budgetMsg);
+    expect(httpJson.error.message).toContain('gpt-5.5');
+    expect(httpJson.error.message).toContain(getActiveCatalog().providers.find(provider => provider.id === 'openai')!.name);
+  });
+
+  it.each([
+    ['denied', false, 'restricted-model'],
+    ['not offered', true, 'unlisted-model'],
+  ] as const)('identifies the shared source and model when access is %s', async (_stage, allowed, model) => {
+    setCustomProviders([buildUserProvider({
+      id: 'shared-a', name: 'Team Provider',
+      runtimes: { codex: { baseUrl: 'https://shared.example/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'restricted-model', name: 'Restricted Model' }] } },
+    })]);
+    cleanups.push(() => setCustomProviders([]));
+    const guest = registerGuestProviderRoute('guest-model-session', 'shared-a', () => allowed);
+    cleanups.push(() => guest.release());
+    const host = createLiveCodexHost({ upstreamUrl: 'http://127.0.0.1:2' });
+    await host.ensureCodexCustomContextProxyReady('guest-model-scope', 'env-key', [], 'shared-a', 'guest-model-session');
+    const endpoint = host.getCodexCustomContextProxyEndpoint('guest-model-scope');
+    const response = await fetch(`${endpoint}/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model }),
+    });
+    expect(response.status).toBe(403);
+    const { error } = await response.json() as { error: { message: string } };
+    expect(error.message).toContain(model);
+    expect(error.message).toContain('Team Provider');
   });
 
   it.each([
@@ -1020,6 +1091,87 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     await expectUpgradeStatus(url, collabHeaders, 426);
   });
 
+  const audioRejection = {
+    type: 'invalid_request_error', code: 'unsupported_parameter', param: 'input',
+    message: 'Audio input is not supported for this request.',
+  };
+  const audioPart = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
+  const toolAudio = { type: 'function_call_output', call_id: 'call_1', output: [audioPart] };
+  const userAudio = { role: 'user', content: [audioPart] };
+
+  async function startAudioReplay(event: object) {
+    const upstream = await startLoopbackWsUpstream((ws, _body, count) => {
+      ws.send(JSON.stringify(count === 1 ? event : { type: 'response.completed' }));
+    });
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url, extraOpenAiProviders: new Set(['native-loopback']) });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'native-loopback');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    await host.ensureCodexProxyReady();
+    return { host, upstream, endpoint: host.getCodexProxyEndpoint() };
+  }
+
+  it('does not arm HTTP recovery for a user-only audio rejection or strip the next tool result', async () => {
+    const event = { type: 'error', status: 400, error: audioRejection };
+    const { host, upstream, endpoint } = await startAudioReplay(event);
+    const headers = { 'thread-id': 'native-root' };
+    const client = await openClientWs(wsUrl(endpoint), headers);
+    const model = 'gpt-5.5';
+    expect(await sendAndReceiveJson(client, { type: 'response.create', model, input: [userAudio] })).toEqual(event);
+    expect(host.armCodexHttpRecovery({
+      sessionId: 'native-session', threadId: 'native-root', message: audioRejection.message,
+    })).toBeNull();
+    const response = await fetch(endpoint + '/v1/responses', {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ model, input: [toolAudio] }),
+    });
+    expect(await response.json()).toMatchObject({ id: 'resp_http' });
+    expect(upstream.httpReceived.map(body => body.input)).toEqual([[toolAudio]]);
+  });
+
+  it.each([
+    { status: 429, param: 'input' },
+    { status: 400, param: 'temperature' },
+  ])('preserves child WS rejection status $status and param $param before recovering audio', async ({ status, param }) => {
+    const event = { type: 'error', status, error: { ...audioRejection, param } };
+    const { endpoint } = await startAudioReplay(event);
+    const client = await openClientWs(wsUrl(endpoint), collabHeaders);
+    const request = { type: 'response.create', model: 'gpt-5.5', input: [toolAudio] };
+    const outcome = new Promise<unknown>(resolve => {
+      client.once('message', data => resolve(JSON.parse(data.toString())));
+      client.once('close', () => resolve('disconnected'));
+    });
+    client.send(JSON.stringify(request));
+    expect(await outcome).toEqual(event);
+    expect((await sendAndReceiveJson(client, request)).type).toBe('response.completed');
+  });
+
+  it.each(['same', 'user-only', 'other-model'])('checks the first HTTP replay after a child tool audio rejection (%s)', async mode => {
+    const { upstream, endpoint } = await startAudioReplay({ type: 'response.failed', response: { error: audioRejection } });
+    const client = await openClientWs(wsUrl(endpoint), collabHeaders);
+    const model = 'gpt-5.5';
+    const outcome = new Promise<string>(resolve => {
+      client.once('message', () => resolve('error delivered'));
+      client.once('close', () => resolve('disconnected'));
+    });
+    client.send(JSON.stringify({ type: 'response.create', model, input: [toolAudio] }));
+    expect(await outcome).toBe('disconnected');
+    const replay = async (input: unknown[], replayModel = model) => {
+      const res = await fetch(endpoint + '/v1/responses', {
+        method: 'POST', headers: { ...collabHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: replayModel, input }),
+      });
+      expect(await res.json()).toMatchObject({ id: 'resp_http' });
+    };
+    const first = mode === 'user-only' ? [userAudio] : [toolAudio];
+    await replay(first, mode === 'other-model' ? 'gpt-5.4' : model);
+    await replay([toolAudio]);
+    const omitted = { ...toolAudio, output: [{ type: 'input_text', text: '[Audio omitted: this model does not accept audio input.]' }] };
+    expect(upstream.httpReceived.map(body => body.input)).toEqual(
+      mode === 'same' ? [[omitted], [omitted]] : [first, [toolAudio]],
+    );
+  });
+
   it.each(['error', 'response.failed'])('recovers a child %s over HTTP without downgrading its parent', async type => {
     const error = { code: 'invalid_encrypted_content', message: 'Could not verify the input' };
     const upstream = await startLoopbackWsUpstream((ws, body) => {
@@ -1072,6 +1224,63 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     expect((await sendAndReceiveJson(parent, next)).type).toBe('response.completed');
     const sibling = await openClientWs(url, { ...collabHeaders, 'thread-id': 'sibling' });
     expect((await sendAndReceiveJson(sibling, next)).type).toBe('response.completed');
+  });
+
+  it('recovers a child response.failed larger than the capacity inspection cap over HTTP', async () => {
+    const error = { code: 'invalid_encrypted_content', message: 'Could not verify the input' };
+    const upstream = await startLoopbackWsUpstream((ws, body) => {
+      ws.send(JSON.stringify(Array.isArray(body.input) && body.input.length
+        ? {
+            type: 'response.failed',
+            response: {
+              id: 'resp_failed',
+              error,
+              instructions: 'Keep the system instructions echoed by the failed response. '.repeat(1500),
+              tools: [{ type: 'custom', name: 'exec', description: 'x'.repeat(16 * 1024) }],
+            },
+          }
+        : { type: 'response.completed' }));
+    });
+    const received: string[] = [];
+    upstream.server.removeAllListeners('request');
+    upstream.server.on('request', async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      received.push(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'resp_retry', output: [] }));
+    });
+    const host = createLiveCodexHost({
+      upstreamUrl: upstream.url, encryptedRetry: true, extraOpenAiProviders: new Set(['native-loopback']),
+    });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'native-loopback');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    await host.ensureCodexProxyReady();
+    const endpoint = host.getCodexProxyEndpoint();
+    const url = wsUrl(endpoint);
+    const client = await openClientWs(url, collabHeaders);
+    const request = {
+      model: 'gpt-5.5',
+      input: [
+        { type: 'reasoning', id: 'rs_old', summary: [], encrypted_content: 'old-ciphertext' },
+        { type: 'message', role: 'user', content: 'keep-me' },
+      ],
+    };
+    const outcome = new Promise<string>(resolve => {
+      client.once('message', () => resolve('error delivered'));
+      client.once('close', () => resolve('disconnected'));
+    });
+    client.send(JSON.stringify({ type: 'response.create', ...request }));
+    expect(await outcome).toBe('disconnected');
+    await expectUpgradeStatus(url, collabHeaders, 426);
+    const result = await fetch(endpoint + '/v1/responses', {
+      method: 'POST', headers: { ...collabHeaders, 'content-type': 'application/json' }, body: JSON.stringify(request),
+    });
+    expect(await result.json()).toMatchObject({ id: 'resp_retry' });
+    expect(received).toHaveLength(1);
+    expect(received[0]).not.toContain('old-ciphertext');
+    expect(received[0]).toContain('keep-me');
   });
 
   it.each([
@@ -1541,7 +1750,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     expect(chatRes.status).toBe(200);
     await chatRes.text();
     expect(chatResolve({ threadId: 'bridge-chat-thread', inputTokens: 200, outputTokens: 45, cacheReadTokens: 60 }))
-      .toEqual({ model: 'deepseek-v4.1-flash' });
+      .toEqual({ model: 'deepseek-v4.1-flash', requestedAt: expect.any(Number) });
 
     setSessionProvider('bridge-anthropic-session', 'custom-anthropic-bridge');
     host.registerComposed('bridge-anthropic-session', 'bridge-anthropic-thread', 'prompt');
@@ -1553,7 +1762,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     expect(anthropicRes.status).toBe(200);
     await anthropicRes.text();
     expect(anthropicResolve({ threadId: 'bridge-anthropic-thread', inputTokens: 150, outputTokens: 25, cacheReadTokens: 80 }))
-      .toEqual({ model: 'claude-sonnet-5-5-20261101' });
+      .toEqual({ model: 'claude-sonnet-5-5-20261101', requestedAt: expect.any(Number) });
 
     const guestUsageSamples: GuestRequestUsage[] = [];
     const guest = registerGuestProviderRoute(

@@ -36,16 +36,17 @@ export function AgentMessageView({
   renderBody: (text: string) => ReactNode;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
+  const { colors, oneLineWorkerReports } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { selected: wallpaper } = useWallpaper();
   const useRowState = useRowStateHook();
-  const [expanded, toggle] = useFoldableExpandedState(`agent-message-${blockKey}`, false);
+  const oneLine = oneLineWorkerReports && (sender.kind === 'worker' || sender.kind === 'workers');
+  const [expanded, toggle] = useFoldableExpandedState(`agent-message-${oneLine ? 'one-line-' : ''}${blockKey}`, false);
   const [measured, setMeasured] = useRowState<{ key: string; height: number }>({ key: '', height: 0 });
   const foldHeight = Math.ceil(bodyLineHeight * AGENT_MESSAGE_FOLDED_LINES);
   const contentHeight = measured.key === blockKey ? measured.height : 0;
   const overflowing = contentHeight > foldHeight + 1;
-  const foldable = expanded || overflowing;
+  const foldable = oneLine || expanded || overflowing;
   const cut = !expanded && overflowing;
   const failed = display.autoReport === 'failed';
   const onContentSizeChange = useCallback((_width: number, rawHeight: number) => {
@@ -112,7 +113,7 @@ export function AgentMessageView({
           </Pressable>
         ) : null}
       </View>
-      <View style={styles.railColumn}>
+      {(!oneLine || expanded) && <View style={styles.railColumn}>
         <View pointerEvents="none" style={[styles.rail, { backgroundColor: failed ? colors.statusError : colors.border }]}
           testID="message.agentMessage.rail" />
         <View style={styles.bodyFrame}>
@@ -142,7 +143,7 @@ export function AgentMessageView({
             <ChevronDown color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.regular} />
           </Pressable>
         ) : null}
-      </View>
+      </View>}
     </View>
   );
 }

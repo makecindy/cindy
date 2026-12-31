@@ -1,9 +1,11 @@
 import { bindPluginTaskCreation } from './plugin-task-creation.js';
+import { bindPluginInvocations } from './plugin-invocations.js';
 import path from 'node:path';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getOrCreateHostDeviceId } from '../auth/device-identity.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import type { DeletionRetirement } from '../agent/wave4/runtimeOwners.js';
+import type { HostPluginUsageReportingPorts } from '../plugins/pluginUsageReportingCore.js';
 import { batchAccount, batchOneSources, batchThreeSources, batchTwoSources } from './wiring/services.js';
 import type { TaskCopyReceiverLink } from './task-copy-receiver.js';
 
@@ -23,6 +25,7 @@ type CompanionDeviceLister = {
 
 export interface Wave4WiringDeps {
   currentDeviceId(): string | null | undefined;
+  resolveFallbackDeviceId?: () => string;
   keyringApplication?: () => string | undefined;
   openCredentialStore?: (input: { userDataDir: string; keyringApplication?: string }) => Promise<Store>;
   withRefreshFlight: NonNullable<AccountAuth['withRefreshFlight']>;
@@ -45,7 +48,7 @@ export interface Wave4StartupInput {
   members: BatchTwoInput['members'];
   plugins: BatchTwoInput['plugins'] & BatchThreeInput['plugins'];
   deviceLink(): CompanionDeviceLister | null | undefined;
-  market: BatchThreeInput['market'];
+  market: BatchThreeInput['market'] & HostPluginUsageReportingPorts['api'];
   refresh: BatchThreeInput['refresh'];
   invalidate: BatchThreeInput['invalidate'];
   groupEntry: () => (NonNullable<ReturnType<BatchThreeInput['groupEntry']>> & { readProjectDir?(groupId: string): string | null }) | null;
@@ -60,7 +63,8 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
   const openStore = deps.openCredentialStore ?? createCredentialStore;
   function account(store: Store) {
     const services = readServices();
-    const inputs = batchAccount(services, store, () => deps.currentDeviceId() ?? getOrCreateHostDeviceId(services.profileDir), {
+    const fallbackDeviceId = deps.resolveFallbackDeviceId ?? (() => getOrCreateHostDeviceId(services.profileDir));
+    const inputs = batchAccount(services, store, () => deps.currentDeviceId() ?? fallbackDeviceId(), {
       withRefreshFlight: deps.withRefreshFlight,
       publishAccessToken: deps.publishAccessToken,
       profile: deps.profile,
@@ -78,6 +82,7 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
   function startupSources(input: Wave4StartupInput) {
     const services = readServices();
     bindPluginTaskCreation(services, input);
+    bindPluginInvocations(services, { plugins: input.plugins, market: input.market });
     return {
       batch: batchOneSources(services, {
         current: input.current,

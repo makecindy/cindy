@@ -26,6 +26,10 @@ const REVIEW_TIMEOUT_MS = 20_000;
 const MAX_REVIEWS_PER_TURN = 3;
 const REVIEW_GRACE_RESULTS = 20;
 
+function shouldStopWithoutModel(verdict: HardToolLoopVerdict): boolean {
+  return !!(verdict.repeatedInvalidArgs || verdict.repeatedIdenticalError);
+}
+
 export interface ToolLoopReviewBudget {
   used: number;
 }
@@ -41,7 +45,7 @@ export interface ToolLoopMonitorOptions {
 export class ToolLoopMonitor {
   private review: AbortController | null = null;
   private reviewedPattern: ReadonlySet<string> | null = null;
-  private reviewingInvalidArgs = false;
+  private reviewingStopOnFallback = false;
   private readonly budget: ToolLoopReviewBudget;
   private assistantExplanation = '';
   private explanationBeforeTool = false;
@@ -73,7 +77,7 @@ export class ToolLoopMonitor {
   ): ToolLoopGuardVerdict {
     const verdict = this.guard.onToolResult(toolUseId, output, isError, toolResultBatchId);
     if (this.review && this.guard.lastResultObserved && (verdict.kind !== 'hard'
-      || this.reviewingInvalidArgs !== !!verdict.repeatedInvalidArgs
+      || this.reviewingStopOnFallback !== shouldStopWithoutModel(verdict)
       || !this.reviewedPattern?.has(this.guard.lastResultCallFingerprint ?? ''))) {
       this.cancelReview();
     }
@@ -84,7 +88,7 @@ export class ToolLoopMonitor {
     }
     if (this.review) return { kind: 'ok' };
     if (!this.opts.reviewer || this.budget.used >= MAX_REVIEWS_PER_TURN) {
-      const stop = !!verdict.repeatedInvalidArgs && !this.guard.hasPendingCallOutside(this.guard.lastSuspectPattern);
+      const stop = shouldStopWithoutModel(verdict) && !this.guard.hasPendingCallOutside(this.guard.lastSuspectPattern);
       this.logDecision(verdict, this.opts.reviewer ? 'budget_exhausted' : 'no_reviewer', stop ? 'stop' : 'continue');
       if (stop) return verdict;
       this.guard.acceptCurrentPattern(REVIEW_GRACE_RESULTS);
@@ -123,7 +127,7 @@ export class ToolLoopMonitor {
   private startReview(verdict: HardToolLoopVerdict, reviewer: ToolLoopReviewer): void {
     const controller = new AbortController();
     this.review = controller;
-    this.reviewingInvalidArgs = !!verdict.repeatedInvalidArgs;
+    this.reviewingStopOnFallback = shouldStopWithoutModel(verdict);
     this.reviewedPattern = this.guard.lastSuspectPattern;
     this.budget.used += 1;
     const request: ToolLoopReviewRequest = {
@@ -154,7 +158,7 @@ export class ToolLoopMonitor {
         return;
       }
       const fromModel = outcome === 'stop' || outcome === 'continue';
-      const decision = outcome === 'stop' || (!fromModel && verdict.repeatedInvalidArgs) ? 'stop' : 'continue';
+      const decision = outcome === 'stop' || (!fromModel && shouldStopWithoutModel(verdict)) ? 'stop' : 'continue';
       this.logDecision(verdict, fromModel ? 'reviewer' : outcome, decision);
       if (decision === 'continue') {
         this.guard.acceptCurrentPattern(REVIEW_GRACE_RESULTS);

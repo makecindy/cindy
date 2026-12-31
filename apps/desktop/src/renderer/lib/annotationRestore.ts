@@ -1,4 +1,8 @@
 import {
+  annotationMarksEqual,
+  cloneAnnotationMark,
+} from '@cindy/maker-shared/image-annotation-marks';
+import {
   extractExt,
   getMimeType,
   type AttachedFile,
@@ -13,28 +17,10 @@ export interface AnnotationEditMeta {
 export function cloneAnnotationStrokes(
   strokes: readonly ImageAnnotationStroke[],
 ): ImageAnnotationStroke[] {
-  return strokes.map((stroke) => ({
-    points: stroke.points.map((point) => ({ x: point.x, y: point.y })),
-  }));
+  return strokes.map(cloneAnnotationMark);
 }
 
-export function annotationStrokesEqual(
-  left: readonly ImageAnnotationStroke[] | undefined,
-  right: readonly ImageAnnotationStroke[] | undefined,
-): boolean {
-  const a = left ?? [];
-  const b = right ?? [];
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const pa = a[i].points;
-    const pb = b[i].points;
-    if (pa.length !== pb.length) return false;
-    for (let j = 0; j < pa.length; j++) {
-      if (pa[j].x !== pb[j].x || pa[j].y !== pb[j].y) return false;
-    }
-  }
-  return true;
-}
+export { annotationMarksEqual as annotationStrokesEqual };
 
 export function queuedAnnotationEditMeta(
   file: { annotated?: boolean; path: string; url?: string },
@@ -63,6 +49,7 @@ export function toEditableAnnotatedAttachment<
     annotationSourceUrl?: string;
     annotationStrokes?: ImageAnnotationStroke[];
     annotationRegions?: unknown;
+    annotationCrop?: unknown;
   },
 >(file: T, meta: AnnotationEditMeta): T {
   const sourceExt = extractExt(meta.sourceUrl) || file.ext;
@@ -70,6 +57,7 @@ export function toEditableAnnotatedAttachment<
   delete editable.annotated;
   delete editable.annotationSourceUrl;
   delete editable.annotationRegions;
+  delete editable.annotationCrop;
   return {
     ...editable,
     path: meta.sourceUrl,

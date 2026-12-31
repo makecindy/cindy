@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "任务通知"
+      "value": "任务和聊天通知"
     },
     {
       "name": "last_input",
@@ -1419,6 +1419,14 @@
     {
       "name": "task_desktop_enter",
       "value": "回车"
+    },
+    {
+      "name": "task_desktop_backspace",
+      "value": "退格"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "切换远端输入法"
     },
     {
       "name": "task_desktop_text",
@@ -2975,6 +2983,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "停止共享"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "打开另一个任务会丢弃当前草稿和附件。"
     },
     {
       "name": "guest_leave_confirm",

@@ -4,7 +4,7 @@ import { readDesktopProcessIdentity } from '../../desktop/src/main/desktopProces
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.js';
 import { requestWorkspaceMove } from '../../desktop/src/main/workspace-migration/service.js';
-import { createHostMaintenanceBridge } from '../src/agent/wave4/hostMaintenanceBootstrapCore.js';
+import { assembleHostMaintenanceRuntime } from '../src/assembly/host-maintenance-runtime.js';
 import { createFixedMaintenanceControl } from '../src/maintenance-control.js';
 import { createMaintenanceDrain } from '../src/maintenance-drain.js';
 import {
@@ -231,7 +231,7 @@ async function runSuccessor(args: string[]) {
   const machine: MaintenanceMachine = { machineId, bootId };
   const store = createMaintenanceEvidenceStore(evidenceDir, async () => {}, async () => {});
   const boundReceipts: BoundReceipt[] =
-    modeKind === 'workspace' && boundFile !== 'none' && fs.existsSync(boundFile)
+    (modeKind === 'workspace' || modeKind === 'database') && boundFile !== 'none' && fs.existsSync(boundFile)
       ? (JSON.parse(fs.readFileSync(boundFile, 'utf8')) as BoundReceipt[])
       : [];
   const { session } = createInProcessMaintenanceSupervisor({
@@ -244,10 +244,9 @@ async function runSuccessor(args: string[]) {
     store,
     boundReceipts,
   });
-  const bridge = createHostMaintenanceBridge({
+  const runtime = assembleHostMaintenanceRuntime({
+    bootstrap: { supervised: session, instanceId },
     profileDir,
-    instanceId,
-    supervised: session,
     drain: createMaintenanceDrain(idleMaintenanceSources(), () => {}),
     readOwnerStamp: () => null,
     isCurrentOwner: () => false,
@@ -262,10 +261,11 @@ async function runSuccessor(args: string[]) {
       isPackaged: false,
       drizzleDir,
       sqliteVecExtPath,
-      ...bridge.openDatabasePorts(ownerId),
+      ...runtime.openDatabasePorts(ownerId),
     });
+    const messages = (opened.db.prepare('SELECT COUNT(*) AS c FROM messages').get() as { c: number }).c;
     opened.db.close();
-    outcome = { ok: true, pid: process.pid };
+    outcome = { ok: true, pid: process.pid, messages };
   } catch (error) {
     outcome = {
       ok: false,
@@ -274,7 +274,7 @@ async function runSuccessor(args: string[]) {
       message: error instanceof Error ? error.message : String(error),
     };
   } finally {
-    bridge.dispose();
+    runtime.dispose();
   }
   const tmpFile = `${resultFile}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(outcome), 'utf8');

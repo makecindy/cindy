@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RemoteDesktopController, type DesktopControllerDeps } from '../controller';
-import type { RemoteDesktopLease } from '@cindy/device-link';
+import { RemoteDesktopViewerSession, type RemoteDesktopLease } from '@cindy/device-link';
 import type { ViewerDisplayHandle } from '../viewerDisplay';
 
 function fixture() {
@@ -502,6 +502,545 @@ describe('viewer-sized desktop ownership', () => {
     ).rejects.toThrow();
     expect(f.handle.dispose).toHaveBeenCalledOnce();
     expect(f.host.state).toBeNull();
+  });
+
+  it('tracks updated headless display id across temporaryResolution, restoreViewerDisplay, and permanent resolution', async () => {
+    const f = fixture();
+    let currentDisplayId = '50';
+    f.deps.capabilities = async () => ({
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'darwin',
+      displays: [{ id: currentDisplayId, name: 'Display 1', width: 1920, height: 1080 }],
+    });
+    f.deps.displayModes = vi.fn(async (id) =>
+      id === currentDisplayId
+        ? [
+            { id: '1', width: 1920, height: 1080, current: true },
+            { id: '2', width: 1440, height: 900, current: false },
+          ]
+        : [],
+    );
+    f.deps.resolution = vi.fn(async (_id, _mode, beforeChange) => beforeChange());
+    f.deps.restoreResolution = vi.fn(async (_id, _mode, beforeChange) => beforeChange());
+
+    const lease = (await f.host.request('phone', {
+      op: 'start',
+      displayId: '50',
+      control: true,
+    })) as RemoteDesktopLease;
+    await f.host.request('phone', {
+      op: 'viewerDisplay',
+      lease: lease.lease,
+      width: 1600,
+      height: 900,
+      control: true,
+    });
+    vi.mocked(f.handle.restore!).mockImplementationOnce(async () => {
+      currentDisplayId = '52';
+      return { id: '52', name: 'Display 1', width: 1920, height: 1080 };
+    });
+
+    await f.host.request('phone', {
+      op: 'resolution',
+      lease: lease.lease,
+      modeId: '2',
+      temporary: true,
+      control: true,
+    });
+    expect(f.deps.displayModes).toHaveBeenLastCalledWith('52');
+    expect(f.deps.resolution).toHaveBeenLastCalledWith(
+      '52',
+      '2',
+      expect.any(Function),
+      expect.objectContaining({ id: '2' }),
+    );
+
+    await f.host.request('phone', {
+      op: 'viewerDisplay',
+      lease: lease.lease,
+      width: 1280,
+      height: 720,
+      control: true,
+    });
+    vi.mocked(f.handle.restore!).mockImplementationOnce(async () => {
+      currentDisplayId = '54';
+      return { id: '54', name: 'Display 1', width: 1440, height: 900 };
+    });
+
+    await f.host.request('phone', {
+      op: 'restoreViewerDisplay',
+      lease: lease.lease,
+      control: true,
+    });
+    expect(f.deps.restoreResolution).toHaveBeenCalledWith(
+      '54',
+      '1',
+      expect.any(Function),
+      expect.objectContaining({ modeId: '1' }),
+    );
+  });
+
+  it('does not revert a permanent resolution switch back to an earlier temporary resolution', async () => {
+    const f = fixture();
+    const lease = await f.start();
+    f.deps.displayModes = async () => [
+      { id: '1', width: 1920, height: 1080, current: true },
+      { id: '2', width: 1440, height: 900, current: false },
+      { id: '3', width: 1280, height: 720, current: false },
+    ];
+    f.deps.resolution = vi.fn(async (_id, _mode, beforeChange) => beforeChange());
+    f.deps.restoreResolution = vi.fn(async (_id, _mode, beforeChange) => beforeChange());
+
+    await f.host.request('phone', {
+      op: 'resolution',
+      lease: lease.lease,
+      modeId: '2',
+      temporary: true,
+      control: true,
+    });
+    await f.host.request('phone', {
+      op: 'resolution',
+      lease: lease.lease,
+      modeId: '3',
+    });
+    await f.host.stopAndRestore();
+    expect(f.deps.restoreResolution).not.toHaveBeenCalled();
+  });
+
+  it('allows takeover start when an active viewer display temporarily hides the source display', async () => {
+    const f = fixture();
+    let mirrored = false;
+    f.deps.capabilities = async () => ({
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'darwin',
+      displays: mirrored
+        ? [{ id: '2', name: 'Cindy Remote Desktop', width: 900, height: 1600 }]
+        : [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+    });
+    vi.mocked(f.handle.resize).mockImplementation(async (width, height) => {
+      mirrored = true;
+      return { id: '2', name: 'Cindy Remote Desktop', width, height };
+    });
+    vi.mocked(f.handle.restore!).mockImplementation(async () => {
+      mirrored = false;
+      return { id: '1', name: 'Main', width: 1920, height: 1080 };
+    });
+    const lease = await f.start();
+    await f.host.request('phone', {
+      op: 'viewerDisplay',
+      lease: lease.lease,
+      width: 900,
+      height: 1600,
+    });
+    const taken = (await f.host.request('other', {
+      op: 'start',
+      displayId: '1',
+      takeover: true,
+    })) as RemoteDesktopLease;
+    expect(taken.display).toEqual({ id: '1', name: 'Main', width: 1920, height: 1080 });
+  });
+
+  it.each(['phone', 'other'])(
+    'takes over from %s with a remembered unplugged source on a dual-display host',
+    async (peer) => {
+      const f = fixture();
+      const caps = await f.deps.capabilities();
+      const source = caps.displays[0]!;
+      const remaining = { id: '3', name: 'External', width: 2560, height: 1440 };
+      f.deps.multiDisplay = true;
+      f.deps.capabilities = async () => ({ ...caps, displays: [source, remaining] });
+      const { lease } = await f.start();
+      await f.host.request('phone', { op: 'viewerDisplay', lease, width: 900, height: 1600 });
+      f.deps.capabilities = async () => ({
+        ...caps,
+        displays: [{ id: '2', name: 'Viewer', width: 900, height: 1600 }, remaining],
+      });
+      vi.mocked(f.handle.restore!).mockImplementation(async () => {
+        f.deps.capabilities = async () => ({ ...caps, displays: [remaining] });
+        return source;
+      });
+      const viewer = new RemoteDesktopViewerSession(
+        <T,>(req: unknown) => f.host.request(peer, req) as Promise<T>,
+      );
+      const taken = await viewer.connect({
+        isCurrent: () => true,
+        displayId: source.id,
+        takeover: true,
+        multiDisplay: true,
+        control: true,
+      });
+      expect(taken.lease.display).toEqual(remaining);
+    },
+  );
+
+  it('defaults takeover to a remaining display when the mirrored source is unplugged', async () => {
+    const f = fixture();
+    const { lease } = await f.start();
+    await f.host.request('phone', { op: 'viewerDisplay', lease, width: 900, height: 1600 });
+    const remaining = { id: '3', name: 'External', width: 2560, height: 1440 };
+    const caps = await f.deps.capabilities();
+    f.deps.capabilities = async () => ({
+      ...caps,
+      displays: [{ id: '2', name: 'Viewer', width: 900, height: 1600 }, remaining],
+    });
+    vi.mocked(f.handle.restore!).mockImplementation(async () => {
+      f.deps.capabilities = async () => ({ ...caps, displays: [remaining] });
+      return remaining;
+    });
+    const advertised = (await f.host.request('other', { op: 'capabilities' })) as typeof caps;
+    expect(advertised.displays[0]).toEqual(remaining);
+    const taken = (await f.host.request('other', {
+      op: 'start',
+      displayId: advertised.displays[0]!.id,
+      takeover: true,
+    })) as RemoteDesktopLease;
+    expect(taken.display).toEqual(remaining);
+  });
+
+  it.each([false, true])(
+    'keeps same-peer reconnect and takeover working on a dual-display host with multiDisplay while viewer display is active (source unplugged: %s)',
+    async (unplugged) => {
+      const f = fixture();
+      const source = { id: '1', name: 'Main', width: 1920, height: 1080 };
+      const remaining = { id: '3', name: 'External', width: 2560, height: 1440 };
+      let mirrored = false;
+      f.deps.multiDisplay = true;
+      f.deps.windowDisplay = {
+        switchInput: vi.fn(async () => true),
+        moveHere: vi.fn(async () => false),
+        notify: vi.fn(),
+      };
+      f.deps.capabilities = async () => ({
+        version: 1,
+        enabled: true,
+        canControl: true,
+        platform: 'darwin',
+        displays: mirrored
+          ? [{ id: '2', name: 'Viewer', width: 900, height: 1600 }, remaining]
+          : [source, remaining],
+      });
+      vi.mocked(f.handle.resize).mockImplementation(async (width, height) => {
+        mirrored = true;
+        return { id: '2', name: 'Viewer', width, height };
+      });
+      vi.mocked(f.handle.restore!).mockImplementation(async () => {
+        mirrored = false;
+        f.deps.capabilities = async () => ({
+          version: 1,
+          enabled: true,
+          canControl: true,
+          platform: 'darwin',
+          displays: unplugged ? [remaining] : [source, remaining],
+        });
+        return unplugged ? remaining : source;
+      });
+      const { lease } = await f.start();
+      await f.host.request('phone', { op: 'viewerDisplay', lease, width: 900, height: 1600 });
+
+      const advertised = (await f.host.request('phone', { op: 'capabilities' })) as {
+        displays: Array<{ id: string }>;
+        multiDisplay?: boolean;
+        windowDisplay?: boolean;
+      };
+      expect(advertised.displays[0]).toEqual(remaining);
+      expect(advertised.displays).toEqual([remaining]);
+      expect(advertised.multiDisplay).toBeUndefined();
+      expect(advertised.windowDisplay).toBeUndefined();
+
+      await expect(
+        f.host.request('phone', {
+          op: 'start',
+          displayId: advertised.displays[0]!.id,
+          ...(advertised.multiDisplay ? { multiDisplay: true } : {}),
+        }),
+      ).rejects.toThrow('DESKTOP_BUSY');
+
+      const taken = (await f.host.request('phone', {
+        op: 'start',
+        displayId: advertised.displays[0]!.id,
+        takeover: true,
+        ...(advertised.multiDisplay ? { multiDisplay: true } : {}),
+      })) as RemoteDesktopLease;
+      expect(taken.display).toEqual(remaining);
+    },
+  );
+
+  it('keeps the source display advertised and takeover-capable while the viewer display is active', async () => {
+    const f = fixture();
+    let mirrored = false;
+    f.deps.capabilities = async () => ({
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'darwin',
+      displays: mirrored
+        ? [{ id: '2', name: 'Cindy Remote Desktop', width: 900, height: 1600 }]
+        : [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+    });
+    vi.mocked(f.handle.resize).mockImplementation(async (width, height) => {
+      mirrored = true;
+      return { id: '2', name: 'Cindy Remote Desktop', width, height };
+    });
+    vi.mocked(f.handle.restore!).mockImplementation(async () => {
+      mirrored = false;
+      return { id: '1', name: 'Main', width: 1920, height: 1080 };
+    });
+    const lease = await f.start();
+    await f.host.request('phone', {
+      op: 'viewerDisplay',
+      lease: lease.lease,
+      width: 900,
+      height: 1600,
+    });
+    expect(await f.host.request('other', { op: 'capabilities' })).toMatchObject({
+      displays: [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+    });
+    const taken = (await f.host.request('other', {
+      op: 'start',
+      displayId: '1',
+      takeover: true,
+    })) as RemoteDesktopLease;
+    expect(taken.display).toEqual({ id: '1', name: 'Main', width: 1920, height: 1080 });
+  });
+
+  it('preserves a headless replacement display id when restoring originalResolution during stop cleanup and failed permanent switch', async () => {
+    const f = fixture();
+    let currentDisplayId = '50';
+    f.deps.capabilities = async () => ({
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'darwin',
+      displays: [{ id: currentDisplayId, name: 'Display 1', width: 1920, height: 1080 }],
+    });
+    f.deps.displayPresent = vi.fn(async (id) => id === currentDisplayId);
+    f.deps.displayModes = vi.fn(async (id) =>
+      id === currentDisplayId
+        ? [
+            { id: '1', width: 1920, height: 1080, current: true },
+            { id: '2', width: 1440, height: 900, current: false },
+          ]
+        : [],
+    );
+    f.deps.resolution = vi.fn(async (_id, _mode, beforeChange) => beforeChange());
+    f.deps.restoreResolution = vi.fn(async (_id, _mode, beforeChange) => beforeChange());
+
+    const lease1 = (await f.host.request('phone', {
+      op: 'start',
+      displayId: '50',
+      control: true,
+    })) as RemoteDesktopLease;
+    await f.host.request('phone', {
+      op: 'resolution',
+      lease: lease1.lease,
+      modeId: '2',
+      temporary: true,
+      control: true,
+    });
+    await f.host.request('phone', {
+      op: 'viewerDisplay',
+      lease: lease1.lease,
+      width: 1600,
+      height: 900,
+      control: true,
+    });
+    vi.mocked(f.handle.restore!).mockImplementationOnce(async () => {
+      currentDisplayId = '52';
+      return { id: '52', name: 'Display 1', width: 1440, height: 900 };
+    });
+
+    await f.host.stopAndRestore();
+    expect(f.deps.displayPresent).toHaveBeenCalledWith('52');
+    expect(f.deps.restoreResolution).toHaveBeenCalledWith(
+      '52',
+      '1',
+      expect.any(Function),
+      expect.objectContaining({ displayId: '52', modeId: '1' }),
+    );
+
+    vi.mocked(f.deps.displayPresent).mockClear();
+    vi.mocked(f.deps.restoreResolution).mockClear();
+
+    const lease2 = (await f.host.request('phone', {
+      op: 'start',
+      displayId: '52',
+      control: true,
+    })) as RemoteDesktopLease;
+    await f.host.request('phone', {
+      op: 'resolution',
+      lease: lease2.lease,
+      modeId: '2',
+      temporary: true,
+      control: true,
+    });
+    await f.host.request('phone', {
+      op: 'viewerDisplay',
+      lease: lease2.lease,
+      width: 1600,
+      height: 900,
+      control: true,
+    });
+    vi.mocked(f.handle.restore!).mockImplementationOnce(async () => {
+      currentDisplayId = '54';
+      return { id: '54', name: 'Display 1', width: 1440, height: 900 };
+    });
+    vi.mocked(f.deps.resolution).mockRejectedValueOnce(new Error('DESKTOP_DISPLAY_MODE_MISSING'));
+
+    await expect(
+      f.host.request('phone', {
+        op: 'resolution',
+        lease: lease2.lease,
+        modeId: '999',
+      }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_MODE_MISSING');
+    await f.host.stopAndRestore();
+    expect(f.deps.displayPresent).toHaveBeenCalledWith('54');
+    expect(f.deps.restoreResolution).toHaveBeenCalledWith(
+      '54',
+      '1',
+      expect.any(Function),
+      expect.objectContaining({ displayId: '54', modeId: '1' }),
+    );
+  });
+
+  it('carries a headless replacement display id into takeover and in-flight post-stop start without admitting unrelated display ids', async () => {
+    const f = fixture();
+    let currentDisplayId = '50';
+    let virtualActive = false;
+    f.deps.capabilities = async () => ({
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'darwin',
+      displays: virtualActive
+        ? [{ id: '51', name: 'Cindy Remote Desktop', width: 1600, height: 900 }]
+        : [{ id: currentDisplayId, name: 'Display 1', width: 1920, height: 1080 }],
+    });
+    f.deps.displayPresent = vi.fn(async (id) => !virtualActive && id === currentDisplayId);
+    f.deps.displayModes = vi.fn(async (id) =>
+      id === currentDisplayId
+        ? [
+            { id: '1', width: 1920, height: 1080, current: true },
+            { id: '2', width: 1440, height: 900, current: false },
+          ]
+        : [],
+    );
+    f.deps.resolution = vi.fn(async (_id, _mode, beforeChange) => beforeChange());
+    f.deps.restoreResolution = vi.fn(async (_id, _mode, beforeChange) => beforeChange());
+    vi.mocked(f.handle.resize).mockImplementation(async (width, height) => {
+      virtualActive = true;
+      return { id: '51', name: 'Cindy Remote Desktop', width, height };
+    });
+
+    const lease1 = (await f.host.request('phone', {
+      op: 'start',
+      displayId: '50',
+      control: true,
+    })) as RemoteDesktopLease;
+    await f.host.request('phone', {
+      op: 'resolution',
+      lease: lease1.lease,
+      modeId: '2',
+      temporary: true,
+      control: true,
+    });
+    await f.host.request('phone', {
+      op: 'viewerDisplay',
+      lease: lease1.lease,
+      width: 1600,
+      height: 900,
+      control: true,
+    });
+
+    await expect(
+      f.host.request('other', { op: 'start', displayId: '999', takeover: true }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_MISSING');
+    expect(f.host.state?.peer).toBe('phone');
+
+    vi.mocked(f.handle.restore!).mockImplementationOnce(async () => {
+      virtualActive = false;
+      currentDisplayId = '52';
+      return { id: '52', name: 'Display 1', width: 1920, height: 1080 };
+    });
+
+    const taken = (await f.host.request('other', {
+      op: 'start',
+      displayId: '50',
+      takeover: true,
+      control: true,
+    })) as RemoteDesktopLease;
+    expect(taken.display).toEqual({ id: '52', name: 'Display 1', width: 1920, height: 1080 });
+    expect(f.deps.restoreResolution).toHaveBeenCalledWith(
+      '52',
+      '1',
+      expect.any(Function),
+      expect.objectContaining({ displayId: '52', modeId: '1' }),
+    );
+
+    await f.host.request('other', {
+      op: 'viewerDisplay',
+      lease: taken.lease,
+      width: 1600,
+      height: 900,
+      control: true,
+    });
+    let finishRestore!: () => void;
+    vi.mocked(f.handle.restore!).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishRestore = () => {
+            virtualActive = false;
+            currentDisplayId = '54';
+            resolve({ id: '54', name: 'Display 1', width: 1920, height: 1080 });
+          };
+        }),
+    );
+
+    void f.host.stop('other', false, 'remote-stop');
+    const resuming = f.host.request('other', {
+      op: 'start',
+      displayId: '52',
+      resume: true,
+      control: true,
+    }) as Promise<RemoteDesktopLease>;
+    await vi.waitFor(() => expect(finishRestore).toBeTypeOf('function'));
+    finishRestore();
+    const resumed = await resuming;
+    expect(resumed.display).toEqual({ id: '54', name: 'Display 1', width: 1920, height: 1080 });
+
+    await f.host.request('other', {
+      op: 'viewerDisplay',
+      lease: resumed.lease,
+      width: 1600,
+      height: 900,
+      control: true,
+    });
+    vi.mocked(f.handle.restore!).mockImplementationOnce(async () => {
+      virtualActive = false;
+      currentDisplayId = '56';
+      return { id: '56', name: 'Display 1', width: 1920, height: 1080 };
+    });
+    await f.host.stop('other', false, 'remote-stop');
+    await vi.waitFor(() => expect(currentDisplayId).toBe('56'));
+    const resumedAfterRestore = (await f.host.request('other', {
+      op: 'start',
+      displayId: '54',
+      resume: true,
+    })) as RemoteDesktopLease;
+    expect(resumedAfterRestore.display).toEqual({
+      id: '56',
+      name: 'Display 1',
+      width: 1920,
+      height: 1080,
+    });
+    await f.host.stop('other', false, 'remote-stop');
+    await expect(
+      f.host.request('other', { op: 'start', displayId: '54', resume: true }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_MISSING');
   });
 });
 

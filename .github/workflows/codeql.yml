@@ -15,7 +15,7 @@ permissions:
   security-events: write
 
 concurrency:
-  group: codeql-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: codeql-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && 'main' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -37,7 +37,7 @@ jobs:
           - language: go
             build-mode: autobuild
           - language: java-kotlin
-            build-mode: none
+            build-mode: autobuild
           - language: javascript-typescript
             build-mode: none
           - language: python

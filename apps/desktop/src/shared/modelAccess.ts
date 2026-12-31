@@ -22,6 +22,7 @@ export interface ModelAccessStatus {
 }
 
 export interface ModelAccessBalance {
+  debtCredits?: string;
   planCredits: string;
   purchasedCredits: string;
   promotionalCredits: string;
@@ -57,6 +58,7 @@ export interface ModelAccessPromotionalGrantUsage {
 }
 
 export interface ModelAccessCreditUsage {
+  debtCredits?: string;
   available: string;
   plan: ModelAccessCreditPoolUsage;
   purchased: ModelAccessCreditPoolUsage;
@@ -175,6 +177,7 @@ export interface ByokRetryStatus extends ByokStatus {
 }
 
 export interface ByokQuotaGroup {
+  daily?: boolean;
   accessGroupId: string;
   name: string;
   models: string[];

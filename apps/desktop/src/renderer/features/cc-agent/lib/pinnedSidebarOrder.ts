@@ -2,7 +2,7 @@ import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { sidebarPinnedEntryComparisonKey } from '../../../../shared/sidebarSettings';
 import type { Session } from '@/lib/ccAgent.types';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
-import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import type { PinnedSortBy } from '../hooks/helpers/sidebarFilterCore';
 import { sessionActivityMs } from './dateSessionGrouping';
 import type { ProjectNode } from './projectGrouping';
@@ -20,9 +20,8 @@ export function pinnedProjectDisplaySessions(
   sessions: readonly Session[],
   mode: TaskListMode,
 ): Session[] {
-  return sessions.filter((session) => session.pinnedAt == null && (
-    mode !== 'inbox' || (session.status === 'active' && !isOrcaWorkerSession(session))
-  ));
+  return sessions.filter((session) => session.pinnedAt == null && isTaskListSession(session) &&
+    (mode !== 'inbox' || session.status === 'active'));
 }
 
 export function pinnedProjectRow(project: ProjectNode, mode: TaskListMode, hideEmptyProjects: boolean) {

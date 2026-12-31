@@ -13,47 +13,36 @@ export interface AcpElicitationChoice {
   description?: string;
 }
 
-export type AcpElicitationField =
+export type AcpElicitationField = {
+  id: string;
+  questionText: string;
+  questionWithoutMessage?: string;
+  required: boolean;
+} & (
   | {
       kind: 'single';
-      id: string;
-      questionText: string;
-      required: boolean;
       options: AcpElicitationChoice[];
       writeInKey?: string;
     }
   | {
       kind: 'multi';
-      id: string;
-      questionText: string;
-      required: boolean;
       options: AcpElicitationChoice[];
       minItems?: number;
       maxItems?: number;
       writeInKey?: string;
     }
-  | {
-      kind: 'boolean';
-      id: string;
-      questionText: string;
-      required: boolean;
-    }
+  | { kind: 'boolean' }
   | {
       kind: 'string';
-      id: string;
-      questionText: string;
-      required: boolean;
       minLength?: number;
       maxLength?: number;
     }
   | {
       kind: 'number' | 'integer';
-      id: string;
-      questionText: string;
-      required: boolean;
       minimum?: number;
       maximum?: number;
-    };
+    }
+);
 
 export interface AcpElicitationForm {
   questions: AskUserQuestionItem[];
@@ -139,25 +128,17 @@ function formatQuestionText(
   description: string | undefined,
   message: string | undefined,
   singleField: boolean,
-): { header?: string; question: string } {
-  const cleanMessage = message && !GENERIC_QUESTION_COUNT_MESSAGE.test(message) ? message : undefined;
-  if (title) {
-    const parts: string[] = [];
-    if (cleanMessage && cleanMessage !== title) parts.push(cleanMessage);
-    parts.push(title);
-    if (description && description !== title && description !== cleanMessage) parts.push(description);
-    return {
-      ...(singleField && cleanMessage && cleanMessage !== title ? { header: title } : {}),
-      question: parts.join('\n\n'),
-    };
-  }
+): { header?: string; question: string; questionWithoutMessage?: string } {
   const parts: string[] = [];
-  if (cleanMessage) parts.push(cleanMessage);
-  if (description && description !== cleanMessage) parts.push(description);
-  else if (!singleField && cleanMessage && id !== cleanMessage) parts.push(id);
+  if (title && title !== message) parts.push(title);
+  if (description && description !== title && description !== message) parts.push(description);
+  else if (!title && !singleField && message && id !== message) parts.push(id);
+  const fieldQuestion = parts.join('\n\n');
+  const header = title ? (singleField && message && message !== title ? title : undefined) : id;
   return {
-    header: id,
-    question: parts.length > 0 ? parts.join('\n\n') : id,
+    header,
+    question: [message, fieldQuestion].filter(Boolean).join('\n\n') || id,
+    ...(!singleField && message ? { questionWithoutMessage: fieldQuestion || id } : {}),
   };
 }
 
@@ -175,7 +156,8 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
       ? schema.required.filter((entry): entry is string => typeof entry === 'string')
       : [],
   );
-  const message = asNonEmptyString(params.message)?.trim();
+  const rawMessage = asNonEmptyString(params.message)?.trim();
+  const message = rawMessage && !GENERIC_QUESTION_COUNT_MESSAGE.test(rawMessage) ? rawMessage : undefined;
 
   const writeInOwners = new Map<string, string>();
   const absorbedWriteIns = new Set<string>();
@@ -209,11 +191,12 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
     const isRequired = required.has(id);
     const title = asNonEmptyString(prop.title)?.trim();
     const description = asNonEmptyString(prop.description)?.trim();
-    const { header, question } = formatQuestionText(id, title, description, message, singleField);
+    const { header, question, ...review } = formatQuestionText(id, title, description, message, singleField);
+    const field = { id, questionText: question, required: isRequired, ...review };
     const writeInKey = writeInOwners.get(id);
 
     if (prop.type === 'boolean') {
-      fields.push({ kind: 'boolean', id, questionText: question, required: isRequired });
+      fields.push({ kind: 'boolean', ...field });
       questions.push({
         id,
         ...(header ? { header } : {}),
@@ -238,9 +221,7 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
       if (minItems !== undefined && minItems > choices.length) return null;
       fields.push({
         kind: 'multi',
-        id,
-        questionText: question,
-        required: isRequired,
+        ...field,
         options: choices,
         ...(minItems !== undefined ? { minItems } : {}),
         ...(maxItems !== undefined ? { maxItems } : {}),
@@ -267,9 +248,7 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
         if (!choices) return null;
         fields.push({
           kind: 'single',
-          id,
-          questionText: question,
-          required: isRequired,
+          ...field,
           options: choices,
           ...(writeInKey ? { writeInKey } : {}),
         });
@@ -294,9 +273,7 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
       if (minLength !== undefined && maxLength !== undefined && minLength > maxLength) return null;
       fields.push({
         kind: 'string',
-        id,
-        questionText: question,
-        required: isRequired,
+        ...field,
         ...(minLength !== undefined ? { minLength } : {}),
         ...(maxLength !== undefined ? { maxLength } : {}),
       });
@@ -320,9 +297,7 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
       if (minimum !== undefined && maximum !== undefined && minimum > maximum) return null;
       fields.push({
         kind: prop.type,
-        id,
-        questionText: question,
-        required: isRequired,
+        ...field,
         ...(minimum !== undefined ? { minimum } : {}),
         ...(maximum !== undefined ? { maximum } : {}),
       });

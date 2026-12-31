@@ -60,6 +60,7 @@ import {
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
 import { startVoiceInputCaptureSession } from './captureSession';
+import { captureEventDiagnostic } from './captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from './pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from './failedAudioReplay';
 import {
@@ -168,6 +169,7 @@ const STOP_WAIT_REFINEMENT_FAILSAFE_MS = 90_000;
 const START_READY_STOP_TIMEOUT_MS = 10_000;
 const INLINE_ERROR_AUTO_DISMISS_MS = 8_000;
 const INLINE_RETRYABLE_ERROR_AUTO_DISMISS_MS = 60_000;
+const LONG_SILENT_RECORDING_THRESHOLD_MS = 3_000;
 
 let systemAudioMuteOwner: string | null = null;
 
@@ -274,6 +276,7 @@ export function useVoiceInput(
   const pendingSystemAudioMutePromiseRef = useRef<Promise<void> | null>(null);
   const stopCompletionWaitersRef = useRef<StopCompletionWaiter[]>([]);
   const sentAudioMsRef = useRef(0);
+  const silentAudioMsRef = useRef(0);
   const hasRecordingContentRef = useRef(false);
   const hasCaptureSoundRef = useRef<(() => boolean) | null>(null);
   const terminalOutcomeRef = useRef<VoiceInputUsageOutcome>('success');
@@ -305,6 +308,7 @@ export function useVoiceInput(
   const optionsRef = useRef(options);
   const lastRefinementRef = useRef<VoiceInputRefinementSnapshot | null>(null);
   const lastSubmittedTextRef = useRef('');
+  const previewTextRef = useRef('');
   const stopWithGateRef = useRef<((options?: VoiceInputStopOptions) => Promise<void>) | null>(
     null,
   );
@@ -567,6 +571,9 @@ export function useVoiceInput(
 
   const appendAudioChunk = useCallback((chunk: PcmChunk) => {
     sentAudioMsRef.current += chunk.trace.durationMs;
+    if (!hasRecordingContentRef.current && !chunk.trace.startCueEchoWindow) {
+      silentAudioMsRef.current += chunk.trace.durationMs;
+    }
     window.electronAPI.voiceInput.appendAudio(chunk);
   }, []);
 
@@ -630,7 +637,10 @@ export function useVoiceInput(
     }
   }, []);
 
-  const failActiveRecording = useCallback(async (message: string, flags?: { captureFailed?: boolean }) => {
+  const failActiveRecording = useCallback(async (
+    message: string,
+    flags?: { captureFailed?: boolean; transcriptKept?: boolean },
+  ) => {
     if (stateRef.current !== 'listening') return;
     log.warn('microphone capture interrupted:', message);
     invalidateStartAttempt();
@@ -648,7 +658,7 @@ export function useVoiceInput(
     await stopEngine();
     retainFailedAudioIfEligible(flags);
     setVoiceState('error');
-    reportVoiceInputError(message);
+    reportVoiceInputError(flags?.transcriptKept ? formatVoiceInputError(message, undefined, true) : message);
     restoreEditorFocusAfterVoiceInput();
 
     try {
@@ -660,6 +670,7 @@ export function useVoiceInput(
     }
   }, [
     commitUsageStats,
+    formatVoiceInputError,
     invalidateStartAttempt,
     reportVoiceInputError,
     resolveStopCompletion,
@@ -1164,6 +1175,16 @@ export function useVoiceInput(
     }
   }, [clampEditorTextRange]);
 
+  const keepInterruptedPreview = useCallback((): boolean => {
+    const preview = previewTextRef.current.trim();
+    previewTextRef.current = '';
+    if (stateRef.current !== 'listening' || lastSubmittedTextRef.current || !preview) return false;
+    if (!insertSubmittedText(preview)) return false;
+    recordVoiceInputHistory(preview);
+    optionsRef.current?.onTranscriptLanded?.();
+    return true;
+  }, [insertSubmittedText]);
+
   const applyRefinedText = useCallback((event: Extract<VoiceInputRendererEvent, { type: 'refined' }>): boolean => {
     if (optionsRef.current?.shouldApplyToEditor?.() === false) return false;
     const segmentId = event.range.segmentIds[0];
@@ -1536,6 +1557,7 @@ export function useVoiceInput(
           if (event.text.trim()) hasRecordingContentRef.current = true;
           if (event.text.trim()) startupTimelineRef.current?.mark('first_transcript');
           draftDisplayRangeRef.current = insertionRangeRef.current;
+          previewTextRef.current = event.text;
           setDraftText(event.text);
           setDraftSource(event.source);
           recordVisibleTextChanged({
@@ -1892,10 +1914,12 @@ export function useVoiceInput(
     setCanUndoRefinement(false);
     lastRefinementRef.current = null;
     lastSubmittedTextRef.current = '';
+    previewTextRef.current = '';
     transcriptLandedRef.current = false;
     hasRecordingContentRef.current = false;
     hasCaptureSoundRef.current = null;
     sentAudioMsRef.current = 0;
+    silentAudioMsRef.current = 0;
     terminalOutcomeRef.current = 'success';
 
     void (async () => {
@@ -1929,10 +1953,17 @@ export function useVoiceInput(
       isInStartCueEchoWindow: () => cueEchoTracker.isInEchoWindow(),
       appendAudioChunk,
       onInterrupted: (message) => {
-        if (isActiveStartAttempt(attemptId)) void failActiveRecording(message, { captureFailed: true });
+        if (!isActiveStartAttempt(attemptId)) return;
+        const transcriptKept = keepInterruptedPreview();
+        void failActiveRecording(message, { captureFailed: true, transcriptKept });
       },
       onStateChange: (event, details) => {
-        log.debug('microphone engine', event, details);
+        const diagnostic = captureEventDiagnostic(event, details);
+        if (diagnostic) {
+          log.warn('microphone capture failed', diagnostic);
+        } else {
+          log.debug('microphone engine', event, details);
+        }
       },
       getFallbackMessage: formatMicrophoneFallbackMessage,
       onFallback: (message) => {
@@ -2028,8 +2059,14 @@ export function useVoiceInput(
         case 'custom-asr-key-missing':
           readinessError = t('settings.voiceInput.serviceSource.credentialError.customAsrKeyMissing');
           break;
+        case 'custom-asr-provider-unavailable':
+          readinessError = t('settings.voiceInput.serviceSource.credentialError.customAsrProviderUnavailable');
+          break;
         case 'codex-realtime-unsupported':
           readinessError = t('settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported');
+          break;
+        case 'local-asr-model-unavailable':
+          readinessError = t('voiceInputOverlay.localModelUnavailable');
           break;
       }
       const authErrorReason = guards.readiness.authErrorReason;
@@ -2173,6 +2210,7 @@ export function useVoiceInput(
     createStartReadyState,
     disabled,
     failActiveRecording,
+    keepInterruptedPreview,
     formatVoiceInputStartError,
     formatMicrophoneFallbackMessage,
     formatMicrophoneStartError,
@@ -2295,8 +2333,23 @@ export function useVoiceInput(
     }
     if (stateRef.current !== 'listening' && stateRef.current !== 'submitting') return;
     if (!hasRecordingContentRef.current) {
-      log.info('silent recording ended without ASR finalization');
+      const silentAudioMs = silentAudioMsRef.current;
+      const shouldPromptLongSilence = silentAudioMs >= LONG_SILENT_RECORDING_THRESHOLD_MS;
+      const diagnostic = {
+        stage: 'stop',
+        reason: shouldPromptLongSilence ? 'long_silent_recording' : 'silent_recording',
+        silentAudioMs,
+        promptShown: shouldPromptLongSilence,
+      };
+      if (shouldPromptLongSilence) {
+        log.warn('voice input stopped after long silence without recognition', diagnostic);
+      } else {
+        log.info('silent recording ended without ASR finalization', diagnostic);
+      }
       await cancel();
+      if (shouldPromptLongSilence) {
+        reportVoiceInputError(t('voiceInputOverlay.noSoundDetectedCheckMicrophone'));
+      }
       notifyReadyForEndCue(options);
       return;
     }
@@ -2392,7 +2445,7 @@ export function useVoiceInput(
       setVoiceState('done');
       restoreEditorFocusAfterVoiceInput();
     }
-  }, [cancel, notifyReadyForEndCue, clearSpeakerFiltered, commitUsageStats, dismissInlineError, drainAndStopEngine, drainQueuedAudioToMain, formatVoiceInputStartError, invalidateStartAttempt, isActiveStartAttempt, reportVoiceInputError, resolveStopCompletion, restoreEditorFocusAfterVoiceInput, restoreSystemAudioAndNotifyEndCue, setVoiceState, waitForBusyCompletion, waitForStartReadyWhileStopping]);
+  }, [cancel, notifyReadyForEndCue, clearSpeakerFiltered, commitUsageStats, dismissInlineError, drainAndStopEngine, drainQueuedAudioToMain, formatVoiceInputStartError, invalidateStartAttempt, isActiveStartAttempt, reportVoiceInputError, resolveStopCompletion, restoreEditorFocusAfterVoiceInput, restoreSystemAudioAndNotifyEndCue, setVoiceState, t, waitForBusyCompletion, waitForStartReadyWhileStopping]);
 
   const stopWithGate = useCallback(async (options?: VoiceInputStopOptions) => {
     if (stopInFlightPromiseRef.current) return stopInFlightPromiseRef.current;

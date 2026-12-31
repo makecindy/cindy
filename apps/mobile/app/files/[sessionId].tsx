@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   Ellipsis,
   Eye,
   Folder,
@@ -70,7 +71,7 @@ import {
   queueComposerAnnotationSubmission,
   queueComposerAttachment,
 } from '@/session/composerAttachmentInbox';
-import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
+import { mergePathIntoComposerDraftAfterSyncLoad, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { FileTransferBusyNotice } from '@/session/FileTransferBusyNotice';
 import {
@@ -99,9 +100,9 @@ import {
 } from '@/session/fileBrowserPrefs';
 import {
   buildFileBrowserGalleryImages,
-  createFileBrowserMediaResolver,
   remoteFileMediaUrl,
 } from '@/session/fileBrowserGallery';
+import { useFileBrowserMedia } from '@/session/useFileBrowserMedia';
 import { useFileThumbnail } from '@/session/fileThumbnails';
 import {
   ImageLightbox,
@@ -112,6 +113,9 @@ import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import type { MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
+import { nativeFileSave } from '@/session/nativeFileSave';
+import { saveMediaUrlToPhone } from '@/session/saveFileToPhone';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { FileBrowserSearchMatch, MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionStore';
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
@@ -172,6 +176,7 @@ function RemoteFileBrowserContent() {
   );
   const [session, setSession] = useState<RemoteSession | null>(knownSession);
   const workdir = session?.workingDir ?? '';
+  const directoryConfirmationKey = JSON.stringify([auth.accountGeneration, maker.fileBrowser.cacheScope, deviceId, workdir, relPath]);
 
   const [items, setItems] = useState<FileBrowserGridItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -224,6 +229,8 @@ function RemoteFileBrowserContent() {
 
   const loadSeqRef = useRef(0);
   const lastLoadStartedAtRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+  const confirmedListingKeyRef = useRef<string | null>(null);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sortModeRef = useRef(sortMode);
@@ -294,9 +301,9 @@ function RemoteFileBrowserContent() {
     if (!deviceId || !workdir) return;
     const seq = ++loadSeqRef.current;
     lastLoadStartedAtRef.current = Date.now();
-    const hasCached = rawEntriesRef.current.length > 0;
+    const loadedBefore = hasLoadedRef.current || rawEntriesRef.current.length > 0;
     if (opts?.refreshing) setRefreshing(true);
-    else if (!hasCached) setLoading(true);
+    else if (!loadedBefore) setLoading(true);
     setError(null);
     try {
       const raw = await withTransientRemoteRetry(async () => {
@@ -304,19 +311,24 @@ function RemoteFileBrowserContent() {
         return maker.fileBrowser.listDir(workdir, relPath);
       });
       if (seq !== loadSeqRef.current) return;
+      hasLoadedRef.current = true;
+      confirmedListingKeyRef.current = directoryConfirmationKey;
       rawEntriesRef.current = normalizeRemoteOpDirEntries(raw);
       storeCachedListing(maker.fileBrowser.cacheScope, workdir, relPath, rawEntriesRef.current);
       setItems(buildFileBrowserGridItems(rawEntriesRef.current, sortModeRef.current, Date.now()));
       setLastSyncedAt(Date.now());
     } catch (err) {
-      if (seq === loadSeqRef.current) setError(formatRemoteError(err));
+      if (seq === loadSeqRef.current) {
+        confirmedListingKeyRef.current = null;
+        setError(formatRemoteError(err));
+      }
     } finally {
       if (seq === loadSeqRef.current) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, [deviceId, maker, openLink, relPath, workdir]);
+  }, [deviceId, directoryConfirmationKey, maker, openLink, relPath, workdir]);
 
   useEffect(() => {
     sortModeRef.current = sortMode;
@@ -333,6 +345,7 @@ function RemoteFileBrowserContent() {
 
   useEffect(() => {
     if (!workdir) return undefined;
+    hasLoadedRef.current = false;
     let cancelled = false;
     const memoryCached = getCachedListingSync(maker.fileBrowser.cacheScope, workdir, relPath);
     if (memoryCached) {
@@ -388,10 +401,18 @@ function RemoteFileBrowserContent() {
     });
   }, [auth]);
 
-  const resolveFileMedia = useMemo(
-    () => createFileBrowserMediaResolver({ fetchRemoteMedia: maker.fetchRemoteMedia, presignGet }),
-    [maker, presignGet],
-  );
+  const deleteOssObject = useCallback((ossKey: string) => {
+    void auth.apiFetch('/api/device-link/media', {
+      baseUrl: deviceLinkMediaApiBaseUrl(ossKey), method: 'DELETE', body: { key: ossKey },
+    }).catch(() => undefined);
+  }, [auth]);
+
+  const resolveFileMedia = useFileBrowserMedia({
+    fetchRemoteMedia: maker.fetchRemoteMedia,
+    presignGet,
+    deleteOssObject,
+    openLink: () => openLink(deviceId),
+  }, maker.fileBrowser.cacheScope);
 
   const galleryImages = useMemo(
     () => buildFileBrowserGalleryImages(items, absolutePathOf),
@@ -408,15 +429,13 @@ function RemoteFileBrowserContent() {
   }, [absolutePathOf, galleryImages]);
 
   const shareLightboxImage = useCallback(async (
-    _media: unknown,
+    media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType?: string,
   ) => {
     try {
       const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
-      const localUri = displayUri.startsWith('file://')
-        ? displayUri
-        : await downloadRemoteMediaShareTemp(displayUri, mime);
+      const localUri = await downloadRemoteMediaShareTemp(displayUri, mime, media.title);
       if (!localUri) throw new Error('failed to obtain local image file');
       const sharing = await import('expo-sharing');
       await sharing.shareAsync(localUri, { mimeType: mime });
@@ -424,6 +443,16 @@ function RemoteFileBrowserContent() {
       showNotice(t('files.browser.shareFailed'));
     }
   }, [showNotice, t]);
+  const saveAvailable = !!nativeFileSave();
+  const saveLightboxImage = useCallback(async (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
+  ) => {
+    const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+    await saveMediaUrlToPhone(displayUri, mime, media.title || 'image', signal);
+  }, []);
 
   const openItem = useCallback((item: FileBrowserGridItem) => {
     if (item.kind === 'dir') {
@@ -480,6 +509,15 @@ function RemoteFileBrowserContent() {
     showNotice(t('files.browser.copiedPath'));
   }, [absolutePathOf, showNotice, t]);
 
+  const sendToSessionScopeRef = useRef({ sessionId, deviceId, focused: screenFocused, seq: 0 });
+  sendToSessionScopeRef.current.sessionId = sessionId;
+  sendToSessionScopeRef.current.deviceId = deviceId;
+  sendToSessionScopeRef.current.focused = screenFocused;
+  useFocusEffect(useCallback(() => () => {
+    sendToSessionScopeRef.current.focused = false;
+    sendToSessionScopeRef.current.seq += 1;
+  }, []));
+
   const sendItemToSession = useCallback((item: FileBrowserGridItem) => {
     setContextItem(null);
     if (item.kind === 'file' && item.thumb === 'image') {
@@ -499,15 +537,32 @@ function RemoteFileBrowserContent() {
         return;
       }
     }
-    const merged = mergePathIntoComposerDraft(sessionId, item.relPath, item.kind);
-    router.navigate({
-      pathname: '/sessions/[sessionId]',
-      params: {
-        sessionId,
-        deviceId,
-        draft: merged,
-        focusComposerRequestKey: String(Date.now()),
-      },
+    const seq = ++sendToSessionScopeRef.current.seq;
+    const targetSessionId = sessionId;
+    const targetDeviceId = deviceId;
+    const shouldContinue = () => (
+      sendToSessionScopeRef.current.seq === seq
+      && sendToSessionScopeRef.current.focused
+      && sendToSessionScopeRef.current.sessionId === targetSessionId
+      && sendToSessionScopeRef.current.deviceId === targetDeviceId
+    );
+    void mergePathIntoComposerDraftAfterSyncLoad(
+      targetSessionId,
+      item.relPath,
+      item.kind,
+      targetDeviceId,
+      shouldContinue,
+    ).then((merged) => {
+      if (merged === null || !shouldContinue()) return;
+      router.navigate({
+        pathname: '/sessions/[sessionId]',
+        params: {
+          sessionId: targetSessionId,
+          deviceId: targetDeviceId,
+          draft: merged,
+          focusComposerRequestKey: String(Date.now()),
+        },
+      });
     });
   }, [absolutePathOf, deviceId, router, sessionId]);
 
@@ -544,7 +599,7 @@ function RemoteFileBrowserContent() {
               url: remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs),
               previewable: false,
             },
-            { signal: run.abort.signal },
+            { signal: run.abort.signal, latest: true },
           );
           url = resolved.url;
           mime = resolved.mimeType;
@@ -555,11 +610,8 @@ function RemoteFileBrowserContent() {
               deviceId,
               openLink,
               presignGet,
-              deleteOssObject: (key) => {
-                void auth.apiFetch('/api/device-link/media', {
-                  baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key },
-                }).catch(() => undefined);
-              },
+              deleteOssObject,
+              latest: true,
               isCancelled: () => unmountedRef.current || run.cancelled,
             },
             workdir,
@@ -583,7 +635,70 @@ function RemoteFileBrowserContent() {
         }
       }
     })();
-  }, [absolutePathOf, auth, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
+  }, [absolutePathOf, deleteOssObject, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
+
+  const saveItem = useCallback((item: FileBrowserGridItem) => {
+    setContextItem(null);
+    if (item.kind !== 'file' || !nativeFileSave()) return;
+    stopExportRun();
+    const run = { cancelled: false, abort: new AbortController() };
+    exportRunRef.current = run;
+    setExporting(true);
+    const owner = getMobileAuthOwner();
+    const checkOwner = () => {
+      if (owner.switching || !isMobileAuthOwnerCurrent(owner)) throw new Error('FILE_SAVE_CANCELLED');
+    };
+    void (async () => {
+      try {
+        checkOwner();
+        let url: string;
+        let mime: string;
+        if (item.thumb === 'image') {
+          const resolved = await resolveFileMedia(
+            {
+              kind: 'image',
+              url: remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs),
+              previewable: false,
+            },
+            { signal: run.abort.signal, latest: true },
+          );
+          url = resolved.url;
+          mime = resolved.mimeType;
+        } else {
+          url = await exportRemoteFileToUrl(
+            {
+              maker,
+              deviceId,
+              openLink,
+              presignGet,
+              deleteOssObject,
+              latest: true,
+              isCancelled: () => unmountedRef.current || run.cancelled,
+            },
+            workdir,
+            item.relPath,
+            item.mtimeMs,
+          );
+          mime = shareMimeForFileName(item.name);
+        }
+        if (run.cancelled) return;
+        checkOwner();
+        await saveMediaUrlToPhone(url, mime, item.name, run.abort.signal);
+      } catch (err) {
+        if (!run.cancelled && !(err instanceof Error && err.message === 'FILE_SAVE_CANCELLED')) {
+          const message = err instanceof Error && err.message === 'FILE_DOWNLOAD_FAILED'
+            ? t('files.browser.downloadFailed')
+            : t('files.browser.saveFailed');
+          showNotice(message);
+        }
+      } finally {
+        if (exportRunRef.current === run) {
+          exportRunRef.current = null;
+          setExporting(false);
+        }
+      }
+    })();
+  }, [absolutePathOf, deleteOssObject, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
 
   const lightboxActions = useMemo((): readonly ImageLightboxAction[] => [
     {
@@ -621,9 +736,15 @@ function RemoteFileBrowserContent() {
 
   const lightboxAnnotation = useMemo((): ImageLightboxAnnotationConfig => ({
     submitLabel: t('files.browser.sendToSession'),
-    onSubmit: (_image, displayUri, strokes, context) => {
+    onSubmit: async (image, displayUri, strokes, context) => {
+      const mime = context.mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+      const copy = await downloadRemoteMediaShareTemp(displayUri, mime, image.title);
+      if (!copy) {
+        showNotice(t('files.browser.downloadFailed'));
+        throw new Error('ANNOTATION_SOURCE_UNAVAILABLE');
+      }
       queueComposerAnnotationSubmission(sessionId, {
-        displayUri,
+        displayUri: copy,
         strokes,
         mimeType: context.mimeType,
         ...(context.naturalWidth && context.naturalHeight
@@ -640,7 +761,7 @@ function RemoteFileBrowserContent() {
         },
       });
     },
-  }), [deviceId, router, sessionId, t]);
+  }), [deviceId, router, sessionId, showNotice, t]);
 
   const copyCurrentDirPath = useCallback(() => {
     setTitleMenuOpen(false);
@@ -650,15 +771,32 @@ function RemoteFileBrowserContent() {
 
   const sendCurrentDirToSession = useCallback(() => {
     setTitleMenuOpen(false);
-    const merged = mergePathIntoComposerDraft(sessionId, relPath, 'dir');
-    router.navigate({
-      pathname: '/sessions/[sessionId]',
-      params: {
-        sessionId,
-        deviceId,
-        draft: merged,
-        focusComposerRequestKey: String(Date.now()),
-      },
+    const seq = ++sendToSessionScopeRef.current.seq;
+    const targetSessionId = sessionId;
+    const targetDeviceId = deviceId;
+    const shouldContinue = () => (
+      sendToSessionScopeRef.current.seq === seq
+      && sendToSessionScopeRef.current.focused
+      && sendToSessionScopeRef.current.sessionId === targetSessionId
+      && sendToSessionScopeRef.current.deviceId === targetDeviceId
+    );
+    void mergePathIntoComposerDraftAfterSyncLoad(
+      targetSessionId,
+      relPath,
+      'dir',
+      targetDeviceId,
+      shouldContinue,
+    ).then((merged) => {
+      if (merged === null || !shouldContinue()) return;
+      router.navigate({
+        pathname: '/sessions/[sessionId]',
+        params: {
+          sessionId: targetSessionId,
+          deviceId: targetDeviceId,
+          draft: merged,
+          focusComposerRequestKey: String(Date.now()),
+        },
+      });
     });
   }, [deviceId, relPath, router, sessionId]);
 
@@ -742,7 +880,7 @@ function RemoteFileBrowserContent() {
       const topics = [fsWatchTopic(workdir), `session:${sessionId}`];
       void subscribe(owner, deviceId, topics).catch(() => undefined);
       if (
-        rawEntriesRef.current.length > 0
+        (hasLoadedRef.current || rawEntriesRef.current.length > 0)
         && Date.now() - lastLoadStartedAtRef.current > REVALIDATE_MIN_INTERVAL_MS
       ) {
         void loadDirectory();
@@ -767,7 +905,13 @@ function RemoteFileBrowserContent() {
     [relPath, workdir],
   );
   const title = pathLevels.find((level) => level.current)?.label ?? t('files.browser.titleFallback');
-  const summary = summarizeFileBrowserGrid(items);
+  const emptyListingConfirmed = hasLoadedRef.current
+    && confirmedListingKeyRef.current === directoryConfirmationKey
+    && error === null && !loading;
+  const directoryEmptyState = loading || emptyListingConfirmed
+    ? <FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />
+    : undefined;
+  const summary = items.length > 0 || emptyListingConfirmed ? summarizeFileBrowserGrid(items) : null;
   const isRoot = relPath === '';
   const noWorkdir = !!session && !workdir;
   const gridColumns = Math.min(6, Math.max(GRID_COLUMNS, Math.floor(screenWidth / 130)));
@@ -981,7 +1125,7 @@ function RemoteFileBrowserContent() {
             contentContainerStyle={styles.gridContent}
             data={items}
             directoryKey={JSON.stringify([deviceId, sessionId, workdir, relPath])}
-            ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
+            ListEmptyComponent={directoryEmptyState}
             numColumns={gridColumns}
             refreshControl={
               <RefreshControl
@@ -1000,7 +1144,7 @@ function RemoteFileBrowserContent() {
           ItemSeparatorComponent={ListSeparator}
           key="list"
           keyExtractor={(item) => item.key}
-          ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
+          ListEmptyComponent={directoryEmptyState}
           refreshControl={
             <RefreshControl
               onRefresh={() => void loadDirectory({ refreshing: true })}
@@ -1020,7 +1164,7 @@ function RemoteFileBrowserContent() {
 
       {!searchOpen || exporting ? (
         <View style={styles.footer}>
-          {!searchOpen ? (
+          {!searchOpen && summary !== null ? (
             <Text style={styles.footerStrong} testID="files.summary">{summary}</Text>
           ) : null}
           {exporting ? (
@@ -1063,6 +1207,7 @@ function RemoteFileBrowserContent() {
         }}
         onSend={sendItemToSession}
         onShare={shareItem}
+        onSave={saveAvailable ? saveItem : undefined}
       />
 
       {lightbox ? (
@@ -1074,6 +1219,7 @@ function RemoteFileBrowserContent() {
           onClose={() => setLightbox(null)}
           onResolveRemoteMedia={resolveFileMedia}
           onShareImage={shareLightboxImage}
+          onSaveFile={saveAvailable ? saveLightboxImage : undefined}
           showFileHeader
         />
       ) : null}
@@ -1490,6 +1636,7 @@ function ContextMenu({
   onPreview,
   onSend,
   onShare,
+  onSave,
 }: {
   item: FileBrowserGridItem | null;
   onClose(): void;
@@ -1497,6 +1644,7 @@ function ContextMenu({
   onPreview(item: FileBrowserGridItem): void;
   onSend(item: FileBrowserGridItem): void;
   onShare(item: FileBrowserGridItem): void;
+  onSave?: (item: FileBrowserGridItem) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -1511,6 +1659,7 @@ function ContextMenu({
     { key: 'send', label: t('files.browser.sendToSession'), Icon: MessageSquarePlus, onPress: () => onSend(item) },
     { key: 'copy', label: t('files.browser.copyPath'), Icon: Copy, onPress: () => onCopyPath(item) },
     ...(isFile ? [{ key: 'share', label: t('files.browser.exportShare'), Icon: ShareIcon, onPress: () => onShare(item) }] : []),
+    ...(isFile && onSave ? [{ key: 'save', label: t('files.browser.saveToPhone'), Icon: Download, onPress: () => onSave(item) }] : []),
   ];
 
   return (

@@ -4,10 +4,12 @@ import {
   Animated,
   AppState,
   Easing,
+  I18nManager,
   Pressable,
   StyleSheet,
   View,
   type GestureResponderHandlers,
+  type Insets,
 } from 'react-native';
 import {
   ArrowUp,
@@ -26,6 +28,7 @@ import {
 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { playHaptic, type HapticKind } from '@/platform/haptics';
 import { formatVoiceRecordingTime } from '@/session/sessionDurationFormat';
 import {
   fontWeight,
@@ -59,6 +62,24 @@ const CONTROL_BUTTON_SIZE = 36;
 const FLOATING_CONTROL_BUTTON_SIZE = 32;
 const WAVEFORM_BAR_WIDTH = 3;
 const STATUS_DOT_SIZE = 8;
+
+function withHaptic(kind: HapticKind, action: () => void): () => void {
+  return () => {
+    playHaptic(kind);
+    action();
+  };
+}
+
+function floatingControlHitSlop(afterControl: boolean, isLast: boolean): Insets {
+  const start = afterControl ? spacing.xs : spacing.sm;
+  const vertical = { bottom: spacing.sm, top: spacing.sm };
+  if (!isLast) {
+    return I18nManager.isRTL ? { ...vertical, right: start } : { ...vertical, left: start };
+  }
+  return I18nManager.isRTL
+    ? { ...vertical, left: spacing.md, right: start }
+    : { ...vertical, left: start, right: spacing.md };
+}
 
 function useIsAppActive(): boolean {
   const [active, setActive] = useState(() => AppState.currentState === 'active');
@@ -278,7 +299,7 @@ export function MobileVoiceCallPill({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t('message.voiceCall.actions.expand')}
-        onPress={onExpand}
+        onPress={withHaptic('selection', onExpand)}
         style={({ pressed }) => [styles.collapsedPill, pressed && styles.infoAreaPressed]}
         testID="voiceCall.collapsedPill"
       >
@@ -343,6 +364,13 @@ export function MobileVoiceCallBar({
     snapshot.mode === 'speech' &&
     snapshot.phase === 'listening' &&
     snapshot.transcript.trim().length > 0;
+  const stopTaskShown = Boolean(canStopTask && onStopTask);
+  const interruptShown = !canFinishUtterance && canInterrupt;
+  const muteShown = isLive;
+  const collapseShown = isFloating && Boolean(onCollapse);
+  const controlHitSlop = (afterControl: boolean, isLast = false) =>
+    isFloating ? floatingControlHitSlop(afterControl, isLast) : spacing.xs;
+  const actionsHitSlop = isFloating ? floatingControlHitSlop(false, true) : undefined;
   const showErrorBanner = snapshot.phase === 'error';
   const showPausedBanner = snapshot.phase === 'paused';
   const showReconnectBanner = Boolean(snapshot.reconnecting) && !showErrorBanner;
@@ -555,12 +583,12 @@ export function MobileVoiceCallBar({
             </View>
           </Pressable>
 
-          <View style={styles.actions}>
+          <View hitSlop={actionsHitSlop} style={styles.actions}>
             {canStopTask && onStopTask ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('message.voiceCall.actions.stopTask')}
-                hitSlop={spacing.xs}
+                hitSlop={controlHitSlop(false)}
                 disabled={stoppingTask}
                 onPress={onStopTask}
                 style={({ pressed }) => [buttonStyle, pressed && styles.iconButtonPressed]}
@@ -584,7 +612,7 @@ export function MobileVoiceCallBar({
                 accessibilityRole="button"
                 accessibilityLabel={t('message.voiceCall.actions.sendUtterance')}
                 hitSlop={spacing.xs}
-                onPress={() => mobileVoiceCallStore.finishUtterance()}
+                onPress={withHaptic('commit', () => mobileVoiceCallStore.finishUtterance())}
                 style={({ pressed }) => [
                   buttonStyle,
                   styles.sendUtteranceButton,
@@ -602,8 +630,8 @@ export function MobileVoiceCallBar({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('message.voiceCall.actions.interrupt')}
-                hitSlop={spacing.xs}
-                onPress={() => mobileVoiceCallStore.interrupt()}
+                hitSlop={controlHitSlop(stopTaskShown)}
+                onPress={withHaptic('commit', () => mobileVoiceCallStore.interrupt())}
                 style={({ pressed }) => [buttonStyle, pressed && styles.iconButtonPressed]}
                 testID="voiceCall.interruptButton"
               >
@@ -624,8 +652,8 @@ export function MobileVoiceCallBar({
                     : t('message.voiceCall.actions.mute')
                 }
                 accessibilityState={{ selected: snapshot.muted }}
-                hitSlop={spacing.xs}
-                onPress={() => mobileVoiceCallStore.toggleMute()}
+                hitSlop={controlHitSlop(stopTaskShown || interruptShown)}
+                onPress={withHaptic('selection', () => mobileVoiceCallStore.toggleMute())}
                 style={({ pressed }) => [
                   buttonStyle,
                   snapshot.muted && styles.iconButtonMuted,
@@ -652,8 +680,8 @@ export function MobileVoiceCallBar({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('message.voiceCall.actions.end')}
-              hitSlop={spacing.xs}
-              onPress={() => mobileVoiceCallStore.endCall()}
+              hitSlop={controlHitSlop(stopTaskShown || interruptShown || muteShown, !collapseShown)}
+              onPress={withHaptic('commit', () => mobileVoiceCallStore.endCall())}
               style={({ pressed }) => [
                 buttonStyle,
                 styles.endButton,
@@ -672,8 +700,8 @@ export function MobileVoiceCallBar({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('message.voiceCall.actions.collapse')}
-                hitSlop={spacing.xs}
-                onPress={onCollapse}
+                hitSlop={controlHitSlop(true, true)}
+                onPress={withHaptic('selection', onCollapse)}
                 style={({ pressed }) => [styles.collapseButton, pressed && styles.iconButtonPressed]}
                 testID="voiceCall.collapseButton"
               >

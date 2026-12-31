@@ -1,11 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createCindyProxyMediaService } from '../cindy-proxy-media/service.js';
 import type { CindyProxyMediaService } from '../cindy-proxy-media/types.js';
-import {
-  createSeedance25Provider,
-  createSeedanceProvider,
-} from '../cindy-proxy-media/video/providers/seedance.js';
-import { createHappyhorseProvider } from '../cindy-proxy-media/video/providers/happyhorse.js';
+import { createGatewayVideoProviders as createGatewayVideoProvidersWith } from '../cindy-proxy-media/video/gatewayVideoProvidersCore.js';
 import { resolveSafe as resolveXdtImage } from '../imageCacheStore.desktop.js';
 import { createBlobImageStorage, createBlobVideoStorage } from '../cindy-media/generatedMedia.js';
 import { VideoProviderRegistry } from '../cindy-proxy-media/video/registry.js';
@@ -94,26 +90,12 @@ export function getCindyProxyMediaService(): CindyProxyMediaService {
 }
 
 function createGatewayVideoProviders(baseUrl: string) {
-  return [
-    createSeedanceProvider({
-      baseUrl,
-      getApiKey: readApiKey,
-      fetchImplementation: gatewayMediaFetch,
-      logger: log,
-    }),
-    createSeedance25Provider({
-      baseUrl,
-      getApiKey: readApiKey,
-      fetchImplementation: gatewayMediaFetch,
-      logger: log,
-    }),
-    createHappyhorseProvider({
-      baseUrl,
-      getApiKey: readApiKey,
-      fetchImplementation: gatewayMediaFetch,
-      logger: log,
-    }),
-  ];
+  return createGatewayVideoProvidersWith({
+    baseUrl,
+    getApiKey: readApiKey,
+    fetchImplementation: gatewayMediaFetch,
+    logger: log,
+  });
 }
 
 let videoRegistry: VideoProviderRegistry | null = null;

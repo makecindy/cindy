@@ -36,6 +36,35 @@ describe('command concurrency gate', () => {
     vi.clearAllMocks();
   });
 
+  it('reserves a slot under load and drains blocked builds in order on recovery without preempting work', async () => {
+    let heavy = 2;
+    const gate = createCommandConcurrencyGate({ readMaxConcurrent: () => ({ total: 2, heavy }), log: silentLog });
+    const build = (id: string, signal?: AbortSignal) => gate.acquire({ toolUseId: id, sessionId: id, heavy: true, signal });
+    await build('a');
+    await build('b');
+    heavy = 1;
+    const cancelled = new AbortController();
+    const queued = build('c', cancelled.signal);
+    const next = build('d');
+    const light = gate.acquire({ toolUseId: 'read', sessionId: 'e' });
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 3 });
+    gate.release('a', 'done');
+    await expect(light).resolves.toBe('queued');
+    cancelled.abort();
+    await expect(queued).resolves.toBe('aborted');
+    gate.release('read', 'done');
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 1 });
+    await expect(gate.acquire({ toolUseId: 'ls', sessionId: 'f' })).resolves.toBe('immediate');
+    gate.release('ls', 'done');
+    heavy = 2;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(next).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 0 });
+    gate.releaseSession('b', 'done');
+    gate.releaseSession('d', 'done');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('admits immediately while under the limit', async () => {
     const { gate } = makeGate();
     await expect(gate.acquire({ toolUseId: 'a', sessionId: 's1' })).resolves.toBe('immediate');
@@ -246,5 +275,85 @@ describe('command concurrency gate', () => {
     gate.release('c', 'test');
     await expect(waiting).resolves.toBe('queued');
     expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+  });
+
+  it('release with expectedSessionId refuses to release slots or waiters owned by another scope', async () => {
+    const { gate } = makeGate();
+    await gate.acquire({ toolUseId: 'a', sessionId: 'query-1' });
+    await gate.acquire({ toolUseId: 'b', sessionId: 'query-2' });
+    const waiting = gate.acquire({ toolUseId: 'c', sessionId: 'query-2' });
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 1 });
+
+    gate.release('b', 'stale-release', 'query-1');
+    gate.release('c', 'stale-release', 'query-1');
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 1 });
+
+    gate.release('b', 'tool-result', 'query-2');
+    await expect(waiting).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 0 });
+
+    gate.release('c', 'tool-result', 'query-2');
+    gate.release('a', 'tool-result', 'query-1');
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('releaseSession with mainThreadOnly preserves active subagent slots in the same scope', async () => {
+    const { gate } = makeGate({ limit: () => 2 });
+    await gate.acquire({ toolUseId: 'main-1', sessionId: 'query-1' });
+    await gate.acquire({ toolUseId: 'sub-1', sessionId: 'query-1', subagentId: 'agent-1' });
+    const mainQueued = gate.acquire({ toolUseId: 'main-2', sessionId: 'query-1' });
+    const subQueued = gate.acquire({ toolUseId: 'sub-2', sessionId: 'query-1', subagentId: 'agent-1' });
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 2 });
+
+    gate.releaseSession('query-1', 'turn-end', { mainThreadOnly: true });
+    await settled();
+    await expect(mainQueued).resolves.toBe('aborted');
+    await expect(subQueued).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 0 });
+
+    gate.releaseSession('query-1', 'query-closed');
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('isolates identical toolUseIds across distinct scopes during acquire and release', async () => {
+    const { gate } = makeGate({ limit: () => 1 });
+    await expect(gate.acquire({ toolUseId: 'call_42', sessionId: 'query-1' })).resolves.toBe(
+      'immediate',
+    );
+    const second = gate.acquire({ toolUseId: 'call_42', sessionId: 'query-2' });
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 1 });
+
+    gate.release('call_42', 'wrong-scope', 'query-3');
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 1 });
+
+    gate.release('call_42', 'tool-result', 'query-1');
+    await expect(second).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+
+    gate.release('call_42', 'tool-result', 'query-1');
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+
+    gate.release('call_42', 'tool-result', 'query-2');
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('releaseSession with subagentId clears only that subagent without affecting main thread or sibling subagents', async () => {
+    const { gate } = makeGate({ limit: () => 3 });
+    await gate.acquire({ toolUseId: 'main-1', sessionId: 'query-1' });
+    await gate.acquire({ toolUseId: 'sub-a-1', sessionId: 'query-1', subagentId: 'agent-a' });
+    await gate.acquire({ toolUseId: 'sub-b-1', sessionId: 'query-1', subagentId: 'agent-b' });
+    const subAQueued = gate.acquire({ toolUseId: 'sub-a-2', sessionId: 'query-1', subagentId: 'agent-a' });
+    const subBQueued = gate.acquire({ toolUseId: 'sub-b-2', sessionId: 'query-1', subagentId: 'agent-b' });
+    expect(gate.snapshot()).toEqual({ running: 3, queued: 2 });
+
+    gate.releaseSession('query-1', 'subagent-ended', { subagentId: 'agent-a' });
+    await settled();
+    await expect(subAQueued).resolves.toBe('aborted');
+    await expect(subBQueued).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 3, queued: 0 });
+
+    gate.release('main-1', 'test', 'query-1');
+    gate.releaseSession('query-1', 'subagent-ended', { subagentId: 'agent-b' });
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
   });
 });

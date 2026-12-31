@@ -6,6 +6,7 @@ const log = createLogger('maker-ipc:send-to-session-lock');
 interface HeldLockRecord {
   entry: Promise<unknown>;
   active: boolean;
+  setStage?: (stage: string) => void;
   release(): void;
 }
 
@@ -187,6 +188,11 @@ export function isSendToSessionLockHeldByCurrentCall(sessionId: string): boolean
   return heldLockKeys.getStore()?.get(sessionId)?.active === true;
 }
 
+export function setSendToSessionLockStage(sessionId: string, stage: string): void {
+  const record = heldLockKeys.getStore()?.get(sessionId);
+  if (record?.active) record.setStage?.(stage);
+}
+
 export async function withSendToSessionLock<T>(
   sessionId: string,
   task: () => Promise<T>,
@@ -203,8 +209,21 @@ export async function withSendToSessionLock<T>(
     }
     return task();
   }
-  const { release, entry } = await acquireSendToSessionLockEntry(sessionId, undefined, getStage, signal);
-  const record: HeldLockRecord = { entry, active: true, release };
+  let dynamicStage: string | undefined;
+  const { release, entry } = await acquireSendToSessionLockEntry(
+    sessionId,
+    undefined,
+    () => dynamicStage ?? getStage?.(),
+    signal,
+  );
+  const record: HeldLockRecord = {
+    entry,
+    active: true,
+    setStage: (stage) => {
+      dynamicStage = stage;
+    },
+    release,
+  };
   void entry.then(() => {
     record.active = false;
   }, () => {

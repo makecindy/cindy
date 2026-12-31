@@ -5,8 +5,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildUserProvider, BUNDLED_CATALOG, type ProviderRuntimeModelConfig, type CatalogModel } from '@cindy/model-providers';
 import { deriveAvailableModels } from '../../maker-host/catalog-to-descriptors.js';
-import { providerShareGuestPeer, type ProviderShareOwned } from '@cindy/device-link';
+import { providerShareGuestPeer, ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
+import { syncProviderShareReshare, decideProviderShareReshare } from '../providerShareReshareStore.js';
+import { reshareKeyFor } from '../../remote-agent/host/groupRelay.js';
 const f = vi.hoisted(() => ({
+  received: null as { shareId: string; hostDeviceId: string; providerId: string; memberId: string; status: string } | null,
+  ownerQuota: true,
   root: '', endpoint: 'https://fake.invalid', usage: null as any, connected: true, scope: 'owner', epoch: 0, self: 'owner-pc', remote: true, budget: false,
   invoke: vi.fn(), netFetch: vi.fn(), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }, request: vi.fn(), remember: vi.fn(), reconcile: vi.fn(), apply: vi.fn(), invalidate: vi.fn(),
   members: [] as any[], leases: [] as any[], group: { allowFast: false } as { allowFast: boolean } | undefined,
@@ -39,7 +43,8 @@ vi.mock('../providerShareAvailabilityGuests.js', () => ({
 vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: () => f.group }));
 vi.mock('../../provider-group/fastPolicyStore.js', () => ({ groupFastPolicyStore: { receive: async () => {}, requireOrigin: () => {}, outgoing: () => ({ group: f.fast }) } }));
 vi.mock('../../provider-group/runtime.js', () => ({ getProviderGroupDirectory: () => ({ resolveMembers: async () => f.members }) }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => ({ listProviders: async () => [{ id: 'group', auth: { method: f.subscription ? 'oauth' : 'api-key', native: 'codex' }, connected: f.connected, models: { codex: [{ id: 'allowed' }] } }] }) }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allowsDelegatedExecution: (_p: string, model: string) => !f.budget && model === 'allowed' } }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: f.remote, disabledControlDeviceIds: [], revokedControllers: [] }) }));
@@ -47,7 +52,8 @@ vi.mock('../providerShareCrossRegion.js', () => ({
   isCrossRegionShare: (shareId: string) => f.crossRegionShares.has(shareId),
   crossRegionAvailabilityRequest: (...args: any[]) => f.crossRegionRequest(...args),
 }));
-vi.mock('../providerShareGuest.js', () => ({ findReceivedShare: () => ({ standbyOnline: true }), providerShareAccessEpoch: () => f.epoch }));
+vi.mock('../providerShareGuest.js', () => ({ findReceivedShare: () => f.received ?? { standbyOnline: true }, providerShareAccessEpoch: () => f.epoch }));
+vi.mock('../providerShareBudgetRuntime.js', () => ({ ownerTokenLimitAllows: () => f.ownerQuota }));
 vi.mock('../providerShareDelegatedAccess.js', () => ({ applyProviderShareDelegation: (...args: any[]) => f.apply(...args), delegatedProviderShareLeases: () => f.leases,
   invalidateProviderShareDelegation: (...args: any[]) => f.invalidate(...args) }));
 vi.mock('../../maker-host/subscription-fast-policy.js', () => ({ notifySubscriptionFastPolicyChanged: async () => {} }));
@@ -74,6 +80,8 @@ const model = { id: 'allowed', name: 'Fake model', contextWindow: 200000, effort
 const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group', members: [{ memberId: 'member', status: 'active', joinedAt: '2026-11-08T00:00:00Z' }] } as ProviderShareOwned;
   beforeEach(async () => {
   vi.clearAllMocks();
+  f.received = null;
+  f.ownerQuota = true;
   resetAllStandbySyncBackoff();
   f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false; f.agentNetShares.clear(); f.crossRegionShares.clear(); f.crossRegionRequest.mockReset(); f.legacyAllowed = true;
   realDelegation.clearProviderShareDelegations(); f.apply.mockReset(); f.reconcile.mockReset(); f.invalidate.mockReset();
@@ -88,6 +96,79 @@ const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group',
 });
 afterEach(() => { realDelegation.clearProviderShareDelegations(); fs.rmSync(dir, { recursive: true, force: true }); });
 describe('standby client production entry points (all identities/providers are local fakes)', () => {
+  it('advertises reshared executors separately and reuses only the same upstream membership while offline', async () => {
+    const upstream = { shareId: 'upstream', memberId: 'pool-owner', providerId: 'local', hostDeviceId: 'other-account', status: 'active' };
+    f.received = upstream;
+    f.members[0].member = { ...f.members[0].member, kind: 'share', agentDeviceId: 'share:upstream', hostDeviceId: upstream.hostDeviceId };
+    const policy = async () => {
+      f.request.mockClear();
+      await publishShareAvailability([owned]);
+      return f.request.mock.calls.find(([url]) => url.endsWith('/publish'))![1].body.policy;
+    };
+    const legacy = await policy();
+    expect(legacy).not.toHaveProperty('reshareExecutors');
+    expect(legacy).not.toHaveProperty('reshareGrants');
+    expect(legacy.executors).toEqual([]);
+    expect(legacy.members[0].models).toEqual([]);
+    let registered: unknown[] = [];
+    f.request.mockImplementation(async (url: string) => url.endsWith('/policy')
+      ? { revision: 5, reshareSupported: true, executors: [], reshareExecutors: registered } : {});
+    const first = await policy();
+    expect(first.executors).toEqual([]);
+    expect(first.reshareExecutors).toMatchObject([{ deviceId: 'other-account', providerId: 'local', limit: 2,
+      reshare: { shareId: 'upstream', memberId: 'pool-owner' }, models: [{ id: 'allowed', kind: 'codex' }] }]);
+    expect(first.members[0].models).toEqual(['allowed']);
+    registered = first.reshareExecutors;
+    f.members[0].state = 'offline';
+    expect((await policy()).reshareExecutors).toEqual(registered);
+    f.received = { ...upstream, memberId: 'replacement' };
+    expect((await policy()).reshareExecutors).toEqual([]);
+    f.received = upstream;
+    f.crossRegionShares.add('upstream');
+    expect((await policy()).reshareExecutors).toEqual([]);
+    f.crossRegionShares.clear();
+    f.agentNetShares.add('upstream');
+    expect((await policy()).reshareExecutors).toEqual([]);
+  });
+  it('publishes approvals without a local group, withdraws them on revocation and can resume after disabled convergence', async () => {
+    const joinedAt = Date.parse(owned.members[0].joinedAt);
+    const peer = { shareId: 'share', memberId: 'member', deviceId: 'pool-host' };
+    const key = reshareKeyFor('downstream', 'other-guest');
+    f.group = undefined;
+    const synced = await syncProviderShareReshare(peer, [{ key, name: 'Guest' }], joinedAt + 1);
+    const id = synced.added[0].id;
+    f.request.mockImplementation(async (url: string) => url.endsWith('/policy')
+      ? { revision: 5, reshareSupported: true, executors: [] } : {});
+    const actions = async () => {
+      f.request.mockClear();
+      await publishShareAvailability([owned]);
+      return f.request.mock.calls.map(([url]) => url.split('/').pop());
+    };
+    expect(await actions()).toEqual(['policy', 'disable']);
+    expect(await actions()).toEqual([]);
+    await decideProviderShareReshare(id, 'approve', joinedAt + 2);
+    expect(await actions()).toEqual(['policy', 'publish']);
+    const published = () => f.request.mock.calls[1][1].body.policy;
+    expect(published().executors).toEqual([]);
+    expect(published().reshareGrants).toEqual([{ memberId: 'member', joinedAt, deviceId: 'pool-host', key, models: ['allowed'] }]);
+    expect(f.remember).toHaveBeenCalledWith('share', 'group');
+    f.budget = true;
+    expect(await actions()).toEqual(['policy', 'publish']);
+    expect(published().reshareGrants).toEqual([]);
+    f.budget = false;
+    f.ownerQuota = false;
+    expect(await actions()).toEqual(['policy', 'publish']);
+    expect(published().reshareGrants).toEqual([]);
+    f.ownerQuota = true;
+    f.connected = false;
+    expect(await actions()).toEqual(['policy', 'publish']);
+    expect(published().reshareGrants).toEqual([]);
+    await decideProviderShareReshare(id, 'reject', joinedAt + 3);
+    f.request.mockImplementation(async (url: string) => url.endsWith('/policy')
+      ? { revision: 0, reshareSupported: true, hasReshareGrants: true, executors: [] } : {});
+    expect(await actions()).toEqual(['policy', 'disable']);
+    expect(await actions()).toEqual([]);
+  });
   it.each(['mixed', 'pure image', 'explicit image', 'other provider'] as const)(
     'preserves only locally confirmed chat eligibility for an authorized %s standby model', async variant => {
       const baseUrl = variant === 'other provider' ? 'https://models.example/v1' : 'https://openrouter.ai/api/v1';
@@ -348,10 +429,15 @@ describe('standby client production entry points (all identities/providers are l
     if (scenario === 'remote-disabled') f.remote = false;
     f.members[0].view.models.codex = [{ ...model, supportsFastMode: true, supportsUltrafastMode: true }];
     await publishShareAvailability([owned]);
-    const policy = f.request.mock.calls.find(([path]) => path.endsWith('/publish'))![1].body.policy;
-    if (scenario === 'api') expect(policy.executors[0].models[0].metadata)
-      .toEqual({ supportsFastMode: true, supportsUltrafastMode: true });
-    else expect(policy).toMatchObject({ executors: [], members: [], allowFast: false });
+    if (scenario === 'api') {
+      const policy = f.request.mock.calls.find(([path]) => path.endsWith('/publish'))![1].body.policy;
+      expect(policy.executors[0].models[0].metadata).toEqual({ supportsFastMode: true, supportsUltrafastMode: true });
+    } else {
+      expect(f.request.mock.calls.map(([reqPath]) => reqPath)).toEqual([
+        '/api/device-link/provider-shares/availability/share/policy',
+        '/api/device-link/provider-shares/availability/share/disable',
+      ]);
+    }
   });
   it('revokes only standby grants on NOT_FOUND and retains history until verified reapproval', async () => {
     f.self = 'standby';
@@ -366,7 +452,7 @@ describe('standby client production entry points (all identities/providers are l
     fs.writeFileSync(history, 'fake native history');
     fs.writeFileSync(index, JSON.stringify({ [digest]: { controller: peer, hostSessionIds: [], nativeIds: ['fake-native'] } }));
     const purge = vi.fn(async () => {});
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       startHosted: async () => { throw new Error('no engine in cleanup regression'); },
       isAgentAvailable: () => true, isControllerAuthorized: () => false,
       captureOwner: () => f.scope, isOwnerCurrent: owner => owner === f.scope,
@@ -746,11 +832,13 @@ describe('standby client production entry points (all identities/providers are l
       expect(f.request).toHaveBeenCalledTimes(2);
 
       f.remote = false;
-      f.request.mockImplementation(async (url: string) => url.endsWith('/policy') ? { revision: 5, executors: [] } : { revision: 6 });
+      f.request.mockImplementation(async (url: string) => url.endsWith('/policy') ? { revision: 5, executors: [] } : { disabled: true });
       await publishShareAvailability([owned]);
       expect(f.request).toHaveBeenCalledTimes(4);
-      const published = f.request.mock.calls.findLast(([url]) => String(url).endsWith('/publish'))![1].body.policy;
-      expect(published).toMatchObject({ executors: [], members: [], allowFast: false });
+      expect(f.request.mock.calls.slice(2).map(([url]) => url)).toEqual([
+        '/api/device-link/provider-shares/availability/share/policy',
+        '/api/device-link/provider-shares/availability/share/disable',
+      ]);
 
       f.remote = true;
       const missingShare = { ...owned, shareId: 'missing-share' } as ProviderShareOwned;
@@ -1045,12 +1133,11 @@ describe('standby client production entry points (all identities/providers are l
       await publishShareAvailability([conflicting]);
       expect(f.request).not.toHaveBeenCalled();
       f.remote = false;
-      f.request.mockImplementation(async (reqPath: string) => {
-        if (reqPath.endsWith('/policy')) return { revision: 20, executors: [] };
+      f.request.mockImplementation(async () => {
         throw Object.assign(new Error('disabled conflict'), { statusCode: 409, code: 'HTTP_409' });
       });
       await publishShareAvailability([conflicting]);
-      expect(f.request.mock.calls.filter(([p]) => String(p).endsWith('/publish'))).toHaveLength(1);
+      expect(f.request.mock.calls.filter(([p]) => String(p).endsWith('/policy'))).toHaveLength(1);
 
       f.request.mockClear();
       await publishShareAvailability([conflicting]);
@@ -1059,11 +1146,11 @@ describe('standby client production entry points (all identities/providers are l
       await publishShareAvailability([conflicting]);
       expect(f.request).not.toHaveBeenCalled();
       vi.setSystemTime(new Date('2026-12-01T00:01:00Z'));
-      f.request.mockImplementation(async (reqPath: string) => reqPath.endsWith('/policy') ? { revision: 20, executors: [] } : { revision: 21 });
+      f.request.mockImplementation(async (reqPath: string) => reqPath.endsWith('/policy') ? { revision: 20, executors: [] } : { disabled: true });
       await publishShareAvailability([conflicting]);
       expect(f.request.mock.calls.map(([p]) => p)).toEqual([
         '/api/device-link/provider-shares/availability/conflict-share/policy',
-        '/api/device-link/provider-shares/availability/conflict-share/publish',
+        '/api/device-link/provider-shares/availability/conflict-share/disable',
       ]);
     } finally { vi.useRealTimers(); }
   });
@@ -1413,6 +1500,119 @@ describe('standby client production entry points (all identities/providers are l
       f.netFetch.mockResolvedValueOnce(Response.json(catalogPayload));
       expect((await readShareAvailabilityCatalog('share')).providers[0].id).toBe('group');
       expect(catalogCalls()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('converges locally disabled shares without calling publish when untouched or via disable when a policy exists', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+    const untouched = { ...owned, shareId: 'untouched-disabled' } as ProviderShareOwned;
+    const active = { ...owned, shareId: 'active-disabled' } as ProviderShareOwned;
+    const gone = { ...owned, shareId: 'gone-disabled' } as ProviderShareOwned;
+    const proxyDisableFail = { ...owned, shareId: 'proxy-404-disable' } as ProviderShareOwned;
+    const proxyPolicyFail = { ...owned, shareId: 'proxy-404-policy' } as ProviderShareOwned;
+    const conflictDisableFail = { ...owned, shareId: 'conflict-409-disable' } as ProviderShareOwned;
+    const siblingActive = { ...owned, shareId: 'sibling-disabled' } as ProviderShareOwned;
+    const transientFail = { ...owned, shareId: 'transient-500-disabled' } as ProviderShareOwned;
+    const scopeShift = { ...owned, shareId: 'scope-shift-disabled' } as ProviderShareOwned;
+
+    f.remote = false;
+    f.request.mockImplementation(async (reqPath: string) => {
+      if (reqPath.includes('/untouched-disabled/policy')) return { revision: 0, executors: [] };
+      if (reqPath.includes('/active-disabled/policy')) return { revision: 12, executors: [{ deviceId: 'standby', providerId: 'local', models: [], limit: 2 }] };
+      if (reqPath.includes('/proxy-404-policy/policy')) {
+        throw Object.assign(new Error('Proxy not found'), { statusCode: 404, code: 'HTTP_404' });
+      }
+      if (reqPath.endsWith('/policy')) return { revision: 4, executors: [] };
+      if (reqPath.includes('/publish')) {
+        throw Object.assign(new Error('Only the online owner can register executors'), { statusCode: 409, code: 'CONFLICT' });
+      }
+      if (reqPath.includes('/gone-disabled/disable')) {
+        throw Object.assign(new Error('Not found'), { statusCode: 404, code: 'NOT_FOUND' });
+      }
+      if (reqPath.includes('/proxy-404-disable/disable')) {
+        throw Object.assign(new Error('Proxy not found'), { statusCode: 404, code: 'HTTP_404' });
+      }
+      if (reqPath.includes('/conflict-409-disable/disable')) {
+        throw Object.assign(new Error('Disable conflict'), { statusCode: 409, code: 'HTTP_409' });
+      }
+      if (reqPath.includes('/transient-500-disabled/disable')) {
+        throw Object.assign(new Error('Server unavailable'), { statusCode: 500, code: 'HTTP_500' });
+      }
+      if (reqPath.includes('/scope-shift-disabled/disable')) {
+        f.endpoint = 'https://other-endpoint.invalid';
+        return { disabled: true };
+      }
+      return { disabled: true };
+    });
+
+    try {
+      await publishShareAvailability([untouched, active, gone]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/untouched-disabled/policy',
+        '/api/device-link/provider-shares/availability/active-disabled/policy',
+        '/api/device-link/provider-shares/availability/active-disabled/disable',
+        '/api/device-link/provider-shares/availability/gone-disabled/policy',
+        '/api/device-link/provider-shares/availability/gone-disabled/disable',
+      ]);
+
+      f.request.mockClear();
+      await publishShareAvailability([untouched, active, gone]);
+      expect(f.request).not.toHaveBeenCalled();
+
+      await publishShareAvailability([proxyDisableFail, proxyPolicyFail, conflictDisableFail, siblingActive]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/proxy-404-disable/policy',
+        '/api/device-link/provider-shares/availability/proxy-404-disable/disable',
+        '/api/device-link/provider-shares/availability/proxy-404-policy/policy',
+        '/api/device-link/provider-shares/availability/conflict-409-disable/policy',
+        '/api/device-link/provider-shares/availability/conflict-409-disable/disable',
+        '/api/device-link/provider-shares/availability/sibling-disabled/policy',
+        '/api/device-link/provider-shares/availability/sibling-disabled/disable',
+      ]);
+
+      f.request.mockClear();
+      await publishShareAvailability([proxyDisableFail, proxyPolicyFail, conflictDisableFail, siblingActive]);
+      expect(f.request).not.toHaveBeenCalled();
+
+      vi.setSystemTime(new Date('2026-12-03T00:01:00Z'));
+      await publishShareAvailability([proxyDisableFail, proxyPolicyFail, conflictDisableFail, siblingActive]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/proxy-404-disable/policy',
+        '/api/device-link/provider-shares/availability/proxy-404-disable/disable',
+        '/api/device-link/provider-shares/availability/proxy-404-policy/policy',
+        '/api/device-link/provider-shares/availability/conflict-409-disable/policy',
+        '/api/device-link/provider-shares/availability/conflict-409-disable/disable',
+      ]);
+
+      f.request.mockClear();
+      await expect(publishShareAvailability([transientFail])).rejects.toMatchObject({ statusCode: 500, code: 'HTTP_500' });
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/transient-500-disabled/policy',
+        '/api/device-link/provider-shares/availability/transient-500-disabled/disable',
+      ]);
+
+      f.request.mockClear();
+      await expect(publishShareAvailability([scopeShift])).rejects.toBeInstanceOf(ProviderShareScopeChangedError);
+      f.endpoint = 'https://fake.invalid';
+      f.request.mockClear();
+      f.request.mockImplementation(async (reqPath: string) => reqPath.endsWith('/policy') ? { revision: 4, executors: [] } : { disabled: true });
+      await publishShareAvailability([scopeShift]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/scope-shift-disabled/policy',
+        '/api/device-link/provider-shares/availability/scope-shift-disabled/disable',
+      ]);
+
+      f.remote = true;
+      f.request.mockClear();
+      f.request.mockImplementation(async (reqPath: string) => reqPath.endsWith('/policy') ? { revision: 0, executors: [] } : { revision: 1 });
+      await publishShareAvailability([untouched]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/untouched-disabled/policy',
+        '/api/device-link/provider-shares/availability/untouched-disabled/publish',
+      ]);
     } finally {
       vi.useRealTimers();
     }

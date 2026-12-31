@@ -16,6 +16,17 @@ export function isRegionalClientChannel(channel: string): boolean {
   return REGIONAL_CLIENT_CHANNEL_PATTERN.test(channel);
 }
 
+const REGIONAL_CHAT_SETTINGS_CHANNELS = new Set([
+  'maker:im-chat-settings:list',
+  'maker:im-chat-settings:set',
+  'maker:im-chat-settings:resume-members',
+]);
+
+export function isRegionalClientCall(channel: string, args: readonly unknown[]): boolean {
+  if (isRegionalClientChannel(channel)) return true;
+  return REGIONAL_CHAT_SETTINGS_CHANNELS.has(channel) && (args[0] === 'wecom' || args[0] === 'dingtalk');
+}
+
 export interface DesktopRegionalClientCoordinatorPorts {
   readonly gate: RegionalClientGate;
   readonly profileDir: () => string;

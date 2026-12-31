@@ -71,9 +71,13 @@ export function botRuntimeRefreshNeedsReplacement(snapshot: {
   return !snapshot || !snapshot.runtimeEpochBaseline || snapshot.runtimeEpochChanged;
 }
 
-export async function closeBotRuntimeIfIdle(maker: Maker, session: Session): Promise<boolean> {
-  const retryFailedRefresh = session.hasStartedClosing() && session.getStatus() === 'error'
+export function isFailedRuntimeRefresh(maker: Maker, session: Session): boolean {
+  return session.hasStartedClosing() && session.getStatus() === 'error'
     && maker.getSessionCloseReason(session) === 'runtime-refresh';
+}
+
+export async function closeBotRuntimeIfIdle(maker: Maker, session: Session): Promise<boolean> {
+  const retryFailedRefresh = isFailedRuntimeRefresh(maker, session);
   const result = await maker.closeSessionIfCurrent(
     session, 'runtime-refresh', retryFailedRefresh ? undefined : { onlyIfIdle: true },
   );
@@ -203,7 +207,12 @@ export function createBotCompactRuntimeRefreshCoordinator(
   return {
     noteBoundary,
     async attempt(session: BotCompactRuntimeSession): Promise<BotCompactRuntimeRefreshOutcome> {
+      const entry = pending.get(session.id);
       const outcome = await attemptRefresh(session, true);
+      if (outcome === 'deferred' && entry?.session === session && pending.get(session.id) === entry
+        && isBlockedOnlyByBackgroundTasks(session)) {
+        deps.onReady?.(session.id);
+      }
       return outcome instanceof Error || outcome === 'refresh-failed' ? 'deferred' : outcome;
     },
     async attemptForSend(session: BotCompactRuntimeSession): Promise<BotRuntimeRefreshAttempt> {

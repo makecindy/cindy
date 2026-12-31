@@ -1,5 +1,7 @@
 import type { IMHost } from '@cindy/im';
 import { createLogger } from '../../logger.js';
+import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { isPersonalChannel, type PersonalChannel } from './personalChannelStore.js';
 import type { BotImConnectionAddOptions } from './botImConnectionAddCore.js';
@@ -174,7 +176,8 @@ export function createPersonalReplyTarget(ports: PersonalReplyPorts, transports:
         if (personal && sameOwner()) {
           try {
             options?.assertCurrent?.();
-            await personal.start();
+            await runOutsideTaskActionContext(() =>
+              runOutsideDeviceLinkInvokeContext(() => personal.start()));
           } catch (err) {
             log.warn(`restart personal ${channel} bot after reply target switch failed: ${String(err)}`);
           }
@@ -315,7 +318,8 @@ export function createPersonalAdoption(ports: PersonalAdoptionPorts) {
         restorePersonalSecrets(snapshot, assertLease);
         assertLease();
         try {
-          await personal.start();
+          await runOutsideTaskActionContext(() =>
+            runOutsideDeviceLinkInvokeContext(() => personal.start()));
         } catch (restartErr) {
           log.warn(`personal ${input.channel} bot restart after failed adoption failed: ${String(restartErr)}`);
         }

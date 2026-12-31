@@ -11,6 +11,8 @@ export const providersSettings = defineSettings({
     keywordKeys: [
       'settings.providers.custom.fields.apiKey',
       'settings.providers.custom.keySync.title',
+      'settings.providers.custom.imageGenerationReload.title',
+      'settings.providers.custom.imageGenerationReload.description',
     ],
     sectionKey: 'settings.tabs.providers',
   },
@@ -190,9 +192,13 @@ export const providersSettings = defineSettings({
     targetId: 'settings-search-settings-providers-addProvider',
     titleKey: 'settings.providers.addProvider',
     keywordKeys: [
+      'settings.providers.connection.manualContextWindow',
+      'settings.providers.connection.manualContextWindowHint',
+      'settings.providers.connection.manualContextWindowUnverifiedHint',
       'settings.providers.local.title',
       'settings.providers.llamacpp.title',
       'settings.providers.custom.nameSearchHint',
+      'settings.providers.connection.piOnlyHint',
       'settings.providers.wizard.officialModelPlugins',
       'settings.providers.detail.googleAiPlan.title',
       'settings.providers.detail.googleAiPlan.description',

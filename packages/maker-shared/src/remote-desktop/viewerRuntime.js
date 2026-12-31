@@ -74,6 +74,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             : "video";
       const counter = (value, signed = false) =>
         Number.isSafeInteger(value) && (signed || value >= 0) ? value : null;
+      const MIN_LOSS_PACKETS = 20;
+      const receivedCounter = counter(video?.packetsReceived);
+      const lostCounter = counter(video?.packetsLost, true);
       let sample = video && Number.isFinite(video.timestamp)
         ? {
             id: video.id,
@@ -81,13 +84,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             path: pair?.id,
             bytes: counter(video.bytesReceived),
             frames: counter(video.framesDecoded),
-            received: counter(video.packetsReceived),
-            lost: counter(video.packetsLost, true),
+            received: receivedCounter,
+            lost: lostCounter,
+            lossBase: { received: receivedCounter, lost: lostCounter, time: video.timestamp },
             time: video.timestamp,
             unambiguous: videos.length === 1 && !!transport?.selectedCandidatePairId && !!pair?.id,
           }
         : null;
-      let bytesPerSecond = null, decodedFps = null, packetLossPercent = null;
+      let bytesPerSecond = null, decodedFps = null, packetLossPercent = null, lossPending = false;
       if (
         sample && previous && sample.id === previous.id &&
         sample.ssrc === previous.ssrc && sample.path === previous.path
@@ -102,10 +106,39 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           const bytes = delta("bytes");
           if (bytes !== null) bytesPerSecond = bytes * 1000 / elapsed;
           if (elapsed <= 5000 && sample.unambiguous && previous.unambiguous) {
-            const frames = delta("frames"), received = delta("received"), lost = delta("lost");
+            const frames = delta("frames");
             if (frames !== null) decodedFps = frames * 1000 / elapsed;
-            if (received !== null && lost !== null && received + lost > 0)
-              packetLossPercent = lost * 100 / (received + lost);
+            const fallbackBase = {
+              received: previous.received,
+              lost: previous.lost,
+              time: previous.time,
+            };
+            const carriedBase = previous.lossBase;
+            const carriedElapsed = carriedBase ? sample.time - carriedBase.time : 0;
+            const base =
+              carriedBase && carriedElapsed > 0 && carriedElapsed <= 5000
+                ? carriedBase
+                : fallbackBase;
+            if (
+              sample.received !== null &&
+              sample.lost !== null &&
+              base.received !== null &&
+              base.lost !== null &&
+              sample.received >= base.received &&
+              sample.lost >= base.lost
+            ) {
+              const received = sample.received - base.received;
+              const lost = sample.lost - base.lost;
+              const total = received + lost;
+              if (total > 0) {
+                if (lost === 0) packetLossPercent = 0;
+                else if (total >= MIN_LOSS_PACKETS) packetLossPercent = lost * 100 / total;
+                else {
+                  sample.lossBase = base;
+                  lossPending = true;
+                }
+              }
+            }
           }
         }
       }
@@ -142,6 +175,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         latencyMs,
         decodedFps,
         packetLossPercent,
+        lossPending,
         sample: sample && [sample.bytes, sample.frames, sample.received, sample.lost].some((value) => value !== null) ? sample : null,
         route: path,
       };
@@ -151,6 +185,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     image = find("image"),
     video = find("video"),
     cursor = find("cursor");
+  if (config.desktop && stage.tabIndex < 0) stage.tabIndex = 0;
   const fastVideo =
     config.lowLatencyVideo &&
     typeof globalThis.MediaStreamTrackProcessor === "function"
@@ -279,6 +314,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     mode = "pointer",
     control = false,
     macKeyboard = false,
+    swapCmdCtrl = false,
+    localIme = false,
+    extendedKeys = false,
     pc = null,
     dc = null,
     seq = 0,
@@ -330,10 +368,27 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     mouseControlHandlers.set(el.id + ":" + type, handler);
   }
   const keyboardInput = find("keyboard-input");
+  const extendedKeySet = new Set([
+    "CapsLock",
+    "ShiftRight",
+    "ControlRight",
+    "AltRight",
+    "MetaRight",
+  ]);
+  const desktopUsesTextInput = () => config.desktop && (localIme || deviceTouch);
+  const desktopFocusTarget = () =>
+    desktopUsesTextInput() ? keyboardInput : stage;
   let keyboardEnabled = false,
     resumeKeyboard = false,
-    composing = false;
+    composing = false,
+    reportedComposition = "";
   const keyboardSentinel = "\u200b";
+  function reportComposition(text) {
+    const next = composing ? text : "";
+    if (next === reportedComposition) return;
+    reportedComposition = next;
+    post({ type: "composition", active: composing && next.length > 0, text: next });
+  }
   function resetKeyboard() {
     keyboardInput.value = keyboardSentinel;
     keyboardInput.setSelectionRange(1, 1);
@@ -343,14 +398,24 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       recovering &&
       config.desktop &&
       !document.hidden &&
-      document.activeElement === keyboardInput &&
+      document.activeElement === desktopFocusTarget() &&
       document.hasFocus();
     keyboardEnabled = enabled && control;
     if (config.desktop) keyboardInput.readOnly = !keyboardEnabled;
     if (!keyboardEnabled) {
       composing = false;
+      reportComposition("");
       resetKeyboard();
       keyboardInput.blur();
+      if (config.desktop && document.activeElement === stage) stage.blur();
+      return;
+    }
+    if (config.desktop && !desktopUsesTextInput()) {
+      composing = false;
+      reportComposition("");
+      resetKeyboard();
+      if (document.activeElement === keyboardInput) keyboardInput.blur();
+      if (document.activeElement !== stage) stage.focus({ preventScroll: true });
       return;
     }
     if (composing) return;
@@ -388,15 +453,27 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     resetKeyboard();
   }
-  listen(keyboardInput, "compositionstart", () => {
+  listen(keyboardInput, "compositionstart", (e) => {
     composing = true;
+    reportComposition(
+      keyboardInput.value.replace(keyboardSentinel, "") || e.data || "",
+    );
+  });
+  listen(keyboardInput, "compositionupdate", (e) => {
+    composing = true;
+    reportComposition(
+      keyboardInput.value.replace(keyboardSentinel, "") || e.data || "",
+    );
   });
   listen(keyboardInput, "compositionend", () => {
     composing = false;
+    reportComposition("");
     commitKeyboard();
   });
   listen(keyboardInput, "input", (e) => {
-    if (!e.isComposing) commitKeyboard();
+    if (composing || e.isComposing)
+      reportComposition(keyboardInput.value.replace(keyboardSentinel, ""));
+    else commitKeyboard();
   });
   listen(keyboardInput, "beforeinput", (e) => {
     if (composing || e.isComposing) return;
@@ -901,9 +978,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function positionKeyboard(duration, resizing = false) {
     const view = keyboardView;
-    if (view.manual && !view.closing) return;
+    if (view.manual && !view.closing && view.wasClosing !== true) return;
     const from = keyboardShift;
-    const to = view.closing ? 0 : keyboardTarget() * (1 - (view.slide ?? 0));
+    const to = view.closing ? 0
+      : view.manual ? view.manualShift ?? from
+      : keyboardTarget() * (1 - (view.slide ?? 0));
     if (keyboardFrame !== null && view.target === to && view.wasClosing === view.closing)
       return;
     stopKeyboardAnimation();
@@ -932,6 +1011,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!keyboardView || keyboardView.closing) return;
     stopKeyboardAnimation();
     keyboardView.manual = true;
+    keyboardView.manualShift = keyboardShift;
     if (mode === "touch") keepTouchPosition = true;
   }
   function revealCursor() {
@@ -1929,6 +2009,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         stage.setPointerCapture(e.pointerId);
         return;
       }
+      if (control) reconcileSynthesizedModifiers(e, true);
       mouse(e, true);
       return;
     }
@@ -2172,79 +2253,154 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   listen(stage, "selectstart", (e) => e.preventDefault());
   listen(stage, "dragstart", (e) => e.preventDefault());
   const normalizedKey = (code) =>
-    /^(Shift|Control|Alt|Meta)Right$/.test(code)
+    !extendedKeys && /^(Shift|Control|Alt|Meta)Right$/.test(code)
       ? code.replace(/Right$/, "Left")
       : code;
-  const hardwareKeys = new Set();
+  const isAllowedKey = (code) =>
+    validKeys.has(code) && (extendedKeys || !extendedKeySet.has(code));
+  const hardwareKeys = new Map();
+  const synthesizedModifiers = new Set();
   const commandKeys = new Set();
   let deferredCommand = null;
-  const isModifier = (code) => /^(Shift|Control|Alt|Meta)Left$/.test(code);
+  const modifierPairs = [
+    ["ControlLeft", "ControlRight", "ctrlKey", "ctrl"],
+    ["AltLeft", "AltRight", "altKey", "alt"],
+    ["ShiftLeft", "ShiftRight", "shiftKey", "shift"],
+    ["MetaLeft", "MetaRight", "metaKey", "meta"],
+  ];
+  const isCommandKey = (code) => code === "MetaLeft" || code === "MetaRight";
+  const isModifier = (code) =>
+    /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(code);
+  const hasCommandHeld = () =>
+    hardwareKeys.has("MetaLeft") || hardwareKeys.has("MetaRight");
+  function mappedKeyCode(code) {
+    if (!swapCmdCtrl) return code;
+    if (code === "MetaLeft") return "ControlLeft";
+    if (code === "ControlLeft") return "MetaLeft";
+    if (code === "MetaRight") return extendedKeys ? "ControlRight" : "ControlLeft";
+    if (code === "ControlRight") return extendedKeys ? "MetaRight" : "MetaLeft";
+    return code;
+  }
   function sendDeferredCommand() {
     if (!deferredCommand) return;
+    const code = deferredCommand.code;
     deferredCommand = null;
-    pressKey("MetaLeft");
+    pressKey(code);
   }
   function pressKey(code) {
+    const sent = hardwareKeys.get(code) ?? mappedKeyCode(code);
     if (!hardwareKeys.has(code)) {
-      if (macKeyboard && hardwareKeys.has("MetaLeft") && !isModifier(code))
+      if (macKeyboard && hasCommandHeld() && !isModifier(code))
         commandKeys.add(code);
-      hardwareKeys.add(code);
+      hardwareKeys.set(code, sent);
     }
-    queue({ kind: "key", code, down: true });
+    queue({ kind: "key", code: sent, down: true });
   }
   function releaseKey(code, send) {
-    if (code === "MetaLeft" && deferredCommand) {
-      if (send && deferredCommand === "tap") sendDeferredCommand();
+    if (deferredCommand && code === deferredCommand.code) {
+      if (send && deferredCommand.mode === "tap") sendDeferredCommand();
       else {
         deferredCommand = null;
         return send;
       }
     }
+    if (
+      !hardwareKeys.has(code) &&
+      /^(Shift|Control|Alt|Meta)Right$/.test(code)
+    ) {
+      const leftCode = code.replace(/Right$/, "Left");
+      if (synthesizedModifiers.has(leftCode)) {
+        return releaseKey(leftCode, send);
+      }
+    }
+    synthesizedModifiers.delete(code);
     commandKeys.delete(code);
-    if (!hardwareKeys.delete(code)) return false;
-    if (code === "MetaLeft") {
-      for (const held of commandKeys)
-        if (hardwareKeys.delete(held) && send)
-          queue({ kind: "key", code: held, down: false }, true);
+    const sent = hardwareKeys.get(code);
+    if (!sent) return false;
+    hardwareKeys.delete(code);
+    if (isCommandKey(code) && !hasCommandHeld()) {
+      for (const held of commandKeys) {
+        const heldSent = hardwareKeys.get(held);
+        if (heldSent && hardwareKeys.delete(held) && send)
+          queue({ kind: "key", code: heldSent, down: false }, true);
+      }
       commandKeys.clear();
     }
-    if (send) queue({ kind: "key", code, down: false });
+    if (send) queue({ kind: "key", code: sent, down: false });
     return send;
+  }
+  function reconcileSynthesizedModifiers(snapshot, send, skipCode = "") {
+    if (!synthesizedModifiers.size) return false;
+    let released = false;
+    for (const [leftCode, rightCode, domKey, nativeKey] of modifierPairs) {
+      if (!synthesizedModifiers.has(leftCode)) continue;
+      if (skipCode === leftCode || skipCode === rightCode) continue;
+      const held =
+        snapshot[domKey] !== undefined
+          ? snapshot[domKey] === true
+          : snapshot[nativeKey] === true;
+      if (!held && releaseKey(leftCode, send)) released = true;
+    }
+    return released;
   }
   function forgetKeys() {
     deferredCommand = null;
+    synthesizedModifiers.clear();
     hardwareKeys.clear();
     commandKeys.clear();
   }
   function queueHostPaste(fileAction) {
     if ((!pasteOnHost && !fileAction) || !control) return;
-    queue({ kind: "hostPaste", fileAction, id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
+    queue({ kind: "hostPaste", fileAction, id: ++hostPasteSerial, modifiers: [...hardwareKeys.values()].filter(isModifier) });
     flush();
   }
   function clipboardShortcut(e, code) {
-    if (!config.desktop || e.altKey || (e.ctrlKey && e.metaKey)) return false;
+    const physCtrl =
+      e.ctrlKey ||
+      hardwareKeys.has("ControlLeft") ||
+      hardwareKeys.has("ControlRight");
+    const physMeta =
+      e.metaKey ||
+      hardwareKeys.has("MetaLeft") ||
+      hardwareKeys.has("MetaRight");
+    const physAlt =
+      e.altKey ||
+      hardwareKeys.has("AltLeft") ||
+      hardwareKeys.has("AltRight");
+    const physShift =
+      e.shiftKey ||
+      hardwareKeys.has("ShiftLeft") ||
+      hardwareKeys.has("ShiftRight");
+    if (!config.desktop || physAlt || (physCtrl && physMeta)) return false;
+    const remoteCtrl = swapCmdCtrl ? physMeta : physCtrl;
+    const remoteMeta = swapCmdCtrl ? physCtrl : physMeta;
     const shiftInsertPaste =
       clipboardModifier === "control" &&
-      e.shiftKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
+      physShift &&
+      !remoteCtrl &&
+      !remoteMeta &&
       code === "Insert";
     const ctrlInsertCopy =
       clipboardModifier === "control" &&
-      e.ctrlKey &&
-      !e.shiftKey &&
-      !e.metaKey &&
+      remoteCtrl &&
+      !physShift &&
+      !remoteMeta &&
       code === "Insert";
-    const chord = clipboardModifier === "meta" ? e.metaKey : e.ctrlKey;
+    const chord = clipboardModifier === "meta" ? remoteMeta : remoteCtrl;
     const isPaste = (chord && code === "KeyV") || shiftInsertPaste;
     const isCopy =
       (chord && (code === "KeyC" || code === "KeyX")) || ctrlInsertCopy;
-    if (desktopFiles && fileClipboard && !e.shiftKey && (chord || (macKeyboard ? e.metaKey : e.ctrlKey)) &&
+    if (desktopFiles && fileClipboard && !physShift &&
+        (chord || (!swapCmdCtrl && (macKeyboard ? physMeta : physCtrl))) &&
         (code === "KeyC" || code === "KeyV")) {
-      if (macKeyboard && clipboardModifier === "control" && e.metaKey &&
-          (deferredCommand || hardwareKeys.has("MetaLeft"))) {
+      if (!swapCmdCtrl && macKeyboard && clipboardModifier === "control" && physMeta &&
+          (deferredCommand || hasCommandHeld())) {
+        const commandCode =
+          deferredCommand?.code ??
+          (hardwareKeys.has("MetaRight") ? "MetaRight" : "MetaLeft");
         if (hardwareKeys.has("MetaLeft")) releaseKey("MetaLeft", true);
-        deferredCommand = "clipboard";
+        if (hardwareKeys.has("MetaRight")) releaseKey("MetaRight", true);
+        deferredCommand = { code: commandCode, mode: "clipboard" };
       }
       if (!e.repeat) queueHostPaste(code === "KeyC" ? "copy" : "paste");
       return true;
@@ -2271,28 +2427,51 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         post({ type: "releaseFocus" });
         return;
       }
-      if (document.activeElement !== keyboardInput) return;
+      if (document.activeElement !== desktopFocusTarget()) return;
+      if (desktopUsesTextInput() && (e.isComposing || composing)) return;
+      if (desktopUsesTextInput() && e.code === "CapsLock") return;
     }
     if (e.isComposing || (composing && document.activeElement === keyboardInput)) return;
+    const rawCode = normalizedKey(e.code);
+    if (synthesizedModifiers.has(rawCode)) synthesizedModifiers.delete(rawCode);
+    reconcileSynthesizedModifiers(e, control, rawCode);
     if (
-      (config.desktop || keyboardEnabled) &&
+      (desktopUsesTextInput() || (!config.desktop && keyboardEnabled)) &&
       document.activeElement === keyboardInput &&
       !e.ctrlKey &&
       !e.metaKey &&
       !e.altKey &&
+      !hardwareKeys.has("ControlLeft") &&
+      !hardwareKeys.has("ControlRight") &&
+      !hardwareKeys.has("MetaLeft") &&
+      !hardwareKeys.has("MetaRight") &&
+      !hardwareKeys.has("AltLeft") &&
+      !hardwareKeys.has("AltRight") &&
       (e.key?.length === 1 ||
         e.key === "Process" ||
         e.key === "Dead" ||
         (keyboardEnabled && ["Backspace", "Enter"].includes(e.code)))
     )
       return;
-    if (control && validKeys.has(normalizedKey(e.code))) {
+    const code = normalizedKey(e.code);
+    if (control && isAllowedKey(code)) {
       e.preventDefault();
       if (uploadingFiles) return;
-      const code = normalizedKey(e.code);
-      if (code === "MetaLeft" && macKeyboard && clipboardModifier === "control" &&
+      if (macKeyboard && code === "CapsLock") {
+        if (!e.repeat) {
+          queue({ kind: "key", code, down: true });
+          queue({ kind: "key", code, down: false });
+          flush();
+        }
+        return;
+      }
+      if (!swapCmdCtrl && isCommandKey(code) && macKeyboard && clipboardModifier === "control" &&
           desktopFiles && fileClipboard && !hardwareKeys.size) {
-        deferredCommand ??= "tap";
+        if (!deferredCommand) deferredCommand = { code, mode: "tap" };
+        else if (deferredCommand.code !== code) {
+          sendDeferredCommand();
+          pressKey(code);
+        }
         return;
       }
       if (clipboardShortcut(e, code)) return;
@@ -2302,13 +2481,42 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   });
   listen(document, "keyup", (e) => {
     const code = normalizedKey(e.code);
-    if (releaseKey(code, control && validKeys.has(code))) e.preventDefault();
+    if (
+      macKeyboard &&
+      code === "CapsLock" &&
+      control &&
+      isAllowedKey(code) &&
+      (!config.desktop || (!desktopUsesTextInput() && document.activeElement === desktopFocusTarget()))
+    ) {
+      e.preventDefault();
+      queue({ kind: "key", code, down: true });
+      queue({ kind: "key", code, down: false });
+      flush();
+      return;
+    }
+    let released = releaseKey(code, control && isAllowedKey(code));
+    if (reconcileSynthesizedModifiers(e, control)) released = true;
+    if (released) e.preventDefault();
   });
   if (config.desktop) {
     listen(document, "focusin", () => {
       resumeKeyboard = false;
     });
-    listen(keyboardInput, "blur", release);
+    const handleFocusBlur = (e) => {
+      const next = e.relatedTarget;
+      if (next === stage || next === keyboardInput) return;
+      composing = false;
+      reportComposition("");
+      forgetKeys();
+      release();
+    };
+    listen(keyboardInput, "blur", handleFocusBlur);
+    listen(stage, "blur", handleFocusBlur);
+  } else {
+    listen(keyboardInput, "blur", () => {
+      composing = false;
+      reportComposition("");
+    });
   }
   listen(window, "blur", () => {
     resumeKeyboard = false;
@@ -2393,6 +2601,48 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   /* BEGIN RTC */
 
+  function withOpusStereoOffer(sdp) {
+    if (typeof sdp !== "string" || !sdp) return sdp;
+    const eol = sdp.includes("\r\n") ? "\r\n" : "\n";
+    const lines = sdp.split(eol);
+    const trailing = lines[lines.length - 1] === "" ? lines.pop() : undefined;
+    const sections = [[]];
+    for (const line of lines) {
+      if (line.startsWith("m=")) sections.push([]);
+      sections[sections.length - 1].push(line);
+    }
+    const out = [];
+    for (const section of sections) {
+      if (!section[0] || !section[0].startsWith("m=audio")) {
+        for (const line of section) out.push(line);
+        continue;
+      }
+      const opus = new Set();
+      for (const line of section) {
+        const match = /^a=rtpmap:(\d+) opus\/48000(?:\/2)?$/i.exec(line);
+        if (match) opus.add(match[1]);
+      }
+      if (!opus.size) {
+        for (const line of section) out.push(line);
+        continue;
+      }
+      const written = new Set();
+      for (const line of section) {
+        const match = /^a=fmtp:(\d+) (.*)$/.exec(line);
+        if (!match || !opus.has(match[1])) {
+          out.push(line);
+          continue;
+        }
+        written.add(match[1]);
+        const kept = match[2].split(";").filter((part) => part && !/^(?:sprop-)?stereo=/i.test(part.trim()));
+        out.push("a=fmtp:" + match[1] + " " + kept.concat("stereo=1").join(";"));
+      }
+      for (const pt of opus) if (!written.has(pt)) out.push("a=fmtp:" + pt + " stereo=1");
+    }
+    if (trailing !== undefined) out.push(trailing);
+    return out.join(eol);
+  }
+
   var moveDc = null, lastChannelSequence = 0;
   let statsTimer = null,
     statsSample = null,
@@ -2412,14 +2662,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   let relayAfterDirect = false;
   let videoPresented = false,
     videoFrameCallback = null,
-    videoPaintCallback = null;
+    videoPaintCallback = null,
+    videoFrameFallbackTimer = null;
   function cancelVideoHandoff() {
     if (videoFrameCallback !== null)
       video.cancelVideoFrameCallback?.(videoFrameCallback);
     if (videoPaintCallback !== null) cancelAnimationFrame(videoPaintCallback);
-    videoFrameCallback = videoPaintCallback = null;
+    clearTimeout(videoFrameFallbackTimer);
+    videoFrameCallback = videoPaintCallback = videoFrameFallbackTimer = null;
   }
   function revealVideo(g) {
+    clearTimeout(videoFrameFallbackTimer);
+    videoFrameFallbackTimer = null;
     post({ type: "videoFrameReady", attemptId });
     videoPaintCallback = requestAnimationFrame(() => {
       if (g !== generation) return;
@@ -2469,6 +2723,48 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     remoteSeen = new Set(),
     exchangeUntil = 0,
     remoteComplete = false;
+  let videoReceiver = null,
+    videoJitterRelaxed = false,
+    videoJitterCleanStreak = 0;
+  function applyVideoJitterBuffer(receiver, targetMs) {
+    if (!receiver) return;
+    try {
+      if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = targetMs;
+    } catch {}
+    try {
+      if ("playoutDelayHint" in receiver)
+        receiver.playoutDelayHint = targetMs === null ? null : targetMs / 1000;
+    } catch {}
+  }
+  function updateVideoJitterBuffer(latencyMs, packetLossPercent, lossPending = false) {
+    if (!videoReceiver) return;
+    const highRtt = typeof latencyMs === "number" && latencyMs >= 60;
+    const hasLoss = typeof packetLossPercent === "number" && packetLossPercent > 0;
+    if (highRtt || hasLoss) {
+      videoJitterCleanStreak = 0;
+      if (!videoJitterRelaxed) {
+        videoJitterRelaxed = true;
+        applyVideoJitterBuffer(videoReceiver, null);
+      }
+      return;
+    }
+    const lowRtt = typeof latencyMs === "number" && latencyMs <= 40;
+    if (
+      videoJitterRelaxed &&
+      lowRtt &&
+      !lossPending &&
+      (typeof packetLossPercent !== "number" || packetLossPercent === 0)
+    ) {
+      videoJitterCleanStreak++;
+      if (videoJitterCleanStreak >= 2) {
+        videoJitterRelaxed = false;
+        videoJitterCleanStreak = 0;
+        applyVideoJitterBuffer(videoReceiver, 0);
+      }
+    } else {
+      videoJitterCleanStreak = 0;
+    }
+  }
   let hostFirst = null;
   function deferIceCandidate(side, candidate) {
     if (!hostFirst || !/ typ (srflx|relay)(?: |$)/i.test(candidate.candidate))
@@ -2559,6 +2855,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     attemptId = null;
     clearInterval(statsTimer);
     statsTimer = null;
+    videoReceiver = null;
+    videoJitterRelaxed = false;
+    videoJitterCleanStreak = 0;
     resetStats();
     if (moveDc) moveDc.close();
     if (dc) dc.close();
@@ -2927,6 +3226,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (!canSample() || statsRevision !== revision) return;
           const result = networkStats(stats, statsSample);
           statsSample = result.sample;
+          updateVideoJitterBuffer(
+            result.latencyMs,
+            result.packetLossPercent,
+            result.lossPending === true,
+          );
           post({
             type: "network",
             attemptId,
@@ -2949,14 +3253,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       rtc.ontrack = (e) => {
         if (g !== generation) return;
         const receiver = e.receiver;
-        if (receiver) {
-          try {
-            const targetMs = e.track.kind === "video" ? 0 : 20;
-            if ("jitterBufferTarget" in receiver)
-              receiver.jitterBufferTarget = targetMs;
-            if ("playoutDelayHint" in receiver)
-              receiver.playoutDelayHint = targetMs / 1000;
-          } catch {}
+        if (e.track.kind === "video") {
+          videoReceiver = receiver || null;
+          videoJitterRelaxed = false;
+          videoJitterCleanStreak = 0;
+          applyVideoJitterBuffer(videoReceiver, 0);
+        } else if (receiver) {
+          applyVideoJitterBuffer(receiver, 20);
         }
         if (e.track.kind === "video") {
           resetStats();
@@ -2994,6 +3297,24 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             videoFrameCallback = null;
             revealVideo(g);
           });
+          const scheduleStaticVideoFallback = () => {
+            clearTimeout(videoFrameFallbackTimer);
+            videoFrameFallbackTimer = setTimeout(() => {
+              videoFrameFallbackTimer = null;
+              if (g !== generation || videoPresented) return;
+              if (
+                video.readyState >= 2 &&
+                video.videoWidth > 0 &&
+                video.videoHeight > 0
+              ) {
+                cancelVideoHandoff();
+                revealVideo(g);
+              } else if (videoFrameCallback !== null) {
+                scheduleStaticVideoFallback();
+              }
+            }, 350);
+          };
+          scheduleStaticVideoFallback();
         } else waitForVideoFrame(g);
       };
       video.onplaying = watchFirstFrame;
@@ -3035,7 +3356,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (videoPresented) post({ type: "streaming", attemptId });
         }
       };
-      await rtc.setLocalDescription(await rtc.createOffer());
+      const offer = await rtc.createOffer();
+      const offerSdp = withOpusStereoOffer(offer.sdp);
+      await rtc.setLocalDescription(offerSdp === offer.sdp ? offer : { type: offer.type, sdp: offerSdp });
       if (!trickleIce)
         await new Promise((resolve) => {
           if (rtc.iceGatheringState === "complete") return resolve();
@@ -3221,6 +3544,59 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "fileClipboard":
         fileClipboard = message.enabled === true;
         break;
+      case "keyMapping": {
+        const next = config.desktop && message.swapCmdCtrl === true;
+        if (swapCmdCtrl !== next) {
+          release();
+          swapCmdCtrl = next;
+        }
+        break;
+      }
+      case "systemKey": {
+        if (!config.desktop) break;
+        if (message.kind === "escape") {
+          release();
+          showKeyboard(false);
+          post({ type: "releaseFocus" });
+          break;
+        }
+        if (message.kind !== "key") break;
+        const code = typeof message.code === "string" ? normalizedKey(message.code) : "";
+        if (!isAllowedKey(code)) break;
+        if (message.down === true) {
+          if (!control || uploadingFiles || document.activeElement !== desktopFocusTarget()) break;
+          reconcileSynthesizedModifiers(message, control, code);
+          for (const [leftCode, rightCode, , nativeKey] of modifierPairs) {
+            const pressed = message[nativeKey] === true;
+            if (
+              pressed &&
+              leftCode !== code &&
+              rightCode !== code &&
+              !hardwareKeys.has(leftCode) &&
+              !hardwareKeys.has(rightCode)
+            ) {
+              synthesizedModifiers.add(leftCode);
+              pressKey(leftCode);
+            }
+          }
+          const synthetic = {
+            ctrlKey: message.ctrl === true,
+            altKey: message.alt === true,
+            shiftKey: message.shift === true,
+            metaKey: message.meta === true,
+            repeat: message.repeat === true,
+          };
+          if (clipboardShortcut(synthetic, code)) break;
+          sendDeferredCommand();
+          pressKey(code);
+          flush();
+        } else {
+          let changed = releaseKey(code, control);
+          if (reconcileSynthesizedModifiers(message, control)) changed = true;
+          if (changed) flush();
+        }
+        break;
+      }
       case "hostPasteDone":
         if (hostPaste && message.pasteId === hostPaste.id) {
           const modifiers = hostPaste.modifiers;
@@ -3467,7 +3843,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         seq = 0;
         epoch = message.epoch;
         protectedSession = message.privacyActive === true;
-        macKeyboard = config.desktop && message.macKeyboard === true;
+        composing = false;
+        reportedComposition = "";
+        macKeyboard = message.macKeyboard === true;
+        swapCmdCtrl = config.desktop && message.swapCmdCtrl === true;
+        extendedKeys = message.extendedKeys === true;
+        if (config.desktop && typeof message.localIme === "boolean")
+          localIme = message.localIme;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
         pasteOnHost = config.desktop && message.pasteOnHost === true;
@@ -3581,6 +3963,25 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           deviceTouch && Number.isInteger(message.maxTouches)
             ? Math.max(0, Math.min(10, message.maxTouches))
             : 0;
+        break;
+      case "inputMode": {
+        if (!config.desktop) break;
+        const next = message.localIme === true;
+        if (next === localIme) break;
+        const hadFocus =
+          document.activeElement === stage ||
+          document.activeElement === keyboardInput;
+        release();
+        forgetKeys();
+        composing = false;
+        reportComposition("");
+        resetKeyboard();
+        localIme = next;
+        if (hadFocus && control) showKeyboard(true);
+        break;
+      }
+      case "focusInput":
+        if (config.desktop && control) showKeyboard(true);
         break;
       case "mode":
         release();

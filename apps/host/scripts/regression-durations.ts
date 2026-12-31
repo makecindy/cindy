@@ -1,122 +1,91 @@
-import { execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type HostPlatform, hostPlatforms, hostTestWorkers, planHostShards, predictedWall, readFileTimes, serialOn, shardFileMarker, shardFileTimeMarker } from './host-shard-plan.ts';
+import { hostShardSteps } from './host-shard-steps.ts';
 
-type LocalFile = { file: string; wallMs: number; code: number | null; tests: { name: string; ms: number }[] };
-type CiJob = { os: string; shard: number; count: number; batchMs: number[]; tests: { name: string; ms: number }[] };
+type CiJob = { os: string; shard: number; count: number; batchMs: number[]; files?: string[]; fileMs?: Record<string, number> };
 type CiRun = { run: string; sha: string; jobs: CiJob[] };
+type Table = Map<string, Record<HostPlatform, number>>;
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const host = join(here, '..');
 const tablePath = join(here, 'host-regression-durations.tsv');
+const startupMutexName = 'host-windows-startup-mutex-tests.txt';
+const startupMutexPath = join(here, startupMutexName);
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
-const windowsSequential = ['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts'];
-const slowestWorkers = 3;
 
 function testFiles() {
   return globSync(patterns, { cwd: host, exclude: file => basename(file) === 'node_modules' }).map(file => file.split(sep).join('/')).sort();
 }
 
-function readTable(text: string) {
+function readTable(text: string): Table {
   return new Map(text.split(/\r?\n/).filter(line => line && !line.startsWith('#')).map(line => {
-    const [file, ms] = line.split('\t');
-    return [file, Number(ms)] as const;
+    const [file, ...cells] = line.split('\t');
+    const ms = (index: number) => Number(cells[index] ?? cells[0]);
+    return [file, { ubuntu: ms(0), macos: ms(1), windows: ms(2) }] as const;
   }));
 }
 
-function assign(files: string[], weights: Map<string, number>, count: number) {
+const weightOf = (measured: ReadonlyMap<string, number>) => (file: string) => measured.get(file) ?? 1000;
+
+function stepMsOn(platform: HostPlatform, shard: number) {
+  return hostShardSteps.reduce((sum, step) => sum + (step.shard === shard ? step.ms[platform] ?? 0 : 0), 0);
+}
+
+function column(table: Table, platform: HostPlatform) {
+  return new Map([...table].map(([file, weights]) => [file, weights[platform]] as const));
+}
+
+function platformOf(os: string): HostPlatform {
+  if (!(hostPlatforms as string[]).includes(os)) throw new Error(`unknown CI platform ${os}`);
+  return os as HostPlatform;
+}
+
+function median(values: number[]) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function readList(text: string) {
+  return new Set(text.split(/\r?\n/).filter(line => line && !line.startsWith('#')));
+}
+
+function startupMutexAt(sha: string) {
+  const listed = execFileSync('git', ['ls-tree', '--name-only', sha, '--', `scripts/${startupMutexName}`], { cwd: host, encoding: 'utf8' }).trim();
+  return readList(listed ? execFileSync('git', ['show', `${sha}:apps/host/scripts/${startupMutexName}`], { cwd: host, encoding: 'utf8' }) : '');
+}
+
+function legacyAssign(files: string[], weights: Map<string, number>, count: number, startupMutex: ReadonlySet<string> = new Set()) {
   const weight = (file: string) => weights.get(file) ?? 1000;
-  const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0 }));
-  for (const file of [...files].sort((a, b) => weight(b) - weight(a))) {
-    const target = shards.reduce((lightest, candidate) => candidate.ms < lightest.ms ? candidate : lightest);
+  const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0, mutexMs: 0 }));
+  const ordered = [...files].sort((a, b) => weight(b) - weight(a));
+  for (const file of [...ordered.filter(file => startupMutex.has(file)), ...ordered.filter(file => !startupMutex.has(file))]) {
+    const mutex = startupMutex.has(file);
+    const target = shards.reduce((lightest, candidate) =>
+      (mutex ? candidate.mutexMs - lightest.mutexMs || candidate.ms - lightest.ms : candidate.ms - lightest.ms) < 0 ? candidate : lightest);
     target.files.push(file);
     target.ms += weight(file);
+    if (mutex) target.mutexMs += weight(file);
   }
-  return shards;
+  return shards.map(shard => shard.files);
 }
 
-function makespan(files: string[], weight: (file: string) => number, workers: number, sequential: string[]) {
-  const parallel = files.filter(file => !sequential.includes(file));
-  const lanes = Array.from({ length: workers }, () => 0);
-  for (const file of parallel) {
-    const lane = lanes.indexOf(Math.min(...lanes));
-    lanes[lane] += weight(file);
-  }
-  return Math.max(0, ...lanes) + files.filter(file => sequential.includes(file)).reduce((sum, file) => sum + weight(file), 0);
-}
-
-async function measure(out: string, concurrency: number, only: string[]) {
-  const files = only.length > 0 ? only : testFiles();
-  const scratch = mkdtempSync(join(tmpdir(), 'host-regression-timing-'));
-  const reporter = join(here, 'regression-timing-reporter.mjs');
-  const results: LocalFile[] = [];
-  let next = 0;
-  async function worker() {
-    while (next < files.length) {
-      const index = next++;
-      const file = files[index];
-      const destination = join(scratch, `${index}.jsonl`);
-      const started = performance.now();
-      const child = spawn(process.execPath, ['--import', './src/loaders/test-region.mjs', '--import', 'tsx', '--import', './src/loaders/register-raw.mjs',
-        '--test', '--test-reporter', reporter, '--test-reporter-destination', destination, file], { cwd: host, stdio: 'ignore' });
-      const [code] = await once(child, 'exit') as [number | null];
-      const wallMs = performance.now() - started;
-      let tests: LocalFile['tests'] = [];
-      try {
-        tests = readFileSync(destination, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-      } catch {
-        tests = [];
-      }
-      results.push({ file, wallMs: Math.round(wallMs), code, tests });
-      console.log(`${results.length}/${files.length}\t${Math.round(wallMs)}\t${code}\t${file}`);
-    }
-  }
-  await Promise.all(Array.from({ length: concurrency }, worker));
-  rmSync(scratch, { recursive: true, force: true });
-  results.sort((a, b) => a.file.localeCompare(b.file));
-  writeFileSync(out, JSON.stringify({ node: process.version, platform: process.platform, concurrency, files: results }, null, 1));
-}
-
-function unescapeTap(text: string) {
-  let name = '';
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (char === '\\' && i + 1 < text.length) {
-      const escaped = text[++i];
-      name += ({ n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v' } as Record<string, string>)[escaped] ?? escaped;
-    } else if (char === ' ' && text.startsWith(' # ', i)) {
-      break;
-    } else {
-      name += char;
-    }
-  }
-  return name;
-}
-
-function parseTap(log: string) {
-  const tests: CiJob['tests'] = [];
+function parseLog(log: string) {
   const batchMs: number[] = [];
-  let pending: string | undefined;
+  const files: string[] = [];
+  const timed: string[] = [];
   for (const raw of log.split(/\r?\n/)) {
     const line = raw.replace(/^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z /, '');
-    const top = /^(?:not )?ok \d+ - (.*)$/.exec(line);
-    if (top) {
-      pending = unescapeTap(top[1]);
-      continue;
-    }
-    const duration = /^ {2}duration_ms: ([\d.]+)$/.exec(line);
-    if (duration && pending !== undefined) {
-      tests.push({ name: pending, ms: Number(duration[1]) });
-      pending = undefined;
-      continue;
-    }
     const total = /^# duration_ms ([\d.]+)$/.exec(line);
-    if (total) batchMs.push(Number(total[1]));
+    if (line.startsWith(shardFileMarker)) files.push(line.slice(shardFileMarker.length));
+    else if (line.startsWith(shardFileTimeMarker)) timed.push(line.slice(shardFileTimeMarker.length));
+    else if (total) batchMs.push(Number(total[1]));
   }
-  return { tests, batchMs };
+  const fileMs = readFileTimes(timed);
+  return { batchMs, ...(files.length > 0 ? { files } : {}), ...(fileMs.size > 0 ? { fileMs: Object.fromEntries(fileMs) } : {}) };
 }
 
 function gh(args: string[]) {
@@ -137,7 +106,7 @@ function ci(runId: string, repo: string, out: string) {
     const match = /^Host regressions \(([a-z]+)-latest, (\d+)\/(\d+)\)$/.exec(name);
     if (!match) continue;
     if (conclusion !== 'success') throw new Error(`${name} did not succeed (${conclusion}); pick a run where every Host shard passed`);
-    const parsed = parseTap(gh(['api', ...rawLogs, `repos/${repo}/actions/jobs/${id}/logs`]).replace(/\x1b\[[0-9;]*m/g, ''));
+    const parsed = parseLog(gh(['api', ...rawLogs, `repos/${repo}/actions/jobs/${id}/logs`]).replace(/\x1b\[[0-9;]*m/g, ''));
     result.jobs.push({ os: match[1], shard: Number(match[2]), count: Number(match[3]), ...parsed });
   }
   if (result.jobs.length === 0) throw new Error(`run ${runId} has no Host regression jobs`);
@@ -149,99 +118,94 @@ function filesAt(sha: string) {
   return listed.filter(file => /\.test\.(mjs|ts)$/.test(file) && !file.split('/').includes('node_modules')).sort();
 }
 
-function build(localPath: string, ciPath: string, out: string) {
-  const local = JSON.parse(readFileSync(localPath, 'utf8')) as { node: string; platform: string; concurrency: number; files: LocalFile[] };
-  const run = JSON.parse(readFileSync(ciPath, 'utf8')) as CiRun;
-  const owners = new Map<string, Set<string>>();
-  for (const entry of local.files) for (const test of entry.tests) owners.set(test.name, (owners.get(test.name) ?? new Set()).add(entry.file));
-  const oldTable = readTable(execFileSync('git', ['show', `${run.sha}:apps/host/scripts/host-regression-durations.tsv`], { cwd: host, encoding: 'utf8' }));
-  const ranFiles = filesAt(run.sha);
-  const ciSums = new Map<string, Map<string, number>>();
-  const coverage = new Map<string, { matched: number; total: number }>();
-  for (const job of run.jobs) {
-    const members = new Set(assign(ranFiles, oldTable, job.count)[job.shard - 1].files);
-    const sums = ciSums.get(job.os) ?? new Map<string, number>();
-    ciSums.set(job.os, sums);
-    const seen = coverage.get(job.os) ?? { matched: 0, total: 0 };
-    coverage.set(job.os, seen);
-    for (const test of job.tests) {
-      seen.total += test.ms;
-      const candidates = [...owners.get(test.name) ?? []].filter(file => members.has(file));
-      if (candidates.length !== 1) continue;
-      seen.matched += test.ms;
-      sums.set(candidates[0], (sums.get(candidates[0]) ?? 0) + test.ms);
-    }
-  }
-  const localTests = new Map(local.files.map(entry => [entry.file, entry.tests.reduce((sum, test) => sum + test.ms, 0)]));
-  const localWall = new Map(local.files.map(entry => [entry.file, entry.wallMs]));
-  const ratios = new Map<string, number>();
-  for (const [os, sums] of ciSums) {
-    let ciTotal = 0;
-    let localTotal = 0;
-    for (const [file, ms] of sums) {
-      ciTotal += ms;
-      localTotal += localTests.get(file) ?? 0;
-    }
-    ratios.set(os, localTotal > 0 ? ciTotal / localTotal : 1);
-  }
-  const current = testFiles();
-  const weights = new Map<string, number>();
-  for (const file of current) {
-    const wall = localWall.get(file) ?? 1000;
-    const startup = Math.max(0, wall - (localTests.get(file) ?? 0));
-    let worst = 0;
-    for (const [os, sums] of ciSums) {
-      const ratio = ratios.get(os) ?? 1;
-      const measured = sums.get(file);
-      worst = Math.max(worst, measured === undefined ? wall * ratio : measured + startup * ratio);
-    }
-    weights.set(file, Math.max(1, Math.round(worst)));
-  }
-  const header = [
-    '# File wall time in ms, the maximum over the CI platforms. Regenerate with apps/host/scripts/regression-durations.ts (see its usage).',
-    `# CI test times from client-ci run ${run.run} (${run.sha.slice(0, 11)}); per-file startup measured locally (${local.platform}, Node ${local.node}, ${local.concurrency} files at a time) and scaled per platform.`,
-    `# Platform ratios to local: ${[...ratios].map(([os, ratio]) => `${os} ${ratio.toFixed(2)}`).join(', ')}. CI time attributed: ${[...coverage].map(([os, seen]) => `${os} ${(100 * seen.matched / seen.total).toFixed(1)}%`).join(', ')}.`,
-    '# New files use a 1000ms estimate.',
-  ];
-  writeFileSync(out, [...header, ...current.map(file => `${file}\t${weights.get(file)}`)].join('\n') + '\n');
-  console.log(header.join('\n'));
+function shardsOf(run: CiRun) {
+  const table = readTable(execFileSync('git', ['show', `${run.sha}:apps/host/scripts/host-regression-durations.tsv`], { cwd: host, encoding: 'utf8' }));
+  const files = filesAt(run.sha);
+  const startupMutex = startupMutexAt(run.sha);
+  const plans = new Map<string, string[][]>();
+  return {
+    startupMutex,
+    members(job: CiJob) {
+      if (job.files) return job.files;
+      const platform = platformOf(job.os);
+      const key = `${platform} ${job.count}`;
+      if (!plans.has(key)) plans.set(key, legacyAssign(files, column(table, platform), job.count, platform === 'windows' ? startupMutex : undefined));
+      return plans.get(key)![job.shard - 1];
+    },
+  };
 }
 
-function plan(tsv: string, counts: number[], ciPath?: string) {
-  const weights = readTable(readFileSync(tsv, 'utf8'));
-  const files = testFiles();
-  const unknown = files.filter(file => !weights.has(file));
-  console.log(`files ${files.length}, without a weight ${unknown.length}`);
-  for (const count of counts) {
-    const shards = assign(files, weights, count);
-    const weight = (file: string) => weights.get(file) ?? 1000;
-    const rows = shards.map((shard, index) => `  ${index + 1}/${count}\tfiles ${shard.files.length}\tsum ${(shard.ms / 60000).toFixed(1)}m\t` +
-      `windows ${(makespan(shard.files, weight, slowestWorkers, windowsSequential) / 60000).toFixed(1)}m`);
-    console.log(`${count} shards\n${rows.join('\n')}`);
+function build(ciPaths: string[], out: string) {
+  const runs = ciPaths.map(path => JSON.parse(readFileSync(path, 'utf8')) as CiRun);
+  const current = testFiles();
+  const samples = new Map(hostPlatforms.map(platform => [platform, new Map<string, number[]>()]));
+  for (const job of runs.flatMap(run => run.jobs)) {
+    const perFile = samples.get(platformOf(job.os))!;
+    for (const [file, ms] of Object.entries(job.fileMs ?? {})) {
+      if (current.includes(file) && Number.isSafeInteger(ms)) perFile.set(file, [...perFile.get(file) ?? [], ms]);
+    }
   }
-  if (ciPath) {
-    const run = JSON.parse(readFileSync(ciPath, 'utf8')) as CiRun;
-    const ranFiles = filesAt(run.sha);
-    const oldTable = readTable(execFileSync('git', ['show', `${run.sha}:apps/host/scripts/host-regression-durations.tsv`], { cwd: host, encoding: 'utf8' }));
-    for (const job of run.jobs.filter(job => job.os === 'windows').sort((a, b) => a.shard - b.shard)) {
-      const members = assign(ranFiles, oldTable, job.count)[job.shard - 1].files;
-      const predicted = makespan(members, file => weights.get(file) ?? 1000, slowestWorkers, windowsSequential);
+  const without = hostPlatforms.filter(platform => samples.get(platform)!.size === 0);
+  if (without.length > 0) throw new Error(`no "${shardFileTimeMarker.trim()}" lines of current test files for ${without.join(', ')}; pass runs that log them on every platform`);
+  const measured = new Map(hostPlatforms.map(platform => [platform, new Map([...samples.get(platform)!].map(([file, values]) => [file, median(values)]))]));
+  const timed = current.filter(file => hostPlatforms.some(platform => measured.get(platform)!.has(file)));
+  const rows = timed.map(file => [file, ...hostPlatforms.map(platform => Math.max(1, Math.round(weightOf(measured.get(platform)!)(file))))].join('\t'));
+  const header = [
+    `# Columns: test file, then its wall time in ms, process startup included, on the ${hostPlatforms.join(', ')} CI runners. Regenerate with apps/host/scripts/regression-durations.ts (see its usage).`,
+    `# Per-file median of the "${shardFileTimeMarker.trim()}" log lines in client-ci runs ${runs.map(run => `${run.run} (${run.sha.slice(0, 11)})`).join(', ')}.`,
+    '# Files without a time, such as new ones, count as 1000 ms.',
+  ];
+  writeFileSync(out, [...header, ...rows].join('\n') + '\n');
+  console.log(header.join('\n'));
+  for (const platform of hostPlatforms) {
+    const absent = current.filter(file => !measured.get(platform)!.has(file));
+    console.log(`${platform}: ${current.length - absent.length}/${current.length} files timed${absent.length > 0 ? `; without a time: ${absent.join(', ')}` : ''}`);
+  }
+}
+
+function shardCounts(spec: string) {
+  return spec.split(',').flatMap(token => {
+    const [name, value] = token.includes('=') ? token.split('=') : [undefined, token];
+    const count = Number(value);
+    if (!Number.isInteger(count) || count < 1) throw new Error(`invalid shard count ${token}`);
+    return (name === undefined ? hostPlatforms : [platformOf(name)]).map(platform => ({ platform, count }));
+  });
+}
+
+function plan(tsv: string, spec: string, ciPaths: string[]) {
+  const table = readTable(readFileSync(tsv, 'utf8'));
+  const startupMutex = readList(readFileSync(startupMutexPath, 'utf8'));
+  const files = testFiles();
+  const minutes = (ms: number) => `${(ms / 60000).toFixed(1)}m`;
+  console.log(`files ${files.length}, without a weight ${files.filter(file => !table.has(file)).length}`);
+  for (const { platform, count } of shardCounts(spec)) {
+    const weight = weightOf(column(table, platform));
+    const shards = planHostShards(files, weight, count, platform, startupMutex);
+    const rows = shards.map((shard, index) => `  ${index + 1}/${count}\tfiles ${shard.files.length}\tsum ${minutes(shard.ms)}\t` +
+      `wall ${minutes(predictedWall(shard.files, weight, platform, serialOn(platform, startupMutex)) + stepMsOn(platform, index + 1))}`);
+    console.log(`${platform}, ${count} shards, ${hostTestWorkers[platform]} test workers\n${rows.join('\n')}`);
+  }
+  for (const run of ciPaths.map(path => JSON.parse(readFileSync(path, 'utf8')) as CiRun)) {
+    const shards = shardsOf(run);
+    const jobs = [...run.jobs].sort((a, b) => a.os.localeCompare(b.os) || a.shard - b.shard);
+    for (const job of jobs) {
+      const platform = platformOf(job.os);
+      const predicted = predictedWall(shards.members(job), weightOf(column(table, platform)), platform, serialOn(platform, shards.startupMutex));
       const actual = job.batchMs.reduce((sum, ms) => sum + ms, 0);
-      console.log(`run ${run.run} ${job.os} ${job.shard}/${job.count}: actual ${(actual / 60000).toFixed(1)}m, new table predicts ${(predicted / 60000).toFixed(1)}m`);
+      console.log(`run ${run.run} ${job.os} ${job.shard}/${job.count}: actual ${minutes(actual)}, new table predicts ${minutes(predicted)}`);
     }
   }
 }
 
 const [command, ...args] = process.argv.slice(2);
-if (command === 'measure') await measure(args[0], Number(args[1] ?? 4), args.slice(2));
-else if (command === 'ci') ci(args[0], args[2] ?? 'makecindy/cindy', args[1]);
-else if (command === 'build') build(args[0], args[1], args[2] ?? tablePath);
-else if (command === 'plan') plan(args[0] ?? tablePath, (args[1] ?? '6').split(',').map(Number), args[2]);
+if (command === 'ci') ci(args[0], args[2] ?? 'makecindy/cindy', args[1]);
+else if (command === 'build') build(args[0].split(','), args[1] ?? tablePath);
+else if (command === 'plan') plan(args[0] ?? tablePath, args[1] ?? '8', args[2] ? args[2].split(',') : []);
 else if (command !== undefined) throw new Error(`unknown command ${command}`);
 else console.log([
-  'Usage (run from apps/host with tsx, inside pnpm test:isolated for measure):',
-  '  measure <local.json> [concurrency] [files] time each Host test file (default all) in its own node --test process',
-  '  ci <runId> <ci.json> [repo]              collect top-level TAP times of a fully green client-ci run',
-  '  build <local.json> <ci.json> [out.tsv]   write host-regression-durations.tsv',
-  '  plan [tsv] [counts] [ci.json]            simulate shard sums and Windows wall time, optionally against a run',
+  'Usage (run from apps/host with tsx):',
+  '  ci <runId> <ci.json> [repo]              collect the file and batch times of a fully green client-ci run',
+  '  build <ci.json,...> [out.tsv]            write host-regression-durations.tsv from the per-file median over the runs',
+  '  plan [tsv] [counts] [ci.json,...]        simulate each platform\'s shard sums and wall time, optionally against runs;',
+  '                                           counts like 8,10 apply to every platform, ubuntu=8,macos=12,windows=16 to one each',
 ].join('\n'));

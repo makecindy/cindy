@@ -56,8 +56,10 @@ export function createExecutionOwner(ports: ExecutionOwnerPorts) {
 
 type Publication<T> = (scope: CredentialsRotationScope) => Promise<() => T>;
 type ModelExecutionPorts = ExecutionOwnerPorts &
-  Pick<OwnerRefreshPorts, 'modelAccess' | 'modelGroups' | 'listProviders' | 'projection' | 'subscription' | 'onClaudeModels'> & {
-    config: Pick<ReturnType<typeof createHostProviderConfig>, 'builtinApiKeyWriter'>;
+  Pick<OwnerRefreshPorts, 'modelAccess' | 'modelGroups' | 'listProviders' | 'projection' | 'subscription' | 'prepareCodexRediscovery' | 'onClaudeModels'> & {
+    config: Pick<ReturnType<typeof createHostProviderConfig>, 'builtinApiKeyWriter' | 'codexAccounts' | 'list'> & {
+      nativeModelDiscovery?: Pick<import('../../assembly/native-model-discovery.js').HostNativeModelDiscovery, 'syncCodexPoolSnapshots'>;
+    };
     agentGraph: Pick<OwnerRefreshPorts, 'maker'>;
     runtimeSelection: Pick<OwnerRefreshPorts, 'fallback'>;
     readRecovery: NonNullable<OwnerRefreshPorts['readRecovery']>;
@@ -85,6 +87,7 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
     return result;
   }
   const maker = ports.agentGraph.maker;
+  const prepareCodexRediscovery = ports.prepareCodexRediscovery;
   const execution: OwnerRefreshPorts = {
     modelAccess: ports.modelAccess, modelGroups: ports.modelGroups, projection: ports.projection,
     readRecovery: ports.readRecovery, maker,
@@ -115,6 +118,8 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
       if (!kind) throwIpcError('INVALID_PARAMS', 'Unknown subscription provider');
       return kind;
     },
+    prepareCodexRediscovery: prepareCodexRediscovery && ((id, admit) =>
+      prepareCodexRediscovery(id, () => { current().admit(); admit(); })),
     onCodexModels: (id, models, scope) => publish(s => ports.prepareCodexModels(id, models, s), scope),
     onClaudeModels(id, models) { current().admit(); ports.onClaudeModels(id, models); },
     refreshCatalog: scope => publish(ports.catalog, scope),
@@ -124,13 +129,15 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
         refreshXd: () => execution.listProviders({ ...scope, ownerId: owner.ownerId, force: true,
           gateway: ports.modelAccess.gateway }).then(result => { if (result.error) throw new Error(result.error); }),
         refreshAnthropic: () => discover('anthropic'),
-        refreshOpenAi() {
+        async refreshOpenAi() {
           scope.assertBeforeCommit();
-          return maker.refreshAgentLocalModels('codex', {
+          const ok = await maker.refreshAgentLocalModels('codex', {
             credentialMode: 'oauth-bearer', signal: scope.signal,
             assertCurrent: scope.assertBeforeCommit,
             assertDeliveryCurrent: () => { scope.signal.throwIfAborted(); current().reply(); },
           });
+          if (ok) await ports.config.nativeModelDiscovery?.syncCodexPoolSnapshots().catch(() => undefined);
+          return ok;
         },
         refreshOpenAiMedia: () => discover('openaiMedia'),
         refreshXai: () => discover('xai'),

@@ -26,7 +26,7 @@ import { prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-share
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { AutomationTimerIcon } from '@/features/cc-agent/sidebar/AutomationTimerIcon';
-import { matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
+import { isPartnerTaskSession, matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
@@ -44,6 +44,7 @@ import type { BotChatIdentity } from './BotSessionContentHeader';
 import { useBotDelegationRecords } from './botDelegationHistory';
 import { isBotPrimaryGeneratedFile } from './botGeneratedArtifacts';
 import { useBotProfiles, useBotUnreadCounts } from './botStore';
+import { withTopicUnreadCounts } from './botTopicUnread';
 import { cloudRemoteBots, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
 import { cindyDeviceKey, cindyDeviceOptions, isCindyDeviceBot, taskCreatorFilterKey } from './cindyDeviceRoster';
@@ -265,7 +266,7 @@ function useCindyComputerRows(bot: BotChatIdentity, enabled: boolean): ComputerR
   const devices = useDeviceLinkDeviceList();
   const unread = useBotUnreadCounts();
   if (!enabled) return null;
-  const options = cindyDeviceOptions(bots, remoteBots, devices ?? [], unread, t('bots.cloud.thisComputer'));
+  const options = cindyDeviceOptions(bots, remoteBots, devices ?? [], withTopicUnreadCounts(bots, unread), t('bots.cloud.thisComputer'));
   const currentKey = cindyDeviceKey(bot);
   if (options.length < 2 || !options.some((option) => option.key === currentKey)) return null;
   return options.map((option) => ({
@@ -410,7 +411,7 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
     }
   }, [hostsKey]);
   const tasks = useMemo(() => [...local, ...remote]
-    .filter(task => task.id !== bot.sessionId && task.orcaRole !== 'worker'
+    .filter(task => task.id !== bot.sessionId && isPartnerTaskSession(task)
       && (task.status === 'active' || task.status === 'archived')
       && matchesTaskCreators(task, [key], creators))
     .sort((a, b) => sessionActivityMs(b) - sessionActivityMs(a)), [local, remote, creators, key, bot.sessionId]);

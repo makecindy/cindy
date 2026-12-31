@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
-import { useSessionSendNavigation } from '@/session/useSessionSendNavigation';
+import { useSessionSendNavigation, useVoiceSendHandoff } from '@/session/useSessionSendNavigation';
 
 const h = vi.hoisted(() => ({
   prevent: vi.fn(),
@@ -72,6 +72,33 @@ it('replays the first departure once and drops a stale departure after a scope c
   act(() => { expect(finish(false)).toBe(false); });
   expect(drawer).not.toHaveBeenCalled();
   expect(h.prevent.mock.calls.at(-1)![0]).toBe(false);
+});
+
+it.each([
+  ['sent', 1], ['empty', 1], ['composer-removed', 1], ['page-removed', 0],
+] as const)('holds a departure from voice release until the wait ends (%s)', (ending, departures) => {
+  let nav!: ReturnType<typeof useSessionSendNavigation>;
+  function Composer({ waiting }: { waiting: boolean }) {
+    useVoiceSendHandoff(waiting, nav.beginSendHandoff);
+    return null;
+  }
+  function Session({ composer }: { composer: 'idle' | 'waiting' | 'removed' }) {
+    nav = useSessionSendNavigation('A');
+    return composer === 'removed' ? null : <Composer waiting={composer === 'waiting'} />;
+  }
+  act(() => root.render(<Session composer="idle" />));
+  act(() => root.render(<Session composer="waiting" />));
+  const back = vi.fn();
+  const [active, nativeBack] = h.prevent.mock.calls.at(-1)!;
+  expect(active).toBe(true);
+  nativeBack({ data: { action: { type: 'GO_BACK' } }, repeat: back });
+  let saved: ReturnType<typeof nav.beginSendHandoff> | undefined;
+  if (ending === 'sent') act(() => { saved = nav.beginSendHandoff(); });
+  act(() => root.render(ending === 'page-removed' ? null : <Session composer={ending === 'composer-removed' ? 'removed' : 'idle'} />));
+  expect(back).toHaveBeenCalledTimes(saved ? 0 : departures);
+  act(() => { saved?.(); });
+  expect(back).toHaveBeenCalledTimes(departures);
+  if (ending !== 'page-removed') expect(h.prevent.mock.calls.at(-1)![0]).toBe(false);
 });
 
 describe('useConfirmLeaveWhileUploading', () => {

@@ -62,8 +62,11 @@ export function parsePeerInboxAction(value: unknown): PeerInboxAction | null {
       return patch ? { kind: 'preferences', patch } : null;
     }
     case 'handle':
+      return isPeerInboxActorId(raw.messageId) && (raw.here === undefined || typeof raw.here === 'boolean')
+        ? { kind: 'handle', messageId: raw.messageId, ...(raw.here === true ? { here: true } : {}) }
+        : null;
     case 'recall':
-      return isPeerInboxActorId(raw.messageId) ? { kind: raw.kind, messageId: raw.messageId } : null;
+      return isPeerInboxActorId(raw.messageId) ? { kind: 'recall', messageId: raw.messageId } : null;
     case 'mark':
       return isPeerInboxActorId(raw.messageId) && (raw.state === 'handled' || raw.state === 'new')
         ? { kind: 'mark', messageId: raw.messageId, state: raw.state } : null;

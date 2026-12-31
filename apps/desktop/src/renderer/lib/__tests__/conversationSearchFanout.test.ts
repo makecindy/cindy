@@ -971,3 +971,47 @@ it('keeps archived Orca workers searchable while excluding active Orca workers',
   );
   expect(filteredPage.results.map((item) => item.session.id)).toEqual(['worker-archived', 'lead-1']);
 });
+
+it('checks legacy indexed hits against the exact known device before applying the merged limit', async () => {
+  const bound = session({
+    id: 'same', title: 'Needle Worker', orcaRole: null,
+    orcaRemoteLead: {
+      leadDeviceId: 'lead-device', leadDeviceName: 'Lead', leadSessionId: 'lead',
+      leadTitle: 'Lead task', workerLabel: 'developer',
+    },
+  });
+  const page = await searchConversationsAcrossOrigins({ query: 'needle', limit: 1 }, {
+    origins: ['exec', 'other'].map(deviceId => ({
+      kind: 'remote', deviceId, deviceName: deviceId, connected: true, sessionIds: null,
+    })),
+    searchLocal: async () => emptyConversationSearchResponse('needle'),
+    invokeRemote: async deviceId => response([result('same', deviceId === 'exec' ? 100 : 50)]),
+    listCachedRemoteSessions: () => [],
+    listKnownRemoteSessions: deviceId => deviceId === 'exec' ? [bound] : [],
+  });
+  expect(page.results.map(conversationSearchResultKey)).toEqual(['other:same']);
+});
+
+it('keeps the indexed archived status when a legacy remote result shares cached Worker identity', async () => {
+  const binding = { leadDeviceId: 'lead-device', leadDeviceName: 'Lead', leadSessionId: 'lead',
+    leadTitle: 'Lead task', workerLabel: 'developer' };
+  const worker = session({ id: 'worker', title: 'Needle worker', orcaRole: null, status: 'active', orcaRemoteLead: binding });
+  const search = (includeArchived: boolean, connected: boolean) => searchConversationsAcrossOrigins(
+    { query: 'needle', includeArchived },
+    {
+      origins: [{ kind: 'remote', deviceId: 'exec', deviceName: 'Executor', connected, sessionIds: null }],
+      searchLocal: async () => emptyConversationSearchResponse('needle'),
+      invokeRemote: async () => response([result('worker', 100, { status: 'archived' }), result('ordinary', 50)]),
+      listCachedRemoteSessions: () => [
+        { ...worker, title: 'Needle released', orcaRemoteLead: { ...binding, releasedAt: 1 } },
+        session({ id: 'stale-archive', title: 'Needle archived', status: 'archived' }),
+        session({ id: 'ordinary', title: 'Needle ordinary', status: 'active' }),
+      ],
+      listKnownRemoteSessions: () => [worker],
+    },
+  );
+  expect((await search(true, true)).results.map(item => item.session.status)).toEqual(['archived', 'active']);
+  for (const connected of [true, false]) {
+    expect((await search(false, connected)).results.map(item => item.session.id)).toEqual(['ordinary']);
+  }
+});

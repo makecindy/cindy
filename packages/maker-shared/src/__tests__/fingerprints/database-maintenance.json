@@ -1,3 +1,7 @@
 {
-  "local-db:maintenance:scan": "898681a727b3776a"
+  "local-db:maintenance:cancel-startup": "0367675e4938a5d0",
+  "local-db:maintenance:choose-backup-directory": "3b3f5bd889f8a2f0",
+  "local-db:maintenance:restart-outcome": "6523a4eeb6e3aec5",
+  "local-db:maintenance:scan": "898681a727b3776a",
+  "local-db:maintenance:schedule": "3feecec9d944e7d3"
 }

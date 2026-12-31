@@ -769,6 +769,9 @@ function scheduleProjectKey({ schedule, deviceId, devicePlatform }: ScopedSchedu
 
 function sortWithinGroup(items: ScopedSchedule[]): ScopedSchedule[] {
   return [...items].sort((a, b) => {
+    const expiredA = a.schedule.status === 'expired';
+    const expiredB = b.schedule.status === 'expired';
+    if (expiredA !== expiredB) return expiredA ? 1 : -1;
     const sourceA = a.schedule.source === 'project' ? 0 : 1;
     const sourceB = b.schedule.source === 'project' ? 0 : 1;
     if (sourceA !== sourceB) return sourceA - sourceB;

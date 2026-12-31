@@ -1,3 +1,5 @@
+import { PagedTextDocument } from '@/session/PagedTextDocument';
+import { isBinaryPreviewText, localTextPages, openTextPages, type TextPreviewPages } from '@/session/textPreviewPages';
 import { TextDocumentPreview } from "@/session/TextDocumentPreview";
 import { ModelDocumentPreview } from "@/session/ModelDocumentPreview";
 import { DiagramDocumentPreview } from "@/session/DiagramDocumentPreview";
@@ -10,10 +12,11 @@ import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigatio
 import type { NativeStackNavigationProp } from 'expo-router/native-stack';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDownToLine, Database, File as FileIcon, Info } from 'lucide-react-native';
+import { ArrowDownToLine, Database, Download, File as FileIcon, Info } from 'lucide-react-native';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   Platform,
   Pressable,
@@ -29,6 +32,7 @@ import { goBackGuarded } from '@/utils/backGuard';
 import { errorText, resolvedUrlKind, sanitizeDiagnosticText } from '@/debug/fileDiagnostics';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
@@ -43,7 +47,7 @@ import { adaptTextFilePreviewResult, fetchRemoteAbsFileToMedia, fetchRemoteAbsFi
 import { pdfPreviewsInline } from '@/session/pdfSystemOpen';
 import { formatByteSize, isHtmlFilePreviewCandidate } from '@/session/filePreview';
 import { joinRemotePath } from '@/session/htmlLocalResources';
-import { decodeGzipBase64Text, mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/fileBrowserActions';
+import { decodeGzipBase64Text, mergePathIntoComposerDraftAfterSyncLoad, shareMimeForFileName } from '@/session/fileBrowserActions';
 import { appendQuote, truncateQuoteText } from '@/session/chatQuoteStore';
 import { getCachedListingSync, storeCachedListing, getCachedPreviewText, storeCachedPreviewText } from '@/session/fileBrowserCache';
 import { exportRemoteFile, exportRemoteFileToUrl, type ExportedRemoteFile } from '@/session/fileBrowserExport';
@@ -69,6 +73,8 @@ import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 import { PreviewNavigationContext } from '@/session/PreviewNavigation';
 import { PreviewPager, usePreviewPager } from '@/session/PreviewPager';
 import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
+import { useVideoPreviewChrome } from '@/session/useVideoPreviewChrome';
+import type { VideoPreviewOptions } from '@/session/VideoPreviewControls';
 import { isIosUnplayableWebm, videoCompatForPlatform } from '@/session/videoCompat';
 import {
   createTransferProgressMeter,
@@ -89,7 +95,9 @@ import { ImageLightbox } from '@/session/ImageLightbox';
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import type { MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
-import { downloadRemoteMediaShareTemp, retainRemoteFilePreview } from '@/session/remoteMediaDiskCacheExpo';
+import { downloadRemoteMediaShareTemp, retainRemoteFilePreview, withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
+import { nativeFileSave, safeSaveFileName } from '@/session/nativeFileSave';
+import { removeShareTempFile, saveMediaUrlToPhone } from '@/session/saveFileToPhone';
 import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionStore';
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -104,6 +112,7 @@ const MARKDOWN_BACK_GESTURE_DISTANCE = { end: 44 };
 
 type TextPreviewState =
   | { status: 'loading' }
+  | { status: 'paged'; pages: TextPreviewPages }
   | { status: 'ready'; lines: string[]; truncated: boolean; totalLines: number; content?: string;
     }
   | { status: 'unavailable'; reason: string; oversize?: boolean; retryable?: boolean;
@@ -112,7 +121,7 @@ type TextPreviewState =
 type RichTextKind = 'markdown' | 'html' | "diagram";
 
 type HtmlBrowserActions = Pick<HtmlBrowserChromeProps,
-  | 'meta' | 'busy' | 'notice' | 'onCancelNotice' | 'onClose' | 'onShare' | 'onCopyPath' | 'onAddToTask'>;
+  | 'meta' | 'busy' | 'notice' | 'onCancelNotice' | 'onClose' | 'onShare' | 'onSave' | 'onCopyPath' | 'onAddToTask'>;
 
 interface SiblingListing {
   key: string;
@@ -121,6 +130,7 @@ interface SiblingListing {
 
 interface ExportToUrlOptions {
   stream?: boolean;
+  latest?: boolean;
   onProgress?: (uploaded: number, total: number) => void;
   isCancelled?: () => boolean;
 }
@@ -247,6 +257,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const saveAvailable = !!nativeFileSave();
   const [imageZoomed, setImageZoomed] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [markdownLightbox, setMarkdownLightbox] = useState<MarkdownLightboxSession | null>(null);
@@ -454,7 +465,17 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           singleAbsPath ??
           `${workdir.replace(/\/$/, '')}/${relPath.replace(/^\//, '')}`;
         return fetchRemoteAbsFileToUrl(
-          { maker, deviceId, openLink, presignGet, stream, isCancelled, deleteOssObject: deleteResourceOssObject },
+          {
+            maker,
+            deviceId,
+            openLink,
+            presignGet,
+            stream,
+            latest: options?.latest,
+            isCancelled,
+            onProgress: options?.onProgress,
+            deleteOssObject: deleteResourceOssObject,
+          },
           absPath,
           sshMediaContext,
         );
@@ -466,6 +487,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           openLink,
           presignGet,
           stream,
+          latest: options?.latest,
           isCancelled,
           onProgress: options?.onProgress,
           deleteOssObject: deleteResourceOssObject,
@@ -558,6 +580,27 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
                 : { chars: res.data.content.length }
               : { code: res.code }),
           });
+          if (!singleAbsPath && signal && (res.ok ? res.data.truncated : res.code === 'OVERSIZE')) {
+            const stat = res.ok ? res.data : res.stat;
+            if (signal.aborted) throw new Error('PREVIEW_CANCELLED');
+            try {
+              const url = await exportToUrl(relPath, stat?.mtimeMs ?? 0, { stream: false, isCancelled: () => signal.aborted });
+              const pages = await withDownloadedRemoteMediaFile(
+                url, 'text/plain', undefined, openTextPages, signal, undefined,
+                { expectedBytes: stat?.size, retainUntil: value => isBinaryPreviewText(value.first) ? undefined : signal },
+              );
+              if (signal.aborted) throw new Error('PREVIEW_CANCELLED');
+              if (pages && isBinaryPreviewText(pages.first)) return { ok: false as const, code: 'BINARY_FILE' as const };
+              if (pages) return {
+                ok: true as const,
+                data: { relPath, size: pages.file.size, mtimeMs: stat?.mtimeMs ?? 0,
+                  content: pages.first, [localTextPages]: pages },
+              };
+              if (!res.ok) throw new Error('PREVIEW_READ_FAILED');
+            } catch (error) {
+              if (signal.aborted || !res.ok) throw error;
+            }
+          }
           return res;
         } catch (error) {
           mobileDebugLog('debug', 'files', 'preview text read failed', {
@@ -568,7 +611,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           throw error;
         }
       }),
-    [deviceId, maker, openLink, singleAbsPath, sshMediaContext, workdir],
+    [deviceId, exportToUrl, maker, openLink, singleAbsPath, sshMediaContext, workdir],
   );
 
   const exportRunRef = useRef<{ cancelled: boolean; abort: AbortController;
@@ -593,6 +636,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
       if (preview?.isAvailable?.()) release = preview.protectLocalFile?.();
       const url = preview && release ? preview.url : await exportToUrl(item.relPath, item.mtimeMs, {
         stream: false,
+        latest: true,
         isCancelled: () => run.cancelled,
       });
       const mime = shareMimeForFileName(item.name);
@@ -612,6 +656,91 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
       }
     }
   }, [busyLabel, exportToUrl, showNotice, t]);
+
+  const saveOriginalToPhone = useCallback(async (
+    item: FileBrowserGridItem,
+    preview: ExportedRemoteFile | undefined,
+    run: { cancelled: boolean; abort: AbortController },
+  ) => {
+    const saveMethod = nativeFileSave();
+    if (!saveMethod) throw new Error('FILE_SAVE_UNAVAILABLE');
+    const owner = getMobileAuthOwner();
+    const checkOwner = () => {
+      if (owner.switching || !isMobileAuthOwnerCurrent(owner)) throw new Error('FILE_SAVE_CANCELLED');
+    };
+    let release: (() => void) | undefined;
+    let localUri: string | null = null;
+    try {
+      checkOwner();
+      if (preview?.isAvailable?.()) release = preview.protectLocalFile?.();
+      const url = preview && release ? preview.url : await exportToUrl(item.relPath, item.mtimeMs, {
+        stream: false,
+        latest: true,
+        isCancelled: () => run.cancelled,
+      });
+      if (run.cancelled) return;
+      checkOwner();
+      const mime = shareMimeForFileName(item.name);
+      const name = safeSaveFileName(item.name);
+      localUri = await downloadRemoteMediaShareTemp(url, mime, name, run.abort.signal);
+      if (run.cancelled) return;
+      if (!localUri) throw new Error('FILE_DOWNLOAD_FAILED');
+      checkOwner();
+      try {
+        const outcome = await saveMethod(localUri, name, mime);
+        if (outcome !== 'saved' && outcome !== 'cancelled') throw new Error('FILE_SAVE_FAILED');
+      } catch (saveError) {
+        throw saveError instanceof Error && saveError.message === 'FILE_SAVE_FAILED'
+          ? saveError
+          : new Error('FILE_SAVE_FAILED');
+      }
+    } finally {
+      removeShareTempFile(localUri);
+      release?.();
+    }
+  }, [exportToUrl]);
+
+  const downloadAndSave = useCallback(async (item: FileBrowserGridItem, preview?: ExportedRemoteFile) => {
+    if (busyLabel || !nativeFileSave()) return;
+    const run = { cancelled: false, abort: new AbortController() };
+    exportRunRef.current = run;
+    setBusyLabel(t('files.preview.exporting'));
+    try {
+      await saveOriginalToPhone(item, preview, run);
+    } catch (error) {
+      if (run.cancelled || (error instanceof Error && error.message === 'FILE_SAVE_CANCELLED')) return;
+      if (error instanceof Error && error.message === 'FILE_DOWNLOAD_FAILED') showNotice(t('files.preview.downloadFailed'));
+      else if (error instanceof Error && error.message === 'FILE_SAVE_FAILED') showNotice(t('files.preview.saveFailed'));
+      else showNotice(filePreviewFailureText(error));
+    } finally {
+      if (exportRunRef.current === run) {
+        exportRunRef.current = null;
+        setBusyLabel(null);
+      }
+    }
+  }, [busyLabel, saveOriginalToPhone, showNotice, t]);
+
+  const downloadAndSaveFromLightbox = useCallback(async (item: FileBrowserGridItem, signal: AbortSignal) => {
+    if (signal.aborted) return;
+    if (exportRunRef.current) throw new Error('FILE_SAVE_FAILED');
+    const run = { cancelled: false, abort: new AbortController() };
+    exportRunRef.current = run;
+    const cancel = () => {
+      run.cancelled = true;
+      run.abort.abort();
+      if (exportRunRef.current === run) exportRunRef.current = null;
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      await saveOriginalToPhone(item, undefined, run);
+    } catch (error) {
+      if (run.cancelled || (error instanceof Error && error.message === 'FILE_SAVE_CANCELLED')) return;
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      if (exportRunRef.current === run) exportRunRef.current = null;
+    }
+  }, [saveOriginalToPhone]);
 
   const copyPath = useCallback(async (item: FileBrowserGridItem) => {
     await Clipboard.setStringAsync(absolutePathOf(item.relPath));
@@ -633,17 +762,53 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
     const sharing = await import('expo-sharing');
     await sharing.shareAsync(localUri, { mimeType: mime });
   }, [showNotice, t]);
+  const saveMarkdownLightboxImage = useCallback(async (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
+  ) => {
+    const fileName = media.title || pathDisplayName(media.url.split('?')[0]) || 'image.png';
+    const mime = mimeType || media.mimeType || shareMimeForFileName(fileName);
+    await saveMediaUrlToPhone(displayUri, mime, fileName, signal);
+  }, []);
+
+  const sendToSessionScopeRef = useRef({ sessionId, deviceId, focused: screenFocused, seq: 0 });
+  sendToSessionScopeRef.current.sessionId = sessionId;
+  sendToSessionScopeRef.current.deviceId = deviceId;
+  sendToSessionScopeRef.current.focused = screenFocused;
+  useFocusEffect(useCallback(() => () => {
+    sendToSessionScopeRef.current.focused = false;
+    sendToSessionScopeRef.current.seq += 1;
+  }, []));
 
   const sendToSession = useCallback((item: FileBrowserGridItem) => {
-    const merged = mergePathIntoComposerDraft(sessionId, item.relPath);
-    router.navigate({
-      pathname: '/sessions/[sessionId]',
-      params: {
-        sessionId,
-        deviceId,
-        draft: merged,
-        focusComposerRequestKey: String(Date.now()),
-      },
+    const seq = ++sendToSessionScopeRef.current.seq;
+    const targetSessionId = sessionId;
+    const targetDeviceId = deviceId;
+    const shouldContinue = () => (
+      sendToSessionScopeRef.current.seq === seq
+      && sendToSessionScopeRef.current.focused
+      && sendToSessionScopeRef.current.sessionId === targetSessionId
+      && sendToSessionScopeRef.current.deviceId === targetDeviceId
+    );
+    void mergePathIntoComposerDraftAfterSyncLoad(
+      targetSessionId,
+      item.relPath,
+      'file',
+      targetDeviceId,
+      shouldContinue,
+    ).then((merged) => {
+      if (merged === null || !shouldContinue()) return;
+      router.navigate({
+        pathname: '/sessions/[sessionId]',
+        params: {
+          sessionId: targetSessionId,
+          deviceId: targetDeviceId,
+          draft: merged,
+          focusComposerRequestKey: String(Date.now()),
+        },
+      });
     });
   }, [deviceId, router, sessionId]);
 
@@ -808,6 +973,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
               deleteResourceOssObject={deleteResourceOssObject}
               sshMediaContext={sshMediaContext}
               onDownload={preview => void downloadAndShare(item, preview)}
+              onSave={saveAvailable ? preview => void downloadAndSave(item, preview) : undefined}
               htmlBrowserActions={{
                 meta: [
                   ...(item.sizeBytes > 0 ? [formatByteSize(item.sizeBytes)] : []),
@@ -817,6 +983,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
                 ...(busyLabel ? { onCancelNotice: cancelExport } : {}),
                 onClose: closePreview,
                 onShare: () => void downloadAndShare(item),
+                ...(saveAvailable ? { onSave: () => void downloadAndSave(item) } : {}),
                 onCopyPath: () => void copyPath(item),
                 onAddToTask: () => sendToSession(item),
               }}
@@ -842,6 +1009,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
                   images={lightboxImages}
                   initialUrl={lightboxImages[0].url}
                   onShareImage={() => downloadAndShare(current)}
+                  onSaveFile={saveAvailable ? (_media, _uri, _mime, signal) => downloadAndSaveFromLightbox(current, signal) : undefined}
                   onClose={closePreview}
                 />
               ) : null}
@@ -867,6 +1035,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           initialImageKey={markdownLightbox.initialImageKey}
           onResolveRemoteMedia={markdownLightbox.onResolveRemoteMedia}
           onShareImage={shareMarkdownLightboxImage}
+          onSaveFile={saveAvailable ? saveMarkdownLightboxImage : undefined}
           onClose={() => setMarkdownLightbox(null)}
         />
       ) : null}
@@ -891,6 +1060,7 @@ function FilePreviewPage({
   deleteResourceOssObject,
   sshMediaContext,
   onDownload,
+  onSave,
   onHtmlPanChange,
   onMarkdownPagerChange,
   onMarkdownPageSwipe,
@@ -919,6 +1089,7 @@ function FilePreviewPage({
   deleteResourceOssObject(ossKey: string): void;
   sshMediaContext: RemoteMediaSshContext | null;
   onDownload(preview?: ExportedRemoteFile): void;
+  onSave?: (preview?: ExportedRemoteFile) => void;
   onHtmlPanChange?: (key: string, wants: boolean) => void;
   onMarkdownPagerChange?: (key: string, wants: boolean) => void;
   onMarkdownPageSwipe?: (key: string, direction: 'previous' | 'next') => void;
@@ -941,7 +1112,7 @@ function FilePreviewPage({
     paddingLeft: insets.left,
     paddingRight: insets.right,
   };
-  const [videoChrome, setVideoChrome] = useState(true);
+  const videoChrome = useVideoPreviewChrome();
   const shareSource = useRef<ExportedRemoteFile | undefined>(undefined);
   const avKind = avKindFor(item.relPath);
   let content;
@@ -960,13 +1131,14 @@ function FilePreviewPage({
   } else if (item.previewKind === 'pdf' ||
     /\.(glb|gltf)$/i.test(item.relPath)
   ) {
+    if (Platform.OS === 'android' && !retainPlayer) return null;
     content = (
-      <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
+      <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} onSave={onSave} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
   } else if (avKind) {
     if (!retainPlayer && (!active || avKind === 'video')) return null;
     content = (
-      <AvPreviewPage shareSource={shareSource} onControlsVisible={setVideoChrome} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
+      <AvPreviewPage shareSource={shareSource} videoPreview={videoChrome.preview} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} onSave={onSave} visible={visible} workdir={workdir} />
     );
   } else if (item.thumb === 'doc' ||
     richTextKindOf(item.relPath) === "diagram"
@@ -990,6 +1162,7 @@ function FilePreviewPage({
         sshMediaContext={sshMediaContext}
         htmlBrowserActions={htmlBrowserActions}
         onDownload={onDownload}
+        onSave={onSave}
         onHtmlPanChange={onHtmlPanChange}
         onMarkdownPagerChange={onMarkdownPagerChange}
         onMarkdownPageSwipe={onMarkdownPageSwipe}
@@ -1003,17 +1176,19 @@ function FilePreviewPage({
     );
   } else {
     content = (
-      <UnsupportedPage item={item} onDownload={onDownload} reason={t('files.preview.unsupportedType')} />
+      <UnsupportedPage item={item} onDownload={onDownload} onSave={onSave} reason={t('files.preview.unsupportedType')} />
     );
   }
   return (
     <View style={styles.textPage}>
       <View style={[styles.textPage, !(item.previewKind === 'pdf' && PDF_PREVIEWS_INLINE) && contentPadding]}>{content}</View>
-      {imageOverlay ? <View style={StyleSheet.absoluteFill}>{imageOverlay}</View> : visible && (videoChrome || htmlBrowserActions.notice) ? (
+      {imageOverlay ? <View style={StyleSheet.absoluteFill}>{imageOverlay}</View> : visible && (videoChrome.visible || htmlBrowserActions.notice) ? (
         <HtmlBrowserChrome
         document
         {...htmlBrowserActions}
+        onMenuOpenChange={avKind === 'video' ? videoChrome.onMenuOpenChange : undefined}
         onShare={avKind === 'video' ? () => onDownload(shareSource.current) : htmlBrowserActions.onShare}
+        onSave={avKind === 'video' && onSave ? () => onSave(shareSource.current) : htmlBrowserActions.onSave}
         title={item.name}
         path={absolutePathOf(item.relPath)}
         top={chromeFrame.top}
@@ -1029,12 +1204,13 @@ function FilePreviewPage({
 
 function AvPreviewPage({
   shareSource,
-  onControlsVisible,
+  videoPreview,
   active,
   exportToMedia,
   item,
   kind,
   onDownload,
+  onSave,
   visible,
   workdir,
 }: {
@@ -1043,8 +1219,9 @@ function AvPreviewPage({
   item: FileBrowserGridItem;
   kind: 'video' | 'audio';
   shareSource: React.RefObject<ExportedRemoteFile | undefined>;
-  onControlsVisible(visible: boolean): void;
+  videoPreview: VideoPreviewOptions;
   onDownload(): void;
+  onSave?: () => void;
   visible: boolean;
   workdir: string;
 }) {
@@ -1177,6 +1354,7 @@ function AvPreviewPage({
       <UnsupportedPage
         item={item}
         onDownload={onDownload}
+        onSave={onSave}
         reason={t('files.preview.fetchAvFailed', { detail: fetchError })}
         onRetry={() => retryFetch(false)}
       />
@@ -1209,6 +1387,7 @@ function AvPreviewPage({
       <UnsupportedPage
         item={item}
         onDownload={onDownload}
+        onSave={onSave}
         reason={t(unsupportedWebm ? 'files.preview.unsupportedVideoFormat' : 'files.preview.playbackFailed')}
         onRetry={unsupportedWebm ? undefined : retryPlayback}
       />
@@ -1219,7 +1398,7 @@ function AvPreviewPage({
       <NativeVideoPlayer
         key={`${url}:${playbackEpoch}`}
         style={StyleSheet.absoluteFill}
-        preview={{ onControlsVisible }}
+        preview={videoPreview}
         onError={handleNativePlaybackError}
         testID="filePreview.avPlayer"
         url={url}
@@ -1249,6 +1428,7 @@ function PdfPreviewPage({
   exportToUrl,
   item,
   onDownload,
+  onSave,
   recoveryEpoch,
   workdir,
 }: {
@@ -1256,6 +1436,7 @@ function PdfPreviewPage({
   exportToUrl(relPath: string, mtimeMs: number, options?: ExportToUrlOptions): Promise<string>;
   item: FileBrowserGridItem;
   onDownload(): void;
+  onSave?: () => void;
   recoveryEpoch: number;
   workdir: string;
 }) {
@@ -1292,7 +1473,11 @@ function PdfPreviewPage({
     const abort = new AbortController();
     let completed = false;
     setFailure(null);
-    void exportToUrl(item.relPath, item.mtimeMs, { stream: false, isCancelled: () => abort.signal.aborted })
+    void exportToUrl(item.relPath, item.mtimeMs, {
+      stream: false,
+      latest: !model,
+      isCancelled: () => abort.signal.aborted,
+    })
       .then(async (url) => {
         if (abort.signal.aborted) return;
         if (!model) return { uri: url, release() {} };
@@ -1301,6 +1486,8 @@ function PdfPreviewPage({
           shareMimeForFileName(item.name),
           item.name,
           abort.signal,
+          undefined,
+          { preview: true },
         );
         if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         return {
@@ -1341,7 +1528,7 @@ function PdfPreviewPage({
 
   if (failure) {
     return (
-      <UnsupportedPage item={item} onDownload={onDownload} reason={t('files.preview.readFailed')}
+      <UnsupportedPage item={item} onDownload={onDownload} onSave={onSave} reason={t('files.preview.readFailed')}
       onRetry={() => { requestedRef.current = false; setRequestEpoch((epoch) => epoch + 1); }} />
     );
   }
@@ -1383,6 +1570,7 @@ function TextPreviewPage({
   sshMediaContext,
   htmlBrowserActions,
   onDownload,
+  onSave,
   onHtmlPanChange,
   onMarkdownPagerChange,
   onMarkdownPageSwipe,
@@ -1406,6 +1594,7 @@ function TextPreviewPage({
   sshMediaContext: RemoteMediaSshContext | null;
   htmlBrowserActions: HtmlBrowserActions;
   onDownload(): void;
+  onSave?: () => void;
   onHtmlPanChange?: (key: string, wants: boolean) => void;
   onMarkdownPagerChange?: (key: string, wants: boolean) => void;
   onMarkdownPageSwipe?: (key: string, direction: 'previous' | 'next') => void;
@@ -1479,6 +1668,11 @@ function TextPreviewPage({
           }
           return;
         }
+        const pages = res.data[localTextPages];
+        if (pages) {
+          setState({ status: 'paged', pages });
+          return;
+        }
         const content = res.data.contentEncoding === 'gzip'
           ? decodeGzipBase64Text(res.data.content)
           : res.data.content;
@@ -1489,7 +1683,10 @@ function TextPreviewPage({
           truncated: res.data.truncated === true,
           content: richKind ? content : undefined,
         };
-        if (cacheable) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, item.sizeBytes);
+        if (cacheable && !ready.truncated) {
+          const sizeBytes = isAbsolutePathShape(item.relPath) ? item.sizeBytes : res.data.size ?? item.sizeBytes;
+          storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, sizeBytes);
+        }
         completedTextVersion.current = textVersion;
         setState({ status: 'ready', ...ready });
       })
@@ -1501,6 +1698,7 @@ function TextPreviewPage({
     return () => {
       cancelled = true;
       abort.abort();
+      setState(previous => previous.status === 'paged' ? { status: 'loading' } : previous);
     };
   }, [active, wantsText, cacheable, cacheScope, deviceId, item.relPath, item.mtimeMs, textVersion, richKind, readTextFile, t, workdir, textReloadEpoch]);
 
@@ -1569,7 +1767,7 @@ function TextPreviewPage({
   const targetIndex = targetLine !== null && targetLine <= (ready?.lines.length ?? 0) ? targetLine - 1 : null;
   const lineNumWidth = String(ready?.lines.length ?? 0).length;
   const clipped = ready && (ready.truncated || ready.totalLines > ready.lines.length) && !(richKind === 'html' && richView === 'rendered');
-  const canRenderRich = richKind === 'html' || (richKind !== null && typeof ready?.content === 'string');
+  const canRenderRich = richKind === 'html' || (richKind !== null && (state.status === 'paged' || typeof ready?.content === 'string'));
   const showRendered = canRenderRich && richView === 'rendered';
   const navigation = htmlPanWanted && browserNavigation && browserNavigation.preview === htmlSnapshot.preview ? browserNavigation.state : null;
   return (
@@ -1583,7 +1781,20 @@ function TextPreviewPage({
           </Text>
         </View>
       ) : null}
-      {showRendered ? (
+      {state.status === 'paged' && !(richKind === 'html' && showRendered) ? (
+        <View style={{ flex: 1, paddingTop: browserContentInset.top, paddingBottom: browserContentInset.bottom }}>
+          {active && wantsText ? <PagedTextDocument
+            key={state.pages.file.uri}
+            name={item.relPath}
+            pages={state.pages}
+            initialLine={targetLine}
+            rendered={showRendered && richKind && richKind !== 'html' ? richKind : undefined}
+            showSource={() => setRichView('source')}
+            onFailure={() => setState({ status: 'unavailable', reason: t('files.preview.readFailed'), retryable: true })}
+            testID={visible ? 'filePreview.sourceReady' : undefined}
+          /> : null}
+        </View>
+      ) : showRendered ? (
         richKind === 'html' ? (
           !visible ? (
             <View style={styles.centerFill} testID="filePreview.htmlOffscreen" />
@@ -1638,7 +1849,7 @@ function TextPreviewPage({
       ) : state.status === 'loading' ? (
         <View style={styles.centerFill}><ActivityIndicator color={colors.textTertiary} /></View>
       ) : state.status === 'unavailable' ? (
-        <UnsupportedPage item={item} onDownload={onDownload} reason={state.reason}
+        <UnsupportedPage item={item} onDownload={onDownload} onSave={onSave} reason={state.reason}
           onRetry={state.retryable ? retryText : undefined} />
       ) : (
       <View style={{
@@ -1649,7 +1860,7 @@ function TextPreviewPage({
           >
             <TextDocumentPreview
               text={previewText}
-              lines={state.lines}
+              lines={previewLines ?? undefined}
               initialLine={targetLine}
               testID={visible ? 'filePreview.sourceReady' : undefined}
             />
@@ -1740,8 +1951,10 @@ function ImagePreviewPage({
   const [fullUrl, setFullUrl] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [progress, setProgress] = useState<TransferProgress | null>(null);
   const requestedRef = useRef(false);
   const releaseSourceRef = useRef<(() => void) | undefined>(undefined);
+  const appStateRef = useRef(AppState.currentState);
   useEffect(() => () => releaseSourceRef.current?.(), []);
 
   useEffect(() => {
@@ -1749,19 +1962,29 @@ function ImagePreviewPage({
     requestedRef.current = true;
     let cancelled = false;
     let completed = false;
+    const measure = createTransferProgressMeter();
     setFailure(null);
-    void exportToUrl(item.relPath, item.mtimeMs, { stream: false, isCancelled: () => cancelled })
+    setProgress(null);
+    void exportToUrl(item.relPath, item.mtimeMs, {
+      stream: false,
+      isCancelled: () => cancelled,
+      onProgress: (uploaded, total) => {
+        if (!cancelled) setProgress(measure(uploaded, total));
+      },
+    })
       .then((url) => retainRemoteFilePreview(url, shareMimeForFileName(item.name), item.name))
       .then((source) => {
         if (cancelled) { source.release(); return; }
         completed = true;
         releaseSourceRef.current?.();
         releaseSourceRef.current = source.release;
+        setProgress(null);
         setFullUrl(source.uri);
       })
       .catch((err) => {
         if (cancelled) return;
         requestedRef.current = false;
+        setProgress(null);
         setFailure(filePreviewFailureText(err));
       });
     return () => {
@@ -1772,10 +1995,34 @@ function ImagePreviewPage({
   ]);
 
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      const previous = appStateRef.current;
+      appStateRef.current = next;
+      if (next !== 'active' || (previous !== 'background' && previous !== 'inactive')) return;
+      if (!active || !visible || fullUrl || !workdir) return;
+      if (!requestedRef.current && failure === null) return;
+      setAttempt((value) => value + 1);
+    });
+    return () => subscription.remove();
+  }, [active, visible, fullUrl, failure, workdir]);
+
+  useEffect(() => {
     if (visible && fullUrl) onOpenLightbox(fullUrl);
   }, [visible, fullUrl, onOpenLightbox]);
 
   const displayUri = fullUrl ?? thumbUri;
+  const progressView = progress ? (
+    <View style={styles.fetchProgress} testID="filePreview.imageProgress">
+      <View
+        accessibilityRole="progressbar"
+        accessibilityValue={{ min: 0, max: 100, now: transferPercent(progress) }}
+        style={styles.fetchProgressTrack}
+      >
+        <View style={[styles.fetchProgressFill, { width: `${transferPercent(progress)}%` }]} />
+      </View>
+      <Text style={styles.fetchProgressText}>{formatTransferProgress(progress)}</Text>
+    </View>
+  ) : null;
   const retryAction = {
     accessibilityLabel: t('files.preview.a11yRetryOriginal'),
     label: t('files.preview.retry'),
@@ -1806,6 +2053,7 @@ function ImagePreviewPage({
         <View style={styles.imageStateWrap} testID="filePreview.imageLoading">
           <ActivityIndicator color={colors.textTertiary} />
           <Text style={styles.hintText}>{t('files.preview.fetchingOriginal')}</Text>
+          {progressView}
         </View>
       )}
       {displayUri && !fullUrl ? (
@@ -1815,6 +2063,7 @@ function ImagePreviewPage({
               {failure ? t('files.preview.originalFailedThumb') : t('files.preview.fetchingOriginalHint')}
             </Text>
           </View>
+          {progressView}
           {failure || attempt > 0 ? (
             <View>
               <MainWindowActionButton action={{ ...retryAction, busy: !failure }} />
@@ -1829,11 +2078,13 @@ function ImagePreviewPage({
 function UnsupportedPage({
   item,
   onDownload,
+  onSave,
   onRetry,
   reason,
 }: {
   item: FileBrowserGridItem;
   onDownload(): void;
+  onSave?: () => void;
   onRetry?: () => void;
   reason: string;
 }) {
@@ -1851,15 +2102,28 @@ function UnsupportedPage({
       {onRetry ? (
         <MainWindowActionButton action={{ label: t('files.preview.retry'), onPress: onRetry }} />
       ) : (
-        <Pressable
-        accessibilityLabel={t('files.preview.a11yExportShareFile')}
-        onPress={onDownload}
-        style={({ pressed }) => [styles.ctaBtn, pressed && styles.pressed]}
-        testID="filePreview.unsupportedDownload"
-      >
-        <ArrowDownToLine color={colors.ctaText} size={iconSize.md} strokeWidth={iconStroke.regular} />
-        <Text style={styles.ctaLabel}>{t('files.preview.exportShare')}</Text>
-      </Pressable>
+        <>
+          <Pressable
+          accessibilityLabel={t('files.preview.a11yExportShareFile')}
+          onPress={onDownload}
+          style={({ pressed }) => [styles.ctaBtn, pressed && styles.pressed]}
+          testID="filePreview.unsupportedDownload"
+        >
+          <ArrowDownToLine color={colors.ctaText} size={iconSize.md} strokeWidth={iconStroke.regular} />
+          <Text style={styles.ctaLabel}>{t('files.preview.exportShare')}</Text>
+        </Pressable>
+          {onSave ? (
+            <Pressable
+              accessibilityLabel={t('files.preview.saveToPhone')}
+              onPress={onSave}
+              style={({ pressed }) => [styles.ctaBtn, pressed && styles.pressed]}
+              testID="filePreview.unsupportedSave"
+            >
+              <Download color={colors.ctaText} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              <Text style={styles.ctaLabel}>{t('files.preview.saveToPhone')}</Text>
+            </Pressable>
+          ) : null}
+        </>
       )}
     </View>
   );

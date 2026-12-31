@@ -18,7 +18,7 @@ import {
   runDbSlimmingMaintenance,
 } from '../dbSlimmingMaintenance';
 import { runPendingDbSlimmingAtStartup } from '../dbSlimmingStartup';
-import { readDbSlimmingAuxSummary } from '../dbSlimmingScan';
+import { readDbSlimmingAuxSummary, readDbSlimmingScan } from '../dbSlimmingScan';
 import {
   DbSlimmingCancelledError,
   DbSlimmingWorkerPreReplacementError,
@@ -374,7 +374,13 @@ describe('runDbSlimmingMaintenance', () => {
     const standalone = JSON.stringify({ ok: true, output: url('e'), padding });
     const ordinary = JSON.stringify({ ok: true, output: padding }).replace('output', 'outp\\u0075t');
     const inline = JSON.stringify({ ok: true, result: { xdt_media_inline: true, xdt_image_url: url('f') }, padding });
-    const compactable = { direct, nested, hidden, external, ordinary };
+    const imageCount = JSON.stringify({ xdt_image_url_count: 0, padding }).replace('image', 'im\\u0061ge');
+    const nestedCount = JSON.stringify(JSON.stringify({ ok: true, result: { previous_xdt_card_id: 3, padding } })
+      .replace('card', 'c\\u0061rd'));
+    const audio = JSON.stringify({ ok: true, result: { xdt_audio_urls: ['https://example.com/track.ogg'], padding } })
+      .replace('audio', 'a\\u0075dio');
+    const video = JSON.stringify({ xdt_video_url: 'https://example.com/clip.mp4', padding }).replace('video', 'v\\u0069deo');
+    const compactable = { direct, nested, hidden, external, ordinary, imageCount, nestedCount };
     const bytes = Object.values(compactable).reduce((sum, text) => sum + Buffer.byteLength(text), 0);
     const db = new Database(dbFilePath);
     try {
@@ -385,7 +391,7 @@ describe('runDbSlimmingMaintenance', () => {
       `);
       const add = db.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'bot', ?, ?, ?)");
       add.run('user', 'u', 'user', '"draw"', 100);
-      const results = { ...compactable, encoded, standalone, inline };
+      const results = { ...compactable, encoded, standalone, inline, audio, video };
       Object.entries(results).forEach(([key, content], index) => add.run(key, key, 'tool_result', content, 200 + index));
       add.run('reply', 'r', 'assistant', '"done"', 300);
       add.run('boundary', 'b', 'context_rebuild', '{}', 400);
@@ -394,7 +400,7 @@ describe('runDbSlimmingMaintenance', () => {
       db.close();
     }
 
-    for (const [id, count] of [[REQUEST_ID, 5], ['35bcc848-5cb1-4728-8690-cce4c98aad55', 0]] as const) {
+    for (const [id, count] of [[REQUEST_ID, 7], ['35bcc848-5cb1-4728-8690-cce4c98aad55', 0]] as const) {
       const summary = readDbSlimmingAuxSummary(dbFilePath);
       const req = request({ id, scannedAt: Date.now() });
       const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -408,11 +414,15 @@ describe('runDbSlimmingMaintenance', () => {
         const read = (key: string) => verify.prepare('SELECT content FROM messages WHERE id = ?').pluck().get(key) as string;
         expect(extractPayloadToolResultMedia(read('nested'))).toMatchObject([{ kind: 'image', url: url('b') }]);
         expect(read('encoded')).toBe(encoded);
+        expect(read('audio')).toBe(audio);
+        expect(read('video')).toBe(video);
         expect(read('standalone')).toBe(standalone);
         expect(read('inline')).toBe(inline);
         expect(JSON.parse(read('hidden'))).toMatchObject({ _xdt_render_image: false, truncated: true });
         expect(JSON.parse(read('external'))).toMatchObject({ truncated: true });
         expect(JSON.parse(read('ordinary'))).toMatchObject({ type: 'tool_result_compacted' });
+        expect(JSON.parse(read('imageCount'))).toMatchObject({ type: 'tool_result_compacted' });
+        expect(JSON.parse(read('nestedCount'))).toMatchObject({ type: 'tool_result_compacted' });
         expect(read('new')).toBe(ordinary);
         const stored = Object.keys(compactable).reduce((sum, key) => sum + Buffer.byteLength(read(key)), 0);
         expect(summary).toMatchObject({ compactableToolResultCount: count, compactableToolResultBytes: count ? bytes - stored : 0 });
@@ -1817,6 +1827,65 @@ describe('runDbSlimmingMaintenance', () => {
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
   });
 
+  it.each([false, true])('resumes a verified rollback when the displaced corrupt replacement is empty (default backup=%s)', async (backupEnabled) => {
+    const source = backupEnabled ? `${dbFilePath}.slimming-backup` : `${dbFilePath}.slimming-${REQUEST_ID}.rollback`;
+    const previous = `${source}.${REQUEST_ID}.previous`;
+    const work = `${dbFilePath}.slimming-${REQUEST_ID}.work`;
+    const displaced = `${work}.displaced`;
+    createMarkerDatabase(source, 'original');
+    if (backupEnabled) createMarkerDatabase(previous, 'older backup');
+    fs.writeFileSync(dbFilePath, '');
+    const pending = request({ phase: 'replacement-installed', backupEnabled });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const rename = fs.renameSync.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from) === displaced && String(to) === work) {
+        throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      }
+      return rename(from, to);
+    });
+
+    const first = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      runMaintenance: runDbSlimmingMaintenance,
+      log,
+    });
+    renameSpy.mockRestore();
+
+    expect(first.originalDatabaseReady).toBe(false);
+    expect(readMarker(dbFilePath)).toBe('original');
+    expect(fs.lstatSync(displaced, { bigint: true }).size).toBe(0n);
+    const durable = readDbSlimmingRequest(tmpDir)!;
+    expect(durable.displacedRollbackVerified).toBe(true);
+
+    const second = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      runMaintenance: runDbSlimmingMaintenance,
+      log,
+    });
+
+    expect(second).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed', originalDatabaseRestored: true },
+    });
+    expect(readMarker(dbFilePath)).toBe('original');
+    if (backupEnabled) expect(readMarker(source)).toBe('older backup');
+    else expect(fs.existsSync(source)).toBe(false);
+    expect(fs.existsSync(previous)).toBe(false);
+    expect(fs.existsSync(displaced)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
   it.each([true, false])('retains a different checkpointed database after rollback rename fails (source installed=%s)', async (sourceInstalled) => {
     createMarkerDatabase(dbFilePath, 'unique checkpointed data');
     const pending = request();
@@ -2526,6 +2595,9 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
       insertMessage.run('m-takeover-1', 'desktop-takeover', 'user', '"start on desktop"', null, 10);
       insertMessage.run('m-takeover-2', 'desktop-takeover', 'user', '"reply from slack"', JSON.stringify({ hookSource: { im: 'slack' } }), 20);
 
+      insertSession.run('desktop-verified', 'Verified Desktop', 'desktop', '', 'archived', 100);
+      insertMessage.run('m-verified-1', 'desktop-verified', 'user', '"plain desktop task"', null, 10);
+
       const queryChannels = (conn: ReturnType<typeof createBetterSqliteDatabase>) => {
         const rows = drizzle(conn)
           .select({ id: sessions.id, imChannel: IM_SESSION_CHANNEL_SQL })
@@ -2540,14 +2612,15 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
         'plugin-wechat': 'wechat',
         'plugin-improject': 'im',
         'desktop-takeover': null,
+        'desktop-verified': null,
       });
     } finally {
       db.close();
     }
 
     const req = request({
-      archivedTaskCount: 5,
-      messageCount: 6,
+      archivedTaskCount: 6,
+      messageCount: 7,
       archivedBeforeMs: 1_000,
       beforeBytes: estimateDbFilesBytes(dbFilePath),
     });
@@ -2568,6 +2641,7 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
         .all() as Array<{ id: string; im_channel: string | null }>;
       expect(Object.fromEntries(storedRows.map((r) => [r.id, r.im_channel]))).toEqual({
         'desktop-takeover': null,
+        'desktop-verified': '',
         'plugin-improject': 'im',
         'plugin-wechat': 'wechat',
         'slack-persisted': 'slack',
@@ -2579,6 +2653,7 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
         .all();
       expect(Object.fromEntries(projectedRows.map((r) => [r.id, r.imChannel]))).toEqual({
         'desktop-takeover': null,
+        'desktop-verified': null,
         'plugin-improject': 'im',
         'plugin-wechat': 'wechat',
         'slack-persisted': 'slack',
@@ -2788,6 +2863,75 @@ describe('adoptDbSlimmingBackup', () => {
     }
     expect(readDbSlimmingAuxSummary(dbFilePath)).toMatchObject({
       compactableToolResultCount: 0, compactableToolResultBytes: 0,
+    });
+  });
+
+  it.each([
+    { archived: 0, includeActiveTasks: false, messages: 0, auxiliary: 3 },
+    { archived: 1, includeActiveTasks: false, messages: 1, auxiliary: 3 },
+    { archived: 1, includeActiveTasks: true, messages: 3, auxiliary: 2 },
+  ])('reports auxiliary cleanup with archived=$archived and includeActiveTasks=$includeActiveTasks', async ({
+    archived, includeActiveTasks, messages, auxiliary,
+  }) => {
+    const db = new Database(dbFilePath);
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'desktop', updated_at INTEGER NOT NULL);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, role TEXT NOT NULL, content TEXT NOT NULL, session_id TEXT NOT NULL, created_at INTEGER NOT NULL);
+        CREATE TABLE chat_cache_rooms (namespace TEXT NOT NULL, room_id TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL);
+        CREATE TABLE chat_cache_messages (namespace TEXT NOT NULL, room_id TEXT NOT NULL, message_id TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE subagent_runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL, ended_at INTEGER, updated_at INTEGER NOT NULL);
+        CREATE TABLE subagent_transcript_entries (sequence INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, entry TEXT NOT NULL);
+      `);
+      const bigOutput = JSON.stringify({ exitCode: 0, stdout: 'L'.repeat(12 * 1024) });
+      db.exec(`
+        INSERT INTO sessions (id, status, source, updated_at) VALUES ('bot-active', 'active', 'bot', 9000);
+        INSERT INTO chat_cache_rooms VALUES ('ns-1', 'room-1', '{"_cachedAt":1}', 1);
+        INSERT INTO chat_cache_messages VALUES ('ns-1', 'room-1', 'cm-1', '${'C'.repeat(4096)}');
+        INSERT INTO subagent_runs VALUES ('run-old', 'bot-active', 'completed', 300, 300);
+        INSERT INTO subagent_transcript_entries (run_id, entry) VALUES ('run-old', 'old-transcript');
+      `);
+      const insertMessage = db.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      insertMessage.run('m-bot-tool-old', 'c-to', 'bot-active', 'tool_result', bigOutput, 200);
+      insertMessage.run('m-bot-ctx', 'c-ctx', 'bot-active', 'context_rebuild', 'rebuild', 500);
+      if (archived) {
+        db.exec(`
+          INSERT INTO sessions VALUES ('archive', 'archived', 'desktop', 400);
+          INSERT INTO subagent_runs VALUES ('run-archive', 'archive', 'completed', 300, 300);
+          INSERT INTO subagent_transcript_entries (run_id, entry) VALUES ('run-archive', 'target-transcript');
+        `);
+        insertMessage.run('m-archive', 'c-archive', 'archive', 'user', 'hello', 200);
+      }
+      if (includeActiveTasks) db.exec("UPDATE sessions SET updated_at = 900 WHERE id = 'bot-active'");
+    } finally {
+      db.close();
+    }
+
+    const scan = readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 1_000, includeActiveTasks });
+    expect(scan.messageCount).toBe(messages);
+    expect(scan.auxReclaimableCount).toBe(auxiliary);
+    const req = request({
+      archivedBeforeMs: 1_000,
+      includeActiveTasks,
+      scannedAt: Date.now(),
+      messageCount: scan.messageCount,
+      estimatedMessageBytes: scan.estimatedMessageBytes,
+    });
+    writeDbSlimmingRequest(tmpDir, req);
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: req,
+      log,
+    });
+    expect(outcome.result).toMatchObject({
+      status: 'completed',
+      activeTaskCount: includeActiveTasks ? 1 : 0,
+      deletedTaskCount: 0,
+      archivedTaskCount: archived,
+      messageCount: scan.messageCount + (scan.auxReclaimableCount ?? 0),
     });
   });
 });

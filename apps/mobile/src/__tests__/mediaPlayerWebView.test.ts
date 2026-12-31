@@ -4,8 +4,11 @@ import {
   buildMediaPlayerWebViewCommand,
   buildMediaPlayerWebViewHtml,
   parseMediaPlayerWebViewMessage,
+  resolveMediaPlayerBaseUrl,
+  type MobileMediaPlayerStatus,
 } from '@/session/mediaPlayerWebViewHtml';
 import { createMediaPlayerWebViewLifecycle } from '@/session/mediaPlayerWebViewLifecycle';
+import { SEEK_PREVIEW_TIMEOUT_MS, settleSeekPreview } from '@/session/mediaPlayerSeekPreview';
 
 describe('mediaPlayerWebView', () => {
   it('reloads only when backgrounding interrupted an unfinished load', () => {
@@ -23,6 +26,18 @@ describe('mediaPlayerWebView', () => {
     lifecycle.onLoadStart();
     lifecycle.onBackground();
     expect(lifecycle.consumeReloadOnActive()).toBe(true);
+  });
+
+  it('keeps an optimistic seek position until the player reports a position near the target', () => {
+    const now = Date.now();
+    const stale: MobileMediaPlayerStatus = { type: 'xdt-media-player/status', state: 'paused', currentTime: 22 };
+    expect(settleSeekPreview(75, stale, now)).toBe(false);
+    expect(settleSeekPreview(75, { type: 'xdt-media-player/status', state: 'waiting', paused: false }, now)).toBe(false);
+    expect(settleSeekPreview(75, { ...stale, currentTime: 74 }, now)).toBe(false);
+    expect(settleSeekPreview(75, { ...stale, state: 'playing', currentTime: 75.5 }, now)).toBe(true);
+    expect(settleSeekPreview(75, { ...stale, state: 'ended', currentTime: 75 }, now)).toBe(true);
+    expect(settleSeekPreview(75, { type: 'xdt-media-player/status', state: 'error' }, now)).toBe(true);
+    expect(settleSeekPreview(75, stale, now - SEEK_PREVIEW_TIMEOUT_MS)).toBe(true);
   });
 
   it('pauses when its page becomes inactive and never auto-resumes on return', () => {
@@ -71,10 +86,29 @@ describe('mediaPlayerWebView', () => {
       url: 'https://oss.example/a.mp3?x="><script>alert(1)</script>',
     });
 
+    expect(html).toContain('<link rel="icon" href="data:," />');
     expect(html).toContain('<audio controls');
     expect(html).toContain('&quot;bad&quot; &lt;script&gt;');
     expect(html).toContain('https://oss.example/a.mp3?x=&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('"><script>');
+  });
+
+  it('aligns the player baseUrl only with valid loopback HTTP media origins', () => {
+    expect(resolveMediaPlayerBaseUrl(`http://127.0.0.1:41234/${'a'.repeat(43)}`)).toBe('http://127.0.0.1:41234/');
+    expect(resolveMediaPlayerBaseUrl('HTTP://127.0.0.1:8080/track.mp3')).toBe('http://127.0.0.1:8080/');
+    for (const url of [
+      'https://oss.example/a.mp3',
+      'data:audio/mpeg;base64,SUQz',
+      'http://127.0.0.1:0/track.mp3',
+      'http://127.0.0.1:65536/track.mp3',
+      'http://127.0.0.1.evil.example:8080/track.mp3',
+      'http://127.0.0.1:80@evil.example/track.mp3',
+      'http://localhost:8080/track.mp3',
+      'http://192.168.1.2:8080/track.mp3',
+      'file:///data/user/0/app/cache/track.mp3',
+    ]) {
+      expect(resolveMediaPlayerBaseUrl(url), url).toBe('https://xdt-maker-mobile.local');
+    }
   });
 
   it('signals audio readiness, actual playback progress, and non-bubbling source failure', () => {

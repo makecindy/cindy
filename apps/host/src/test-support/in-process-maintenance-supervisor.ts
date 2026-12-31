@@ -166,6 +166,10 @@ export function createInProcessMaintenanceSupervisor(options: InProcessMaintenan
     tickets,
     prepareCalls: () => prepareCalls,
     registeredReceiptIds: () => [...registered.keys()],
+    registeredReceipt: (receiptId: string) => {
+      const entry = registered.get(receiptId);
+      return entry ? { target: entry.target, stamp: entry.stamp } : undefined;
+    },
     preparedReceiptId: () => prepared?.receiptId ?? null,
     commitSettled: () => commitFlight,
   };

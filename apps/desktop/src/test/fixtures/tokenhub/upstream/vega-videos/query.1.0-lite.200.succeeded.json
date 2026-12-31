@@ -1,0 +1,14 @@
+{
+  "content": {
+    "video_url": "https://wandagentworker-1326893053.cos.ap-guangzhou.myqcloud.com/aigcvde/1000000000/00000000000000000000000000000007/1000000000-AigcGenFile-00000000000000000000000000000007_ag1.mp4"
+  },
+  "duration": 4,
+  "id": "1000000000-wand_vega_video_1_0_lite-00000000000000000000000000000006-m0c",
+  "model": "wand-vega-video-1.0-lite",
+  "ratio": "16:9",
+  "resolution": "768P",
+  "status": "succeeded",
+  "tokenhub_usage": {
+    "total_tokens": 150000
+  }
+}

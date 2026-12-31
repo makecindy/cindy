@@ -70,6 +70,34 @@ describe('readCodexSubagentSpawnRegistration', () => {
   });
 });
 
+describe('Cindy call_tool live cards', () => {
+  it.each([
+    [{ name: 'ghost_call', args: { ghost_id: 'cindy-github' } }, 'mcp:cindy:ghost_call'],
+    [{ name: ' ghost_call', args: {} }, 'mcp:cindy:call_tool'],
+    [{ name: 'ghost_call', args: {}, extra: true }, 'mcp:cindy:call_tool'],
+  ] as const)('unwraps only strict envelopes', (arguments_, expectedName) => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card', 'child'));
+    const update = tracker.handleDescendantNotification('child', 'item/started', { item: {
+      id: 'mcp', type: 'mcpToolCall', server: 'cindy', tool: 'call_tool', arguments: arguments_,
+    } });
+    expect(update?.recentActivities?.at(-1)?.toolName).toBe(expectedName);
+  });
+
+  it.each([
+    [{ name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } }, 'mcp:cindy_orca:send_to_worker'],
+    [{ name: ' send_to_worker', args: {} }, 'mcp:cindy_orca:call_tool'],
+    [{ name: 'send_to_worker', args: {}, extra: true }, 'mcp:cindy_orca:call_tool'],
+  ] as const)('unwraps only strict cindy_orca call_tool envelopes', (arguments_, expectedName) => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card', 'child'));
+    const update = tracker.handleDescendantNotification('child', 'item/started', { item: {
+      id: 'mcp-orca', type: 'mcpToolCall', server: 'cindy_orca', tool: 'call_tool', arguments: arguments_,
+    } });
+    expect(update?.recentActivities?.at(-1)?.toolName).toBe(expectedName);
+  });
+});
+
 describe('createSubagentLiveCardTracker', () => {
   it('preserves child dialogue across out-of-order spawn and keeps private reasoning out', () => {
     const tracker = createSubagentLiveCardTracker();
@@ -85,6 +113,43 @@ describe('createSubagentLiveCardTracker', () => {
     const completed = tracker.handleDescendantNotification('child', 'item/completed',
       item('commandExecution', 'c', { command: 'expr 17 + 25', aggregatedOutput: '42', exitCode: 0 }));
     expect(completed?.subagentTranscript).toMatchObject([{ childId: 'child', toolName: 'exec', toolPhase: 'end', content: '42' }]);
+  });
+
+  it('keeps dynamic tool result text in the child transcript', () => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card-dynamic', 'child'));
+    tracker.handleDescendantNotification('child', 'item/started', {
+      item: {
+        id: 'dyn-1',
+        type: 'dynamicToolCall',
+        namespace: 'cindy',
+        tool: 'ask_user_question',
+        arguments: { questions: [] },
+        status: 'inProgress',
+        contentItems: [],
+      },
+    });
+    const completed = tracker.handleDescendantNotification('child', 'item/completed', {
+      item: {
+        id: 'dyn-1',
+        type: 'dynamicToolCall',
+        namespace: 'cindy',
+        tool: 'ask_user_question',
+        arguments: { questions: [] },
+        status: 'completed',
+        success: false,
+        contentItems: [{ type: 'inputText', text: 'User questions are only available to the root agent.' }],
+      },
+    });
+    expect(completed?.subagentTranscript).toMatchObject([
+      {
+        childId: 'child',
+        role: 'tool',
+        toolName: 'ask_user_question',
+        toolPhase: 'end',
+        content: 'User questions are only available to the root agent.',
+      },
+    ]);
   });
 
   it('aggregates tokens / tool uses / duration onto the spawn card taskId', () => {

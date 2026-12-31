@@ -9,27 +9,30 @@ export function SidebarRightStatusIndicator({
   kind,
   isActive,
   className,
+  decorative = false,
+  showLabel = false,
 }: {
   kind: Exclude<SidebarRightStatusKind, 'time'>;
   isActive: boolean;
   className?: string;
+  decorative?: boolean;
+  showLabel?: boolean;
 }) {
   const { t } = useTranslation();
+  const stateProps = (label: string) =>
+    decorative
+      ? { 'aria-hidden': true as const }
+      : { role: 'img' as const, 'aria-label': label, title: label };
 
   if (kind === 'running') {
+    const runningLabel = t('ccAgent.sidebar.status.running', 'Running');
     return (
       <Spinner
         data-sidebar-right-status={kind}
-        role="img"
+        {...stateProps(runningLabel)}
         size={12}
         strokeWidth={2}
-        className={cn(
-          'size-4',
-          isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
-          className,
-        )}
-        aria-label={t('ccAgent.sidebar.status.running', 'Running')}
-        title={t('ccAgent.sidebar.status.running', 'Running')}
+        className={cn('size-4 text-[var(--status-bar-accent)]', className)}
       />
     );
   }
@@ -41,10 +44,8 @@ export function SidebarRightStatusIndicator({
     return (
       <span
         data-sidebar-right-status={kind}
-        role="img"
+        {...stateProps(queuedLabel)}
         className={cn('inline-flex size-4 items-center justify-center', className)}
-        aria-label={queuedLabel}
-        title={queuedLabel}
       >
         <CircleDashed
           size={13}
@@ -71,13 +72,26 @@ export function SidebarRightStatusIndicator({
         ? 'var(--card-status-awaiting)'
         : 'var(--card-status-done)';
 
+  if (showLabel && (kind === 'awaiting' || kind === 'error')) {
+    return (
+      <span
+        data-sidebar-right-status={kind}
+        data-session-tint={kind}
+        {...stateProps(label)}
+        className={cn('session-status-label whitespace-nowrap text-xs font-medium', className)}
+      >
+        {kind === 'error'
+          ? t('ccAgent.sidebar.status.errorShort')
+          : t('ccAgent.sidebar.status.needsAttentionShort')}
+      </span>
+    );
+  }
+
   return (
     <span
       data-sidebar-right-status={kind}
-      role="img"
+      {...stateProps(label)}
       className={cn('inline-flex size-4 items-center justify-center', className)}
-      aria-label={label}
-      title={label}
     >
       <span className="size-2 rounded-full" style={{ backgroundColor: color }} aria-hidden />
     </span>

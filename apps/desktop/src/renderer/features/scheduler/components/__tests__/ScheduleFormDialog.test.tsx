@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
+import type { UseFieldVoiceInputOptions } from '@/voice-input/useFieldVoiceInput';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
@@ -37,7 +38,18 @@ const state = vi.hoisted(() => ({
   routeDevices: [] as { deviceId: string; name: string; favoriteSource?: { providerId: string } }[],
   catalogHostDeviceId: undefined as string | undefined,
   modelRouteCalls: [] as { controlledDeviceId?: string | null; leadAgentDeviceId?: string | null }[],
+  hookVoice: {} as { isBusy?: boolean; stop?: () => Promise<string | null> },
 }));
+vi.mock('@/voice-input/useFieldVoiceInput', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/voice-input/useFieldVoiceInput')>();
+  return {
+    ...original,
+    useFieldVoiceInput: (options: UseFieldVoiceInputOptions) => ({
+      ...original.useFieldVoiceInput(options),
+      ...(options.draftKey?.startsWith('schedule-hook-gen:') ? state.hookVoice : {}),
+    }),
+  };
+});
 vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   useProviderShareAgentDevices: () => ({
     devices: [], pluginEngineDevices: state.pluginEngineShares, loaded: true,
@@ -130,6 +142,7 @@ vi.mock('../ScheduleChips', async (importOriginal) => ({
 }));
 
 import { ScheduleFormDialog } from '../ScheduleFormDialog';
+import { createScheduleOnDevice, updateScheduleOnDevice } from '../../lib/schedulerTransport';
 
 function schedule(patch: Partial<Schedule> = {}): Schedule {
   return { id: 'schedule', name: 'Test', prompt: 'Check work', agentKind: 'codex',
@@ -160,6 +173,32 @@ it('keeps localized switch guidance and redacted diagnostics after a rejected sa
   await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(2));
   expect(screen.queryByText('chat.remoteError.SSH_HARNESS_SWITCH_UNSUPPORTED')).toBeNull();
 });
+it('creates an automation on a standalone Host without asking for desktop notifications', async () => {
+  const host = 'automation-host';
+  const created: Array<Record<string, unknown>> = [];
+  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === 'maker:get-capabilities') return { supportsScheduleDesktopNotification: false };
+    if (channel === 'maker:schedule:create') {
+      const input = args[0] as { notify?: { desktop?: boolean } };
+      if (input.notify?.desktop) {
+        throw new Error('[INVALID_PARAMS] This Host does not yet support desktop notifications in scheduled tasks.');
+      }
+      created.push(input as Record<string, unknown>);
+      return { id: 'host-created', ...(input as object) };
+    }
+    return null;
+  });
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  render(<ScheduleFormDialog open initial={null} targetDeviceId={host}
+    initialValues={{ name: 'Host job', prompt: 'Run check' }}
+    onOpenChange={() => {}} onSubmit={(input, _edit, device) =>
+      createScheduleOnDevice(device ?? null, input as never).then(() => undefined)} />);
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+  await waitFor(() => expect(created).toHaveLength(1));
+  expect(created[0]).toMatchObject({ notify: { desktop: false } });
+  expect(invoke).toHaveBeenCalledWith(host, 'maker:get-capabilities', [expect.any(String)], { background: false });
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   state.references.clear();
@@ -181,6 +220,7 @@ beforeEach(() => {
   state.routeDevices = [];
   state.catalogHostDeviceId = undefined;
   state.modelRouteCalls = [];
+  state.hookVoice = {};
   localStorage.clear();
   vi.stubGlobal('electronAPI', { localDb: { bots: {
     list: vi.fn(async () => { throw new Error('full roster unavailable'); }),
@@ -213,6 +253,22 @@ it('saves the selected Worker ID from the owning-task picker', async () => {
   await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith(
     expect.objectContaining({ targetSessionId: 'worker-b' }), true,
   ));
+});
+
+it('does not send clears for a binding or model group the opened remote automation never had', async () => {
+  const invoke = vi.fn(async () => ({}));
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  const initial = schedule();
+  const h = mount(initial);
+  h.save();
+  await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(1));
+  const submitted = h.onSubmit.mock.calls[0][0] as Record<string, unknown>;
+  expect(Object.prototype.hasOwnProperty.call(submitted, 'targetSessionId')).toBe(true);
+  expect(Object.prototype.hasOwnProperty.call(submitted, 'modelGroup')).toBe(true);
+  await updateScheduleOnDevice('dev-a', initial.id, submitted, initial);
+  const wire = JSON.parse(JSON.stringify(invoke.mock.calls))[0][2][1];
+  expect(wire).not.toHaveProperty('targetSessionId');
+  expect(wire).not.toHaveProperty('modelGroup');
 });
 
 it('keeps the saved sender visible but does not offer an unavailable group sender', async () => {
@@ -373,6 +429,125 @@ it('translates the missing Node dependency when generating a hook', async () => 
   fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.aiPlaceholder'), { target: { value: 'check changes' } });
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.preRunHook.aiGenerate' }));
   await waitFor(() => expect(state.error).toHaveBeenCalledWith('schedulerNodeMissing.generate'));
+});
+
+describe('pre-run hook generation that outlives its form', () => {
+  const taskA = schedule({ id: 'task-a', name: 'Task A', preRunHook: { command: 'node a.mjs' } });
+  const taskB = schedule({ id: 'task-b', name: 'Task B', preRunHook: { command: 'node b.mjs' } });
+  const generated = (name: string) => ({
+    ok: true, command: `node ${name}.mjs`, filePath: `/hooks/${name}.mjs`,
+    test: { decision: 'run', exitCode: 0, durationMs: 1, stdout: '', stderr: '' },
+  });
+  const setup = () => {
+    const runs: PromiseWithResolvers<unknown>[] = [];
+    const generatePreRunHook = vi.fn((_input: { description: string; scheduleName?: string }) => {
+      const run = Promise.withResolvers<unknown>();
+      runs.push(run);
+      return run.promise;
+    });
+    Object.assign(window.electronAPI.maker.schedule, { generatePreRunHook });
+    const onSubmit = vi.fn(async (_input: unknown, _edit: boolean) => {});
+    const element = (open: boolean, initial: Schedule | null) => (
+      <ScheduleFormDialog open={open} initial={initial} onOpenChange={() => {}} onSubmit={onSubmit} />
+    );
+    const view = render(element(true, taskA));
+    return { generatePreRunHook, onSubmit, runs, unmount: view.unmount,
+      show: (initial: Schedule) => view.rerender(element(true, initial)),
+      close: () => view.rerender(element(false, null)) };
+  };
+  const generateButton = () =>
+    screen.getByRole<HTMLButtonElement>('button', { name: 'scheduler.editor.preRunHook.aiGenerate' });
+  const generate = (description: string) => {
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.preRunHook.aiModify' }));
+    fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.aiPlaceholder'), {
+      target: { value: description },
+    });
+    fireEvent.click(generateButton());
+  };
+  const command = () =>
+    screen.getByPlaceholderText<HTMLInputElement>('scheduler.editor.preRunHook.commandPlaceholder').value;
+  const outcomes: { outcome: string; settle: (run: PromiseWithResolvers<unknown>) => void }[] = [
+    { outcome: 'success', settle: (run) => run.resolve(generated('stale')) },
+    { outcome: 'failure', settle: (run) => run.resolve({ ok: false, reason: 'no_candidate', attempts: [] }) },
+    { outcome: 'rejection', settle: (run) => run.reject(new Error('stale error')) },
+  ];
+  const transitions: { transition: string; next: Schedule; closes: boolean }[] = [
+    { transition: 'closing and opening another task', next: taskB, closes: true },
+    { transition: 'closing and reopening the same task', next: taskA, closes: true },
+    { transition: 'switching directly to another task', next: taskB, closes: false },
+  ];
+
+  it.each(transitions.flatMap((transition) => outcomes.map((outcome) => ({ ...transition, ...outcome }))))(
+    'ignores a late $outcome after $transition',
+    async ({ next, closes, settle }) => {
+      const h = setup();
+      generate('stale request');
+      expect(h.runs).toHaveLength(1);
+      if (closes) h.close();
+      h.show(next);
+      fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.preRunHook.aiModify' }));
+      fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.aiPlaceholder'), {
+        target: { value: 'new draft' },
+      });
+      await act(async () => settle(h.runs[0]!));
+
+      expect(command()).toBe(next.preRunHook!.command);
+      expect(screen.getByPlaceholderText<HTMLTextAreaElement>('scheduler.editor.preRunHook.aiPlaceholder').value)
+        .toBe('new draft');
+      expect(generateButton().disabled).toBe(false);
+      expect(screen.queryByText('scheduler.editor.preRunHook.aiDone')).toBeNull();
+      expect(screen.queryByText('scheduler.editor.preRunHook.resultRun')).toBeNull();
+      expect(screen.queryByText('scheduler.editor.preRunHook.aiFailure.no_candidate')).toBeNull();
+      expect(state.error).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+      await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        name: next.name, preRunHook: expect.objectContaining({ command: next.preRunHook!.command }),
+      }), true));
+    },
+  );
+
+  it.each(['close', 'unmount'] as const)('stays silent when generation fails after %s', async (leave) => {
+    const h = setup();
+    generate('stale request');
+    h[leave]();
+    await act(async () => h.runs[0]!.reject(new Error('stale error')));
+    expect(state.error).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer generation loading when the older one settles, then applies only the newer result', async () => {
+    const h = setup();
+    generate('stale request');
+    h.close();
+    h.show(taskB);
+    generate('fresh request');
+    expect(h.runs).toHaveLength(2);
+    await act(async () => h.runs[0]!.resolve(generated('stale')));
+    expect(command()).toBe('node b.mjs');
+    expect(generateButton().disabled).toBe(true);
+    await act(async () => h.runs[1]!.resolve(generated('fresh')));
+    expect(command()).toBe('node fresh.mjs');
+    expect(screen.getByText('scheduler.editor.preRunHook.aiDone')).toBeTruthy();
+    generate('again');
+    expect(h.runs).toHaveLength(3);
+  });
+
+  it('does not start the old request or block the new form when voice input stops after a switch', async () => {
+    const h = setup();
+    const stopped = Promise.withResolvers<string | null>();
+    state.hookVoice = { isBusy: true, stop: () => stopped.promise };
+    generate('stale request');
+    expect(generateButton().disabled).toBe(true);
+    state.hookVoice = {};
+    h.close();
+    h.show(taskB);
+    generate('fresh request');
+    expect(h.generatePreRunHook.mock.calls.map(([input]) => input.scheduleName)).toEqual(['Task B']);
+    await act(async () => stopped.resolve('stale request'));
+    expect(h.generatePreRunHook).toHaveBeenCalledTimes(1);
+    expect(generateButton().disabled).toBe(true);
+    await act(async () => h.runs[0]!.resolve(generated('fresh')));
+    expect(command()).toBe('node fresh.mjs');
+  });
 });
 
 it('keeps the saved Webhook trigger while signed out', async () => {
@@ -915,8 +1090,10 @@ it('reads again on save when an earlier successful share response is still in fl
 it.each([
   { failure: 'empty', warm: false, blocked: true },
   { failure: 'REMOTE_AGENT_SHARE_REMOVED', warm: false, blocked: true },
+  { failure: 'REMOTE_AGENT_SHARE_LEGACY_DISABLED', warm: false, blocked: true },
   { failure: 'REMOTE_AGENT_SHARE_PAUSED', warm: true, blocked: true },
   { failure: 'REMOTE_AGENT_SHARE_REMOVED', warm: true, blocked: true },
+  { failure: 'REMOTE_AGENT_SHARE_LEGACY_DISABLED', warm: true, blocked: true },
   { failure: 'DEVICE_LINK_TIMEOUT', warm: true, blocked: false },
   { failure: 'MODEL_VISIBILITY_NOT_READY', warm: false, blocked: false },
   { failure: 'PRECONDITION_FAILED', warm: false, blocked: false },
@@ -1385,4 +1562,290 @@ it('loads remote host plugin engine catalogue so remote ACP automations can be s
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(state.warning).not.toHaveBeenCalled();
+});
+
+it('keeps edit mode and shared plugin engine metadata frozen while closing after save', async () => {
+  const sharedDeviceId = 'share:lizi';
+  const sharedEngine = {
+    key: 'agy:engine',
+    providerId: 'acp-plugin:agy:engine',
+    ghostId: 'agy',
+    harnessId: 'engine',
+    name: 'Google Gemini',
+    availability: { state: 'available' as const },
+    models: [{ id: 'gemini-neon', displayName: 'Gemini Neon' }],
+    permissionModes: [],
+    defaultPermissionMode: 'default',
+    remoteUse: { supported: true, enabled: true },
+  };
+  state.pluginEngineShares = [{ deviceId: sharedDeviceId, name: 'Lizi' }];
+  Object.assign(window.electronAPI, {
+    deviceLink: {
+      invoke: vi.fn(async (deviceId: string, channel: string) => (
+        deviceId === sharedDeviceId && channel === 'maker:list-plugin-engines' ? [sharedEngine] : []
+      )),
+    },
+  });
+  const initial = schedule({
+    agentKind: 'acp',
+    providerId: sharedEngine.providerId,
+    model: 'gemini-neon',
+    modelAgentKind: 'acp',
+    agentDeviceId: sharedDeviceId,
+    modelAgentDeviceId: sharedDeviceId,
+  });
+  const onSubmit = vi.fn(async () => {});
+  const onOpenChange = vi.fn();
+  const view = render(
+    <ScheduleFormDialog
+      open
+      initial={initial}
+      onOpenChange={onOpenChange}
+      onSubmit={onSubmit}
+    />,
+  );
+
+  await screen.findByRole('button', { name: 'Google Gemini gemini-neon' });
+  expect(screen.getByText('scheduler.editor.promptDialog.titleEdit')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+
+  view.rerender(
+    <ScheduleFormDialog
+      open={false}
+      initial={null}
+      onOpenChange={onOpenChange}
+      onSubmit={onSubmit}
+    />,
+  );
+
+  expect(screen.getByText('scheduler.editor.promptDialog.titleEdit')).toBeTruthy();
+  expect(screen.queryByText('scheduler.editor.promptDialog.titleCreate')).toBeNull();
+  expect(screen.queryByText('scheduler.template.blank')).toBeNull();
+  expect(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }).textContent)
+    .toContain('scheduler.editor.promptDialog.save');
+  const closingSelection = JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!);
+  expect(closingSelection.pluginEngines.active).toMatchObject({
+    providerId: sharedEngine.providerId,
+    modelId: 'gemini-neon',
+    deviceId: sharedDeviceId,
+  });
+  expect(closingSelection.pluginEngines.engines).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      providerId: sharedEngine.providerId,
+      deviceId: sharedDeviceId,
+      name: 'Google Gemini',
+    }),
+  ]));
+  expect(state.modelRouteCalls.at(-1)).toMatchObject({
+    controlledDeviceId: undefined,
+    leadAgentDeviceId: null,
+  });
+
+  view.rerender(
+    <ScheduleFormDialog
+      open
+      initial={null}
+      onOpenChange={onOpenChange}
+      onSubmit={onSubmit}
+    />,
+  );
+  expect(screen.getByText('scheduler.editor.promptDialog.titleCreate')).toBeTruthy();
+});
+
+describe('saving an automation while its local plugin engine list is unconfirmed', () => {
+  const engine = {
+    key: 'ghost:engine', providerId: 'acp-plugin:ghost:engine', ghostId: 'ghost', harnessId: 'engine', name: 'Engine',
+    availability: { state: 'available' as 'available' | 'unavailable' }, models: [] as { id: string; displayName: string }[],
+    permissionModes: [], defaultPermissionMode: 'default', defaultModelAllowed: false as boolean | undefined,
+  };
+  const listed = [{ id: 'm1', displayName: 'M1' }];
+  const others = [{ id: 'other', displayName: 'Other' }];
+  const saved = (patch: Partial<Schedule> = {}) => schedule({
+    agentKind: 'acp', modelAgentKind: 'acp', providerId: engine.providerId, model: 'm1', ...patch,
+  });
+  const provide = (view: object) => {
+    let push: (list: unknown[]) => void = () => {};
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: async () => [view],
+      onPluginEnginesChanged: (listener: typeof push) => { push = listener; return () => {}; },
+    });
+    return (next: object) => act(() => push([next]));
+  };
+  const enginesShown = () => JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!).pluginEngines.engines as unknown[];
+  const rename = () => fireEvent.change(screen.getByPlaceholderText('scheduler.editor.promptDialog.namePlaceholder'), { target: { value: 'Renamed' } });
+  const refused = async (h: ReturnType<typeof mount>) => {
+    h.save();
+    await waitFor(() => expect(state.warning).toHaveBeenCalledWith('scheduler.editor.validation.pluginEngineUnavailable'));
+    expect(h.onSubmit).not.toHaveBeenCalled();
+  };
+
+  it.each([
+    { kind: 'an unbound automation', patch: {} },
+    { kind: 'an automation bound to a task', patch: { targetSessionId: 'task-a' } },
+    { kind: 'an automation with a reasoning level', patch: { effort: 'high' as const } },
+  ])('keeps the saved model of $kind and submits what a confirmed list would submit', async ({ patch }) => {
+    if (patch.targetSessionId) state.references.set('task-a', { sessionId: 'task-a', state: 'available', status: 'active', agentKind: 'codex' });
+    const groupDelivery = { groupId: '6883471d-130a-4908-a3de-c94466fc51a1', groupName: 'Group', sender: 'assistant' as const };
+    const push = provide(engine);
+    const h = mount(saved({ ...patch, groupDelivery }));
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    rename();
+    h.save();
+    await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(1));
+    expect(state.warning).not.toHaveBeenCalled();
+    push({ ...engine, models: listed });
+    await waitFor(() => expect(enginesShown()).toEqual([expect.objectContaining({ models: listed })]));
+    h.save();
+    await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(2));
+    const [unconfirmed, confirmed] = h.onSubmit.mock.calls.map(([input]) => input);
+    expect(unconfirmed).toEqual(confirmed);
+    expect(unconfirmed).toMatchObject({ name: 'Renamed', agentKind: 'acp', providerId: engine.providerId, model: 'm1', ...patch });
+    expect(unconfirmed).not.toHaveProperty('groupDelivery');
+  });
+
+  it.each([
+    { reason: 'the list arrived without the model', view: { models: others }, patch: {} },
+    { reason: 'every known model is turned off', view: { disabledModels: listed }, patch: {} },
+    { reason: 'the engine default is restricted', view: {}, patch: { model: 'default' } },
+    { reason: 'the engine is unavailable', view: { availability: { state: 'unavailable' } }, patch: {} },
+    { reason: 'the engine is suspended', view: { suspended: true }, patch: {} },
+    { reason: 'the engine is not installed', view: { providerId: 'acp-plugin:ghost:another', key: 'ghost:another' }, patch: {} },
+  ])('still refuses to save when $reason', async ({ view, patch }) => {
+    provide({ ...engine, ...view });
+    const h = mount(saved(patch));
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    rename();
+    await refused(h);
+  });
+
+  it('refuses again once the list arrives without the saved model', async () => {
+    const push = provide(engine);
+    const h = mount(saved());
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    push({ ...engine, models: others });
+    await waitFor(() => expect(enginesShown()).toEqual([expect.objectContaining({ models: others })]));
+    await refused(h);
+  });
+
+  it('refuses before the engine list has loaded', async () => {
+    Object.assign(window.electronAPI.maker, { listPluginEngines: () => new Promise(() => {}), onPluginEnginesChanged: () => () => {} });
+    await refused(mount(saved()));
+  });
+
+  it('does not extend to a new automation prefilled with the model', async () => {
+    provide(engine);
+    const onSubmit = vi.fn(async () => {});
+    render(<ScheduleFormDialog open initial={null} onOpenChange={() => {}} onSubmit={onSubmit} initialValues={{
+      name: 'New', prompt: 'Check', pluginEngine: { providerId: engine.providerId, modelId: 'm1' },
+    }} />);
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+    await waitFor(() => expect(state.warning).toHaveBeenCalledWith('scheduler.editor.validation.pluginEngineUnavailable'));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('does not extend to a different model picked before the list became empty', async () => {
+    const push = provide({ ...engine, models: [...listed, ...others] });
+    const h = mount(saved());
+    fireEvent.click(await screen.findByRole('button', { name: 'Engine other' }));
+    push(engine);
+    await waitFor(() => expect(enginesShown()).toEqual([expect.objectContaining({ models: [] })]));
+    await refused(h);
+  });
+
+  it('saves a manual change away from the unconfirmed engine', async () => {
+    provide(engine);
+    const h = mount(saved());
+    await waitFor(() => expect(enginesShown()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'select host' }));
+    h.save();
+    await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'codex', providerId: 'source', model: 'shared',
+    }), true));
+  });
+});
+
+it.each(['idle', 'result', 'error', 'reopen'])('ignores a late pre-run hook test after switching dialogs (%s)', async outcome => {
+  const passed = { status: 'passed', exitCode: 0, durationMs: 12, stdout: 'from old test', stderr: '' };
+  const first = Promise.withResolvers<typeof passed>();
+  const second = Promise.withResolvers<typeof passed>();
+  const testPreRunHook = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  Object.assign(window.electronAPI.maker.schedule, { testPreRunHook });
+
+  const a = schedule({ id: 'a', preRunHook: { command: 'echo A' } });
+  const b = schedule({ id: 'b', preRunHook: { command: 'echo B' } });
+  const dialog = (initial: Schedule, open = true) => (
+    <ScheduleFormDialog open={open} initial={initial} onOpenChange={() => {}} onSubmit={async () => {}} />
+  );
+  const testButton = () => screen.getByRole('button', { name: 'scheduler.editor.preRunHook.test' }) as HTMLButtonElement;
+  const view = render(dialog(a));
+  fireEvent.click(testButton());
+  expect(testPreRunHook).toHaveBeenCalledTimes(1);
+  if (outcome !== 'error') view.rerender(dialog(a, false));
+  view.rerender(dialog(outcome === 'reopen' ? a : b));
+  if (outcome === 'idle') {
+    await act(async () => { first.resolve(passed); });
+    expect(screen.queryByText(/from old test/)).toBeNull();
+    expect(testButton().disabled).toBe(false);
+    return;
+  }
+  fireEvent.click(testButton());
+  expect(testPreRunHook).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    if (outcome === 'error') first.reject(new Error('old test failed'));
+    else first.resolve(passed);
+  });
+  expect(screen.queryByText(/from old test/)).toBeNull();
+  expect(state.error).not.toHaveBeenCalled();
+  expect(testButton().disabled).toBe(true);
+
+  await act(async () => { second.resolve({ ...passed, stdout: 'from current test' }); });
+  expect(screen.getByText(/from current test/)).toBeTruthy();
+  expect(testButton().disabled).toBe(false);
+});
+
+it.each(['success', 'error', 'overlap', 'overlap-error'])('ignores a previous hook after resetting a new task to blank (%s)', async outcome => {
+  const passed = { status: 'passed', exitCode: 0, durationMs: 12, stdout: 'previous blank task output', stderr: '' };
+  const first = Promise.withResolvers<typeof passed>();
+  const second = Promise.withResolvers<typeof passed>();
+  const testPreRunHook = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  Object.assign(window.electronAPI.maker.schedule, { testPreRunHook });
+  render(<ScheduleFormDialog open initial={null} onOpenChange={() => {}} onSubmit={async () => {}} />);
+  const enable = (command: string) => {
+    fireEvent.click(screen.getByText('scheduler.editor.preRunHook.enable'));
+    fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.commandPlaceholder'), {
+      target: { value: command },
+    });
+  };
+  const testButton = () => screen.getByRole('button', { name: 'scheduler.editor.preRunHook.test' }) as HTMLButtonElement;
+  enable('echo A');
+  fireEvent.click(testButton());
+  expect(testPreRunHook).toHaveBeenCalledWith(expect.objectContaining({ command: 'echo A' }));
+
+  fireEvent.click(screen.getByText('scheduler.template.useTemplate'));
+  fireEvent.click(screen.getByText('scheduler.template.blank'));
+  expect(screen.queryByDisplayValue('echo A')).toBeNull();
+  enable('echo B');
+  expect(testButton().disabled).toBe(false);
+  const overlap = outcome.startsWith('overlap');
+  if (overlap) {
+    fireEvent.click(testButton());
+    expect(testPreRunHook).toHaveBeenNthCalledWith(2, expect.objectContaining({ command: 'echo B' }));
+  }
+  await act(async () => {
+    if (outcome.endsWith('error')) first.reject(new Error('previous blank task failed'));
+    else first.resolve(passed);
+  });
+  expect(screen.queryByText(/previous blank task output/)).toBeNull();
+  expect(state.error).not.toHaveBeenCalled();
+  expect(testButton().disabled).toBe(overlap);
+
+  if (overlap) {
+    await act(async () => { second.resolve({ ...passed, stdout: 'current blank task output' }); });
+    expect(screen.getByText(/current blank task output/)).toBeTruthy();
+    expect(testButton().disabled).toBe(false);
+  }
 });

@@ -3,11 +3,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  applyAttachedClientElectronPaths,
+  prepareAttachedClientDataDir,
+  resetAttachedClientDataForTest,
+  resolveAttachedServiceProfile,
+} from '../../attachedClientDataCore.js';
 import { heldRegionalLocks } from './regionalLockProbe.js';
 import type { RegionalLink } from '../../host-ipc-proxy.js';
 import { createRegionalClientGate, type RegionalClientPorts } from '../regionalClientHandoff.js';
 import {
   createDesktopRegionalClientCoordinator,
+  isRegionalClientCall,
   isRegionalClientChannel,
 } from '../regionalClientProduction.js';
 import { createRegionalTeammateDrain } from '../regionalTeammateDrainCore.js';
@@ -57,6 +64,19 @@ describe('regionalClientProduction', () => {
     expect(isRegionalClientChannel('wecomGroupNotification:get-state')).toBe(true);
     expect(isRegionalClientChannel('feishuBot:registration-begin')).toBe(false);
     expect(isRegionalClientChannel('maker:hook-control:provider-open-action')).toBe(false);
+  });
+
+  it('hands WeCom and DingTalk chat settings to the regional client and leaves the other channels on the plain proxy', () => {
+    for (const channel of ['maker:im-chat-settings:list', 'maker:im-chat-settings:set', 'maker:im-chat-settings:resume-members']) {
+      expect(isRegionalClientCall(channel, ['wecom', 'chat']), channel).toBe(true);
+      expect(isRegionalClientCall(channel, ['dingtalk', 'chat']), channel).toBe(true);
+      for (const personal of ['feishu', 'telegram', 'discord', undefined]) {
+        expect(isRegionalClientCall(channel, [personal, 'chat']), `${channel} ${personal}`).toBe(false);
+      }
+      expect(isRegionalClientChannel(channel)).toBe(false);
+    }
+    expect(isRegionalClientCall('wecomBot:get-status', [])).toBe(true);
+    expect(isRegionalClientCall('maker:im-default-settings:get', ['wecom'])).toBe(false);
   });
 
   it('arms attached gate immediately, refuses before Host calls when handover endpoint is missing, and blocks push delivery before remote phase', async () => {
@@ -824,5 +844,123 @@ describe('regionalClientProduction', () => {
     expect(c2.gate.phase()).toBe('idle');
     expect(c2.hostInvokes).toEqual([]);
     expect(ledgerBytes()).toEqual(beforeRefusal);
+  });
+
+  it('resolves the shared service profile in attached client mode so regional handover matches the Host profile', async () => {
+    const appDataDir = makeProfile();
+    const sharedProfile = makeProfile();
+    let electronUserData = sharedProfile;
+    const layout = prepareAttachedClientDataDir({
+      appDataDir,
+      profileDir: sharedProfile,
+      region: 'cn',
+      platform: 'darwin',
+      sameDirectoryCutover: true,
+    });
+    expect(layout).not.toBeNull();
+    try {
+      applyAttachedClientElectronPaths(
+        {
+          setPath(name, value) {
+            if (name === 'userData') electronUserData = value;
+          },
+        },
+        layout!,
+      );
+      expect(electronUserData).toBe(layout!.root);
+      expect(electronUserData).not.toBe(sharedProfile);
+
+      const { createRegionalOwnership } = await import('../regionalOwnershipCore.js');
+      const { regionalDesktopId } = await import('../regionalControlProtocolCore.js');
+      const { publicKey } = generateKeyPairSync('ed25519');
+      const hostInstance = 'host-attached-profile';
+      const gate = createRegionalClientGate();
+      const streamAbort = new AbortController();
+      const stream = { id: 'stream-attached', instance: hostInstance, signal: streamAbort.signal };
+      const win = createWindowStub('doc-attached');
+      const seenProfiles: string[] = [];
+      const connId = 'conn-attached';
+      const guard = { assertCurrent() {}, assertDeliveryCurrent() {} };
+      const hostOwnership = createRegionalOwnership('host', {
+        dataOwnerId: 'owner-attached',
+        ownerGeneration: 1,
+        realm: 'cn',
+        profile: sharedProfile,
+        instance: hostInstance,
+      }, guard, {
+        preflight() {},
+        assertDrained() {},
+        assertActive() {},
+        assertRecovery() {},
+      });
+      const hostControl = {
+        ...guard,
+        assertConnectionCurrent() {},
+        peerInstance: regionalDesktopId(hostInstance, publicKey),
+        connectionId: connId,
+      };
+      const link: RegionalLink = {
+        control: { ...guard, assertConnectionCurrent() {}, peerInstance: hostInstance, connectionId: connId },
+        async request(identity, operation, operationId, epoch) {
+          seenProfiles.push(identity.profile);
+          if (operation === 'query' || operation === 'drained') return hostOwnership.query(hostControl, operationId);
+          if (operation === 'take') return (await hostOwnership.take(hostControl, operationId, epoch)).receipt;
+          if (operation === 'active') return hostOwnership.active(hostControl, operationId, epoch);
+          if (operation === 'abort') return hostOwnership.abort(hostControl, operationId, epoch);
+          throw new Error(`unexpected op ${operation}`);
+        },
+        async handover(identity, targetGate, operationId, epoch) {
+          await link.request(identity, 'query', operationId, epoch + 1, true);
+          return targetGate.handover(operationId, epoch);
+        },
+      };
+      const coordinator = createDesktopRegionalClientCoordinator({
+        gate,
+        profileDir: () => resolveAttachedServiceProfile(electronUserData),
+        publicKey,
+        readOwner: () => ({ dataOwnerId: 'owner-attached', ownerGeneration: 1, canEnterApp: true }),
+        readRealm: () => 'cn',
+        isOwnerBoundaryPending: () => false,
+        currentStream: () => stream,
+        captureDocument: () => win.document,
+        openWindow: async () => link,
+        isTrusted: () => true,
+        frameOf: () => win.frame,
+        wechatAuthorization: {
+          invokeAuthorize: async (_e, _d, invoke) => invoke(),
+          invokeCancel: async (_e, _d, invoke) => invoke(),
+        },
+        invokeHost: async channel => ({ ok: true, channel }),
+        receiveRegionalPush: () => true,
+        enableHandoff(ports) {
+          const full: RegionalClientPorts = {
+            ...ports,
+            personal: (['dingtalk', 'wecom', 'wechat'] as const).map(platform => ({
+              platform,
+              identity: () => `${platform}-id`,
+              async start() {},
+              async close() {},
+            })),
+            imStarted: () => true,
+            serialize: op => op(),
+            quiesce: async () => {},
+          };
+          if (gate.enabled()) gate.rebind(full);
+          else gate.enable(full);
+        },
+      });
+
+      await expect(
+        coordinator.invokeWindowCall({ sender: win.sender, senderFrame: win.frame }, 'wecomBot:get-status', [], win.document),
+      ).resolves.toEqual({ ok: true, channel: 'wecomBot:get-status' });
+      expect(seenProfiles.length).toBeGreaterThan(0);
+      expect(new Set(seenProfiles)).toEqual(new Set([sharedProfile]));
+      expect(fs.readdirSync(sharedProfile).some(name => name.startsWith('regional-im-'))).toBe(true);
+      expect(fs.readdirSync(layout!.root).some(name => name.startsWith('regional-im-'))).toBe(false);
+      expect(hostOwnership.retireCleanly()?.phase).toBe('abort');
+      streamAbort.abort();
+    } finally {
+      resetAttachedClientDataForTest();
+    }
   });
 });

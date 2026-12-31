@@ -420,6 +420,64 @@ fn files_keep_their_speed_beside_messages_on_ordered_jitter() {
     }
 }
 
+fn blocks_beside_messages(link: &LinkProfile, seed: u64, in_flight: usize, blocks: usize) -> (u64, Vec<u64>) {
+    const BLOCK: usize = 256 * 1024;
+    const START_US: u64 = 1_000_000;
+    let config = Config { max_packet_size: 1400, send_packet_size: 1310, send_window: 8192, recv_window: 8192, send_buffer_bytes: 24 << 20, ..Config::for_policy(RecoveryPolicy::Auto) };
+    let mut pair = Pair::new(&config, link.clone(), link.clone(), seed);
+    let file = pair.a.open_stream(Priority::Normal).unwrap();
+    let chat = pair.a.open_stream(Priority::Interactive).unwrap();
+    let (message, chunk) = ([1u8; 200], vec![7u8; 64 * 1024]);
+    let mut requests: VecDeque<u64> = VecDeque::new();
+    let (mut requested, mut owed, mut written, mut read, mut chat_read) = (0, 0, 0, 0, 0);
+    let (mut sent_at, mut delays): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+    while read < blocks * BLOCK {
+        assert!(pair.now < 120_000_000, "文件只收到 {read} 字节");
+        while pair.now >= START_US && requested < blocks && requested - read / BLOCK < in_flight {
+            requests.push_back(pair.now + link.delay_us);
+            requested += 1;
+        }
+        while requests.front().is_some_and(|&at| at <= pair.now) {
+            requests.pop_front();
+            owed += BLOCK;
+        }
+        while written < owed {
+            let accepted = pair.a.send_stream(pair.now, file, &chunk[..chunk.len().min(owed - written)]);
+            written += accepted;
+            if accepted == 0 { break; }
+        }
+        if pair.now >= sent_at.len() as u64 * 400_000 {
+            assert_eq!(pair.a.send_stream(pair.now, chat, &message), message.len());
+            sent_at.push(pair.now);
+        }
+        read += drain(&mut pair.b, pair.now, file);
+        chat_read += drain(&mut pair.b, pair.now, chat);
+        while (delays.len() + 1) * message.len() <= chat_read {
+            delays.push(pair.now - sent_at[delays.len()]);
+        }
+        pair.advance();
+    }
+    ((read as u64) * 1_000_000 / (pair.now - START_US), delays)
+}
+
+#[test]
+fn file_blocks_reach_line_speed_on_long_paths_that_stall() {
+    let long = LinkProfile { bits_per_second: 32_000_000, delay_us: 108_000, queue_us: 200_000, stall_every_us: 1_000_000, stall_us: 130_000, ..LinkProfile::default() };
+    let rows = [("停顿", long.clone(), 1_300_000), ("停顿并丢包 3%", LinkProfile { loss: 0.03, ..long }, 850_000)];
+    for (name, link, rate_floor) in rows {
+        let (mut slowest, mut delays) = (u64::MAX, Vec::new());
+        for seed in 1..=6 {
+            let (rate, run) = blocks_beside_messages(&link, seed, 6, 48);
+            slowest = slowest.min(rate);
+            delays.extend(run);
+        }
+        delays.sort_unstable();
+        let p90 = delays[delays.len() * 90 / 100];
+        assert!(slowest >= rate_floor, "{name}: 最慢一次只有 {slowest} 字节/秒");
+        assert!(p90 <= 250_000, "{name}: 小消息 p90 {p90}");
+    }
+}
+
 #[test]
 fn credit_keeps_up_with_fast_paths() {
     let config = wide_config();
@@ -784,6 +842,142 @@ fn a_later_stream_gets_its_lost_credit_back() {
     }
     assert_eq!(read, total, "后开的流停在 {read} 字节，at {}us", pair.now);
     assert!(pair.now < lossy_until + 1_000_000, "确认恢复 {}us 后才传完", pair.now - lossy_until);
+}
+
+fn packet_has_ping(packet: &[u8]) -> bool {
+    let mut pos = 3;
+    while pos < packet.len() {
+        match packet[pos] {
+            1 => {
+                if pos + 7 > packet.len() {
+                    return false;
+                }
+                let coded = u16::from_be_bytes([packet[pos + 5], packet[pos + 6]]);
+                let len = (coded & 0x7FFF) as usize;
+                pos += 7 + len;
+            }
+            2 => {
+                if pos + 14 > packet.len() {
+                    return false;
+                }
+                let count = packet[pos + 13] as usize;
+                pos += 14 + count * 4;
+            }
+            3 => return true,
+            4 => return false,
+            5 => pos += 9,
+            _ => return false,
+        }
+    }
+    false
+}
+
+#[test]
+fn a_later_stream_gets_its_lost_credit_back_while_a_file_transfers() {
+    let config = upgraded_config();
+    let clean = path(50_000_000, 20_000);
+    let mut pair = Pair::new(&config, clean.clone(), clean.clone(), 1);
+    let file = pair.a.open_stream(Priority::Background).unwrap();
+    let chunk = [9u8; 4096];
+    let mut file_read = 0usize;
+    while pair.now < 500_000 {
+        while pair.a.send_stream(pair.now, file, &chunk) == chunk.len() {}
+        file_read += drain(&mut pair.b, pair.now, file);
+        pair.advance();
+    }
+    assert!(file_read > 0);
+    let late = pair.a.open_stream(Priority::Normal).unwrap();
+    let total = 1 << 20;
+    let (mut written, mut read) = (0usize, 0usize);
+    let (mut cut_at, mut restored) = (None, false);
+    let file_before_late = file_read;
+    while read < total && pair.now < 10_000_000 && !pair.a.is_dead() {
+        while pair.a.send_stream(pair.now, file, &chunk) == chunk.len() {}
+        if written < total {
+            written += pair.a.send_stream(pair.now, late, &chunk[..chunk.len().min(total - written)]);
+        }
+        file_read += drain(&mut pair.b, pair.now, file);
+        let got = drain(&mut pair.b, pair.now, late);
+        read += got;
+        if cut_at.is_none() && got > 0 {
+            cut_at = Some(pair.now);
+            pair.to_a = Link::new(LinkProfile { loss: 1.0, ..clean.clone() }, 7);
+        }
+        if let Some(start) = cut_at
+            && !restored
+            && pair.now >= start + 50_000
+        {
+            pair.to_a = Link::new(clean.clone(), 7);
+            restored = true;
+        }
+        pair.advance();
+    }
+    let lossy_until = cut_at.expect("后开的流应该先收到初始段") + 50_000;
+    assert!(file_read > file_before_late + (1 << 20), "背景文件流应持续传输");
+    assert_eq!(read, total, "同时传文件时后开的流停在 {read} 字节，at {}us", pair.now);
+    assert!(pair.now < lossy_until + 2_000_000, "确认恢复 {}us 后才传完", pair.now - lossy_until);
+}
+
+#[test]
+fn credit_probes_skip_unblocked_flows_and_back_off_while_blocked() {
+    let config = upgraded_config();
+    let clean = path(50_000_000, 20_000);
+
+    let mut clean_pair = Pair::new(&config, clean.clone(), clean.clone(), 2);
+    let file = clean_pair.a.open_stream(Priority::Background).unwrap();
+    let message = clean_pair.a.open_stream(Priority::Normal).unwrap();
+    let chunk = [7u8; 4096];
+    let (mut msg_written, mut msg_read, mut clean_pings) = (0usize, 0usize, 0usize);
+    let total = 1 << 20;
+    while msg_read < total && clean_pair.now < 5_000_000 {
+        while clean_pair.a.send_stream(clean_pair.now, file, &chunk) == chunk.len() {}
+        if msg_written < total {
+            msg_written += clean_pair.a.send_stream(clean_pair.now, message, &chunk[..chunk.len().min(total - msg_written)]);
+        }
+        drain(&mut clean_pair.b, clean_pair.now, file);
+        msg_read += drain(&mut clean_pair.b, clean_pair.now, message);
+        let mut buffer = vec![0u8; config.max_packet_size];
+        while let Some(size) = clean_pair.a.poll_transmit(clean_pair.now, &mut buffer) {
+            if packet_has_ping(&buffer[..size]) {
+                clean_pings += 1;
+            }
+            let (times, count) = clean_pair.to_b.transmit(clean_pair.now, size);
+            for &at in &times[..count] {
+                clean_pair.order += 1;
+                clean_pair.packets.push(Reverse((at, clean_pair.order, true, buffer[..size].to_vec())));
+            }
+        }
+        clean_pair.advance();
+    }
+    assert_eq!(msg_read, total);
+    assert_eq!(clean_pings, 0, "没有被额度挡住时不该发探测，实发 {clean_pings} 次");
+
+    let blocked_config = Config { recv_window: 32, send_window: 64, ..wide_config() };
+    let mut blocked_pair = Pair::new(&blocked_config, clean.clone(), clean.clone(), 3);
+    let file = blocked_pair.a.open_stream(Priority::Background).unwrap();
+    let stalled = blocked_pair.a.open_stream(Priority::Normal).unwrap();
+    let mut stalled_written = 0usize;
+    let mut blocked_pings = 0usize;
+    let mut buffer = vec![0u8; blocked_config.max_packet_size];
+    while blocked_pair.now < 2_500_000 {
+        while blocked_pair.a.send_stream(blocked_pair.now, file, &chunk) == chunk.len() {}
+        if stalled_written < 512 << 10 {
+            stalled_written += blocked_pair.a.send_stream(blocked_pair.now, stalled, &chunk);
+        }
+        drain(&mut blocked_pair.b, blocked_pair.now, file);
+        while let Some(size) = blocked_pair.a.poll_transmit(blocked_pair.now, &mut buffer) {
+            if packet_has_ping(&buffer[..size]) {
+                blocked_pings += 1;
+            }
+            let (times, count) = blocked_pair.to_b.transmit(blocked_pair.now, size);
+            for &at in &times[..count] {
+                blocked_pair.order += 1;
+                blocked_pair.packets.push(Reverse((at, blocked_pair.order, true, buffer[..size].to_vec())));
+            }
+        }
+        blocked_pair.advance();
+    }
+    assert!(blocked_pings >= 2 && blocked_pings <= 8, "持续被挡住时探测应按退避间隔发送，实发 {blocked_pings} 次");
 }
 
 #[test]

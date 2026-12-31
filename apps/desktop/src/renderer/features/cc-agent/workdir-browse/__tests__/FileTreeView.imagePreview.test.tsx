@@ -50,6 +50,7 @@ describe('FileTreeView image preview action', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
         onPreviewImage={onPreviewImage}
       />,
     );
@@ -84,6 +85,7 @@ describe('FileTreeView image preview action', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={onSelectFile}
+        onRetry={vi.fn()}
         onPreviewImage={onPreviewImage}
       />,
     );
@@ -107,6 +109,7 @@ describe('FileTreeView image preview action', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={onSelectFile}
+        onRetry={vi.fn()}
         onPreviewImage={vi.fn()}
       />,
     );
@@ -125,6 +128,7 @@ describe('FileTreeView image preview action', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={onSelectFile}
+        onRetry={vi.fn()}
         onPreviewImage={vi.fn()}
       />,
     );

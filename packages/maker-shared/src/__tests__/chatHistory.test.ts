@@ -375,6 +375,36 @@ describe('durable chat history', () => {
     expect(f.api).not.toHaveBeenCalled();
   });
 
+  it('keeps a newest-first forward page in cursor order and retains a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['204', '203', '201'].map(id => f.message(id)));
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '203', '204']);
+    f.api.mockClear();
+    for (const [i, id] of ['205', '202'].entries()) {
+      await cache.receive('room', { cursor: String(11 + i), changes: [
+        { type: 'message.created', data: { message: f.message(id) } },
+      ] }, String(10 + i));
+    }
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
+  it('orders a persisted newest-first forward page before applying a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['204', '203', '201'].map(id => f.message(id)));
+    await cache.page('room', query);
+    f.disk.get('room')!.pages[query.toString()] = ['204', '203', '201'];
+    const reopened = f.open();
+    await reopened.receive('room', { cursor: '11', changes: [{ type: 'message.created', data: { message: f.message('202') } }] }, '10');
+    expect((await reopened.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+  });
+
   it('inserts late replies only into matching bounded windows', async () => {
     const f = fixture();
     const cache = f.open();
@@ -785,6 +815,114 @@ describe('durable chat history', () => {
     expect(cold.root.id).toBe(coldRoot.id);
     expect(cold.page.map(m => m.id)).toEqual([coldReply.id]);
     expect(f.store.write).toHaveBeenCalledTimes(1);
+
+    const agedRoot = { ...f.message('3'), replyCount: 1 };
+    const agedReply = { ...f.message('7'), threadRootId: agedRoot.id };
+    f.api.mockResolvedValueOnce(agedRoot);
+    await cache.message('room', agedRoot.id);
+    await cache.receive('room', { cursor: '7', changes: [{ type: 'message.created', data: { message: agedReply } }] }, '6');
+    let releaseAggregate!: () => void;
+    let releaseAgedPage!: () => void;
+    const aggregateGate = new Promise<void>(resolve => { releaseAggregate = resolve; });
+    const agedPageGate = new Promise<void>(resolve => { releaseAgedPage = resolve; });
+    started.length = 0;
+    (f.store.write as ReturnType<typeof vi.fn>).mockClear();
+    f.api.mockImplementation(async route => {
+      started.push(route);
+      if (route.includes('limit=1&before=4')) { await aggregateGate; return [{ ...agedRoot, replyCount: 2 }]; }
+      if (route.includes(`threadRootId=${agedRoot.id}&limit=50`)) { await agedPageGate; return [agedReply]; }
+      throw new Error(`Unexpected route: ${route}`);
+    });
+    const pendingAged = cache.thread('room', agedRoot.id, new URLSearchParams(`threadRootId=${agedRoot.id}&limit=50`));
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    expect(started.sort()).toEqual([
+      '/conversations/room/messages?limit=1&before=4',
+      `/conversations/room/messages?threadRootId=${agedRoot.id}&limit=50`,
+    ]);
+    releaseAggregate();
+    releaseAgedPage();
+    const aged = await pendingAged;
+    expect(aged.root.replyCount).toBe(2);
+    expect(aged.page.map(m => m.id)).toEqual([agedReply.id]);
+    expect(f.store.write).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes open thread root replyCount and reactions via list query instead of single-message lookup', async () => {
+    const f = fixture();
+    const cache = createChatHistory({ api: f.api as <T>(route: string) => Promise<T>, store: f.store, current: () => true, newGeneration: () => 'gen', coalesceWrites: true });
+    const initialRoot = f.message('10');
+    const reply = { ...f.message('11'), threadRootId: initialRoot.id };
+    const updatedReactions = [{ emoji: '🔥', count: 1, me: true }];
+    let currentReplyCount = 0;
+    const routes: string[] = [];
+    f.api.mockImplementation(async route => {
+      routes.push(route);
+      if (route.endsWith('/snapshot')) return { room: { id: 'room', kind: 'group' }, messages: [], cursor: '9' };
+      if (route.endsWith('/messages?limit=100')) return [{ ...initialRoot, replyCount: currentReplyCount, reactions: [] }];
+      if (route.includes('limit=1&before=11')) return [{ ...initialRoot, replyCount: currentReplyCount, reactions: [] }];
+      if (route.includes(`threadRootId=${initialRoot.id}&limit=50`)) return currentReplyCount > 0 ? [reply] : [];
+      if (route.endsWith(`/messages/${initialRoot.id}`)) return { ...initialRoot };
+      throw new Error(`Unexpected route: ${route}`);
+    });
+    await cache.snapshot('room');
+    await cache.receive('room', { cursor: '10', changes: [{ type: 'message.created', data: { message: initialRoot } }] }, '9');
+    await cache.page('room', new URLSearchParams('limit=100'));
+    await cache.thread('room', initialRoot.id, new URLSearchParams(`threadRootId=${initialRoot.id}&limit=50`));
+
+    currentReplyCount = 1;
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'message.created', data: { message: reply } }] }, '10');
+    routes.length = 0;
+    const afterReply = await cache.thread('room', initialRoot.id, new URLSearchParams(`threadRootId=${initialRoot.id}&limit=50`));
+    expect(afterReply.root.replyCount).toBe(1);
+    expect(afterReply.page.map(m => m.id)).toEqual([reply.id]);
+    expect(routes).toEqual(['/conversations/room/messages?limit=1&before=11']);
+    const mainPageAfterReply = await cache.page('room', new URLSearchParams('limit=100'));
+    expect(mainPageAfterReply.find(m => m.id === initialRoot.id)?.replyCount).toBe(1);
+    expect(cache.committedSnapshot('room')?.messages.find(m => m.id === initialRoot.id)?.replyCount).toBe(1);
+
+    const olderRoot = { ...f.message('2'), replyCount: 1 };
+    const olderReply = { ...f.message('3'), threadRootId: olderRoot.id };
+    let olderReactions: Array<{ emoji: string; count: number; me: boolean }> = [];
+    f.api.mockImplementation(async route => {
+      routes.push(route);
+      if (route.endsWith('/messages?limit=100&before=10')) return [{ ...olderRoot, reactions: olderReactions }];
+      if (route.includes('limit=1&before=3')) return [{ ...olderRoot, reactions: olderReactions }];
+      if (route.includes(`threadRootId=${olderRoot.id}&limit=50`)) return [olderReply];
+      if (route.endsWith(`/messages/${olderRoot.id}`)) return { ...olderRoot };
+      throw new Error(`Unexpected route: ${route}`);
+    });
+    await cache.page('room', new URLSearchParams('limit=100&before=10'));
+    await cache.thread('room', olderRoot.id, new URLSearchParams(`threadRootId=${olderRoot.id}&limit=50`));
+
+    olderReactions = updatedReactions;
+    await cache.receive('room', { cursor: '12', changes: [{ type: 'reaction.changed', data: { message: olderRoot } }] }, '11');
+    routes.length = 0;
+    const afterReaction = await cache.thread('room', olderRoot.id, new URLSearchParams(`threadRootId=${olderRoot.id}&limit=50`));
+    expect(afterReaction.root.reactions).toEqual(updatedReactions);
+    expect(routes).toEqual(['/conversations/room/messages?limit=1&before=3']);
+    const olderPageAfterReaction = await cache.page('room', new URLSearchParams('limit=100&before=10'));
+    expect(olderPageAfterReaction.find(m => m.id === olderRoot.id)?.reactions).toEqual(updatedReactions);
+
+    const freshSnapshotMessage = f.message('13');
+    await cache.receive('room', { cursor: '13', changes: [{ type: 'reaction.changed', data: { message: olderRoot } }] }, '12');
+    routes.length = 0;
+    f.api.mockImplementation(async route => {
+      routes.push(route);
+      if (route.includes('limit=1&before=3')) return [f.message('1')];
+      if (route.endsWith('/snapshot')) return { room: { id: 'room', kind: 'group' }, messages: [freshSnapshotMessage], cursor: '13' };
+      if (route.endsWith(`/messages/${olderRoot.id}`)) return { ...olderRoot };
+      if (route.includes(`threadRootId=${olderRoot.id}&limit=50`)) return [olderReply];
+      throw new Error(`Unexpected route: ${route}`);
+    });
+    const recovered = await cache.thread('room', olderRoot.id, new URLSearchParams(`threadRootId=${olderRoot.id}&limit=50`));
+    expect(recovered.root.id).toBe(olderRoot.id);
+    expect(recovered.page.map(m => m.id)).toEqual([olderReply.id]);
+    expect(routes).toEqual([
+      '/conversations/room/messages?limit=1&before=3',
+      '/conversations/room/snapshot',
+      `/conversations/room/messages/${olderRoot.id}`,
+      `/conversations/room/messages?threadRootId=${olderRoot.id}&limit=50`,
+    ]);
   });
 
   it('retains cached topic pages when an existing peer leaves or changes role while reader membership stays unchanged', async () => {
@@ -895,5 +1033,213 @@ describe('durable chat history', () => {
     expect(deltas[0]?.fullReplace).toBe(false);
     expect(deltas[0]?.upsertedIds).toEqual([]);
     expect(deltas[0]?.removedIds.sort()).toEqual(['old-1', 'old-2', 'old-3']);
+  });
+
+  it('releaseIdle evicts idle rooms while keeping retained and in-flight rooms and reloads evicted rooms from disk', async () => {
+    const f = fixture();
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-idle',
+      coalesceWrites: true,
+      maxIdleMessages: 4000,
+    });
+    f.api.mockResolvedValueOnce({ room: { id: 'room-active', kind: 'group' }, messages: [f.message('1')], reads: [], cursor: '1' });
+    f.api.mockResolvedValueOnce({ room: { id: 'room-idle', kind: 'group' }, messages: [f.message('2')], reads: [], cursor: '2' });
+    f.api.mockResolvedValueOnce({ room: { id: 'room-busy', kind: 'group' }, messages: [f.message('3')], reads: [], cursor: '3' });
+    await cache.snapshot('room-active');
+    await cache.snapshot('room-idle');
+    await cache.snapshot('room-busy');
+    expect(cache.cachedRooms().sort()).toEqual(['room-active', 'room-busy', 'room-idle']);
+
+    let releasePending!: (value: unknown) => void;
+    let markApiEntered!: () => void;
+    const apiEntered = new Promise<void>(resolve => { markApiEntered = resolve; });
+    f.api.mockImplementationOnce(() => new Promise(resolve => {
+      releasePending = resolve;
+      markApiEntered();
+    }));
+    const inFlight = cache.page('room-busy', new URLSearchParams('limit=20&before=3'));
+    await apiEntered;
+
+    expect(cache.releaseIdle(new Set(['room-active']))).toBe(1);
+    expect(cache.cachedRooms().sort()).toEqual(['room-active', 'room-busy']);
+    expect(cache.committedSnapshot('room-idle')).toBeUndefined();
+
+    releasePending([f.message('1')]);
+    await inFlight;
+    expect(cache.cachedRooms().sort()).toEqual(['room-active', 'room-busy']);
+
+    f.setBatch({ cursor: '2', changes: [] });
+    const restored = await cache.snapshot('room-idle');
+    expect(restored.messages.map(message => message.id)).toEqual(['2']);
+  });
+
+  it('hydrates top-level snapshot reactions onto snapshot-covered thread replies and clears removed reactions on refresh', async () => {
+    const f = fixture();
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-reactions',
+      coalesceWrites: true,
+    });
+    const root = { ...f.message('8'), threadRootId: null };
+    const reply = { ...f.message('9'), threadRootId: root.id };
+    let snapshotReactions = [{ message_id: reply.id, emoji: '👍', count: 2, me: false }];
+    let snapshotCursor = '10';
+    f.api.mockImplementation(async route => {
+      if (route.endsWith('/snapshot')) {
+        return {
+          room: { id: 'room', kind: 'group' },
+          messages: [reply, root],
+          reactions: snapshotReactions,
+          cursor: snapshotCursor,
+        };
+      }
+      if (route === '/conversations/room/messages?limit=100') {
+        return [{ ...root, replyCount: 1, reactions: [] }];
+      }
+      if (route.startsWith('/changes?')) {
+        return { cursor: snapshotCursor, changes: [] };
+      }
+      throw new Error(`Unexpected route: ${route}`);
+    });
+
+    await cache.snapshot('room');
+    await cache.page('room', new URLSearchParams('limit=100'));
+    f.api.mockClear();
+
+    const mobileReplies = await cache.page('room', new URLSearchParams(`limit=100&threadRootId=${root.id}`));
+    expect(mobileReplies).toEqual([{ ...reply, reactions: [{ emoji: '👍', count: 2, me: false }] }]);
+    expect(f.api).not.toHaveBeenCalled();
+
+    const desktopThread = await cache.thread('room', root.id, new URLSearchParams(`threadRootId=${root.id}&limit=50`));
+    expect(desktopThread.page).toEqual([{ ...reply, reactions: [{ emoji: '👍', count: 2, me: false }] }]);
+    expect(f.api).not.toHaveBeenCalled();
+
+    const cached = cache.cachedThread('room', root.id, new URLSearchParams(`threadRootId=${root.id}&limit=50`));
+    expect(cached?.page).toEqual([{ ...reply, reactions: [{ emoji: '👍', count: 2, me: false }] }]);
+
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'reaction.changed', entityId: reply.id, data: { message: reply } }] }, '10');
+    snapshotCursor = '11';
+    snapshotReactions = [];
+    const refreshed = await cache.snapshot('room');
+    expect(refreshed.messages.find(message => message.id === reply.id)?.reactions).toEqual([]);
+  });
+
+  it('hydrates top-level snapshot reactions on membership refresh and persisted restore without overwriting existing reactions', async () => {
+    const f = fixture();
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-join',
+      readerId: 'self',
+      coalesceWrites: true,
+    });
+    const root = { ...f.message('8'), threadRootId: null };
+    const reply = { ...f.message('9'), threadRootId: root.id };
+    const members = [{ id: 'self', state: 'joined' }, { id: 'other', state: 'joined' }];
+    let snapshotCalls = 0;
+    f.api.mockImplementation(async route => {
+      if (route.endsWith('/snapshot')) {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return { room: { id: 'room', kind: 'group' }, members, messages: [reply, root], reactions: [], cursor: '10' };
+        }
+        return {
+          room: { id: 'room', kind: 'group' },
+          members: [...members, { id: 'newcomer', state: 'joined' }],
+          messages: [reply, root],
+          reactions: [{ message_id: reply.id, emoji: '🎉', count: 1, me: false }],
+          cursor: '11',
+        };
+      }
+      if (route.startsWith('/changes?')) return { cursor: '11', changes: [] };
+      throw new Error(`Unexpected route: ${route}`);
+    });
+
+    await cache.snapshot('room');
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'membership.changed', entityId: 'newcomer' }] }, '10');
+    expect(cache.committedSnapshot('room')?.messages.find(message => message.id === reply.id)?.reactions)
+      .toEqual([{ emoji: '🎉', count: 1, me: false }]);
+
+    const secondReply = { ...f.message('10'), threadRootId: root.id };
+    const legacyState = structuredClone(f.disk.get('room')!);
+    legacyState.snapshot.messages = [secondReply, reply, root];
+    legacyState.snapshot.reactions = [
+      { message_id: reply.id, emoji: '👀', count: 1, me: false },
+      { message_id: secondReply.id, emoji: '👍', count: 1, me: false },
+    ];
+    delete legacyState.messages[reply.id]!.reactions;
+    legacyState.messages[secondReply.id] = { ...secondReply, reactions: [{ emoji: '🔥', count: 3, me: true }] };
+    f.disk.set('room', legacyState);
+
+    const restarted = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-restore',
+      readerId: 'self',
+      coalesceWrites: true,
+    });
+    const restored = await restarted.snapshot('room');
+    expect(restored.messages.find(message => message.id === reply.id)?.reactions)
+      .toEqual([{ emoji: '👀', count: 1, me: false }]);
+    expect(restored.messages.find(message => message.id === secondReply.id)?.reactions)
+      .toEqual([{ emoji: '🔥', count: 3, me: true }]);
+  });
+
+  it('skips catch-up /changes when metadataDirty and knownHead is not ahead of cached cursor, hydrates reactions, and falls back if snapshot advanced', async () => {
+    const f = fixture();
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-known-head',
+      coalesceWrites: true,
+    });
+    await cache.snapshot('room');
+    f.api.mockClear();
+
+    cache.invalidate('room', true);
+    f.api.mockResolvedValueOnce({
+      room: { id: 'room', kind: 'group', name: 'Renamed' },
+      messages: [f.message('10')],
+      reactions: [{ message_id: '10', emoji: '👍', count: 1, me: true }],
+      reads: [{ thread_key: 'main', read_seq: '10' }],
+      cursor: '10',
+    });
+    const refreshed = await cache.snapshot('room', '10');
+    expect(refreshed.room).toMatchObject({ id: 'room', name: 'Renamed' });
+    expect(refreshed.messages[0]?.reactions).toEqual([{ emoji: '👍', count: 1, me: true }]);
+    expect(f.api.mock.calls.map(([route]) => route)).toEqual(['/conversations/room/snapshot']);
+
+    f.api.mockClear();
+    cache.invalidate('room', true);
+    f.api.mockImplementation(async (route: string) => {
+      if (route === '/conversations/room/snapshot') {
+        return {
+          room: { id: 'room', kind: 'group', name: 'Advanced' },
+          messages: [f.message('11'), f.message('10')],
+          reads: [{ thread_key: 'main', read_seq: '10' }],
+          cursor: '11',
+        };
+      }
+      if (route.startsWith('/changes?')) {
+        return {
+          cursor: '11',
+          head: '11',
+          changes: [{ cursor: '11', type: 'message.created', data: { message: f.message('11') } }],
+          hasMore: false,
+        };
+      }
+      throw new Error(`unexpected ${route}`);
+    });
+    const caughtUp = await cache.snapshot('room', '10');
+    expect(caughtUp.cursor).toBe('11');
+    expect(f.api.mock.calls.some(([route]) => String(route).startsWith('/changes?scope=conversation:room'))).toBe(true);
   });
 });

@@ -25,7 +25,11 @@ const h = vi.hoisted(() => ({ root: '', query: vi.fn() }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: h.query, forkSession: vi.fn() }));
 vi.mock('../../maker-ipc/register', () => ({ wireSessionToIpc: vi.fn() }));
 vi.mock('../../authManager', () => ({ getCurrentDataOwnerId: () => 'fixture' }));
-vi.mock('../../appSessionState', () => ({ ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, ...parts) }));
+vi.mock('../../appSessionState', () => ({
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, ...parts),
+  getDataOwnerLifetime: () => 1,
+  isAppSessionBoundaryPending: () => false,
+}));
 vi.mock('../../maker-host/memory-settings-store', () => ({ readMemorySettings: () => ({ maker: false }) }));
 vi.mock('../../localDb/chatHistorySearch', () => ({ searchChatHistoryHybrid: async () => ({ hits: [] }) }));
 vi.mock('../apply', () => ({ applyProposal: vi.fn(), resolveInstalledSkillDir: (name: string) => path.join(h.root, 'installed', name) }));

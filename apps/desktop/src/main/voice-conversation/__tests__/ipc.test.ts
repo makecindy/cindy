@@ -191,7 +191,7 @@ const startInput = () => ({
 });
 const start = () => call('start', startInput());
 
-it('only reports a valid local realtime-only binding as incompatible with speech at startup', async () => {
+it('only reports a valid realtime-only binding as incompatible with speech at startup', async () => {
   const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
   const binding = {
     role: 'canonical', source: 'bot', hiddenAt: null, archivedAt: null, botStatus: 'active',
@@ -202,19 +202,41 @@ it('only reports a valid local realtime-only binding as incompatible with speech
     [{ ...binding, remoteHostId: 'other' }, 'PRECONDITION_FAILED'],
     [{ ...binding, providerId: ' ' }, 'PRECONDITION_FAILED'],
     [{ ...binding, role: 'task' }, 'PRECONDITION_FAILED'],
-    [{ ...binding, agentDeviceId: 'other' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, agentDeviceId: 'other' }, 'VOICE_MODEL_UNAVAILABLE'],
+    [{ ...binding, agentDeviceId: 'share:other' }, 'PRECONDITION_FAILED'],
     [{ ...binding, agentKind: 'codex', model: '' }, 'PRECONDITION_FAILED'],
     [null, 'PRECONDITION_FAILED'],
   ] as const) {
     vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
     h.queryOne.mockResolvedValueOnce(row);
     await expect(start()).rejects.toThrow(`[${code}]`);
+    if (code === 'VOICE_MODEL_UNAVAILABLE') {
+      expect(h.warn).toHaveBeenLastCalledWith('IPC operation failed', {
+        operation: 'start', reason: 'call_model_unavailable',
+      });
+    }
     expect(hasVoiceConversationLease()).toBe(false);
   }
   vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
   h.queryOne.mockRejectedValueOnce(new Error('call_model_unavailable'));
   await expect(start()).rejects.toThrow('[PRECONDITION_FAILED]');
   await expect(start()).resolves.toMatchObject({ callId: 'call' });
+});
+
+it('reports a speech turn refused by a realtime-only companion with the model-unavailable code', async () => {
+  const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
+  const submit = vi.fn(async () => {
+    throw new actual.CompanionSpeechUnsupportedError();
+  });
+  vi.mocked(CompanionCallDialogue).mockImplementationOnce(() => ({
+    async start() {},
+    async end() {},
+    submit,
+  }) as never);
+  await expect(start()).resolves.toMatchObject({ callId: 'call' });
+  await expect(call('submit-turn', 'call', 'u1', '你好', false)).rejects.toThrow('[VOICE_MODEL_UNAVAILABLE]');
+  expect(submit).toHaveBeenCalledWith('u1', '你好', false, true);
+  expect(hasVoiceConversationLease()).toBe(true);
 });
 
 it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {

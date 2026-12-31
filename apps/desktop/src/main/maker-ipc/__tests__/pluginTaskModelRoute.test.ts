@@ -263,6 +263,13 @@ describe('applyPluginTaskModelRoute', () => {
 });
 
 describe('resolvePluginTaskReadRoute', () => {
+  it('keeps the plugin route contract after the user speeds up its engine task', () => {
+    const row = { agentKind: 'acp', providerId: 'acp-plugin:example:engine', model: 'm', effort: 'high', fastMode: true, agentDeviceId: null } as const;
+    expect(resolvePluginTaskReadRoute({ row, runtime: null, pendingSwitch: undefined }).resolvedConfig.fastMode).toBe(false);
+    expect(resolvePluginTaskReadRoute({ row, runtime: { effective: row as never, pendingMutation: null }, pendingSwitch: undefined })
+      .resolvedConfig.fastMode).toBe(false);
+  });
+
   it('accepts the first plugin message after a user switches from shared Claude to local Codex', () => {
     const previous = {
       providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'high',
@@ -546,7 +553,7 @@ describe('resolveSharedImProjectPluginRoute', () => {
           agentDeviceId,
         },
       });
-      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId);
+      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId, { forAdmission: true });
     },
   );
 

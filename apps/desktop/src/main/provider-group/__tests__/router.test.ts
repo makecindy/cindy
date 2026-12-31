@@ -79,6 +79,22 @@ describe('subscription pools within a group', () => {
     expect(await router.pick({ ...request, reservePercent: 10 })).toMatchObject({ kind: 'member', member: { key: remote.key } });
   });
 
+  it('applies localReservePercent only to the local member without filtering remote members', async () => {
+    const router = harness({}, {}, [], { ...config, strategy: 'order' }, {
+      readPoolScheduling: async m => ({
+        ...summary(1, 0),
+        minWindowLeft: m.kind === 'local' ? 5 : 8,
+      }),
+    });
+    const request = { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } as const;
+    expect(await router.pick({ ...request, localReservePercent: 10 })).toMatchObject({
+      kind: 'member', member: { key: remote.key },
+    });
+    expect(await router.pick({ ...request, reservePercent: 10, localReservePercent: 5 })).toMatchObject({
+      kind: 'unavailable',
+    });
+  });
+
   it('picks by the remaining quota of each computer\'s next account, and treats an old summary as unknown', async () => {
     const withHeadroom = (headroom: number | undefined) => ({ ...summary(1, 0), ...(headroom === undefined ? {} : { headroom }) });
     const pick = (local: number | undefined, other: number | undefined) => harness({}, {}, [], { ...config, strategy: 'headroom' }, {
@@ -581,6 +597,30 @@ describe('provider group picks for this computer’s own tasks', () => {
     bindings.s1 = { providerId: 'anthropic', memberKey: first.member.key, at: 1 };
     running.push('s1');
     expect(router.running('anthropic', first.member.key)).toBe(1);
+  });
+});
+
+describe('a shared computer missing from an unconfirmed received list', () => {
+  it('is shown offline under its saved name and never picked', async () => {
+    const saved = { ...SHARE_A, label: 'Kai PC' };
+    const config: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: [saved, LOCAL] };
+    const readDeviceProviders = vi.fn(async () => [view('anthropic')]);
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [view('anthropic')], localDeviceName: () => 'local', listDevices: async () => [],
+      readDeviceProviders, listReceivedShares: () => [], receivedShareRemoved: () => false,
+      isMobilePlatform: () => false, now: () => 1_000,
+    });
+    const router = createProviderGroupRouter({
+      directory, readGroup: () => config, listBindings: () => ({}), isTurnRunning: () => false, now: () => 1_000,
+    });
+    const shown = await router.view('anthropic', { model: MODEL, agentKind: 'claude-code' });
+    expect(shown.members.find((entry) => entry.key === saved.key)).toMatchObject({ label: 'Kai PC', state: 'offline' });
+    const pick = await router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: MODEL, fresh: true });
+    expect(pick).toMatchObject({ kind: 'member', member: { key: LOCAL.key } });
+    const onlyShare = await router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: MODEL, fresh: true,
+      exclude: new Set([LOCAL.key]) });
+    expect(onlyShare.kind).not.toBe('member');
+    expect(readDeviceProviders).not.toHaveBeenCalled();
   });
 });
 

@@ -1,3 +1,5 @@
+import { gzipSync } from 'node:zlib';
+import { compareRecovery, mobileRecoveryReport } from '../benchmarks/connection-lab/recovery.mjs';
 import { expect, it } from 'vitest';
 import { desktopReport } from '../benchmarks/connection-lab/desktop.mjs';
 import { compare, report, validateBaseline } from '../benchmarks/connection-lab/report.mjs';
@@ -227,4 +229,98 @@ it('does not report a page speedup when the startup readiness checks changed', (
     changePercent: null, excluded: 'different page readiness checks',
   });
   expect(comparison.find(x => x.metric === 'fileMbps').changePercent).toBe(0);
+});
+
+it('counts taps, not cached renders or stray completions, after a network return', () => {
+  const path = (at, type) => ({ at, args: ['network path notification', { type, connected: type !== 'NONE' }] });
+  const open = (at, openId, stage, elapsedMs = 0) => ({ at, args: ['session open', { openId, stage, elapsedMs, title: 'private' }] });
+  const rows = [
+    open(10, 5, 'latest', 1), path(11, 'NONE'), path(20, 'CELLULAR'), path(21, 'CELLULAR'),
+    open(22, 1, 'tap'), open(23, 1, 'visible', 1), open(5022, 1, 'left', 5000),
+    open(5100, 2, 'tap'), open(10100, 2, 'latest', 5000), open(10101, 2, 'latest', 5001),
+    path(50_000, 'CELLULAR'), open(60_021, 3, 'tap'), open(67_021, 3, 'latest', 7000),
+    path(70_010, 'NONE'), path(70_020, 'WIFI'), open(70_030, 1, 'tap'),
+  ];
+  const data = mobileRecoveryReport(gzipSync(rows.reverse().map(row => JSON.stringify(row)).join('\n')));
+  expect(data).toMatchObject({
+    returns: 2, unmatchedEnds: 2,
+    all: { taps: 4, visibleWithinBudget: 1, latest: 2, withinBudget: 1, withinBudgetPercent: 25, leftBeforeLatest: 1,
+      leftAfterBudget: 1, incomplete: 1, latestMedianMs: 6000, latestP95Ms: 7000 },
+    afterCellularReturn: { taps: 2, withinBudgetPercent: 50 },
+    firstAfterCellularReturn: { taps: 1, withinBudget: 0, leftBeforeLatest: 1 },
+    firstAfterWifiReturn: { taps: 1, incomplete: 1 },
+    afterWifiReturn: { taps: 1, latest: 0, latestP95Ms: null },
+  });
+  expect(JSON.stringify(data)).not.toContain('private');
+});
+
+it('separates connection, scheduling, response and display delays using matched latest events', () => {
+  const rows = [
+    { at: 1, args: ['network path notification', { type: 'NONE' }] },
+    { at: 2, args: ['network path notification', { type: 'WIFI', connected: true }] },
+  ];
+  const open = (at, openId, stage, elapsedMs, fields = {}) => {
+    rows.push({ at, args: ['session open', { openId, stage, elapsedMs, ...fields }] });
+  };
+  const times = { linkOpenAtMs: 0, linkReadyAtMs: 150, queuedAtMs: 40, dispatchAtMs: 160, responseAtMs: 450 };
+  open(3, 1, 'tap', 0);
+  open(503, 1, 'latest', 500, times);
+  open(504, 2, 'tap', 0);
+  open(1304, 2, 'left', 800, times);
+  open(1305, 3, 'tap', 0);
+  open(2305, 3, 'latest', 1000, { queuedAtMs: 200, dispatchAtMs: 180, responseAtMs: 760 });
+  open(2306, 4, 'tap', 0);
+  open(2406, 4, 'latest', 100, { linkOpenAtMs: -1, linkReadyAtMs: 5, dispatchAtMs: 25, responseAtMs: 150 });
+  const data = mobileRecoveryReport(gzipSync(rows.map(row => JSON.stringify(row)).join('\n')));
+  expect(data.all).toMatchObject({
+    taps: 4, latest: 3, leftBeforeLatest: 1,
+    stages: {
+      linkOpenToReady: { samples: 1, medianMs: 150, p95Ms: 150 },
+      queuedToDispatch: { samples: 1, medianMs: 120, p95Ms: 120 },
+      dispatchToResponse: { samples: 2, medianMs: 435, p95Ms: 580 },
+      responseToLatest: { samples: 2, medianMs: 145, p95Ms: 240 },
+    },
+  });
+  expect(data.firstAfterWifiReturn.stages.responseToLatest).toEqual({ samples: 1, medianMs: 50, p95Ms: 50 });
+  expect(data.firstAfterCellularReturn.stages.linkOpenToReady).toEqual({ samples: 0, medianMs: null, p95Ms: null });
+});
+
+it('rejects missing or unreadable mobile samples without exposing their contents', () => {
+  expect(() => mobileRecoveryReport(gzipSync('private'))).toThrow(/^expected a gzip mobile diagnostic export/);
+  expect(() => mobileRecoveryReport(gzipSync('{"at":1,"args":"private"}'))).toThrow(/^expected a gzip mobile diagnostic export/);
+  expect(() => mobileRecoveryReport(gzipSync('{"at":0,"args":[]}'))).toThrow('no session opening samples');
+});
+
+it('does not attribute taps across a second network change to the first recovered route', () => {
+  const rows = [[1, 'NONE'], [2, 'CELLULAR'], [3, 'WIFI']].map(([at, type]) =>
+    ({ at, args: ['network path notification', { type, connected: type !== 'NONE' }] }));
+  rows.push({ at: 4, args: ['session open', { openId: 2, stage: 'tap', elapsedMs: 0 }] });
+  const data = mobileRecoveryReport(gzipSync(rows.map(row => JSON.stringify(row)).join('\n')));
+  expect(data.all.taps).toBe(1);
+  expect(data.firstAfterCellularReturn.taps + data.firstAfterWifiReturn.taps).toBe(0);
+});
+
+it('requires independent returns and counts late, missing and abandoned first opens against the targets', () => {
+  function reportFor(taps, quick, ten, completed = taps) {
+    const rows = [];
+    for (let i = 0; i < taps; i++) {
+      const at = i * 100_000;
+      const elapsedMs = i < quick ? 5000 : i < ten ? 10_000 : 10_001;
+      rows.push({ at, args: ['network path notification', { type: 'NONE' }] },
+        { at: at + 1, args: ['network path notification', { type: 'CELLULAR', connected: true }] },
+        { at: at + 2, args: ['session open', { stage: 'tap', openId: i, elapsedMs: 0 }] },
+        { at: at + 2 + elapsedMs, args: ['session open', { stage: i < completed ? 'latest' : 'left', openId: i, elapsedMs }] });
+    }
+    return mobileRecoveryReport(gzipSync(rows.map(row => JSON.stringify(row)).join('\n')));
+  }
+  const old = reportFor(30, 18, 24);
+  const compare = next => compareRecovery(old, next, 'cellular').outcome;
+  expect(compare(reportFor(29, 29, 29))).toBe('insufficient-samples');
+  expect(compare(reportFor(30, 27, 29))).toBe('improved');
+  expect(compare(reportFor(30, 27, 28))).toBe('below-target');
+  expect(compare(reportFor(30, 27, 29, 29))).toBe('regressed');
+  expect(compareRecovery(old, old, 'wifi').outcome).toBe('insufficient-samples');
+  const identical = reportFor(30, 30, 30);
+  expect(compareRecovery(identical, identical, 'cellular').outcome).toBe('no-five-second-gain');
+  expect(() => compare({ ...old, returns: 12 })).toThrow('invalid recovery comparison report');
 });

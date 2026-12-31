@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { withDesktopSubscriptionWriter } from '../../../desktop/src/main/subscription-accounts/quotaWriterCore.js';
 import type { ProviderGroupConfig } from '../../../desktop/src/shared/providerGroup.js';
 import { createHostGroupStorage, type HostGroupWriterPolicy } from './provider-group-storage.js';
 
@@ -132,4 +133,68 @@ test('a Desktop process holding the writer keeps Host out until it releases', { 
   const written = await groups.writeProviderGroup('openai', local);
   assert.deepEqual(written?.members.map(member => member.kind), ['local']);
   assert.deepEqual(events, ['policy openai']);
+});
+
+test('the Host writer handle stays the same for one policy and refuses once that policy is replaced or revoked', () => {
+  const first = policy();
+  let active: HostGroupWriterPolicy | null = first;
+  const { writer } = createHostGroupStorage(() => active);
+  const handle = writer();
+  assert.ok(handle);
+  assert.equal(writer(), handle);
+  handle.assertCurrent();
+  handle.assertDeliveryCurrent();
+  first.revoke();
+  assert.throws(() => handle.assertCurrent(), /Host writer revoked/);
+  active = policy();
+  assert.notEqual(writer(), handle);
+  assert.throws(() => handle.assertDeliveryCurrent(), /UNSUPPORTED_CAPABILITY/);
+  active = null;
+  assert.equal(writer(), null);
+});
+
+test('subscription writes inside the Host writer reuse it and the next one is refused once it is revoked', async () => {
+  const none = createHostGroupStorage(() => null);
+  await assert.rejects(none.withWriter(async () => 'no'), /UNSUPPORTED_CAPABILITY/);
+  const active = policy();
+  const { withWriter } = createHostGroupStorage(() => active);
+  assert.equal(await withWriter(() => withDesktopSubscriptionWriter(async () => {
+    assert.equal(existsSync(lock()), true);
+    return 'reused';
+  })), 'reused');
+  let late = false;
+  await assert.rejects(withWriter(async () => {
+    await withDesktopSubscriptionWriter(async () => { active.revoke(); });
+    return withDesktopSubscriptionWriter(async () => { late = true; });
+  }), /Host writer revoked/);
+  assert.equal(late, false);
+  assert.equal(existsSync(lock()), false);
+});
+
+test('work started inside a finished Host writer section takes the writer again instead of nesting into the released one', async () => {
+  const events: string[] = [];
+  const active = policy(events);
+  const { groups, withWriter } = createHostGroupStorage(() => active);
+  let later!: Promise<unknown>;
+  await withWriter(async () => {
+    later = new Promise(resolve => setTimeout(resolve, 0)).then(async () => {
+      const saved = await groups.writeProviderGroup('openai', local);
+      const again = await withWriter(async () => { assert.equal(existsSync(lock()), true); return 'again'; });
+      return [saved?.members.length, again];
+    });
+  });
+  assert.equal(existsSync(lock()), false);
+  assert.deepEqual(await later, [1, 'again']);
+  assert.equal(existsSync(lock()), false);
+  assert.deepEqual(events, ['policy openai']);
+  await groups.writeProviderGroup('openai', null);
+});
+
+test('only the Host group storage may enter the Host subscription writer scope', () => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const users = ['host/src', 'desktop/src'].flatMap(dir => readdirSync(path.join(root, dir), { recursive: true }).map(String)
+    .filter(file => /\.(m?[jt]sx?)$/.test(file) && !/\.test\./.test(file) && !file.includes('__tests__'))
+    .filter(file => readFileSync(path.join(root, dir, file), 'utf8').includes('runInHostSubscriptionWriter'))
+    .map(file => path.join(dir, file)));
+  assert.deepEqual(users.sort(), [path.join('desktop/src', 'main/subscription-accounts/quotaWriterCore.ts'), path.join('host/src', 'assembly/provider-group-storage.ts')].sort());
 });

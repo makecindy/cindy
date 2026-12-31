@@ -143,6 +143,32 @@ test('a hold before the paid request blocks it until release, and a hold during 
   report(t, f, 'hold-release');
 });
 
+test('an owner write drain during the paid request drops the portrait unbilled, and a draft after the drain is drawn and billed once', async t => {
+  const f = await fixture(t);
+  const win = f.openWindow();
+  const draft = await win.draft();
+  const held = f.holdGateway();
+  const pending = win.avatar(draft.token);
+  await f.gw.received.opened;
+  f.drainOwnerWrites();
+  held.open();
+  await assert.rejects(pending);
+  f.endOwnerWriteDrain();
+  assert.equal(f.gw.posts, 1);
+  assert.equal(f.a.charges(), 0, 'the portrait that came back during the drain is not billed or stored');
+  const before = avatarReplies(f);
+  await win.avatar(draft.token).catch(() => null);
+  assert.equal(f.gw.posts, 1, 'the retry after the drain reuses the in-doubt invocation and never posts again');
+  assert.equal(avatarReplies(f), before, 'the in-doubt portrait is not handed out after the drain');
+
+  const next = await win.draft();
+  const ok = await win.avatar(next.token);
+  assert.ok(ok.avatarImageBase64.length > 0);
+  assert.equal(f.gw.posts, 2);
+  assert.equal(f.a.charges(), 1, 'billing after the drain is recorded once');
+  report(t, f, 'drain-release');
+});
+
 test('switching account or database mid-request delivers nothing, writes nothing to the new owner, and the old draft stays unusable there', async t => {
   const f = await fixture(t);
   const win = f.openWindow();

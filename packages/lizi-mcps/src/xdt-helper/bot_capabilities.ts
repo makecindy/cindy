@@ -69,7 +69,6 @@ export interface BotCapabilityCallbacks {
       efforts: string[];
       supportsFastMode?: boolean;
       supportsUltrafastMode?: boolean;
-      teammateOnly?: true;
       engine?: string;
       displayName?: string;
     }[];
@@ -343,7 +342,7 @@ export function registerAppDefaultModelTools(
     inputShape: {
       id: z.string().min(1).max(2048),
       effort: z.string().max(64).optional().describe('仅具体型号可指定。选择自定义路由时省略，沿用路由及来源的推理强度。'),
-      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎不支持 Fast）；省略保留该型号偏好。'),
+      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎按该型号声明的速度档位）；省略保留该型号偏好。'),
     },
     handler: async (input) => {
       const context = deps.getSessionContext();

@@ -1,3 +1,8 @@
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getOwnedShareHost } from '@/features/device-link/ownedSharedTasks';
+import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { stripStrictGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import type { Message } from '@/lib/ccAgent.types';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { parseUserContent } from '@/lib/imageRef';
@@ -31,7 +36,10 @@ export function sessionMessageDisplayText(
   }
 
   if (message.role === 'assistant') {
-    const direct = trimmedText(message.content, format);
+    const direct = trimmedText(
+      typeof message.content === 'string' ? stripStrictGoalVerdictBlock(message.content) : message.content,
+      format,
+    );
     if (direct) return direct;
 
     if (Array.isArray(message.content)) {
@@ -44,18 +52,30 @@ export function sessionMessageDisplayText(
             : [];
         })
         .join('');
-      return trimmedText(text, format);
+      return trimmedText(stripStrictGoalVerdictBlock(text), format);
     }
   }
 
   return null;
 }
 
+function readsFromLinkedDevice(sessionId: string, deviceId: string): boolean {
+  const source = getSessionDeviceId(sessionId);
+  const host = getOwnedShareHost(deviceId, sessionId) ?? deviceId;
+  return deviceId === 'local' || host === getCurrentAuthDeviceId()
+    ? source === undefined
+    : source === host;
+}
+
 export async function resolveSessionMessageText(
   sessionId: string,
   clientId: string,
+  deviceId?: string | null,
 ): Promise<string | null> {
+  const owner = getDataOwnerGeneration();
+  if (deviceId && !readsFromLinkedDevice(sessionId, deviceId)) return null;
   const rows = await aroundMessagesByClientIdFor(sessionId, clientId, { radius: 0 });
+  if (deviceId && (!isDataOwnerGenerationCurrent(owner) || !readsFromLinkedDevice(sessionId, deviceId))) return null;
   const target = rows.find((message) => message.clientId === clientId);
   return target ? sessionMessageDisplayText(target) : null;
 }

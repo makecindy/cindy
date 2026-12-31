@@ -27,6 +27,7 @@ let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
 let pendingVisibleContext,pendingTeardown;
 let closingRetained=false,teardownId,finalSaveId;
+let messageGrantUntil=-1;
 const toolActivity=active=>{
  if(initialToolActive===active)return;
  initialToolActive=active;
@@ -92,6 +93,7 @@ window.addEventListener('message',event=>{
   }
   if(!closingRetained&&message?.type==='${mcpAppSandboxCommand.windowPaused}' && Object.keys(message).length===2 && typeof message.paused==='boolean'){
    windowPaused=message.paused;hiddenActivityReported=false;
+   if(windowPaused)messageGrantUntil=-1;
    if(!windowPaused){
     hiddenContextDelivered=false;
     resumeVersion++;
@@ -119,9 +121,15 @@ window.addEventListener('message',event=>{
   localNotice('${mcpAppSandboxNotice.resourceLoaded}');
   return;
  }
+ if(message?.type==='cindy:resource-activation'){
+  if(!windowPaused&&navigator.userActivation?.isActive)messageGrantUntil=performance.now()+10000;
+  return;
+ }
  if(message?.type==='cindy:resource-interaction'){
-  if(!windowPaused&&navigator.userActivation.isActive)
+  if(!windowPaused&&navigator.userActivation?.isActive){
+   messageGrantUntil=performance.now()+10000;
    localNotice('${mcpAppSandboxNotice.interaction}');
+  }
   return;
  }
  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
@@ -144,11 +152,25 @@ window.addEventListener('message',event=>{
   }
   return;
  }
+ const userActive=Boolean(navigator.userActivation?.isActive);
+ const now=performance.now();
+ if(message.method==='ui/initialize'){
+  messageGrantUntil=-1;
+ }
  if(message.method==='ui/initialize'&&initialized){
   generation++;pendingVisibleContext=pendingTeardown=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;
   clearTimeout(initializationTimer);
   initializationTimer=setTimeout(()=>{if(generation===current&&!initialized)fail();},45000);
+ }
+ if(message.method==='ui/message'){
+  if(!userActive&&now>messageGrantUntil){
+   if('id' in message)frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_USER_ACTION_REQUIRED'}},resourceOrigin);
+   return;
+  }
+  messageGrantUntil=-1;
+ }else if(message.method!=='ui/initialize'&&userActive){
+  messageGrantUntil=now+10000;
  }
  if(message.method==='ui/initialize')localNotice('${mcpAppSandboxNotice.handshakeStarted}');
  if(message.method==='${mcpAppSandboxNotice.initialized}'){initialized=true;clearTimeout(initializationTimer);}
@@ -163,7 +185,8 @@ window.addEventListener('message',event=>{
    initialToolId=message.id;
    if(firstToolStartUntil!==undefined)toolActivity(true);
   }
-  await invoke({op:'message',message});
+  const receipt=await invoke({op:'message',message});
+  if(receipt?.reply&&!stopped&&generation===current)relay(receipt.reply);
  };
  // Await handshake receipts, not long-running tool calls, before the next document.
  const delivery=handshakeDelivery?handshakeDelivery.then(send):send();

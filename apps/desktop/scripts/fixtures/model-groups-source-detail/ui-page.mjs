@@ -34,6 +34,7 @@ export default {
     'alignment-source-label-edge': { about: 'Two sources on the same device and a long source name', viewport: { width: 640, height: 840 }, data: { mode: 'alignment', labelDemo: 'edge' } },
     'alignment-ui-polish': { about: 'Stable range switching and applied state with local, remote and two disabled sources', data: { mode: 'alignment', alignmentState: 'ui-polish' } },
     'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
+    'remote-task-source-name': { about: 'Remote task route note uses the renamed local source', viewport: { width: 660, height: 180 }, data: { mode: 'remote-task-source-name' } },
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
     'alignment-all-closed': { about: 'The entry explains why tasks cannot move when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
     'alignment-running': { about: 'Remote and shared destinations, including a running task', data: { mode: 'alignment', alignmentState: 'remote-running' } },
@@ -45,6 +46,17 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'remote-task-source-name') {
+      const card = page.getByRole('main').getByText(/GPT-5\.4/);
+      await card.waitFor();
+      await ui.capture('source-name');
+      if (ui.role === 'after') {
+        const label = await card.innerText();
+        assert.match(label, /OpenAI.*剪辑室/);
+        assert.doesNotMatch(label, /STUDIO-PC|渲染室/);
+      }
+      return;
+    }
     if (ui.case === 'alignment-note') {
       await page.getByText(/按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅/).waitFor();
       await ui.capture('switch-note');

@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { sidebarPriorityContext } from '../features/cc-agent/lib/sidebarPriorityContext';
 import {
   advanceViewedPriorityHold,
@@ -77,4 +79,90 @@ it('retains remote running recency boost even when an unread waiting signal give
   expect(sessionPriorityRank(runningWithFailedSchedule, context)).toBe(LIVE_TASK_PRIORITY.waiting);
   expect(sessionRecencyMs(runningWithFailedSchedule, context)).toBe(liveProgressMs);
   expect(sessionRecencyMs(idleSameIdOtherDevice, context)).toBe(Date.parse('2026-12-01T00:00:00.000Z'));
+});
+
+it('treats a remote Orca Lead as running when only its active connected Worker is running without crossing devices or overriding waiting', () => {
+  const lead = {
+    id: 'lead-a',
+    status: 'active',
+    orcaRole: 'lead',
+    deviceLinkDeviceId: 'mac',
+    deviceLinkConnectionStatus: 'connected',
+  } as Session;
+  const otherLead = {
+    ...lead,
+    deviceLinkDeviceId: 'other',
+  } as Session;
+  const archivedLead = {
+    ...lead,
+    status: 'archived',
+  } as Session;
+  const disconnectedLead = {
+    ...lead,
+    deviceLinkConnectionStatus: 'disconnected',
+  } as Session;
+  const worker = {
+    id: 'worker-a',
+    status: 'active',
+    orcaRole: 'worker',
+    orcaLeadSessionId: 'lead-a',
+  } as Session;
+  const base = { runningSessionIds: new Set<string>(), attentionSessionIds: new Set<string>() };
+  remoteProjectsStore.setDeviceSessions('mac', 'Mac', [lead, worker]);
+  try {
+    applyRemoteSessionActivity('mac', { sessionId: 'worker-a', phase: 'running', attention: false });
+
+    const active = sidebarPriorityContext(base, [lead, otherLead], () => undefined, {
+      projectRemotePhasesById: false,
+    });
+    expect(sessionPriorityRank(lead, active)).toBe(LIVE_TASK_PRIORITY.running);
+    expect(active.remoteRunningRows?.has('mac:lead-a')).toBe(true);
+    expect(sessionPriorityRank(otherLead, active)).toBe(LIVE_TASK_PRIORITY.rest);
+    expect(active.remoteRunningRows?.has('other:lead-a')).toBe(false);
+    expect(active.runningSessionIds.has('lead-a')).toBe(false);
+
+    const archivedCtx = sidebarPriorityContext(base, [archivedLead], () => undefined, {
+      projectRemotePhasesById: false,
+    });
+    expect(sessionPriorityRank(archivedLead, archivedCtx)).toBe(LIVE_TASK_PRIORITY.rest);
+    expect(archivedCtx.remoteRunningRows?.has('mac:lead-a')).toBe(false);
+
+    const disconnectedCtx = sidebarPriorityContext(base, [disconnectedLead], () => undefined, {
+      projectRemotePhasesById: false,
+    });
+    expect(sessionPriorityRank(disconnectedLead, disconnectedCtx)).toBe(LIVE_TASK_PRIORITY.rest);
+    expect(disconnectedCtx.remoteRunningRows?.has('mac:lead-a')).toBe(false);
+
+    const waitingLead = sidebarPriorityContext(base, [lead], () => 'needs-interaction', {
+      projectRemotePhasesById: false,
+    });
+    expect(sessionPriorityRank(lead, waitingLead)).toBe(LIVE_TASK_PRIORITY.waiting);
+
+    const waitingRow = sidebarPriorityContext(
+      { ...base, remoteWaitingRows: new Set(['mac:lead-a']) },
+      [lead],
+      () => undefined,
+      { projectRemotePhasesById: false },
+    );
+    expect(sessionPriorityRank(lead, waitingRow)).toBe(LIVE_TASK_PRIORITY.waiting);
+
+    remoteProjectsStore.applyPatch('mac', 'worker-a', { status: 'archived' });
+    const afterArchive = sidebarPriorityContext(base, [lead], () => undefined, {
+      projectRemotePhasesById: false,
+    });
+    expect(sessionPriorityRank(lead, afterArchive)).toBe(LIVE_TASK_PRIORITY.rest);
+    expect(afterArchive.remoteRunningRows?.has('mac:lead-a')).toBe(false);
+
+    remoteProjectsStore.setDeviceSessions('mac', 'Mac', [lead, worker]);
+    applyRemoteSessionActivity('mac', { sessionId: 'worker-a', phase: 'running', attention: false });
+    remoteProjectsStore.markDeviceDisconnected('mac');
+    const afterDisconnect = sidebarPriorityContext(base, [lead], () => undefined, {
+      projectRemotePhasesById: false,
+    });
+    expect(sessionPriorityRank(lead, afterDisconnect)).toBe(LIVE_TASK_PRIORITY.rest);
+    expect(afterDisconnect.remoteRunningRows?.has('mac:lead-a')).toBe(false);
+  } finally {
+    clearRemoteSessionActivity();
+    remoteProjectsStore.removeDevice('mac');
+  }
 });

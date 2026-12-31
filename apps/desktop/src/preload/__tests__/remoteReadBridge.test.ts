@@ -595,6 +595,7 @@ describe('remote optional reads at the desktop IPC boundary', () => {
       'git-context:mr-status',
       'maker:session-background-activity',
       'maker:session-background-tasks:list',
+      'sidebar-settings:get-project-aliases',
     ];
     for (const channel of allOptionalChannels) {
       let rejectProbe!: (err: Error) => void;
@@ -901,5 +902,92 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     readReply.resolve('leader');
     await expect(leader).resolves.toBe('leader');
     await expect(follower).resolves.toBe('follower');
+  });
+});
+
+describe('periodic project and task reads against peers without those channels', () => {
+  const aliases = 'sidebar-settings:get-project-aliases';
+  const batch = 'local-db:sessions:get-many';
+  const presence = (push: (event: string, payload: unknown) => void, appVersion: string) =>
+    push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, { deviceId: 'old', online: true, remoteControlEnabled: true, appVersion });
+  const sendsOf = (invoke: ReturnType<typeof vi.fn>, channel: string, shape?: (args: unknown[]) => boolean) =>
+    invoke.mock.calls.filter(([method, payload]) => method === DEVICE_LINK_INVOKE.INVOKE
+      && payload.channel === channel && (!shape || shape(payload.args))).length;
+
+  it('sends each refused read once per link generation across six one-minute rounds and resumes every round after an upgrade', async () => {
+    const { bridge, invoke, push } = fixture();
+    let version = 'before-project-names';
+    invoke.mockImplementation(async (method: string, payload: { channel: string }) => {
+      if (method === DEVICE_LINK_INVOKE.OPEN_LINK) return { appVersion: version, allowlistHash: version, capabilities: [] };
+      if (version === 'before-project-names') throw disallowedRemotely(payload.channel);
+      return payload.channel === aliases ? { aliases: [], platform: 'darwin' } : [];
+    });
+    await bridge.openLink('old');
+    for (let round = 0; round < 6; round++) {
+      await expect(bridge.invoke('old', aliases, [])).rejects.toThrow(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${aliases}' not allowed remotely`);
+      await expect(bridge.invoke('old', batch, [['a', 'b']])).rejects.toThrow(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${batch}' not allowed remotely`);
+    }
+    expect([sendsOf(invoke, aliases), sendsOf(invoke, batch)]).toEqual([1, 1]);
+
+    version = 'with-project-names';
+    presence(push, version);
+    for (let round = 0; round < 3; round++) {
+      await expect(bridge.invoke('old', aliases, [])).resolves.toEqual({ aliases: [], platform: 'darwin' });
+      await expect(bridge.invoke('old', batch, [['a']])).resolves.toEqual([]);
+    }
+    expect([sendsOf(invoke, aliases), sendsOf(invoke, batch)]).toEqual([4, 4]);
+  });
+
+  it('remembers only the refused id-list form of the batch read so other request forms still reach the host', async () => {
+    const { bridge, invoke } = fixture();
+    invoke.mockImplementation(async (_method: string, payload: { args: unknown[] }) => {
+      if (Array.isArray(payload.args[0])) throw disallowedRemotely(batch);
+      return { sessions: [] };
+    });
+    const projection = [{ projection: 'status', ids: ['a'] }];
+    for (let round = 0; round < 3; round++) {
+      await expect(bridge.invoke('host', batch, [['a']])).rejects.toThrow('not allowed remotely');
+      await expect(bridge.invoke('host', batch, projection)).resolves.toEqual({ sessions: [] });
+    }
+    expect(sendsOf(invoke, batch, (args) => Array.isArray(args[0]))).toBe(1);
+    expect(sendsOf(invoke, batch, (args) => !Array.isArray(args[0]))).toBe(3);
+  });
+
+  it.each([
+    [aliases, []],
+    [batch, [['a']]],
+  ])('keeps sending %s after transport policy, timeout or startup refusals', async (channel, args) => {
+    const { bridge, invoke } = fixture();
+    const refusals = [
+      '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Untrusted transport mode',
+      '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required',
+      '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Transport disabled by current host policy',
+      '[DEVICE_LINK_TIMEOUT] no result within 30000ms',
+      `[NOT_FOUND] no local IPC handler for channel '${channel}'`,
+    ];
+    for (const message of refusals) {
+      invoke.mockRejectedValueOnce(new Error(message));
+      await expect(bridge.invoke('peer', channel, args)).rejects.toThrow(message);
+    }
+    invoke.mockResolvedValueOnce('ok');
+    await expect(bridge.invoke('peer', channel, args)).resolves.toBe('ok');
+    expect(invoke).toHaveBeenCalledTimes(refusals.length + 1);
+  });
+
+  it.each([
+    [aliases, []],
+    [batch, [['a']]],
+  ])('does not let a refusal from before an upgrade disable %s after the upgraded peer answered', async (channel, args) => {
+    const { bridge, invoke, push } = fixture();
+    const stale = Promise.withResolvers<unknown>();
+    invoke.mockReturnValueOnce(stale.promise).mockResolvedValue('fresh');
+    presence(push, 'old-build');
+    const beforeUpgrade = bridge.invoke('old', channel, args);
+    presence(push, 'new-build');
+    await expect(bridge.invoke('old', channel, args)).resolves.toBe('fresh');
+    stale.reject(disallowedRemotely(channel));
+    await expect(beforeUpgrade).rejects.toThrow('not allowed remotely');
+    await expect(bridge.invoke('old', channel, args)).resolves.toBe('fresh');
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 });

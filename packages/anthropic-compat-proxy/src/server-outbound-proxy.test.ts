@@ -18,12 +18,13 @@ describe('anthropic-compat-proxy outbound proxy wiring', () => {
   });
 
   it('forwards http upstreams via absolute-form request to the outbound proxy', async () => {
-    const seen: Array<{ url: string; host?: string; proxyAuth?: string }> = [];
+    const seen: Array<{ url: string; host?: string; proxyAuth?: string; rawHeaders: string[] }> = [];
     const miniProxy = createHttpServer((req, res) => {
       seen.push({
         url: req.url ?? '',
         host: req.headers.host,
         proxyAuth: req.headers['proxy-authorization'] as string | undefined,
+        rawHeaders: [...req.rawHeaders],
       });
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ via: 'outbound-proxy' }));
@@ -34,6 +35,9 @@ describe('anthropic-compat-proxy outbound proxy wiring', () => {
     proxy = await createAnthropicCompatProxy({
       upstream: 'http://upstream.invalid:8080/v1',
       transformRequest: [],
+      routingTransform: () => ({
+        headerOverride: { 'Proxy-Authorization': 'Basic c3Bvb2ZlZDpzcG9vZmVk' },
+      }),
       resolveOutboundProxy: () => `http://user:secret@127.0.0.1:${miniProxyPort}`,
     });
 
@@ -48,7 +52,15 @@ describe('anthropic-compat-proxy outbound proxy wiring', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0].url).toBe('http://upstream.invalid:8080/v1/messages');
     expect(seen[0].host).toBe('upstream.invalid:8080');
-    expect(seen[0].proxyAuth).toBe(`Basic ${Buffer.from('user:secret').toString('base64')}`);
+    const expectedProxyAuth = `Basic ${Buffer.from('user:secret').toString('base64')}`;
+    expect(seen[0].proxyAuth).toBe(expectedProxyAuth);
+    const wireProxyAuth: string[] = [];
+    for (let i = 0; i < seen[0].rawHeaders.length; i += 2) {
+      if (seen[0].rawHeaders[i]!.toLowerCase() === 'proxy-authorization') {
+        wireProxyAuth.push(`${seen[0].rawHeaders[i]}:${seen[0].rawHeaders[i + 1]}`);
+      }
+    }
+    expect(wireProxyAuth).toEqual([`proxy-authorization:${expectedProxyAuth}`]);
   });
 
   it('routes https upstreams through a CONNECT tunnel to the outbound proxy', async () => {
@@ -151,7 +163,7 @@ describe('anthropic-compat-proxy outbound proxy wiring', () => {
     expect(await res.json()).toEqual({ via: 'socks5' });
 
     expect(stub.requests).toEqual([{ atyp: 0x03, host: 'upstream.invalid', port: 8080 }]);
-    expect(seen).toEqual([{ url: '/v1/messages', host: 'upstream.invalid' }]);
+    expect(seen).toEqual([{ url: '/v1/messages', host: 'upstream.invalid:8080' }]);
   });
 
   it('encodes IPv6 literal upstreams as ATYP=0x04 through the whole forward path', async () => {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { renameSyncWithRetry } from '../../utils/atomicWriteFile.js';
 
 const TRANSIENT_WIN_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const WIN_RENAME_RETRY_DELAYS_MS = [20, 50, 100];
@@ -8,6 +9,7 @@ export const DEFAULT_STALE_TMP_AGE_MS = 10 * 60_000;
 
 export interface AtomicWriteOptions {
   mode?: number;
+  assertWritable?: () => void;
   activeTmpFiles?: Set<string>;
 }
 
@@ -49,16 +51,19 @@ export async function writeAtomicJsonFile(
   body: string,
   options: AtomicWriteOptions = {},
 ): Promise<void> {
+  options.assertWritable?.();
   await fsp.mkdir(path.dirname(targetPath), { recursive: true });
   const tmpPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
   options.activeTmpFiles?.add(tmpPath);
   try {
+    options.assertWritable?.();
     if (options.mode !== undefined) {
       await fsp.writeFile(tmpPath, body, { encoding: 'utf8', mode: options.mode });
     } else {
       await fsp.writeFile(tmpPath, body, 'utf8');
     }
-    await renameAtomicFile(tmpPath, targetPath);
+    if (options.assertWritable) renameSyncWithRetry(tmpPath, targetPath, true, options.assertWritable);
+    else await renameAtomicFile(tmpPath, targetPath);
   } finally {
     await fsp.rm(tmpPath, { force: true }).catch(() => undefined);
     options.activeTmpFiles?.delete(tmpPath);

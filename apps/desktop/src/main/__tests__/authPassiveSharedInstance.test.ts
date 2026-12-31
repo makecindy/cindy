@@ -156,7 +156,7 @@ describe('passive shared-userData instance auth isolation', () => {
     expect(migrationHelper).toContain('if (isPassiveSharedUserDataInstance()) return;');
 
     const beforeEnsureReadyStart = bootstrapSource.indexOf(
-      'beforeEnsureReady: async (userId, recovery) => {',
+      'beforeEnsureReady: async (userId, recovery, request) => {',
     );
     const beforeEnsureReadyEnd = bootstrapSource.indexOf(
       '\n    },\n    onReady:',
@@ -189,9 +189,15 @@ describe('passive shared-userData instance auth isolation', () => {
       dbPassiveGuard,
     );
     expect(beforeEnsureReady.indexOf('adoptLocalProfileDatabase(')).toBeGreaterThan(dbPassiveGuard);
-    expect(exclusiveAdoptionGate).toBeGreaterThan(
-      beforeEnsureReady.indexOf('adoptLocalProfileDatabase('),
+    const adoptionDeps = beforeEnsureReady.indexOf(
+      'const localProfileMigrationDeps = createProductionLocalProfileDataMigrationDeps(',
     );
+    expect(adoptionDeps).toBeGreaterThan(dbPassiveGuard);
+    expect(exclusiveAdoptionGate).toBeGreaterThan(adoptionDeps);
+    expect(beforeEnsureReady.indexOf('resolveGuestAdoptionBeforeEnsure(')).toBeGreaterThan(exclusiveAdoptionGate);
+    expect(
+      beforeEnsureReady.indexOf('adoptLocalProfileDatabase(user.id, localProfileMigrationDeps)'),
+    ).toBeGreaterThan(beforeEnsureReady.indexOf('resolveGuestAdoptionBeforeEnsure('));
     const adoptionFailure = beforeEnsureReady.indexOf(
       "if (localProfileMigration.status === 'failed') {",
     );
@@ -421,7 +427,7 @@ describe('passive shared-userData instance auth isolation', () => {
     const injectionIdx = indexSource.indexOf(injection);
     expect(injectionIdx).toBeGreaterThan(-1);
     expect(indexSource.indexOf(injection, injectionIdx + 1)).toBe(-1);
-    const pinIdx = indexSource.indexOf("configureUserDataDir(app.getPath('userData'));");
+    const pinIdx = indexSource.indexOf('configureUserDataDir(businessUserDataDir);');
     expect(pinIdx).toBeGreaterThan(-1);
     expect(injectionIdx).toBeGreaterThan(pinIdx);
     expect(injectionIdx).toBeLessThan(indexSource.indexOf('async function dispatch(): Promise<void> {'));
