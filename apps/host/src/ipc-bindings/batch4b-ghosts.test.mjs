@@ -44,6 +44,7 @@ import { withCrossProcessLock } from '../../../desktop/src/main/device-link/cros
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
 import { createPluginUiPromptPreferences, deferPluginUiPrompt } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.ts';
 import { publishedRouteModelsForGhost } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { ghostsIpcBindings } from './ghosts.ts';
 import { createOverrideSettingsFile } from '../../../desktop/src/main/maker-host/override-settings-file.ts';
 
@@ -309,7 +310,7 @@ function createFixture(t, options = {}) {
   const route = createHostIpcRoute({
     instanceId: 'host-4b',
     entries: HOST_IPC_FAMILIES.ghosts,
-    bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    bindings: ghostsIpcBindings(testAssemblyContext({ getGhostsIpcService: () => service })),
     unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable,

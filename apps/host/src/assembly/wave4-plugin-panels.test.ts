@@ -38,6 +38,7 @@ import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { ghostsIpcBindings } from '../ipc-bindings/ghosts.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { hostMediaIngest } from '../media-store.js';
@@ -241,7 +242,7 @@ async function fixture(context: TestContext) {
     getAuxiliaryModelLabel: () => null,
     getBuiltinGhostsDir: () => path.join(root, 'builtin'),
   });
-  const ghostsBound = ghostsIpcBindings({ getGhostsIpcService: () => ghostsService });
+  const ghostsBound = ghostsIpcBindings(testAssemblyContext({ getGhostsIpcService: () => ghostsService }));
   const handoffFolderEntry = findHostIpcEntry(HANDOFF_FOLDER)!;
   const entries = [...HOST_IPC_FAMILIES['wave4-plugin-lifecycle'], handoffFolderEntry];
 

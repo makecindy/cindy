@@ -21,6 +21,7 @@ import { createHostGhostsIpcService } from './plugins/ghosts-ipc-service.ts';
 import { createHostPluginRuntime } from './plugins/runtime.ts';
 import { HOST_IPC_FAMILIES, findHostIpcEntry, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { testAssemblyContext } from './test-support/assembly-context.mjs';
 import { ghostsIpcBindings } from './ipc-bindings/ghosts.ts';
 import { createHostServer } from './server.mjs';
 
@@ -126,7 +127,7 @@ async function fixture(t) {
   });
   const ipcRoute = createHostIpcRoute({
     instanceId: 'held-broker', entries: HOST_IPC_FAMILIES.ghosts,
-    bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    bindings: ghostsIpcBindings(testAssemblyContext({ getGhostsIpcService: () => service })),
     unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('read crossed the write gate'),

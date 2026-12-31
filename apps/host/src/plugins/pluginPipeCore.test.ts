@@ -18,6 +18,9 @@ import {
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
+import { findHostIpcEntry, HOST_IPC_FAMILIES, HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { ghostsIpcBindings } from '../ipc-bindings/ghosts.js';
 import { currentCallStore } from '../../../desktop/src/main/cindy-brain/pluginCallStore.js';
 import { getGhostCard, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { readGhostRecommendationEntries } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
@@ -2883,8 +2886,36 @@ test('host stop wins before sandbox entry without aborting a sibling call', asyn
     await waitFor(() => f.db.prepare("SELECT COUNT(*) AS n FROM plugin_call_records WHERE status='waiting_delivery'")
       .pluck().get() === 2, 'both calls must register');
     dispatcher.cancelSessionCalls(sessionId);
-    const decision = await store.stop({ sessionId, callId: 'cancel-me' });
-    assert.equal(decision.status, 'delivery_stopped');
+    const instanceId = 'call-records-fixture';
+    const owner = getActiveDataOwnerPushStamp();
+    const readOwnerStamp = () => ({ ...owner, canEnterApp: true });
+    const assertWritable = t.mock.fn(() => {});
+    const route = createHostIpcRoute({
+      instanceId, entries: HOST_IPC_FAMILIES.ghosts, readOwnerStamp, assertWritable,
+      bindings: ghostsIpcBindings({
+        getGhostsIpcService: () => null,
+        localDbAdmission: { readOwnerStamp, assertWritable, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => 0 },
+      }),
+      unsupported: ['ghosts:task-archive-status'],
+      captureReplyScope: () => () => true,
+    });
+    const invoke = (channel: string, input: object, trustedNativeClient = true) => route.handle({
+      channel, caller: 'local-api:desktop', body: { args: [input], owner }, trustedNativeClient,
+      headers: { [HOST_INSTANCE_HEADER]: instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(findHostIpcEntry(channel)!) },
+    });
+    const list = 'ghosts:call-records:list';
+    const stop = 'ghosts:call-records:stop';
+    const target = { sessionId, callId: 'cancel-me' };
+    assert.equal((await invoke(list, { sessionId }, false)).status, 403);
+    assert.equal((await invoke(stop, target, false)).status, 403);
+    const history = await invoke(list, { sessionId });
+    assert.equal(history.status, 200);
+    assert.deepEqual(history.body, { ok: true, result: await store.list(sessionId, 0) });
+    assert.equal(assertWritable.mock.callCount(), 0);
+    const decision = await invoke(stop, target);
+    assert.equal(decision.status, 200);
+    assert.deepEqual(decision.body, { ok: true, result: { status: 'delivery_stopped' } });
+    assert.ok(assertWritable.mock.callCount() > 0);
     const stopped = await settleWithin(first, 5000);
     assert.equal(stopped.ok, false);
     if (!stopped.ok) assert.equal(stopped.errorCode,'CANCELLED');

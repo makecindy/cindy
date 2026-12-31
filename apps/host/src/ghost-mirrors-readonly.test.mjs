@@ -28,6 +28,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { testAssemblyContext } from './test-support/assembly-context.mjs';
 import { ghostsIpcBindings } from './ipc-bindings/ghosts.ts';
 import { createHostServer } from './server.mjs';
 
@@ -160,7 +161,7 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   const ipcRoute = createHostIpcRoute({
     instanceId: 'held-ghosts',
     entries: HOST_IPC_FAMILIES.ghosts,
-    bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    bindings: ghostsIpcBindings(testAssemblyContext({ getGhostsIpcService: () => service })),
     unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('read crossed the write gate'),
@@ -431,7 +432,7 @@ test('held setup-status resolves reused OAuth accounts without repairing the ins
   });
   const ipcRoute = createHostIpcRoute({
     instanceId: 'held-setup', entries: HOST_IPC_FAMILIES.ghosts,
-    bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    bindings: ghostsIpcBindings(testAssemblyContext({ getGhostsIpcService: () => service })),
     unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('read crossed the write gate'),
