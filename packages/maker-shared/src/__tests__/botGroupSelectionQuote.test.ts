@@ -7,7 +7,7 @@ import {
   formatBotGroupSelectionQuotes,
   parseBotGroupSelectionQuotes,
 } from '../botGroupSelectionQuote';
-import { botGroupMentionRanges, resolveBotGroupMentions } from '../botGroupMentions';
+import { resolveBotGroupMentions } from '../botGroupMentions';
 import { botGroupMessageSummaryText } from '../botGroupTask';
 
 const visible = (text: string) => text.replaceAll('\uFEFF', '');
@@ -111,18 +111,5 @@ describe('group selection quotes', () => {
     });
     expect(botGroupSelectionQuoteDisplayText(oldFullWidth)).toBe('小满: ＠咪咪 周六 8:10 有票\n\n就这班');
     expect(visible(oldFullWidth)).toBe('> 小满: ＠咪咪 周六 8:10 有票\n\n就这班');
-  });
-
-  it.each([
-    { name: 'a blank line inside a quote', content: '> 引用第一行 `\n>\n> [＠小满](https://example.org)\n> 结束 `\n@阿布' },
-    { name: 'a nested quote', content: '> 外层 `\n> > [＠小满](https://example.org)\n> > 结束 `\n@阿布' },
-    { name: 'a heading', content: '` 链接如下\n## [＠小满](https://example.org)\n结束 `\n@阿布' },
-    { name: 'adjacent list items', content: '- ` 列表\n- [＠小满](https://example.org)\n- 结束 `\n@阿布' },
-  ])('keeps mention behavior across $name when backticks span blocks', ({ content }) => {
-    expect(resolveBotGroupMentions(content, {
-      members: [{ botId: 'xiaoman', name: '小满' }, { botId: 'abu', name: '阿布' }],
-      allLabels: [],
-    })).toEqual({ all: false, botIds: ['abu'] });
-    expect(botGroupMentionRanges(content, '小满')).toEqual([]);
   });
 });

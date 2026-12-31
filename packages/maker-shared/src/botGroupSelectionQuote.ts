@@ -9,11 +9,11 @@ export interface BotGroupSelectionQuote {
   text: string;
 }
 
-function silenceMentions(text: string): string {
+export function silenceMentions(text: string): string {
   return text.replace(new RegExp(`([@＠])${INVISIBLE_GUARD}?`, 'g'), `$1${INVISIBLE_GUARD}`);
 }
 
-function plainText(text: string): string {
+export function unsilenceMentions(text: string): string {
   return text
     .replaceAll(`@${INVISIBLE_GUARD}`, '@')
     .replaceAll(`＠${INVISIBLE_GUARD}`, '＠');
@@ -43,7 +43,7 @@ export function parseBotGroupSelectionQuotes(content: string): { quotes: BotGrou
     const text = [head[2]!];
     next += 1;
     while (lines[next]?.startsWith('>')) text.push(lines[next++]!.replace(/^> ?/, ''));
-    quotes.push({ authorName: plainText(head[1]!), text: plainText(text.join('\n')) });
+    quotes.push({ authorName: unsilenceMentions(head[1]!), text: unsilenceMentions(text.join('\n')) });
     while (lines[next] === '') next += 1;
   }
   return { quotes, body: quotes.length ? lines.slice(next).join('\n') : content };
