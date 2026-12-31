@@ -175,6 +175,7 @@ const SLOW_REQUEST_WARN_MS = 1_000;
 export const SYSTEM_SUSPEND_RECONNECT_HOLD_MS = 60_000;
 export const SYSTEM_SUSPEND_WAKE_CHECK_MS = 5_000;
 export const SYSTEM_SUSPEND_SLEEP_GAP_MS = 15_000;
+export const SYSTEM_SUSPEND_ONLINE_SLEEP_GAP_MS = 60_000;
 export const SYSTEM_SUSPEND_WATCH_MAX_MS = 30 * 60_000;
 const SLOW_PONG_RECONNECT_BASE_ONLINE_MS = 30_000;
 const SLOW_PONG_STABLE_MS = 10 * 60_000;
@@ -1188,9 +1189,9 @@ export class DeviceLinkClient {
     opts?: { overrideCongestionCooldown?: boolean; keepInFlightAttempt?: boolean },
   ): void {
     const suspendHeld = this.systemSuspendHeld;
-    if (this.status === 'online') return;
-    this.clearSystemSuspendWatch();
+    if (suspendHeld) this.clearSystemSuspendWatch();
     if (this.connectionIssue?.kind === 'device-removed') return;
+    if (this.status === 'online') return;
     if (
       opts?.keepInFlightAttempt
       && !suspendHeld
@@ -1235,6 +1236,10 @@ export class DeviceLinkClient {
 
   restartConnection(reason = 'restart-connection'): void {
     this.clearSystemSuspendWatch();
+    this.rebuildConnection(reason);
+  }
+
+  private rebuildConnection(reason: string): void {
     if (this.stopped) return;
     this.reconnectAttempt = 0;
     if (this.reconnectTimer) {
@@ -1269,29 +1274,26 @@ export class DeviceLinkClient {
         const now = Date.now();
         const elapsedMs = now - checkedAt;
         checkedAt = now;
-        if (elapsedMs < 0 || elapsedMs > SYSTEM_SUSPEND_SLEEP_GAP_MS) {
-          awakeSince = now;
-          if (watch.holding) return;
+        const slept = elapsedMs < 0 || elapsedMs > SYSTEM_SUSPEND_SLEEP_GAP_MS;
+        if (slept) awakeSince = now;
+        const awakeMs = now - awakeSince;
+        if (watch.holding) {
+          if (slept || awakeMs < SYSTEM_SUSPEND_RECONNECT_HOLD_MS) return;
+          watch.holding = false;
+          try {
+            onHoldExpired?.();
+          } catch {}
+          this.log.info('system suspend hold expired without resume; reconnecting');
+          this.connectNow('system-suspend-expired');
+          return;
+        }
+        if (elapsedMs > SYSTEM_SUSPEND_ONLINE_SLEEP_GAP_MS) {
           watch.holding = true;
           this.log.info('system slept again without resume; closing device-link connection until awake');
           this.disconnectForSystemSleep(reason);
           return;
         }
-        const awakeMs = now - awakeSince;
-        if (!watch.holding) {
-          if (awakeMs >= SYSTEM_SUSPEND_WATCH_MAX_MS) this.clearSystemSuspendWatch();
-          return;
-        }
-        if (awakeMs < SYSTEM_SUSPEND_RECONNECT_HOLD_MS) return;
-        watch.holding = false;
-        try {
-          onHoldExpired?.();
-        } catch {}
-        this.log.info('system suspend hold expired without resume; reconnecting');
-        this.systemSuspendWatch = null;
-        this.connectNow('system-suspend-expired');
-        if (this.stopped || this.systemSuspendWatch) clearInterval(watch.timer);
-        else this.systemSuspendWatch = watch;
+        if (awakeMs >= SYSTEM_SUSPEND_WATCH_MAX_MS) this.clearSystemSuspendWatch();
       }, SYSTEM_SUSPEND_WAKE_CHECK_MS),
     };
     this.systemSuspendWatch = watch;
@@ -1363,7 +1365,7 @@ export class DeviceLinkClient {
         this.networkProbeTimer = null;
         if (this.stopped || this.connEpoch !== epoch || this.ws !== socket) return;
         this.log.info(`network probe timed out (elapsedMs=${this.monotonicNow() - startedAt})`);
-        this.restartConnection('network-probe-timeout');
+        this.rebuildConnection('network-probe-timeout');
       }, Math.max(DEFAULT_TIMING.handshakeTimeoutMs, this.timing.handshakeTimeoutMs));
       try {
         this.sendHeartbeatPing(startedAt);

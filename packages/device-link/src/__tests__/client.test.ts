@@ -9653,6 +9653,13 @@ describe('DeviceLinkClient', () => {
         expect(h.client.getStatus()).toBe('online');
         h.client.connectNow('already-online');
 
+        sleepFor(40_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WAKE_CHECK_MS);
+        sleepFor(-60 * 60_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WAKE_CHECK_MS);
+        expect(fallback.closed).toBeNull();
+        expect(h.client.getStatus()).toBe('online');
+
         sleepFor(16 * 60_000);
         await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WAKE_CHECK_MS);
         expect(fallback.closed).toEqual({ code: 1001, reason: 'system-suspend' });
@@ -9668,6 +9675,26 @@ describe('DeviceLinkClient', () => {
         await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WAKE_CHECK_MS);
         expect(recovered.closed).toBeNull();
         expect(h.client.getStatus()).toBe('online');
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
+
+    it('兜底重连后掉线重试，再次睡去仍会停止重连', async () => {
+      const h = await suspended();
+      try {
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
+        h.current().ack();
+        h.current().emit('close', 1006, 'lost');
+        h.client.connectNow('network-change');
+        await vi.advanceTimersByTimeAsync(0);
+        const retried = h.current();
+        retried.ack();
+        expect(h.client.getStatus()).toBe('online');
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WAKE_CHECK_MS);
+        expect(retried.closed).toEqual({ code: 1001, reason: 'system-suspend' });
+        const held = h.sockets.length;
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+        expect(h.sockets.length).toBe(held);
       } finally { h.client.stop(); vi.useRealTimers(); }
     });
 
