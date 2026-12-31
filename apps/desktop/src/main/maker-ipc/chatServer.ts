@@ -30,7 +30,9 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { onQuit } from '../lifecycle.js';
 import { signalBotProfilesChanged, subscribeBotProfilesChanged } from './botProfilesChangedSignal.js';
 import { t } from '../i18n.desktop.js';
-import { readFile as readMedia } from '../cindy-media/blobStore.desktop.js';
+import { parseBlobUrl, readFile as readMedia, resolveSafe as resolveMediaSafe } from '../cindy-media/blobStore.desktop.js';
+import { prepareChatReplyFiles } from './chatServerReplyFiles.js';
+import { prepareChatReplyImages } from './chatServerReplyImages.js';
 import { getAccessToken, refresh } from '../authManager.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import { createGroupListReads } from './chatGroupListReads.js';
@@ -4289,6 +4291,17 @@ function createChatServer(
     },
     assistantSessions: () => executionPorts.assistantSessionStore().read(),
     taskCards: () => executionPorts.taskCardStore().read(),
+    uploadMedia: (...args) => media.upload(...args),
+    attachments: {
+      blobStore: {
+        parseBlobUrl: url => parseBlobUrl(url),
+        readFile: url => readMedia(url),
+        resolveSafe: url => resolveMediaSafe(url),
+      },
+      prepareReplyFiles: (...args) => prepareChatReplyFiles(...args),
+      prepareReplyImages: (...args) => prepareChatReplyImages(...args),
+      translate: key => t(key),
+    },
   });
   type SendAttempt = ReturnType<BotGroupChatService['sendMessage']>;
   const pendingSends = new Map<string, { card: string | undefined; result: SendAttempt }>();

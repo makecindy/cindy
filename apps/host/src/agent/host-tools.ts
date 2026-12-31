@@ -29,6 +29,8 @@ import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHo
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
+import { summarizeDirectGroupAttachments } from '../../../desktop/src/main/maker-ipc/chatServerGroupAttachmentsCore.js';
+import { hostBlobStore } from '../media-store.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
 import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
@@ -158,6 +160,23 @@ export function createHostToolService(options: Options) {
     authorizePluginCall: authorizePluginHostToolCall,
     authorizeAction: options.taskActions ? createDesktopTaskActionAuthorizer({ ...options.taskActions,
       getSession: options.getSession, confirm: createTaskActionConfirmation({ getSession: options.getSession, t: options.t }),
+      summarizeDirectGroupAttachments: (sessionId, thread, args) =>
+        summarizeDirectGroupAttachments(sessionId, thread, args, {
+          blobStore: hostBlobStore,
+          resolveGroupName: async (callerSessionId, selector) => {
+            const groupChat = options.groupChat;
+            const service = !groupChat
+              ? undefined
+              : 'getService' in groupChat
+                ? groupChat.getService()
+                : groupChat;
+            if (!service) return undefined;
+            const target = selector ?? service.defaultGroupForSession(callerSessionId);
+            if (!target) return undefined;
+            const group = await service.getGroup({ groupId: target });
+            return group.ok && typeof group.name === 'string' && group.name ? group.name : undefined;
+          },
+        }),
     }) : async () => ({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Task input authority is unavailable.' }),
   });
   const isSessionLifecycleBlocked = (sessionId: string): boolean => {
