@@ -2137,4 +2137,116 @@ describe('memoryTidyChanges', () => {
       renameSpy.mockRestore();
     }
   });
+
+  it('fails closed on cross-process write journal truncation, oversize, and read errors while ignoring missing journal', async () => {
+    const bot = await makeBot('bot-cp-failclosed', 'CrossProcessFailClosed');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+
+    const missingDir = path.join(root, 'cp-missing');
+    await fs.mkdir(missingDir, { recursive: true });
+    expect(hasManualTeammateWriteOverlap(bot.botId, bot.workspace, 1000, 2000, { crossProcessDir: missingDir })).toBe(false);
+
+    const trimmedDir = path.join(root, 'cp-trimmed');
+    await fs.mkdir(trimmedDir, { recursive: true });
+    let wallNow = 1500;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
+    try {
+      const finishBuddy = beginManualTeammateWrite({ path: path.join(memDir, 'note.md'), crossProcessDir: trimmedDir }, wallNow);
+      wallNow = 1505;
+      finishBuddy();
+      for (let i = 0; i < 160; i += 1) {
+        wallNow = 3000 + i * 2;
+        const finishOther = beginManualTeammateWrite(
+          { path: path.join(root, 'other-dir', `sub-${i}`, `file-${i}.md`), crossProcessDir: trimmedDir },
+          wallNow,
+        );
+        wallNow += 1;
+        finishOther();
+      }
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+    clearManualTeammateWriteActivityForTests();
+    expect(hasManualTeammateWriteOverlap(bot.botId, bot.workspace, 1000, 2000, { crossProcessDir: trimmedDir })).toBe(true);
+
+    const coveredDir = path.join(root, 'cp-covered');
+    await fs.mkdir(coveredDir, { recursive: true });
+    const coveredLines: string[] = [];
+    for (let i = 0; i < 205; i += 1) {
+      coveredLines.push(JSON.stringify({ t: 'e', id: `c${i}`, start: 500 + i, end: 500 + i, e: ['0000000000000000'], a: ['0000000000000000'] }));
+    }
+    await fs.writeFile(path.join(coveredDir, 'global-memory-tidy-write-activity.jsonl'), `${coveredLines.join('\n')}\n`, 'utf8');
+    expect(hasManualTeammateWriteOverlap(bot.botId, bot.workspace, 1000, 2000, { crossProcessDir: coveredDir })).toBe(false);
+
+    const oversizeDir = path.join(root, 'cp-oversize');
+    await fs.mkdir(oversizeDir, { recursive: true });
+    await fs.writeFile(
+      path.join(oversizeDir, 'global-memory-tidy-write-activity.jsonl'),
+      'x'.repeat(300 * 1024),
+      'utf8',
+    );
+    expect(hasManualTeammateWriteOverlap(bot.botId, bot.workspace, 1000, 2000, { crossProcessDir: oversizeDir })).toBe(true);
+
+    const badJournalDir = path.join(root, 'cp-bad');
+    await fs.mkdir(path.join(badJournalDir, 'global-memory-tidy-write-activity.jsonl'), { recursive: true });
+    expect(hasManualTeammateWriteOverlap(bot.botId, bot.workspace, 1000, 2000, { crossProcessDir: badJournalDir })).toBe(true);
+  });
+
+  it('reports write-failed and logs controlled preflight-read diagnostics when preflight file open fails', async () => {
+    const bot = await makeBot('bot-preflight-diag', 'PreflightSecretBuddy');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const fileA = path.join(memDir, 'a.md');
+    await fs.writeFile(fileA, 'sensitive-preflight-before\n', 'utf8');
+
+    const warn = vi.fn();
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(fileA, 'sensitive-preflight-after\n', 'utf8');
+        return { ok: true, output: 'Updated a.' };
+      },
+      { log: { info: vi.fn(), warn } },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id;
+    if (!runId) throw new Error('expected run id');
+
+    const realOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      if (String(args[0]) === fileA) {
+        throw Object.assign(
+          new Error(`EACCES: cannot open '${fileA}' PreflightSecretBuddy sensitive-preflight-after`),
+          { code: 'EACCES' },
+        );
+      }
+      return realOpen(...args);
+    });
+
+    try {
+      const undo = await coordinator.undoRun(runId);
+      expect(undo.status).toBe('none-restored');
+      expect(undo.skippedFiles).toEqual([
+        {
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: '.cindy/memory/a.md',
+          reason: 'write-failed',
+        },
+      ]);
+      const writeWarnCalls = warn.mock.calls.filter(([msg]) => msg === 'global memory tidy undo write failed');
+      expect(writeWarnCalls).toEqual([
+        ['global memory tidy undo write failed', { stage: 'preflight-read', code: 'EACCES' }],
+      ]);
+      const serialized = JSON.stringify(warn.mock.calls);
+      expect(serialized).not.toContain(ownerRoot);
+      expect(serialized).not.toContain(bot.workspace);
+      expect(serialized).not.toContain('PreflightSecretBuddy');
+      expect(serialized).not.toContain('sensitive-preflight');
+      expect(serialized).not.toContain('cannot open');
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

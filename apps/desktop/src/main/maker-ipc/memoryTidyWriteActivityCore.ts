@@ -257,6 +257,7 @@ function compactCrossProcessJournal(dir: string, journalPath: string): void {
     fs.closeSync(readFd);
     readFd = null;
     const lines = raw.split('\n').filter((line) => line.length > 0);
+    if (lines.length <= CROSS_PROCESS_KEEP_LINES) return;
     const kept = lines.slice(-CROSS_PROCESS_KEEP_LINES);
     const tmpPath = path.join(dir, `.${CROSS_PROCESS_JOURNAL_FILE}.${randomBytes(6).toString('hex')}.tmp`);
     const writeFd = fs.openSync(
@@ -308,6 +309,11 @@ function parseCrossProcessEvent(line: string): CrossProcessEvent | null {
   }
 }
 
+function isMissingJournalError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 function hasCrossProcessWriteOverlap(
   dir: string,
   workspaceCandidates: readonly string[],
@@ -320,10 +326,13 @@ function hasCrossProcessWriteOverlap(
   try {
     fd = fs.openSync(journalPath, constants.O_RDONLY | NOFOLLOW_FLAG);
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size === 0 || stat.size > CROSS_PROCESS_MAX_READ_BYTES) return false;
+    if (!stat.isFile()) return true;
+    if (stat.size === 0) return false;
+    if (stat.size > CROSS_PROCESS_MAX_READ_BYTES) return true;
     raw = fs.readFileSync(fd, 'utf8');
-  } catch {
-    return false;
+  } catch (error) {
+    if (isMissingJournalError(error)) return false;
+    return true;
   } finally {
     if (fd !== null) {
       try { fs.closeSync(fd); } catch {}
@@ -344,10 +353,22 @@ function hasCrossProcessWriteOverlap(
 
   const endedIds = new Set<string>();
   const activeStarts: CrossProcessStartEvent[] = [];
+  let lineCount = 0;
+  let earliestAppendMs: number | null = null;
+  let hasCorruptLine = false;
+
   for (const line of raw.split('\n')) {
     if (!line) continue;
+    lineCount += 1;
     const event = parseCrossProcessEvent(line);
-    if (!event) continue;
+    if (!event) {
+      hasCorruptLine = true;
+      continue;
+    }
+    const appendMs = event.t === 'e' ? event.end : event.at;
+    if (earliestAppendMs === null || appendMs < earliestAppendMs) {
+      earliestAppendMs = appendMs;
+    }
     if (event.t === 'e') {
       endedIds.add(event.id);
       if (event.end >= sinceMs && event.start <= untilMs && matchesWorkspace(event)) {
@@ -367,6 +388,11 @@ function hasCrossProcessWriteOverlap(
     ) {
       return true;
     }
+  }
+
+  if (hasCorruptLine) return true;
+  if (lineCount >= CROSS_PROCESS_KEEP_LINES && (earliestAppendMs === null || earliestAppendMs > sinceMs)) {
+    return true;
   }
   return false;
 }

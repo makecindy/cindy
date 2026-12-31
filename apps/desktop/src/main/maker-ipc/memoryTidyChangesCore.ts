@@ -176,6 +176,7 @@ export interface TidyDetailReadFailure {
 }
 
 export type TidyUndoWriteFailureStage =
+  | 'preflight-read'
   | 'apply-recreate'
   | 'apply-revert'
   | 'apply-remove'
@@ -1078,14 +1079,15 @@ interface VerifiedFileState {
 
 async function readCurrentFileExact(targetPath: string): Promise<
   | ({ ok: true } & VerifiedFileState)
-  | { ok: false; reason: 'missing-after-tidy' | 'symlink' | 'modified-after-tidy' }
+  | { ok: false; reason: 'missing-after-tidy' | 'symlink' | 'modified-after-tidy' | 'write-failed'; code?: string }
 > {
   let stat: BigIntStats;
   try {
     stat = await fs.lstat(targetPath, { bigint: true });
   } catch (error) {
     if (isMissingError(error)) return { ok: false, reason: 'missing-after-tidy' };
-    return { ok: false, reason: 'symlink' };
+    if (isSymlinkError(error)) return { ok: false, reason: 'symlink' };
+    return { ok: false, reason: 'write-failed', code: controlledSnapshotErrorCode(error) };
   }
   if (stat.isSymbolicLink()) return { ok: false, reason: 'symlink' };
   if (!stat.isFile()) return { ok: false, reason: 'modified-after-tidy' };
@@ -1096,7 +1098,7 @@ async function readCurrentFileExact(targetPath: string): Promise<
   } catch (error) {
     if (isMissingError(error)) return { ok: false, reason: 'missing-after-tidy' };
     if (isSymlinkError(error)) return { ok: false, reason: 'symlink' };
-    return { ok: false, reason: 'modified-after-tidy' };
+    return { ok: false, reason: 'write-failed', code: controlledSnapshotErrorCode(error) };
   }
   try {
     const fstat = await handle.stat({ bigint: true });
@@ -1118,6 +1120,8 @@ async function readCurrentFileExact(targetPath: string): Promise<
       mtimeNs: fstat.mtimeNs,
       ...(mode !== undefined ? { mode } : {}),
     };
+  } catch (error) {
+    return { ok: false, reason: 'write-failed', code: controlledSnapshotErrorCode(error) };
   } finally {
     await handle.close();
   }
@@ -1251,6 +1255,9 @@ async function rollbackAppliedSteps(
       }
       const current = await readCurrentFileExact(parentCheck.targetPath);
       if (!current.ok) {
+        if (current.reason === 'write-failed') {
+          onWriteFailure?.({ stage: 'rollback-remove', code: current.code ?? 'UNKNOWN' });
+        }
         failed.push({
           botId: bot.botId,
           displayName: bot.displayName,
@@ -1327,6 +1334,9 @@ async function rollbackAppliedSteps(
       const current = await readCurrentFileExact(parentCheck.targetPath);
       if (!current.ok) {
         revertedRollbackFailed = true;
+        if (current.reason === 'write-failed') {
+          onWriteFailure?.({ stage: 'rollback-revert', code: current.code ?? 'UNKNOWN' });
+        }
         failed.push({
           botId: bot.botId,
           displayName: bot.displayName,
@@ -1668,6 +1678,9 @@ export async function undoTidyRunChanges(input: {
         assertCurrent,
       );
       if (!parentCheck.ok) {
+        if (parentCheck.reason === 'write-failed') {
+          onWriteFailure?.({ stage: 'preflight-read', code: parentCheck.code ?? 'UNKNOWN' });
+        }
         blockers.push({
           botId: bot.botId,
           displayName: bot.displayName,
@@ -1680,6 +1693,9 @@ export async function undoTidyRunChanges(input: {
       if (file.status === 'modified' || file.status === 'added') {
         const current = await readCurrentFileExact(parentCheck.targetPath);
         if (!current.ok) {
+          if (current.reason === 'write-failed') {
+            onWriteFailure?.({ stage: 'preflight-read', code: current.code ?? 'UNKNOWN' });
+          }
           blockers.push({
             botId: bot.botId,
             displayName: bot.displayName,
@@ -1707,11 +1723,17 @@ export async function undoTidyRunChanges(input: {
       }
 
       if (parentCheck.parentExists) {
-        const existing = await fs.lstat(parentCheck.targetPath, { bigint: true }).catch((error) => {
-          if (isMissingError(error)) return null;
-          return 'error' as const;
-        });
-        if (existing === 'error') {
+        let existing: BigIntStats | null = null;
+        let statFailed = false;
+        try {
+          existing = await fs.lstat(parentCheck.targetPath, { bigint: true });
+        } catch (error) {
+          if (!isMissingError(error)) {
+            statFailed = true;
+            onWriteFailure?.({ stage: 'preflight-read', code: controlledSnapshotErrorCode(error) });
+          }
+        }
+        if (statFailed) {
           blockers.push({
             botId: bot.botId,
             displayName: bot.displayName,
