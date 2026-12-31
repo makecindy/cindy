@@ -124,6 +124,34 @@ describe('device sharing host', () => {
     expect(workspace.release).toHaveBeenCalledTimes(['clean', 'closed-again'].includes(state) ? 1 : 0);
   });
 
+  it.each([false, true])('waits for interrupted automatic cleanup before reuse (reauthorized=%s)', async reauthorized => {
+    const { root, workspace, call, host, allocate } = setup();
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    workspace.release = vi.fn(async () => undefined).mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+    });
+    const pending = call(execute(workspaceId));
+    host.update('share', null);
+    await host.cleanupRevoked('share');
+    await expect(pending).rejects.toThrow();
+    await started.promise;
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    const cleanup = restored.resumeRevokedCleanup();
+    if (reauthorized) {
+      restored.update('share', policy);
+      await expect(restored.handle(guest, execute(workspaceId))).rejects.toThrow();
+    }
+    expect(workspace.release).toHaveBeenCalledTimes(1);
+    release.reject(new Error('aborted'));
+    await cleanup;
+    expect(workspace.release).toHaveBeenCalledTimes(reauthorized ? 1 : 2);
+    if (reauthorized) await expect(restored.handle(guest, execute(workspaceId))).resolves.toEqual({ text: 'output' });
+  });
+
   it('counts in-flight requests against the owner replay limit before dispatch', async () => {
     const { call, workspace, allocate } = setup();
     const workspaceId = await allocate();

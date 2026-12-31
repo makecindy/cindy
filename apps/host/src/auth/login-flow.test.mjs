@@ -515,6 +515,21 @@ test('S3 + ⑥ HTTP auth: rejects web cookie session with 403, rejects mismatche
   assert.equal(okList.status, 200);
   assert.deepEqual(await okList.json(), { accounts: [], mutationAllowed: true });
 
+  for (const operation of ['begin', 'action', 'state', 'cancel']) {
+    let reads = 0;
+    const epoch = flow.epoch();
+    serviceDeps.authAccounts.loginEpoch = () => {
+      if (++reads === 2) flow.cancel();
+      return flow.epoch();
+    };
+    const stale = await fetch(baseUrl + '/api/auth/accounts/add/' + operation, {
+      method: 'POST', headers: nativeHeaders, body: '{}',
+    });
+    assert.equal(stale.status, 409);
+    assert.deepEqual(await stale.json(), { error: 'AUTH_FLOW_SUPERSEDED' });
+    assert.equal(flow.epoch(), epoch + 1);
+  }
+  delete serviceDeps.authAccounts.loginEpoch;
   held = true;
   authCallCount = 0;
   for (const route of [
@@ -1107,13 +1122,14 @@ test('confirmed login binds every operation to the original document and epoch b
   let hold;
   let calls = 0;
   let commits = 0;
+  let rejectProviders = false;
   let gate;
   const revoked = [];
   const flow = createHostLoginFlow({
     buildRegion: 'global',
     isProfileHeld: () => hold?.promise ?? false,
     createAuthClient: () => ({
-      async getProviders() { return PROVIDERS; },
+      async getProviders() { if (rejectProviders) throw new Error('unavailable'); return PROVIDERS; },
       async verifyCode() {
         calls++;
         if (gate) await gate.promise;
@@ -1138,6 +1154,10 @@ test('confirmed login binds every operation to the original document and epoch b
   } });
   const send = (route, accountWindow) => invoke('/api/auth/accounts/add/' + route, { action: verify },
     { trustedNativeClient: true, accountWindow });
+  rejectProviders = true;
+  assert.equal((await begin()).success, false);
+  rejectProviders = false;
+  assert.equal((await flow.begin()).success, true);
   const beforeBack = proof();
   await flow.dispatchAction({ type: 'back' });
   assert.throws(() => guard.start('add-account', beforeBack, doc.signal), /AUTH_FLOW_SUPERSEDED/);
@@ -1158,8 +1178,13 @@ test('confirmed login binds every operation to the original document and epoch b
   assert.deepEqual(await send('cancel', doc.signal), { status: 200, body: { cancelled: true } });
   assert.equal(cancelled, 1);
   await begin();
+  const delayed = hold = Promise.withResolvers();
+  const pendingBegin = begin();
+  hold = undefined;
   const beforeReset = proof();
   assert.equal((await flow.dispatchAction({ type: 'reset' }, doc.signal)).success, true);
+  delayed.resolve(false);
+  assert.deepEqual(await pendingBegin, stale);
   assert.throws(() => guard.start('add-account', beforeReset, doc.signal), /AUTH_FLOW_SUPERSEDED/);
   assert.deepEqual(await flow.getState(other), stale);
   const beforeFailure = proof();

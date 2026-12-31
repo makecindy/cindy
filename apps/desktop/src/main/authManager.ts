@@ -4385,7 +4385,6 @@ export async function switchSavedAccount(
 ): Promise<void> {
   assertNotClientModeLocalAuthWrite('switchSavedAccount');
   assertInstanceAuthMutationAllowed();
-  const switchLoginFlowEpoch = loginFlowEpoch;
   const parsedKey = parseDesktopAccountKey(rawAccountKey);
   if (!parsedKey) throw new AuthApiError('INVALID_AUTH_ACTION', 400, 'Invalid account key');
   if (isPassiveSharedUserDataInstance()) {
@@ -4424,6 +4423,11 @@ export async function switchSavedAccount(
       ),
     )?.realm;
   if (!realm) throw new AuthApiError('ACCOUNT_NOT_FOUND', 404, 'Saved account realm missing');
+  if (loginLeave) {
+    if (isLoginFlowCommitSealed(loginFlowEpoch)) throw new AuthApiError('LOGIN_BUSY', 409, 'Login in progress');
+    cancelAddAccountLogin();
+  }
+  const switchLoginFlowEpoch = loginFlowEpoch;
   stopColdStartRecovery();
   await loadClientEndpointsForRealm(realm);
   assertLoginFlowCurrent(switchLoginFlowEpoch);
@@ -4509,7 +4513,11 @@ export async function beginAddAccountLogin(check?: LeaveCheck): Promise<DesktopL
   loginLeave = check && bindLoginLeave(epoch, check);
   const result = await getLoginState();
   if (epoch !== loginFlowEpoch || !acceptsLoginDocument(check?.source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
-  if (!result.success) { loginPreviewRevision++; loginLeave?.invalidate(); }
+  if (!result.success) {
+    loginPreviewRevision++;
+    if (check?.source) cancelAddAccountLogin();
+    else loginLeave?.invalidate();
+  }
   return result;
 }
 
@@ -6254,7 +6262,12 @@ async function completeLogin(
 }
 
 async function discardRefusedLogin(outcome: Extract<LoginOutcome, { status: 'ok' }>, realm: AuthRegion, epoch: number) {
-  if (epoch === loginFlowEpoch) resetLoginFlowState();
+  if (epoch === loginFlowEpoch) {
+    const binding = loginLeave;
+    resetLoginFlowState();
+    binding?.invalidate();
+    loginLeave = binding;
+  }
   if (outcome.accessToken === accessToken) return;
   try { await createAuthClient(realm).logout(outcome.accessToken); } catch { }
 }
@@ -6476,6 +6489,7 @@ async function runLoginAction(
       return { success: true, state: loginFlowState };
     }
     if (!providerConfig) await loadLoginProviders(actionLoginFlowEpoch);
+    assertLoginFlowCurrent(actionLoginFlowEpoch);
     if (startsBuildRealmFlow && action.type !== 'request-code') pendingAuthRealm = loginRealm;
     if (action.type === 'start-browser' && action.kind === 'social') handledLoginEmail = null;
 

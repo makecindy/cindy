@@ -1682,3 +1682,52 @@ it('binds account previews and confirmations to a live trusted document and disc
   source.abort();
   await expect(handlers.get('auth:logout')!(trusted, proof)).rejects.toThrow(/OWNER_CHANGED/);
 });
+
+it.each(['auth:dispatch-login-action', 'auth:get-login-state', 'auth:accounts:cancel-add'])(
+  'rejects late %s before forwarding after a same-window reopen', async channel => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const event = { sender: {} } as IpcMainInvokeEvent;
+    const doc = { id: 'main', signal: new AbortController().signal, stream: 'connection' };
+    const opening = Promise.withResolvers<typeof doc>();
+    const request = vi.fn().mockResolvedValue({});
+    registerHostDelegatedIpc({
+      ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+      client: { request },
+      assertTrusted: () => {},
+      readOwnerStamp: () => ({ dataOwnerId: 'D', ownerGeneration: 1 }),
+      openAccountWindow: vi.fn(async () => doc).mockReturnValueOnce(opening.promise),
+    });
+    const late = handlers.get(channel)!(event, { type: 'verify-code' });
+    await handlers.get('auth:accounts:cancel-add')!(event);
+    await handlers.get('auth:accounts:begin-add')!(event, { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'fresh' });
+    opening.resolve(doc);
+    await expect(late).rejects.toThrow(/AUTH_FLOW_SUPERSEDED/);
+    expect(request.mock.calls.map(call => call[0])).toEqual(['/api/auth/accounts/add/cancel', '/api/auth/accounts/add/begin']);
+  },
+);
+
+it('waits for an already forwarded login action to settle before a new confirmed begin', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const event = { sender: {} } as IpcMainInvokeEvent;
+  const signal = new AbortController().signal;
+  const reply = Promise.withResolvers<unknown>();
+  const sent = Promise.withResolvers<void>();
+  const request = vi.fn().mockResolvedValue({}).mockImplementationOnce(() => { sent.resolve(); return reply.promise; });
+  registerHostDelegatedIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+    client: { request },
+    assertTrusted: () => {},
+    readOwnerStamp: () => ({ dataOwnerId: 'D', ownerGeneration: 1 }),
+    openAccountWindow: async () => ({ id: 'main', signal, stream: 'connection' }),
+  });
+  const late = handlers.get('auth:dispatch-login-action')!(event, { type: 'verify-code' });
+  await sent.promise;
+  await handlers.get('auth:accounts:cancel-add')!(event);
+  const begin = handlers.get('auth:accounts:begin-add')!(event, { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'fresh' });
+  await Promise.resolve();
+  expect(request).toHaveBeenCalledTimes(2);
+  reply.resolve({});
+  await expect(late).rejects.toThrow(/AUTH_FLOW_SUPERSEDED/);
+  await begin;
+  expect(request.mock.calls.at(-1)?.[0]).toBe('/api/auth/accounts/add/begin');
+});

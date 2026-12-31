@@ -466,6 +466,8 @@ export function createHostServer(input) {
     let finishOwnerRequest;
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      const loginRequest = url.pathname.startsWith('/api/auth/accounts/add/') && !url.pathname.endsWith('/captcha-url');
+      const loginEpoch = loginRequest ? deps.authAccounts?.loginEpoch?.() : undefined;
       const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
         && isAuthorized(request.headers.authorization, deps.token)
         && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
@@ -1106,6 +1108,10 @@ export function createHostServer(input) {
               return documentStream.resolveConfirmation(doc, kind, requestId, confirmed, cancel, defer);
             }
           : undefined;
+        if (loginRequest && isTrustedNativeClient() && loginEpoch !== deps.authAccounts?.loginEpoch?.()) {
+          send(response, 409, { error: 'AUTH_FLOW_SUPERSEDED' });
+          return;
+        }
         const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask, resolveDocumentConfirmation,
           accountWindow: url.pathname.startsWith('/api/auth/accounts/') ? accountWindow() : undefined });
         if (!response.writableEnded && !response.destroyed) {

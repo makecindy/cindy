@@ -587,10 +587,11 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     const sequence = ++beginSequence;
     const startingEpoch = flowEpoch;
+    const startingRevision = previewRevision;
     if (await deps.isProfileHeld()) {
       return { success: false, code: 'HOST_PROFILE_IN_USE_BY_DESKTOP', state: null };
     }
-    if (sequence !== beginSequence || startingEpoch !== flowEpoch || commitSealedEpoch !== null) {
+    if (sequence !== beginSequence || startingEpoch !== flowEpoch || startingRevision !== previewRevision || commitSealedEpoch !== null) {
       return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     }
     checkSharedExecution?.();
@@ -615,7 +616,8 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       leaveCheck?.invalidate();
       deps.log?.('warn', 'host login begin failed', { stage: 'begin', code, status });
       const errState = loginPreparingErrorState(code, retryAt, code === 'INVALID_RESPONSE' ? status : undefined);
-      loginFlowState = errState;
+      if (checkSharedExecution?.source) cancel();
+      else loginFlowState = errState;
       return { success: false, code, state: sanitizeLoginState(errState), ...(retryAt !== undefined ? { retryAt } : {}) };
     }
   }

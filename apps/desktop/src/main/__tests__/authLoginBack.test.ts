@@ -40,15 +40,31 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
   const getProviders = vi.fn<() => Promise<ProviderConfig>>();
   const cancelActive = vi.fn();
   const logout = vi.fn();
+  const verifyCode = vi.fn();
   const deps = {
     assertNotClientModeLocalAuthWrite: () => {},
+    parseDesktopAccountKey: (key: string) => key,
+    isPassiveSharedUserDataInstance: () => false,
+    accountVaultKey: (_realm: string, id: string) => id,
+    readAuthAccountVault: () => ({ resources: { B: { realm: 'global', metadata: {} } } }),
+    savedAccountSummaries: () => [{ accountKey: 'B' }],
+    isLoggedOutVaultAccount: () => false,
+    isRetryableSavedAccountSwitchError: () => false,
+    isUnavailableSavedAccountError: () => false,
+    loadClientEndpointsForRealm: async () => {},
+    refreshSavedResourceSession: async () => { throw new Error('SAVED_REFRESH_STARTED'); },
+    authServerUrl: () => 'https://auth.example.invalid',
+    authStateEpoch: 1,
+    currentUser: { id: 'D' },
     bindLoginLeave,
     AuthApiError,
     reduceAuthFlow,
     parseDesktopLoginAction,
     loginPreparingErrorState,
     getInstanceConfig: () => null,
-    createAuthClient: () => ({ getProviders, logout }),
+    createAuthClient: () => ({ getProviders, logout, verifyCode }),
+    probeCredentialEncryptionBackend: () => ({ ok: true }),
+    mapLoginProvidersLoadFailure: () => ({ success: false, code: 'AUTH_SERVICE_UNAVAILABLE', state: null }),
     awaitLoginProvidersWithPreparingGate: (promise: Promise<ProviderConfig>) => promise,
     browserAuthorizationSlot: { cancelActive },
     isLoginFlowCommitSealed: () => sealed,
@@ -84,11 +100,17 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     ${functionSource('function resetLoginFlowState()', 'function sealLoginFlowCommit(')}
     ${functionSource('async function loadLoginProviders(', 'async function discoverOrganizationRealm(')}
     ${functionSource('export async function getLoginState()', 'async function completeLogin(')}
-    ${functionSource('async function completeLogin(', 'async function acceptLoginOutcome(')}
+    ${functionSource('async function completeLogin(', 'async function finishFreshLogin(')}
     ${functionSource('function checkExplicitLoginImpact(', 'const sealedLoginFlowCommitDepths')}
+    ${functionSource('export async function switchSavedAccount(', 'export function cancelAddAccountLogin(')}
+    ${functionSource('export async function logout()', 'export function handleResume(')}
     ${functionSource('export function cancelAddAccountLogin(', 'export function getCurrentDataOwnerId(').replace('export function', 'function')}
     ${functionSource('async function runLoginAction(', 'export async function refresh(')}
     return {
+      begin: beginAddAccountLogin,
+      code: () => { loginFlowState = { step: 'code', identifier: 'a@example.invalid' }; },
+      switchSavedAccount,
+      logout,
       cancel: cancelAddAccountLogin,
       refuse: (token) => {
         accessToken = 'active';
@@ -105,7 +127,8 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   return {
-    logout,
+    revoke: logout,
+    verifyCode,
     ...new Function(...Object.keys(deps), compiled)(...Object.values(deps)),
     getProviders,
     cancelActive,
@@ -242,5 +265,46 @@ it('ends only the newly issued session when the final shared execution check ref
     main.bind(() => { throw Object.assign(new Error('busy'), { code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }); });
     await expect(main.refuse(token)).rejects.toMatchObject({ code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' });
   }
-  expect(main.logout.mock.calls).toEqual([['issued']]);
+  expect(main.revoke.mock.calls).toEqual([['issued']]);
+});
+
+it.each(['expired', 'reloaded'])('retires an %s add flow before saved-account switch and logout', async reason => {
+  vi.useFakeTimers();
+  try {
+    for (const operation of ['logout', 'switchSavedAccount']) {
+      const main = setup({ cached: true });
+      const doc = new AbortController();
+      main.bind(Object.assign(() => {}, { source: doc.signal }));
+      if (reason === 'expired') vi.advanceTimersByTime(300_001);
+      else doc.abort();
+      expect(main.accepts(doc.signal)).toBe(false);
+      await expect(main[operation]('B')).rejects.toThrow('SAVED_REFRESH_STARTED');
+      expect(main.snapshot()).toEqual({ state: null, ticket: null, epoch: 2 });
+    }
+  } finally { vi.useRealTimers(); }
+});
+
+it('keeps stale login state private when a refused session is retired after reload', async () => {
+  const main = setup({ cached: true });
+  const doc = new AbortController();
+  main.bind(Object.assign(() => {}, { source: doc.signal }));
+  const reply = deferred<unknown>();
+  main.verifyCode.mockReturnValueOnce(reply.promise);
+  main.code();
+  const pending = main.dispatch({ type: 'verify-code', kind: 'email', identifier: 'a@example.invalid', code: '123456' }, doc.signal);
+  expect(main.verifyCode).toHaveBeenCalledTimes(1);
+  doc.abort();
+  reply.resolve({ status: 'ok', accessToken: 'issued' });
+  await expect(pending).resolves.toEqual({ success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null });
+  expect(main.revoke.mock.calls).toEqual([['issued']]);
+  expect(await main.read(new AbortController().signal)).toEqual({ success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null });
+  expect(main.snapshot().state).toBeNull();
+});
+
+it('allows a fresh unconfirmed begin after a failed confirmed provider load', async () => {
+  const main = setup();
+  const doc = new AbortController();
+  main.getProviders.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(providers);
+  expect((await main.begin(Object.assign(() => {}, { source: doc.signal }))).success).toBe(false);
+  expect((await main.begin()).success).toBe(true);
 });

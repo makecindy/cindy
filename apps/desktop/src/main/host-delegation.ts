@@ -519,6 +519,8 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
     ? target.__originalHandle.bind(target)
     : target.handle.bind(target);
 
+  const loginVersions = new WeakMap<object, number>();
+  const sentLoginRequests = new WeakMap<object, Set<Promise<unknown>>>();
   const deferred = new Set(deps.deferChannels ?? []);
   for (const entry of PROXIED_CHANNELS) {
     if (deferred.has(entry.channel)) continue;
@@ -529,6 +531,13 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
         deps.assertTrusted(event);
       }
       const login = ['auth:dispatch-login-action', 'auth:accounts:cancel-add', 'auth:get-login-state'].includes(entry.channel);
+      const sender = event?.sender ?? event ?? deps;
+      const action = entry.channel === 'auth:dispatch-login-action' ? (args[0] as { type?: string } | undefined)?.type : undefined;
+      if (entry.channel === 'auth:accounts:begin-add' || entry.channel === 'auth:accounts:cancel-add'
+        || action === 'back' || action === 'reset' || action === 'cancel-browser') {
+        loginVersions.set(sender, (loginVersions.get(sender) ?? 0) + 1);
+      }
+      const loginVersion = loginVersions.get(sender);
       const preview = entry.channel === 'auth:accounts:list' && args[0] !== undefined;
       const leave = ['auth:accounts:switch', 'auth:logout', 'auth:accounts:begin-add'].includes(entry.channel);
       const options = args[entry.channel === 'auth:accounts:switch' ? 1 : 0] ?? {};
@@ -536,16 +545,33 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
         const owner = deps.readOwnerStamp?.();
         if (login && (!owner?.dataOwnerId || !deps.openAccountWindow)) return requestHostDelegatedEntry(deps, entry, args);
         const document = await deps.openAccountWindow?.(event);
+        const checkLoginVersion = () => {
+          if ((login || entry.channel === 'auth:accounts:begin-add' || (preview && (args[0] as { leaveAction?: string })?.leaveAction === 'add-account'))
+            && loginVersions.get(sender) !== loginVersion) throw createIpcError('AUTH_FLOW_SUPERSEDED', 'Login changed');
+        };
+        checkLoginVersion();
+        if (entry.channel === 'auth:accounts:begin-add') {
+          const sent = sentLoginRequests.get(sender);
+          if (sent?.size) await Promise.allSettled([...sent]);
+          checkLoginVersion();
+        }
         if (login && !document && matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner!))
           return requestHostDelegatedEntry(deps, entry, args);
         if (!document || !owner?.dataOwnerId || document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner))
           throw createIpcError('OWNER_CHANGED', 'Active account changed');
-        const result = await requestHostDelegatedEntry(deps, entry, args, {
+        const request = requestHostDelegatedEntry(deps, entry, args, {
           [MODEL_CONNECTION_HEADER]: document.stream,
           [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id,
           'x-cindy-host-owner': owner.dataOwnerId,
           'x-cindy-host-owner-generation': String(owner.ownerGeneration),
         });
+        const pending = sentLoginRequests.get(sender) ?? new Set<Promise<unknown>>();
+        if (login) {
+          sentLoginRequests.set(sender, pending);
+          pending.add(request);
+        }
+        const result = await request.finally(() => pending.delete(request));
+        checkLoginVersion();
         if ((preview || entry.channel === 'auth:get-login-state') && (document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner)))
           throw createIpcError('OWNER_CHANGED', 'Active account changed');
         return result;

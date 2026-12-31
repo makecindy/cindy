@@ -100,6 +100,7 @@ export class DeviceShareHost {
   private closed = false;
   private readonly active = new Map<string, { executing: boolean; shareId: string; target: string; abort: AbortController; input: z.infer<typeof deviceSharePrepareSchema> }>();
   private readonly pendingCleanup = new Set<string>();
+  private readonly cleanupFlights = new Map<string, Promise<void>>();
   private readonly blocked = new Set<string>();
 
   constructor(private readonly root: string, private readonly workspace: DeviceShareWorkspace,
@@ -146,30 +147,45 @@ export class DeviceShareHost {
       }
       deferredRevocations.delete(folder);
       this.blocked.add(pending.shareId);
-      this.pendingCleanup.add(pending.shareId);
-      work.push(this.cleanupRevoked(pending.shareId).finally(() => this.pendingCleanup.delete(pending.shareId)));
+      work.push(this.cleanupRevoked(pending.shareId));
     }
     await Promise.all(work);
   }
 
   async cleanupRevoked(shareId: string) {
+    if (this.closed || !this.current() || !this.blocked.has(shareId)) return;
+    this.pendingCleanup.add(shareId);
+    if (this.running(shareId)) return;
+    const existing = this.cleanupFlights.get(shareId);
+    if (existing) return existing;
+    const flight = this.releaseRevoked(shareId);
+    this.cleanupFlights.set(shareId, flight);
+    try { await flight; }
+    finally {
+      this.cleanupFlights.delete(shareId);
+      this.pendingCleanup.delete(shareId);
+    }
+  }
+
+  private async releaseRevoked(shareId: string) {
     const folder = this.folder(shareId);
     const revoked = () => !this.closed && this.current() && this.blocked.has(shareId) && !this.running(shareId);
-    if (this.running(shareId)) {
-      this.pendingCleanup.add(shareId);
-      return;
-    }
-    if (!revoked()) return;
     const deferred: Promise<void>[] = [];
     const cleanup = async (target: string) => {
       if (!revoked() || this.unavailable(target)) return;
       const record = file(target, allocation);
       if (!record || record.terminationUnconfirmed || record.input.shareId !== shareId) return;
       const abort = new AbortController();
+      const done = Promise.withResolvers<void>();
+      draining.set(target, { remaining: 1, done });
       const timer = setInterval(() => { if (!revoked()) abort.abort(); }, 250);
       try {
         await this.release(target, record, abort.signal);
-      } finally { clearInterval(timer); }
+      } finally {
+        clearInterval(timer);
+        draining.delete(target);
+        done.resolve();
+      }
     };
     for (const member of readdirSync(folder, { withFileTypes: true })) {
       if (!member.isDirectory() || !address.workspaceId.safeParse(member.name).success) continue;
@@ -319,7 +335,7 @@ export class DeviceShareHost {
         draining.delete(target);
         drain.done.resolve();
       }
-      if (!this.running(shareId) && this.pendingCleanup.delete(shareId)) {
+      if (!this.running(shareId) && this.pendingCleanup.has(shareId)) {
         void this.cleanupRevoked(shareId).catch(() => undefined);
       }
     }

@@ -5384,6 +5384,7 @@ const serverDeps = {
     return { ok, ...projectAuthState() };
   },
   authAccounts: {
+    loginEpoch: () => loginFlow.epoch(),
     list: async (input?: Parameters<typeof accountLeave.preview>[0], source?: AbortSignal) => {
       if (input?.leaveAction !== undefined) return accountLeave.preview(input, source);
       await startup.catch(() => undefined);
