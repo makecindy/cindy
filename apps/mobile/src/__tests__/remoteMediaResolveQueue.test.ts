@@ -704,13 +704,30 @@ it('returns an already queued thumbnail to both row and viewer without taking an
   expect(resolve).toHaveBeenCalledTimes(1);
 });
 
+it('discards preview-only disk reads after a source switch without resolving the original', async () => {
+  const { resolve } = manualResolver();
+  let source = 'first';
+  const queue = createRemoteMediaResolveQueue({
+    resolve, sourceKey: url => source + url, shouldRevalidate: () => true,
+    lookupCachedPreview: async () => resolvedMedia('stale'),
+  });
+  const thumb = { ...imageRequest('switched'), thumbnail: true };
+  const preview = queue.request(thumb, { cachedOnly: true });
+  source = 'second';
+  await expect(preview).rejects.toThrow('取消');
+  expect(queue.peekFresh(thumb.url)).toBeNull();
+  expect(resolve).not.toHaveBeenCalled();
+});
+
 it('keeps a slot available while prefetching the two neighbors and promotes the selected one', async () => {
   const { pending, resolve } = manualResolver();
   const queue = createRemoteMediaResolveQueue({ resolve });
   const left = queue.request(imageRequest('left.png'), { prefetch: true });
   const right = queue.request(imageRequest('right.png'), { prefetch: true });
+  expect(pending[0].hooks?.prefetch).toBe(true);
   expect(queue.stats()).toEqual({ inFlight: 1, queued: 1 });
   await queue.request(imageRequest('right.png'), { front: true, cachedOnly: true }).catch(() => undefined);
+  expect(pending[1].hooks?.prefetch).toBe(false);
   expect(pending.map(item => item.media.url)).toEqual([imageRequest('left.png').url, imageRequest('right.png').url]);
   pending[0]!.resolve(resolvedMedia('left.png'));
   pending[1]!.resolve(resolvedMedia('right.png'));

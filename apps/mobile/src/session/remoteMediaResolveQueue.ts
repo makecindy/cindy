@@ -23,6 +23,7 @@ function requestKeyOf(media: RemoteMediaRequest, source: string): string {
 export interface RemoteMediaResolveHooks {
   imageOpen?: MessageImageOpen;
   diskChecked?: boolean;
+  prefetch?: boolean;
   onLocalCopy(media: MobileResolvedRemoteMedia): void;
   onProgress(loaded: number, total: number): void;
 }
@@ -34,6 +35,7 @@ export interface RemoteMediaResolveQueueDeps {
     hooks?: RemoteMediaResolveHooks,
   ): Promise<MobileResolvedRemoteMedia>;
   sourceKey?(url: string): string;
+  lookupCachedPreview?(media: RemoteMediaRequest): Promise<MobileResolvedRemoteMedia | null>;
   lookupDiskImage?(media: RemoteMediaRequest): Promise<MobileResolvedRemoteMedia | null>;
   isFresh?(media: MobileResolvedRemoteMedia, now: number): boolean;
   shouldRevalidate?(request: RemoteMediaRequest): boolean;
@@ -227,7 +229,7 @@ export function createRemoteMediaResolveQueue(
         entry.media,
         entry.skipCache ? { skipCache: true } : undefined,
         {
-          imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local),
+          prefetch: entry.prefetch, imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local),
           onProgress: (loaded, total) => {
             for (const waiter of entry.waiters) waiter.onProgress?.(loaded, total);
           },
@@ -320,6 +322,14 @@ export function createRemoteMediaResolveQueue(
     }
     const existing = entries.get(key);
     const preview = opts.cachedOnly && media.kind === 'image' && media.thumbnail && !opts.forceRefresh;
+    if (preview && !existing && deps.shouldRevalidate?.(media) && deps.lookupCachedPreview) {
+      return deps.lookupCachedPreview(media).catch(() => null).then(hit => {
+        if (released || opts.signal?.aborted || keyOf(media) !== key) throw abortError();
+        if (!hit) throw cacheMiss();
+        if (imageOpen) imageOpen.details.cache = 'disk';
+        return { ...hit, preview: true };
+      });
+    }
     if (opts.cachedOnly && !(preview && (existing || deps.lookupDiskImage))) {
       if (opts.front && existing) {
         promoteQueued(key);
@@ -347,6 +357,7 @@ export function createRemoteMediaResolveQueue(
         entry.skipCache = true;
       }
       if (opts.front) promoteQueued(key);
+      else if (!opts.prefetch && !preview) entry.prefetch = false;
       if (preview || (opts.front && media.kind === 'image' && inFlightCount >= maxConcurrent)) probeDisk(key, entry);
 
       if (imageOpen && entry.inFlight) imageOpen.details.cache = 'shared';

@@ -58,7 +58,6 @@ class DeviceShareRuntime {
     };
     const result = await remoteInvoke(peer, DEVICE_SHARE_CHANNEL, [request], {
       preSend: guard, noResultCache: true,
-      requestTimeoutMs: (request as { op?: string })?.op === 'execute' ? 16 * 60_000 : 120_000,
     });
     guard();
     if (!result.ok) unavailable();

@@ -534,6 +534,11 @@ export function serializeEditorContent(editor: Editor): SerializedComposerConten
   return serializeComposerDocument(editor.state.doc, getDecoratedSlashCommandMatches(editor));
 }
 
+export function serializeComposerDocumentPrefix(doc: ProseMirrorNode, pos: number): string {
+  if (pos <= 0) return '';
+  return serializeComposerDocument(doc.cut(0, pos), []).text;
+}
+
 function restoreCopiedOrdinals(content: Fragment, $from: ResolvedPos, depth = 1): Fragment {
   const first = content.firstChild;
   if (!first || depth > $from.depth || first.type !== $from.node(depth).type) return content;
