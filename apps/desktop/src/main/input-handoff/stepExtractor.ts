@@ -574,27 +574,28 @@ function isInlineOtpSend(
   if (!hasOtp) {
     if (runInArea.some((field) => field.multiline)) return false;
     const previous = runInArea[runInArea.length - 1];
-    if (!isContactField(previous) && previous.contentType !== 'password') return false;
+    if (!isContactField(previous) && !isPasswordField(previous)) return false;
   }
   const sendsCode = hasOtp || runInArea.some(isCodeDestination);
   let sawField = false;
-  let sawContact = false;
+  let loneDestination = false;
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
     if (!sameWebArea(candidate, button, controlAreas)) continue;
     if (isOwnerField(candidate)) {
       if (isOtpCodeField(candidate, true, otpFieldIds)) return true;
       if (candidate.multiline) return false;
-      if (isCodeDestination(candidate)) sawContact = true;
-      else if (hasOtp && !sawContact && isPasswordField(candidate)) return true;
+      if (isCodeDestination(candidate)) loneDestination = !hasOtp || !sawField;
+      else if (hasOtp && !loneDestination && isPasswordField(candidate)) return true;
+      else if (hasOtp) loneDestination = false;
       sawField = true;
       continue;
     }
-    if ((!sawField || sawContact) && isBareSendAction(candidate)) continue;
-    if (sendsCode && sawField && !sawContact && isSubmitAction(candidate) && !isSendCodeHelper(candidate) && !isBareSendAction(candidate)) return true;
+    if ((!sawField || loneDestination) && isBareSendAction(candidate)) continue;
+    if (sendsCode && sawField && !loneDestination && isSubmitAction(candidate) && !isSendCodeHelper(candidate) && !isBareSendAction(candidate)) return true;
     if (isFormEndAction(candidate)) return false;
   }
-  return sendsCode && sawField && !sawContact;
+  return sendsCode && sawField && !loneDestination;
 }
 
 function isForeignNestedAddedAction(

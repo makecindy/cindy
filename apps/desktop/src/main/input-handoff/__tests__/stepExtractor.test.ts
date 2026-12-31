@@ -2763,6 +2763,119 @@ describe('logical field plans', () => {
       },
     );
 
+    it(
+      'keeps offscreen OTP fields past bare 发送 after revealed password inputs while splitting non-contact forms',
+      () => {
+        for (const passwordTitle of ['密码', 'Password']) {
+          const revealedPasswordStep = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+            node('0.2', 'AXTextField', { title: passwordTitle, secure: false, frame: [100, 150, 300, 30] }),
+            node('0.3', 'AXButton', { title: '发送', frame: [420, 150, 100, 30] }),
+            node('0.4', 'AXTextField', { title: '验证码', frame: [100, 1000, 300, 30] }),
+            node('0.5', 'AXButton', { title: 'Confirm', frame: [100, 1060, 140, 36] }),
+          ]));
+          expect(revealedPasswordStep.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual([
+            '手机号',
+            passwordTitle,
+            '验证码',
+          ]);
+          expect(revealedPasswordStep.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
+        }
+
+        const nonContactBeforeSendStep = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/contact', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '姓名', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: '发送', frame: [100, 150, 100, 30] }),
+          node('0.3', 'AXTextField', { title: '验证码', frame: [100, 1000, 300, 30] }),
+        ]));
+        expect(nonContactBeforeSendStep.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['姓名']);
+        expect(nonContactBeforeSendStep.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送']);
+      },
+    );
+
+    it(
+      'keeps trailing multi-field sections past bare 发送 on OTP forms regardless of contact order while splitting a lone trailing destination',
+      () => {
+        const splitSecondOtpStep = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', fp: 'phone', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '短信验证码', fp: 'sms', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXButton', { title: '发送', fp: 'send', frame: [420, 150, 100, 30] }),
+          node('0.4', 'AXTextField', { title: '邮箱', fp: 'email', frame: [100, 1000, 300, 30] }),
+          node('0.5', 'AXTextField', { title: 'Digit 1', fp: 'digit1', frame: [100, 1050, 120, 30] }),
+          node('0.6', 'AXTextField', { title: 'Digit 2', fp: 'digit2', frame: [240, 1050, 120, 30] }),
+          node('0.7', 'AXButton', { title: 'Confirm', fp: 'confirm', frame: [100, 1110, 140, 36] }),
+        ]));
+        expect(splitSecondOtpStep.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual([
+          '手机号',
+          '短信验证码',
+          '邮箱',
+          'Digit 1',
+          'Digit 2',
+        ]);
+        expect(applyFieldPlan(splitSecondOtpStep, [
+          {
+            label: '手机号',
+            contentType: 'text',
+            targets: [{ label: '手机号' }],
+          },
+          {
+            label: '短信验证码',
+            contentType: 'one-time-code',
+            targets: [{ label: '短信验证码' }],
+          },
+          {
+            label: '邮箱',
+            contentType: 'text',
+            targets: [{ label: '邮箱' }],
+          },
+          {
+            label: '邮箱验证码',
+            contentType: 'one-time-code',
+            targets: [
+              { label: 'Digit 1', length: 3 },
+              { label: 'Digit 2', length: 3 },
+            ],
+          },
+        ])).toBe(true);
+        expect(splitSecondOtpStep.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
+
+        for (const trailingTitles of [['姓名', '邮箱'], ['邮箱', '姓名']] as const) {
+          const orderedStep = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+            node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+            node('0.3', 'AXButton', { title: '发送', frame: [420, 150, 100, 30] }),
+            node('0.4', 'AXTextField', { title: trailingTitles[0], frame: [100, 1000, 300, 30] }),
+            node('0.5', 'AXTextField', { title: trailingTitles[1], frame: [100, 1050, 300, 30] }),
+            node('0.6', 'AXButton', { title: '提交', frame: [100, 1110, 140, 36] }),
+          ]));
+          expect(orderedStep.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual([
+            '手机号',
+            '验证码',
+            trailingTitles[0],
+            trailingTitles[1],
+          ]);
+          expect(orderedStep.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['提交']);
+        }
+
+        const trailingNewsletterStep = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXButton', { title: '发送', frame: [420, 150, 100, 30] }),
+          node('0.4', 'AXTextField', { title: '订阅邮箱', frame: [100, 1000, 300, 30] }),
+          node('0.5', 'AXButton', { title: '提交', frame: [100, 1060, 140, 36] }),
+        ]));
+        expect(trailingNewsletterStep.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual([
+          '手机号',
+          '验证码',
+        ]);
+        expect(trailingNewsletterStep.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+      },
+    );
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);
