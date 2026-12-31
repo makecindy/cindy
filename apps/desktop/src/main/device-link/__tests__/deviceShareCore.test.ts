@@ -41,6 +41,39 @@ function execute(workspaceId: string, action: DeviceShareAction = read) {
 }
 
 describe('device sharing host', () => {
+  it('blocks a returning owner until the old command settles and rejects redelivery of its unknown result', async () => {
+    const { root, workspace, host, allocate, call } = setup();
+    const workspaceId = await allocate({ projectRoot: 'project' });
+    const other = await allocate({ clientId: randomUUID() });
+    const request = { ...execute(workspaceId, mutations[0]), approved: true };
+    let finish!: (value: { text: string }) => void;
+    vi.mocked(workspace.run).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = call(request);
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    await expect(restored.handle(guest, execute(other))).resolves.toMatchObject({ text: 'output' });
+    await expect(restored.handle(guest, execute(workspaceId))).rejects.toThrow('DEVICE_SHARE_DENIED');
+    await expect(restored.handle(guest, { op: 'release', workspaceId })).rejects.toThrow('DEVICE_SHARE_DENIED');
+    finish({ text: 'late' });
+    await expect(pending).rejects.toThrow();
+    await expect(restored.handle(guest, request)).rejects.toThrow('DEVICE_SHARE_DENIED');
+    await expect(restored.handle(guest, execute(workspaceId))).resolves.toMatchObject({ text: 'output' });
+    expect(workspace.run).toHaveBeenCalledTimes(3);
+  });
+
+  it('aborts sibling commands when a process tree cannot be confirmed stopped', async () => {
+    const { workspace, call, allocate } = setup();
+    const workspaceId = await allocate();
+    let finish!: (value: { text: string }) => void;
+    vi.mocked(workspace.run).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED'));
+    const pending = call(execute(workspaceId));
+    await expect(call({ ...execute(workspaceId, mutations[0]), approved: true })).rejects.toThrow('TERMINATION_UNCONFIRMED');
+    finish({ text: 'late' });
+    await expect(pending).rejects.toThrow();
+    expect(vi.mocked(workspace.run).mock.calls[0][3].aborted).toBe(true);
+  });
+
   it('keeps an unconfirmed process tree quarantined through revoke and restart', async () => {
     const { host, call, allocate, workspace, root } = setup();
     const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
