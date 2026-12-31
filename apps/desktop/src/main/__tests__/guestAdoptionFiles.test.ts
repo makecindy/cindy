@@ -30,6 +30,21 @@ function write(file: string, contents: string): void {
   fs.writeFileSync(file, contents);
 }
 
+function fixtureGit(userData: string) {
+  const home = path.join(userData, 'git-home');
+  fs.mkdirSync(home);
+  return (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function physicalPath(file: string): string {
+  expect(path.isAbsolute(file)).toBe(true);
+  return path.normalize(fs.realpathSync.native(file));
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -78,12 +93,7 @@ describe('guest adoption files', () => {
 
   it('retains a submodule whose relative Git pointers stay inside the copied workspace', async () => {
     const userData = root();
-    const home = path.join(userData, 'git-home');
-    fs.mkdirSync(home);
-    const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1' };
-    const run = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], {
-      encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
+    const run = fixtureGit(userData);
     const moduleSource = path.join(userData, 'module');
     const source = ownerScopedPath(userData, 'local-v1', 'bots', 'buddy', 'workspace');
     const target = ownerScopedPath(userData, 'owner-a', 'bots', 'buddy', 'workspace');
@@ -97,12 +107,99 @@ describe('guest adoption files', () => {
     const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', selection);
     const copied = path.join(target, 'component');
     expect(guestAdoptionPathMapper(workspaces)(path.join(source, 'component'))).toBe(copied);
-    expect(run(copied, 'rev-parse', '--show-toplevel')).toBe(fs.realpathSync(copied));
-    expect(run(copied, 'rev-parse', '--absolute-git-dir')).toBe(fs.realpathSync(path.join(target, '.git', 'modules', 'component')));
+    const copiedRoot = physicalPath(target);
+    const copiedMetadata = path.join(copiedRoot, '.git', 'modules', 'component');
+    expect(physicalPath(run(copied, 'rev-parse', '--show-toplevel'))).toBe(path.join(copiedRoot, 'component'));
+    expect(physicalPath(run(copied, 'rev-parse', '--absolute-git-dir'))).toBe(copiedMetadata);
+    write(path.join(copied, 'account-file'), 'account only');
+    run(copied, 'add', 'account-file');
+    const index = (dir: string) => run(dir, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+    expect(physicalPath(index(copied))).toBe(path.join(copiedMetadata, 'index'));
+    expect(run(path.join(source, 'component'), 'ls-files')).toBe('');
     run(path.join(source, 'component'), 'config', 'core.worktree', path.join(source, 'component'));
-    const unsafe = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', selection);
-    expect(fs.existsSync(copied)).toBe(false);
+    const unsafe = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-b', selection);
+    const unsafeCopy = ownerScopedPath(userData, 'owner-b', 'bots', 'buddy', 'workspace', 'component');
+    expect(fs.existsSync(unsafeCopy)).toBe(false);
     expect(guestAdoptionPathMapper(unsafe)(path.join(source, 'component'))).toBe(path.join(source, 'component'));
+  });
+
+  it('excludes directory-form Git bindings that would still point to the guest workspace', async () => {
+    const userData = root();
+    const run = fixtureGit(userData);
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'buddy');
+    const target = ownerScopedPath(userData, 'owner-a', 'bots', 'buddy');
+    const bound = path.join(guest, 'workspace');
+    const independent = path.join(guest, 'workspace-other');
+    for (const dir of [bound, independent]) {
+      fs.mkdirSync(dir, { recursive: true });
+      run(dir, 'init', '-q');
+      write(path.join(dir, 'source-file'), 'fixture');
+      run(dir, 'add', 'source-file');
+    }
+    const config = path.join(bound, '.git', 'config');
+    fs.appendFileSync(config, `\n[core] worktree = "${bound.split(path.sep).join('/')}"\n`);
+    fs.appendFileSync(path.join(independent, '.git', 'config'), '\n[core]\n\tworktree = ".."\n');
+    const original = fs.readFileSync(config);
+    const rawCopy = path.join(userData, 'raw-copy');
+    fs.cpSync(bound, rawCopy, { recursive: true });
+    const top = (dir: string) => physicalPath(run(dir, 'rev-parse', '--show-toplevel'));
+    const index = (dir: string) => physicalPath(run(dir, 'rev-parse', '--path-format=absolute', '--git-path', 'index'));
+    expect(top(rawCopy)).toBe(physicalPath(bound));
+    expect(index(rawCopy)).toBe(physicalPath(path.join(rawCopy, '.git', 'index')));
+
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: true, memory: false, partners: true,
+    });
+    const map = guestAdoptionPathMapper(workspaces);
+    expect(workspaces[0]?.linkedCheckouts).toContain(bound);
+    expect(map(bound)).toBe(bound);
+    expect(fs.existsSync(path.join(target, 'workspace'))).toBe(false);
+    const copied = path.join(target, 'workspace-other');
+    expect(map(independent)).toBe(copied);
+    expect(top(copied)).toBe(physicalPath(copied));
+    expect(index(copied)).toBe(physicalPath(path.join(copied, '.git', 'index')));
+    expect(fs.readFileSync(config)).toEqual(original);
+
+    const existing = ownerScopedPath(userData, 'owner-b', 'bots', 'buddy', 'workspace-other');
+    const existingConfig = path.join(existing, '.git', 'config');
+    write(existingConfig, original.toString('utf8'));
+    const retry = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-b', {
+      projects: true, memory: false, partners: true,
+    });
+    expect(guestAdoptionPathMapper(retry)(independent)).toBe(independent);
+    expect(fs.readFileSync(existingConfig)).toEqual(original);
+    expect(fs.existsSync(path.join(existing, 'source-file'))).toBe(false);
+  });
+
+  it('keeps project locks and empty directories without carrying nested Git metadata locks', async () => {
+    const userData = root();
+    const run = fixtureGit(userData);
+    const source = ownerScopedPath(userData, 'local-v1', 'bots', 'buddy', 'workspace');
+    const target = ownerScopedPath(userData, 'owner-a', 'bots', 'buddy', 'workspace');
+    for (const relative of ['', 'nested']) {
+      const repo = path.join(source, relative);
+      fs.mkdirSync(path.join(repo, 'empty'), { recursive: true });
+      run(repo, 'init', '-q');
+      write(path.join(repo, 'project.lock'), 'dependency lock');
+      write(path.join(repo, '.git', 'index.lock'), 'runtime lock');
+      write(path.join(repo, '.git', 'refs', 'heads', 'fixture.lock'), 'runtime ref lock');
+    }
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: true, memory: false, partners: true,
+    });
+    for (const relative of ['', 'nested']) {
+      const original = path.join(source, relative);
+      const copied = path.join(target, relative);
+      expect(fs.readFileSync(path.join(original, '.git', 'index.lock'), 'utf8')).toBe('runtime lock');
+      expect(fs.readFileSync(path.join(original, '.git', 'refs', 'heads', 'fixture.lock'), 'utf8')).toBe('runtime ref lock');
+      expect(fs.existsSync(path.join(copied, '.git', 'index.lock'))).toBe(false);
+      expect(fs.existsSync(path.join(copied, '.git', 'refs', 'heads', 'fixture.lock'))).toBe(false);
+      expect(fs.readdirSync(path.join(copied, 'empty'))).toEqual([]);
+      expect(fs.readFileSync(path.join(copied, 'project.lock'), 'utf8')).toBe('dependency lock');
+      run(copied, 'add', 'project.lock');
+      expect(run(copied, 'ls-files')).toBe('project.lock');
+      expect(fs.existsSync(path.join(original, '.git', 'index'))).toBe(false);
+    }
   });
 
   it('copies matching legacy and active generated memory into readable scopes without mixing collisions', async () => {

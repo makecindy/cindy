@@ -138,14 +138,20 @@ function localMarkerPath(profileDir: string): string {
   return path.join(profileDir, `cindy-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
 }
 
-for (const binding of ['session', 'schedule alias', 'deleted without reference', 'deleted schedule target', 'pruned schedule target']) {
+for (const binding of ['session', 'directory Git config', 'schedule alias', 'deleted without reference', 'deleted schedule target', 'pruned schedule target']) {
   test(`guest adoption checkout publication: ${binding}`, async (t) => {
     const profileDir = makeTempDir(t, 'cindy-host-adoption-worktree-');
     const { localDbPath } = seedLocalProfileData(profileDir);
     const ownerId = 'cloud-owner-worktree';
-    const checkout = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots', 'bot-local-1', '.cindy-worktrees', 'task');
+    const location = binding === 'directory Git config' ? ['workspace'] : ['.cindy-worktrees', 'task'];
+    const checkout = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots', 'bot-local-1', ...location);
     fs.mkdirSync(checkout, { recursive: true });
     fs.writeFileSync(path.join(checkout, 'ordinary-file'), 'guest only');
+    const config = `[core]\n\tworktree = "${checkout.split(path.sep).join('/')}"\n`;
+    if (binding === 'directory Git config') {
+      fs.mkdirSync(path.join(checkout, '.git'));
+      fs.writeFileSync(path.join(checkout, '.git', 'config'), config);
+    }
     const cloudDbPath = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
     const emptyTarget = createBetterSqliteDatabase(cloudDbPath);
     emptyTarget.exec("CREATE TABLE fixture_only (marker TEXT); INSERT INTO fixture_only VALUES ('empty target')");
@@ -172,7 +178,7 @@ for (const binding of ['session', 'schedule alias', 'deleted without reference',
       } else {
         db.exec('ALTER TABLE sessions ADD COLUMN working_dir TEXT; ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
         db.prepare('UPDATE sessions SET status = ?, working_dir = ?, worktree_path = ?')
-          .run(binding === 'session' ? 'active' : 'deleted', path.join(checkout, 'sub'), checkout);
+          .run(binding === 'session' || binding === 'directory Git config' ? 'active' : 'deleted', path.join(checkout, 'sub'), checkout);
         db.exec("INSERT INTO sessions (id, title, source) VALUES ('live-unbound', 'Live', 'desktop')");
         if (binding.endsWith('schedule target')) {
           db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, source TEXT, target_session_id TEXT)");
@@ -193,7 +199,19 @@ for (const binding of ['session', 'schedule alias', 'deleted without reference',
       assert.equal(result.guestAdoption.reselection?.reason, 'unmigrated-checkout');
       assert.deepEqual(fs.readFileSync(cloudDbPath), savedTarget, binding);
       assert.equal(fs.existsSync(localMarkerPath(profileDir)), false, binding);
-      if (binding === 'schedule alias') {
+      if (binding === 'directory Git config') {
+        const edited = await coordinator.ensureReadyForClient(ownerId, {
+          accept: true, selection: { ...selection, tasks: false },
+        });
+        assert.equal(edited.ready, true, 'reselecting content without the bound task');
+        const adopted = createBetterSqliteDatabase(cloudDbPath, { readonly: true, fileMustExist: true });
+        try {
+          assert.deepEqual(adopted.prepare('SELECT id FROM sessions').all(), []);
+        } finally {
+          adopted.close();
+        }
+        assert.equal(fs.readFileSync(path.join(checkout, '.git', 'config'), 'utf8'), config);
+      } else if (binding === 'schedule alias') {
         const edited = await coordinator.ensureReadyForClient(ownerId, {
           accept: true, selection: { ...selection, schedules: false },
         });
@@ -212,6 +230,7 @@ for (const binding of ['session', 'schedule alias', 'deleted without reference',
       }
     }
     assert.equal(fs.readFileSync(path.join(checkout, 'ordinary-file'), 'utf8'), 'guest only');
+    assert.equal(fs.existsSync(ownerScopedPath(profileDir, ownerId, 'bots', 'bot-local-1', ...location)), false);
     assert.equal(fs.existsSync(ownerScopedPath(profileDir, ownerId, 'bots', 'bot-local-1', '.cindy-worktrees')), false);
   });
 }

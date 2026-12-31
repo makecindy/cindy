@@ -280,19 +280,53 @@ async function readGitText(file: string): Promise<string | null> {
   return fs.promises.readFile(file, 'utf8');
 }
 
-async function gitPointer(directory: string): Promise<string | null> {
+type GitBinding = { kind: 'absent' | 'directory' | 'external' } | { kind: 'pointer'; text: string };
+
+async function inspectGitBinding(directory: string): Promise<GitBinding> {
   const file = path.join(directory, '.git');
   try {
-    if ((await fs.promises.lstat(file, { bigint: true })).isDirectory()) return null;
-    return await readGitText(file) ?? '';
+    if (!(await fs.promises.lstat(directory, { bigint: true })).isDirectory()) return { kind: 'absent' };
+    if ((await fs.promises.lstat(file, { bigint: true })).isDirectory()) {
+      if (await pathExists(path.join(file, 'commondir'))) return { kind: 'external' };
+      const config = path.join(file, 'config');
+      if (!await pathExists(config)) return { kind: 'directory' };
+      const text = await readGitText(config);
+      return { kind: text !== null && isPortableDirectoryGitConfig(text, file) ? 'directory' : 'external' };
+    }
+    const text = await readGitText(file);
+    return text === null ? { kind: 'external' } : { kind: 'pointer', text };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return { kind: 'absent' };
     throw error;
   }
 }
 
 function plainRelativeGitPath(value: string): boolean {
   return value.length > 0 && !path.isAbsolute(value) && !/[:\\\r\n\0"]/.test(value);
+}
+
+function isPortableDirectoryGitConfig(raw: string, metadata: string): boolean {
+  let section = '';
+  for (const rawLine of raw.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    let line = rawLine.trimStart();
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+    if (line.startsWith('[')) {
+      const header = /^\[([\w.-]+)(?:[ \t]+"(?:[^"\\]|\\.)*")?\s*\]/.exec(line);
+      if (!header) return false;
+      section = header[1].toLowerCase();
+      if (/^(?:include|includeif)(?:\.|$)/.test(section)) return false;
+      line = line.slice(header[0].length).trimStart();
+    }
+    if ((section === 'core' || section === 'extensions') && line.endsWith('\\')) return false;
+    if (section === 'extensions' && /^worktreeconfig(?=\s|=|$)/i.test(line)) return false;
+    if (section !== 'core' || !/^worktree(?=\s|=|$)/i.test(line)) continue;
+    const value = /^worktree\s*=\s*(?:"([^"\\]*)"|([^#;]*?))\s*(?:[#;].*)?$/i.exec(line);
+    const worktree = value?.[1] ?? value?.[2]?.trim();
+    if (!worktree || !plainRelativeGitPath(worktree) ||
+        worktree.split('/').some((segment) => segment !== '' && segment !== '.' && segment !== '..') ||
+        path.resolve(metadata, worktree) !== path.dirname(metadata)) return false;
+  }
+  return true;
 }
 
 async function isSelfContainedSubmodule(source: string, pointer: string, workspace: WorkspaceCopy): Promise<boolean> {
@@ -340,23 +374,30 @@ async function copyDirectoryIfPresent(
   workspace?: WorkspaceCopy,
   metadata?: { name: string; rewrite: MetadataRewrite },
   deferWorkbench = true,
+  inGitMetadata = false,
 ): Promise<void> {
-  const pointer = workspace ? await gitPointer(source) : null;
+  let pointer: string | undefined;
   if (workspace) {
-    if ((pointer !== null && !await isSelfContainedSubmodule(source, pointer, workspace)) ||
-        await gitPointer(target) !== null) {
-      workspace.excluded.push(source);
-      workspace.linkedCheckouts.push(source);
-      return;
+    if (!inGitMetadata) {
+      const binding = await inspectGitBinding(source);
+      const existing = await inspectGitBinding(target);
+      if (binding.kind === 'external' || existing.kind === 'external' || existing.kind === 'pointer' ||
+          (binding.kind === 'pointer' && !await isSelfContainedSubmodule(source, binding.text, workspace))) {
+        workspace.excluded.push(source);
+        workspace.linkedCheckouts.push(source);
+        return;
+      }
+      if (binding.kind === 'pointer') pointer = binding.text;
     }
     if (!(await ensureCopyDirectory(target, journal))) {
       workspace.excluded.push(source);
       return;
     }
   }
+  const atGitRoot = inGitMetadata && path.basename(source) === '.git';
   for (const entry of directoryEntries(source)) {
     const from = path.join(source, entry.name);
-    if (workspace && entry.isDirectory() && path.basename(source) === '.git' && entry.name === 'worktrees') {
+    if (workspace && atGitRoot && (entry.name === 'worktrees' || entry.name === 'commondir')) {
       workspace.excluded.push(from);
       continue;
     }
@@ -365,20 +406,27 @@ async function copyDirectoryIfPresent(
       workspace.linkedCheckouts.push(from);
       continue;
     }
-    if ((workspace && entry.name === '.git' && !entry.isDirectory() && pointer === null) ||
+    if ((workspace && entry.name === '.git' && !entry.isDirectory() && pointer === undefined) ||
+        (inGitMetadata && !entry.isDirectory() && entry.name.endsWith('.lock')) ||
         isSkippedEntry(entry.name, workspace !== undefined)) {
       workspace?.excluded.push(from);
       continue;
     }
     const to = path.join(target, entry.name);
     if (entry.isDirectory()) {
-      await copyDirectoryIfPresent(from, to, journal, workspace, undefined, false);
+      await copyDirectoryIfPresent(from, to, journal, workspace, undefined, false,
+        inGitMetadata || (workspace !== undefined && entry.name === '.git'));
     } else if (entry.isFile()) {
       if (workspace && deferWorkbench && entry.name === 'workbench.json') {
         workspace.deferredMetadata.push({ source: from, target: to });
-      } else if (entry.name === '.git' && pointer !== null) {
+      } else if (entry.name === '.git' && pointer !== undefined) {
         await copyFileIfAbsent(from, to, journal, (raw) => {
           if (raw !== pointer) throw new Error('Git directory pointer changed before guest adoption');
+          return raw;
+        });
+      } else if (atGitRoot && entry.name === 'config') {
+        await copyFileIfAbsent(from, to, journal, (raw) => {
+          if (!isPortableDirectoryGitConfig(raw, source)) throw new Error('Git directory binding changed before guest adoption');
           return raw;
         });
       } else {
