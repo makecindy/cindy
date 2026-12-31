@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { migrateLocalGroups, type LocalChatUpgrade } from '../chatServerMigration.js';
+import { localOnlyGroupSources, migrateLocalGroups, type LocalChatUpgrade } from '../chatServerMigration.js';
 import type { BotGroupMessageView, BotGroupSummary } from '../../../shared/botGroupChat.js';
 
 const groupId = '10000000-0000-4000-8000-000000000001';
@@ -28,6 +28,22 @@ function fixture() {
   return { deps, rows, committed, offline: () => { online = false; } };
 }
 describe('local groups upgrade', () => {
+  it('only reads cloud pages while there are unresolved local group ids', async () => {
+    const groups = await fixture().deps.groups();
+    const page = vi.fn(async () => Array.from({ length: 100 }, (_, i) => ({ id: i ? String(i) : groupId })));
+    expect(await localOnlyGroupSources([], page)).toEqual([]);
+    expect(page).not.toHaveBeenCalled();
+    expect(await localOnlyGroupSources(groups, page)).toEqual([]);
+    expect(page).toHaveBeenCalledOnce();
+  });
+
+  it('does not import unverified groups when the cloud list cursor repeats', async () => {
+    const groups = await fixture().deps.groups();
+    const page = vi.fn(async () => Array.from({ length: 100 }, (_, i) => ({ id: String(i) })));
+    await expect(localOnlyGroupSources(groups, page)).rejects.toThrow('INVALID_CHAT_RESPONSE');
+    expect(page).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['stored', 'projected'])('imports %s runtime notices as safe metadata rather than marker text', async shape => {
     const f = fixture(); f.rows.splice(1);
     Object.assign(f.rows[0], { kind: 'notice', authorKind: 'system', authorName: 'Bot', noticeCode: 'member-failed',

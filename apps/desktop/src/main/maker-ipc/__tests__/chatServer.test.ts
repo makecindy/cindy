@@ -291,6 +291,35 @@ describe('Chat Server result delivery and refresh', () => {
     expect(result.group.forwardCursor).toBe('105');
   });
 
+  it.each([false, true])('keeps a cloud group distinct from a same-name import target (receipt: %s)', async hasReceipt => {
+    const target = '10000000-0000-4000-8000-000000000088';
+    const legacy = '10000000-0000-4000-8000-000000000089';
+    const groups = [roomId, legacy].map(id => ({ id, name: 'Room', members: [] }));
+    service.dispose();
+    service = withChatServer({ listGroups: async () => ({ ok: true, groups }), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    const db = await import('../../localDb/client/current.js');
+    const emptyRows = () => Object.assign(Promise.resolve([]), { limit: async () => [], orderBy: () => ({ limit: async () => [] }) });
+    const mockDb = vi.spyOn(db, 'getDbClient').mockReturnValue({
+      drizzle: { select: () => ({ from: () => ({ where: emptyRows }) }) },
+    } as unknown as ReturnType<typeof db.getDbClient>);
+    onTestFinished(() => { mockDb.mockRestore(); });
+    migration.read.mockImplementation(id => id === legacy || hasReceipt ? { roomId: target, sequence: 0, version: 2 } : null);
+    const firstPage = Array.from({ length: 99 }, (_, i) => room(`20000000-0000-4000-8000-${String(i).padStart(12, '0')}`));
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/conversations?limit=100') return { body: [...firstPage, room(target)] };
+      if (route === `/conversations?limit=100&after=${target}`) return { body: [room(roomId)] };
+      if (route === '/conversations' && method === 'POST') return { body: { id: target } };
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { id: roomId } });
+    expect(await service.agentTools!.getGroup({ groupId: roomId })).toMatchObject({ ok: true, group_id: roomId });
+    expect(await service.agentTools!.readMessages({ groupId: roomId, limit: 1 })).toMatchObject({ ok: true, group_id: roomId });
+    expect(await service.getGroup(target)).toMatchObject({ ok: true, group: { id: target } });
+    expect(await service.getGroup(legacy)).toMatchObject({ ok: true, group: { id: target } });
+    expect(fixture.handle).not.toHaveBeenCalledWith('/conversations', 'POST', expect.anything());
+  });
+
   it.each([
     [404, 'CONVERSATION_NOT_FOUND'],
     [409, 'CONVERSATION_ARCHIVED'],
@@ -301,6 +330,7 @@ describe('Chat Server result delivery and refresh', () => {
       dispose: vi.fn() } as unknown as BotGroupChatService, deps);
     const progress = `/conversations/${roomId}/import?sourceId=${source}`;
     fixture.handle.mockImplementation((route, method) => {
+      if (route === '/conversations?limit=100') return { body: [] };
       if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
       if (route === progress) return { status, body: { error: { code } } };
       return response(route);
@@ -326,6 +356,7 @@ describe('Chat Server result delivery and refresh', () => {
     let unarchived = false;
     migration.read.mockImplementation(source => migration.save.mock.calls.findLast(([id]) => id === source)?.[1] ?? null);
     fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/conversations?limit=100') return { body: [] };
       if (route === '/conversations' && method === 'POST') return { body: { id: body.sourceId } };
       if (route === `/conversations/${archived}` && method === 'PATCH' && body.archived === false) unarchived = true;
       if (route === `/conversations/${archived}/snapshot`) return { body: {

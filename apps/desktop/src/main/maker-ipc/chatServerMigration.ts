@@ -22,6 +22,24 @@ export interface LocalChatUpgrade {
   };
 }
 
+export async function localOnlyGroupSources(
+  candidates: BotGroupSummary[],
+  readPage: (after?: string) => Promise<readonly { id: string }[]>,
+): Promise<BotGroupSummary[]> {
+  const remaining = new Set(candidates.map(group => group.id));
+  const cursors = new Set<string>();
+  let after: string | undefined;
+  while (remaining.size) {
+    const page = await readPage(after);
+    for (const room of page) remaining.delete(room.id);
+    if (page.length < 100) break;
+    after = page.at(-1)?.id;
+    if (!after || cursors.has(after)) throw new Error('INVALID_CHAT_RESPONSE');
+    cursors.add(after);
+  }
+  return candidates.filter(group => remaining.has(group.id));
+}
+
 export async function migrateLocalGroups(deps: LocalChatUpgrade): Promise<Map<string, string>> {
   const migrated = new Map<string, string>();
   const check = () => { if (!deps.current()) throw new Error('OWNER_CHANGED'); };

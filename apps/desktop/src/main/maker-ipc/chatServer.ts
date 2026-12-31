@@ -42,7 +42,7 @@ import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
 import { currentCompanionRequestGuard, withoutCompanionRequestGuard, type CompanionApi } from '../companion-cloud/types.js';
 import { isTransientGetTransportReset, performChatHttpRequest } from './chatServerTransport.js';
 import { ChatOfflineError, isRetryableProbeTransportError } from './chatTransportRecovery.js';
-import { migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
+import { localOnlyGroupSources, migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
 import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, isSlowmodeLimitedError, missingGroupCode, rateLimitDeadline, retryableResponse } from './chatServerErrors.js';
 import { chatInviteShareBase, createChatInviteShare, notifyChatInviteRevoked, resolveChatInviteShare } from './chatInviteShares.js';
 import { createChatMedia } from './chatServerMedia.js';
@@ -1402,7 +1402,10 @@ function createChatServer(
         changed(upgradedGroups.get(source) ?? source);
       },
       receipts: chatMigrationReceipts(config.baseUrl, selfId, current),
-      groups: async () => due,
+      groups: () => localOnlyGroupSources(due, after => {
+        if (!current()) throw new Error('OWNER_CHANGED');
+        return readChatRooms(mode === 'background' ? backgroundApi : api, after, supportsListRemoval);
+      }),
       messages: async (groupId, after) => {
         const rows = await db.select().from(botGroupMessages).where(and(eq(botGroupMessages.groupId, groupId), gt(botGroupMessages.sequence, after)))
           .orderBy(asc(botGroupMessages.sequence)).limit(100);
