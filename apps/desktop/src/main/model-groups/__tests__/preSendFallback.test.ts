@@ -324,6 +324,7 @@ describe('smart routing pre-send fallback', () => {
 
     const result = await runModelGroupBeforeSend(
       {
+        hasPendingCredentialSwitch: () => false,
         commitRoutePick: () => {},
         onSwitchCandidateFailed,
         readSession: async () => ({
