@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
+import type { AutoRetryOutcome } from '../../../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
+import type { AutoResumeInfo } from '../../../../../desktop/src/shared/agentInputQueue.js';
 import { createParityServer, PARITY_ENDPOINT } from '../../../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.js';
 import { createRequestDocumentRegistry } from '../../../assembly/request-document.js';
 import { hostOutbound } from '../../../outbound.mjs';
@@ -170,7 +172,8 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     afterBoundReserve: async () => {}, localReserve: undefined as boolean | undefined, localReads: [] as unknown[][],
     relocateError: null as Error | null, source: 'user', deviceRevoked: false, onLinkEpoch: () => {},
     beforeBindingWrite: (): void | Promise<void> => {}, afterBindingWrite: (): void | Promise<void> => {},
-    recovery: { lease: {} as object, current: true, candidate: true, armed: [] as (number | null)[], cancelled: [] as number[], next: 100, afterRearm: () => {} },
+    recovery: { lease: {} as object, current: true, candidate: true, armed: [] as (number | null)[], cancelled: [] as number[], next: 100, afterRearm: () => {},
+      sent: [] as { token: number; info: AutoResumeInfo }[], outcome: 'resumed' as AutoRetryOutcome | Error },
     sleeps: [] as number[], onSleep: async (_ms: number, _signal: AbortSignal) => {},
     share: { calls: [] as string[], releases: [] as string[], grants: new Map<string, ProviderGroupShareGrant>(), fail: false, reachable: true,
       onHandoff: async () => {} },
@@ -363,6 +366,11 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
           state.recovery.armed.push(resumeAt);
           state.recovery.afterRearm();
           return ++state.recovery.next;
+        },
+        async continueSession(_sessionId, token, info) {
+          state.recovery.sent.push({ token, info });
+          if (state.recovery.outcome instanceof Error) throw state.recovery.outcome;
+          return state.recovery.outcome;
         },
         cancelContinue: (_sessionId, token) => { state.recovery.cancelled.push(token); },
       },
@@ -1554,16 +1562,35 @@ const DECLINED = ['notHandled 7', 'beforeFallback', 'fallback 7'];
 const RECONNECTS = [1, 2, 3, 4, 5].map(attempt => `reconnecting ${attempt}/5`);
 const continued = (armed: (number | null)[]) => armed.filter(at => typeof at === 'number').length;
 
-test('a failed turn on a group member moves to another member and arms one continuation without sending, and a repeat report is handed back', async t => {
+test('a failed turn on a group member moves to another member, sends its message on there once, and a repeat report is handed back', async t => {
   const f = await continuing(t);
   assert.equal(f.core.mayHandleTurnError(f.id, LIMIT), true);
   const first = hooked();
   await f.core.onTurnError(f.id, LIMIT, 7, first.hooks);
-  assert.deepEqual([first.calls, f.sent, f.state.relocations, await f.where()], [['continuing'], [], moved(f.id), ON_LOCAL]);
+  assert.deepEqual([first.calls, f.sent, f.state.relocations, await f.where()], [['continuing', 'resumed'], [], moved(f.id), ON_LOCAL]);
+  assert.deepEqual(f.state.recovery.sent, [{ token: 101, info: {
+    reason: 'usage-limit-reset', attempt: 1, maxAttempts: 1, sessionTotal: 0, agentSwitch: { from: MINI.key, to: 'fixture', cause: 'usage-limit' },
+  } }]);
   assert.deepEqual([continued(f.state.recovery.armed), f.state.recovery.cancelled, first.ends()], [1, [], 1]);
   const again = hooked();
   await f.core.onTurnError(f.id, LIMIT, 7, again.hooks);
   assert.deepEqual([again.calls, f.state.recovery.armed.length, f.state.relocations.length, again.ends()], [DECLINED, 1, 1, 1]);
+  assert.equal(f.state.recovery.sent.length, 1);
+});
+
+test('a moved task whose message cannot be sent on withdraws the continuation once and stays on the new member', async t => {
+  for (const outcome of ['superseded', 'no-progress', new Error('send failed')] as const) {
+    const f = await continuing(t);
+    f.state.recovery.outcome = outcome;
+    const run = hooked();
+    const settled = f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
+    await (outcome instanceof Error ? assert.rejects(settled, /send failed/) : settled);
+    assert.deepEqual([run.calls, f.state.recovery.sent.length, f.state.recovery.cancelled, await f.where()], [['continuing'], 1, [101], ON_LOCAL]);
+  }
+  const f = await continuing(t);
+  const run = hooked();
+  await f.core.onTurnError(f.id, LIMIT, 7, { ...run.hooks, continuing() { f.state.paused = true; } });
+  assert.deepEqual([run.calls, f.state.recovery.sent, f.state.recovery.cancelled], [[], [], [101]]);
 });
 
 test('a failed turn whose task row does not end up where the move put it is handed back without arming a continuation', async t => {
@@ -1609,18 +1636,19 @@ test('a dropped computer is waited for with reconnect progress: one that returns
   f.state.onSleep = async () => { f.state.miniOnline = true; };
   const back = hooked();
   await f.core.onTurnError(f.id, LOST, 7, back.hooks);
-  assert.deepEqual([back.calls, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['reconnecting 1/5', 'continuing'], [], ON_MINI, 1]);
+  assert.deepEqual([back.calls, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['reconnecting 1/5', 'continuing', 'resumed'], [], ON_MINI, 1]);
+  assert.deepEqual(f.state.recovery.sent.map(({ info }) => info.agentReconnect), [{ computer: MINI.key }]);
 
   const g = await continuing(t);
   const reachable = hooked();
   await g.core.onTurnError(g.id, LOST, 7, reachable.hooks);
-  assert.deepEqual([reachable.calls, g.state.sleeps, await g.where()], [['reconnecting 1/5', 'continuing'], [], ON_MINI]);
+  assert.deepEqual([reachable.calls, g.state.sleeps, await g.where()], [['reconnecting 1/5', 'continuing', 'resumed'], [], ON_MINI]);
 
   const h = await continuing(t);
   h.state.miniOnline = false;
   const away = hooked();
   await h.core.onTurnError(h.id, LOST, 7, away.hooks);
-  assert.deepEqual([away.calls, h.state.sleeps.length, h.state.relocations, await h.where()], [[...RECONNECTS, 'switching', 'continuing'], 5, moved(h.id), ON_LOCAL]);
+  assert.deepEqual([away.calls, h.state.sleeps.length, h.state.relocations, await h.where()], [[...RECONNECTS, 'switching', 'continuing', 'resumed'], 5, moved(h.id), ON_LOCAL]);
   assert.equal(away.ends(), 1);
 });
 
@@ -1630,7 +1658,7 @@ test('a target that dropped mid-move is waited for with switching progress and t
   f.state.relocateError = unreachable().error;
   const run = hooked();
   await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
-  assert.deepEqual([run.calls, f.state.relocations.length, await f.where(), continued(f.state.recovery.armed)], [['switching', 'continuing'], 2, ON_MINI, 1]);
+  assert.deepEqual([run.calls, f.state.relocations.length, await f.where(), continued(f.state.recovery.armed)], [['switching', 'continuing', 'resumed'], 2, ON_MINI, 1]);
 });
 
 test('with every other member out the group hands an exhausted quota back to the coordinator, and anything else falls back', async t => {
@@ -1656,7 +1684,7 @@ test('a bot task moves on a turn failure only while its recovery token and lease
     f.state.recovery.candidate = leased;
     const run = hooked();
     await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
-    assert.deepEqual([run.calls, f.state.relocations.length, await f.where()], leased ? [['continuing'], 1, ON_LOCAL] : [DECLINED, 0, ON_MINI]);
+    assert.deepEqual([run.calls, f.state.relocations.length, await f.where()], leased ? [['continuing', 'resumed'], 1, ON_LOCAL] : [DECLINED, 0, ON_MINI]);
   }
 });
 
@@ -2250,7 +2278,7 @@ test('a later turn that cannot be sent leaves the standing lease alone, and movi
   const failed = await open();
   const run = hooked();
   await failed.core.onTurnError(failed.id, LIMIT, 7, run.hooks);
-  assert.deepEqual([run.calls, failed.binding()?.memberKey, failed.state.share.releases.length, failed.state.share.grants.size], [['continuing'], 'local', 1, 0]);
+  assert.deepEqual([run.calls, failed.binding()?.memberKey, failed.state.share.releases.length, failed.state.share.grants.size], [['continuing', 'resumed'], 'local', 1, 0]);
 });
 
 test('an engine, model, link or share change while the binding or the route is being written leaves neither of them on the shared computer', async t => {
@@ -2322,7 +2350,7 @@ test('a failed turn skips a shared member it cannot hand off and moves to a memb
   const f = await continuing(t, SHARED_FIRST, { shares: true });
   const run = hooked();
   await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
-  assert.deepEqual([run.calls, f.sent, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['continuing'], [], moved(f.id), ON_LOCAL, 1]);
+  assert.deepEqual([run.calls, f.sent, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['continuing', 'resumed'], [], moved(f.id), ON_LOCAL, 1]);
   const g = await continuing(t, { members: [SHARE, MINI], strategy: 'order' }, { shares: true });
   const lone = hooked();
   await g.core.onTurnError(g.id, LIMIT, 7, lone.hooks);
@@ -2440,4 +2468,89 @@ test('with the proven route a hold, another account, a replaced database or a ch
     assert.ok(ran.error, name);
     assert.deepEqual([ran.routes, f.ledger.located.length, f.ledger.allocations, f.grant()], [[], 1, [], null], name);
   }
+});
+
+test('stale local binding reconcile inside executionCore holds withWriter across dual-file CONFLICT, refuses concurrent rewrite or missing withWriter, and preserves localAccountIds members', async t => {
+  const { core, turn, row, storage, binding, db, id, ports, bundle, state } = await fixture(t);
+  await storage.groups.writeProviderGroup('other-group', { members: [{ ...LOCAL, providerId: 'other-group' }], autoSwitch: false });
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'other-group', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  const remotePath = ownerScopedUserDataPath('provider-group-remote-bindings.json');
+  const writeRemoteResidue = (providerId: string) => {
+    const existing = fs.existsSync(remotePath) ? JSON.parse(fs.readFileSync(remotePath, 'utf8')) : { version: 1, sessions: {} };
+    existing.sessions ??= {};
+    existing.sessions[id] = { providerId, memberKey: `device:peer-residue:${providerId}`, groupDeviceId: 'peer-residue', at: Date.now() };
+    fs.writeFileSync(remotePath, JSON.stringify(existing, null, 2));
+  };
+  writeRemoteResidue('other-group');
+
+  const dualResult = await core.execute({ ...turn, row: await row() }, async (route, send) => {
+    send();
+    return accepted(`${route.providerId}:${route.memberKey}`);
+  });
+  assert.equal(dualResult, 'anthropic:local');
+  assert.equal(binding()?.providerId, 'anthropic');
+  assert.equal(storage.bindings.listRemoteProviderGroupBindings()[id], undefined);
+
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'other-group', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  writeRemoteResidue('other-group');
+  let injected = false;
+  state.beforeBindingWrite = async () => {
+    if (injected) return;
+    injected = true;
+    const localPath = ownerScopedUserDataPath('provider-group-bindings.json');
+    const disk = JSON.parse(fs.readFileSync(localPath, 'utf8'));
+    disk.sessions[id] = { providerId: 'fresh-concurrent', memberKey: 'local', at: Date.now() + 5 };
+    fs.writeFileSync(localPath, JSON.stringify(disk, null, 2));
+  };
+  await assert.rejects(
+    core.execute({ ...turn, row: await row() }, async (_route, send) => {
+      send();
+      return accepted('unexpected');
+    }),
+    /conflict|UNSUPPORTED_CAPABILITY/i,
+  );
+  state.beforeBindingWrite = () => {};
+  assert.equal(binding()?.providerId, 'fresh-concurrent');
+
+  const noWriterCore = createProviderExecutionCore({
+    ...ports,
+    profileDir: host.profile,
+    admission: () => host.lease,
+    held: () => state.held,
+    holdGeneration: () => state.generation,
+    live: () => true,
+    assertExclusiveWriter: () => {},
+    storage: { groups: storage.groups, bindings: storage.bindings },
+    locator: { resolveImplicitProvider: async () => null, localDeviceId: () => null },
+    isEligible: async () => true,
+    runtime: bundle.runtime,
+    scheduling: bundle.scheduling,
+    rebalance: bundle.rebalance,
+  });
+  t.after(() => noWriterCore.close());
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'other-group', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  await assert.rejects(
+    noWriterCore.execute({ ...turn, row: await row() }, async (_route, send) => {
+      send();
+      return accepted('unexpected');
+    }),
+    /UNSUPPORTED_CAPABILITY/,
+  );
+  assert.equal(binding()?.providerId, 'other-group');
+
+  await storage.groups.writeProviderGroup('multi-owner', {
+    members: [{ ...LOCAL, providerId: 'multi-owner' }],
+    localAccountIds: ['multi-extra'],
+    autoSwitch: false,
+  });
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'multi-owner', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  await db.update(sessions).set({ providerId: 'multi-extra' }).where(eq(sessions.id, id));
+  await assert.rejects(
+    core.execute({ ...turn, row: await row() }, async (_route, send) => {
+      send();
+      return accepted('unexpected');
+    }),
+    /UNSUPPORTED_CAPABILITY/,
+  );
+  assert.equal(binding()?.providerId, 'multi-owner');
 });
