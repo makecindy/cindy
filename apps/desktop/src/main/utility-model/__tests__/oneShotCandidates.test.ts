@@ -57,7 +57,7 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
 }));
 vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
-  return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };
+  return { getDesktopAuxiliaryRoutingCatalog: () => projectedCatalog() ?? getActiveCatalog() };
 });
 vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaReadyForSession: localReady }));
 
@@ -669,6 +669,31 @@ describe('utility one-shot candidates', () => {
         fetchMock.mockResolvedValueOnce({ ok: true, text: async () => 'data: {"type":"response.output_text.delta","delta":"Title"}\ndata: [DONE]\n' } as never);
         expect((await run()).ok).toBe(true);
         expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
+      });
+
+      it.each([
+        ['temporary', () => new CodexAccountReadDeferred(undefined), 'failed'],
+        ['login required', () => new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'), 'no_candidate'],
+      ] as const)('classifies a %s account failure for the chain health', async (_name, failure, outcome) => {
+        acquireAccount.mockImplementation(async () => { throw failure(); });
+        const tracker = createAuxiliaryModelHealthTracker({
+          evaluate: () => [{ ref: chainState.refs[0], label: 'GPT-5.5', issue: 'no_credential' }],
+          notify: vi.fn(), now: Date.now, ownerKey: () => ownerState.key,
+        });
+        const report = vi.fn(tracker.reportChainOutcome);
+        setAuxiliaryChainOutcomeListener(report);
+        try {
+          await run();
+          expect(report.mock.calls).toEqual([[outcome]]);
+          expect(tracker.get()).toMatchObject(outcome === 'failed' ? { status: 'ok' } : { status: 'unavailable', kind: 'config' });
+          if (outcome !== 'failed') return;
+          await run();
+          expect(tracker.get()).toEqual({ status: 'ok' });
+          await run();
+          expect(tracker.get()).toMatchObject({ status: 'unavailable', kind: 'runtime' });
+        } finally {
+          setAuxiliaryChainOutcomeListener(null);
+        }
       });
 
       it('still pauses immediately when the account requires login', async () => {

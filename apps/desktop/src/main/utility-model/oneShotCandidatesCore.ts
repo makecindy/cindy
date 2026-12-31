@@ -990,7 +990,8 @@ async function requestDefaultUtilityText(
     reportAuxiliaryChainOutcome?.(
       result.ok || predictionAnswered
         ? 'success'
-        : result.attempts.some((attempt) => attempt.status === 'failed') ? 'failed' : 'no_candidate',
+        : result.attempts.some((attempt) => attempt.status === 'failed' || attempt.reason === 'auth_probe_failed')
+          ? 'failed' : 'no_candidate',
     );
     return result;
   };

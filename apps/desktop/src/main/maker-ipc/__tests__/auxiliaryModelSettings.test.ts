@@ -17,9 +17,10 @@ const remote = vi.hoisted(() => ({
 }));
 vi.mock('../../utility-model/remoteUtilityText.js', () => ({ remoteUtilityText: remote }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
-vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
-  getDesktopSelectableCatalog: vi.fn(() => ({ providers: [] })),
-}));
+vi.mock('../../maker-host/createDesktopProviderService.js', () => {
+  const catalog = vi.fn(() => ({ providers: [] }));
+  return { getDesktopSelectableCatalog: catalog, getDesktopAuxiliaryRoutingCatalog: catalog };
+});
 
 vi.mock('../../cindyAiProviderName.js', () => ({ getCindyAiProviderName: () => 'Cindy AI · 心动' }));
 
@@ -52,9 +53,10 @@ vi.mock('../../utility-model/auxiliary-model-settings-store.js', () => ({
   writeAuxiliaryModelSettingsPatch: vi.fn(),
 }));
 
-vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({
-  hasOneshotProviderCredential: vi.fn(() => false),
-}));
+vi.mock('../../utility-model/oneshotProviderUsability.js', () => {
+  const credential = vi.fn(() => false);
+  return { hasOneshotProviderCredential: credential, hasAuxiliaryRoutingCredential: credential };
+});
 
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   captureAuxiliaryRoutes: () => () => true,

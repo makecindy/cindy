@@ -480,6 +480,11 @@ import * as localDbSchema from '../../localDb/schema.js';
 import { createSessionModelChoiceStore } from '../../localDb/sessionModelChoice.js';
 import { getActiveCatalog, getActiveCatalogWithClaudeModels, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders, setSubscriptionPoolProviders } from '../../maker-host/active-catalog.js';
 import { projectSubscriptionPoolCatalog } from '../../maker-host/subscriptionPoolCatalog.js';
+import { projectDesktopSubscriptionPoolCatalog } from '../../maker-host/subscriptionPoolCatalog.desktop.js';
+import { createOneShotCandidates, type OneShotCandidatesPorts } from '../../utility-model/oneShotCandidatesCore.js';
+import { createAuxiliaryModelRouteHealth } from '../../utility-model/auxiliaryModelRouteHealthCore.js';
+import { createAuxiliaryModelHealthService } from '../../utility-model/auxiliaryModelHealthServiceCore.js';
+import { hasAuxiliaryRoutingCredential } from '../../utility-model/oneshotProviderUsability.js';
 import { buildPiSubscriptionNativeProviders } from '../../maker-host/piNativeProvidersCore.js';
 import { refreshCatalogDerivedModels } from '../../maker-host/catalog-to-descriptors.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
@@ -13268,6 +13273,122 @@ describe('unreachable account service', () => {
     } finally {
       off();
     }
+  });
+
+  describe('auxiliary model chain', () => {
+    const models = ['gpt-6', 'gpt-6-astra', 'gpt-6.1-sol'];
+
+    async function auxiliaryHarness() {
+      vi.useFakeTimers();
+      h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+      await refreshSubscriptionPool('openai', true);
+      await refreshSubscriptionPoolCodexModels(true);
+      const chain = { source: 'custom' as const, refs: models.map(model => `cat:openai:codex:${model}`) };
+      const getCatalog = () => projectDesktopSubscriptionPoolCatalog(getActiveCatalog(), false, undefined, false, true);
+      const routes = createAuxiliaryModelRouteHealth({
+        ownerScopeKey: () => h.owner, ownerPushStamp: () => ({ dataOwnerId: h.owner, ownerGeneration: 1 }),
+        isSessionBoundaryPending: () => false, getEffectiveChain: () => chain, onSettingsRead: () => {},
+      });
+      const health = createAuxiliaryModelHealthService({
+        getEffectiveRefs: () => chain.refs, getCatalog, hasCredential: hasAuxiliaryRoutingCredential,
+        readModelDisableOverrides: () => undefined, readProviderOrder: () => [], isCindyAiPaymentRequired: () => false,
+        cindyAiProviderName: () => 'Cindy AI', notify: () => {}, ownerKey: () => h.owner,
+        log: { warn: (_message, { error }) => { throw error; } },
+      });
+      const fetch = vi.fn(async () => new Response(
+        'data: {"type":"response.output_text.delta","delta":"Title"}\ndata: [DONE]\n', { status: 200 }));
+      const oneShot = createOneShotCandidates({
+        getCatalog, acquireSubscriptionAccount,
+        getChatgptBridgeAuthForDispatch: async () => ({ accessToken: 'test-token', accountId: 'second', canDispatch: () => true }),
+        undiciFetch: fetch as unknown as OneShotCandidatesPorts['undiciFetch'],
+        getEffectiveAuxiliaryModelChain: () => chain,
+        isAuxiliaryModelTemporarilyUnavailable: routes.isAuxiliaryModelTemporarilyUnavailable,
+        captureAuxiliaryHealthObserver: routes.captureAuxiliaryHealthObserver,
+        reportAuxiliaryChainOutcome: health.reportAuxiliaryChainOutcome,
+      } as OneShotCandidatesPorts);
+      const run = () => oneShot.requestUtilityText({} as Parameters<typeof oneShot.requestUtilityText>[0], 'Title', { source: 'title', sessionId: 'chat' });
+      expect(await run()).toMatchObject({ ok: true, model: models[0] });
+      return { run, routes, health, fetch };
+    }
+
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('debounces an outage across every candidate and recovers after the pause', async () => {
+      const { run, routes, health, fetch } = await auxiliaryHarness();
+      h.read.mockRejectedValue(unreachable());
+      vi.advanceTimersByTime(31_000);
+      for (let n = 1; n <= 5; n++) {
+        const result = await run();
+        expect(result.attempts?.map(attempt => [attempt.model, attempt.reason]))
+          .toEqual(models.map(model => [model, 'auth_probe_failed']));
+        expect(routes.getAuxiliaryModelHealthSnapshot().map(row => row.status))
+          .toEqual(models.map(() => n < 3 ? 'monitoring' : n < 5 ? 'warning' : 'isolated'));
+        expect(health.readAuxiliaryModelHealth()).toMatchObject(n < 3 ? { status: 'ok' } : { status: 'unavailable', kind: 'runtime' });
+      }
+      expect(projectDesktopSubscriptionPoolCatalog(getActiveCatalog()).providers.find(p => p.id === 'openai')?.models.codex).toEqual([]);
+      const reads = h.read.mock.calls.length;
+      expect((await run()).attempts?.every(attempt => attempt.paused)).toBe(true);
+      expect(h.read).toHaveBeenCalledTimes(reads);
+      expect(health.readAuxiliaryModelHealth()).toMatchObject({ status: 'unavailable', kind: 'runtime' });
+      expect(fetch).toHaveBeenCalledOnce();
+
+      h.read.mockResolvedValue({ authenticated: true, identity: 'account' });
+      vi.advanceTimersByTime(60_001);
+      expect(await run()).toMatchObject({ ok: true, model: models[0] });
+      expect(h.read.mock.calls.length).toBeGreaterThan(reads);
+      expect(routes.getAuxiliaryModelHealthSnapshot().find(row => row.model === models[0])?.status).toBe('recovered');
+      expect(health.readAuxiliaryModelHealth()).toEqual({ status: 'ok' });
+    });
+
+    it('does not report missing credentials when only paused candidates remain', async () => {
+      const { run, health } = await auxiliaryHarness();
+      h.read.mockRejectedValue(unreachable());
+      vi.advanceTimersByTime(31_000);
+      for (let n = 1; n <= 5; n++) await run();
+      health.reportAuxiliaryChainOutcome('success');
+      expect((await run()).attempts?.every(attempt => attempt.paused)).toBe(true);
+      expect(health.readAuxiliaryModelHealth()).toEqual({ status: 'ok' });
+    });
+
+    it('still reports a confirmed sign-out on the first request', async () => {
+      const { run, routes, health } = await auxiliaryHarness();
+      h.read.mockResolvedValue({ authenticated: false });
+      vi.advanceTimersByTime(31_000);
+      expect((await run()).attempts?.[0]).toMatchObject({ model: models[0], reason: 'not_authenticated' });
+      expect(routes.getAuxiliaryModelHealthSnapshot().every(row => row.status === 'isolated')).toBe(true);
+      expect(health.readAuxiliaryModelHealth()).toMatchObject({ status: 'unavailable', kind: 'config' });
+    });
+  });
+
+  it('retains only confirmed models for auxiliary routing while the service is unreachable', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.rpc.mockResolvedValue({ data: [{ id: 'kept' }, { id: 'removed' }], nextCursor: null });
+    await refreshSubscriptionPool('openai', true);
+    await refreshSubscriptionPoolCodexModels(true);
+    h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+    h.rpc.mockResolvedValue({ data: [{ id: 'kept' }], nextCursor: null });
+    await refreshSubscriptionPoolCodexModels(true);
+    const ids = (options?: Parameters<typeof readSubscriptionPoolCodexModels>[1]) =>
+      readSubscriptionPoolCodexModels('openai', options)?.map(model => model.id);
+
+    h.read.mockRejectedValue(unreachable());
+    await refreshSubscriptionPool('openai', true);
+    expect(ids()).toEqual([]);
+    expect(ids({ retainUnreachable: true })).toEqual(['kept']);
+    expect(ids({ includeLastConfirmed: true })).toEqual(['kept', 'removed']);
+    expect(ids({ includeBoundAccounts: true, retainUnreachable: true })).toEqual([]);
+    expect(hasConnectedSubscriptionPool('openai')).toBe(false);
+    expect(hasConnectedSubscriptionPool('openai', { retainUnreachable: true })).toBe(true);
+
+    h.read.mockRejectedValue(new Error('CLI read unavailable'));
+    await refreshSubscriptionPool('openai', true);
+    expect(ids({ retainUnreachable: true })).toEqual([]);
+    expect(hasConnectedSubscriptionPool('openai', { retainUnreachable: true })).toBe(false);
+
+    h.read.mockResolvedValue({ authenticated: false });
+    await refreshSubscriptionPool('openai', true);
+    expect(ids({ retainUnreachable: true })).toEqual([]);
+    expect(hasConnectedSubscriptionPool('openai', { retainUnreachable: true })).toBe(false);
   });
 
   it('keeps the provider connected and its last list with its time, without routing to it', async () => {
