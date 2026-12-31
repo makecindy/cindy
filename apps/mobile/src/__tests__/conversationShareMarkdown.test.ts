@@ -2502,4 +2502,63 @@ describe("formatConversationShareMarkdown", () => {
     expect(controlMd).toContain("Code: `![chart](not a link)`");
     expect(controlMd).toContain("```md\n![chart](not a link)\n```");
   });
+
+  it("still filters malformed inline image addresses and cleans matching unsafe shortcut definitions", () => {
+    const signedUrl = "https://cdn.example/pic.png?X-Amz-Signature=demo-sig";
+    const malformedAddressCases: Array<[string, string, string, string[]]> = [
+      ["extra words after url", `![pic](${signedUrl} note)`, "[pic]", ["demo-sig", "X-Amz-Signature", "note)"]],
+      ["size suffix after url", `![pic](${signedUrl} =100x200)`, "[pic]", ["demo-sig", "X-Amz-Signature", "=100x200"]],
+      ["local path with spaces", "![pic](/Users/demo/My Pic.png)", "[pic]", ["/Users/demo", "My Pic.png"]],
+      ["file url with spaces", "![pic](file:///Users/demo/My Pic.png)", "[pic]", ["file://", "My Pic.png"]],
+      ["managed media url with spaces", "![pic](cindy-media://blobs/a b.png)", "[pic]", ["cindy-media://", "a b.png"]],
+      [
+        "blockquote wrapped url",
+        `> ![pic](\n> ${signedUrl} note)`,
+        "> [pic]",
+        ["demo-sig", "X-Amz-Signature"],
+      ],
+      [
+        "blockquote wrapped trailing words",
+        `> ![pic](${signedUrl}\n> note)`,
+        "> [pic]",
+        ["demo-sig", "X-Amz-Signature"],
+      ],
+    ];
+
+    for (const [label, body, expectedText, forbidden] of malformedAddressCases) {
+      const markdown = formatConversationShareMarkdown(
+        [{ clientId: `malformed-addr-${label}`, kind: "assistant", body }],
+        { title: "MalformedAddr", userLabel: "You", assistantLabel: "Cindy" },
+      );
+      expect(markdown, label).toContain(expectedText);
+      for (const token of forbidden) {
+        expect(markdown, `${label} forbids ${token}`).not.toContain(token);
+      }
+    }
+
+    const bothBody = [
+      "![chart](https://cdn.example/inline.png?X-Amz-Signature=inline-sig =100x200)",
+      "[chart]: https://cdn.example/ref.png?X-Amz-Signature=ref-sig",
+    ].join("\n\n");
+    const bothMd = formatConversationShareMarkdown(
+      [{ clientId: "malformed-addr-and-def", kind: "assistant", body: bothBody }],
+      { title: "BothAddr", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(bothMd).toContain("[chart]");
+    expect(bothMd).not.toContain("inline-sig");
+    expect(bothMd).not.toContain("ref-sig");
+    expect(bothMd).not.toContain("=100x200");
+    expect(bothMd).not.toContain("[chart]:");
+
+    const controlBody = [
+      "![plain](not a link)",
+      `[link](${signedUrl} note)`,
+    ].join("\n\n");
+    const controlMd = formatConversationShareMarkdown(
+      [{ clientId: "malformed-addr-ctrl", kind: "assistant", body: controlBody }],
+      { title: "MalformedCtrl", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(controlMd).toContain("![plain](not a link)");
+    expect(controlMd).toContain(`[link](${signedUrl} note)`);
+  });
 });

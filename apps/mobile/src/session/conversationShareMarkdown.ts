@@ -841,6 +841,129 @@ function parseInlineMarkdownLinkTarget(
   return { closeParen: i, destination: decodeMarkdownDestination(rawDest) };
 }
 
+const ADDRESS_LIKE_INLINE_DEST_RE = /^[a-z][a-z0-9+.-]*:|[/\\]/i;
+
+interface LooseInlineCloseParenScanState {
+  lastCloseParenIndex: number;
+  lastAngleCloseIndex: number;
+  remainingCloseParens: Int32Array | null;
+}
+
+function createLooseInlineCloseParenScanState(source: string): LooseInlineCloseParenScanState {
+  return {
+    lastCloseParenIndex: source.lastIndexOf(")"),
+    lastAngleCloseIndex: source.lastIndexOf(">"),
+    remainingCloseParens: null,
+  };
+}
+
+function buildRemainingCloseParens(source: string): Int32Array {
+  const counts = new Int32Array(source.length + 1);
+  let total = 0;
+  for (let i = source.length - 1; i >= 0; i -= 1) {
+    if (source.charCodeAt(i) === 41) total += 1;
+    counts[i] = total;
+  }
+  return counts;
+}
+
+function findLooseMarkdownLinkCloseParen(
+  source: string,
+  start: number,
+  scanState: LooseInlineCloseParenScanState,
+): number {
+  if (start > scanState.lastCloseParenIndex) return -1;
+  const remainingCloseParens = scanState.remainingCloseParens;
+  let i = start;
+  while (i < source.length && (source[i] === " " || source[i] === "\t" || source[i] === "\n")) {
+    i += 1;
+  }
+  let depth = 0;
+  let inAngles = false;
+  let titleQuote: '"' | "'" | null = null;
+  let afterWhitespace = false;
+  const destStart = i;
+  for (; i <= scanState.lastCloseParenIndex; i += 1) {
+    const ch = source[i];
+    if (ch === "\\" && i + 1 < source.length) {
+      i += 1;
+      afterWhitespace = false;
+      continue;
+    }
+    if (titleQuote) {
+      if (ch === titleQuote) titleQuote = null;
+      continue;
+    }
+    if (ch === "<" && i === destStart) {
+      if (i >= scanState.lastAngleCloseIndex) return -1;
+      inAngles = true;
+      afterWhitespace = false;
+      continue;
+    }
+    if (ch === ">" && inAngles) {
+      inAngles = false;
+      afterWhitespace = false;
+      continue;
+    }
+    if (!inAngles) {
+      if (ch === " " || ch === "\t" || ch === "\n") {
+        afterWhitespace = true;
+        continue;
+      }
+      if (afterWhitespace && (ch === '"' || ch === "'")) {
+        titleQuote = ch;
+        afterWhitespace = false;
+        continue;
+      }
+      afterWhitespace = false;
+      if (ch === "(") {
+        depth += 1;
+        if (remainingCloseParens && remainingCloseParens[i + 1] <= depth) return -1;
+      } else if (ch === ")") {
+        if (depth === 0) return i;
+        depth -= 1;
+      }
+    }
+  }
+  if (!scanState.remainingCloseParens) {
+    scanState.remainingCloseParens = buildRemainingCloseParens(source);
+  }
+  return -1;
+}
+
+function extractLooseMarkdownLinkDestination(rawInside: string): string {
+  if (!rawInside) return "";
+  if (rawInside.startsWith("<")) {
+    for (let i = 1; i < rawInside.length; i += 1) {
+      if (rawInside[i] === "\\" && i + 1 < rawInside.length) {
+        i += 1;
+        continue;
+      }
+      if (rawInside[i] === ">") {
+        return decodeMarkdownDestination(rawInside.slice(1, i).trim());
+      }
+    }
+    return decodeMarkdownDestination(rawInside.slice(1).trim());
+  }
+  const spaceIndex = rawInside.search(/\s/);
+  const token = spaceIndex >= 0 ? rawInside.slice(0, spaceIndex) : rawInside;
+  return decodeMarkdownDestination(token);
+}
+
+function findMalformedInlineAddress(
+  source: string,
+  open: number,
+  scanState: LooseInlineCloseParenScanState,
+): { closeParen: number; destination: string } | null {
+  const closeParen = findLooseMarkdownLinkCloseParen(source, open + 1, scanState);
+  if (closeParen < 0) return null;
+  const destination = extractLooseMarkdownLinkDestination(
+    source.slice(open + 1, closeParen).trim().replace(/^(?:>\s*)+/, ""),
+  );
+  if (!ADDRESS_LIKE_INLINE_DEST_RE.test(destination)) return null;
+  return isPortableHttpMediaUrl(destination) ? null : { closeParen, destination };
+}
+
 function computeLineOffsets(lines: readonly string[]): number[] {
   const offsets: number[] = [];
   let offset = 0;
@@ -892,6 +1015,7 @@ function sanitizeImagesInText(
   let output = "";
   let angleUntil = 0;
   let index = 0;
+  let looseParenScanState: LooseInlineCloseParenScanState | undefined;
   while (index < text.length) {
     if (text[index] === "\\" && index + 1 < text.length) {
       output += text.slice(index, index + 2);
@@ -952,6 +1076,33 @@ function sanitizeImagesInText(
             }
             output += `![${sanitizedAlt}]${text.slice(altEnd + 1, closeParen + 1)}`;
             index = closeParen + 1;
+            continue;
+          }
+          if (!looseParenScanState) {
+            looseParenScanState = createLooseInlineCloseParenScanState(text);
+          }
+          const malformed = findMalformedInlineAddress(text, altEnd + 1, looseParenScanState);
+          if (malformed) {
+            const sanitizedAlt = sanitizeImagesInText(
+              alt,
+              refDefs,
+              strippedRefKeys,
+              undefined,
+              altContext,
+            );
+            if (!alt.startsWith("^")) {
+              const refKey = normalizeMarkdownRefLabel(alt);
+              const refDestination = refDefs.get(refKey);
+              if (refDestination !== undefined && !isPortableHttpMediaUrl(refDestination)) {
+                strippedRefKeys.add(refKey);
+              }
+            }
+            const label =
+              sanitizeSingleLine(sanitizedAlt)
+              || destinationLabel(malformed.destination)
+              || "image";
+            output += `[${label}]`;
+            index = malformed.closeParen + 1;
             continue;
           }
         } else if (afterAlt === "[") {
