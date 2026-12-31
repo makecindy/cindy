@@ -44,7 +44,7 @@ export interface GrokDeviceCode {
 }
 
 export interface GrokAccessTokenOptions {
-  userInitiated?: boolean;
+  trigger?: 'user' | 'background';
 }
 
 interface TokenResponse {
@@ -980,7 +980,7 @@ function createGrokAccount(providerId: string) {
     if (!blob) throw new Error(notLoggedIn);
     const { blob: fresh, outcome } = await refreshBlob(
       blob,
-      options?.userInitiated ? 'user' : 'background',
+      options?.trigger ?? 'request',
     ).catch((err: unknown) => {
       throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
       throw err;

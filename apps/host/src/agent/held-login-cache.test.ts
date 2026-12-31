@@ -808,7 +808,7 @@ for (const id of XAI_LOGINS) {
     assert.equal(await w.token(), 'at-old');
     assert.equal(await w.token(), 'at-old');
     assert.deepEqual(w.sent, ['rt-old']);
-    assert.equal(await w.config.grok.getGrokAccessToken(id, { userInitiated: true }), 'at-old');
+    assert.equal(await w.config.grok.getGrokAccessToken(id, { trigger: 'user' }), 'at-old');
     assert.deepEqual(w.sent, ['rt-old', 'rt-old']);
     w.desktopSignsIn(login('new', HOUR));
     assert.equal(await settled(w.token()), 'at-new');

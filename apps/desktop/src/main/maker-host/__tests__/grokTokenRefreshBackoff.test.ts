@@ -18,8 +18,8 @@ const renewed = (accessToken: string, refreshToken?: string) =>
 const blob = (accessToken: string, refreshToken: string, expiresIn: number) =>
   JSON.stringify({ access_token: accessToken, refresh_token: refreshToken, expires_at: Date.now() + expiresIn });
 
-function world() {
-  const store = new Map([[ID, blob(EXPIRED, 'refresh-1', -SECOND)]]);
+function world(expiresIn = -SECOND) {
+  const store = new Map([[ID, blob(EXPIRED, 'refresh-1', expiresIn)]]);
   const sent: (string | null)[] = [];
   const state = { reply: (() => unavailable()) as Reply };
   const service = createGrokOAuthService({
@@ -45,8 +45,10 @@ function world() {
     },
     getProviderSecretStore: () => { throw new Error('unexpected built-in account'); },
   });
-  const token = (userInitiated = false) => service.getGrokAccessToken(ID, { userInitiated });
-  return { store, sent, state, service, token };
+  const token = (userInitiated = false) =>
+    service.getGrokAccessToken(ID, { trigger: userInitiated ? 'user' : 'background' });
+  const request = () => service.getGrokAccessToken(ID);
+  return { store, sent, state, service, token, request };
 }
 
 beforeEach(() => {
@@ -155,6 +157,72 @@ describe('xAI token refresh during a temporary outage', () => {
     release(renewed('fresh-access'));
     await expect(pending).resolves.toBe('fresh-access');
     expect(sent).toHaveLength(2);
+  });
+});
+
+describe('xAI model requests during a temporary outage', () => {
+  const hour = async (everyMs: number, ...reads: (() => Promise<string>)[]) => {
+    for (let elapsed = 0; elapsed < 60 * MINUTE; elapsed += everyMs) {
+      for (const read of reads) await expect(read()).resolves.toBe(EXPIRED);
+      await vi.advanceTimersByTimeAsync(everyMs);
+    }
+  };
+
+  it('get a new token within 30 seconds of the service coming back, while background reads keep waiting', async () => {
+    const { sent, state, token, request } = world();
+    await hour(10 * SECOND, token);
+    await token(true);
+    const before = sent.length;
+    state.reply = () => renewed('fresh-access');
+    await vi.advanceTimersByTimeAsync(29 * SECOND);
+    await expect(request()).resolves.toBe(EXPIRED);
+    await vi.advanceTimersByTimeAsync(SECOND);
+    await expect(token()).resolves.toBe(EXPIRED);
+    expect(sent).toHaveLength(before);
+    await expect(request()).resolves.toBe('fresh-access');
+    await expect(token()).resolves.toBe('fresh-access');
+    expect(sent).toHaveLength(before + 1);
+  });
+
+  it('wait at most one minute on a long Retry-After, and so does a recovery', async () => {
+    const { sent, state, service, token, request } = world();
+    state.reply = () => unavailable({ 'retry-after': '3600' });
+    await request();
+    await vi.advanceTimersByTimeAsync(59 * SECOND);
+    await request();
+    await expect(service.recoverGrokAuthAfterRejection(EXPIRED, ID)).resolves.toBe('unchanged');
+    expect(sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(SECOND);
+    await token();
+    expect(sent).toHaveLength(1);
+    state.reply = () => renewed('fresh-access');
+    await expect(service.recoverGrokAuthAfterRejection(EXPIRED, ID)).resolves.toBe('refreshed');
+    await expect(request()).resolves.toBe('fresh-access');
+  });
+
+  it('are spaced out, and never make background reads refresh more often', async () => {
+    const alone = world();
+    await hour(10 * SECOND, alone.request);
+    const mixed = world();
+    await hour(10 * SECOND, mixed.token, mixed.request);
+    expect({ alone: alone.sent.length, mixed: mixed.sent.length }).toEqual({ alone: 122, mixed: 122 });
+  });
+
+  it.each(['background', 'request', 'recovery'] as const)('start over after the clock is set back (%s)', async (trigger) => {
+    const { sent, state, service, token, request } = world(-3 * 60 * MINUTE);
+    const read = trigger === 'background' ? token : trigger === 'request' ? request
+      : () => service.recoverGrokAuthAfterRejection(EXPIRED, ID);
+    state.reply = () => unavailable({ 'retry-after': '3600' });
+    await token();
+    vi.setSystemTime(Date.now() - 2 * 60 * MINUTE);
+    state.reply = () => unavailable();
+    await token();
+    expect(sent).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5 * SECOND);
+    state.reply = () => renewed('fresh-access');
+    await read();
+    expect(sent).toHaveLength(3);
+    expect(service.peekGrokAccessToken(ID)).toBe('fresh-access');
   });
 });
 

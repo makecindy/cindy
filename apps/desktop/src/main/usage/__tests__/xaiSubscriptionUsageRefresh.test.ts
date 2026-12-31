@@ -354,13 +354,13 @@ describe('createXaiSubscriptionUsageReader', () => {
     await reader.read();
     reader.triggerRefresh();
     await settle();
-    expect(deps.readCredentials).toHaveBeenCalled();
-    expect(deps.readCredentials).not.toHaveBeenCalledWith({ userInitiated: true });
+    expect(deps.readCredentials).toHaveBeenCalledWith({ trigger: 'background' });
+    expect(deps.readCredentials).not.toHaveBeenCalledWith({ trigger: 'user' });
 
     const manual = makeDeps();
     createXaiSubscriptionUsageReader(manual.deps).triggerRefresh({ manual: true });
     await settle();
-    expect(manual.deps.readCredentials).toHaveBeenNthCalledWith(1, { userInitiated: true });
+    expect(manual.deps.readCredentials).toHaveBeenNthCalledWith(1, { trigger: 'user' });
   });
 
   it('applies exponential failure backoff on transient null and generic errors instead of waiting 25m idle TTL', async () => {

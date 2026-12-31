@@ -1,9 +1,11 @@
 const LOCAL_BACKOFF_INITIAL_MS = 5_000;
 const LOCAL_BACKOFF_MAX_MS = 5 * 60_000;
+const REQUEST_LOCAL_WAIT_MAX_MS = 30_000;
 const SERVER_WAIT_MAX_MS = 60 * 60_000;
+const REQUEST_SERVER_WAIT_MAX_MS = 60_000;
 const JITTER_MIN_RATIO = 0.8;
 
-export type TokenRefreshTrigger = 'background' | 'recovery' | 'user';
+export type TokenRefreshTrigger = 'background' | 'request' | 'recovery' | 'user';
 
 interface DeferredRefresh {
   refreshToken: string;
@@ -26,14 +28,16 @@ export function createTokenRefreshBackoff() {
       if (trigger === 'user') return false;
       const now = Date.now();
       if (now < deferred.failedAt) return false;
-      return now < (trigger === 'recovery'
-        ? deferred.serverUntil
-        : Math.max(deferred.localUntil, deferred.serverUntil));
+      if (trigger === 'background') return now < Math.max(deferred.localUntil, deferred.serverUntil);
+      const serverUntil = Math.min(deferred.serverUntil, deferred.failedAt + REQUEST_SERVER_WAIT_MAX_MS);
+      if (trigger === 'recovery') return now < serverUntil;
+      const localUntil = Math.min(deferred.localUntil, deferred.failedAt + REQUEST_LOCAL_WAIT_MAX_MS);
+      return now < Math.max(localUntil, serverUntil);
     },
 
     recordFailure(refreshToken: string, serverWaitMs: number | null): void {
-      const previous = deferred?.refreshToken === refreshToken ? deferred : null;
       const failedAt = Date.now();
+      const previous = deferred?.refreshToken === refreshToken && failedAt >= deferred.failedAt ? deferred : null;
       const failures = (previous?.failures ?? 0) + 1;
       const ceiling = Math.min(LOCAL_BACKOFF_INITIAL_MS * 2 ** (failures - 1), LOCAL_BACKOFF_MAX_MS);
       const jitter = JITTER_MIN_RATIO + Math.random() * (1 - JITTER_MIN_RATIO);
