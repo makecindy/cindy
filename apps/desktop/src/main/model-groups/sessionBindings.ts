@@ -25,6 +25,8 @@ import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
+import { readInheritedAutoReservePercent } from '../device-link/providerShareReserveRuntime.js';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
 import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
 import { invalidateSyncBatchKey, readInSyncBatch } from '../readBatchScope.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
@@ -252,6 +254,22 @@ export async function readModelGroupRoutedAccount(sessionId: string, providerId:
 }
 
 export async function readModelGroupReservePolicyForDispatch(
+  sessionId: string,
+  providerId: string,
+  model: string,
+  agentDeviceId?: string,
+): Promise<{ percent: number; autoSwitch: boolean } | undefined> {
+  return await readRoutedReservePolicy(sessionId, providerId, model, agentDeviceId)
+    ?? (agentDeviceId ? undefined : readLocalClaudeReservePolicy(providerId));
+}
+
+function readLocalClaudeReservePolicy(providerId: string): { percent: number; autoSwitch: boolean } | undefined {
+  if (resolveSubscriptionPoolProvider(providerId)?.kind !== 'anthropic') return undefined;
+  const percent = readInheritedAutoReservePercent(providerId);
+  return percent > 0 ? { percent, autoSwitch: true } : undefined;
+}
+
+async function readRoutedReservePolicy(
   sessionId: string,
   providerId: string,
   model: string,

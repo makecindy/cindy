@@ -59,10 +59,11 @@ export function createHostBoundReserveReader(
           && ports.binding(bindingKey, kind)?.accountId === binding.accountId;
       };
       if (!current()) return undefined;
-      const facts = await reads.facts(kind, binding.accountId, check);
+      const facts = await reads.facts(kind, binding.accountId, check).catch(() => null);
       check();
-      if (!current() || !facts?.authenticated || !facts.usage) return undefined;
-      return poolBoundBelowReserve(kind, facts.usage, model, reservePercent, reads.now?.() ?? Date.now());
+      if (kind === 'anthropic' && (!facts || facts.unavailable)) return reservePercent > 0 && current() ? true : undefined;
+      if (!current() || !facts?.authenticated || (!facts.usage && kind !== 'anthropic')) return undefined;
+      return poolBoundBelowReserve(kind, facts.usage ?? {}, model, reservePercent, reads.now?.() ?? Date.now());
     } catch {
       return undefined;
     }

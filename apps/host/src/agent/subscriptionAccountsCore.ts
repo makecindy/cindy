@@ -7,7 +7,7 @@ import { createSubscriptionAccountAgents, type SubscriptionAccountAgentPorts,
 import { apiKeyPoolMember, apiKeyPoolMembers, legacyApiKeyPoolBindingRemoved } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readCreatedSubscriptionProvidersIfReadable,
   resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import { poolBoundBelowReserve } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { poolBoundBelowReserve, poolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { accountDirectory, accountOwnerPrefix, defaultPool, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, readPool,
   replaceTaskAccountBinding } from '../../../desktop/src/main/subscription-accounts/store.js';
 import type { SubscriptionAccountView, SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
@@ -282,6 +282,12 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     },
     observeSubscriptionAccountUsage: () => {},
     readLegacySubscriptionBelowReserve: ports.readLegacySubscriptionBelowReserve,
+    async readSubscriptionAccountReserveHold(kind, accountId, model, reservePercent) {
+      if (reservePercent <= 0) return null;
+      const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
+      if (kind === 'anthropic' && info?.unavailable) return 'quotaUnreadable';
+      return info?.authenticated ? poolReserveHold(kind, info.usage, model, reservePercent, Date.now()) : null;
+    },
     async rediscoverSubscriptionPoolCodexModels(providerId, refreshLegacy) {
       await Promise.all(serving(providerId).map(account => read('openai', account.id)));
       const check = captureCheck();
@@ -297,7 +303,8 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     facts: { facts: facts.facts, known: facts.known, onAccountChange: facts.onAccountChange },
     async belowReserve(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<boolean | undefined> {
       const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
-      return info?.authenticated && info.usage ? poolBoundBelowReserve(kind, info.usage, model, reservePercent, Date.now()) : undefined;
+      return info?.authenticated && (info.usage || kind === 'anthropic')
+        ? poolBoundBelowReserve(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
     },
     captureCheck,
     loginChanged(providerId: string, settled = true): void {

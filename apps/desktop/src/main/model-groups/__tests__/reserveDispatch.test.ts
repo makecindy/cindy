@@ -153,4 +153,18 @@ describe('readModelGroupReservePolicyForDispatch with dynamic same-account remot
     expect(await readModelGroupReservePolicyForDispatch('sess-outer', 'openai', 'gpt-6.2-sol', 'company-studio'))
       .toEqual({ percent: 20, autoSwitch: true });
   });
+
+  it('applies the Claude auto reserve to tasks that picked Claude directly on this computer', async () => {
+    const claude = { ...codexView('anthropic', 'Claude', ['claude-one']), agents: ['claude-code'], logoKind: undefined } as unknown as ProviderView;
+    setModelGroupSourceCatalog({
+      views: [claude, codexView('openai', 'OpenAI', ['acct'])], agents: ['claude-code', 'codex'], available: () => true,
+      localAccounts: new Map(), remote: new Map(),
+    });
+    writeModelGroupsConfig({ routes: [], autoReservePercent: { 'auto:anthropic': 5, 'auto:openai': 15 } });
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'anthropic', 'claude-sonnet-5')).toEqual({ percent: 5, autoSwitch: true });
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'anthropic', 'claude-sonnet-5', 'studio')).toBeUndefined();
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'openai', 'gpt-6.2-sol')).toBeUndefined();
+    writeModelGroupsConfig({ routes: [], autoReservePercent: { 'auto:openai': 15 } });
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'anthropic', 'claude-sonnet-5')).toBeUndefined();
+  });
 });
