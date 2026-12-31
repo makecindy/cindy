@@ -117,6 +117,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { startDeviceLinkFirstConnectionWatch } from '@/features/device-link/deviceLinkFirstConnection';
+import '../BotDmThreadViews';
 import { useBotDmThreadForMessage } from '../botDmThreadsContext';
 import { RemoteBotSessionView } from '../RemoteBotSessionView';
 

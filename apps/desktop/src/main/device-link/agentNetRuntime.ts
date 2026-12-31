@@ -534,8 +534,10 @@ export function agentNetRequiresEncryption(): boolean {
   const settings = readDeviceLinkSettings();
   return settings.agentNetEnabled === true && settings.agentNetOnlyEncrypted === true;
 }
-export function agentNetSelectionKey(): string {
-  const relay = activeSelfHostedRelay(), settings = readDeviceLinkSettings();
+export function agentNetSelectionKey(pendingMediaSlot?: string): string {
+  const active = activeSelfHostedRelay(), settings = readDeviceLinkSettings();
+  const pending = !active && pendingMediaSlot ? readRelayConfig().active : null;
+  const relay = active ?? (pending?.relayId === pendingMediaSlot ? pending : null);
   return JSON.stringify([relay?.relayId ?? null, relay?.baseUrl ?? officialAgentNetBase(), relay?.ownerPublicKey ?? null,
     settings.agentNetEnabled === true, settings.agentNetOnlyEncrypted === true]);
 }
@@ -624,17 +626,23 @@ export function agentNetMediaTarget(peer: string) {
   }
   return { api, recipient: peer, transportKey: certificate.transportKey, slot: activeSelfHostedRelay()?.relayId ?? officialAgentNetSlot() };
 }
-export function agentNetClientForMediaSlot(slot: string, networkId: string): AgentNetClient | null {
+function hasMediaIdentity(slot: string, recheck: boolean): boolean {
+  return !!readRelaySecrets(slot, { retryMissingAgentNet: recheck })?.agentNet;
+}
+export function agentNetClientForMediaSlot(slot: string, networkId: string, recheck = false): AgentNetClient | null {
   if (isAppSessionBoundaryPending()) return null;
   let api: AgentNetClient | null = null;
-  if (officialAgentNetBase() && slot === officialAgentNetSlot()) api = currentOfficialAgentNetClient();
-  else {
+  if (officialAgentNetBase() && slot === officialAgentNetSlot()) {
+    if (activeSelfHostedRelay() || !authManager.getCurrentUserId() || !hasMediaIdentity(slot, recheck)) return null;
+    api = currentOfficialAgentNetClient();
+  } else {
     const config = readRelayConfig();
     const route = [config.active, ...config.deployments].find((entry) => entry?.relayId === slot);
+    if ((!route && config.host.relayId !== slot) || !hasMediaIdentity(slot, recheck)) return null;
     if (route) {
       api = agentNetClientForRelay(slot, route.baseUrl);
       if (api.rootPublicKey !== route.ownerPublicKey) throw new Error('AGENT_NET_IDENTITY_MISMATCH');
-    } else if (config.host.relayId === slot && readRelaySecrets(slot)?.agentNet) {
+    } else {
       api = agentNetClientForRelay(slot, `http://127.0.0.1:${config.host.port}`);
     }
   }

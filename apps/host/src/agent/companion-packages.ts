@@ -25,7 +25,9 @@ export interface HostCompanionPackagePorts {
   memory: Parameters<typeof createHostCompanionMemory>[1];
   automationLoader(): Awaited<ReturnType<RoutineAutomationPorts['loader']>>;
   automationScheduler(): Awaited<ReturnType<RoutineAutomationPorts['scheduler']>>;
-  credentials(authorize: () => void): { encrypt(value: string): string; decrypt(value: string): string } | null;
+  credentials(authorize: () => void): { encrypt(value: string): string } | null;
+  readCredentials(authorize: () => void): { decrypt(value: string): string } | null;
+  isHandedOver(): boolean;
 }
 
 const unsupported = async (): Promise<never> => { throw new CompanionImportError('INVALID_REQUEST'); };
@@ -44,26 +46,33 @@ export function installHostCompanionPackages(profileDir: string, profile: Compan
     assertCurrent();
     return { ...owner, assertCurrent };
   };
-  const codec = () => {
-    const current = ports.credentials(() => {});
-    if (!current) throw new CompanionImportError('CREDENTIAL_STORAGE_UNAVAILABLE');
-    return current;
+  const available = <T>(credentials: T | null): T => {
+    if (!credentials) throw new CompanionImportError('CREDENTIAL_STORAGE_UNAVAILABLE');
+    return credentials;
   };
   const secrets = createCompanionSecretIo({
     dir: () => path.join(profileDir, 'safe-storage'),
-    isAvailable: () => ports.credentials(() => {}) !== null,
+    isAvailable: () => ports.readCredentials(() => {}) !== null,
     cipher: {
-      encrypt: value => Buffer.from(codec().encrypt(value), 'base64'),
-      decrypt: value => codec().decrypt(value.toString('base64')),
+      encrypt: value => Buffer.from(available(ports.credentials(() => {})).encrypt(value), 'base64'),
+      decrypt: value => available(ports.readCredentials(() => {})).decrypt(value.toString('base64')),
     },
   });
-  const environment = createCompanionEnvironmentStore({
+  const store = createCompanionEnvironmentStore({
     ...secrets,
+    write(key, value, assertOwner) {
+      const { assertCurrent } = joined(assertOwner ?? (() => {}));
+      return secrets.write(key, value, assertCurrent);
+    },
     async removeResources(botId, assertOwner) {
       await removeCompanionMemoryReferences(botId, captureOwner().client.drizzle, assertOwner);
       await secrets.removeResourceFiles(companionEnvironmentKey(botId), assertOwner);
     },
   });
+  const environment: typeof store = {
+    ...store,
+    readDiscovery: async (...args) => ports.isHandedOver() ? store.readDiscovery(...args) : undefined,
+  };
   const memory = createHostCompanionMemory(captureOwner, () => ports.memory());
   const routines = createRoutineAutomations({
     loader: async () => ports.automationLoader(), scheduler: async () => ports.automationScheduler(),

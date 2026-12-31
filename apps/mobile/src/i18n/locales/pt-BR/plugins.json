@@ -104,6 +104,7 @@
   "computerAuthorization": "Callback no computador necessário",
   "oauthUpdateRequired": "Atualize Cindy neste celular para concluir a autorização pelo navegador.",
   "computerAuthorizationHint": "Este método de login usa um callback no computador. Conclua-o pela opção de computador deste cartão e volte para verificar o status.",
+  "authorizationDisconnected": "A conexão com o computador foi interrompida e não foi possível confirmar a autorização. Reconecte-se e tente novamente.",
   "authorizationCheckHint": "Verifique o status desta etapa de configuração. Ações não confirmadas não são repetidas automaticamente.",
   "connectionHost": "Host de conexão (domínio HTTPS)",
   "connectionToken": "Token de conexão",

@@ -419,10 +419,13 @@ test('usage reporting: a consent file rewritten while it is being read counts as
 
 function usageBucketClock(t: TestContext) {
   const now = performance.now.bind(performance);
+  const wall = Date.now.bind(Date);
   const arm = globalThis.setTimeout;
   const disarm = globalThis.clearTimeout;
   const armed = new Map<unknown, () => void>();
   let offset = 0;
+  let wallOffset = Date.parse('2026-12-24T00:00:00.000Z') - wall();
+  t.mock.method(Date, 'now', () => wall() + wallOffset);
   t.mock.method(performance, 'now', () => now() + offset);
   t.mock.method(globalThis, 'setTimeout', ((run: () => void, delay?: number, ...args: []) => {
     const timer = arm(run, delay, ...args);
@@ -434,6 +437,8 @@ function usageBucketClock(t: TestContext) {
     armed: () => armed.size,
     async elapse() {
       offset += USAGE_BUCKET_WINDOW_MS;
+      const current = wall() + wallOffset;
+      wallOffset += (Math.floor(current / PLUGIN_USAGE_BUCKET_MS) + 1) * PLUGIN_USAGE_BUCKET_MS - current;
       for (const [timer, run] of [...armed]) {
         armed.delete(timer);
         disarm(timer as NodeJS.Timeout);

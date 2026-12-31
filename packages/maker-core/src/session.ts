@@ -37,6 +37,7 @@ import type {
 } from './types/common.js';
 import type {
   Capabilities,
+  ManualCompactReading,
   ManualCompactResult,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
@@ -2268,7 +2269,7 @@ export class Session {
     return this.handle.exportSessionHtml(outputPath);
   }
 
-  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult> {
     this.ensureActive();
     if (this.agentKind === 'codex' && (this.sendReservation !== null || this.hostTurnLeases.size > 0)) {
       throw new Error('Cannot compact while a Codex send is reserved');
@@ -2283,13 +2284,13 @@ export class Session {
       throw new NotSupportedError('manualCompact', { supported: false, reason: 'not-implemented' });
     }
     if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
-    if (this.agentKind === 'codex') {
+    if (this.agentKind === 'codex' || this.agentKind === 'pi') {
       if (this.isTurnRunning() || this.hasUnsettledTurn()) {
         throw this.createSessionRunningError();
       }
-      this.cancelAbortRecovery();
+      if (this.agentKind === 'codex') this.cancelAbortRecovery();
     }
-    return this.handle.compactSession(instructions, beforeDispatch);
+    return this.handle.compactSession(instructions, beforeDispatch, reading);
   }
 
   async getSessionTree(): Promise<SessionTreeSnapshot> {

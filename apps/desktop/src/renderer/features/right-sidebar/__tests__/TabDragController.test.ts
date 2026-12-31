@@ -131,20 +131,25 @@ function renderTabDrag() {
 describe('页签拖拽的收尾不再依赖 pointerup', () => {
   const dragged = () => vi.mocked(moveTabToGroup);
 
-  beforeEach(() => {
+  beforeEach(({ onTestFinished }) => {
     vi.useFakeTimers();
+    onTestFinished(() => {
+      try {
+        vi.runOnlyPendingTimers();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   afterEach(() => {
     try {
       cleanup();
+    } finally {
       document.body.removeAttribute('style');
       document.body.classList.remove('resizing-pane');
       document.documentElement.removeAttribute('style');
       setTabGroup('tear-a', 'right');
-      vi.runOnlyPendingTimers();
-    } finally {
-      vi.useRealTimers();
     }
   });
 
@@ -163,6 +168,8 @@ describe('页签拖拽的收尾不再依赖 pointerup', () => {
       expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
       expect(dragged()).not.toHaveBeenCalled();
       expect(getTabGroup('tear-a')).toBe('left');
+      vi.advanceTimersByTime(100);
+      expect(fireEvent.click(window)).toBe(true);
     } finally {
       view.unmount();
     }
@@ -232,6 +239,8 @@ describe('页签拖拽的收尾不再依赖 pointerup', () => {
       fireEvent.pointerUp(document, { clientX: 860, clientY: 300 });
       expect(dragged()).toHaveBeenCalledTimes(1);
       expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(fireEvent.click(window)).toBe(false);
+      expect(fireEvent.click(window)).toBe(true);
     } finally {
       view.unmount();
     }

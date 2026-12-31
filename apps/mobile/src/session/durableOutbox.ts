@@ -4,7 +4,7 @@ import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
 import type { HostModelGroupResult } from './hostModelGroups';
-import { historyViewLeaves, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { historyLoadedItems, historyViewLeaves, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
@@ -82,19 +82,16 @@ export function historySnapshotAgedOutAnchor(
   if (!snapshot.ready || !anchor) return false;
   const sentAt = Date.parse(anchor.createdAt);
   if (!Number.isFinite(sentAt) || !Number.isFinite(anchor.rowid)) return false;
-  const leaves = historyViewLeaves(snapshot.items);
-  const first = leaves.find(item => item.type === 'messages' && item.messages.length > 0);
+  const leaves = historyViewLeaves(historyLoadedItems(snapshot));
+  const first = leaves.find(item => item.type === 'messages'
+    ? item.messages.length > 0
+    : Number.isFinite(item.summary.startedAtMs) && item.summary.startedAtMs > 0);
+  if (first?.type === 'work') return sentAt < first.summary.startedAtMs;
   const oldest = first?.type === 'messages' ? first.messages[0] : undefined;
-  if (oldest) {
-    if (!Number.isFinite(oldest.rowid)) return false;
-    const oldestAt = Date.parse(oldest.createdAt);
-    return Number.isFinite(oldestAt)
-      && (sentAt < oldestAt || (sentAt === oldestAt && anchor.rowid! < oldest.rowid!));
-  }
-  const firstWork = leaves.find(
-    item => item.type === 'work' && Number.isFinite(item.summary.startedAtMs) && item.summary.startedAtMs > 0,
-  );
-  return firstWork?.type === 'work' && sentAt < firstWork.summary.startedAtMs;
+  if (!oldest || !Number.isFinite(oldest.rowid)) return false;
+  const oldestAt = Date.parse(oldest.createdAt);
+  return Number.isFinite(oldestAt)
+    && (sentAt < oldestAt || (sentAt === oldestAt && anchor.rowid! < oldest.rowid!));
 }
 
 const MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE = 16;
@@ -534,13 +531,14 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       const current = records.find((r) => keyFor(r) === keyFor(record));
       const editing = typeof change === 'function';
       if (editing && !current) return null;
-      if (editing ? (!current || current.item.sessionId !== record.item.sessionId || !isDurableCreationDraft(current))
+      if (editing ? (!current || current.item.sessionId !== record.item.sessionId)
         : adding ? current !== undefined : current !== record)
         throw new Error("OUTBOX_STALE_WRITE");
       const next = editing ? change(current!)
         : adding && change ? Object.assign(change, { localSeq: ++lastSequence }) : change;
       if (expectedRecords.some((expected) => !records.includes(expected)))
         throw new Error("OUTBOX_STALE_WRITE");
+      if (editing && next === current) return current;
       if (next && keyFor(next) !== keyFor(record)) throw new Error("OUTBOX_IDENTITY_CHANGED");
       if (next && next.item.sessionId !== record.item.sessionId
         && (!record.creation?.cancelled || !next.creation || record.prepared)) {
@@ -719,7 +717,28 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         cancelRequested: undefined, error: undefined });
     },
     editCreationDraft: (record: DurableOutboxRecord, edit: (current: DurableOutboxRecord) => DurableOutboxRecord | null) =>
-      mutate(record, edit),
+      mutate(record, current => {
+        if (!isDurableCreationDraft(current)) throw new Error("OUTBOX_STALE_WRITE");
+        return edit(current);
+      }),
+    async cancelPending(
+      record: DurableOutboxRecord,
+      decide: (current: DurableOutboxRecord) => 'remove' | 'settle' | 'keep',
+    ): Promise<DurableOutboxRecord | undefined> {
+      let cancelled: DurableOutboxRecord | undefined;
+      await mutate(record, current => {
+        if (current.localSeq !== record.localSeq || current.createdAt !== record.createdAt
+          || current.chat?.roomId !== record.chat?.roomId
+          || current.chat?.input.threadRootId !== record.chat?.input.threadRootId) throw new Error("OUTBOX_STALE_WRITE");
+        const action = decide(current);
+        if (action === 'keep') return current;
+        cancelled = current;
+        if (action === 'remove') return null;
+        return { ...current, state: 'host-owned', cleanupOutcome: 'cancelled',
+          historyConfirmation: undefined, retryAfterConfirmedMiss: undefined, error: undefined };
+      });
+      return cancelled;
+    },
     ready: (): Promise<void> => store.activate(accountId),
   };
   return store;

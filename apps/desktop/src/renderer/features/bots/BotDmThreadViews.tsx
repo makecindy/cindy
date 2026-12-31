@@ -12,6 +12,8 @@ import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/maker
 import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
 import { extractIpcError } from '@/utils/ipcError';
+import { isManualUnreadHeld } from '@/lib/sessionAttentionStore';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
@@ -75,7 +77,7 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, onRetry, onClose, resize, embedded = false, visible = true, deviceId }: {
+export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, lastAssistantAt, onRetry, onClose, resize, embedded = false, visible = true, deviceId }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   deviceId?: string;
@@ -84,6 +86,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   state: BotDmThreadPanelState;
   mentions: readonly ComposerBotMention[];
   replyCount?: number;
+  lastAssistantAt?: number | null;
   onRetry: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
@@ -106,19 +109,35 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const consumeJump = useCallback(() => setConsumed(jump), [jump]);
   const pendingJump = visible && jump !== consumed ? jump : null;
   const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
+  const completion = useAgentIslandActivity(readableThreadId ?? '', 'completed');
   const readOwner = useRef(getDataOwnerGeneration());
-  const activeThread = useRef<string | null>(null);
+  const activeThread = useRef<{ sessionId: string; token?: string } | null>(null);
+  const token = completion?.attention ? completion.completionToken : undefined;
 
   useLayoutEffect(() => {
-    activeThread.current = readableThreadId;
+    activeThread.current = readableThreadId ? { sessionId: readableThreadId, token } : null;
     return () => { activeThread.current = null; };
-  }, [readableThreadId]);
+  }, [readableThreadId, token]);
 
   const onReadThrough = useCallback((at: number) => {
-    if (!threadSessionId || activeThread.current !== threadSessionId || !isDataOwnerGenerationCurrent(readOwner.current)) return;
-    if (!isWindowShown() || !document.hasFocus()) return;
+    const active = activeThread.current;
+    if (!threadSessionId || active?.sessionId !== threadSessionId || !Number.isFinite(at)) return;
+    const canRead = () => activeThread.current === active && isDataOwnerGenerationCurrent(readOwner.current)
+      && isWindowShown() && document.hasFocus();
+    if (!canRead()) return;
     markBotRead(botDmThreadReadKey(threadSessionId), at);
-  }, [threadSessionId]);
+    if (!completion || !token || active.token !== token || isManualUnreadHeld(threadSessionId)) return;
+    const restored = completion.startedAtMs === completion.lastActivityAtMs;
+    if (at < Math.max(lastAssistantAt ?? 0, restored ? 0 : completion.startedAtMs ?? 0)) return;
+    void window.electronAPI.localDb.bots.dmThread.list({ botId: bot.id, rootSessionId })
+      .then(threads => {
+        if (!canRead() || isManualUnreadHeld(threadSessionId)) return;
+        const latest = threads.find(row => row.sessionId === threadSessionId && row.rootClientId === rootClientId)?.lastAssistantAt;
+        if (latest == null || !Number.isFinite(latest) || at < latest) return;
+        return window.electronAPI.notificationClearSessionAttention?.(threadSessionId, 'passive', token);
+      })
+      .catch(() => undefined);
+  }, [bot.id, rootClientId, rootSessionId, threadSessionId, lastAssistantAt, completion, token]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

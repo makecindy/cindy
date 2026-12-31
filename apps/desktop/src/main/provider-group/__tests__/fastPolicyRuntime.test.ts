@@ -599,7 +599,7 @@ describe('durable direct task routing', () => {
       kind: 'share' as const, agentDeviceId: 'share:spare' };
     state.config!.members[1] = spare;
     const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
-    const planner = realGuestRelay.createProviderGroupGuestRelay({
+    const planner = realGuestRelay.createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
       readGroup: () => state.config,
       reshareAllows: (device, key) => approved && device === spare.agentDeviceId && key === reshareKeyFor('share', 'member'),
       scope: () => ({ isCurrent: () => true, externalLoad, router: {

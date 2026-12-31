@@ -229,7 +229,7 @@ export function BotImportForm({ api = window.electronAPI.companionImport, initia
       {sources?.length ? <div className="space-y-2">
         {sources.map(source => <Button key={source.id} variant="secondary" size="lg" className="w-full justify-between" loading={loadingSourceId === source.id} disabled={busy} onClick={() => void choose(source)}>{source.name}<span>{companionImportSourceLabel(source.kind)}</span></Button>)}
       </div> : null}
-      {error && !sources ? <Button variant="secondary" disabled={busy} onClick={() => void act(async () => { const value = await api.sources(); if (alive.current) setDiscoveredSources(value); })}>{tr('retry')}</Button> : null}
+      {error && error !== 'IMPORT_UNSUPPORTED' && !sources ? <Button variant="secondary" disabled={busy} onClick={() => void act(async () => { const value = await api.sources(); if (alive.current) setDiscoveredSources(value); })}>{tr('retry')}</Button> : null}
       {sources?.length === 0 && !grokGuide ? <p className="text-13 text-[var(--text-secondary)]">{tr('empty')}</p> : null}
       {grokGuide ? <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3">
         {!grokExpanded ? <button type="button" disabled={busy} onClick={() => setGrokOpen(true)} className="flex min-h-8 w-full items-center justify-between gap-3 text-left text-14 font-medium text-[var(--text-primary)]">

@@ -2824,6 +2824,42 @@ describe('anthropic-compat-proxy routingTransform', () => {
     ]);
   });
 
+  const itemLimit = 'Invalid input: Maximum of 1000 items allowed in input.';
+  const parameterLimit = 'The parameter `input` specified in the request are not valid: ' + itemLimit;
+  const gatewayLimit = 'Gateway - ' + JSON.stringify({ error: { message: itemLimit } });
+  const limitCases = [
+    { name: 'parameter prefix', error: { type: 'invalid_request_error', message: 'InvalidParameter: ' + parameterLimit } },
+    { name: 'gateway message', message: gatewayLimit },
+    { name: 'nested gateway message', error: { message: gatewayLimit } },
+    { name: 'short message', message: itemLimit },
+    { name: 'parameter message without code', message: parameterLimit },
+    { name: 'short message with code', code: 'InvalidParameter', message: itemLimit },
+    { name: 'no final period', error: { message: parameterLimit.slice(0, -1) } },
+    { name: 'detail', detail: parameterLimit },
+  ].flatMap(({ name, ...payload }) => [false, true].map(buffered => ({ name, buffered, payload })));
+  it.each(limitCases)('recognizes an input limit in $name without logging it (buffered: $buffered)', async ({ buffered, payload }) => {
+    const body = JSON.stringify({ ...payload, request_id: 'private-id' });
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(body);
+    });
+    upstreamClose = upstream.close;
+    const warns: unknown[][] = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url, transformRequest: [],
+      logger: { warn: (...args) => warns.push(args) },
+      recoveryRules: buffered ? [createEncryptedContentRecoveryRule({ enabled: () => true })] : [],
+    });
+    warns.length = 0;
+    const response = await fetch(`${proxy.url}/v1/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'tongyi/deepseek-v4.1-flash-1214', messages: [{ role: 'user', content: 'hello' }] }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe(body);
+    expect(warns).toEqual([['anthropic passthrough upstream response rejected', { status: 400, reason: 'input-item-limit' }]]);
+  });
+
   it('decodes a gzip-encoded non-2xx error body for errorType + debug dump', async () => {
     const errorJson = JSON.stringify({
       error: { message: 'Rate limit reached for gpt-5.5', type: 'rate_limit_error', code: 'rate_limit_exceeded' },

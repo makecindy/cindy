@@ -4694,14 +4694,7 @@ function RailPanels({
     );
   };
 
-  if (panelState.openSection === 'teammates' && panelState.anchor) {
-    return (
-      <RailPanelShell anchor={panelState.anchor} level={1} title={t('bots.title')} onClose={() => railPanelStore.closeAll()}>
-        <TeammatesSection />
-      </RailPanelShell>
-    );
-  }
-  if (!panelState.openSection || !panelState.anchor) return null;
+  if (!panelState.openSection || panelState.openSection === 'teammates' || !panelState.anchor) return null;
 
   const openProject =
     panelState.openSection === 'projects' && panelState.openProjectKey

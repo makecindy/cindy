@@ -34,7 +34,7 @@ const cores: Record<ProviderShareLocalRoute, ProviderShareLocal> = {
   policy: createProviderShareLocalPolicy({
     ...owner,
     limits: { read: never, save: never },
-    access: { read: never, save: never, readLimit: never, setLimit: never },
+    access: { read: never, readInheritedReserve: () => 0, save: never, readLimit: never, setLimit: never },
     pluginEngine: () => undefined,
   }),
   quota: createProviderShareQuotaAccountLocal({ assertCurrent: owner.assertCurrent }),

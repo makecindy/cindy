@@ -134,7 +134,7 @@ import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-ho
 import { createHostMessageStore, createHostMessageRecovery } from '../message-store.ts';
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { beginSessionTurnEndedSuppression, getRecoveryContextSnapshot, hasAssistantProgressAfterMessage, listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
-import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { acquireSendToSessionLock, isSendToSessionLockHeldByCurrentCall, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker, PiByomRouteAbsentError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { RemoteAgentRemoteError } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createHostSessionMovePorts } from './session-move.ts';
@@ -1043,6 +1043,62 @@ test('scheduler preparation failure reaches the runner before any model or user-
   assert.equal(failure?.message, 'route changed');
   assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
   assert.equal(h.maker.getSession('scheduled-task'), null);
+});
+
+test('a queued automation prepares its model under the send lock, after a message that got there first', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'scheduled-task';
+  await enqueue(h, id, { clientId: 'warm-up', text: 'warm up' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const session = h.maker.getSession(id);
+  await session.emit({ type: 'done' });
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  const release = await acquireSendToSessionLock(id);
+  const holder = sendToSessionLocks.get(id);
+  const prepared = [];
+  let accepted = 0;
+  await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({
+    onPreparing: async () => { prepared.push(isSendToSessionLockHeldByCurrentCall(id)); },
+    onAccepted: () => { accepted++; },
+  }));
+  await waitFor(() => sendToSessionLocks.get(id) !== holder);
+  assert.deepEqual(prepared, [], 'the model is not switched while another send holds the task');
+  const idle = session.isTurnRunning;
+  const checked = Promise.withResolvers();
+  session.isTurnRunning = () => { if (isSendToSessionLockHeldByCurrentCall(id)) checked.resolve(); return true; };
+  release();
+  await checked.promise;
+  await waitFor(() => !sendToSessionLocks.has(id));
+  assert.deepEqual([prepared, accepted], [[], 0], 'a reply that started first keeps its model');
+  session.isTurnRunning = idle;
+  await waitFor(() => accepted === 1);
+  assert.deepEqual(prepared, [true]);
+  assert.deepEqual(session.sent, ['warm up', 'scheduled input']);
+});
+
+test('stopping a queued automation while it waits for the send lock leaves the model alone until it is retried', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'scheduled-task';
+  const release = await acquireSendToSessionLock(id);
+  const holder = sendToSessionLocks.get(id);
+  let prepared = 0;
+  let accepted = 0;
+  await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({
+    onPreparing: async () => { prepared++; },
+    onAccepted: () => { accepted++; },
+  }));
+  await waitFor(() => sendToSessionLocks.get(id) !== holder);
+  const stopped = h.queue.stop(id, { keepQueue: true, pauseQueue: true });
+  release();
+  await stopped;
+  await waitFor(() => h.queue.projection(id).recovery?.kind === 'queue-head');
+  assert.deepEqual([prepared, accepted], [0, 0]);
+  await h.queue.retryLastError(id);
+  await waitFor(() => accepted === 1);
+  assert.equal(prepared, 1);
+  assert.deepEqual(h.maker.getSession(id).sent, ['scheduled input']);
 });
 
 test('a cancelled scheduler acceptance rolls back before vendor dispatch', async t => {
@@ -10895,6 +10951,20 @@ async function interruptedFallbackTask(t, id, agent, queue = {}) {
   return { r, interrupt, resumed, advanceUntil };
 }
 
+test('a message still sends when the task model cannot be restored, and the log carries only a code', async t => {
+  const logs = [];
+  const r = await modelChangeRuntime(t, { log: { warn: (message, details) => logs.push([message, details]) } });
+  const id = 'restore-deferred';
+  await r.createTask(id);
+  const baseline = JSON.stringify({ scopeId: 'first', agentKind: 'claude-code', agentDeviceId: null, model: 'small',
+    providerId: 'prov-a', effort: null, fastMode: false });
+  r.db.db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(baseline, id);
+  r.views.beforeList = async () => { r.views.beforeList = undefined; throw new Error('private diagnostic text'); };
+  await r.selection.applyPendingAgentSwitch(id);
+  assert.deepEqual(logs, [['scheduled model baseline kept; sending on the current route', { sessionId: id, code: 'Error' }]]);
+  assert.deepEqual([r.row(id).model, r.row(id).scheduled_model_baseline], ['big', baseline]);
+});
+
 test('runtime control inputs: local picker and engine choices wait for a send, effort alone applies directly', async t => {
   const r = await modelChangeRuntime(t);
   const id = 'local-runtime-choices';
@@ -16749,4 +16819,120 @@ test('provider group: turn-executor isolates liveGroupAccount sessions across ac
   const s5 = await runTurn('t8-reenter-pool', 're-enter mixed pool');
   assert.notEqual(s5, s4, 'entering mixed pool with an account closes unstamped plain session');
   assert.deepEqual([createCount, closeCount], [5, 4], 'plain session was closed before account-isolated session');
+});
+
+function installCodexRebuildGuard(live) {
+  live.requiresModelSwitchRebuild = async model => model !== live.model;
+  live.setModel = async model => {
+    if (model !== live.model) {
+      throw Object.assign(
+        new Error('Codex model switch requires rebuilding the current session handle'),
+        { code: 'CODEX_MODEL_SWITCH_REQUIRES_REBUILD' },
+      );
+    }
+  };
+  return live;
+}
+
+async function runNamedCodexTurn(r, id, clientId) {
+  const text = `work ${clientId}`;
+  await r.h.queue.enqueue(id, { clientId, text });
+  await waitFor(() =>
+    r.h.maker.sessions.get(id)?.sent.includes(text) || Boolean(r.h.queue.projection(id).error));
+  const failure = r.h.queue.projection(id).error;
+  assert.equal(failure ?? null, null, `unexpected send failure on ${clientId}: ${JSON.stringify(failure)}`);
+  const session = r.h.maker.sessions.get(id);
+  r.db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run(`native-${clientId}`, id);
+  const stamp = { sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId };
+  session.emit({ type: 'status', data: { isRunning: true }, ...stamp });
+  session.emit({ type: 'done', data: {}, ...stamp });
+  await waitFor(() => r.h.queue.projection(id).active === null || r.h.queue.projection(id).active === undefined);
+  return session;
+}
+
+test('Codex setSessionRuntimeForControl same-provider switch persists and survives subsequent queued sends', async t => {
+  const r = await modelChangeRuntime(t, { agent: 'codex' });
+  r.h.maker.requiresCodexThreadHostTransfer = async () => false;
+  const id = 'codex-same-provider-persist';
+  await r.createTask(id);
+  r.db.db.prepare('UPDATE sessions SET model = ? WHERE id = ?').run('small', id);
+  const first = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-1'));
+  assert.equal(first.model, 'small');
+
+  const applied = await r.selection.setSessionRuntimeForControl({
+    targetSessionId: id,
+    expectedGeneration: 0,
+    patch: { model: 'big' },
+  }, () => {});
+  assert.equal(applied.ok, true, JSON.stringify(applied));
+  assert.equal(applied.status, 'applied');
+  assert.equal(r.row(id).model, 'big');
+  const profiles = await r.selection.readSessionRuntimeProfiles(id);
+  assert.equal(profiles.baseline.model, 'big');
+  assert.equal(profiles.effective.model, 'big');
+
+  const second = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-2'));
+  assert.equal(second.model, 'big');
+  const third = await runNamedCodexTurn(r, id, 'turn-3');
+  assert.equal(third, second);
+  assert.equal(third.model, 'big');
+  assert.equal(r.h.queue.projection(id).error ?? null, null);
+  assert.equal(r.userRows(id).length, 3);
+});
+
+test('Host send keeps an active non-persisted Codex runtime override on subsequent warm turns', async t => {
+  const r = await modelChangeRuntime(t, { agent: 'codex' });
+  r.h.maker.requiresCodexThreadHostTransfer = async () => false;
+  const id = 'codex-fallback-override-warm';
+  await r.createTask(id);
+  r.db.db.prepare('UPDATE sessions SET model = ? WHERE id = ?').run('small', id);
+  const first = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-1'));
+  assert.equal(first.model, 'small');
+
+  await r.h.maker.closeSession(id);
+  acceptSessionRuntimeMutation({
+    sessionId: id,
+    source: 'fallback',
+    deferred: false,
+    profile: { agentKind: 'codex', model: 'big', providerId: 'prov-a', effort: null, fastMode: false },
+  });
+  assert.equal(r.row(id).model, 'small');
+
+  const second = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-2'));
+  assert.equal(second.model, 'big');
+  const third = await runNamedCodexTurn(r, id, 'turn-3');
+  assert.equal(third, second);
+  assert.equal(third.model, 'big');
+  assert.equal(r.row(id).model, 'small');
+  assert.equal(r.h.queue.projection(id).error ?? null, null);
+  assert.equal(r.userRows(id).length, 3);
+});
+
+test('Host send rebuilds an idle Codex handle when DB reconciliation requires a model switch rebuild', async t => {
+  const r = await modelChangeRuntime(t, { agent: 'codex' });
+  r.h.maker.requiresCodexThreadHostTransfer = async () => false;
+  const id = 'codex-diverged-db-rebuild';
+  await r.createTask(id);
+  r.db.db.prepare('UPDATE sessions SET model = ? WHERE id = ?').run('small', id);
+  const first = installCodexRebuildGuard(await runNamedCodexTurn(r, id, 'turn-1'));
+  assert.equal(first.model, 'small');
+
+  r.db.db.prepare('UPDATE sessions SET model = ? WHERE id = ?').run('big', id);
+  const closeReasons = [];
+  const baseCloseSession = r.h.maker.closeSession.bind(r.h.maker);
+  const baseCloseIfCurrent = r.h.maker.closeSessionIfCurrent.bind(r.h.maker);
+  r.h.maker.closeSession = async (targetId, reason = 'requested') => {
+    closeReasons.push(['closeSession', targetId, reason]);
+    return baseCloseSession(targetId, reason);
+  };
+  r.h.maker.closeSessionIfCurrent = async (targetSession, reason = 'requested', opts) => {
+    closeReasons.push(['closeSessionIfCurrent', targetSession, reason]);
+    return baseCloseIfCurrent(targetSession, reason, opts);
+  };
+  const second = await runNamedCodexTurn(r, id, 'turn-2');
+  assert.notEqual(second, first);
+  assert.deepEqual(closeReasons, [['closeSessionIfCurrent', first, 'runtime-refresh']]);
+  assert.equal(second.model, 'big');
+  assert.equal(r.h.queue.projection(id).error ?? null, null);
+  assert.equal(r.userRows(id).length, 2);
 });

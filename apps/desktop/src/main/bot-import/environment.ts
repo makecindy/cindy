@@ -106,7 +106,7 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
     async readDiscovery(userData: string, botId: string, assertOwner: () => void): Promise<CompanionDiscoveryEnvironment | undefined> {
       return serializeDiscovery(`${userData}:${botId}`, async () => {
         assertOwner();
-        const binding = readAtomicFileSync(bindingPath(userData, botId));
+        const binding = readAtomicFileSync(bindingPath(userData, botId), { repair: false });
         if (binding === null) return undefined;
         const revision: unknown = JSON.parse(binding).revision ?? null;
         let cached: string | null = null;

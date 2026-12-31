@@ -62,8 +62,9 @@ import { groupFastPolicyStore } from '../../provider-group/fastPolicyStore.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { createSubscriptionFastPolicy } from '../../maker-host/subscription-fast-policy.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
-import { canSwitchHostedPluginEngineAccount } from '../../plugin-engine-accounts/runtime.js';
-import { canSwitchHostedSubscriptionAccount } from '../../subscription-accounts/runtime.js';
+import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineBelowReserve } from '../../plugin-engine-accounts/runtime.js';
+import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionBelowReserve } from '../../subscription-accounts/runtime.js';
+import { readHostProviderShareReserve, resolveDesktopHostedReservePercent } from '../../device-link/providerShareReserveRuntime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -170,6 +171,7 @@ export function installRemoteAgentHost(options: {
       return { invoke: poller.invoke, poller };
     },
     readResetAt: (failure) => readTurnUsageResetAt(failure, Date.now(), { localTimeZoneTrusted: false }),
+    readLocalReservePercent: readHostProviderShareReserve,
     reshareAllows: providerGroupReshare.allows,
     noteReshareDenied: providerGroupReshare.noteDenied,
     reshareNeedsUpdate: providerGroupReshare.needsUpdate,
@@ -1161,13 +1163,36 @@ export function installRemoteAgentHost(options: {
           current.agentDeviceId === member.agentDeviceId
           && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
     },
-    canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId }) => {
+    canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId, trust, controllerReservePercent }) => {
+      const reservePercent = resolveDesktopHostedReservePercent({
+        providerId,
+        controllerReserve: controllerReservePercent,
+        guest: trust === 'guest',
+      }) ?? 0;
       if (isPluginEngineProviderIdShape(providerId)) {
-        return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId);
+        return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId, reservePercent);
       }
       if (readProviderGroup(providerId)?.autoSwitch === false) return false;
-      return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model)
+      return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model, reservePercent)
         && readProviderGroup(providerId)?.autoSwitch !== false;
+    },
+    checkHostedReserve: async ({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) => {
+      const effectiveReserve = resolveDesktopHostedReservePercent({
+        providerId,
+        controllerReserve: controllerReservePercent,
+        guest: trust === 'guest',
+      });
+      if (!effectiveReserve) return 'ok';
+      if (isPluginEngineProviderIdShape(providerId)) {
+        const below = await readBoundPluginEngineBelowReserve(
+          providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
+        ).catch(() => undefined);
+        return below === true ? 'below-reserve' : 'ok';
+      }
+      const below = await readBoundSubscriptionBelowReserve(
+        providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
+      ).catch(() => undefined);
+      return below === true ? 'below-reserve' : 'ok';
     },
     groupContinuity: hasProviderGroupContinuityHandler,
     directGuestExecution: {

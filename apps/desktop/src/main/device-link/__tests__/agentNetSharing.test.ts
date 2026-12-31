@@ -745,7 +745,7 @@ it.each(['401', '403', 'paused', 'removed', 'expired'] as const)(
     void startup.promise.catch(() => undefined);
     const finishes = vi.fn();
     const nativeStart = vi.fn<Parameters<typeof createRemoteAgentHost>[0]['startHosted']>();
-    const remote = createRemoteAgentHost({
+    const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true, startHosted: nativeStart,
       isControllerAuthorized: controller => providerShareGuestAccess(controller) !== null,
       controllerTrust: () => 'guest', captureOwner: () => state.generation,

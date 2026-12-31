@@ -20,7 +20,7 @@ function hostLink(t: TestContext, engines: boolean) {
     createRuntimeSession: async () => { throw new Error('Not part of this test'); },
     closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
     disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
-    ...(engines ? { remoteAgentPluginEngines: { getMaker: () => null, isOffered: () => false, supportsHostToolsOnly: () => false } } : {}),
+    ...(engines ? { remoteAgentPluginEngines: { getMaker: () => null, isOffered: () => false, supportsHostToolsOnly: () => false, checkHostedReserve: async () => 'ok' as const } } : {}),
   } as unknown as Parameters<typeof createHostDeviceLink>[0]);
   t.after(async () => {
     await link.stop();

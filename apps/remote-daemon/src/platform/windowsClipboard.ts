@@ -46,6 +46,7 @@ export type WindowsClipboardFailure = (
 type Failure = Parameters<WindowsClipboardFailure>;
 
 const REPORT_INTERVAL_MS = 60_000;
+const PROBE_RETRY_MS = 5_000;
 
 function launchCode(error: unknown): Failure[1] {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -169,16 +170,22 @@ export function createWindowsClipboard(
   };
   let ready: Promise<boolean> | undefined;
   let pending: { sync: boolean; controller: AbortController } | undefined;
-  const supported = () => (ready ??= probe().then(
-    (available) => {
-      if (!available) reportOnce('probe', 'INVALID_REPLY');
-      return available;
-    },
-    (error: unknown) => {
-      reportOnce('probe', probeCode(error));
-      return false;
-    },
-  ));
+  let retryAfter = 0;
+  const probeFailed = (code: Failure[1]) => {
+    ready = undefined;
+    retryAfter = now() + PROBE_RETRY_MS;
+    reportOnce('probe', code);
+    return false;
+  };
+  const supported = () => {
+    if (ready) return ready;
+    if (now() < retryAfter) return Promise.resolve(false);
+    ready = probe().then(
+      (available) => available || probeFailed('INVALID_REPLY'),
+      (error: unknown) => probeFailed(probeCode(error)),
+    );
+    return ready;
+  };
   async function run(request: Transfer, isCurrent: () => boolean, sync: boolean) {
     if (!(await supported())) throw new Error(unavailable);
     if (!isCurrent()) throw new Error(expired);

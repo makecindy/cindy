@@ -6,6 +6,70 @@ export type ParsedShellInputRedirections = {
   hasUnresolvedTarget: boolean;
 };
 
+export function dollarQuoteEnd(command: string, start: number): number {
+  if (command[start] !== '$') return start;
+  if (command[start + 1] === '$') return start + 2;
+  if (command[start + 1] !== "'") return start;
+  let cursor = start + 2;
+  while (cursor < command.length && command[cursor] !== "'") cursor += command[cursor] === '\\' ? 2 : 1;
+  return Math.min(cursor + 1, command.length);
+}
+
+export type ShellQuoteOptions = { powerShellQuotes?: boolean };
+
+type DollarQuoteReading = 'bash' | 'zsh' | 'literal';
+
+function rewriteDollarQuotes(command: string, reading: DollarQuoteReading, opts?: ShellQuoteOptions): string {
+  if (!/\$'[^']*\\'/.test(command)) return command;
+  let out = '';
+  let quote: "'" | '"' | null = null;
+  let index = 0;
+  while (index < command.length) {
+    const char = command[index];
+    let end = index + 1;
+    if (quote !== "'" && char === '\\') {
+      end = index + 2;
+    } else if (opts?.powerShellQuotes && quote === '"' && char.charCodeAt(0) === 96) {
+      end = index + 2;
+    } else if (quote !== null && char === quote) {
+      quote = null;
+    } else if (quote === null && (char === "'" || char === '"')) {
+      quote = char;
+    } else if (quote === null && char === '#' && (index === 0 || /[\s;|&(]/.test(command[index - 1]))) {
+      const newline = command.indexOf('\n', index);
+      end = newline < 0 ? command.length : newline;
+    } else if (reading === 'literal') {
+      if (quote !== "'" && char === '$' && command[end] === "'") out += '\\';
+    } else if (quote === null && char === '$' && (reading === 'bash' || command[end] === "'")) {
+      end = Math.max(end, dollarQuoteEnd(command, index));
+      if (command[index + 1] === "'") {
+        out += command.slice(index, end)
+          .replace(/\\([\s\S])/g, (escape, escaped: string) => (escaped === "'" ? '\\x27' : escape));
+        index = end;
+        continue;
+      }
+    }
+    out += command.slice(index, end);
+    index = end;
+  }
+  return out;
+}
+
+export function normalizeDollarQuotes(command: string, opts?: ShellQuoteOptions): string {
+  return rewriteDollarQuotes(command, 'bash', opts);
+}
+
+export function alternateDollarQuoteReadings(command: string, opts?: ShellQuoteOptions): string[] {
+  const primary = normalizeDollarQuotes(command, opts);
+  const readings = new Set([
+    rewriteDollarQuotes(command, 'zsh', opts),
+    rewriteDollarQuotes(command, 'literal', opts),
+  ]);
+  readings.delete(primary);
+  readings.delete(command);
+  return [...readings];
+}
+
 export function readShellRedirectionTarget(
   command: string,
   start: number,
@@ -41,6 +105,12 @@ export function readShellRedirectionTarget(
       continue;
     }
     if (char === '$' || char.charCodeAt(0) === 96) unresolved = true;
+    const dollarEnd = dollarQuoteEnd(command, cursor);
+    if (dollarEnd > cursor) {
+      target += command.slice(cursor, dollarEnd);
+      cursor = dollarEnd;
+      continue;
+    }
     if (char === '*' || char === '?' || char === '[' || char === '{'
       || (char === '~' && target.length === 0)) mayExpand = true;
     if (char === "'" || char === '"') {
@@ -85,6 +155,12 @@ export function parseShellInputRedirections(
       continue;
     }
 
+    const dollarEnd = dollarQuoteEnd(command, index);
+    if (dollarEnd > index) {
+      stripped += command.slice(index, dollarEnd);
+      index = dollarEnd;
+      continue;
+    }
     if (char === '\\' && index + 1 < command.length) {
       if (command[index + 1] !== '\n') stripped += char + command[index + 1];
       index += 2;
@@ -161,20 +237,21 @@ export function parseShellInputRedirections(
 }
 
 export function shellInputRedirectionParserSource(): string {
-  const helperName = readShellRedirectionTarget.name;
-  const parserName = parseShellInputRedirections.name;
-  if (!helperName || !parserName) throw new Error('Shell input redirection parser names are unavailable');
-  const aliases = [
-    helperName === 'readShellRedirectionTarget'
-      ? ''
-      : `const readShellRedirectionTarget = ${helperName};`,
-    parserName === 'parseShellInputRedirections'
-      ? ''
-      : `const parseShellInputRedirections = ${parserName};`,
-  ].filter(Boolean);
+  const embedded = {
+    readShellRedirectionTarget,
+    parseShellInputRedirections,
+    dollarQuoteEnd,
+    rewriteDollarQuotes,
+    normalizeDollarQuotes,
+    alternateDollarQuoteReadings,
+  };
+  const entries = Object.entries(embedded);
+  if (entries.some(([, helper]) => !helper.name)) {
+    throw new Error('Shell input redirection parser names are unavailable');
+  }
   return [
-    readShellRedirectionTarget.toString(),
-    parseShellInputRedirections.toString(),
-    ...aliases,
+    ...entries.map(([, helper]) => helper.toString()),
+    ...entries.filter(([name, helper]) => helper.name !== name)
+      .map(([name, helper]) => `const ${name} = ${helper.name};`),
   ].join('\n');
 }

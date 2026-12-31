@@ -10,8 +10,9 @@ import { invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity 
 import type { InvokeResultPayload } from '@cindy/device-link';
 import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
-import { applyScheduledModelSelection, createScheduledModelScope, createScheduledModelSelectionResolver, resolveScheduledModelSelection, updateScheduledModelBaselineIfUnchanged, type ScheduledModelSelection } from '../scheduledModelSelection';
+import { applyScheduledModelSelection, createScheduledModelScope, createScheduledModelSelectionResolver, resolveScheduledModelSelection, type ScheduledModelSelection } from '../scheduledModelSelection';
 import { applyScheduledRuntimeModelSelection } from '../scheduledRuntimeModelSelection.js';
+import { createScheduledTaskAccounts } from '../scheduledTaskAccounts.js';
 import { readSshCodexModelList } from '../../remote-ssh/codex-model-list';
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import { projectSessionRuntimeControl } from '../sessionRuntimeControl';
@@ -307,9 +308,7 @@ describe('SSH baseline restoration through production profile application', () =
       makerToDbEngineKind,
       isPluginEngineKind,
       readDesktopModelGroupTaskAccount: () => undefined,
-      pinRoutedLocalAccount: async () => {},
-      unpinRoutedLocalAccount: async () => {},
-      recordScheduledPriorTaskAccount: async () => {},
+      switchScheduledTaskAccount: () => undefined,
       dbToMakerEngineKind: (kind: string) => kind,
       isSessionInTurn: () => false, maker: { getSession: () => undefined },
       readUsableAgentDeviceProviders: vi.fn(() => { throw new Error('must not query another computer'); }),
@@ -406,9 +405,7 @@ describe('SSH baseline restoration through production profile application', () =
         makerToDbEngineKind,
         isPluginEngineKind,
         readDesktopModelGroupTaskAccount: () => undefined,
-        pinRoutedLocalAccount: async () => {},
-        unpinRoutedLocalAccount: async () => {},
-        recordScheduledPriorTaskAccount: async () => {},
+        switchScheduledTaskAccount: () => undefined,
         isSessionInTurn: () => false,
         maker: { getSession: () => live },
         readUsableAgentDeviceProviders: vi.fn(),
@@ -508,25 +505,16 @@ describe('SSH baseline restoration through production profile application', () =
         id: 'id',
       };
       const eq = () => true;
-      const recordScheduledPriorTaskAccount = registeredFunction('recordScheduledPriorTaskAccount', {
-        localAccountBindingSlot: slotFor,
-        getDbClient,
-        sessions,
-        eq,
-        parseScheduledModelBaseline,
-        readDesktopModelGroupTaskAccount,
-        updateScheduledModelBaselineIfUnchanged,
-      });
-      const resolveScheduledBaselineRestoreProfile = registeredFunction('resolveScheduledBaselineRestoreProfile', {
-        localAccountBindingSlot: slotFor,
-      });
-      const restoreScheduledPriorTaskAccounts = registeredFunction('restoreScheduledPriorTaskAccounts', {
-        localAccountBindingSlot: slotFor,
-        getDbClient,
-        sessions,
-        eq,
-        unpinRoutedLocalAccount,
-        pinRoutedLocalAccount,
+      const {
+        resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
+        restore: restoreScheduledPriorTaskAccounts,
+        switchTo: switchScheduledTaskAccount,
+      } = createScheduledTaskAccounts({
+        getDb: getDbClient as never,
+        readTaskAccount: readDesktopModelGroupTaskAccount,
+        slotOf: slotFor,
+        pin: pinRoutedLocalAccount,
+        unpin: unpinRoutedLocalAccount,
       });
       const performSessionAgentSwitch = vi.fn(async (_deps: unknown, params: {
         targetAgentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -561,9 +549,7 @@ describe('SSH baseline restoration through production profile application', () =
         makerToDbEngineKind,
         isPluginEngineKind,
         readDesktopModelGroupTaskAccount,
-        pinRoutedLocalAccount,
-        unpinRoutedLocalAccount,
-        recordScheduledPriorTaskAccount,
+        switchScheduledTaskAccount,
         isSessionInTurn: () => false,
         maker: { getSession: () => undefined },
         readUsableAgentDeviceProviders: vi.fn(),

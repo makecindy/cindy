@@ -83,7 +83,7 @@ import {
 } from '../../shared/pluginEngines.js';
 import { compactToolCardResult } from '../../shared/toolResultPersistCap.js';
 
-import { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef, invokeIntendedHoldMs } from '@cindy/device-link';
+import { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticRequestRef, diagnosticOperation, shortDeviceRef, invokeIntendedHoldMs } from '@cindy/device-link';
 import { RemoteInvokeTiming, observeRemoteInvoke } from './remoteInvokeTiming.js';
 import type { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { observeRemoteSendPush } from './remoteSendTrace.js';
@@ -4970,10 +4970,10 @@ async function handleInvoke(
     ? acquireRemoteInvokeBusyLease()
     : () => undefined;
   const handlerStartedAt = performance.now();
-  const timing = new RemoteInvokeTiming();
+  const timing = new RemoteInvokeTiming(undefined, payload?.channel);
   const intendedHoldMs = payload ? invokeIntendedHoldMs(payload.channel, payload.args) : 0;
   const finishDiagnostic = observeRemoteInvoke(timing, fields => executionDiagnostics.record('execution', {
-    request: diagnosticRef(requestId), src: diagnosticRef(src), channel: diagnosticChannel(payload?.channel ?? 'unknown'),
+    request: diagnosticRequestRef(requestId), src: diagnosticRef(src), channel: diagnosticChannel(payload?.channel ?? 'unknown'),
     operation: payload ? diagnosticOperation(payload) : 'unknown', ...fields,
   }), undefined, intendedHoldMs);
   const invokeTerminalAuth =

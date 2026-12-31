@@ -5,6 +5,7 @@ vi.mock('../host.js', () => ({ startCompanionImport: h.start, submitRemoteCompan
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../../device-link/invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => ({ controllerDeviceId: 'phone', channel: h.channel }) }));
 import { registerCompanionImport } from '../registration.js';
+import { setHostClientMode } from '../../host-client-mode.js';
 import { registerRemoteResourcesIpc } from '../../device-link/remoteResourcesIpc.js';
 import { CompanionImportError } from '../types.js';
 import { extractIpcError } from '../../../shared/ipcError.js';
@@ -34,6 +35,16 @@ it.each([
   expect(error).toMatchObject({ code });
   const serialized = new Error(`Error invoking remote method 'companion-import': Error: ${error.message}`);
   expect(extractIpcError(serialized)).toEqual({ code, message: code });
+});
+it('reports external import as unsupported before touching any source while the background service owns the profile', async () => {
+  const calls = [h.sources, h.preview, h.start, h.status, h.grokGuide, h.openGrok, h.pickGrok, h.importGrokText];
+  for (const call of calls) call.mockClear();
+  setHostClientMode(true);
+  try {
+    for (const operation of ['sources', 'preview', 'start', 'status', 'grok-bot-guide', 'open-grok-bot', 'pick-grok-bot-file', 'import-grok-bot-text'])
+      await expect(h.handlers.get('companion-import')!({ sender: { id: 1 } }, operation, 'fixture')).rejects.toThrow('[IMPORT_UNSUPPORTED] IMPORT_UNSUPPORTED');
+  } finally { setHostClientMode(false); }
+  for (const call of calls) expect(call).not.toHaveBeenCalled();
 });
 it('encodes invalid operations and hides unexpected local failures', async () => {
   await expect(h.handlers.get('companion-import')!({ sender: { id: 1 } }, 'unknown')).rejects.toThrow('[INVALID_REQUEST] INVALID_REQUEST');

@@ -1,6 +1,7 @@
 import { constants, lstatSync, promises as fsp } from 'node:fs';
 import { readToLength } from '../utils/readBoundedFile.js';
 
+import { invalidateShownCards } from '../git-context/shownCards.js';
 import { getDbClient } from '../localDb/client/current.js';
 import type { SessionImportTransactionArgs } from '../localDb/client/tx/types.js';
 import {
@@ -125,7 +126,7 @@ async function ingestImage(
     const written = await media.ingest({
       buffer,
       mimeType,
-      refs: [{ refKind: 'import', refId: sessionId, originKind: 'user' }],
+      refs: [{ refKind: 'import', refId: sessionId, originSessionId: sessionId, originKind: 'user' }],
       ...(request && { assertStillValid, refCompensationScope }),
     }, request && (assertStillValid && db?.drizzleWithPreSend ? db.drizzleWithPreSend(assertStillValid) : db?.drizzle), db?.drizzle);
     return { url: written.url, mimeType, originalName: `${name}${IMAGE_EXT[mimeType]}` };
@@ -245,7 +246,12 @@ export function createMessageSink(params: {
     const rows = batch;
     batch = [];
     batchBytes = 0;
-    await runImportTx({ action: 'messages', sessionId: params.sessionId, clientIdPrefix: prefix, idPrefix, rows });
+    const dbClient = currentImportRequest()?.dbClient ?? getDbClient();
+    try {
+      await runImportTx({ action: 'messages', sessionId: params.sessionId, clientIdPrefix: prefix, idPrefix, rows });
+    } finally {
+      invalidateShownCards(dbClient, params.sessionId);
+    }
     written += rows.length;
     params.onWritten?.(written);
   };

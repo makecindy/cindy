@@ -5,7 +5,7 @@ import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Eraser, RefreshCw, Sparkles } from 'lucide-react';
-import { localizeSubscriptionAccountError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { localizeSubscriptionAccountError, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -52,9 +52,14 @@ const INITIAL: MemorySlotState = { enabled: undefined, pending: false };
 
 type MemoryTidyCadence = 'weekly' | 'biweekly' | 'monthly' | 'off';
 
-type MemoryTidyRun = NonNullable<
-  Awaited<ReturnType<typeof window.electronAPI.maker.memoryTidyStatus>>['recentRuns']
->[number];
+type MemoryTidyStatus = Awaited<ReturnType<typeof window.electronAPI.maker.memoryTidyStatus>>;
+type MemoryTidyRun = NonNullable<MemoryTidyStatus['recentRuns']>[number] & { summary?: string };
+
+function getTidyRuns({ recentRuns, lastRunAt, lastOutcome, lastSummary }: MemoryTidyStatus): MemoryTidyRun[] | undefined {
+  if (!recentRuns || lastOutcome !== 'updated' || !lastSummary.trim()) return recentRuns;
+  const updated = recentRuns.findIndex((run) => run.outcome === 'updated' && run.finishedAt === lastRunAt);
+  return recentRuns.map((run, index) => index === updated ? { ...run, summary: redactSensitiveText(lastSummary) } : run);
+}
 
 interface MemoryTidyControl {
   recentRuns: readonly MemoryTidyRun[] | undefined;
@@ -121,7 +126,7 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
     const request = ++tidyRunsRequest.current;
     void window.electronAPI.maker.memoryTidyStatus?.()
       .then((status) => {
-        if (request === tidyRunsRequest.current) setTidyRuns(status.recentRuns);
+        if (request === tidyRunsRequest.current) setTidyRuns(getTidyRuns(status));
       })
       .catch((err) => log.warn('memoryTidyStatus failed', err));
   }, []);
@@ -134,7 +139,7 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
         setTidyCadence(status.cadence);
         setTidyCustomized(Boolean(status.isCustomCadence));
         setTidyRunning(status.running);
-        if (runsRequest === tidyRunsRequest.current) setTidyRuns(status.recentRuns);
+        if (runsRequest === tidyRunsRequest.current) setTidyRuns(getTidyRuns(status));
       })
       .catch(() => undefined);
     const onFocus = () => void reloadSlots();
@@ -665,6 +670,9 @@ function MemoryTidyHistory({ runs, onOpen }: { runs: readonly MemoryTidyRun[]; o
                       end: time.format(run.finishedAt),
                     })}
                   </span>
+                  {run.summary && (
+                    <span className={cn(SETTINGS_HINT, 'select-text whitespace-pre-wrap [overflow-wrap:anywhere]')}>{run.summary}</span>
+                  )}
                   {run.outcome === 'error' && (
                     <span className={SETTINGS_HINT}>{t(TIDY_REASON_KEYS[run.reason ?? 'failed'])}</span>
                   )}

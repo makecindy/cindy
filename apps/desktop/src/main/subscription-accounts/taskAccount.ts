@@ -1,6 +1,6 @@
 import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { readAccountBinding, readPool, writeAccountBindings } from './store.js';
+import { deleteAccountBindings, readAccountBinding, readPool, writeAccountBindings } from './store.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from './placement.js';
 import { apiKeyPoolMembers, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
@@ -37,6 +37,17 @@ export async function bindSessionSubscriptionAccount(
   if (!hasAccount()) return false;
   if (prepare && (!await prepare() || !hasAccount())) return false;
   await writeAccountBindings([`task:${sessionId}`], ref.kind, accountId, ref.providerId, options.assertCurrent, options.onReplaced);
+  return true;
+}
+
+export async function clearSessionSubscriptionAccount(
+  sessionId: string,
+  providerId: string,
+): Promise<boolean> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return false;
+  if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
+  await deleteAccountBindings([`task:${sessionId}`], ref.kind);
   return true;
 }
 

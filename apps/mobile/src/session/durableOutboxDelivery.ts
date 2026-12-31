@@ -84,7 +84,7 @@ export interface DurableOutboxDeliveryDeps {
   knownProjection?(record: DurableOutboxRecord): DeliveryProjection | undefined;
   canSkipPreSendProjection?(record: DurableOutboxRecord): boolean;
   staleClearBoundary?(error: unknown): boolean;
-  trace?(event: string, fields: Record<string, number | string | boolean>): void;
+  trace?(event: string, fields: Record<string, number | string | boolean>, level?: 'debug' | 'warn'): void;
   confirmMissingCreationSession?(record: DurableOutboxRecord, error: unknown): Promise<boolean>;
   session(record: DurableOutboxRecord): Promise<{ id: string; status: string } | null>;
   readSessionForPreparation?(record: DurableOutboxRecord): Promise<RemoteSession> | undefined;
@@ -144,20 +144,20 @@ function hasRemoteCode(error: unknown, code: string): boolean {
   return !!error && typeof error === 'object' && 'code' in error && error.code === code;
 }
 
-const ANCHOR_FAILURE_TRACE_INTERVAL_MS = 60_000;
-const ANCHOR_FAILURE_CODES = [
+const FAILURE_TRACE_INTERVAL_MS = 60_000;
+const OUTBOX_FAILURE_CODES = [
   'INVOKE_TIMEOUT', 'PEER_RESET', 'LINK_NOT_OPEN', 'NOT_CONNECTED', 'BACKPRESSURE', 'DEVICE_OFFLINE',
   'ACCESS_REVOKED', 'REMOTE_DISABLED', 'CHANNEL_NOT_ALLOWED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED',
   'VERSION_MISMATCH', 'PERMISSION_DENIED', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'INTERNAL', 'IPC_ERROR',
 ] as const;
 
-function anchorFailureCode(error: unknown): string {
+function outboxFailureCode(error: unknown): string {
   try {
     const { code, message } = Object(error) as { code?: unknown; message?: unknown };
     const inner = typeof message === 'string'
       ? /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_]+)\]/.exec(message.slice(0, 80))?.[1]
       : undefined;
-    const listed = (value: unknown) => ANCHOR_FAILURE_CODES.find(known => known === value);
+    const listed = (value: unknown) => OUTBOX_FAILURE_CODES.find(known => known === value);
     const outer = listed(code);
     const known = outer && outer !== 'IPC_ERROR' ? outer : listed(inner) ?? outer;
     return known ? `SYNC_${known}` : 'UNKNOWN';
@@ -182,7 +182,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const anchorReads = new Set<string>();
   const blockedReads = new Set<string>();
   const anchorWakes = new Map<string, { timedOut: boolean }>();
-  const anchorFailureTracedAt = new Map<string, number>();
+  const failureTracedAt = new Map<string, number>();
   const peerWakes = new Map<string, number>();
   const legacyConfirmedLinks = new Map<string, string>();
   const peerLink = (deviceId: string) => `${deps.connectionEpoch?.(deviceId)}:${peerWakes.get(deviceId) ?? 0}`;
@@ -199,20 +199,22 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const neverSent = (r: DurableOutboxRecord) =>
     r.state === "queued" && isDurableOutboxUnsent(r) && !r.prepared
     && !r.cancelRequested && !r.refreshUploads && !requireProjection.has(id(r));
-  const trace = (event: string, fields: Record<string, number | string | boolean>) => {
+  const trace: NonNullable<DurableOutboxDeliveryDeps['trace']> = (...args) => {
     try {
-      deps.trace?.(event, fields);
+      deps.trace?.(...args);
     } catch {
     }
   };
-  const traceAnchorFailure = (error: unknown) => {
-    const code = anchorFailureCode(error);
+  const traceFailure = (phase: 'history-anchor' | 'cancel', code: string) => {
+    const key = `${phase}:${code}`;
     const now = Date.now();
-    const elapsed = now - (anchorFailureTracedAt.get(code) ?? -Infinity);
-    if (elapsed >= 0 && elapsed < ANCHOR_FAILURE_TRACE_INTERVAL_MS) return;
-    anchorFailureTracedAt.set(code, now);
-    trace('history anchor read failed', { phase: 'history-anchor', code });
+    const elapsed = now - (failureTracedAt.get(key) ?? -Infinity);
+    if (elapsed >= 0 && elapsed < FAILURE_TRACE_INTERVAL_MS) return;
+    failureTracedAt.set(key, now);
+    if (phase === 'cancel') trace('outbox cancel failed', { phase, code }, 'warn');
+    else trace('history anchor read failed', { phase, code });
   };
+  const traceAnchorFailure = (error: unknown) => traceFailure('history-anchor', outboxFailureCode(error));
   const readHistory = async (
     record: DurableOutboxRecord,
     fresh?: boolean,
@@ -336,6 +338,26 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         return;
       }
       if (current(record)) await finish();
+    };
+    const settleAfterTimeout = async (onConfirmed?: () => void) => {
+      const observed = deps.observedHistory?.(record);
+      if (observed) {
+        onConfirmed?.();
+        await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
+        return true;
+      }
+      const epoch = deps.connectionEpoch?.(record.deviceId);
+      const history = await readHistoryForSettlement(record).catch((readError: unknown) => {
+        if (current(record)) traceAnchorFailure(readError);
+        return undefined;
+      });
+      if (history?.kind === 'found' && current(record) && deps.canRun(record)
+        && deps.connectionEpoch?.(record.deviceId) === epoch) {
+        onConfirmed?.();
+        await finishHistory(false, history.anchor);
+        return true;
+      }
+      return false;
     };
     const recoverHistoryAnchor = async () => {
       const key = id(record);
@@ -805,21 +827,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         if (deps.retryable(error) && (inspectSent(record) || cancellingSent(record))
           && (retryDeadline === undefined || retryDeadline <= Date.now())) {
-          const observed = deps.observedHistory?.(record);
-          if (observed) {
-            await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
-            return;
-          }
-          const epoch = deps.connectionEpoch?.(record.deviceId);
-          const history = await readHistoryForSettlement(record).catch((readError: unknown) => {
-            if (current(record)) traceAnchorFailure(readError);
-            return undefined;
-          });
-          if (history?.kind === 'found' && current(record) && deps.canRun(record)
-            && deps.connectionEpoch?.(record.deviceId) === epoch) {
-            await finishHistory(false, history.anchor);
-            return;
-          }
+          if (await settleAfterTimeout()) return;
         }
         throw error;
       }
@@ -856,8 +864,39 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (record.cancelRequested) {
         if (isDurableOutboxUnsent(record) && state === "unknown")
           return await finish(true);
+        if ((state === 'accepted' || state === 'unknown') && cancellingSent(record)) {
+          const observed = deps.observedHistory?.(record);
+          if (isDurableHistoryAnchor(observed)) return await finishHistory(false, observed);
+          if (observed) {
+            if (record.historyAnchor || !deps.cacheHistory) return await finishHistory();
+            if (await deps.cacheHistory(record)) return await finishHistory(true);
+            if (!current(record) || !deps.canRun(record)) return;
+            const history = await readHistoryForSettlement(record).catch((error: unknown) => {
+              if (current(record)) traceAnchorFailure(error);
+              return undefined;
+            });
+            return await finishHistory(false, history?.kind === 'found' ? history.anchor : undefined);
+          }
+        }
         if (projection.inputDeliveryVersion === 1) {
-          const cancelled = await deps.cancel(record);
+          let cancelled: boolean;
+          try {
+            cancelled = await deps.cancel(record);
+          } catch (error) {
+            if (!current(record)) return;
+            const code = outboxFailureCode(error);
+            if ((state === 'accepted' || state === 'unknown' || state === 'removed') && cancellingSent(record)
+              && (deps.retryable(error) || code === 'SYNC_PERMISSION_DENIED')
+              && deps.canRun(record)) {
+              const report = () => traceFailure('cancel', code);
+              if (state === 'removed') {
+                report();
+                return await finish();
+              }
+              if (await settleAfterTimeout(report)) return;
+            }
+            throw error;
+          }
           if (!current(record)) return;
           if (cancelled) await finish(true);
           else {
@@ -1273,16 +1312,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       || record.state === 'confirming' || record.state === 'host-owned')
     && !isDurableOutboxHandedOff(record) && !record.chat && !record.cancelRequested
     && !record.suspended && !record.historyConfirmation
-    && !(record.creation && !record.creation.hostCreated)
+    && !hasUncreatedHostSession(record)
     && !deps.retainedInView?.(record);
   const inspectObservedUnconfirmed = (record: DurableOutboxRecord) =>
     record.historyConfirmation === 'unconfirmed'
     && !isDurableOutboxHandedOff(record) && !record.chat && !record.cancelRequested
-    && !record.suspended && !(record.creation && !record.creation.hostCreated)
+    && !record.suspended && !hasUncreatedHostSession(record)
     && !deps.retainedInView?.(record) && Boolean(deps.observedHistory?.(record));
   const cancellingSent = (record: DurableOutboxRecord) => record.cancelRequested === true
     && !isDurableOutboxUnsent(record) && !record.suspended && !record.historyConfirmation
-    && !(record.creation && !record.creation.hostCreated)
+    && !hasUncreatedHostSession(record)
     && !deps.retainedInView?.(record);
   let historyInFlight = false;
   async function run(): Promise<void> {

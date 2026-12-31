@@ -16,6 +16,7 @@ import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { getBucket } from '@/features/right-sidebar/store';
 import { getPendingSideChat } from '@/features/right-sidebar/plugins/side-chat/pendingSideChat';
 import { getDraft } from '@/lib/composerDraftStore';
+import { setPending } from '@/state/pendingFirstMessage';
 import { appendQuoteToComposerDocument } from '@/lib/composerQuoteDocument';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 import { ContentHeaderSlot } from '@/components/layout/ContentHeader';
@@ -234,6 +235,80 @@ function installSessionViewApi(local?: {
   });
   return { invoke, listeners, enqueue, createSideChat, listSideChats };
 }
+
+async function renderPreparingHandoffs(devices: Record<string, string>) {
+  const rows = new Map<string, Session>(['handoff-a', 'handoff-b'].map(id =>
+    [id, { ...session(id), id, source: 'desktop' }]));
+  const rowA = rows.get('handoff-a')!;
+  const messageA = { id: 'a1', sessionId: rowA.id, clientId: 'a1', role: 'user', content: 'Start remote team', createdAt: rowA.createdAt };
+  const { invoke } = installSessionViewApi({ platform: 'linux', row: rowA, detail: Promise.resolve(rowA), message: messageA });
+  window.electronAPI.localDb.sessions.get = async (id: string) => rows.get(id)!;
+  const failures = new Map<string, () => void>();
+  const originalInvoke = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (device: string, channel: string) => {
+    if (Object.values(devices).includes(device) && channel === 'maker:get-capabilities') {
+      return new Promise((_resolve, reject) => failures.set(device, () => reject(new Error('preparation failed'))));
+    }
+    return originalInvoke(device, channel);
+  });
+  for (const [id, deviceId] of Object.entries(devices)) {
+    setPending(id, { text: 'Start remote team', remoteCollab: { deviceId, options: { workerAgent: 'codex' } } });
+  }
+  await i18n.changeLanguage('zh-CN');
+  const renderView = (id: string) => (
+    <ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${id}`]}>
+        <CCAgentSessionView sessionIdProp={id} sessionSnapshotProp={rows.get(id)!} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>
+  );
+  const view = render(renderView('handoff-a'));
+  return {
+    show: (id: string) => view.rerender(renderView(id)),
+    expectEditable: (editable: boolean) => waitFor(() => expect(
+      view.container.querySelector('.ProseMirror')?.getAttribute('contenteditable')).toBe(String(editable))),
+    failPreparation: async (deviceId: string) => {
+      await waitFor(() => expect(failures.has(deviceId)).toBe(true));
+      await act(async () => failures.get(deviceId)!());
+    },
+    waitForPreparation: (deviceId: string) => waitFor(() => expect(failures.has(deviceId)).toBe(true)),
+  };
+}
+
+it('does not keep the next task composer locked while another task is preparing a remote handoff', async () => {
+  const view = await renderPreparingHandoffs({ 'handoff-a': 'new-home' });
+  await view.waitForPreparation('new-home');
+  await view.expectEditable(false);
+  view.show('handoff-b');
+  await view.expectEditable(true);
+});
+
+it('keeps a preparing task locked after switching back and unlocks it when preparation fails', async () => {
+  const view = await renderPreparingHandoffs({ 'handoff-a': 'new-home' });
+  await view.waitForPreparation('new-home');
+  await view.expectEditable(false);
+  view.show('handoff-b');
+  await view.expectEditable(true);
+  view.show('handoff-a');
+  await view.expectEditable(false);
+  await view.failPreparation('new-home');
+  await view.expectEditable(true);
+});
+
+it('does not unlock a preparing task when an earlier task finishes first', async () => {
+  const view = await renderPreparingHandoffs({ 'handoff-a': 'new-home', 'handoff-b': 'second-home' });
+  await view.waitForPreparation('new-home');
+  view.show('handoff-b');
+  await view.waitForPreparation('second-home');
+  await view.expectEditable(false);
+  await view.failPreparation('new-home');
+  view.show('handoff-a');
+  await view.expectEditable(true);
+  view.show('handoff-b');
+  await view.expectEditable(false);
+  await view.failPreparation('second-home');
+  await view.expectEditable(true);
+});
 
 function findReplyAfterComposerFocus(content: string) {
   return waitFor(() => {

@@ -21,7 +21,7 @@ export function WorktreeCheckoutNotice({
     >
       <Info aria-hidden="true" size={14} className="mt-0.5 shrink-0" />
       <span className="min-w-0 break-words">
-        {t('chat.worktreeCheckoutPending', { branch: worktree.branch })}
+        {t('chat.worktreeCheckoutPending', { workspace: worktree.name, branch: worktree.branch })}
       </span>
     </div>
   );

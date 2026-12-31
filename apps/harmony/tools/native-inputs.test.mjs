@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { AbortController as BundledAbortController } from './abort-controller.mjs';
 
 test('drawer content avoids the innermost edge of overlapping window obstructions at display density', async () => {
   const source = new URL('../entry/src/main/ets/pages/homeDrawerInsets.ts', import.meta.url);
@@ -98,6 +99,34 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   assert.deepEqual(await call.stopPlayback(), { itemId: 'interrupted', playedMs: 10 });
   render();
   assert.deepEqual(events.map(e => e.type), ['playing']);
+});
+
+test('the bundled AbortController cancels shared connection code the same way as the standard one', () => {
+  const observe = Controller => {
+    const controller = new Controller();
+    const { signal } = controller;
+    const calls = [];
+    const removed = () => calls.push('removed');
+    const repeated = () => calls.push('repeated');
+    signal.addEventListener('abort', event => calls.push([event.type, signal.aborted, signal.reason]), { once: true });
+    signal.addEventListener('abort', repeated);
+    signal.addEventListener('abort', repeated);
+    signal.addEventListener('abort', removed);
+    signal.removeEventListener('abort', removed);
+    signal.throwIfAborted();
+    const before = [signal.aborted, signal.reason, calls.length];
+    controller.abort('timeout');
+    controller.abort('later');
+    signal.addEventListener('abort', () => calls.push('late'));
+    let thrown;
+    try { signal.throwIfAborted(); } catch (error) { thrown = error; }
+    const unspecified = new Controller();
+    unspecified.abort();
+    return { before, calls, thrown, reason: signal.reason, defaultName: unspecified.signal.reason.name };
+  };
+  const bundled = observe(BundledAbortController);
+  assert.deepEqual(bundled, observe(AbortController));
+  assert.deepEqual(bundled.calls, [['abort', true, 'timeout'], 'repeated']);
 });
 
 async function nativeInputs(name) {

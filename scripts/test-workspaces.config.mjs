@@ -68,6 +68,8 @@ const makerPiManagerIntegrationInclude = [
 const desktopE2eInclude = [
   'src/main/maker-host/__tests__/*.e2e.test.ts',
   'src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts',
+  'src/main/remote-agent/__tests__/codexHostedMcp.e2e.test.ts',
+  'src/main/remote-agent/__tests__/execServerDiscovery.e2e.test.ts',
   'src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts',
   'src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts',
   'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',

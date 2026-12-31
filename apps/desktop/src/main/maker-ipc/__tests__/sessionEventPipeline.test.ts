@@ -188,6 +188,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),
+  onEngineUserMessage: effects.fn('onEngineUserMessage'),
   onAgentTaskUpdateEvent: effects.fn('onAgentTaskUpdateEvent'),
   onThinkingEvent: effects.fn('onThinkingEvent'),
   onToolResultEvent: effects.fn('onToolResultEvent'),
@@ -1742,7 +1743,13 @@ describe('production Session event pipeline', () => {
     }
   });
 
-  it('retains the persisted Claude context when a resumed turn stops before usage', async () => {
+  it.each([
+    ['empty result', undefined, undefined, { input_tokens: 0, output_tokens: 0 }],
+    ['output-only result', undefined, undefined, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+    ['zero-prompt delta', undefined, { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['zero-prompt delta after measured start', { input_tokens: 320_000 }, { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['output-only result after measured start', { input_tokens: 320_000 }, { input_tokens: 320_000, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+  ] as const)('retains the persisted Claude context when a resumed turn stops with %s', async (_label, startUsage, deltaUsage, resultUsage) => {
     const h = harness(undefined, 'claude-code');
     const { sqlite, db, writes } = captureContextWrites();
     const tracker = new UsageTracker();
@@ -1750,10 +1757,7 @@ describe('production Session event pipeline', () => {
     const queue = createAsyncQueue<AgentEvent>();
     try {
       sqlite.prepare('UPDATE sessions SET context_tokens = ?, context_window = ?, context_window_runtime = ?').run(320_000, 1_048_576, 1_048_576);
-      translateSdkMessage({
-        type: 'result', subtype: 'success', result: 'stopped', total_cost_usd: 0,
-        usage: { input_tokens: 0, output_tokens: 0 },
-      }, queue, {
+      const ctx = {
         rt: newRuntimeState(),
         turn: {
           text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false,
@@ -1767,12 +1771,32 @@ describe('production Session event pipeline', () => {
         getSdkSessionId: () => 'native-history', onSessionId: vi.fn(), getLogTitle: () => undefined,
         getModelContextWindow: () => 1_048_576,
         tracker, preserveUnmeasuredContext: true,
-      });
+      };
+      if (startUsage) {
+        translateSdkMessage({
+          type: 'stream_event',
+          event: { type: 'message_start', message: { id: 'measured-request', usage: startUsage } },
+        }, queue, ctx);
+      }
+      if (deltaUsage) {
+        translateSdkMessage({
+          type: 'stream_event',
+          event: { type: 'message_delta', usage: deltaUsage },
+        }, queue, ctx);
+      }
+      translateSdkMessage({
+        type: 'result', subtype: 'success', result: 'stopped', total_cost_usd: 0,
+        ...(resultUsage ? { usage: resultUsage } : {}),
+      }, queue, ctx);
       queue.end();
       h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
       for await (const translated of queue) h.emit(translated);
       await Promise.all(writes);
-      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      if (startUsage) {
+        expect(effects.fn('recordSessionContextSnapshot')).toHaveBeenCalledWith('task', 320_000, 1_048_576);
+      } else {
+        expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      }
       const reopened = new Database(sqlite.serialize());
       try {
         const row = reopened.prepare('SELECT context_tokens AS contextTokens, context_window AS contextWindow FROM sessions').get() as { contextTokens: number; contextWindow: number };
@@ -5637,6 +5661,22 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
+  it.each(['max_tokens', 'max_turn_requests'] as const)('settles ACP group-lane %s as an error', async stopReason => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async () => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
+    h.emit(event('done', {
+      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
+    }));
+    await microtasks();
+    expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
+      activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'error', resultText: 'partial',
+      failureDiagnostic: expect.objectContaining({ stage: 'runtime' }),
+    }));
+    await h.dispose();
+  });
+
   it.each([false, true])('preserves a confirmed Codex budget error for the group notice (recovery pending=%s)', async pending => {
     const h = harness();
     const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
@@ -6510,6 +6550,16 @@ describe('claude turn model mismatch detection', () => {
         ...(expectedProviderName ? { providerName: expectedProviderName } : {}),
       },
     });
+  });
+
+  it('stores a user message reported by the engine without sending it as an agent event', () => {
+    const h = harness(undefined, 'acp');
+    const data = { text: 'remote question', receivedAt: 1, sourcePlugin: { pluginId: 'sample-plugin' } };
+
+    h.emit(event('user_message', data, { source: undefined }));
+
+    expect(effects.fn('onEngineUserMessage')).toHaveBeenCalledExactlyOnceWith('task', data);
+    expect(h.deps.broadcastToAllWindows).not.toHaveBeenCalled();
   });
 
   it('forwards ACP persistedOnly input patches to observePluginEngineEvent without re-broadcasting tool_use', () => {

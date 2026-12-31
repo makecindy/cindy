@@ -1046,6 +1046,7 @@ export function setNewMakerDraftOwner(ownerId: string | null): void {
   if (activeDataOwnerId === normalized) return;
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   activeDataOwnerId = normalized;
   unpersistedProviderDeletions.clear();
   currentDraft = loadFromStorage();
@@ -1734,11 +1735,22 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
 }
 
 let pendingLocalPluginEngineNavigation = false;
+let skipNextDraftMoveOnStorageKeyChange = false;
 
 export function consumePendingLocalPluginEngineNavigation(): boolean {
   if (!pendingLocalPluginEngineNavigation) return false;
   pendingLocalPluginEngineNavigation = false;
   return true;
+}
+
+export function consumeSkipDraftMoveOnStorageKeyChange(): boolean {
+  if (!skipNextDraftMoveOnStorageKeyChange) return false;
+  skipNextDraftMoveOnStorageKeyChange = false;
+  return true;
+}
+
+export function clearSkipDraftMoveOnStorageKeyChange(): void {
+  skipNextDraftMoveOnStorageKeyChange = false;
 }
 
 export function applyRemoteDraftModelGroupPreference(
@@ -1929,6 +1941,7 @@ export function applyPluginEngineDraftRoute(route: {
   const previous = current.pluginEngine;
   const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
   const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
+  if (current.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
   patchDraft({
     ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
     pluginEngine: {
@@ -1953,6 +1966,7 @@ export function applyLocalBuiltinDraftRoute(
 ): void {
   rebaseStoredDefaultTuplePreference();
   resetRemoteDraftEngineFollow();
+  if (currentDraft.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
   patchDraft({
     pluginEngine: null,
     pluginModel: null,
@@ -2264,6 +2278,7 @@ export function setFastModeForModel(modelId: string, enabled: boolean | 'ultrafa
 }
 
 export function clearDraft(): void {
+  skipNextDraftMoveOnStorageKeyChange = false;
   currentDraft = makeDefault();
   scheduleWrite({
     preserveStoredWorktreePreference: false,
@@ -2308,6 +2323,8 @@ export function getPersistedVendorModel(vendor: MakerVendor): string {
 export function __resetForTest(): void {
   unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
+  pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   currentDraft = makeDefault();
   activeDataOwnerId = null;
   if (typeof window !== 'undefined') {
@@ -2324,6 +2341,7 @@ export function __reloadForTest(): void {
   unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   activeDataOwnerId = null;
   preferenceSyncFallback = null;
   listeners.clear();

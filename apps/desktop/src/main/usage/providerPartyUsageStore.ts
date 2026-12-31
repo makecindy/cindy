@@ -15,6 +15,7 @@ const RETAIN_DAYS = 400;
 const MAX_ROWS = 20_000;
 const FLUSH_DELAY_MS = 1_000;
 const REPORT_DAY_CUSHION = 2;
+const REPORT_SOURCE_DAY_CUSHION = REPORT_DAY_CUSHION + 2;
 
 export type ProviderUsageParty =
   | { kind: 'local' }
@@ -229,7 +230,7 @@ export function createProviderPartyUsageStore(filePath: string, options: Provide
 
     groupReport(ownerDeviceId: string, sinceDay: string | null): ProviderGroupUsageReportRow[] {
       const out: ProviderGroupUsageReportRow[] = [];
-      const reportSinceDay = sinceDay ? shiftDay(sinceDay, -REPORT_DAY_CUSHION) : null;
+      const reportSinceDay = sinceDay ? shiftDay(sinceDay, -REPORT_SOURCE_DAY_CUSHION) : null;
       for (const row of load().values()) {
         if (row.party !== 'group' || row.deviceId !== ownerDeviceId || !row.memberKey) continue;
         if (reportSinceDay && row.day < reportSinceDay) continue;

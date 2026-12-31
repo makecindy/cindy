@@ -1,5 +1,8 @@
 import type { createRemoteModelAccessStore } from '../../../desktop/src/main/device-link/remoteModelAccessCore.js';
+import { autoRouteIdForProviderReserve } from '../../../desktop/src/main/device-link/providerShareReserveCore.js';
+import { readStoredModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../../../desktop/src/main/remote-agent/host/limitsStore.js';
+import { sanitizeModelGroupReservePercent } from '../../../desktop/src/shared/modelGroups.js';
 import {
   createProviderShareLocalPolicy,
   readableOwnerLimit,
@@ -34,8 +37,21 @@ export function createHostProviderShareLocalPolicy(deps: HostProviderShareLocalP
       readOwnerLimit: providerId => readableOwnerLimit(access.read(providerId)),
       ...(access.setOwnerTokenLimit ? { setOwnerLimit: access.setOwnerTokenLimit.bind(access) } : {}),
       read: (providerId, memberId) => access.read(providerId, memberId),
-      save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>
-        access.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
+      readInheritedReserve: (providerId, context) => {
+        const autoRouteId = autoRouteIdForProviderReserve(
+          providerId,
+          context?.provider,
+          context?.pluginEngine ? { providerId: context.pluginEngine.providerId, ghostId: context.pluginEngine.ghostId ?? '', name: context.pluginEngine.name } : undefined,
+        );
+        if (!autoRouteId) return 0;
+        try {
+          return sanitizeModelGroupReservePercent(readStoredModelGroupsConfig().autoReservePercent?.[autoRouteId]) ?? 0;
+        } catch {
+          return 0;
+        }
+      },
+      save: (providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent) =>
+        access.set(providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent),
       readLimit: (providerId, memberId) => access.read(providerId, memberId).memberTokenLimit,
       setLimit: (providerId, memberId, tokenLimit, assertScope, assertOwner) =>
         access.setTokenLimit(providerId, memberId, tokenLimit, assertScope, assertOwner),

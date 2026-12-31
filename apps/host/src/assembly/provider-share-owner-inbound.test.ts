@@ -679,7 +679,7 @@ async function createOwnerHarness(context: TestContext) {
     delegation: delegationPort,
   };
 
-  const builtinHosting = createHostBuiltinRemoteHosting({
+  const builtinHosting = createHostBuiltinRemoteHosting({ readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: async () => undefined, readBoundPluginEngineBelowReserve: async () => undefined, 
     getMaker: () => fakeMaker.maker as never,
     readProviders: async () => [makeProviderView(PROVIDER_NORMAL, ['model-normal'])],
     isRemoteProviderInvocationAllowed: id => id === PROVIDER_NORMAL,
@@ -740,6 +740,7 @@ async function createOwnerHarness(context: TestContext) {
     } : undefined,
   };
   const remoteAgentHost = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok',
     ...wrappedHostDeps,
     captureOwner: () => state.ownerGen,
     isOwnerCurrent: captured => state.current && captured === state.ownerGen,

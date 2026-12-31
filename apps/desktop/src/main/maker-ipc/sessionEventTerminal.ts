@@ -46,7 +46,11 @@ import {
   resolveWorkerTerminalOutcome,
   type SessionListActivityTracker,
 } from './sessionTurnActivityTracker.js';
-import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
+import {
+  botGroupRuntimeFailureCode,
+  buildBotGroupLocalFailureDiagnostic,
+  isReadOnlyEngineUnsupportedError,
+} from './botGroupRuntimeFailure.js';
 import { ProductTurnUsageTargetTracker } from './turnWallClock.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import {
@@ -271,12 +275,13 @@ export function finishSessionTerminalEvent(
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
-      outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
+      outcome: workerTerminalStatus,
       resultText: workerTerminalFinalText,
       resultMessageClientId: turnAssistantPersistId,
-      ...(isTerminalTurnErrorEvent(event) ? {
+      ...(workerTerminalStatus === 'error' ? {
         failureCode: botGroupRuntimeFailureCode(event.data),
         failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+        readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),
       } : {}),
     } : null;
     const autoResumeSuppressesPersist = isSessionErrorSuppressed(
@@ -395,6 +400,7 @@ export function finishSessionTerminalEvent(
             sessionId: session.id, activeInputClientId: groupLaneInputClientId,
             outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(event.data),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+            readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),
           });
         }
       }

@@ -56,6 +56,49 @@ function notifyChange(): void {
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
+type WorkerReports = 'preview' | 'oneLine';
+const REPORTS_KEY = 'appearance.workerReports';
+const reportListeners = new Set<() => void>();
+let fallbackReports: string | null | undefined;
+let cachedReports: WorkerReports | undefined;
+
+function getWorkerReports(): WorkerReports {
+  cachedReports ??= read(REPORTS_KEY, fallbackReports) === 'oneLine' ? 'oneLine' : 'preview';
+  return cachedReports;
+}
+
+function onReportsStorage(event: StorageEvent) {
+  if (event.key !== null && event.key !== REPORTS_KEY) return;
+  fallbackReports = undefined;
+  cachedReports = undefined;
+  reportListeners.forEach(notify => notify());
+}
+
+function subscribeReports(notify: () => void) {
+  if (!reportListeners.size) {
+    cachedReports = undefined;
+    window.addEventListener('storage', onReportsStorage);
+  }
+  reportListeners.add(notify);
+  return () => {
+    reportListeners.delete(notify);
+    if (!reportListeners.size) {
+      window.removeEventListener('storage', onReportsStorage);
+      cachedReports = undefined;
+    }
+  };
+}
+
+export function useWorkerReports(): WorkerReports {
+  return useSyncExternalStore(subscribeReports, getWorkerReports);
+}
+
+export function setWorkerReports(value: WorkerReports) {
+  fallbackReports = write(REPORTS_KEY, value === 'oneLine' ? value : null);
+  cachedReports = value;
+  reportListeners.forEach(notify => notify());
+}
+
 function getMode(): ChatLayoutMode {
   return read(MODE_KEY, fallbackMode) === 'wide' ? 'wide' : 'standard';
 }

@@ -28,6 +28,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { SNAPSHOT_CHECKOUT_DESCRIPTION, SNAPSHOT_CHECKOUT_HINT, snapshotCheckoutConfirmation } from '../shared/snapshot-checkout-text.js';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
@@ -2150,9 +2151,6 @@ export class ClaudeCodeAgent extends BaseAgent {
       return { continue: true };
     };
     let confirmationGeneration: number | undefined;
-    const snapshotCheckoutHint = 'Permission mode does not check out a read-only snapshot. For edits, builds or local tests, call cindy_request_worktree with {} (or purpose "task"). '
-      + 'A blocked Bash call alone does not imply an external read. For a user-requested external read requiring WebFetch, WebSearch or Bash, try approved project queries first. '
-      + 'Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". Never bypass a denial.';
     const reviewReadOnlyHook: HookCallback = async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return { continue: true };
       if (activeToolsDisabled) return denyTextOnlyTool();
@@ -2198,10 +2196,13 @@ export class ClaudeCodeAgent extends BaseAgent {
           },
         };
       }
-      if (imQuery?.snapshot && ['WebFetch', 'WebSearch', 'Bash'].includes(toolName)) {
+      if (imQuery?.snapshot) {
         return {
           continue: true,
-          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: snapshotCheckoutHint },
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse', permissionDecision: 'deny',
+            permissionDecisionReason: 'Permission mode does not check out a read-only snapshot. ' + SNAPSHOT_CHECKOUT_HINT,
+          },
         };
       }
       return {
@@ -3633,7 +3634,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               })] : []),
             sdkTool('cindy_request_worktree',
             imQuery.snapshot
-              ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + snapshotCheckoutHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
+              ? SNAPSHOT_CHECKOUT_DESCRIPTION
               : 'Request an isolated Git checkout when the user task requires code edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers in the current repository (never to bypass a user denial or retry an empty remote lookup), then end this turn immediately without writing a reply.',
             imQuery.snapshot ? { purpose: z.enum(['task', 'external_read']).optional() } : {}, async input => {
               const snapshot = imQuery.snapshot;
@@ -3650,9 +3651,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 const decision = await dispatchInteraction({
                   kind: 'permission', requestId: 'project-checkout-' + randomUUID(), toolName: 'cindy_request_worktree',
                   input: inputForApproval,
-                  description: externalRead
-                    ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
-                    : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+                  description: snapshotCheckoutConfirmation(externalRead),
                 });
                 if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current() ||
                     (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) return denied;

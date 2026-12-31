@@ -158,7 +158,7 @@ function createHostedRemotePeer(
   },
 ) {
   const { ledger, deviceId, ownerDeviceId, executorDeviceId } = options;
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
     async startHosted(input: HostedStartInput) {
       const nativeId = input.options.resumeSessionId ?? `native-${deviceId}-${randomUUID()}`;

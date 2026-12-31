@@ -9,6 +9,9 @@ const native = vi.hoisted(() => ({
   resourceRequest: vi.fn(),
   network: new Set<(state: { isConnected: boolean }) => void>(),
   replaceRoute: vi.fn(),
+  pushRoute: vi.fn(),
+  segments: ['index'],
+  alert: vi.fn(),
   closeAccount: undefined as (() => void) | undefined,
   storage: new Map<string, string>(),
   chatFiles: new Map<string, string>(),
@@ -42,12 +45,20 @@ const native = vi.hoisted(() => ({
   state: 0,
 }));
 
-vi.mock('expo-router', () => ({ useRouter: () => ({ replace: native.replaceRoute }) }));
+vi.mock('expo-router', () => ({
+  useRouter: () => ({ replace: native.replaceRoute, push: native.pushRoute }),
+  useSegments: () => native.segments,
+}));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string, values?: { name: string }) => values ? `${key}[${values.name}]` : key }),
+}));
 vi.mock('@/session/projectIconDiskCacheExpo', () => ({ clearProjectIconDiskCache: async () => {} }));
 vi.mock('../../../app/(auth)/login', () => ({
   LoginScreen: ({ onClose }: { onClose?: () => void }) => { native.closeAccount = onClose; return null; },
 }));
 vi.mock('react-native', () => ({
+  Alert: { alert: native.alert },
   Platform: { get OS() { return native.platform; } },
   AppState: {
     addEventListener: (_: string, listener: (state: string) => void) => {
@@ -169,16 +180,18 @@ vi.mock('@/update/canaryChannelStore', () => ({ clearCanaryChannel: async () => 
 vi.mock('@/update/betaChannelStore', () => ({ prepareBetaChannelForDevice: native.prepareBeta }));
 vi.mock('@/update/fetchLatestRelease', () => ({}));
 
-import { AuthApiError, accountVaultKey } from '@cindy/auth-client';
+import { AuthApiError, accountVaultKey, encodeQrLoginUrl } from '@cindy/auth-client';
 import { ApiError } from '@/api/client';
 import { MOBILE_ACCOUNT_VAULT_KEY } from '../mobileAccountVault';
 import { AuthProvider, useAuth } from '../AuthContext';
 import * as authOwner from '../authOwnerGeneration';
 import {
   clearQrAddAccountSession,
+  clearQrLoginIntent,
   getQrAddAccountSessionId,
   startQrAddAccountSession,
 } from '../qrLoginIntent';
+import { useQrLoginLinkNavigation } from '../useQrLoginLinkNavigation';
 import AddAccountScreen from '../../../app/add-account';
 import { redirectSystemPath } from '../../../app/+native-intent';
 
@@ -242,6 +255,9 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.platform = 'android';
     clearQrAddAccountSession();
     native.replaceRoute.mockReset();
+    native.pushRoute.mockReset();
+    native.segments = ['index'];
+    native.alert.mockReset();
     native.closeAccount = undefined;
     native.crossRealm = false;
     native.refresh.mockReset();
@@ -1947,6 +1963,119 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('computer sign-in links opened while signed in', () => {
+    const payload = {
+      kind: 'handoff', region: 'cn', id: 'fixture-handoff-0020', scanToken: 'fixture-scan-token-0000000000000020', deviceName: 'Fixture Mac',
+    } as const;
+    const webLink = encodeQrLoginUrl('https://cindy.cn/app/login', payload);
+    const appLink = `cindy://qr-login${new URL(webLink).search}`;
+    const nextMembership = { ...membership, id: 'next', passportId: 'passport-next', displayName: 'Next' };
+
+    function LinkNavigation() {
+      useQrLoginLinkNavigation();
+      return null;
+    }
+
+    async function openLink(path: string, initial = false) {
+      if (initial) {
+        await act(async () => root.unmount());
+        root = createRoot(document.createElement('div'));
+        redirectSystemPath({ path, initial });
+        await act(async () => { root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>); });
+        return;
+      }
+      await act(async () => { redirectSystemPath({ path, initial }); });
+    }
+
+    const press = (index: number) => act(async () => { native.alert.mock.lastCall![2][index].onPress?.(); });
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      seedSession(membership.id);
+      native.refresh.mockRejectedValue(new AuthApiError('NETWORK_ERROR', 0, 'offline'));
+      await act(async () => root.unmount());
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>); });
+      expect(auth.user?.id).toBe(membership.id);
+      native.claimQrHandoff.mockClear();
+      native.pollQrHandoff.mockResolvedValue({
+        status: 'approved',
+        outcome: { status: 'ok', accessToken: 'access-next', refreshToken: 'refresh-next', expiresIn: 3600, membership: nextMembership },
+      });
+    });
+    afterEach(() => { clearQrLoginIntent(); vi.useRealTimers(); });
+
+    it.each([
+      ['web', 'running', webLink, false],
+      ['web', 'cold start', webLink, true],
+      ['app', 'running', appLink, false],
+      ['app', 'cold start', appLink, true],
+    ] as const)('asks before switching accounts from a %s link (%s)', async (_kind, _state, link, initial) => {
+      await openLink(link, initial);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+      expect(native.alert).toHaveBeenCalledOnce();
+      expect(native.alert.mock.lastCall![1]).toBe('settings.qrLogin.switchMessage\n\nsettings.qrLogin.switchDevice[Fixture Mac]');
+      expect(native.pushRoute).not.toHaveBeenCalled();
+
+      await press(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+      expect(getQrAddAccountSessionId()).toBe(0);
+      expect(auth.user?.id).toBe(membership.id);
+
+      await openLink(link);
+      await press(1);
+      expect(native.claimQrHandoff).toHaveBeenCalledOnce();
+      expect(native.pushRoute).toHaveBeenCalledExactlyOnceWith('/add-account');
+      expect(auth.user?.id).toBe(membership.id);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(auth.user?.id).toBe(nextMembership.id);
+      expect(native.alert).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the edition switch as the only question when editions differ', async () => {
+      await openLink(encodeQrLoginUrl('https://cindy.app/app/login', { ...payload, region: 'global' }));
+      expect(native.alert).not.toHaveBeenCalled();
+      expect(auth.loginState).toEqual({ step: 'qr-region-switch', targetRegion: 'global' });
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['add-account', 'sessions', 1],
+      ['index', 'add-account', 0],
+    ])('uses the page shown when confirming (%s to %s)', async (before, after, pushes) => {
+      const show = (segment: string) => act(async () => {
+        native.segments = [segment];
+        root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>);
+      });
+      await show(before);
+      await openLink(webLink);
+      await show(after);
+      await press(1);
+      expect(native.claimQrHandoff).toHaveBeenCalledOnce();
+      expect(native.pushRoute).toHaveBeenCalledTimes(pushes);
+    });
+
+    it('ignores a late confirmation after the account has signed out', async () => {
+      await openLink(webLink);
+      await act(async () => { await auth.logout(); });
+      await press(1);
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+      expect(native.pushRoute).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['A\n\nB\u0000\u202eC\u2028D', '\n\nsettings.qrLogin.switchDevice[A B C D]'],
+      ['名'.repeat(64), `\n\nsettings.qrLogin.switchDevice[${'名'.repeat(32)}…]`],
+      ['\n\u200b ', ''],
+      [undefined, ''],
+    ])('shows the computer name from the link as one short line: %j', async (deviceName, line) => {
+      await openLink(encodeQrLoginUrl('https://cindy.cn/app/login', { ...payload, deviceName }));
+      expect(native.alert.mock.lastCall![1]).toBe(`settings.qrLogin.switchMessage${line}`);
+    });
   });
 
   it('keeps add-account initialization and cancellation as explicit lifecycle boundaries', async () => {

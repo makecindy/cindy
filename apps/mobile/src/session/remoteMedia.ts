@@ -75,6 +75,7 @@ export interface MobileResolvedRemoteMedia {
 
 export interface MobileRemoteMediaFetchOptions {
   metadataOnly?: boolean;
+  yieldsToReads?: boolean;
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
   adaptivePlayback?: boolean | 'stalled';
@@ -112,6 +113,7 @@ export interface MobileRemoteMediaResolveOptions {
   adaptivePlayback?: boolean | 'stalled';
   revalidate?: boolean;
   latest?: boolean;
+  yieldsToReads?: boolean;
   beforeFetch?: () => Promise<unknown>;
   onFileExportStart?: () => void;
   discardBackgroundOssKey?: (key: string) => void;
@@ -315,6 +317,7 @@ export async function resolveMobileRemoteMedia(
     ...(media.kind === 'video' && opts?.stream !== false ? { playback: true, ...(opts?.adaptivePlayback ? { adaptivePlayback: opts.adaptivePlayback } : {}) } : {}),
     ...(opts?.revalidate || media.kind === 'video' ? { revalidate: true } : {}),
     ...(opts?.latest ? { latest: true } : {}),
+    ...(opts?.yieldsToReads ? { yieldsToReads: true } : {}),
     ...(opts?.onFileExportStart ? { onFileExportStart: opts.onFileExportStart } : {}),
     ...(opts?.beforeFetch ? { beforeFetch: opts.beforeFetch } : {}),
     ...(stream === false && !opts?.thumbnail && !opts?.preview ? { retainBackground: async (result: MobileRemoteMediaFetchResult, isCurrent?: () => boolean) => {

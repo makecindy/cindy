@@ -173,7 +173,7 @@ export type ProviderShareCommand =
   | { action: 'get-fast-policy'; providerId: string }
   | { action: 'set-fast-policy'; providerId: string; allowFast: boolean }
   | { action: 'get-model-access'; providerId: string; memberId?: string }
-  | { action: 'set-model-access'; providerId: string; memberId?: string; models: RemoteModelSelection; memberBudget?: ProviderShareMemberBudget | null }
+  | { action: 'set-model-access'; providerId: string; memberId?: string; models: RemoteModelSelection; memberBudget?: ProviderShareMemberBudget | null; shareReservePercent?: number | null }
   | { action: 'get-member-token-limit'; providerId: string; memberId: string }
   | { action: 'set-member-token-limit'; providerId: string; memberId: string; tokenLimit: ProviderShareMemberTokenLimit | null }
   | { action: 'get-owner-token-limit'; providerId: string }

@@ -128,7 +128,8 @@ export interface RemoteAgentRunHandlers {
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   holdsRemote?(): boolean;
   walkApproval?(): RemoteAgentWalkApproval | undefined;
-  onSend?(): void;
+  onSend?(): Promise<void> | undefined;
+  isSendCurrent?(): boolean;
   onReadInterrupted?(position: RemoteRunReadPosition): boolean;
   onReadRestored?(): void;
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
@@ -474,6 +475,9 @@ export class RemoteAgentRunClient implements PolledRun {
         } : {}),
         beforeDispatch: () => {
           requireActive();
+          if (method === 'send' && this.handlers.isSendCurrent?.() === false) {
+            throw new DOMException('The remote task connection changed before delivery.', 'AbortError');
+          }
           schedule?.signal?.throwIfAborted();
           schedule?.assertCurrent?.();
           if (retry && generation !== this.sendGeneration) {
@@ -492,8 +496,27 @@ export class RemoteAgentRunClient implements PolledRun {
           await dispatch(true);
         }
       };
+      if (method === 'send') {
+        const authorization = this.handlers.onSend?.();
+        if (authorization) {
+          const timeout = new AbortController();
+          const waitSignal = AbortSignal.any([
+            timeout.signal, this.deliveryAbort.signal, ...(signal ? [signal] : []),
+          ]);
+          try {
+            await Promise.race([authorization.catch(() => undefined), delayFor(350, undefined, { signal: waitSignal })]);
+          } catch (error) {
+            if (!waitSignal.aborted) throw error;
+          } finally {
+            timeout.abort();
+          }
+        }
+        requireActive();
+        if (this.handlers.isSendCurrent?.() === false) {
+          throw new DOMException('The remote task connection changed before delivery.', 'AbortError');
+        }
+      }
       const delivered = delivery();
-      if (method === 'send') this.handlers.onSend?.();
       try {
         await delivered;
       } catch (error) {

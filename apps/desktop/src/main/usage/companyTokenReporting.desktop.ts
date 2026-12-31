@@ -1,4 +1,4 @@
-import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
+import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { readCompanyTokenReportingPreference } from '../analytics-settings-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -13,7 +13,7 @@ import { meResponseSchema } from '@cindy/auth-client';
 import * as auth from '../authManager.js';
 import { getClientEndpointForRealm } from '../clientEndpointsService.js';
 import { dailyUploadSlot, latestUploadableDay } from './enterpriseDailyUpload.js';
-import { CompanyTokenQueue, projectUsage, type CompanyPolicy } from './companyTokenQueue.js';
+import { CompanyTokenQueue, companyTokenDayTimestamp, projectUsage, type CompanyPolicy } from './companyTokenQueue.js';
 import { installCompanyUsageCapture, installExecutionReporting, type CompanyModelTokens } from './companyTokenFacts.js';
 
 const POLICY_CHECK_INTERVAL_MS = 12 * 60 * 60_000;
@@ -36,6 +36,7 @@ function identity() {
   const realm = auth.getActiveAuthRealm();
   return {
     owner: JSON.stringify([realm, user.orgId, user.id]),
+    rateKey: JSON.stringify([realm, user.id]),
     orgId: user.orgId,
     member: user.id,
     token,
@@ -54,11 +55,34 @@ type Policy = CompanyPolicy & {
 const current = (id: Identity) => {
   const active = identity();
   return (
-    active?.owner === id.owner && active.generation === id.generation && active.base === id.base
+    active?.owner === id.owner && active.generation === id.generation && active.base === id.base && active.device === id.device
   );
 };
 
-class CompanyAuthorizationError extends Error {}
+class CompanyResponseError extends Error {
+  constructor(readonly status: number) {
+    super('Company request failed');
+  }
+}
+
+class CompanyRateLimitError extends Error {
+  constructor(readonly retryAt: number) {
+    super('Company request deferred');
+  }
+}
+
+const executorRetryAt = new Map<string, number>();
+const activeRenewals = new Map<string, Promise<void>>();
+const deferredRenewals = new Map<string, number>();
+
+function rateLimitUntil(header: string | null) {
+  const now = Date.now();
+  const delay = header && /^\d+$/.test(header) ? Number(header) * 1000
+    : header ? Date.parse(header) - now : RETRY_INTERVAL_MS;
+  return now + (Number.isFinite(delay) ? Math.max(1_000, delay) : RETRY_INTERVAL_MS)
+    + 250 + Math.floor(Math.random() * 750);
+}
+
 async function sendRequest(signal: AbortSignal, id: Identity, route: string, method = 'GET', body?: object) {
   if (!current(id)) throw new Error('Company identity changed');
   const response = await net.fetch(id.base + route, {
@@ -72,8 +96,7 @@ async function sendRequest(signal: AbortSignal, id: Identity, route: string, met
     },
     body: body && JSON.stringify(body),
   });
-  if ([401, 403, 404, 409].includes(response.status)) throw new CompanyAuthorizationError();
-  if (!response.ok) throw new Error('Company request failed');
+  if (!response.ok && response.status !== 429) throw new CompanyResponseError(response.status);
   return response;
 }
 
@@ -89,11 +112,86 @@ export function createCompanyTokenReporting(
 ) {
   let requests = new AbortController();
   let uploads = new AbortController();
-  const request = (id: Identity, route: string, method?: string, body?: object) => {
+  let recoveringIdentity: number | undefined;
+  let directQuarantined = false;
+  const directRetryAt = new Map<string, number>();
+  const request = async (id: Identity, route: string, method?: string, body?: object): Promise<Response> => {
+    if (!current(id) || recoveringIdentity !== undefined) throw new CompanyResponseError(401);
+    const granting = route.endsWith('/grants');
+    const renewing = granting || route.endsWith('/redeem');
+    const version = invalidation;
+    const checking = route.endsWith('/receipts/check');
+    const executor = renewing || checking || route.includes('/receipts/');
+    const directBatch = !executor && route.endsWith('/batches');
+    if (directBatch) {
+      const retryAt = directRetryAt.get(id.rateKey) ?? 0;
+      if (retryAt > Date.now()) throw new CompanyRateLimitError(retryAt);
+    }
+    if (executor) {
+      const retryAt = executorRetryAt.get(id.rateKey) ?? 0;
+      if (retryAt > Date.now()) {
+        if (renewing) deferredRenewals.set(id.rateKey, retryAt + 30_000);
+        throw new CompanyRateLimitError(retryAt);
+      }
+      const renewalDeadline = deferredRenewals.get(id.rateKey) ?? 0;
+      if (!renewing && renewalDeadline > Date.now()) throw new CompanyRateLimitError(renewalDeadline);
+      const active = activeRenewals.get(id.rateKey);
+      if (!renewing && active) {
+        await active;
+        if (invalidation !== version) throw new Error('Company policy changed');
+        return request(id, route, method, body);
+      }
+      deferredRenewals.delete(id.rateKey);
+    }
     const signal = route.endsWith('/participation')
       ? requests.signal
       : AbortSignal.any([requests.signal, uploads.signal]);
-    return sendRequest(signal, id, route, method, body);
+    const renewal = renewing ? Promise.withResolvers<void>() : undefined;
+    const active = renewal && Promise.all([activeRenewals.get(id.rateKey), renewal.promise]).then(() => {
+      if (activeRenewals.get(id.rateKey) === active) activeRenewals.delete(id.rateKey);
+    });
+    if (active) activeRenewals.set(id.rateKey, active);
+    try {
+      const response = await sendRequest(signal, id, route, method, body);
+      if (response.status === 429) {
+        const retryAt = rateLimitUntil(response.headers.get('Retry-After'));
+        if (directBatch) directRetryAt.set(id.rateKey, retryAt);
+        const until = executor ? Math.max(executorRetryAt.get(id.rateKey) ?? 0, retryAt) : retryAt;
+        if (executor) executorRetryAt.set(id.rateKey, until);
+        if (renewing) deferredRenewals.set(id.rateKey, until + 30_000);
+        throw new CompanyRateLimitError(until);
+      }
+      return response;
+    } catch (error) {
+      if (error instanceof CompanyResponseError && current(id) && invalidation === version) {
+        if (error.status === 401) {
+          policy = null;
+          liveReceipts.clear();
+          const recoveryVersion = ++invalidation;
+          uploads.abort();
+          uploads = new AbortController();
+          recoveringIdentity = recoveryVersion;
+          void auth.refresh({ serverRejectedToken: true }).catch(() => false).then(refreshed => {
+            if (recoveringIdentity !== recoveryVersion) return;
+            recoveringIdentity = undefined;
+            if (invalidation !== recoveryVersion || !current(id)) return;
+            if (refreshed) void refresh();
+            else scheduleRefresh(Date.now() + RETRY_INTERVAL_MS);
+          });
+        } else if ((checking || directBatch || granting || route === '/api/me') &&
+            (error.status === 403 || error.status === 404)) {
+          policy = null;
+          invalidation++;
+          uploads.abort();
+          uploads = new AbortController();
+          liveReceipts.clear();
+          scheduleRefresh(Date.now() + POLICY_CHECK_INTERVAL_MS);
+        }
+      }
+      throw error;
+    } finally {
+      renewal?.resolve();
+    }
   };
   const dir = app.getPath('userData');
   const queue = new CompanyTokenQueue(path.join(dir, 'company-token-outbox.json'));
@@ -101,14 +199,21 @@ export function createCompanyTokenReporting(
   const receiptId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
   const delegated = (id: string) => new CompanyTokenQueue(path.join(delegatedDir, id));
   const liveReceipts = new Map<string, number>();
+  const quarantinedReceipts = new Set<string>();
+  const pausedReceipts = new Map<string, number>();
   const purge = () => {
+    lastPolicy = null;
+    directQuarantined = false;
     liveReceipts.clear();
+    quarantinedReceipts.clear();
+    pausedReceipts.clear();
     queue.clear();
     rmSync(delegatedDir, { recursive: true, force: true });
   };
   const optOutFile = (owner: string) =>
     path.join(dir, 'company-token-opt-out-' + createHash('sha256').update(owner).digest('hex'));
   let policy: Policy | null = null;
+  let lastPolicy: Policy | null = null;
   let invalidation = 0;
   let activeOwner: string | null = null;
   let activeGeneration = -1;
@@ -121,17 +226,55 @@ export function createCompanyTokenReporting(
     const who = identity();
     return who?.owner === policy.owner && who.generation === policy.generation ? policy : null;
   };
+  const matchesPolicy = (active: Policy | null, initial: Policy): active is Policy =>
+    active?.participating === true && active.owner === initial.owner && active.generation === initial.generation &&
+    active.orgRevision === initial.orgRevision && active.memberRevision === initial.memberRevision;
   const endpoint = (id: Identity) =>
     '/api/orgs/' + encodeURIComponent(id.orgId) + '/company-token-reporting';
+  let wakeAt = Infinity;
+  let timerAt = Infinity;
+  function scheduleRefresh(at: number) {
+    if (disposed || at >= timerAt) return;
+    clearTimeout(timer);
+    timerAt = at;
+    timer = setTimeout(() => {
+      timerAt = Infinity;
+      void refresh();
+    }, Math.min(2_147_483_647, Math.max(0, at - Date.now())));
+    timer.unref();
+  }
+
+  function uploadSlot(who: Identity) {
+    return Math.min(86_400_000 - 1, dailyUploadSlot(who.device) + 1_000
+      + createHash('sha256').update(who.device).digest().readUInt16BE(4) % 5_000);
+  }
+
+  function noteQueuedDay(who: Identity, day: string | undefined) {
+    const timestamp = companyTokenDayTimestamp(day);
+    if (timestamp === undefined) return;
+    const at = timestamp + 86_400_000 + uploadSlot(who);
+    if (at <= Date.now()) return;
+    wakeAt = Math.min(wakeAt, at);
+    if (!syncing && visible()?.participating) scheduleRefresh(at);
+  }
+
   const refresh = async () => {
-    if (disposed) return;
+    if (disposed || recoveringIdentity !== undefined) return;
     if (syncing) {
       rerun = true;
       return;
     }
     syncing = true;
     clearTimeout(timer);
+    timerAt = Infinity;
+    wakeAt = Infinity;
     let version = invalidation;
+    const revoke = () => {
+      version = ++invalidation;
+      uploads.abort();
+      uploads = new AbortController();
+      purge();
+    };
     let policyLoaded = false;
     let nextRefreshAt = Date.now() + POLICY_CHECK_INTERVAL_MS;
     try {
@@ -158,7 +301,8 @@ export function createCompanyTokenReporting(
         return;
       }
       const localOn = localPreference === true && existsSync(onFile);
-      const me = meResponseSchema.parse(await (await request(who, '/api/me')).json());
+      const data = await (await request(who, '/api/me')).json();
+      const me = meResponseSchema.parse(data);
       if (!current(who) || invalidation !== version) return;
       const rule = me.membership.companyTokenReporting;
       if (
@@ -167,18 +311,20 @@ export function createCompanyTokenReporting(
         me.membership.orgId !== who.orgId
       ) {
         policy = null;
-        purge();
+        revoke();
         return;
       }
       if (!rule) {
         policy = null;
-        purge();
+        const rawRule = data.membership.companyTokenReporting;
+        if (rawRule === undefined || rawRule === null || rawRule.participating === false) revoke();
+        else liveReceipts.clear();
         rmSync(onFile, { force: true });
         return;
       }
       if (localOff || localOn) {
         policy = null;
-        purge();
+        if (localOff || !rule.participating) revoke();
         let participating = rule.participating;
         for (const [file, target] of [[offFile, false], [onFile, true]] as const) {
           if (!existsSync(file) || (target && !localPreference)) continue;
@@ -192,14 +338,14 @@ export function createCompanyTokenReporting(
         rerun = participating && localPreference === true;
         return;
       }
-      const previous = policy;
+      const previous = lastPolicy;
       const same =
         previous?.owner === who.owner &&
         previous.orgRevision === rule.orgRevision &&
         previous.memberRevision === rule.memberRevision &&
         previous.generation === who.generation;
-      if (previous && !same) purge();
-      policy = {
+      if (!rule.participating || (previous && !same)) revoke();
+      policy = lastPolicy = {
         owner: who.owner,
         generation: who.generation,
         orgRevision: rule.orgRevision,
@@ -209,71 +355,134 @@ export function createCompanyTokenReporting(
         until: Date.now() + POLICY_CHECK_INTERVAL_MS + REQUEST_TIMEOUT_MS,
       };
       policyLoaded = true;
-      if (!policy.participating) {
-        purge();
-        return;
-      }
+      if (!policy.participating) return;
       const scope = {
         owner: who.owner,
         orgRevision: rule.orgRevision,
         memberRevision: rule.memberRevision,
       };
-      const cutoff = latestUploadableDay(Date.now(), dailyUploadSlot(who.device));
+      const cutoff = latestUploadableDay(Date.now(), uploadSlot(who));
       const sameOwner = () => visible()?.participating && current(who) && invalidation === version;
+      const retry = (error: unknown) => {
+        const at = error instanceof CompanyRateLimitError ? error.retryAt : Date.now() + RETRY_INTERVAL_MS;
+        nextRefreshAt = Math.min(nextRefreshAt, at);
+        return at;
+      };
+      const flush = async (outbox: CompanyTokenQueue, previous: CompanyPolicy, route: string) => {
+        while (sameOwner()) {
+          const batch = outbox.next(previous, cutoff);
+          if (!batch) {
+            noteQueuedDay(who, outbox.nextDay(previous));
+            return;
+          }
+          await request(who, route, 'POST', batch);
+          if (!sameOwner()) return;
+          outbox.acknowledge(previous, batch.batchId);
+        }
+      };
+      const base = endpoint(who);
+      if (!directQuarantined) {
+        try {
+          await flush(queue, scope, base + '/batches');
+        } catch (error) {
+          if (sameOwner()) {
+            if (error instanceof SyntaxError || (error instanceof CompanyResponseError && [400, 409].includes(error.status))) {
+              directQuarantined = true;
+            } else retry(error);
+          }
+        }
+      }
+      if (!sameOwner()) return;
       for (const [id, exp] of liveReceipts) if (exp <= Date.now()) liveReceipts.delete(id);
       const files = existsSync(delegatedDir)
         ? readdirSync(delegatedDir).filter((id) => receiptId.test(id))
         : [];
       const ids = [...new Set([...liveReceipts.keys(), ...files])];
+      const check = async (receipts: string[]) => {
+        const checked = await (await request(who, base + '/receipts/check', 'POST', { receipts })).json();
+        if (!sameOwner()) return;
+        const requested = new Set(receipts);
+        if (!Array.isArray(checked?.receipts) || !checked.receipts.every((id: unknown) => typeof id === 'string' && requested.has(id))) {
+          throw new Error('Invalid company receipt check response');
+        }
+        return new Set<string>(checked.receipts);
+      };
+      const removeReceipt = (id: string) => {
+        liveReceipts.delete(id);
+        quarantinedReceipts.delete(id);
+        pausedReceipts.delete(id);
+        delegated(id).clear();
+      };
+      const recheck: string[] = [];
       for (let i = 0; i < ids.length && sameOwner(); i += 256) {
         const receipts = ids.slice(i, i + 256);
-        const checked = await (
-          await request(who, endpoint(who) + '/receipts/check', 'POST', { receipts })
-        ).json();
-        if (!Array.isArray(checked?.receipts) || !sameOwner()) return;
+        let checked;
+        try {
+          checked = await check(receipts);
+        } catch (error) {
+          if (sameOwner()) retry(error);
+          break;
+        }
+        if (!checked) break;
         for (const id of receipts) {
-          if (!sameOwner()) return;
+          if (!sameOwner()) break;
           const outbox = delegated(id);
-          if (!checked.receipts.includes(id)) {
-            liveReceipts.delete(id);
-            outbox.clear();
+          if (!checked.has(id)) {
+            removeReceipt(id);
             continue;
           }
-          if (!existsSync(path.join(delegatedDir, id))) continue;
-          const previousScope = outbox.scope();
-          if (previousScope.owner !== who.owner) {
-            outbox.clear();
+          const pausedUntil = pausedReceipts.get(id) ?? 0;
+          if (pausedUntil > Date.now()) {
+            nextRefreshAt = Math.min(nextRefreshAt, pausedUntil);
             continue;
           }
-          while (sameOwner()) {
-            const batch = outbox.next(previousScope, cutoff);
-            if (!batch) break;
-            await request(who, endpoint(who) + '/receipts/' + id + '/batches', 'POST', batch);
-            if (!sameOwner()) return;
-            outbox.acknowledge(previousScope, batch.batchId);
+          pausedReceipts.delete(id);
+          if (quarantinedReceipts.has(id) || !existsSync(path.join(delegatedDir, id))) continue;
+          try {
+            const previousScope = outbox.scope();
+            if (previousScope.owner !== who.owner) {
+              removeReceipt(id);
+              continue;
+            }
+            await flush(outbox, previousScope, base + '/receipts/' + id + '/batches');
+          } catch (error) {
+            if (error instanceof SyntaxError || (error instanceof CompanyResponseError && [400, 409].includes(error.status))) {
+              quarantinedReceipts.add(id);
+            } else if (error instanceof CompanyResponseError && error.status === 403) {
+              pausedReceipts.set(id, retry(error));
+              recheck.push(id);
+            } else {
+              pausedReceipts.set(id, retry(error));
+            }
           }
         }
       }
-      while (visible()?.participating && current(who) && invalidation === version) {
-        const batch = queue.next(scope, cutoff);
-        if (!batch) break;
-        await request(who, endpoint(who) + '/batches', 'POST', batch);
-        if (!current(who) || invalidation !== version) break;
-        queue.acknowledge(scope, batch.batchId);
+      for (let i = 0; i < recheck.length && sameOwner(); i += 256) {
+        const receipts = recheck.slice(i, i + 256);
+        try {
+          const checked = await check(receipts);
+          if (!checked) break;
+          for (const id of receipts) if (!checked.has(id)) removeReceipt(id);
+        } catch (error) {
+          if (sameOwner()) retry(error);
+          break;
+        }
       }
     } catch (error) {
       if (version === invalidation) {
-        if (!policyLoaded || error instanceof CompanyAuthorizationError) policy = null;
-        if (!(error instanceof CompanyAuthorizationError)) nextRefreshAt = Date.now() + RETRY_INTERVAL_MS;
+        if (!policyLoaded && !(error instanceof CompanyRateLimitError)) policy = null;
+        if (error instanceof CompanyRateLimitError) nextRefreshAt = error.retryAt;
+        else if (!(error instanceof CompanyResponseError) || ![401, 403, 404, 409].includes(error.status)) {
+          nextRefreshAt = Date.now() + RETRY_INTERVAL_MS;
+        }
       }
     } finally {
       syncing = false;
       if (rerun) {
         rerun = false;
         void refresh();
-      } else if (!disposed) {
-        timer = setTimeout(() => void refresh(), Math.max(0, nextRefreshAt - Date.now()));
-        timer.unref();
+      } else {
+        scheduleRefresh(Math.min(nextRefreshAt, visible()?.participating ? wakeAt : Infinity));
       }
     }
   };
@@ -298,6 +507,8 @@ export function createCompanyTokenReporting(
             { owner: p.owner, orgRevision: p.orgRevision, memberRevision: p.memberRevision },
             rows,
           );
+          const who = identity();
+          if (who) noteQueuedDay(who, rows[0]?.day);
         } catch {
         }
       }
@@ -311,6 +522,7 @@ export function createCompanyTokenReporting(
     direct(id, kind) {
       try {
         if (kind === 'acp') {
+          if (acpHostProviderIdFromProviderId(id)) return false;
           const key = acpHarnessKeyFromProviderId(id);
           return !!key && getPluginHarnessRegistry().list().some(engine => engine.key === key && engine.reportsUsage);
         }
@@ -348,7 +560,7 @@ export function createCompanyTokenReporting(
       ).json();
       return current(who) &&
         invalidation === version &&
-        visible()?.participating &&
+        matchesPolicy(visible(), p) &&
         typeof data.grant === 'string'
         ? data.grant
         : null;
@@ -364,6 +576,7 @@ export function createCompanyTokenReporting(
       if (
         !current(who) ||
         invalidation !== version ||
+        !matchesPolicy(visible(), p) ||
         !receiptId.test(data.receipt) ||
         !Number.isSafeInteger(data.expires) ||
         !Number.isSafeInteger(data.orgRevision) ||
@@ -375,15 +588,13 @@ export function createCompanyTokenReporting(
         orgRevision: data.orgRevision,
         memberRevision: data.memberRevision,
       };
-      liveReceipts.set(data.receipt, data.expires);
+      liveReceipts.set(data.receipt, Math.max(liveReceipts.get(data.receipt) ?? 0, data.expires));
       return {
         receipt: data.receipt,
         record(samples) {
           const active = visible();
           if (
-            !active?.participating ||
-            active.generation !== who.generation ||
-            active.owner !== who.owner ||
+            !matchesPolicy(active, p) ||
             invalidation !== version ||
             !liveReceipts.has(data.receipt) ||
             Date.now() >= data.expires
@@ -395,7 +606,9 @@ export function createCompanyTokenReporting(
           if (!rows.length) return;
           try {
             mkdirSync(delegatedDir, { recursive: true, mode: 0o700 });
+            if (quarantinedReceipts.has(data.receipt)) return;
             delegated(data.receipt).add(scope, rows);
+            noteQueuedDay(who, day);
           } catch {
           }
         },
@@ -406,6 +619,8 @@ export function createCompanyTokenReporting(
     const id = identity();
     if ((id?.owner ?? null) !== activeOwner || (id?.generation ?? -1) !== activeGeneration) {
       invalidation++;
+      recoveringIdentity = undefined;
+      directQuarantined = false;
       requests.abort();
       requests = new AbortController();
       if (activeOwner || !id) purge();
@@ -417,10 +632,8 @@ export function createCompanyTokenReporting(
     }
     void refresh();
   };
-  let timer = setTimeout(() => {
-    if (identity()) void refresh();
-  }, POLICY_CHECK_INTERVAL_MS);
-  timer.unref();
+  let timer: ReturnType<typeof setTimeout>;
+  scheduleRefresh(Date.now() + POLICY_CHECK_INTERVAL_MS);
   const unsubscribe = auth.onAuthStateChange(() => onOwner(false));
   const unsubscribeSettings = subscribe((_personalAnalyticsAllowed, explicitEnabled) => {
     const who = identity();
@@ -429,6 +642,7 @@ export function createCompanyTokenReporting(
     const allowed = readCompanyTokenReportingPreference();
     if (allowed === localPreference && explicitEnabled === undefined) return;
     localPreference = allowed;
+    recoveringIdentity = undefined;
     uploads.abort();
     uploads = new AbortController();
     invalidation++;

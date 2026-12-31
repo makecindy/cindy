@@ -1,8 +1,10 @@
+import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { constants, promises as fs, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { checkGitReviewDispatch, GitRunError, runGit } from './gitRunner.js';
+import { checkGitReviewDispatch, GitRunError, runGit, runGitBuffer } from './gitRunner.js';
+import { parseGitDiff } from './diffParser.js';
 import { LARGE_TEXT_THRESHOLD_BYTES, readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
 import { readStatus } from './statusReader.js';
@@ -345,6 +347,23 @@ function selectionCoversAllSelectable(diff: FileDiff, selection: DiffSelection):
   return sawSelectable;
 }
 
+function sameHunkLayout(preview: FileDiff, patch: FileDiff): boolean {
+  return preview.hunks.length === patch.hunks.length && preview.hunks.every((hunk, i) => {
+    const other = patch.hunks[i];
+    return hunk.index === other.index &&
+      hunk.oldStart === other.oldStart && hunk.newStart === other.newStart &&
+      hunk.oldLines === other.oldLines && hunk.newLines === other.newLines &&
+      hunk.selectableLines.length === other.selectableLines.length &&
+      hunk.selectableLines.every((index, j) => index === other.selectableLines[j]) &&
+      hunk.lines.length === other.lines.length && hunk.lines.every((line, j) => {
+        const target = other.lines[j];
+        return line.index === target.index && line.type === target.type &&
+          line.oldLineNumber === target.oldLineNumber && line.newLineNumber === target.newLineNumber &&
+          line.selectable === target.selectable && line.noTrailingNewLine === target.noTrailingNewLine;
+      });
+  });
+}
+
 function assertFreshDiff(expected: FileDiff, current: FileDiff): void {
   if (
     expected.rawPatch !== current.rawPatch ||
@@ -361,12 +380,14 @@ async function readCurrentDiff(
   source: 'staged' | 'unstaged',
   expected: FileDiff,
   options: ReviewDiffReadOptions = {},
-): Promise<FileDiff> {
+): Promise<{ diff: FileDiff; bytes?: Buffer }> {
   if (!scope.repoRoot) throw new GitReviewStageError('No git repository');
   const status = await readStatus(scope);
   const file = findStatusForTarget(status, source, expected);
   if (!file) throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-  return readFileDiff(status.scope, source, file, options);
+  let bytes: Buffer | undefined;
+  const diff = await readFileDiff(status.scope, source, file, options, (raw) => { bytes = raw; });
+  return { diff, bytes };
 }
 
 function normalizedContent(content: string): string {
@@ -482,7 +503,7 @@ function hydrateWhitespaceHiddenReverseDiff(
 
 async function resolvePatchDiffAndSelection(
   scope: ReviewScope,
-  _source: 'staged' | 'unstaged',
+  byteMode: boolean,
   action: ReviewStageAction,
   currentDiff: FileDiff,
   selection: DiffSelection,
@@ -505,8 +526,10 @@ async function resolvePatchDiffAndSelection(
     if (Number(size) > LARGE_TEXT_THRESHOLD_BYTES) {
       throw new GitReviewStageError('partial stage is not supported for large-text files');
     }
-    const { stdout } = await runGit(['cat-file', 'blob', '--end-of-options', oldObject], readOptions);
-    return hydrateWhitespaceHiddenStageDiff(currentDiff, selection, stdout);
+    const read = byteMode ? runGitBuffer : runGit;
+    const { stdout } = await read(['cat-file', 'blob', '--end-of-options', oldObject], readOptions);
+    const oldText = typeof stdout === 'string' ? stdout : stdout.toString('latin1');
+    return hydrateWhitespaceHiddenStageDiff(currentDiff, selection, oldText);
   } catch (err) {
     if (err instanceof GitRunError) rejectHiddenWhitespaceMapping(err.stderr || err.message);
     throw err;
@@ -527,10 +550,23 @@ export async function applyHunkSelection(
     throw new GitReviewStageError(`cannot ${action} ${expectedDiff.source} diff`);
   }
 
-  const currentDiff = await readCurrentDiff(scope, source, expectedDiff, options);
+  const { diff: currentDiff, bytes } = await readCurrentDiff(scope, source, expectedDiff, options);
   assertFreshDiff(expectedDiff, currentDiff);
   const forbidden = isPartialForbidden(currentDiff);
   if (forbidden) throw new GitReviewStageError(`partial ${action} is not supported for ${forbidden} files`);
+  const start = bytes?.indexOf('\0\0') ?? -1;
+  if (!bytes || bytes.includes(0, start < 0 ? 0 : start + 2)) {
+    throw new GitReviewStageError(`partial ${action} is not supported for binary files`);
+  }
+
+  const raw = isUtf8(bytes) ? null : bytes.toString('latin1');
+  const diff = raw === null ? currentDiff : { ...currentDiff, hunks: parseGitDiff(raw, { source }).hunks };
+  if (raw !== null && !sameHunkLayout(currentDiff, diff)) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (raw && diff.hunks[0]?.lines.some((line) =>
+    (line.oldLineNumber === 1 || line.newLineNumber === 1) && /^(?:\xff\xfe|\xfe\xff)/.test(line.content),
+  )) throw new GitReviewStageError(`partial ${action} is not supported for binary files`);
 
   if (
     action === 'unstage' &&
@@ -545,11 +581,12 @@ export async function applyHunkSelection(
     return;
   }
 
-  const patchInput = await resolvePatchDiffAndSelection(scope, source, action, currentDiff, selection, options);
+  const patchInput = await resolvePatchDiffAndSelection(scope, raw !== null, action, diff, selection, options);
   const reverse = action !== 'stage';
   let patch: string;
   try {
-    patch = formatPatchForSelection(patchInput.diff, patchInput.selection, reverse);
+    const patchDiff = raw !== null ? { ...patchInput.diff, path: Buffer.from(diff.path).toString('latin1') } : patchInput.diff;
+    patch = formatPatchForSelection(patchDiff, patchInput.selection, reverse);
   } catch (err) {
     if (err instanceof PatchFormatError) throw new GitReviewStageError(err.message);
     throw err;
@@ -560,7 +597,7 @@ export async function applyHunkSelection(
   if (reverse) args.push('-R');
   args.push('--unidiff-zero', '--whitespace=nowarn', '-');
   try {
-    await runGit(args, { cwd: repoRoot, stdin: patch });
+    await runGit(args, { cwd: repoRoot, stdin: raw !== null ? Buffer.from(patch, 'latin1') : patch });
   } catch (err) {
     if (err instanceof GitRunError) {
       throw new GitReviewStageError('diff is stale; refresh and retry', err.stderr || err.message, 'stale');

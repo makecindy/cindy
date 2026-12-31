@@ -102,6 +102,7 @@
   "computerAuthorization": "须机上之回呼",
   "oauthUpdateRequired": "请更新此手机上之 Cindy，以竟浏览器授权。",
   "computerAuthorizationHint": "此名籍连接之法用机上之本机回呼。请以此卡之机上入口竟其连接，再归此观其状。",
+  "authorizationDisconnected": "与电脑之联已断，授权未可知。复联后请再试。",
   "authorizationCheckHint": "请察此设置之步之状；未确之举不自重遣。",
   "connectionHost": "连接地址（HTTPS 域名）",
   "connectionToken": "连接之钥",

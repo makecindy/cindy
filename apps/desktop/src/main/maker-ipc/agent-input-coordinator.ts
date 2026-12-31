@@ -1856,9 +1856,10 @@ export class AgentInputCoordinator {
 
   private observeIdleHead(sessionId: string, state: SessionInputState) {
     const previous = this.idleHeads.get(state);
-    const head = state.pendingQueue[0];
+    const head = this.drainQueueHead(sessionId, state);
     const gate = head && this.explainDrainBlockGate(sessionId, state, undefined, head);
-    const eligible = head && (gate === null || gate === 'credential-switch-gate' || gate === 'recovery-pending')
+    const eligible = head && (gate === null || gate === 'credential-switch-gate' || gate === 'recovery-pending'
+      || gate === 'bot-capability-refresh' || gate === 'bot-route-busy')
       && !head.held && !head.silent && !head.botTaskCoordination && !head.sharedTaskAuthor
       && sanitizeSourceMessageClientId(head.clientId) === head.clientId && !isHiddenPendingQueueClientId(head.clientId)
       && !state.queuePaused && !state.queueInteractionLocks.length
@@ -4078,6 +4079,16 @@ export class AgentInputCoordinator {
       this.noteUserAction(sessionId);
     } else {
       this.clearErrorUnlessQueueHeadBlocked(state);
+    }
+    const stall = this.getQueueStall(sessionId);
+    if (stall?.reason === 'dispatch_blocked') {
+      const head = this.drainQueueHead(sessionId, state);
+      const refreshWait = head?.clientId === stall.queuedMessageId
+        ? this.botCapabilityRefreshWaits.get(head)
+        : undefined;
+      if (refreshWait?.waiting && !refreshWait.timer) {
+        refreshWait.waiting = false;
+      }
     }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'resume');

@@ -1094,6 +1094,7 @@ function rebuildLocalDraft(record: DraftRecord): void {
     const draft = parsePayload(
       {
         kind: 'custom',
+        id: previousId,
         name: local.entry.name,
         auth: { method: 'apiKey' },
         endpoints: local.entry.endpoints.map(({ agent, ...e }) => ({ ...e, targets: [agent] })),

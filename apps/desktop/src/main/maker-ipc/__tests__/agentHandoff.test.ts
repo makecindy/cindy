@@ -143,6 +143,17 @@ describe('mixed-source companion replay budget', () => {
     expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
   });
 
+  it('protects the latest direct input when group members speak through a plugin', () => {
+    const cancellation = 'a'.repeat(645) + ' CANCEL X ' + 'a'.repeat(645);
+    const guests = Array.from({ length: 6 }, (_, index) => ({ ...msg('user', 'G' + index + ': ' + 'z'.repeat(2000)), agentMeta: {
+      delivery: 'turn', channelGuestInput: true, sourcePlugin: { pluginId: 'p', name: 'Group', relay: {
+        platform: 'wechat', chatType: 'group', sender: { id: 'g', name: 'Chris', isOwner: false } } } } }));
+    const { handoff } = buildHandoff([msg('user', 'First request'), msg('user', cancellation), ...guests]
+      .map((row, createdAt) => ({ ...row, createdAt })), { ...options, targetContextWindow: 8000, maxUtf8Bytes: 6000 });
+    expect(handoff).toContain(cancellation);
+    expect(handoff).toContain('G5: ');
+  });
+
   it('keeps the direct input and latest report when attachment markers exceed the byte budget', () => {
     const words = '校'.repeat(100);
     const reports = Array.from({ length: 20 }, (_, index) => ({

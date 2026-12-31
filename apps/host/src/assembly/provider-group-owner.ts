@@ -7,6 +7,7 @@ import {
   PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers,
 } from '../agent/wave4/providerGroup/boundedSourceCore.js';
 import { readDeviceProviderCatalog } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
+import { readHostProviderShareReserve } from '../../../desktop/src/main/device-link/providerShareReserveRuntime.js';
 import { PROVIDER_GROUP_IPC } from '../../../desktop/src/shared/providerGroup.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -461,6 +462,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
       acceptReportedUsage: (controller, report, admit) => (activeSources.partyUsage?.()
         ?? throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot record usage reports from linked computers yet')).acceptReport(controller, report, admit),
       ...(activePool ? { readBoundSubscriptionBelowReserve: activePool.readBoundSubscriptionBelowReserve } : {}),
+      readLocalReservePercent: readHostProviderShareReserve,
       continuity: activeContinuity,
     }));
     activeReshare.start();

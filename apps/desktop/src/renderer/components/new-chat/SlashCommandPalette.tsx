@@ -62,6 +62,14 @@ function displayName(cmd: UnifiedCommand, buddy?: SlashCommandBuddy): string {
   return buddySkillLabel(cmd, buddy) ?? (cmd.kind === 'desktop' && cmd.label ? cmd.label : cmd.name);
 }
 
+function descriptionKey(cmd: UnifiedCommand | undefined) {
+  if (cmd?.kind === 'agent-skill') return builtInSkillDescriptionKey(cmd);
+  if (cmd?.kind === 'desktop' && cmd.meta === 'Cindy' && cmd.name === 'issue') {
+    return 'commandPalette.issueDescription';
+  }
+  return undefined;
+}
+
 function accessibleName(cmd: UnifiedCommand, label: string): string {
   return cmd.kind === 'desktop' && cmd.meta ? `${label} ${cmd.meta}` : label;
 }
@@ -128,9 +136,7 @@ export function SlashCommandPalette({
   }, [focusedIndex]);
 
   const focusedCmd = filtered[focusedIndex];
-  const focusedDescriptionKey = focusedCmd?.kind === 'agent-skill'
-    ? builtInSkillDescriptionKey(focusedCmd)
-    : undefined;
+  const focusedDescriptionKey = descriptionKey(focusedCmd);
   const focusedDescription = focusedDescriptionKey
     ? t(focusedDescriptionKey)
     : focusedCmd?.description;

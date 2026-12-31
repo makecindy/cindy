@@ -98,7 +98,8 @@ function writeFakePi(file: string): void {
     { provider: 'xai', id: 'grok-4.6', api: 'openai-responses', reasoning: true, contextWindow: 256000 },
     { provider: 'anthropic', id: 'claude-sonnet-4-5', api: 'anthropic-messages', compat: { supportsStrictTools: true, supportsMidConvoSystemMessages: true } },
   ];
-  fs.writeFileSync(file, `#!${process.execPath}
+  fs.writeFileSync(file, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(`${file}.cjs`, `
 const fs = require('node:fs');
 fs.appendFileSync(${JSON.stringify(probeLog)}, process.argv.slice(2).join(' ') + '\\n');
 if (fs.existsSync(${JSON.stringify(probeFail)})) process.exit(3);
@@ -110,7 +111,7 @@ if (process.argv.includes('--list-models')) {
 process.stdin.on('data', () => {
   process.stdout.write(JSON.stringify({ type: 'response', command: 'get_available_models', success: true, data: { models } }) + '\\n');
 });
-`, { mode: 0o755 });
+`);
 }
 const probes = () => (fs.existsSync(probeLog) ? fs.readFileSync(probeLog, 'utf8').split('\n').filter(Boolean) : []);
 

@@ -1782,7 +1782,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
-  it('latches rollover when idle host auto-compact returns an empty summary', async () => {
+  it.each([
+    'summarization produced empty response',
+    'no assistant message in summarization response',
+  ])('latches rollover when idle host auto-compact returns an empty summary: %s', async (failure) => {
     const { handle, firstQuery, infoCalls } = await startRewindableSession({
       model: 'claude-sonnet-5',
       autoCompactThresholdPct: 80,
@@ -1811,7 +1814,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     firstQuery.stream.emit({
       type: 'result',
       is_error: true,
-      result: 'Error during compaction: summarization produced empty response',
+      result: `Error during compaction: ${failure}`,
       stop_reason: 'end_turn',
       total_cost_usd: 0,
       usage: { input_tokens: 437_712, output_tokens: 0 },

@@ -1142,3 +1142,19 @@ test('loopback server configures keepAliveTimeout above synchronous helper pause
   assert.ok(server.keepAliveTimeout >= 65_000);
   assert.ok(server.headersTimeout > server.keepAliveTimeout);
 });
+
+test('health checks skip webDir resolution while web routes still evaluate it', async (t) => {
+  let webDirCalls = 0;
+  const webRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-web-lazy-'));
+  t.after(() => fs.rmSync(webRoot, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(webRoot, 'index.html'), '<!doctype html><title>fixture</title>');
+  const request = await withServer(t, {
+    webDir: () => { webDirCalls += 1; return webRoot; },
+  });
+  assert.equal((await request('/health')).status, 200);
+  assert.equal(webDirCalls, 0);
+  assert.equal((await request('/', { headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);
+  assert.equal(webDirCalls, 1);
+  assert.equal((await request('/boot.js', { headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);
+  assert.equal(webDirCalls, 2);
+});

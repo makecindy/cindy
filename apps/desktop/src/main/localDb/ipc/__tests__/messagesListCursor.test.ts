@@ -291,7 +291,7 @@ describe('local-db:messages:list cursor', () => {
       expect(await read()).toEqual(first);
       expect(stages).toEqual([
         'local-db:messages:import',
-        ...Array<string>(5).fill('local-db:messages:query'),
+        'local-db:messages:query',
         'local-db:messages:images', 'local-db:messages:costs',
         'local-db:messages:project', 'local-db:messages:hydrate',
       ]);
@@ -4534,6 +4534,24 @@ describe('local-db:messages:nav-index', () => {
       nextCursor: null,
       clearedAtMs: null,
     });
+  });
+
+  it('splits multibyte prompts and metadata by stored bytes before fetching the next nav chunk', async () => {
+    const { readSessionNavIndex } = await import('../../messageNavIndex');
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('byte-page');
+    const insert = sqlite.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, 'byte-page', 'user', ?, ?, ?)",
+    );
+    insert.run('old', 'old', JSON.stringify('题'.repeat(200)), null, 1);
+    insert.run('new', 'new', JSON.stringify('问'), JSON.stringify({ note: '答'.repeat(200) }), 2);
+    const yieldBatch = vi.fn(async () => {});
+    const page = await readSessionNavIndex('byte-page', {}, { drizzle: h.db } as unknown as DbClient, {
+      batchBytes: 1024,
+      yieldBatch,
+    });
+    expect(page.entries.map(entry => entry.id)).toEqual(['old', 'new']);
+    expect(yieldBatch).toHaveBeenCalledTimes(1);
   });
 
   it('supports reverse cursor pagination, bounded byte-budget batching with yields, empty sealed assistant boundaries, and clear-boundary consistency', async () => {

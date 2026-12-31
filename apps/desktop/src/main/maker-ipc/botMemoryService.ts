@@ -128,6 +128,12 @@ function readFilename(value: unknown, allowFreeform = false): string {
   throwIpcError('INVALID_PARAMS', 'Invalid memory');
 }
 
+function cleanRestoreMetadataText(value: unknown, max: number): string {
+  return typeof value === 'string'
+    ? value.replace(/[\r\n]+/g, ' ').trim().slice(0, max).replace(/[\uD800-\uDBFF]$/u, '').trim()
+    : '';
+}
+
 function readRawFilename(value: unknown, allowFreeform = false) {
   if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'Invalid memory');
   const parsed = parseFilename(value);
@@ -338,7 +344,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       const allowFreeform = !!owner.scopeKey;
       const target = readRawFilename(rawFilename, allowFreeform);
       const { filename } = target;
-      if (allowFreeform && (target.freeform || filename === 'MEMORY.md' || Buffer.byteLength(raw, 'utf8') > BOT_MEMORY_BODY_MAX_BYTES)) {
+      if (allowFreeform) {
         if (!raw.trim()) throwIpcError('INVALID_PARAMS', 'Invalid memory content');
         const { store } = await storeForOwner(botId, owner);
         await serialized(`${botId}/${filename}`, async () => {
@@ -351,20 +357,33 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       }
       if (!target.parsed) throwIpcError('INVALID_PARAMS', 'Invalid memory');
       const { type, slug: name } = target.parsed;
-      const parsed = matter(raw);
-      const data = parsed.data as { title?: unknown; description?: unknown; bodyLength?: unknown };
-      const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, BOT_MEMORY_TITLE_MAX) : name;
-      const exact = Number.isSafeInteger(data.bodyLength) && parsed.content.length === (data.bodyLength as number) + 1 && parsed.content.endsWith('\n');
-      const body = exact ? parsed.content.slice(0, -1) : parsed.content.trim();
+      let data: { title?: unknown; description?: unknown; bodyLength?: unknown } = {};
+      let content = raw;
+      try {
+        const parsed = matter(raw);
+        if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
+          data = parsed.data as { title?: unknown; description?: unknown; bodyLength?: unknown };
+        }
+        content = parsed.content;
+      } catch {
+        data = {};
+        content = raw;
+      }
+      const title = cleanRestoreMetadataText(data.title, BOT_MEMORY_TITLE_MAX) || name;
+      const exact = Number.isSafeInteger(data.bodyLength)
+        && (data.bodyLength as number) > 0
+        && content.length === (data.bodyLength as number) + 1
+        && content.endsWith('\n');
+      const body = exact ? content.slice(0, -1) : (content.trim() || raw.trim());
       if (!body) throwIpcError('INVALID_PARAMS', 'Invalid memory content');
-      const description = typeof data.description === 'string' && data.description.trim()
-        ? data.description.trim().slice(0, DESCRIPTION_MAX) : botMemoryDescriptionFromBody(body) || title;
+      const description = cleanRestoreMetadataText(data.description, DESCRIPTION_MAX) || botMemoryDescriptionFromBody(body) || title;
       const { store } = await storeForOwner(botId, owner);
       await serialized(`${botId}/${filename}`, async () => {
         owner.assertCurrent?.();
         const existing = await store.read(filename).catch((error: unknown) => {
           if (error instanceof MemoryError && error.code === 'not-found') return null;
-          throw error;
+          if (error instanceof MemoryError && error.code === 'invalid-frontmatter') return true;
+          return translateStoreError(error);
         });
         await store.write({ type, name: filename, title, description, body,
           mode: existing ? 'update' : 'create', preserveBody: exact }).catch(translateStoreError);

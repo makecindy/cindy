@@ -38,6 +38,12 @@ export interface PeerAppUpdateActivitySnapshot {
   hasNonResumableBackgroundWork?: boolean;
 }
 
+type IdleWait = PeerAppUpdateIdleWait | 'not-ready';
+
+function publicIdleWait(wait: IdleWait): PeerAppUpdateIdleWait {
+  return wait === 'not-ready' ? 'unknown' : wait;
+}
+
 export interface PeerAppUpdatePorts {
   platform: NodeJS.Platform;
   runtimeKind?: 'desktop' | 'host';
@@ -46,13 +52,14 @@ export interface PeerAppUpdatePorts {
   apply(options: {
     expectedVersion?: string;
     unattended?: boolean;
+    isUnattended?: () => boolean;
     beforeRelaunch: () => Promise<boolean>;
     beforeSpawn?: () => boolean;
   }): Promise<PeerAppUpdateApplyResult>;
   isBusy(): Promise<boolean>;
   readActivity?(): Promise<PeerAppUpdateActivitySnapshot>;
   captureScope(): () => boolean;
-  readIdleWait?(requesterDeviceId: string): Promise<PeerAppUpdateIdleWait | null>;
+  readIdleWait?(requesterDeviceId: string, targetVersion?: string): Promise<IdleWait | null>;
   allowsRequester?(requesterDeviceId: string): boolean;
   readPolicy?(): PeerAppUpdatePolicySnapshot;
   writePolicy?(patch: PeerAppUpdatePolicyPatch): void;
@@ -75,10 +82,12 @@ const RELAUNCH_STALE_MS = 15_000;
 export async function peerIdleWait(
   blockReason: string | null,
   probes: { tasksRunning(): Promise<boolean>; remotelyUsed(): boolean },
-): Promise<PeerAppUpdateIdleWait | null> {
+): Promise<IdleWait | null> {
   switch (blockReason) {
     case null:
       return null;
+    case 'not-ready':
+      return 'not-ready';
     case 'busy':
       return probes.remotelyUsed() && !(await probes.tasksRunning()) ? 'remote' : 'tasks';
     case 'recent-busy':
@@ -106,7 +115,7 @@ interface IdleRequester {
 
 interface IdleInstall {
   targetVersion: string;
-  waitingFor: PeerAppUpdateIdleWait;
+  waitingFor: IdleWait;
   requesters: Map<string, IdleRequester>;
 }
 
@@ -184,10 +193,13 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     }, ms);
   };
 
-  async function readIdleWaitFailClosed(requesterDeviceId: string | undefined): Promise<PeerAppUpdateIdleWait | null> {
+  async function readIdleWaitFailClosed(
+    requesterDeviceId: string | undefined,
+    targetVersion?: string,
+  ): Promise<IdleWait | null> {
     if (!ports.readIdleWait || requesterDeviceId === undefined) return 'unknown';
     try {
-      return await ports.readIdleWait(requesterDeviceId);
+      return await ports.readIdleWait(requesterDeviceId, targetVersion);
     } catch {
       return 'unknown';
     }
@@ -243,7 +255,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     return {
       idleInstall: {
         targetVersion: idleInstall.targetVersion,
-        waitingFor: idleInstall.waitingFor,
+        waitingFor: publicIdleWait(idleInstall.waitingFor),
         ...(lead && lead.deviceId !== SELF_REQUESTER_ID ? { requestedBy: lead.name } : {}),
       },
     };
@@ -279,9 +291,16 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
 
     const checked = await runCheck(!forceRefresh);
     const waiting = idleInstall;
-    if (waiting) {
-      const waitingFor = await readIdleWaitFailClosed(leadRequester(waiting)?.deviceId);
-      if (waitingFor) waiting.waitingFor = waitingFor;
+    if (waiting && !currentActiveInstall()) {
+      if (
+        waiting.waitingFor === 'not-ready' && checked.channelChecked
+        && checked.targetVersion && INSTALLABLE_STATUSES.has(checked.status)
+      ) {
+        waiting.targetVersion = checked.targetVersion;
+      }
+      const target = waiting.targetVersion;
+      const waitingFor = await readIdleWaitFailClosed(leadRequester(waiting)?.deviceId, target);
+      if (waitingFor && waiting.targetVersion === target) waiting.waitingFor = waitingFor;
     }
     const makeBase = () => ({
       version: PEER_APP_UPDATE_VERSION,
@@ -299,7 +318,9 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       case 'ready':
       case 'available': {
         const activity = await readActivityFailClosed();
-        const idleBlockedBy = waiting ? waiting.waitingFor : await readIdleWaitFailClosed(requesterDeviceId);
+        const idleBlockedBy = waiting
+          ? waiting.waitingFor
+          : await readIdleWaitFailClosed(requesterDeviceId, checked.targetVersion);
         return {
           ...makeBase(),
           state: checked.status,
@@ -309,7 +330,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
           ...(activity.hasNonResumableBackgroundWork !== undefined
             ? { hasNonResumableBackgroundWork: activity.hasNonResumableBackgroundWork }
             : {}),
-          ...(supportsIdleInstall() ? { idleBlockedBy } : {}),
+          ...(supportsIdleInstall() ? { idleBlockedBy: idleBlockedBy && publicIdleWait(idleBlockedBy) } : {}),
           ...(lastErrorCode && checked.status !== 'downloading' ? { lastErrorCode } : {}),
         };
       }
@@ -414,6 +435,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
   }
 
   async function handleInstallWhenIdle(
+    expectedVersion: string,
     controllerDeviceId: string,
     controllerName: string,
   ): Promise<PeerAppUpdateStatus> {
@@ -440,7 +462,13 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       return true;
     };
     declinedRequesters.delete(controllerDeviceId);
-    if (joinExisting()) return handleStatus(controllerDeviceId);
+    if (joinExisting()) {
+      const waiting = currentIdleInstall();
+      return handleStatus(
+        controllerDeviceId,
+        waiting?.waitingFor === 'not-ready' && waiting.targetVersion !== expectedVersion,
+      );
+    }
     const checked = await runCheck(false);
     if (joinExisting()) return handleStatus(controllerDeviceId);
     const idle: IdleInstall = {
@@ -450,7 +478,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     };
     idleInstall = idle;
     lastFailure = null;
-    const waitingFor = await readIdleWaitFailClosed(controllerDeviceId);
+    const waitingFor = await readIdleWaitFailClosed(controllerDeviceId, idle.targetVersion);
     if (currentIdleInstall() !== idle || currentActiveInstall()) return handleStatus(controllerDeviceId);
     if (waitingFor) {
       idle.waitingFor = waitingFor;
@@ -488,9 +516,9 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       ports.log.info('peer app update no longer waits for idle', { targetVersion: idle.targetVersion });
       return;
     }
-    const waitingFor = await readIdleWaitFailClosed(leadRequester(idle)?.deviceId);
+    const waitingFor = await readIdleWaitFailClosed(leadRequester(idle)?.deviceId, idle.targetVersion);
     if (currentIdleInstall() !== idle || currentActiveInstall()) return;
-    if (waitingFor) {
+    if (waitingFor && waitingFor !== 'not-ready') {
       idle.waitingFor = waitingFor;
       scheduleIdleCheck(idle);
       return;
@@ -505,14 +533,27 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       scheduleIdleCheck(idle, IDLE_INSTALL_RECHECK_FAILED_MS);
       return;
     }
-    idle.targetVersion = checked.targetVersion;
+    if (waitingFor || idle.targetVersion !== checked.targetVersion) {
+      idle.targetVersion = checked.targetVersion;
+      const blocked = await readIdleWaitFailClosed(leadRequester(idle)?.deviceId, idle.targetVersion);
+      if (currentIdleInstall() !== idle || currentActiveInstall()) return;
+      if (idle.targetVersion !== checked.targetVersion || blocked) {
+        if (blocked && idle.targetVersion === checked.targetVersion) idle.waitingFor = blocked;
+        scheduleIdleCheck(idle);
+        return;
+      }
+    }
+    if (!keepAllowedRequesters(idle)) {
+      dropIdleInstall();
+      return;
+    }
     beginIdleInstall(checked, idle);
   }
 
   async function returnToIdleWait(
     install: ActiveInstall,
     idle: IdleInstall,
-    interruptedBy: PeerAppUpdateIdleWait | null,
+    interruptedBy: IdleWait | null,
     errorCode: string | undefined,
   ): Promise<boolean> {
     if (currentIdleInstall() !== idle) return true;
@@ -522,7 +563,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     }
     const waitingFor = interruptedBy
       ?? (errorCode && INTERRUPTED_RELAUNCH_CODES.has(errorCode)
-        ? await readIdleWaitFailClosed(leadRequester(idle)?.deviceId)
+        ? await readIdleWaitFailClosed(leadRequester(idle)?.deviceId, idle.targetVersion)
         : null);
     if (currentIdleInstall() !== idle) return true;
     if (!waitingFor && errorCode !== 'version_changed') {
@@ -607,15 +648,15 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       }
       return;
     }
-    let interruptedBy: PeerAppUpdateIdleWait | null = null;
+    let interruptedBy: IdleWait | null = null;
     try {
       const outcome = await ports.apply({
         expectedVersion,
-        ...(unattended ? { unattended: true } : {}),
+        ...(unattended ? { unattended: true, isUnattended: () => install.idle !== null } : {}),
         beforeRelaunch: async () => {
           if (!install.isAllowed()) return false;
           for (let idle = install.idle; idle; idle = install.idle) {
-            interruptedBy = await readIdleWaitFailClosed(leadRequester(idle)?.deviceId);
+            interruptedBy = await readIdleWaitFailClosed(leadRequester(idle)?.deviceId, install.targetVersion);
             if (install.idle !== idle) continue;
             if (interruptedBy || currentIdleInstall() !== idle) return false;
             break;
@@ -681,7 +722,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       cancelIdleInstall(controllerDeviceId);
       return handleStatus(controllerDeviceId);
     }
-    if (request.whenIdle) return handleInstallWhenIdle(controllerDeviceId, controllerName);
+    if (request.whenIdle) return handleInstallWhenIdle(request.expectedVersion, controllerDeviceId, controllerName);
     return handleInstall(request.expectedVersion, controllerDeviceId, controllerName);
   }
 

@@ -105,6 +105,7 @@ describe('remote agent host pressure fallback when macOS system memory sampling 
     const started = whenStarted();
     const info = vi.fn();
     const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
       log: { info, warn: vi.fn() },
       readLimits: () => ({ perDevice: 64, total: 256, idleMinutes: 30 }),
       isAgentAvailable: () => true,

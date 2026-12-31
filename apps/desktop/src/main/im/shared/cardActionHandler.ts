@@ -32,6 +32,7 @@ import {
 import { FBOT_DRAFT_TITLE } from './fbotTitle';
 import { resolvePending, lookupPending } from './pendingInteractions';
 import {
+  isControlProjectRemoved,
   listProjectsForControl,
   listSessionsForWorkspace,
   readSessionTitle,
@@ -944,6 +945,11 @@ export function createCardActionHandler(
         desiredFastMode: desktopPrefs.fastMode ?? false,
       },
     );
+    if (await isControlProjectRemoved(workingDir)) {
+      log.warn('control:new project is no longer available; refreshing the picker');
+      await handleControlBack(im, event);
+      return;
+    }
     const routeFastMode = route.fastMode ?? desktopPrefs.fastMode;
     const routeEffort: Effort | undefined =
       route.model === desktopPrefs.model
@@ -1227,6 +1233,10 @@ export function createCardActionHandler(
       }
       if (!workingDir) {
         log.warn('project:pick missing workingDir — ignoring');
+        return;
+      }
+      if (await isControlProjectRemoved(workingDir)) {
+        await patchProjectCard(im, event.messageId, projectUi.switchFailed(displayName));
         return;
       }
       let isDirectory = false;

@@ -22,7 +22,11 @@ export async function readLatestSessionTerminal(
   ];
   if (clearedAt !== null) where.push(gt(messages.createdAt, clearedAt));
   const [latest] = await db
-    .select({ role: messages.role, content: messages.content, createdAt: messages.createdAt })
+    .select({
+      role: messages.role,
+      content: sql<string | null>`CASE WHEN ${messages.role} = 'error' THEN ${messages.content} END`,
+      createdAt: messages.createdAt,
+    })
     .from(messages)
     .where(and(...where))
     .orderBy(desc(messages.createdAt), desc(messageRowid))

@@ -1,20 +1,20 @@
-import path from 'node:path';
 import { and, desc, eq, exists, inArray, isNull, not, or, sql } from 'drizzle-orm';
 
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../../shared/hookControlIpc.js';
-import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
+import { IM_CHAT_DM_KEY, isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { IM_DEFAULT_SETTINGS_CHANNELS, type ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings.js';
 import {
   IM_EXISTING_TASKS_MAX,
   type ImExistingTask,
   type ImExistingTasksFollowResult,
   type ImExistingTasksView,
+  type ImProjectUse,
 } from '../../../shared/imExistingTasks.js';
 import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths.js';
 import type { SessionSource } from '../../../shared/sessionSource.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { HOOK_REFOLLOW_FINGERPRINT } from '../../hook-control/defaultRouteFollow.js';
-import { isPathWithin } from '../../hook-control/paths.js';
+import { availableProjectRoots } from '../../hook-control/paths.js';
 import { getDbClient } from '../../localDb/client/current.js';
 import { drizzleForWrite } from '../../localDb/client/drizzleProxy.js';
 import { botSessionLinks, sessions } from '../../localDb/schema.js';
@@ -36,8 +36,10 @@ import {
   readSessionPendingRoute,
 } from './channelDefaultRouteSync.js';
 import { imChatProjectDefaults, imChatRouteOverride } from './chatOverrides.js';
+import { listImChatSettings } from './chatSettingsStore.js';
+import { imChatSource } from './chatSources.js';
 import { getImProjectPorts, imProjectAliasForDir, personalChannelProjectDefaults } from './imProjectPorts.js';
-import { isPersonalChannel } from './personalChannelStore.js';
+import { isPersonalChannel, PERSONAL_CHANNELS, readPersonalChannelChoice } from './personalChannelStore.js';
 import { peekImRuntimePorts } from './runtimePorts.js';
 
 const log = createLogger('im:existing-tasks');
@@ -106,10 +108,13 @@ function officialWorkspaceOf(row: TaskRow): string | null {
   const dir = row.workingDir && normalizeWorkingDirForStorage(row.workingDir);
   if (!dir) return null;
   const project = getManagedWorktreeBasePath(dir) ?? dir;
-  return Object.entries(getImProjectPorts()?.projectWorkspaces() ?? {})
-    .filter(([alias]) => alias !== HOOK_CHAT_WORKSPACE_ALIAS)
+  const ports = getImProjectPorts();
+  const projects = Object.entries(ports?.projectWorkspaces() ?? {}).filter(([alias]) => alias !== HOOK_CHAT_WORKSPACE_ALIAS);
+  const available = availableProjectRoots(
+    projects.map(([, root]) => root), Object.values(ports?.removedProjects?.() ?? {}), project);
+  return projects
     .sort((a, b) => b[1].length - a[1].length)
-    .find(([, base]) => isPathWithin(path.resolve(base), project))?.[0] ?? null;
+    .find(([, base]) => available.includes(base))?.[0] ?? null;
 }
 
 function personalScopeOf(row: TaskRow, channel: ImDefaultSettingsChannel): TaskScope | null {
@@ -157,8 +162,27 @@ async function readTasks(dbClient: ReturnType<typeof getDbClient>): Promise<Arra
   })));
 }
 
+function readProjectUses(): ImProjectUse[] {
+  return PERSONAL_CHANNELS.flatMap((channel) => {
+    const { projectDir, companionBotId } = readPersonalChannelChoice(channel);
+    if (companionBotId) return [];
+    const uses: ImProjectUse[] = [];
+    const channelProject = projectDir && imProjectAliasForDir(projectDir);
+    if (channelProject) uses.push({ workspace: channelProject, channel, scope: 'default', name: null });
+    const botId = isImChatSettingsChannel(channel) ? imChatSource(channel)?.botId() : null;
+    if (!isImChatSettingsChannel(channel) || !botId) return uses;
+    for (const { chatId, settings } of listImChatSettings(channel, botId)) {
+      const workspace = settings.projectDir && imProjectAliasForDir(settings.projectDir);
+      if (!workspace) continue;
+      const dm = chatId === IM_CHAT_DM_KEY;
+      uses.push({ workspace, channel, scope: dm ? 'dm' : 'chat', name: dm ? null : settings.name });
+    }
+    return uses;
+  });
+}
+
 export async function listImExistingTasks(): Promise<ImExistingTasksView> {
-  return { tasks: (await readTasks(getDbClient())).map(({ task }) => task) };
+  return { tasks: (await readTasks(getDbClient())).map(({ task }) => task), projectUses: readProjectUses() };
 }
 
 export async function followImDefaultsForTasks(

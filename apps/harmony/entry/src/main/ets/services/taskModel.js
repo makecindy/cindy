@@ -272,6 +272,7 @@ export function taskPage(rows, task, viewer = {}) {
       ...(row.role === 'tool_use' ? { workInput: row.toolInput ?? content?.input, workLabels: toolLabels(row, content, title) } : {}),
       ...(questionImages?.length ? { questionImages } : {}),
       ...(row.role === 'tool_result' && (content?.isError === true || content?.is_error === true || compactedToolResult?.diagnostics?.isError === true || content?.diagnostics?.isError === true) ? { toolFailed: true } : {}),
+      ...(row.role === 'tool_result' && row.agentMeta?.toolResultIsError === false ? { toolSucceeded: true } : {}),
       ...(['tool_use','tool_result'].includes(row.role) ? { toolKey } : {}),
       ...(planSource ? { planSource } : {}),
       ...(row.role === 'user' && !isPlanUserBoundary(row) ? { planBoundary: false } : {}),

@@ -27,11 +27,7 @@ import { uploadLocalFile } from '../device-link/mediaTransfer.desktop.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { agentNetMediaCacheScope } from '../device-link/agentNetMediaRouting.js';
 import { resolveCompatMp4ForFile } from '../device-link/videoCompatCacheCore.js';
-import {
-  createExportUploadCoordinator,
-  startCoordinatedExportJob,
-  type ExportJobState,
-} from './exportUploadCacheCore.js';
+import { createFileExports } from './exportUploadCacheCore.js';
 import { pushToTopicSubscribers } from '../device-link/dispatch.desktop.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { sharedTaskFileOperation } from '../device-link/sharedTaskDispatch.js';
@@ -61,17 +57,8 @@ const log = createLogger('file-browser/device-op');
 
 const SEARCH_COLLECT_TIMEOUT_MS = 20_000;
 
-const exportJobs = new Map<string, ExportJobState>();
-const exportUploadCoordinator = createExportUploadCoordinator<ExportJobState>();
+const fileExports = createFileExports((transferId, err) => log.warn('exportFile upload failed', { transferId }, err));
 let dirExportDeps: DirExportDeps | undefined;
-
-const EXPORT_JOB_LINGER_MS = 10 * 60 * 1000;
-
-function setExportJobTerminal(transferId: string, job: ExportJobState): void {
-  exportJobs.set(transferId, job);
-  const timer = setTimeout(() => exportJobs.delete(transferId), EXPORT_JOB_LINGER_MS);
-  timer.unref?.();
-}
 
 async function sshSearchCollect(
   hostId: string,
@@ -330,71 +317,19 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       return { ok: true, url: url.toString(), size: st.size, mtimeMs: st.mtimeMs };
     }
     case 'exportFileStart': {
-      try {
-        const relPath = args.relPath ?? '';
-        const st = await statEntry(workdir, relPath);
-        if (args.maxBytes !== undefined && st.size > args.maxBytes) {
-          return bad('REMOTE_FILE_TOO_LARGE');
-        }
-        const abs = path.resolve(workdir, relPath);
-        const realAbs = await fsp.realpath(abs);
-        const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
-          return bad(`path escapes workdir: ${relPath}`);
-        }
-        const videoCompat = args.videoCompat === 'mp4' ? 'mp4' : undefined;
-        const ownerScope = activeOwnerScopeKey();
-        const sharedTaskScope = getDeviceLinkInvokeContext()?.sharedTask?.author.sharedTaskId ?? '';
-        const transportScope = agentNetMediaCacheScope() ?? '';
-        const dedupKey = JSON.stringify([
-          ownerScope,
-          transportScope,
-          sharedTaskScope,
-          realAbs,
-          st.size,
-          st.mtimeMs,
-          args.maxBytes ?? null,
-          videoCompat ?? null,
-        ]);
-        const reuseKey = `${dedupKey}:reusable`;
-        const assertCurrent = () => {
+      const ownerScope = activeOwnerScopeKey();
+      return fileExports.start(workdir, args, () => ({
+        ownerScope,
+        dedupScope: [agentNetMediaCacheScope() ?? '', getDeviceLinkInvokeContext()?.sharedTask?.author.sharedTaskId ?? ''],
+        assertCurrent: () => {
           if (activeOwnerScopeKey() !== ownerScope) throw new Error('DEVICE_LINK_SCOPE_CHANGED');
-        };
-        return startCoordinatedExportJob(exportUploadCoordinator, {
-          ownerScope,
-          dedupKey,
-          reuseKey,
-          realAbs,
-          initialSize: st.size,
-          mtimeMs: st.mtimeMs,
-          maxBytes: args.maxBytes,
-          videoCompat,
-          reusable: args.reusable === true,
-          skipCache: args.skipCache === true,
-          jobs: exportJobs,
-          setTerminal: setExportJobTerminal,
-          assertCurrent,
-          resolveCompat: (filePath) => resolveCompatMp4ForFile(filePath, undefined),
-          upload: (filePath, opts) => uploadLocalFile(filePath, opts),
-          onError: (transferId, err) => log.warn('exportFile upload failed', { transferId }, err),
-        });
-      } catch (err) {
-        return bad(String(err));
-      }
+        },
+        resolveCompat: (filePath) => resolveCompatMp4ForFile(filePath, undefined),
+        upload: (filePath, opts) => uploadLocalFile(filePath, opts),
+      }));
     }
-    case 'exportFileStatus': {
-      const job = exportJobs.get(args.transferId ?? '');
-      if (!job) return bad(`unknown transfer: ${args.transferId ?? '<none>'}`);
-      return {
-        ok: true as const,
-        state: job.state,
-        key: job.key,
-        message: job.message,
-        size: job.size,
-        uploaded: job.uploaded,
-        ...(job.mimeType ? { mimeType: job.mimeType } : {}),
-      };
-    }
+    case 'exportFileStatus':
+      return fileExports.status(args.transferId);
     case 'exportDirStart': {
       const ctx = getDeviceLinkInvokeContext();
       if (!ctx?.controllerDeviceId || ctx.sharedTask) return bad('REMOTE_UNSUPPORTED');

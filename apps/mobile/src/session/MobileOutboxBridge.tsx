@@ -362,9 +362,8 @@ export function MobileOutboxBridge() {
       canSkipPreSendProjection: (r) => !r.creation && r.clearBoundaryMs !== undefined,
       staleClearBoundary: (error) =>
         formatRemoteError(error).includes("REMOTE_OPTIMISTIC_INPUT_CLEARED"),
-      trace: (event, fields) => mobileDebugLog("debug", "device-link", event, {
-        ...fields, appState: getEffectiveAppState(),
-      }),
+      trace: (event, fields, level = "debug") => mobileDebugLog(level, "device-link", event,
+        level === "warn" ? fields : { ...fields, appState: getEffectiveAppState() }),
       session: (r) => maker(r).getSession(r.item.sessionId),
       confirmMissingCreationSession: (r, error) => maker(r).confirmMissingCreationSession(r.item.sessionId, error),
       bindProjection: (r) => {
@@ -482,9 +481,10 @@ export function MobileOutboxBridge() {
           ({ item }) => item.clientId === r.item.clientId,
         ) === true,
       cancel: async (r, unsentGeneration) => {
-        const apply = unsentGeneration ? bindOutboxProjection(
+        const epoch = connectionEpochFor(r.deviceId);
+        const apply = bindOutboxProjection(
           remoteSessionStore, r.item.sessionId, r.deviceId, () => connectionEpochFor(r.deviceId),
-        ) : undefined;
+        );
         const result = await invokeOwned(r)<{
           inputDeliveryCancelled?: boolean;
         } & InputProjection>(r.deviceId, "maker:input:remove", [
@@ -493,8 +493,17 @@ export function MobileOutboxBridge() {
           unsentGeneration ? { unsentInput: { action: 'delete', clientId: r.item.clientId, generation: unsentGeneration } }
             : { durableDelivery: true },
         ]);
-        if (apply && isCurrent()) apply(result);
-        return result.inputDeliveryCancelled === true;
+        const cancelled = result.inputDeliveryCancelled === true;
+        const cancelledProjection = cancelled && result.sessionId === r.item.sessionId && Array.isArray(result.pendingQueue);
+        if (isCurrent() && (unsentGeneration || cancelledProjection)) {
+          const applied = apply(result);
+          if (applied === undefined && cancelledProjection && connectionEpochFor(r.deviceId) === epoch) {
+            remoteSessionStore.withdrawInputProjectionClientId(
+              r.item.sessionId, r.item.clientId, { deviceId: r.deviceId },
+            );
+          }
+        }
+        return cancelled;
       },
       history: async (r, fresh) => {
         const authority = remoteSessionStore.captureSessionMessageAuthority(

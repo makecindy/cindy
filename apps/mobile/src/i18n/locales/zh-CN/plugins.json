@@ -102,6 +102,7 @@
   "computerAuthorization": "需要电脑上的回调",
   "oauthUpdateRequired": "请更新此手机上的 Cindy，以完成浏览器授权。",
   "computerAuthorizationHint": "此账号连接方式使用电脑本地回调。请使用此卡片的电脑入口完成连接，然后回到这里查看状态。",
+  "authorizationDisconnected": "与电脑的连接中断，无法确认授权结果。请在重新连接后重试。",
   "authorizationCheckHint": "请查看此配置步骤的状态；未确认的操作不会自动重发。",
   "connectionHost": "连接地址（HTTPS 域名）",
   "connectionToken": "连接密钥",

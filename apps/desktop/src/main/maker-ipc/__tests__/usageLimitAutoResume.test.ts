@@ -331,6 +331,22 @@ describe('UsageLimitAutoResume', () => {
     expect(deps.readLocalLimit).not.toHaveBeenCalled();
   });
 
+  it.each(['device', 'ssh'])('requires a zone for a remote Codex gateway clock over %s', async location => {
+    const { route, provider, deps } = remoteResetHarness();
+    provider.auth = { method: 'apiKey' };
+    route.agentKind = 'codex';
+    route.providerId = provider.id;
+    route.agentDeviceId = location === 'device' ? 'target' : null;
+    route.remoteHostId = location === 'ssh' ? 'ssh-host' : null;
+    deps.now = () => Date.parse('2026-12-23T19:40:00Z');
+    const signals = { codexErrorInfo: 'usageLimitExceeded', errorStatus: 429, message: 'try again at 7:50 PM' };
+    expect(await resolveSessionUsageReset(route, signals, deps)).toBeNull();
+    expect(await resolveSessionUsageReset(route, { ...signals, message: signals.message + ' (UTC)' }, deps))
+      .toBe(Date.parse('2026-12-23T19:50:00Z'));
+    expect(deps.readLocalLimit).not.toHaveBeenCalled();
+    expect(deps.readRemoteLimit).not.toHaveBeenCalled();
+  });
+
   it('waits and resumes a remote implicit Claude route using its target account', async () => {
     const { route, provider, deps: resetDeps } = remoteResetHarness();
     const h = harness({ resolveResetAt: (_id, signals) => resolveSessionUsageReset(route, signals, resetDeps) });

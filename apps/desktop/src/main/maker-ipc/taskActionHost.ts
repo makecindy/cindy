@@ -266,6 +266,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
     key: string;
     ownerInput: boolean;
     accountScoped?: boolean;
+    groupInput?: boolean;
     automatic?: boolean;
     orcaSenderSessionId?: string;
     dispatcherSessionId?: string;
@@ -381,6 +382,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
           botLinkRole: caller.role,
           botRouteKey: caller.routeKey,
           channelNonOwner: channelGuestActive,
+          fallbackExternalSurface: input.groupInput ? 'cloud-group' : undefined,
           sharedTaskGuest: caller.source === 'shared' || sharedGuestActive,
           sharedTaskGuestDelegation: sharedGuestActive && caller.source !== 'shared' &&
             isSessionDispatchAction(call) && deps.sharedTaskGuestsMayDelegate?.() === true,

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { VoiceInputRendererEvent } from '@cindy/voice-input-core';
+import { FailedVoiceAudioAccumulator, type VoiceInputRendererEvent } from '@cindy/voice-input-core';
 import type { PcmChunk } from '../WebMicAudioEngine';
 
 const mocks = vi.hoisted(() => ({
@@ -537,5 +537,64 @@ describe('global overlay silent recording prompt', () => {
     expect(mocks.logWarn).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reason: 'long_silent_recording' }));
     expect(h.queryByText('voiceInputOverlay.noSoundDetectedCheckMicrophone')).toBeNull();
     expect(h.api.pasteIntoFocusedTarget).toHaveBeenCalledOnce();
+  });
+});
+
+describe('system interruption while dictating', () => {
+  const INTERRUPTED = 'Microphone input stopped unexpectedly. Please try again.';
+
+  async function listen() {
+    const h = mount();
+    await act(async () => { h.command('start'); await flushAsync(); });
+    const interrupt = () => act(async () => {
+      h.captures.at(-1).onInterrupted?.(INTERRUPTED);
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    return { ...h, interrupt };
+  }
+
+  it('keeps the recognized text on screen and in history without pasting or auto-closing', async () => {
+    const h = await listen();
+    act(() => h.receive(draft('run-1', 'words before the lock')));
+    await h.interrupt();
+    expect(h.container.textContent).toContain('words before the lock');
+    expect(h.api.recordOverlayHistory).toHaveBeenCalledExactlyOnceWith('words before the lock');
+    expect(h.api.pasteIntoFocusedTarget).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'run-1' });
+    expect(h.api.closeGlobalOverlay).not.toHaveBeenCalled();
+  });
+
+  it('releases the recorded audio while the kept text stays copyable', async () => {
+    const append = vi.spyOn(FailedVoiceAudioAccumulator.prototype, 'append');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const h = await listen();
+    h.captures.at(-1).onPcmCaptured(new ArrayBuffer(32_000));
+    const recording = append.mock.contexts[0] as FailedVoiceAudioAccumulator;
+    expect(recording.byteLength).toBe(32_000);
+    act(() => h.receive(draft('run-1', 'words before the lock')));
+    await h.interrupt();
+    expect(recording.byteLength).toBe(0);
+    await act(async () => { fireEvent.pointerDown(h.getByText('voiceInputOverlay.copy'), { button: 0 }); await flushAsync(); });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('words before the lock');
+    expect(h.api.recordOverlayHistory).toHaveBeenCalledExactlyOnceWith('words before the lock');
+    expect(h.api.pasteIntoFocusedTarget).not.toHaveBeenCalled();
+    append.mockRestore();
+  });
+
+  it('still closes after the notice when nothing was recognized', async () => {
+    const h = await listen();
+    await h.interrupt();
+    expect(h.api.recordOverlayHistory).not.toHaveBeenCalled();
+    expect(h.api.closeGlobalOverlay).toHaveBeenCalled();
+  });
+
+  it('still discards the recognized text when the user cancels', async () => {
+    const h = await listen();
+    act(() => h.receive(draft('run-1', 'words before the lock')));
+    await act(async () => { h.command('cancel'); await flushAsync(); });
+    await h.interrupt();
+    expect(h.api.recordOverlayHistory).not.toHaveBeenCalled();
+    expect(h.api.pasteIntoFocusedTarget).not.toHaveBeenCalled();
   });
 });

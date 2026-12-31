@@ -407,7 +407,7 @@ export async function exerciseConnectionPool(options: PoolScenarioOptions): Prom
   let limits: RemoteAgentLimits = { perDevice: 1, total: 64 };
   let idleMinutes = SHORT_IDLE_MINUTES;
   const started: HostedStartInput[] = [];
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     readLimits: () => limits,
     isAgentAvailable: (kind) => kind === options.kind,
     startHosted: (input) => {

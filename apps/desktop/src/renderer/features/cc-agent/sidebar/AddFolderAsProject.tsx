@@ -56,7 +56,7 @@ function registrableLocalFolder(
   const platform = api.platform;
   const folderKey = projectKeyComparisonKey(`local:${folder}`, platform);
   if (!folderKey || projectKeyComparisonKey(project.projectKey, platform) !== folderKey) return null;
-  const ownsTasks = project.sessions.some(
+  const ownsTasks = (project.pinnedOnlySessions ?? project.sessions).some(
     (session) =>
       !session.remoteHostId &&
       !session.deviceLinkDeviceId &&

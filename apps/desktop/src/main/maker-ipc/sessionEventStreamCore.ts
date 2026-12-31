@@ -1,5 +1,5 @@
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
-import type { AgentEvent, Session } from '@cindy/maker-core';
+import type { AgentEvent, Session, UserMessageEventData } from '@cindy/maker-core';
 import { commandImageItems } from '../cindy-media/commandImagePaths.js';
 import { persistSubagentTaskUpdate } from '../localDb/subagentRuns.js';
 import type { broadcastSubagentRunsChanged } from '../localDb/ipc/subagentRuns.js';
@@ -93,7 +93,10 @@ export function persistSessionStreamEventCore(
       onAssistantSamplingAccepted(session.id);
     }
   }
-  if (event.type === 'text') {
+  if (event.type === 'user_message') {
+    persistedOnly = true;
+    deps.persistence.onEngineUserMessage(session.id, event.data as UserMessageEventData);
+  } else if (event.type === 'text') {
     const td = event.data as { text?: unknown; isFinal?: unknown; isFullText?: unknown } | null;
     if (typeof td?.text === 'string' && event.runtimeRecovery !== true) {
       deps.orcaTeamServiceForEvents?.captureWorkerText(session.id, td.text, {

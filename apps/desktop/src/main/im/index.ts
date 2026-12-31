@@ -38,8 +38,6 @@ import { wireFeishuOrchestrator } from './feishu';
 import { FEISHU_ORCHESTRATOR_CONFIG } from './shared/feishuOrchestratorConfig';
 import { desktopFeishuAdapterPorts } from './feishu/adapter';
 import { backfillPersonalFeishuSessions } from './feishu/legacySessionBackfill';
-import { setControlProjectCatalogSource } from './shared/controlProjects';
-import { loadImProjectCatalog } from '../hook-control/projectCatalog';
 import { wireDiscordOrchestrator } from './discord/index.desktop';
 import { DISCORD_ORCHESTRATOR_CONFIG } from './discord';
 import { wireTelegramOrchestrator } from './telegram/index.desktop.js';
@@ -192,7 +190,6 @@ export function startImOrchestrators(): void {
   wechatCompatibilityPolicy.start();
   if (wired) return;
   wired = true;
-  setControlProjectCatalogSource(loadImProjectCatalog);
   deactivateImAccountBoundary();
 
   ipcMain.on('desktop:cc-prefs-changed', (_e: IpcMainEvent, prefs: unknown) => {

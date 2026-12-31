@@ -3,6 +3,7 @@ import {
   attachmentExtension,
   isDangerousAttachmentName,
 } from '../../shared/attachmentSafety';
+import type { FileTransferObserver } from './fileTransferProgress';
 import { toast } from './toast';
 import { fetchChatFileWithToasts } from './remoteFileOpen';
 import { isRemoteFileOrigin, type SessionFileOrigin } from './sessionFileOrigin';
@@ -25,6 +26,7 @@ export interface ChatAttachmentSaveDeps {
     origin: Exclude<SessionFileOrigin, { kind: 'local' }>,
     workingDir: string,
     sourcePath: string,
+    observer?: FileTransferObserver,
   ): Promise<string | null>;
   saveAs(params: { sourcePath: string; suggestedName: string }): Promise<SaveResult>;
   success(message: string): void;
@@ -84,9 +86,12 @@ export async function saveChatAttachmentWithToasts(
   ctx: { origin: SessionFileOrigin; workingDir: string },
   file: ChatAttachmentFile,
   deps: ChatAttachmentSaveDeps = defaultDeps(),
+  observer?: FileTransferObserver,
 ): Promise<'saved' | 'canceled' | 'failed'> {
   let sourcePath = isRemoteFileOrigin(ctx.origin)
-    ? await deps.fetchRemoteFile(ctx.origin, ctx.workingDir, file.path)
+    ? await (observer
+      ? deps.fetchRemoteFile(ctx.origin, ctx.workingDir, file.path, observer)
+      : deps.fetchRemoteFile(ctx.origin, ctx.workingDir, file.path))
     : file.path;
   if (!sourcePath) return 'failed';
   let stagedForSave: string | null = null;
