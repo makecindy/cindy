@@ -5,7 +5,6 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 
-export const UPDATE_PARTS_INDEX = 'update-parts.json';
 export const UPDATE_PARTS_EDGES = 'update-edges.bin';
 export const UPDATE_PART_MIN_BYTES = 1_000_000;
 
@@ -112,6 +111,12 @@ async function writePart(file, entry, outputDir) {
   }
 }
 
+async function publishedFile(file) {
+  const digest = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) digest.update(chunk);
+  return { file: path.basename(file), sha256: digest.digest('hex'), size: fs.statSync(file).size };
+}
+
 async function mapConcurrently(items, work) {
   const results = new Array(items.length);
   let next = 0;
@@ -137,8 +142,9 @@ export async function createMacUpdateParts({ appPath, artifactDir, baseName, ver
   const stagingDir = path.join(artifactDir, '.update-parts');
   const stagedApp = path.join(stagingDir, appName);
   const archive = path.join(artifactDir, `${baseName}-parts.zip`);
+  const index = path.join(artifactDir, `${baseName}-parts.json`);
   fs.rmSync(stagingDir, { recursive: true, force: true });
-  fs.rmSync(archive, { force: true });
+  for (const file of [archive, index]) fs.rmSync(file, { force: true });
   fs.mkdirSync(stagingDir, { recursive: true });
   try {
     const parts = new Map();
@@ -152,16 +158,16 @@ export async function createMacUpdateParts({ appPath, artifactDir, baseName, ver
     run('/bin/cp', ['-Rcp', appPath, stagedApp], { stdio: 'inherit' });
     for (const { entry } of described) fs.rmSync(path.join(stagedApp, entry.path));
     fs.writeFileSync(path.join(stagingDir, UPDATE_PARTS_EDGES), Buffer.concat(described.map(({ edges }) => edges)));
-    fs.writeFileSync(path.join(stagingDir, UPDATE_PARTS_INDEX), JSON.stringify({
-      schemaVersion: 1, version, arch, app: appName, files: described.map(({ entry }) => entry),
-    }));
     run('/usr/bin/ditto', ['-c', '-k', '--norsrc', '--noextattr', stagingDir, archive], { stdio: 'inherit' });
-    const digest = createHash('sha256');
-    for await (const chunk of fs.createReadStream(archive)) digest.update(chunk);
+    const smallFiles = await publishedFile(archive);
+    fs.writeFileSync(index, JSON.stringify({
+      schemaVersion: 1, version, arch, app: appName, package: smallFiles, files: described.map(({ entry }) => entry),
+    }));
     const published = new Map(described.map(({ entry }) => [entry.part.file, entry.part]));
+    const artifact = (role, { file, sha256, size }) => ({ role, name: file, sha256, size });
     return [
-      { role: 'update-parts', name: path.basename(archive), sha256: digest.digest('hex'), size: fs.statSync(archive).size },
-      ...[...published.values()].map(({ file, sha256, size }) => ({ role: 'update-part', name: file, sha256, size })),
+      artifact('update-parts', await publishedFile(index)),
+      ...[smallFiles, ...published.values()].map((file) => artifact('update-part', file)),
     ];
   } finally {
     fs.rmSync(stagingDir, { recursive: true, force: true });

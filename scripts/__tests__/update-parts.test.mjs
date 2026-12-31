@@ -10,7 +10,6 @@ import { gunzipSync } from 'node:zlib';
 import { parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs';
 import {
   UPDATE_PARTS_EDGES,
-  UPDATE_PARTS_INDEX,
   UPDATE_PART_MIN_BYTES,
   createMacUpdateParts,
   signatureEdges,
@@ -74,7 +73,7 @@ async function build(app, artifactDir) {
   const archive = path.join(artifactDir, 'cindy-1.2.3-arm64-parts.zip');
   const opened = `${archive}.contents`;
   if (onMac) execFileSync('/usr/bin/ditto', ['-x', '-k', archive, opened]);
-  return { files, opened, index: JSON.parse(fs.readFileSync(path.join(opened, UPDATE_PARTS_INDEX), 'utf8')) };
+  return { files, opened, index: JSON.parse(fs.readFileSync(path.join(artifactDir, 'cindy-1.2.3-arm64-parts.json'), 'utf8')) };
 }
 
 function restore({ opened, index }, artifactDir) {
@@ -122,7 +121,8 @@ test('small package plus parts restores the signed app byte for byte', async (t)
     'Contents/MacOS/Cindy', 'Contents/Resources/app.asar', 'Contents/Resources/copy.asar',
   ]);
   for (const { path: name } of built.index.files) assert.equal(fs.existsSync(path.join(built.opened, 'Cindy.app', name)), false);
-  assert.deepEqual(built.files.map(({ role }) => role), ['update-parts', 'update-part', 'update-part', 'update-part']);
+  assert.deepEqual(built.files.map(({ role }) => role), ['update-parts', ...Array(4).fill('update-part')]);
+  assert.deepEqual([built.files[0].name, built.files[1].name], ['cindy-1.2.3-arm64-parts.json', built.index.package.file]);
   for (const { name, sha256: digest, size } of built.files) {
     const bytes = fs.readFileSync(path.join(artifactDir, name));
     assert.deepEqual({ digest: sha256(bytes), size: bytes.length }, { digest, size });
