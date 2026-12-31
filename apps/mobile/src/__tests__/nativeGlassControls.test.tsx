@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { NativeChromeButton } from "../platform/chrome/NativeChromeButton.ios";
 import { LoginNativeButton } from "../components/LoginNativeButton.ios";
 import { ShareImageNativeButton } from "../session/ShareImageNativeButton.ios";
+import { CompanionThreadPinButton } from "../session/CompanionThreadPinButton.ios";
 import { useNativeGlassButtonStyle } from "../platform/chrome/nativeGlassButtonStyle.ios";
 import { NewTaskSelectionSheet } from "../session/NewTaskSelectionSheet.ios";
 import { ContextSheetFooterButton, ContextSheetInfoCard, ContextSheetRow } from "../session/ContextSheet.ios";
@@ -162,9 +163,10 @@ vi.mock("@expo/ui/swift-ui", async () => {
       <span data-label-style={JSON.stringify(modifiers)}>{title}</span>
     ),
     ProgressView: ({ modifiers }: any) => <span role="progressbar" data-progress-style={JSON.stringify(modifiers)} />,
-    Button: ({ children, label, onPress, testID, modifiers = [] }: any) => (
+    Button: ({ children, label, systemImage, onPress, testID, modifiers = [] }: any) => (
       <button
         data-testid={testID}
+        data-system-image={systemImage}
         data-button-style={JSON.stringify(modifiers)}
         disabled={modifiers.some((m: any) => m.name === "disabled" && m.value)}
         onClick={onPress}
@@ -572,6 +574,24 @@ it("prevents disabled glass actions", () => {
     ).click(),
   );
   expect(click).not.toHaveBeenCalled();
+});
+it("gives the topic pin its own name and changes it with the icon", () => {
+  const press = vi.fn();
+  const pin = (pinned: boolean, disabled = false) => (
+    <CompanionThreadPinButton pinned={pinned} label={pinned ? "Unpin" : "Pin"} disabled={disabled} onPress={press} />
+  );
+  const host = mount(pin(false));
+  const button = host.querySelector<HTMLButtonElement>('[data-testid="companion.thread.pin"]')!;
+  const shown = () => [button.textContent, button.getAttribute("data-system-image")];
+  expect(shown()).toEqual(["Pin", "pin"]);
+  act(() => button.click());
+  expect(press).toHaveBeenCalledOnce();
+  act(() => roots.at(-1)!.render(pin(true)));
+  expect(host.contains(button)).toBe(true);
+  expect(shown()).toEqual(["Unpin", "pin.fill"]);
+  act(() => roots.at(-1)!.render(pin(true, true)));
+  act(() => button.click());
+  expect(press).toHaveBeenCalledOnce();
 });
 it.each(["light", "dark"])(
   "pairs the share label with the CTA foreground and disables activation in %s",

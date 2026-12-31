@@ -2851,6 +2851,7 @@ export interface SessionChatState {
   pendingTaskWakeDuringTurn: number;
   pendingTaskWakeStarted: boolean;
   awaitingContinuationStart?: boolean;
+  claudeContinuationActive?: boolean;
   pendingTaskWakeArmedAt: number | null;
   pendingTaskWakeGen: number;
   turnStoppedByUser: boolean;
@@ -7983,9 +7984,11 @@ export function handleStreamEvent(
       }
       if (isTurnContinuationBoundaryEvent(event)) {
         const finalized = finalizeStreamingInState(state);
+        const claudeContinuation = event.source === 'claude-code' && event.turnScope !== 'background';
         return {
           ...finalized,
-          awaitingContinuationStart: event.source === 'claude-code' && event.turnScope !== 'background',
+          awaitingContinuationStart: claudeContinuation,
+          claudeContinuationActive: claudeContinuation,
           streamingText: '',
           isStreaming: true,
           lastAgentMeta: incomingMeta ?? state.lastAgentMeta,
@@ -8062,10 +8065,19 @@ export function handleStreamEvent(
         }
       }
 
+      const settlesContinuation = state.claudeContinuationActive && state.pendingTaskWakeDuringTurn > 0 &&
+        event.source === 'claude-code' &&
+        event.turnScope !== 'background' && hasBackgroundAgentWork(event.sessionId, state);
       return {
         ...finalized,
         messages: [...doneMessages],
         awaitingContinuationStart: false,
+        claudeContinuationActive: false,
+        ...(settlesContinuation ? {
+          pendingTaskWake: Math.max(0, state.pendingTaskWake - state.pendingTaskWakeDuringTurn),
+          pendingTaskWakeDuringTurn: 0,
+          pendingTaskWakeStarted: false,
+        } : {}),
         lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
@@ -8254,6 +8266,7 @@ export function handleStreamEvent(
         activeTurnRetryText: null,
         continuationTurnClientId: null,
         awaitingContinuationStart: false,
+        claudeContinuationActive: false,
         queueAbortPending: false,
         streamingText: '',
         ...permissionCards([]),
@@ -8970,6 +8983,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     continuationInFlightProjectionCapability: 'unknown',
     taskUpdates: stoppedTasks,
     awaitingContinuationStart: false,
+    claudeContinuationActive: false,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
     pendingTaskWakeStarted: false,
@@ -9157,13 +9171,17 @@ function handleStatusUpdate(
   const isTurnStart = update.isRunning && (!state.agentStatus.isRunning || opts?.forceTurnStart === true);
   const isContinuationStart =
     update.isRunning && state.awaitingContinuationStart === true && opts?.providerInitiatedTurn === true;
-  const startsWake = state.pendingTaskWake > 0 && (
-    isTurnStart ||
-    (isContinuationStart && !state.turnStoppedByUser && hasBackgroundAgentWork(update.sessionId, state))
-  );
+  const startsLocalContinuation = isContinuationStart && !state.turnStoppedByUser &&
+    hasBackgroundAgentWork(update.sessionId, state);
+  const startsWake = state.pendingTaskWake > 0 && (isTurnStart || startsLocalContinuation);
+  const settlesContinuation = isTurnComplete && state.claudeContinuationActive && state.pendingTaskWakeDuringTurn > 0 &&
+    hasBackgroundAgentWork(update.sessionId, state);
   const wakeFailedBeforeStart =
     isTurnComplete && state.pendingTaskWake > 0 && !state.agentStatus.isRunning &&
     state.pendingTaskWakeDuringTurn === 0 && !state.pendingTaskWakeStarted;
+  const consumedWakes = startsWake
+    ? (startsLocalContinuation ? Math.max(1, state.pendingTaskWakeDuringTurn) : 1)
+    : settlesContinuation ? state.pendingTaskWakeDuringTurn : wakeFailedBeforeStart ? 1 : 0;
 
   const tu = isTurnStart
     ? 0
@@ -9202,7 +9220,8 @@ function handleStatusUpdate(
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
     lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
     awaitingContinuationStart: update.isRunning && !isTurnStart && !isContinuationStart && state.awaitingContinuationStart,
-    pendingTaskWake: startsWake || wakeFailedBeforeStart ? state.pendingTaskWake - 1 : state.pendingTaskWake,
+    claudeContinuationActive: !isTurnComplete && (!isTurnStart || isContinuationStart) && state.claudeContinuationActive,
+    pendingTaskWake: Math.max(0, state.pendingTaskWake - consumedWakes),
     pendingTaskWakeDuringTurn: isTurnStart || startsWake || isTurnComplete ? 0 : state.pendingTaskWakeDuringTurn,
     pendingTaskWakeStarted: startsWake || (!isTurnComplete && state.pendingTaskWakeStarted),
     turnStoppedByUser: isTurnStart ? false : state.turnStoppedByUser,
@@ -15661,6 +15680,7 @@ function reloadMessages(
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
       awaitingContinuationStart: false,
+      claudeContinuationActive: false,
       turnStoppedByUser: false,
       historyLoaded: false,
       hasMoreMessages: false,
@@ -18896,6 +18916,7 @@ function stopSession(
       pendingPlanReview: null,
       taskUpdates: stopRunningAgentTasks(s.taskUpdates, 'wake'),
       awaitingContinuationStart: false,
+      claudeContinuationActive: false,
       pendingTaskWake: 0,
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
@@ -19528,6 +19549,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
         ),
         taskUpdates: new Map(),
         awaitingContinuationStart: false,
+        claudeContinuationActive: false,
         pendingTaskWake: 0,
         pendingTaskWakeDuringTurn: 0,
         pendingTaskWakeStarted: false,

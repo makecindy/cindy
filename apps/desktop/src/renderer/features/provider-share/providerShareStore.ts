@@ -26,6 +26,7 @@ import {
 import { refreshRemoteCatalogSnapshot, wasShareCatalogRecovered } from '@/lib/remoteCatalogSnapshot';
 import { clearRoutedCatalogNegativeCacheForAgentDevice } from '@/lib/routedCatalogAvailability';
 import { createLogger } from '@/lib/logger';
+import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { getProviderShareFavoriteRegions, reconcileProviderShareFavorites } from '@/state/providerShareFavorites';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
@@ -68,6 +69,9 @@ const labelChangedAt = new WeakMap<ProviderShareReceived, number>();
 const retiredReceivedOwnerKeys = new Set<string>();
 let receivedStarted = false;
 let unsubscribeCatalogPush: (() => void) | undefined;
+let unsubscribeWindowShown: (() => void) | undefined;
+const hiddenRefreshShareIds = new Set<string>();
+let hiddenRepeatOwed = false;
 let receivedPushSeq = 0;
 const receivedSubscribers = new Set<() => void>();
 const EMPTY_INVITATIONS: readonly ProviderShareInvitation[] = [];
@@ -320,6 +324,7 @@ function invalidateShareCatalogs(
   const revokedById = new Set(revoked);
   const sequence = options?.receivedChangeSequence;
   const recovered = (deviceId: string) => sequence !== undefined && wasShareCatalogRecovered(deviceId, sequence);
+  const windowShown = isWindowShown();
   for (const shareId of changed) {
     const deviceId = providerShareAgentDeviceId(shareId);
     const after = nextById.get(shareId);
@@ -364,6 +369,10 @@ function invalidateShareCatalogs(
     if (pluginEngineKeyFromProviderId(share.providerId)) {
       if (providerSharePickerState(share) === 'available' && share.hostCapable
         && options?.refreshShareIds?.has(share.shareId) && !changed.includes(share.shareId)) {
+        if (!windowShown && hasRemotePluginEngineInterest(deviceId)) {
+          hiddenRefreshShareIds.add(share.shareId);
+          continue;
+        }
         markRemotePluginEnginesStale(deviceId);
         if (hasRemotePluginEngineInterest(deviceId)) void prefetchRemotePluginEngines(deviceId);
       }
@@ -373,16 +382,33 @@ function invalidateShareCatalogs(
     if (share.status === 'active' && share.hostOnline && share.hostCapable
       && options?.refreshShareIds?.has(share.shareId) && !changed.includes(share.shareId)) {
       if (hasDeviceProvidersInterest(deviceId) || hasDeviceCapabilitiesInterest(deviceId)) {
-        void refreshRemoteCatalogSnapshot(deviceId).catch(() => undefined);
+        if (windowShown) void refreshRemoteCatalogSnapshot(deviceId).catch(() => undefined);
+        else hiddenRefreshShareIds.add(share.shareId);
       } else {
         void refreshRemoteCatalogSnapshot(deviceId, undefined, { retireOnly: true }).catch(() => undefined);
       }
       continue;
     }
     if (share.status === 'active' && isSubscriptionShareCatalogStale(deviceId)) {
-      void refreshRemoteCatalogSnapshot(deviceId).catch(() => undefined);
+      if (windowShown) void refreshRemoteCatalogSnapshot(deviceId).catch(() => undefined);
+      else hiddenRefreshShareIds.add(share.shareId);
     }
   }
+}
+
+function clearHiddenRefreshes(): void {
+  hiddenRefreshShareIds.clear();
+  hiddenRepeatOwed = false;
+}
+
+function runHiddenRefreshes(): void {
+  const refreshShareIds = new Set(hiddenRefreshShareIds);
+  const repeatOwed = hiddenRepeatOwed;
+  clearHiddenRefreshes();
+  const { received } = getReceivedSnapshot();
+  if (received.length === 0) return;
+  if (refreshShareIds.size > 0) invalidateShareCatalogs(received, received, { refreshShareIds });
+  if (repeatOwed) notifyProviderShareReceivedRepeat();
 }
 
 function sameReceivedShares(a: readonly ProviderShareReceived[], b: readonly ProviderShareReceived[]): boolean {
@@ -446,7 +472,8 @@ function setReceived(
     if (!activeShareIds.has(id)) shareRetentionRegions.delete(id);
   }
   if (unchanged) {
-    notifyProviderShareReceivedRepeat();
+    if (isWindowShown()) notifyProviderShareReceivedRepeat();
+    else hiddenRepeatOwed = true;
     return;
   }
   for (const listener of receivedSubscribers) listener();
@@ -467,6 +494,7 @@ function clearReceivedIfOwnerChanged(ownerId: string | null = getDataOwnerGenera
   expiredReadSnapshot = null;
   expiredReadKey = '';
   clearRegionRetention();
+  clearHiddenRefreshes();
   if (changed) for (const listener of receivedSubscribers) listener();
 }
 
@@ -677,6 +705,9 @@ export function ensureProviderShareReceivedStarted(): void {
   const api = providerShareApi();
   if (!api) return;
   receivedStarted = true;
+  unsubscribeWindowShown = subscribeWindowShown((shown) => {
+    if (shown) runHiddenRefreshes();
+  });
   unsubscribeCatalogPush = window.electronAPI?.deviceLink?.onRemotePush?.(push => {
     if (push.channel !== 'maker:provider:changed' || !push.deviceId.startsWith('share:')) return;
     const matched = getReceivedSnapshot().received.find(share => providerShareAgentDeviceId(share.shareId) === push.deviceId && share.status === 'active');
@@ -1000,6 +1031,9 @@ export async function refreshProviderShareOwnerPending(): Promise<ProviderShareO
 export function resetProviderShareStoreForTests(): void {
   unsubscribeCatalogPush?.();
   unsubscribeCatalogPush = undefined;
+  unsubscribeWindowShown?.();
+  unsubscribeWindowShown = undefined;
+  clearHiddenRefreshes();
   receivedSnapshot = { received: [], loaded: false };
   receivedOwnerId = null;
   retiredReceivedOwnerKeys.clear();

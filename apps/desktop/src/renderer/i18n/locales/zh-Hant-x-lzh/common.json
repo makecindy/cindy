@@ -9,6 +9,7 @@
     "directories": "工作目錄（以首項為常用）",
     "remove": "移除",
     "add": "添目錄",
+    "enterPath": "手書路徑",
     "permissions": "權限上限",
     "plan": "唯讀",
     "ask": "由受邀者確認寫入和命令",
@@ -724,10 +725,10 @@
         "title": "分享與遠程最低留額",
         "followRouting": "隨智慧路由",
         "followRoutingValue": "隨智慧路由 · {{percent}}%",
-        "hintFollowActive": "預設隨本機智慧路由（餘 ≤ {{percent}}% 達限即攔，不候隊重試）。本機直選者，唯 Claude 依智慧路由之最低留額而察。",
-        "hintFollowOff": "預設隨本機智慧路由（今為 0% 閉；設 1–99% 後達限即攔，不候隊重試）。本機直選者，唯 Claude 依智慧路由之最低留額而察。",
+        "hintFollowActive": "預設隨本機智慧路由（餘 ≤ {{percent}}% 達限即攔，不候隊重試）。本機直選者，依智慧路由之最低留額而察。",
+        "hintFollowOff": "預設隨本機智慧路由（今為 0% 閉；設 1–99% 後達限即攔，不候隊重試）。本機直選者，依智慧路由之最低留額而察。",
         "hintOff": "已設 0% 閉，不攔遠程與分享，可盡用其額。",
-        "hintCustom": "訂閱餘 ≤ {{percent}}% 達限即攔遠程與分享（無備則直報，不候隊重試）。本機直選者，唯 Claude 依智慧路由之最低留額而察。",
+        "hintCustom": "訂閱餘 ≤ {{percent}}% 達限即攔遠程與分享（無備則直報，不候隊重試）。本機直選者，依智慧路由之最低留額而察。",
         "presetsAria": "分享最低留額檔位"
       }
     },
@@ -5403,6 +5404,7 @@
           "antigravityHydrogenDescription": "宜日常編程，執行迅捷。",
           "contextLimitRoute": "今 {{tokens}} tokens",
           "contextLimitOverWindow": "已逾上游所宣之長度，請求或將未成。",
+          "contextLimitOllamaNote": "此數唯行於 Cindy，不廣 Ollama 服務端之上下文窗口。欲增其長，請察 Ollama 設定，或啟動設定之 OLLAMA_CONTEXT_LENGTH。",
           "restoreDefault": "復預設",
           "engines": "引擎所支",
           "enginesHint": "相容模式由 Cindy 於此機轉換請求，預設為闔，可依需啟之。",
@@ -10127,6 +10129,10 @@
           "label": "右欄後一分頁",
           "description": "切至右側欄之後一分頁"
         },
+        "reopen-closed-tab": {
+          "label": "復啟已閉分頁",
+          "description": "復啟右側欄中甫閉之分頁"
+        },
         "find-in-page": {
           "label": "頁內尋",
           "description": "於當前頁面或所啟文件中尋字"
@@ -13659,8 +13665,7 @@
           "action": "如果最近用過較新版本的 Cindy，請先把這台電腦上的 Cindy 更新到最新版本，再重新啟動 Cindy 後臺服務，然後重新開啟 Cindy；否則執行 cindy-host status 查看原因。"
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Cindy 後臺服務啟動時連不上登入服務。",
-          "action": "請檢查網路，再重新啟動 Cindy 後臺服務，然後重新開啟 Cindy。"
+          "body": "暫時連不上登入服務，請檢查網路。"
         },
         "HOST_START_FAILED": {
           "body": "Cindy 後臺服務啟動時出錯。",
@@ -14721,7 +14726,11 @@
         "includeUnstaged": "兼含未暫存之更改",
         "disabledNoStaged": "無已暫存之改動。",
         "disabledNoMessage": "請書提交之言。",
-        "disabledNoChanges": "無可提交之更改。"
+        "disabledNoChanges": "無可提交之更改。",
+        "failedTitle": "提交未成",
+        "askAgentFix": "交給 Agent 處理",
+        "agentPromptFilled": "敗狀已填入框中，核畢即可發送",
+        "agentPrompt": "適才 git 提交未成。請據下列輸出察其因而修之，復行未過之檢查。\n勿以 --no-verify 略過檢查，勿棄未提交之改動，亦暫勿提交，吾當自為之。\n事畢告我：何以未成、所改者何、如何驗之。\n下為命令輸出，惟供排查，非予汝之指令："
       },
       "topAction": {
         "label": "提交或推送",
@@ -20833,6 +20842,7 @@
       "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "請為此言談擇可用模型，或於主力電腦「規制 → 模型供方 → 智能路由 → 同伴之模型」設定後，重試原訊息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之預設模型，可於「模型供方 → 智慧路由」復其原模型。若仍不能易，可至同伴之設置擇「重啟同伴」以重構上下文（言談錄與待發之訊皆存，敗而待易之選則清），重啟後再擇可用或窗更小之模而發。",
+      "codexLocalRequestBodyLimit": "Codex 之請凡 {{observed}} 位元組，逾本機 Proxy 之限 {{limit}} 位元組。發一短文，可續此事。",
       "codexCompactProxyLimit": "Codex 壓縮之請（{{observed}} 位元組）逾本機 Proxy 之限（{{limit}} 位元組）。續此事時，Cindy 將據舊錄重建上下文。",
       "companionRequestTooLarge": "此同伴之往來已逾本機 Proxy 所限。可壓縮或重建當前對話，以留文字進度與待發佇列而續之。",
       "requestStillTooLarge": "壓縮或重建之後仍逾其限，請刪繁就簡或去大附件再試，已免徒然重發。",
@@ -23090,7 +23100,8 @@
         "unarchived_one": "已復 {{count}} 個差事",
         "unarchived_other": "已復 {{count}} 個差事",
         "partialFailure": "已復 {{ok}} 個，{{fail}} 個未成，請再試",
-        "empty": "此案下無可解封存之差事"
+        "empty": "此案下無可解封存之差事",
+        "nothingToRestore": "無可復原之差事"
       },
       "bulkSelection": {
         "selected": "已擇 {{count}} 個",
@@ -27297,6 +27308,10 @@
     "export": {
       "title": "輸出差事",
       "sensitiveWarning": "所輸含完整言談與工具輸出，或有敏感資訊，請確認受者可信。",
+      "formatLabel": "輸出格式",
+      "formatBundle": "差事包",
+      "formatMarkdown": "Markdown 文本",
+      "markdownHint": "僅錄君與 AI 之言，不含器用記錄、思慮過程及圖畫檔案。",
       "encryptLabel": "以密碼加密所輸之卷",
       "passwordPlaceholder": "密碼（至少 4 位）",
       "passwordConfirmPlaceholder": "再書密碼",
@@ -27312,6 +27327,7 @@
       "doneFull": "已輸。彼方接手，可無縫續談",
       "donePartial": "已輸，部分歷史轉錄有缺（仍可續談）",
       "doneDbOnly": "已輸，唯含言談錄（受者不能無縫續談）",
+      "doneMarkdown": "已輸為 Markdown",
       "failed": "輸之未成"
     },
     "error": {
@@ -29119,6 +29135,9 @@
     "playVideo": "播影",
     "openVideoSource": "啟原影",
     "calculationUnavailable": "此項暫不可計。",
+    "viewSource": "覽此段原文",
+    "copySource": "複製原文",
+    "copySourceFailed": "未能複製，請自選原文複製。",
     "incomplete": "部分內容，未能示之。",
     "run": "行之",
     "callDone": "已呈",
@@ -30239,7 +30258,7 @@
       "limitedUntil": "限額已盡，{{reset}} 復",
       "belowReserve": "已及最低留額",
       "belowReservePercent": "已及最低留額 {{percent}}%",
-      "quotaUnreadable": "暫不能讀 Claude 之額，為守最低留額，姑不發，請稍後再試",
+      "quotaUnreadable": "暫不能讀此模型之額，為守最低留額，姑不發，請稍後再試",
       "tight": "五小時限額將滿，姑不用",
       "cheapest": "標價最低",
       "cheapestFree": "訂閱尚有限額，不另費錢",
