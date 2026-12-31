@@ -13,11 +13,6 @@ export function startsRemoteProductTurn(event: AgentEvent): boolean {
     || event.type === 'tool_use' || event.type === 'tool_result' || event.type === 'tool_result_full';
 }
 
-export function endsRemoteProductTurn(event: AgentEvent): boolean {
-  if (event.turnScope === 'background') return false;
-  return event.type === 'done' ? !isTurnContinuationBoundaryEvent(event) : isTerminalAgentErrorEvent(event);
-}
-
 interface TerminalOwnershipState {
   generation: number;
   runningGeneration: number;

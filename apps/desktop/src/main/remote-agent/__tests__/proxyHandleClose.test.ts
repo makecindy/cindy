@@ -59,6 +59,7 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
 }
 
 describe('remote agent settled signal', () => {
+  const drain = (f: ReturnType<typeof fixture>) => new Promise<void>((resolve) => f.controller.afterQueuedEvents(resolve));
   const reconnect = (f: ReturnType<typeof fixture>, state: Record<string, unknown>) => f.controller.onReconnected(
     { id: 'sdk-fixture', agentKind: 'codex', model: 'fixture', shadowDir: '', methods: [], state }, randomUUID());
 
@@ -69,10 +70,12 @@ describe('remote agent settled signal', () => {
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.isQuiet()).toBe(true);
     expect(f.controller.hasActiveTurn()).toBe(false);
+    await drain(f);
     expect(f.settled).toHaveBeenCalledOnce();
 
     f.deliver({ t: 'state', state: { turnRunning: false, pendingWake: 0, backgroundTasks: [] } });
     f.deliver({ t: 'state', state: { model: 'other' } });
+    await drain(f);
     expect(f.settled).toHaveBeenCalledOnce();
     await f.session.close();
   });
@@ -82,9 +85,11 @@ describe('remote agent settled signal', () => {
     f.deliver({ t: 'state', state: { turnRunning: true, pendingWake: 1, backgroundTasks: [{ taskId: 't' }] } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
     f.deliver({ t: 'state', state: { pendingWake: 0 } });
+    await drain(f);
     expect(f.settled).not.toHaveBeenCalled();
     expect(f.session.listBackgroundTasks()).toHaveLength(1);
     f.deliver({ t: 'state', state: { backgroundTasks: [] } });
+    await drain(f);
     expect(f.settled).toHaveBeenCalledOnce();
     await f.session.close();
   });
@@ -98,6 +103,7 @@ describe('remote agent settled signal', () => {
     if (source === 'agent output') f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.hasActiveTurn()).toBe(true);
+    await drain(f);
     expect(f.settled).not.toHaveBeenCalled();
     f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
     await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
@@ -111,6 +117,7 @@ describe('remote agent settled signal', () => {
     await lost.session.send({ type: 'user', content: 'work' });
     lost.deliver({ t: 'state', state: { turnRunning: true } });
     reconnect(lost, { turnRunning: false });
+    await drain(lost);
     expect(lost.settled).toHaveBeenCalledOnce();
     await lost.session.close();
 
@@ -120,6 +127,7 @@ describe('remote agent settled signal', () => {
     reconnect(f, { turnRunning: true });
     f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
+    await drain(f);
     expect(f.settled).not.toHaveBeenCalled();
     f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
     await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
@@ -147,6 +155,7 @@ describe('remote agent settled signal', () => {
     f.deliver({ t: 'state', state: { turnRunning: true } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.hasActiveTurn()).toBe(true);
+    await drain(f);
     expect(f.settled).not.toHaveBeenCalled();
     f.deliver({ t: 'closed', reason: 'ended' });
     await f.finish();
@@ -160,6 +169,7 @@ describe('remote agent settled signal', () => {
     f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.hasActiveTurn()).toBe(true);
+    await drain(f);
     expect(f.settled).not.toHaveBeenCalled();
     f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
     expect(f.controller.hasActiveTurn()).toBe(false);
@@ -170,7 +180,6 @@ describe('remote agent settled signal', () => {
   const done = { t: 'event', event: { type: 'done', source: 'codex', data: {} } };
   const text = { t: 'event', event: { type: 'text', source: 'codex', data: { text: 'x' } } };
   const turn = (turnRunning: boolean, more = {}) => ({ t: 'state', state: { turnRunning, ...more } });
-  const drain = (f: ReturnType<typeof fixture>) => new Promise<void>((resolve) => f.controller.afterQueuedEvents(resolve));
   const rejectNextSend = (f: ReturnType<typeof fixture>, before: () => void) =>
     f.invoke.mockImplementationOnce(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
       options?.beforeDispatch?.();
@@ -194,6 +203,7 @@ describe('remote agent settled signal', () => {
     f.deliver(turn(true));
     f.deliver(turn(false));
     expect(f.controller.hasActiveTurn()).toBe(false);
+    await drain(f);
     expect(f.settled).toHaveBeenCalledTimes(2);
     await f.session.close();
   });
@@ -279,6 +289,7 @@ describe('remote agent settled signal', () => {
     await expect(f.controller.handle.send({ type: 'user', content: 'work' })).rejects.toThrow('busy');
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.hasActiveTurn()).toBe(active);
+    await drain(f);
     expect(f.settled).toHaveBeenCalledTimes(settled);
     await f.session.close();
   });
@@ -303,6 +314,7 @@ describe('remote agent settled signal', () => {
     const f = fixture();
     f.deliver({ t: 'state', state: { turnRunning: true, pendingWake: 1, backgroundTasks: [{ taskId: 'old' }], effort: 'high' } });
     reconnect(f, {});
+    await drain(f);
     expect(f.settled).toHaveBeenCalledOnce();
     expect(f.controller.isQuiet()).toBe(true);
     expect(f.session.listBackgroundTasks()).toEqual([]);
@@ -314,6 +326,7 @@ describe('remote agent settled signal', () => {
     const f = fixture();
     f.deliver({ t: 'state', state: { backgroundTasks: [{ taskId: 'old' }] } });
     reconnect(f, { turnRunning: false, backgroundTasks: [{ taskId: 'new' }] });
+    await drain(f);
     expect(f.settled).not.toHaveBeenCalled();
     expect(f.session.listBackgroundTasks().map((task) => task.taskId)).toEqual(['new']);
     await f.session.close();
@@ -338,6 +351,7 @@ describe('remote agent settled signal', () => {
     await f.session.send({ type: 'user', content: 'work' });
     f.deliver({ t: 'state', state: { turnRunning: true } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
+    await drain(f);
     expect(f.settled).not.toHaveBeenCalled();
     const seenWhenSettled: string[][] = [];
     f.settled.mockImplementation(() => seenWhenSettled.push(f.seen.map((event) => event.type)));

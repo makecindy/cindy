@@ -1836,9 +1836,7 @@ export interface AgentSessionHandle {
   ): Promise<undefined | RewindCommitResult>;
 
   isTurnRunning?(): boolean;
-
   hasUnfinishedTurn?(): boolean;
-
   dismissUnfinishedTurn?(): void;
   hasProjectResourceDrift?(): boolean;
   isPreparingUserTurn?(): boolean;

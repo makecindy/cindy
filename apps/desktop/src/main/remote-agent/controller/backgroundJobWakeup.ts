@@ -333,7 +333,6 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   private readonly abandoned = new Map<string, Set<string>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly delivering = new Map<string, string>();
-  private readonly signalledWhileDelivering = new Set<string>();
 
   constructor(private readonly opts: BackgroundWakeDeferralOptions) {
     this.settleMs = Math.max(0, Math.floor(opts.settleMs ?? DEFAULT_BACKGROUND_WAKE_SETTLE_MS));
@@ -368,7 +367,6 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   }
 
   onSessionMaybeIdle(sessionId: string): void {
-    if (this.delivering.has(sessionId)) this.signalledWhileDelivering.add(sessionId);
     if (!this.held.has(sessionId) || this.timers.has(sessionId)) return;
     const timer = setTimeout(() => {
       this.timers.delete(sessionId);
@@ -530,11 +528,9 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
       if (result.ok) this.noteQueued(input);
       return result;
     } catch (error) {
-      if (notReady) {
-        const held = this.hold(wake);
-        if (this.signalledWhileDelivering.has(sessionId)) this.onSessionMaybeIdle(sessionId);
-        return held;
-      }
+      const held = notReady && this.hold(wake);
+      if (held && this.opts.port.canStartNow(sessionId)) this.onSessionMaybeIdle(sessionId);
+      if (held) return held;
       if (superseded) throw error;
       this.opts.log?.debug?.('remote-exec background wake delivery failed', {
         sessionId,
@@ -544,7 +540,6 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
       return { ok: false };
     } finally {
       this.delivering.delete(sessionId);
-      this.signalledWhileDelivering.delete(sessionId);
     }
   }
 }

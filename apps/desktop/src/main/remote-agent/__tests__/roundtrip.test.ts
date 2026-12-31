@@ -7429,13 +7429,18 @@ describe('shared startup lease budget', () => {
   it('tells the waiting background wakes when the other computer turns idle through state alone', async () => {
     const f = fixture(); f.state.ready = true;
     const handle = await f.open('historical');
+    const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
+      handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    session.onEvent(() => undefined);
     try {
       const run = [...f.runs.values()].at(-1)!;
       f.emit(run, { t: 'state', state: { turnRunning: true } });
+      await flush();
       expect(f.maybeIdle).not.toHaveBeenCalled();
       f.emit(run, { t: 'state', state: { turnRunning: false } });
+      await flush();
       expect(f.maybeIdle).toHaveBeenCalledExactlyOnceWith('historical');
-    } finally { await handle.close(); }
+    } finally { await session.close(); }
   });
 
   it.each([
@@ -7447,6 +7452,7 @@ describe('shared startup lease budget', () => {
     const handle = await f.open('historical');
     const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
       handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    session.onEvent(() => undefined);
     try {
       if (turn) await session.send('first');
       const run = [...f.runs.values()].at(-1)!;

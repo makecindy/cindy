@@ -404,7 +404,7 @@ describe('BackgroundWakeDeferral', () => {
       deferral.onSessionMaybeIdle('sess-wake');
       await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKE_SETTLE_MS);
     };
-    return { state, sent, logged, notifier, exit, signal };
+    return { state, sent, logged, deferral, notifier, exit, signal };
   }
 
   it('holds the wake while the turn runs and delivers it once when the session can start a new turn', async () => {
@@ -524,6 +524,16 @@ describe('BackgroundWakeDeferral', () => {
     await t.signal();
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]).toContain('bash_deploy');
+  });
+
+  it('does not spend another attempt because of an idle signal that arrives while delivery is being rejected', async () => {
+    const t = setup({ rejectSends: 1, beforeReject: () => t.deferral.onSessionMaybeIdle('sess-wake') });
+    t.state.ready = true;
+    await t.exit('bash_a');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(t.sent).toEqual([]);
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
   });
 
   it('re-holds a wake whose immediate delivery is rejected', async () => {
