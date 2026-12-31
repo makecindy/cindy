@@ -10,6 +10,7 @@ import {
   type ComposerDraftRecord,
 } from '@cindy/device-link';
 import {
+  clearDraft,
   getDraft,
   markRemoteDraftDeviceReconnected,
   observeRemoteDraftDevicePresence,
@@ -64,6 +65,7 @@ describe.each([
   let revision = 0;
   let stored: ComposerDraftAttachment[] = [];
   let adds: AddMutation[] = [];
+  let clears: ComposerDraftMutation[] = [];
   let heldIds = new Set<string>();
   let heldReplies = new Map<string, () => void>();
 
@@ -153,6 +155,7 @@ describe.each([
     revision = 0;
     stored = [];
     adds = [];
+    clears = [];
     heldIds = new Set();
     heldReplies = new Map();
     vi.stubGlobal('electronAPI', {
@@ -170,6 +173,7 @@ describe.each([
         invoke: vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
           if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey: args[0], draft: record(), revision };
           const mutation = args[0] as ComposerDraftMutation;
+          if (mutation.op === 'clear') clears.push(structuredClone(mutation));
           if (mutation.op !== 'addAttachment') return { applied: true, draft: record(), revision };
           adds.push(structuredClone(mutation));
           if (failAdds) {
@@ -688,6 +692,25 @@ describe.each([
     expect(localStrokes('a')).toEqual(FIRST);
     expect(storedStrokes('a')).toEqual(FIRST);
     expect(uploads('a')).toEqual([undefined, ...Array(attempts).fill(FIRST), SECOND]);
+  });
+
+  it('stamps uploads made in the same millisecond as a clear no later than the clear', async () => {
+    storesAnnotations = true;
+    await save(image('a'));
+    const frozen = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(frozen);
+    try {
+      await annotate('a', FIRST);
+      await annotate('a', SECOND);
+      clearDraft(DRAFT_KEY);
+      await settle();
+    } finally {
+      clock.mockRestore();
+    }
+
+    expect(uploads('a')).toEqual([undefined, FIRST, SECOND]);
+    expect(adds.slice(1).map((add) => add.updatedAt)).toEqual([frozen, frozen]);
+    expect(clears.map((clear) => clear.updatedAt)).toEqual([frozen]);
   });
 
   it('follows another device that drew in the same millisecond as a timed out upload', async () => {
