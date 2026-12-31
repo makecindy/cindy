@@ -743,6 +743,7 @@ describe('terminate ownership validation', () => {
 
   it.each([
     ['控制面服务', 'control-plane-service' as const],
+    ['本机执行进程', 'task-executor' as const],
     ['角色未知', null],
   ])('Codex %s 即使归属校验通过也不可终止', async (_description, role) => {
     const rows = [osRow({ pid: 970, ppid: SELF_PID, cmdLineLower: 'codex-marker service' })];
@@ -754,7 +755,7 @@ describe('terminate ownership validation', () => {
       }),
       classify: () => 'codex',
       resolveAgentProcessRegistration: () =>
-        role ? { kind: 'codex', role, sessionId: null, instanceId: 'start:970' } : null,
+        role ? { kind: 'codex', role, sessionId: role === 'task-executor' ? 'build' : null, instanceId: 'start:970' } : null,
       killProcessTree: kill,
     });
     expect(() =>

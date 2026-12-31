@@ -1576,6 +1576,14 @@ describe('wrapTeamDeps', () => {
     expect(workers.runtime.isRemote('proxy-1')).toBe(false);
   });
 
+  it('hands the caller check to the store when it archives a remote worker', async () => {
+    const { workers } = await trackedWorker();
+    store.getRemoteWorkerByProxySession.mockResolvedValueOnce(restoredRow as never);
+    const assertCurrent = vi.fn();
+    await workers.wrapTeamDeps(baseDeps()).archiveWorkerSession('proxy-1', async () => {}, assertCurrent);
+    expect(store.archiveSingleWorkerSession).toHaveBeenCalledWith('proxy-1', expect.any(Function), assertCurrent);
+  });
+
   it.each([
     fail('CHANNEL_NOT_ALLOWED', 'old host'),
     fail('DEVICE_OFFLINE', 'offline'),

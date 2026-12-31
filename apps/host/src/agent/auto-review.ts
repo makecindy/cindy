@@ -7,9 +7,13 @@ import type { AutoReviewDelegate, Maker } from '@cindy/maker-core';
 import { createOneShotCandidates, DEDICATED_AUTO_REVIEW_CANDIDATES } from '../../../desktop/src/main/utility-model/oneShotCandidatesCore.js';
 import { AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS, createAutoReviewModelRouter } from '../../../desktop/src/main/maker-host/autoReviewModelRouterCore.js';
 import { createAutoPermissionReviewer } from '../../../desktop/src/main/maker-host/auto-permission-reviewer.js';
+import { createAutoReviewAskText } from '../../../desktop/src/main/maker-host/autoReviewAskText.js';
+import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { createToolLoopReviewer } from '../../../desktop/src/main/maker-host/tool-loop-reviewer.js';
 import type { createAnthropicResponsesBridgeHost } from '../../../desktop/src/main/maker-host/anthropicResponsesBridgeHostCore.js';
 import { hostOutbound } from '../outbound.mjs';
+import { providerGroupCodexUsageSnapshot, providerGroupMemberUsageState } from '../../../desktop/src/main/provider-group/usage.js';
+import { captureHostCodexUsageLogin, readHostCodexAccountUsage } from './codexAccountUsageCore.js';
 import { readHostBoundSubscriptionBelowReserve } from '../device-link-usage-plugins.js';
 import { createHostAuxiliaryModelChain } from './auxiliary-model-chain.js';
 import type { HostAuxiliaryModels } from './auxiliary-models.js';
@@ -58,6 +62,13 @@ export function createHostAutoReview(options: {
     : hostOutbound.outboundUndiciFetch;
   const oneShot = createOneShotCandidates({
     createUsageRecorder: createAuxiliaryUsageRecorder,
+    async prepareCodexLoginReserve(providerId, model, reservePercent) {
+      const current = captureHostCodexUsageLogin(providerId);
+      const codexUsage = providerGroupCodexUsageSnapshot(await readHostCodexAccountUsage(providerId));
+      const usage = providerGroupMemberUsageState({ codexUsage }, model, Date.now(), 'codex');
+      const limited = usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
+      return () => current() && !limited && (usage.minWindowLeft == null || usage.minWindowLeft > reservePercent);
+    },
     readLegacySubscriptionBelowReserve: (provider, model, reservePercent) =>
       readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent),
     readClaudeApiKey: () => options.gateway?.credential || null,
@@ -91,6 +102,7 @@ export function createHostAutoReview(options: {
     managesRetries: true,
     resolveRequestTimeoutMs: () => AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
     requestText: (request, prompt, { signal }) => requestAutoReviewText(prompt, signal, request.sessionId),
+    hostAskText: createAutoReviewAskText(createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t),
   });
   const toolLoopReviewer = createToolLoopReviewer({
     requestText: (prompt, opts) => oneShot.requestUtilityText(options.getMaker(), prompt, { ...opts, source: 'tool-loop-review' }),

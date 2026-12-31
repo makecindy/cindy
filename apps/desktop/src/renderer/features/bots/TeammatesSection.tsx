@@ -37,6 +37,7 @@ import {
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 import type { SidebarPartnerDescriptor } from './useBotWorkspaceData';
 import { useCompanionNestedTasks } from './useCompanionNestedTasks';
+import { useWaitingSessionIds } from './localSessionWaits';
 import { acknowledgePartnerTaskDone, usePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
 import { resetBotGlanceToOverview, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import {
@@ -103,7 +104,7 @@ import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey'
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { remoteBotKey, isRemoteBotUnread, type RemoteBot } from './remoteBotRoster';
+import { remoteBotKey, remoteBotUnread, withLatestRemoteTopic, type RemoteBot } from './remoteBotRoster';
 import { BotConnectionStatus } from './BotConnectionStatus';
 import { CindyDeviceRow } from './CindyDeviceRow';
 import { cindyDeviceKey, isCindyDeviceBot, legacyCindyDeviceOptions, legacyCindyMemberKeys, taskCreatorFilterKey } from './cindyDeviceRoster';
@@ -171,6 +172,7 @@ import {
   useBotUnreadCounts,
   type BotProfile,
 } from './botStore';
+import { botTopicUnreadCount, withLatestTopicMessage, withTopicUnreadCounts } from './botTopicUnread';
 
 const log = createLogger('TeammatesSection');
 const readTeammatesRailAnchor = () => {
@@ -192,6 +194,9 @@ const AVATAR_SLOT_PX = 44;
 const CHAT_PREVIEW_LIMIT = 5;
 const groupOrganizationKey = (id: string) => JSON.stringify(['chat-group', id]);
 const HIDDEN_ORGANIZATION_TARGET = '[hidden], [inert], [data-sidebar-section-collapsed]';
+const chatActivityAt = (bot: BotProfile | RemoteBot) => 'deviceId' in bot
+  ? withLatestRemoteTopic(bot).activityAt : withLatestTopicMessage(bot).lastMessageAt ?? bot.createdAt;
+const topicUnreadOf = (bot: BotProfile | RemoteBot) => 'deviceId' in bot ? bot.topicUnreadCount ?? 0 : botTopicUnreadCount(bot);
 const TEAMMATE_VIEWS = [
   { mode: 'icons', label: 'bots.list.viewIcons', Icon: CircleUserRound },
   { mode: 'list', label: 'ccAgent.sidebar.viewStyleListWide', Icon: LayoutList },
@@ -462,7 +467,8 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const { groups } = useBotGroupList();
   useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
-  const unreadByBotId = useBotUnreadCounts();
+  const mainUnreadByBotId = useBotUnreadCounts();
+  const unreadByBotId = useMemo(() => withTopicUnreadCounts(allBots, mainUnreadByBotId), [allBots, mainUnreadByBotId]);
   const rosterBots = bots.filter((bot) => bot.status !== 'archived');
   const archivedBots = bots.filter((bot) => bot.status === 'archived');
   const [showHidden, setShowHidden] = useState(false);
@@ -617,6 +623,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
 
   const teammateActivitySessionIds = useMemo(() => localBotActivitySessionIds(allBots), [allBots]);
   const islandActivity = useAgentIslandActivitiesFor(teammateActivitySessionIds);
+  const waitingSessionIds = useWaitingSessionIds(teammateActivitySessionIds);
   const voiceActiveIds = useCompanionVoiceActiveIds();
   const typingActiveIds = useCompanionTypingActiveIds();
   const botRunningActivity = (bot: BotProfile) => {
@@ -662,8 +669,8 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const cindyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemoteBots, isRetainedCloudBuddy,
     devices ?? [], unreadByBotId, t('bots.devicePicker.local')).filter(option => !aggregateMembers || aggregateMembers.includes(option.key));
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
-    ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
-    : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0);
+    ? remoteTeammateStatus(bot, remoteBotUnread(bot).unread, isCloudCompanionRemote(cloud, bot))
+    : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0, waitingSessionIds);
   const avatarActivityForBot = (bot: BotProfile | (typeof remoteBots)[number]): CompanionAvatarActivity | null =>
     'deviceId' in bot ? null : localCompanionAvatarProps(bot, islandActivity);
   const avatarPropsForBot = (bot: BotProfile | (typeof remoteBots)[number], cat: TeammateCatProps = {}) => ({
@@ -754,12 +761,12 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const cindyPinnedAt = Math.max(0, ...cindyOptions.map(({ bot }) => 'deviceId' in bot ? 0 : bot.pinnedAt ?? 0));
   const visibleChats = [
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
-      legacyPinnedAt: 'deviceId' in bot ? bot.pinnedAt ?? 0 : bot.pinnedAt ?? 0,
-      activityAt: 'activityAt' in bot ? bot.activityAt : bot.lastMessageAt ?? bot.createdAt })),
+      legacyPinnedAt: bot.pinnedAt ?? 0,
+      activityAt: chatActivityAt(bot) })),
     ...visibleGroups.map(group => ({ kind: 'group' as const, group,
       legacyPinnedAt: pinnedGroups[group.id] ?? 0, activityAt: botGroupActivityAt(group) })),
     ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, legacyPinnedAt: Math.max(cindyPinnedAt, ...cindyOptions.map(({ bot }) => 'deviceId' in bot ? bot.pinnedAt ?? 0 : 0)),
-      activityAt: Math.max(...cindyOptions.map(option => 'activityAt' in option.bot ? option.bot.activityAt : option.bot.lastMessageAt ?? option.bot.createdAt)) }] : []),
+      activityAt: Math.max(...cindyOptions.map(option => chatActivityAt(option.bot))) }] : []),
   ];
 
   const organizationKeys = new Map(visibleChats.map(entry => [entry, entry.kind === 'group'
@@ -788,10 +795,14 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     ? entry.group.id === selectedGroupId
     : entry.kind === 'cindy' ? Boolean(routeCindy)
       : entry.bot.id === botId && ('deviceId' in entry.bot ? entry.bot.deviceId === deviceId : !deviceId));
-  const previewChats = unpinnedChats.slice(0, Math.max(0, CHAT_PREVIEW_LIMIT - pinnedChats.length));
-  if (selectedChat && unpinnedChats.includes(selectedChat) && !previewChats.includes(selectedChat)) {
-    previewChats[Math.max(0, previewChats.length - 1)] = selectedChat;
+  const hasTopicUnread = (entry: (typeof visibleChats)[number]) => entry.kind === 'cindy'
+    ? cindyOptions.some(({ bot }) => topicUnreadOf(bot) > 0)
+    : entry.kind === 'bot' && topicUnreadOf(entry.bot) > 0;
+  const topPreviewChats = unpinnedChats.slice(0, Math.max(0, CHAT_PREVIEW_LIMIT - pinnedChats.length));
+  if (selectedChat && unpinnedChats.includes(selectedChat) && !topPreviewChats.includes(selectedChat)) {
+    topPreviewChats[Math.max(0, topPreviewChats.length - 1)] = selectedChat;
   }
+  const previewChats = unpinnedChats.filter(entry => topPreviewChats.includes(entry) || hasTopicUnread(entry));
   const nestedPartners = useMemo<SidebarPartnerDescriptor[]>(() => {
     const list: SidebarPartnerDescriptor[] = [];
     for (const entry of visibleChats) {
@@ -879,7 +890,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const needsAttention = (entry: (typeof visibleChats)[number]) => {
     const unread = entry.kind === 'group' ? isBotGroupUnread(entry.group)
       : entry.kind === 'cindy' ? cindyOptions.some(option => option.unread)
-        : 'deviceId' in entry.bot ? isRemoteBotUnread(entry.bot) : (unreadByBotId[entry.bot.id] ?? 0) > 0;
+        : 'deviceId' in entry.bot ? remoteBotUnread(entry.bot).unread : (unreadByBotId[entry.bot.id] ?? 0) > 0;
     if (entry.kind === 'group') {
       if (entry.group.notificationMode === 'none') return false;
       if (!unread) return false;
@@ -1608,7 +1619,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
           : !deviceId && entry.bot.id === botId;
     const unread = entry.kind === 'group' ? isBotGroupUnread(entry.group)
       : entry.kind === 'cindy' ? cindyOptions.some(option => option.unread)
-        : 'deviceId' in entry.bot ? isRemoteBotUnread(entry.bot) : (unreadByBotId[entry.bot.id] ?? 0) > 0;
+        : 'deviceId' in entry.bot ? remoteBotUnread(entry.bot).unread : (unreadByBotId[entry.bot.id] ?? 0) > 0;
     const notificationMode = entry.kind === 'group' ? (entry.group.notificationMode ?? 'all') : 'all';
     const rawMentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
     const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
@@ -1629,26 +1640,36 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
         { taskDoneAck: taskDoneAckForBot(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) },
       );
 
+    const activeGroupUnread = entry.kind === 'group' && !entry.group.archived && unread;
+    const rawGroupUnreadCount = activeGroupUnread ? Math.max(1, botGroupUnreadCount(entry.group)) : 0;
+
     let status = mergedStatus;
     let mentioned = rawMentioned;
+    let groupUnreadCount = 0;
+    let mutedUnread = false;
     if (entry.kind === 'group') {
+      const urgent = mergedStatus === 'awaiting' || mergedStatus === 'error';
       if (notificationMode === 'none') {
         status = 'idle';
         mentioned = false;
       } else if (notificationMode === 'mentions') {
-        if (unread && rawMentioned) {
-          status = 'unread';
+        if (activeGroupUnread && rawMentioned) {
+          status = urgent ? mergedStatus : 'unread';
           mentioned = true;
+          groupUnreadCount = rawGroupUnreadCount;
         } else {
-          status = 'idle';
+          status = urgent ? mergedStatus : 'idle';
           mentioned = false;
+          mutedUnread = activeGroupUnread;
         }
+      } else {
+        groupUnreadCount = rawGroupUnreadCount;
       }
     }
 
     const ordinaryWatchedGroupUnread = entry.kind === 'group'
       && notificationMode === 'all' && unread && !mentioned && status === 'unread';
-    const ordinaryUnreadCount = ordinaryWatchedGroupUnread ? Math.max(1, botGroupUnreadCount(entry.group)) : 0;
+    const ordinaryUnreadCount = ordinaryWatchedGroupUnread ? groupUnreadCount : 0;
 
     const taskHints: string[] = [];
     const activeTaskCount = nestedSummary?.sidebarTasks.length ?? 0;
@@ -1660,8 +1681,9 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     const label = [
       name,
       ...(taskHints.length > 0 ? taskHints : status === 'idle' ? [] : [t(`bots.avatarStatus.${status}`)]),
+      ...(groupUnreadCount > 0 ? [t('sidebar.teammateUnreadMessageCount', { count: groupUnreadCount })] : []),
       ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : []),
-      ...(ordinaryWatchedGroupUnread ? [`${ordinaryUnreadCount}`] : []),
+      ...(mutedUnread ? [t('bots.groupChat.server.settings.notifications.mentions')] : []),
     ].join(' · ');
     return {
       entry,
@@ -1671,13 +1693,27 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       status,
       catStatus,
       mentioned,
+      groupUnreadCount,
+      mutedUnread,
       ordinaryWatchedGroupUnread,
       ordinaryUnreadCount,
       label,
     };
   }) : [];
 
-  const ordinaryGroupUnreads = stripEntries.filter(item => item.ordinaryWatchedGroupUnread);
+  const { shown, hidden } = (() => {
+    const entries = stripEntries;
+    const overflow = (!collapsed || collapsedAvatars) && entries.length > avatarCapacity;
+    let shown = overflow ? entries.slice(0, Math.max(0, avatarCapacity - 1)) : entries;
+    const selectedEntry = entries.find((item) => item.selected);
+    const lastShown = shown.at(-1);
+    if (overflow && selectedEntry && !shown.includes(selectedEntry) && lastShown && !pinnedRanks.has(organizationKey(lastShown.entry))) {
+      shown = [...shown.slice(0, -1), selectedEntry];
+    }
+    const hidden = entries.filter((item) => !shown.includes(item));
+    return { shown, hidden };
+  })();
+  const ordinaryGroupUnreads = hidden.filter(item => item.ordinaryWatchedGroupUnread);
   const ordinaryGroupUnreadTotal = ordinaryGroupUnreads.reduce((sum, item) => sum + item.ordinaryUnreadCount, 0);
   const ordinaryGroupUnreadLabel = ordinaryGroupUnreadTotal > 0
     ? [
@@ -1714,7 +1750,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       const cindyNestedSummary = nestedTasksByPartner.get('cindy-devices');
       const cindyTimestampNode = (
         <BotRelativeTimestamp
-          timestampAt={local ? local.lastMessageAt : 'activityAt' in bot ? bot.activityAt : 0}
+          timestampAt={local ? withLatestTopicMessage(local).lastMessageAt : 'deviceId' in bot ? withLatestRemoteTopic(bot).activityAt : 0}
           working={Boolean(local && activity)}
         />
       );
@@ -1726,7 +1762,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
             startedAt={otherActivity?.startedAtMs ?? otherGeneration?.startedAt}
             remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
           /></>
-        : botListSubtitleText(bot, t('bots.list.startChat'));
+        : botListSubtitleText('deviceId' in bot ? withLatestRemoteTopic(bot) : withLatestTopicMessage(bot), t('bots.list.startChat'));
       const cindyOwnStatus = cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus;
       const taskStatusOptions = { taskDoneAck: taskDoneAckForBot(bot) };
       const cindyRowStatus = mergeTeammateTaskStatus(cindyOwnStatus, cindyNestedSummary, 'bot', taskStatusOptions);
@@ -1818,6 +1854,8 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     if ('deviceId' in bot) {
       const selected = bot.id === botId && bot.deviceId === deviceId;
       const deviceName = botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, rosterDevices);
+      const { unread: remoteUnread, count: remoteUnreadCount } = remoteBotUnread(bot);
+      const remoteLatest = withLatestRemoteTopic(bot);
       const status = statusForBot(bot);
       const showRunning = status !== 'awaiting' && bot.online
         && Boolean(bot.generation || bot.teammateActivity?.phase === 'running');
@@ -1826,12 +1864,12 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       const remoteRowStatus = mergeTeammateTaskStatus(status, remoteNestedSummary, 'bot', taskStatusOptions);
       const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
       const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
-      const remoteTimestampNode = <BotRelativeTimestamp timestampAt={bot.activityAt} />;
+      const remoteTimestampNode = <BotRelativeTimestamp timestampAt={remoteLatest.activityAt} />;
       const remoteSubtitleText = status === 'awaiting'
         ? t('bots.avatarStatus.awaiting')
         : showRunning
           ? <TeammateRunningPreview><BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} /></TeammateRunningPreview>
-          : botListSubtitleText(bot, t('bots.list.startChat'));
+          : botListSubtitleText(remoteLatest, t('bots.list.startChat'));
       const remoteIdentity = {
         id: bot.id,
         name: bot.name,
@@ -1897,7 +1935,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
                 <span className="flex min-w-0 items-baseline gap-2">
                   {pinnedRanks.has(organizationKey(entry)) && <Pin size={11} aria-label={t('bots.list.pinned')} className="shrink-0 text-[var(--sidebar-list-muted)]" />}
-                  <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
+                  <span className={cn('min-w-0 truncate text-14 leading-5', remoteUnread && 'font-medium')} title={bot.name}>{bot.name}</span>
                   <BotConnectionStatus inline online={bot.online} connectionKnown={bot.connectionKnown} deviceName={deviceName} quiet={isCloudCompanionRemote(cloud, bot)} className={cn('max-w-[45%] shrink-0', remoteMutedClass)} />
                 </span>
                 <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', remoteMutedClass)}>{renderNestedWorkingBadge(remoteKey, remoteTimestampNode)}</span>
@@ -1908,7 +1946,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                   {remoteSubtitleText}
                 </span>
                 <span className={cn('flex min-h-4 items-center justify-end gap-1', remoteHasNested && 'pr-5')}>
-                  <TeammateRowStatus status={remoteRowStatus} inline />
+                  <TeammateRowStatus status={remoteRowStatus} unreadCount={remoteUnreadCount} inline />
                 </span>
               </span>
             </button>
@@ -1927,6 +1965,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     }
     const selected = !deviceId && bot.id === botId;
     const unread = unreadByBotId[bot.id] ?? 0;
+    const latestChat = withLatestTopicMessage(bot);
     const activity = botRunningActivity(bot);
     const typing = Boolean(activity);
     const status = statusForBot(bot);
@@ -1937,9 +1976,9 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
     const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
       ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
-      : botListSubtitleText(bot, t('bots.list.startChat'));
+      : botListSubtitleText(latestChat, t('bots.list.startChat'));
     const timestamp = (
-      <BotRelativeTimestamp timestampAt={bot.lastMessageAt} working={typing} />
+      <BotRelativeTimestamp timestampAt={latestChat.lastMessageAt} working={typing} />
     );
     const mutedClass = localRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
     const localName = botRosterLabel(bot, bots);
@@ -2043,7 +2082,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               {duplicatingBotId === bot.id ? (
                 <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
               ) : null}
-              <TeammateRowStatus status={localRowStatus} inline />
+              <TeammateRowStatus status={localRowStatus} unreadCount={unread} inline />
             </span>
           </span>
         </button>
@@ -2271,25 +2310,19 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       {showIconStrip && iconChats.length > 0 ? (
         <div ref={setAvatarRowElement} className={cn('flex items-center gap-1 py-1 pr-0 pl-[22px]', collapsed && !collapsedAvatars ? 'flex-wrap' : 'flex-nowrap overflow-hidden')}>
           {(() => {
-            const entries = stripEntries;
-            const overflow = (!collapsed || collapsedAvatars) && entries.length > avatarCapacity;
-            let shown = overflow ? entries.slice(0, Math.max(0, avatarCapacity - 1)) : entries;
-            const selectedEntry = entries.find((item) => item.selected);
-            const lastShown = shown.at(-1);
-            if (overflow && selectedEntry && !shown.includes(selectedEntry) && lastShown && !pinnedRanks.has(organizationKey(lastShown.entry))) {
-              shown = [...shown.slice(0, -1), selectedEntry];
-            }
-            const hidden = entries.filter((item) => !shown.includes(item));
-            const hiddenStrong = hidden.filter(item => !item.ordinaryWatchedGroupUnread);
-            const hiddenMentioned = hiddenStrong.some(item => item.mentioned);
-            const hiddenStatus = aggregateTeammateStatus(hiddenStrong.map(item => item.status));
-            const hiddenGroupAttention = hiddenMentioned;
-
-            const moreLabel = [`${t('bots.list.sectionExpand')} · +${hidden.length}`,
-              ...(hiddenMentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
+            const hiddenMentioned = hidden.some(item => item.mentioned);
+            const hiddenGroupUnreadTotal = hidden.reduce((sum, item) => sum + item.groupUnreadCount, 0);
+            const hiddenDirectUnread = hidden.some(item => item.entry.kind !== 'group' && item.status === 'unread');
+            const hiddenStatus = aggregateTeammateStatus(hidden.map(item => item.status));
+            const hiddenGroupAttention = hiddenMentioned || (hiddenStatus === 'unread' && hiddenGroupUnreadTotal > 0 && !hiddenDirectUnread);
+            const moreLabel = [
+              t('bots.list.sectionExpand') + ' · +' + hidden.length,
+              ...(hiddenGroupUnreadTotal > 0 ? [t('sidebar.teammateUnreadMessageCount', { count: hiddenGroupUnreadTotal })] : []),
+              ...(hiddenMentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : []),
+            ].join(' · ');
             return (
               <>
-                {shown.map(({ entry, key, selected, status, catStatus, mentioned, label }) => (
+                {shown.map(({ entry, key, selected, status, catStatus, mentioned, groupUnreadCount, mutedUnread, label }) => (
                   <Tip key={key} text={label} side="bottom">
                     <button
                       type="button"
@@ -2378,7 +2411,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                             />
                           );
                         })()}
-                        <TeammateStatusDot status={status} mentioned={mentioned} group={entry.kind === 'group'} />
+                        <TeammateStatusDot status={status} mentioned={mentioned} group={entry.kind === 'group'} unreadCount={groupUnreadCount || undefined} mutedUnread={mutedUnread} />
                       </span>
                     </button>
                   </Tip>

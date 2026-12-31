@@ -8,12 +8,19 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-import { RemoteWatchRegistry } from '../remote-watch';
+import { getRemoteWatchRegistry, RemoteWatchRegistry } from '../remote-watch';
 
-function makeWindow(id = 1): BrowserWindow {
+function makeWindow(id = 1, opts?: { destroyed?: boolean; withWebContents?: boolean }): BrowserWindow {
+  let destroyed = opts?.destroyed ?? false;
+  const webContents = opts?.withWebContents
+    ? Object.assign(new EventEmitter(), {
+        isDestroyed: () => destroyed,
+      })
+    : undefined;
   return Object.assign(new EventEmitter(), {
     id,
-    isDestroyed: () => false,
+    isDestroyed: () => destroyed,
+    ...(webContents ? { webContents } : {}),
   }) as unknown as BrowserWindow;
 }
 
@@ -29,6 +36,7 @@ function deferred<T = void>() {
 
 function setup() {
   const events = new EventEmitter();
+  const reconnects = new EventEmitter();
   const request = vi.fn(async (): Promise<unknown> => undefined);
   const eventOffs: Array<ReturnType<typeof vi.fn>> = [];
   const reconnectOffs: Array<ReturnType<typeof vi.fn>> = [];
@@ -44,13 +52,16 @@ function setup() {
         return off;
       },
     ),
-    onHostConnected: vi.fn(() => {
-      const off = vi.fn();
+    onHostConnected: vi.fn((host: string, cb: () => void) => {
+      reconnects.on(host, cb);
+      const off = vi.fn(() => {
+        reconnects.off(host, cb);
+      });
       reconnectOffs.push(off);
       return off;
     }),
   } as unknown as RemoteFileBrowserManager;
-  return { registry: new RemoteWatchRegistry(mgr), request, eventOffs, reconnectOffs, events };
+  return { registry: new RemoteWatchRegistry(mgr), mgr, request, eventOffs, reconnectOffs, events, reconnects };
 }
 
 describe('RemoteWatchRegistry 失败清理', () => {
@@ -159,5 +170,141 @@ describe('RemoteWatchRegistry 失败清理', () => {
       workdir,
       consumerId: 'desktop-tree',
     });
+  });
+
+  it('stop 发生在 watchStart 在途期间: 迟到成功后补发 watchStop 且不访问已销毁窗口 id', async () => {
+    const { registry, request } = setup();
+    const win = makeWindow(1);
+    const inFlight = deferred();
+    request.mockImplementationOnce(() => inFlight.promise);
+
+    const startPromise = registry.start(win, 'host-1', '/repo', {}, vi.fn());
+    await registry.stop(win.id, 'host-1', '/repo');
+    vi.spyOn(win, 'isDestroyed').mockReturnValue(true);
+    Object.defineProperty(win, 'id', {
+      get: () => {
+        throw new Error('Object has been destroyed');
+      },
+    });
+    request.mockClear();
+
+    inFlight.resolve();
+    await startPromise;
+
+    expect(request).toHaveBeenCalledWith('host-1', 'watchStop', {
+      workdir: '/repo',
+      consumerId: 'desktop-tree',
+    });
+  });
+
+  it('重连回放 watchStart 在途期间调用 stop: 迟到成功后补发 watchStop; 仍有同目录监听时不误停', async () => {
+    const { registry, request, reconnects } = setup();
+    const w1 = makeWindow(1);
+    await registry.start(w1, 'host-1', '/repo', {}, vi.fn());
+
+    const replay1 = deferred();
+    request.mockImplementationOnce(() => replay1.promise);
+    reconnects.emit('host-1');
+    await registry.stop(w1.id, 'host-1', '/repo');
+    request.mockClear();
+
+    replay1.resolve();
+    await vi.waitFor(() => {
+      expect(request).toHaveBeenCalledWith('host-1', 'watchStop', {
+        workdir: '/repo',
+        consumerId: 'desktop-tree',
+      });
+    });
+
+    const w2 = makeWindow(2);
+    const w3 = makeWindow(3);
+    await registry.start(w2, 'host-1', '/repo', {}, vi.fn());
+    await registry.start(w3, 'host-1', '/repo', {}, vi.fn());
+    request.mockClear();
+
+    const replay2 = deferred();
+    request.mockImplementationOnce(() => replay2.promise);
+    reconnects.emit('host-1');
+    await registry.stop(w2.id, 'host-1', '/repo');
+    request.mockClear();
+
+    replay2.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(request).not.toHaveBeenCalledWith('host-1', 'watchStop', expect.anything());
+  });
+
+  it('已销毁窗口调用 start 直接跳过, 不注册监听也不发起 watchStart', async () => {
+    const { registry, request, eventOffs, reconnectOffs } = setup();
+    const win = makeWindow(1, { destroyed: true, withWebContents: true });
+
+    await registry.start(win, 'host-1', '/repo', {}, vi.fn());
+
+    expect(request).not.toHaveBeenCalled();
+    expect(eventOffs).toHaveLength(0);
+    expect(reconnectOffs).toHaveLength(0);
+    expect(win.listenerCount('closed')).toBe(0);
+  });
+
+  it('长生命周期窗口渲染进程崩溃或主框架跨文档导航提交时自动清理远端监听, 未提交/同文档/子框架导航不误停', async () => {
+    const { registry, request, events } = setup();
+    const win = makeWindow(1, { withWebContents: true });
+    const wc = win.webContents as unknown as EventEmitter;
+    const onEvent = vi.fn();
+
+    await registry.start(win, 'host-1', '/repo', {}, onEvent);
+    request.mockClear();
+
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    wc.emit('did-navigate-in-page', {}, 'https://app.local/#section', true);
+    wc.emit('did-frame-navigate', {}, 'https://sub.local/', 200, 'OK', false);
+    expect(request).not.toHaveBeenCalled();
+
+    const keepEvent = { workdir: '/repo', type: 'add', relPath: 'keep.txt' };
+    events.emit('host-1', { event: 'fileTree', data: keepEvent });
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith(keepEvent);
+
+    wc.emit('did-navigate', {}, 'https://app.local/');
+    await vi.waitFor(() => {
+      expect(request).toHaveBeenCalledWith('host-1', 'watchStop', {
+        workdir: '/repo',
+        consumerId: 'desktop-tree',
+      });
+    });
+    expect(win.listenerCount('closed')).toBe(0);
+    expect(wc.listenerCount('did-navigate')).toBe(0);
+    expect(wc.listenerCount('render-process-gone')).toBe(0);
+
+    events.emit('host-1', {
+      event: 'fileTree',
+      data: { workdir: '/repo', type: 'add', relPath: 'stale.txt' },
+    });
+    expect(onEvent).toHaveBeenCalledTimes(1);
+
+    const onEventReloaded = vi.fn();
+    await registry.start(win, 'host-1', '/repo', {}, onEventReloaded);
+    request.mockClear();
+    wc.emit('render-process-gone');
+    await vi.waitFor(() => {
+      expect(request).toHaveBeenCalledWith('host-1', 'watchStop', {
+        workdir: '/repo',
+        consumerId: 'desktop-tree',
+      });
+    });
+    events.emit('host-1', {
+      event: 'fileTree',
+      data: { workdir: '/repo', type: 'add', relPath: 'after-crash.txt' },
+    });
+    expect(onEventReloaded).not.toHaveBeenCalled();
+  });
+
+  it('getRemoteWatchRegistry 在底层 manager 重建后切换到新实例', () => {
+    const first = setup();
+    const second = setup();
+    const reg1 = getRemoteWatchRegistry(first.mgr);
+    const reg1Again = getRemoteWatchRegistry(first.mgr);
+    const reg2 = getRemoteWatchRegistry(second.mgr);
+    expect(reg1Again).toBe(reg1);
+    expect(reg2).not.toBe(reg1);
   });
 });

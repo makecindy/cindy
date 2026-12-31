@@ -25,7 +25,8 @@ import { cn } from '@/lib/utils';
 import type { AttachedFile, ImageAnnotationStroke } from '@/lib/fileTypes';
 import { shouldOpenTextLightbox } from '@/lib/filePreview';
 import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
-import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
+import { orientedSize, usePreviewDimensions } from '@/components/chat/LargeImageDetail';
+import { composerImagePreviewUrl, isLargeImage, LARGE_IMAGE_THUMB_EDGE } from '../../../shared/composerImagePreview';
 import { isLoadableImageSource } from '../../../shared/imageSourcePolicy';
 
 export function AttachmentRejectionStrip({
@@ -188,7 +189,7 @@ function ThumbnailItem({
   const thumbRef = useRef<HTMLDivElement>(null);
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
 
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<{ id: string; src: string } | null>(null);
   const [textLightboxOpen, setTextLightboxOpen] = useState(false);
   const [thumbNaturalSize, setThumbNaturalSize] = useState<{
     src: string;
@@ -214,7 +215,7 @@ function ThumbnailItem({
     setIsHovered(false);
     if (file.category === 'image') {
       const src = imageSource(file);
-      if (src) setLightboxSrc(src);
+      if (src) setLightbox({ id: file.id, src });
       return;
     }
     if (isDownloadOnly) return;
@@ -229,10 +230,16 @@ function ThumbnailItem({
   const source = imageSource(file);
   const imageUnavailable = isImageThumb && !source;
   const previewDisabled = isDownloadOnly || imageUnavailable;
-  const thumbSrc = source && !needsOriginalSize ? composerImagePreviewUrl(source) : source;
+  const legacy = usePreviewDimensions(needsOriginalSize ? source : undefined);
+  const largeLegacy = legacy && legacy !== 'failed' && isLargeImage(legacy) ? legacy : null;
+  const thumbSrc = legacy === undefined ? undefined :
+    source && (!needsOriginalSize || largeLegacy || legacy === 'failed') ? composerImagePreviewUrl(source, 'thumb') : source;
+  const hoverSrc = source && thumbNaturalSize && thumbNaturalSize.src === thumbSrc &&
+    Math.max(thumbNaturalSize.width, thumbNaturalSize.height) === LARGE_IMAGE_THUMB_EDGE
+    ? composerImagePreviewUrl(source) : thumbSrc;
   const thumbSize =
     thumbNaturalSize && thumbNaturalSize.src === thumbSrc && thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0
-      ? annotationSize ?? thumbNaturalSize
+      ? annotationSize ?? (largeLegacy ? orientedSize(largeLegacy, thumbNaturalSize) : thumbNaturalSize)
       : null;
   const thumbCrop =
     thumbSize && file.annotationStrokes ? cropBox(file.annotationStrokes, thumbSize) : null;
@@ -292,7 +299,7 @@ function ThumbnailItem({
                     });
                   }}
                 />}
-                {(!thumbSrc || thumbNaturalSize?.src !== thumbSrc) && <ImagePlaceholder busy={Boolean(thumbSrc)} />}
+                {(!thumbSrc || thumbNaturalSize?.src !== thumbSrc || thumbNaturalSize.width === 0) && <ImagePlaceholder busy={Boolean(thumbSrc) && thumbNaturalSize?.src !== thumbSrc} />}
                 {file.annotationStrokes?.length && thumbSize ? (
                   <span className="pointer-events-none absolute inset-0" aria-hidden>
                     <AnnotationStrokesSvg
@@ -346,14 +353,14 @@ function ThumbnailItem({
 
         <RemoveAttachment file={file} onRemove={onRemove} />
 
-        {file.category === 'image' && thumbSrc ? (
+        {file.category === 'image' && hoverSrc && !(thumbNaturalSize?.src === thumbSrc && thumbNaturalSize?.width === 0) ? (
           <ImageHoverPreview
             open={isHovered}
             anchorRef={thumbRef}
-            src={thumbSrc}
+            src={hoverSrc}
             alt={file.name}
             annotationStrokes={file.annotationStrokes}
-            annotationImageSize={annotationSize}
+            annotationImageSize={annotationSize ?? (largeLegacy ? thumbSize ?? undefined : undefined)}
           />
         ) : null}
         {isHovered &&
@@ -375,10 +382,15 @@ function ThumbnailItem({
             document.body,
           )}
       </div>
-      {lightboxSrc && (
+      {lightbox && lightbox.id === file.id && (
         <ImageLightbox
-          src={lightboxSrc}
-          onClose={() => setLightboxSrc(null)}
+          src={lightbox.src}
+          composerThumbnailSize={
+            source === lightbox.src && thumbNaturalSize && thumbNaturalSize.src === thumbSrc &&
+            thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0 ? thumbNaturalSize : undefined
+          }
+          openingId={file.id}
+          onClose={() => setLightbox(null)}
           annotationEdit={
             file.category === 'image' && (file.url || file.base64)
               ? {

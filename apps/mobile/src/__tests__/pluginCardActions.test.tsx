@@ -1203,7 +1203,7 @@ describe("native plugin card deliberate actions", () => {
         }),
       );
     await act(async () => renderCard("one", "Initial"));
-    expect(container.textContent).not.toContain("Bcc");
+    expect(container.querySelector('button[aria-label="Bcc: plugins.expandFields (1)"]')?.textContent).toBe("+1");
     await act(async () =>
       [...container.querySelectorAll("button")]
         .find((b) => b.textContent === "plugins.expandFields")!
@@ -1566,7 +1566,7 @@ it('hides empty recipient add controls in sent mail but keeps existing addresses
       state: 'sent', status: 'Sent', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
   } })));
   expect(container.textContent).not.toContain('Cc');
-  await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'plugins.expandFields')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Bcc: plugins.expandFields (1)"]')!.click());
   expect(container.querySelector('textarea[aria-label="Cc"]')).toBeNull();
   const bcc = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Bcc"]')!;
   expect(bcc.value).toBe('hidden@example.test');
@@ -2410,4 +2410,189 @@ it('opens a card game above the message list so the list can recycle its card', 
   await show();
   expect(preview()).toContain('/moon');
   expect(bar()).toBe('Moon');
+});
+
+it('shows an error, disables sending stale body on oversized or NUL HTML edits, and recovers when shortened', async () => {
+  const dispatch = vi.fn(async (_input: { actionId: string; input: { formValues: Record<string, string> } }) => ({ effects: [] }));
+  h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+    if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+    if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-limit-page' } };
+    return { result: { confirms: [] } };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const key = '12345678-1234-1234-1234-123456789138';
+  const html = '<p>First</p><p>Second</p>';
+  const fields = [
+    ...['to', 'cc', 'bcc', 'subject'].map(name => ({ name, label: name, value: '', kind: 'hidden' as const })),
+    { name: 'body', label: 'body', value: 'First\n\nSecond', kind: 'hidden' as const },
+    { name: 'bodyHtml', label: 'HTML', kind: 'mail-html' as const, value: html },
+  ];
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's-limit', callId: 'mail-limit',
+    data: {
+      pluginId: 'mail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+      items: [
+        { id: `mail:delete:${key}`, label: 'Delete draft', disabled: false },
+        { id: `mail:send:${key}`, label: 'Send', disabled: false, submit: true, primary: true },
+      ],
+      mail: { key, accountId: 'a', draftId: 'd', from: 'sender@example.test', fields, state: 'draft', status: 'Draft', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
+    },
+  })));
+  const button = (label: string) => [...container.querySelectorAll('button')].find(b => b.textContent === label)!;
+  const message = (data: unknown) => h.web.onMessage({ nativeEvent: { data: JSON.stringify(data) } });
+
+  await act(async () => {
+    message({ type: 'mail-text-error', documentId: 0, id: '0', error: 'tooLong' });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(button('Send').disabled).toBe(true);
+  expect(button('Delete draft').disabled).toBe(false);
+  await act(async () => { button('Send').click(); });
+  expect(dispatch).not.toHaveBeenCalled();
+
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: 'bad\0char' });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyInvalidCharacter');
+  expect(button('Send').disabled).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
+
+  const halfA = 'a'.repeat(10000);
+  const halfB = 'b'.repeat(7000);
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: halfA });
+  });
+  expect(container.textContent).not.toContain('plugins.mailBodyTooLong');
+  expect(container.textContent).not.toContain('plugins.mailBodyInvalidCharacter');
+  expect(button('Send').disabled).toBe(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+
+  dispatch.mockClear();
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '1', text: halfB });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(button('Send').disabled).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
+
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: 'Short first' });
+  });
+  expect(container.textContent).not.toContain('plugins.mailBodyTooLong');
+  expect(button('Send').disabled).toBe(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][0].input.formValues.body).toBe(`Short first\n\n${halfB}`);
+
+  dispatch.mockClear();
+  await act(async () => { button('Send').click(); });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][0].actionId).toBe(`mail:send:${key}`);
+  expect(dispatch.mock.calls[0][0].input.formValues.body).toBe(`Short first\n\n${halfB}`);
+});
+
+it('blocks mobile send when serialized HTML exceeds 64,000 characters and allows exact boundary', async () => {
+  const dispatch = vi.fn(async (_input: { actionId: string; input: { formValues: Record<string, string> } }) => ({ effects: [] }));
+  h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+    if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+    if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-html-page' } };
+    return { result: { confirms: [] } };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const key = '12345678-1234-1234-1234-123456789139';
+  const styleText = 'p{color:#111}'.repeat(4800);
+  const initialHtml = `<style>${styleText}</style><p>Hi</p>`;
+  const fields = [
+    ...['to', 'cc', 'bcc', 'subject'].map(name => ({ name, label: name, value: '', kind: 'hidden' as const })),
+    { name: 'body', label: 'body', value: 'Hi', kind: 'hidden' as const },
+    { name: 'bodyHtml', label: 'HTML', kind: 'mail-html' as const, value: initialHtml },
+  ];
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's-html-limit', callId: 'mail-html-limit',
+    data: {
+      pluginId: 'mail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+      items: [{ id: `mail:send:${key}`, label: 'Send', disabled: false, submit: true, primary: true }],
+      mail: { key, accountId: 'a', draftId: 'd', from: 'sender@example.test', fields, state: 'draft', status: 'Draft', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
+    },
+  })));
+  const sendButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Send')!;
+  const message = (data: unknown) => h.web.onMessage({ nativeEvent: { data: JSON.stringify(data) } });
+  const overhead = initialHtml.length - 'Hi'.length;
+  const exactHtmlLimitText = 'b'.repeat(64000 - overhead);
+
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: exactHtmlLimitText });
+  });
+  expect(container.textContent).not.toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(false);
+  expect(dispatch.mock.calls.at(-1)![0].input.formValues.bodyHtml.length).toBe(64000);
+
+  dispatch.mockClear();
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: exactHtmlLimitText + 'x' });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(true);
+  await act(async () => { sendButton().click(); });
+  expect(dispatch).not.toHaveBeenCalled();
+
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: exactHtmlLimitText });
+  });
+  expect(container.textContent).not.toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it('allows passive subject autosave without blocking chat delivery while HTML body is invalid, yet still blocks Send', async () => {
+  const dispatch = vi.fn(async (_input: { actionId: string; input: { formChange?: boolean; formValues: Record<string, string> } }) => ({ effects: [] }));
+  h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+    if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+    if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-passive-page' } };
+    return { result: { confirms: [] } };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const key = '12345678-1234-1234-1234-123456789140';
+  const fields = [
+    ...['to', 'cc', 'bcc'].map(name => ({ name, label: name, value: '', kind: 'hidden' as const })),
+    { name: 'subject', label: 'Subject', value: 'Old subject' },
+    { name: 'body', label: 'body', value: 'Original', kind: 'hidden' as const },
+    { name: 'bodyHtml', label: 'HTML', kind: 'mail-html' as const, value: '<p>Original</p>' },
+  ];
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's-passive-guard', callId: 'mail-passive-guard',
+    data: {
+      pluginId: 'mail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+      items: [{ id: `mail:send:${key}`, label: 'Send', disabled: false, submit: true, primary: true }],
+      mail: { key, accountId: 'a', draftId: 'd', from: 'sender@example.test', fields, state: 'draft', status: 'Draft', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
+    },
+  })));
+  const sendButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Send')!;
+  const subjectInput = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Subject"]')!;
+  const message = (data: unknown) => h.web.onMessage({ nativeEvent: { data: JSON.stringify(data) } });
+
+  await act(async () => {
+    message({ type: 'mail-text-error', documentId: 0, id: '0', error: 'tooLong' });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(true);
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(subjectInput, 'Updated subject');
+    subjectInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const barrier = pendingGhostCardFormDelivery(JSON.stringify(['device', 's-passive-guard']));
+  expect(barrier === undefined ? true : await barrier).toBe(true);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][0].actionId).toBe(`mail:change:${key}`);
+  expect(dispatch.mock.calls[0][0].input.formChange).toBe(true);
+  expect(dispatch.mock.calls[0][0].input.formValues.subject).toBe('Updated subject');
+
+  dispatch.mockClear();
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(true);
+  await act(async () => { sendButton().click(); });
+  expect(dispatch).not.toHaveBeenCalled();
 });

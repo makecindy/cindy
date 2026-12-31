@@ -1,3 +1,4 @@
+import type { GenerateRemoteText } from '../../../desktop/src/main/utility-model/remoteTextJobs.js';
 import { isProviderSharePeer } from '@cindy/device-link';
 import type { Maker, StartSessionOptions } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
@@ -38,6 +39,8 @@ export interface HostRemoteModelAccess {
 }
 
 export interface HostBuiltinRemoteHostingPorts {
+  textAdmission?: RemoteAgentHostDeps['textAdmission'];
+  getOneShot?(): { requestExplicitUtilityText: GenerateRemoteText } | undefined;
   getMaker(): Pick<Maker, 'listAvailableAgents' | 'startHostedAgentSession' | 'forkSdkSession'> | null;
   readProviders(): Promise<readonly ProviderView[]>;
   isRemoteProviderInvocationAllowed(providerId: string): boolean;
@@ -81,7 +84,7 @@ export type HostBuiltinRemoteHosting = Required<Pick<RemoteAgentHostDeps,
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
->> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve'>;
+>> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator' | 'textAdmission' | 'textReservePercent'>;
 
 const DEFAULT_PURGE: NonNullable<HostBuiltinRemoteHostingPorts['purge']> = {
   claudeTranscripts: ids => purgeClaudeHostedTranscripts(ids),
@@ -98,11 +101,26 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
   };
   const providerOpenTo = (controller: string, providerId: string): boolean =>
     !isProviderSharePeer(controller) && ports.isRemoteProviderInvocationAllowed(providerId);
+  const hostReserveFor = (providerId: string) => {
+    const inherited = ports.readInheritedReserve(providerId);
+    let hostReserve = inherited;
+    try {
+      const rule = ports.modelAccess()?.read(providerId);
+      if (rule && !rule.shareReservePercentUnreadable) {
+        hostReserve = resolveEffectiveHostShareReserve(rule.shareReservePercent, inherited);
+      }
+    } catch {
+      hostReserve = inherited;
+    }
+    return hostReserve;
+  };
   const modelAllowed = (providerId: string, model: string): boolean => {
     try { return ports.modelAccess()?.allows(providerId, model) === true; }
     catch { return false; }
   };
   return {
+    textAdmission: ports.textAdmission,
+    getTextGenerator: () => ports.textAdmission ? ports.getOneShot?.()?.requestExplicitUtilityText : undefined,
     isAgentAvailable: kind => {
       try { return ports.getMaker()?.listAvailableAgents().includes(kind) === true; }
       catch { return false; }
@@ -140,6 +158,9 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       bindHostedSessionProvider(hostSessionId, providerId, allowsModel),
     ownerModelAllowed: (hostSessionId, providerId, kind, model) => hasHostedSessionModelAccess(hostSessionId)
       && hostedProviderOffersModel(hostSessionId, providerId, kind, model),
+    textReservePercent: providerId => resolveEffectiveHostedReservePercent({
+      hostReserve: hostReserveFor(providerId), guest: false,
+    }),
     providerAccess: {
       async models(kind, providerId, controller) {
         if (!providerOpenTo(controller, providerId)) return [];
@@ -178,16 +199,7 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       await purge.piSubagentRuns(hostSessionIds, ports.piAgentHome());
     },
     async checkHostedReserve({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) {
-      const inherited = ports.readInheritedReserve(providerId);
-      let hostReserve = inherited;
-      try {
-        const rule = ports.modelAccess()?.read(providerId);
-        if (rule && !rule.shareReservePercentUnreadable) {
-          hostReserve = resolveEffectiveHostShareReserve(rule.shareReservePercent, inherited);
-        }
-      } catch {
-        hostReserve = inherited;
-      }
+      const hostReserve = hostReserveFor(providerId);
       const effectiveReserve = resolveEffectiveHostedReservePercent({
         hostReserve,
         controllerReserve: controllerReservePercent,

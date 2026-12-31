@@ -2344,6 +2344,9 @@
       "name": "feedback_duplicate_picture",
       "value": "同じ画像が既に下書きにあります"
     },
+    {"name": "feedback_resume_neutral", "value": "再接続"},
+    {"name": "feedback_resume_succeeded", "value": "再接続しました"},
+    {"name": "feedback_resume_failed", "value": "再接続できませんでした"},
     {
       "name": "feedback_action_unavailable",
       "value": "このコンピューターまたはタスクでは実行できません"
@@ -3291,6 +3294,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "共有を停止"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "別のタスクを開くと、現在の下書きと添付ファイルが破棄されます。続けますか？"
     },
     {
       "name": "guest_leave_confirm",

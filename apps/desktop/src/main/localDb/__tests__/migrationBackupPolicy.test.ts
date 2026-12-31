@@ -291,7 +291,7 @@ describe('isAdditiveOnlyCompanionScript', () => {
 
   it('classifies real desktop drizzle migrations accurately', () => {
     const bySeq = new Map(listMigrations(desktopDrizzle).map((m) => [m.seq, m]));
-    for (const seq of [178, 181, 182, 183]) {
+    for (const seq of [178, 181, 182, 183, 184]) {
       const m = bySeq.get(seq)!;
       expect(
         decideMigrationBackupRequirement({
@@ -301,6 +301,39 @@ describe('isAdditiveOnlyCompanionScript', () => {
         }),
       ).toMatchObject({ requiresBackup: false, reason: 'additive-only' });
     }
+    expect(
+      decideMigrationBackupRequirement({
+        currentVersion: 183,
+        pending: [bySeq.get(184)!, bySeq.get(185)!, bySeq.get(186)!],
+        betaPinRequired: false,
+      }),
+    ).toMatchObject({
+      requiresBackup: true,
+      reason: 'non-additive-script',
+      triggerFileName: '0186_orca_peer_collab_board_sync.ts',
+    });
+    expect(
+      decideMigrationBackupRequirement({
+        currentVersion: 184,
+        pending: [bySeq.get(185)!, bySeq.get(186)!],
+        betaPinRequired: false,
+      }),
+    ).toMatchObject({
+      requiresBackup: true,
+      reason: 'non-additive-script',
+      triggerFileName: '0186_orca_peer_collab_board_sync.ts',
+    });
+    expect(
+      decideMigrationBackupRequirement({
+        currentVersion: 185,
+        pending: [bySeq.get(186)!],
+        betaPinRequired: false,
+      }),
+    ).toMatchObject({
+      requiresBackup: true,
+      reason: 'non-additive-script',
+      triggerFileName: '0186_orca_peer_collab_board_sync.ts',
+    });
     for (const seq of [169, 175, 177, 179, 180]) {
       const m = bySeq.get(seq)!;
       expect(
@@ -628,5 +661,75 @@ describe('runMigrations pre-migration backup skip policy', () => {
     expect(db.prepare('SELECT title FROM sessions WHERE id = ?').pluck().get('s1')).toBe(
       'existing session',
     );
+  });
+
+  it('preserves backup protection for 0186, blocks version advance on ENOSPC/interruption, recovers cleanly with upstream 0185 coexistence, and skips backup on second startup', async () => {
+    db.exec(`
+      UPDATE migration_meta SET value = '183' WHERE key = 'schema_version';
+      CREATE TABLE ghost_cards (id TEXT PRIMARY KEY, session_id TEXT NOT NULL);
+      CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO orca_teams VALUES ('t-183', 's1', 'active', 1, 1);
+    `);
+    fs.copyFileSync(
+      path.join(desktopDrizzle, '0184_orca_peer_collab_hub.sql'),
+      path.join(drizzleDir, '0184_orca_peer_collab_hub.sql'),
+    );
+    fs.copyFileSync(
+      path.join(desktopDrizzle, '0185_ghost_cards_session_index.sql'),
+      path.join(drizzleDir, '0185_ghost_cards_session_index.sql'),
+    );
+    fs.copyFileSync(
+      path.join(desktopDrizzle, 'scripts', '0185_ghost_cards_session_index.ts'),
+      path.join(drizzleDir, 'scripts', '0185_ghost_cards_session_index.ts'),
+    );
+    fs.copyFileSync(
+      path.join(desktopDrizzle, '0186_orca_peer_collab_board_sync.sql'),
+      path.join(drizzleDir, '0186_orca_peer_collab_board_sync.sql'),
+    );
+    fs.copyFileSync(
+      path.join(desktopDrizzle, 'scripts', '0186_orca_peer_collab_board_sync.ts'),
+      path.join(drizzleDir, 'scripts', '0186_orca_peer_collab_board_sync.ts'),
+    );
+
+    const diskFull = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    vi.spyOn(db, 'backup').mockRejectedValueOnce(diskFull);
+    await expect(runMigrations(db, file)).rejects.toMatchObject({ code: 'ENOSPC', cause: diskFull });
+    expect(readSchemaVersion(db)).toBe(183);
+    expect(listIsoBackups(file)).toEqual([]);
+    expect(db.prepare('SELECT title FROM sessions WHERE id = ?').pluck().get('s1')).toBe('existing session');
+
+    vi.restoreAllMocks();
+    const interruptErr = new Error('simulated mid-upgrade shutdown');
+    await expect(
+      runMigrations(db, file, () => {
+        throw interruptErr;
+      }),
+    ).rejects.toThrow('simulated mid-upgrade shutdown');
+    expect(readSchemaVersion(db)).toBe(183);
+    const backupsAfterInterrupt = listIsoBackups(file);
+    expect(backupsAfterInterrupt).toHaveLength(1);
+    const reopenedBackup = new Database(backupsAfterInterrupt[0]!, { readonly: true });
+    try {
+      expect(reopenedBackup.pragma('integrity_check', { simple: true })).toBe('ok');
+      expect(reopenedBackup.prepare('SELECT title FROM sessions WHERE id = ?').pluck().get('s1')).toBe('existing session');
+    } finally {
+      reopenedBackup.close();
+    }
+
+    await runMigrations(db, file);
+    expect(readSchemaVersion(db)).toBe(186);
+    expect(db.prepare('SELECT title FROM sessions WHERE id = ?').pluck().get('s1')).toBe('existing session');
+    expect(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'ghost_cards_session_id_idx'").get(),
+    ).toBeDefined();
+    expect(
+      db.prepare("SELECT 1 FROM pragma_table_info('orca_team_messages') WHERE name = 'change_seq'").get(),
+    ).toBeDefined();
+    const backupsAfterUpgrade = listIsoBackups(file);
+
+    const secondStartupBackupSpy = vi.spyOn(db, 'backup');
+    await runMigrations(db, file);
+    expect(secondStartupBackupSpy).not.toHaveBeenCalled();
+    expect(listIsoBackups(file)).toEqual(backupsAfterUpgrade);
   });
 });

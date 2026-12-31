@@ -30,6 +30,7 @@ import { createHostBuiltinRemoteHosting } from '../agent/remote-agent-builtin-ho
 import type { StandbyGuestsScope } from '../agent/wave4/providerShareStandbyGuestsCore.js';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import {
   DELEGATION_PARITY_ENDPOINT,
   answerPluginMcpHandshake,
@@ -44,6 +45,7 @@ import {
   createDelegationVaultConfig,
   makeDelegationProviderView,
   pollUntil,
+  runCleanupSteps,
   waitUntil,
 } from '../test-support/provider-share-owner-delegation.fixture.js';
 import { createHostPartyUsageGrant, createHostShareAttribution } from './provider-share-attribution.js';
@@ -140,10 +142,12 @@ async function createJointDomainDelegationHarness(t: TestContext) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-joint-d6d8-')));
   const owner = `joint-d6d8-owner-${randomUUID().slice(0, 8)}`;
   configureUserDataDir(dir);
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   commitVolatileAppSession('cloud', owner, true);
   t.after(() => {
     commitVolatileAppSession('signed-out', null, true);
-    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   const state = {
@@ -554,7 +558,7 @@ async function createJointDomainDelegationHarness(t: TestContext) {
   });
 
   t.after(async () => {
-    await domain.close().catch(() => undefined);
+    await domain.close();
   });
 
   const makeRunHost = (runsSubdir: string) => createRemoteAgentHost({
@@ -571,10 +575,11 @@ async function createJointDomainDelegationHarness(t: TestContext) {
   host1 = makeRunHost('remote-agent-1');
   host2 = makeRunHost('remote-agent-2');
   domain.attachRunHost(host1);
-  t.after(async () => {
-    domain.attachRunHost(null);
-    await Promise.all([host1.dispose(), host2.dispose()]);
-  });
+  t.after(() => runCleanupSteps([
+    () => domain.attachRunHost(null),
+    () => host1.dispose(),
+    () => host2.dispose(),
+  ]));
 
   const wireDispatchFor = (deviceId: string, runHost: ReturnType<typeof createRemoteAgentHost>) => {
     const dispatch = createDelegationDispatch({
@@ -589,12 +594,12 @@ async function createJointDomainDelegationHarness(t: TestContext) {
     });
     const ownerClient = relay.spawnClient(deviceId);
     const unbind = dispatch.wireInboundDispatch(ownerClient);
-    t.after(() => {
-      unbind();
-      dispatch.dropAllControllers(ownerClient, 'shutdown', []);
-      dispatch.setRemoteAgentHandler(null);
-      dispatch.setProviderShareAccess(null);
-    });
+    t.after(() => runCleanupSteps([
+      () => unbind(),
+      () => dispatch.dropAllControllers(ownerClient, 'shutdown', []),
+      () => dispatch.setRemoteAgentHandler(null),
+      () => dispatch.setProviderShareAccess(null),
+    ]));
     return { ownerClient };
   };
 
@@ -675,7 +680,8 @@ async function createJointDomainDelegationHarness(t: TestContext) {
   };
 }
 
-test('joint domain + real delegation factory: transient identity dip self-aborts old handle without resurrection, blocks old lease writes, and rebuilds exactly one handle', async t => {
+test('joint domain + real delegation factory: transient identity dip self-aborts old handle without resurrection, blocks old lease writes, and rebuilds exactly one handle', async context => {
+  const t = lifoCleanup(context);
   const h = await createJointDomainDelegationHarness(t);
   const ports = h.domain.inbound.dispatchDelegationPorts;
   assert.equal(h.writerInstances(), 1);
@@ -735,7 +741,8 @@ test('joint domain + real delegation factory: transient identity dip self-aborts
   assert.equal(h.writerInstances(), 1);
 });
 
-test('joint domain + real delegation factory: hold, stop draining, and handover draining never rebuild delegation handle and block old lease writes', async t => {
+test('joint domain + real delegation factory: hold, stop draining, and handover draining never rebuild delegation handle and block old lease writes', async context => {
+  const t = lifoCleanup(context);
   const h = await createJointDomainDelegationHarness(t);
   const ports = h.domain.inbound.dispatchDelegationPorts;
   const d1 = h.domain.currentDelegation()!;
@@ -832,7 +839,8 @@ test('joint domain + real delegation factory: hold, stop draining, and handover 
   assert.equal(h.state.delegationFactoryBuilds, 4);
 });
 
-test('joint domain + real delegation factory: revocation cleanup retry and mid-flight host swaps terminate stale guests without cross-generation leak or affecting normal peers', async t => {
+test('joint domain + real delegation factory: revocation cleanup retry and mid-flight host swaps terminate stale guests without cross-generation leak or affecting normal peers', async context => {
+  const t = lifoCleanup(context);
   const h = await createJointDomainDelegationHarness(t);
   const ports = h.domain.inbound.dispatchDelegationPorts;
   const d1 = h.domain.currentDelegation()!;
@@ -988,7 +996,8 @@ test('joint domain + real delegation factory: revocation cleanup retry and mid-f
   assert.equal(normalRun2.closed, false, 'normal same-account peer on host2 remains unaffected');
 });
 
-test('joint domain + real delegation factory: owner relay reconnect rotates generation without ABA, lease returns strictly once, and concurrent close drains once', async t => {
+test('joint domain + real delegation factory: owner relay reconnect rotates generation without ABA, lease returns strictly once, and concurrent close drains once', async context => {
+  const t = lifoCleanup(context);
   const h = await createJointDomainDelegationHarness(t);
   const ports = h.domain.inbound.dispatchDelegationPorts;
   const session = h.domain.session.live()!;
@@ -1102,7 +1111,8 @@ test('joint domain + real delegation factory: owner relay reconnect rotates gene
   assert.equal(normalRun.closed, false, 'normal same-account peer remains unaffected after share domain close');
 });
 
-test('joint domain + real delegation factory wiring: enter-hold and unhold events each auto-trigger cleanup and sync without manual sync calls', async t => {
+test('joint domain + real delegation factory wiring: enter-hold and unhold events each auto-trigger cleanup and sync without manual sync calls', async context => {
+  const t = lifoCleanup(context);
   const h = await createJointDomainDelegationHarness(t);
   let revalidateCalls = 0;
   h.domain.attachRunHost(createDelegationHostRunProxy(h.host1, () => {

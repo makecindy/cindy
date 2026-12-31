@@ -29,6 +29,13 @@ import { saveAuxiliaryModelSettings } from '../../maker-ipc/auxiliary-model-sett
 vi.mock('../../app-settings/runtime.js', () => ({ registerRuntimeSettingsSection: vi.fn() }));
 vi.mock('../../cindyAiProviderName.js', () => ({ getCindyAiProviderName: () => 'Cindy AI' }));
 vi.mock('../oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
+const remoteText = vi.hoisted(() => ({
+  request: vi.fn<import('../remoteUtilityText.js').RemoteUtilityText['request']>(),
+  current: true,
+}));
+vi.mock('../remoteUtilityText.js', () => ({
+  remoteUtilityText: { request: remoteText.request, captureRoute: () => () => remoteText.current },
+}));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 const writeChain = vi.hoisted(() => vi.fn());
 vi.mock('../auxiliary-model-settings-store.js', () => ({ writeAuxiliaryModelSettingsPatch: writeChain }));
@@ -192,6 +199,7 @@ import { __testing as health, dismissAuxiliaryModelNotice, setAuxiliaryModelHeal
 import { resetUtilityReasoningMemory } from '../utilityReasoningPlan.js';
 import { AUTO_AUXILIARY_MODEL_CHAIN } from '../../../shared/auxiliaryModelChain.js';
 import { setAuxiliaryChainOutcomeListener } from '../auxiliaryChainOutcomeSink.js';
+import { createAuxiliaryModelHealthTracker } from '../auxiliaryModelHealth.js';
 import { trustedHttpError } from '../auxiliaryUpstreamError.js';
 
 const getProfiles = vi.mocked(getUtilityModelChainProfiles);
@@ -270,6 +278,93 @@ describe('utility one-shot candidates', () => {
       },
     ]);
   });
+
+  const url = 'data:image/png;base64,AA==';
+  const parts = [{ type: 'text' as const, text: 'p' }, { type: 'image' as const, url }];
+
+  it('Cindy AI 内置视觉通道按聊天协议发送图文', async () => {
+    readKey.mockReturnValue('test-key');
+    chainState.refs = ['litellm-gpt-5.4-mini'];
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({
+      choices: [{ message: { content: 'answer' } }],
+    }) } as never);
+    expect(await requestUtilityText(makerMock(false), 'p', { parts })).toMatchObject({ ok: true });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.messages[0].content).toEqual([parts[0], { type: 'image_url', image_url: { url } }]);
+  });
+
+  it.each(['codex-gpt-5.4-mini', 'cat:openai-test:codex:small'])(
+    '图文请求跳过 %s 后，紧接着的文字请求仍能使用它', async ref => {
+      const catalog = ref.startsWith('cat:');
+      chainState.refs = [ref];
+      activeCatalog.mockReturnValue({ providers: [{
+        id: catalog ? 'openai-test' : 'openai', name: 'Text', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://model.example', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+        models: { codex: [{ id: catalog ? 'small' : 'gpt-5.4-mini', name: 'Text', mode: 'chat', supportsImageInput: false }] },
+      }] } as never);
+      readCustomKey.mockReturnValue('test-key');
+      const maker = makerMock(true);
+      expect(await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' })).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      if (catalog) fetchMock.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({
+        choices: [{ message: { content: 'answer' } }],
+      }) } as never);
+      expect(await requestUtilityText(maker, 'p', { source: 'plugin-text' })).toMatchObject({ ok: true });
+      expect(catalog ? fetchMock : maker.oneShot).toHaveBeenCalledOnce();
+    });
+
+  it('默认链跳过纯文字模型，Codex 接收图文输入', async () => {
+    chainState.refs.reverse();
+    readKey.mockReturnValue('test-key');
+    activeCatalog.mockReturnValue({ providers: ['openai', 'xd'].map(id => ({
+      id, routing: {}, models: { codex: [{ id: 'gpt-5.4-mini', supportsImageInput: id === 'openai' }] },
+    })) } as never);
+    const maker = makerMock(true);
+    expect(await requestUtilityText(maker, 'p', { parts })).toMatchObject({ ok: true });
+    expect(maker.oneShot).toHaveBeenCalledWith('codex', 'p', expect.objectContaining({ parts }));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('网关模型只登记在 claude-code 路由时按其图片能力 %s 决定是否发送', async supportsImageInput => {
+    readKey.mockReturnValue('test-key');
+    chainState.refs = ['litellm-kimi-k2.6'];
+    activeCatalog.mockReturnValue({ providers: [{
+      id: 'xd', routing: {}, models: { codex: [], 'claude-code': [{ id: 'moonshotai/kimi-k2.6', supportsImageInput }] },
+    }] } as never);
+    if (supportsImageInput) fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({
+      choices: [{ message: { content: 'answer' } }],
+    }) } as never);
+    expect(await requestUtilityText(makerMock(false), 'p', { parts })).toMatchObject({ ok: supportsImageInput });
+    expect(fetchMock).toHaveBeenCalledTimes(supportsImageInput ? 1 : 0);
+  });
+
+  it.each(['openai-chat', 'openai-responses', 'anthropic-messages'] as const)(
+    '图文按 %s 协议编码，固定模型禁用视觉时不转发', async wireProtocol => {
+      const model = { id: 'model', name: 'Model', mode: 'chat', supportsImageInput: false };
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'mixed', name: 'Mixed', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://model.example', authStrategy: 'api-key-header', wireProtocol } },
+        models: { codex: [model] },
+      }] } as never);
+      readCustomKey.mockReturnValue('test-key');
+      const ask = () => requestUtilityText(makerMock(true), 'p', { parts, providerId: 'mixed', agentKind: 'codex', model: 'model' });
+      expect(await ask()).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      model.supportsImageInput = true;
+      fetchMock.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({
+        choices: [{ message: { content: 'answer' } }], content: [{ type: 'text', text: 'answer' }], output_text: 'answer',
+      }) } as never);
+      expect(await ask()).toMatchObject({ ok: true, text: 'answer' });
+      const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+      if (wireProtocol === 'openai-responses') {
+        expect(body.input[0].content).toEqual([{ type: 'input_text', text: 'p' }, { type: 'input_image', image_url: url }]);
+      } else {
+        expect(body.messages[0].content).toEqual([parts[0], wireProtocol === 'anthropic-messages'
+          ? { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } }
+          : { type: 'image_url', image_url: { url } }]);
+      }
+    });
 
   describe('custom Auto-review fallback', () => {
     const prompt = 'Review policy\n<review_input>\nuser request and action\n</review_input>';
@@ -784,6 +879,7 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('isolated');
       expect(fetchMock).toHaveBeenCalledTimes(2);
       fetchMock.mockResolvedValue(response('Title'));
+      writeChain.mockResolvedValueOnce(true);
       expect(await save()).toEqual({ ok: true, tested: chainState.refs });
       expect(fetchMock).toHaveBeenCalledTimes(4);
       expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('recovered');
@@ -1387,14 +1483,77 @@ describe('utility one-shot candidates', () => {
       expect(readCustomKey).not.toHaveBeenCalled();
     });
 
-    it.each(['text', 'review'] as const)('does not reinterpret remote pins for %s', async consumer => {
-      chainState.refs = ['remote-cat:other:cat:review-a:codex:small'];
-      const result = consumer === 'text'
-        ? await requestUtilityText(makerMock(true), prompt)
-        : await createCustomAutoReviewFallback()!(prompt, options);
-      expect(result.ok).toBe(false);
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(readCustomKey).not.toHaveBeenCalled();
+    describe('models on another computer', () => {
+      const REMOTE = 'remote-cat:other:cat:review-a:codex:small';
+      const LOCAL = 'cat:review-b:codex:small';
+
+      beforeEach(() => {
+        remoteText.current = true;
+        remoteText.request.mockReset();
+        chainState.refs = [REMOTE, LOCAL];
+      });
+
+      it('sends the request to that computer and never to the same-named local provider', async () => {
+        remoteText.request.mockImplementation(async (_route, _prompt, opts) => {
+          expect(await opts.beforeDispatch()).toBe(true);
+          return { ok: true, text: ' Remote title ' };
+        });
+        const beforeDispatch = vi.fn(async () => true);
+        const onText = vi.fn();
+        await expect(requestUtilityText(makerMock(true), prompt, { maxTokens: 40, beforeDispatch, onText })).resolves.toMatchObject({
+          ok: true, text: 'Remote title', providerId: 'review-a', model: 'small', auxiliaryRef: REMOTE,
+        });
+        const route = { agentDeviceId: 'other', providerId: 'review-a', agentKind: 'codex', model: 'small' };
+        expect(remoteText.request).toHaveBeenCalledExactlyOnceWith(route, prompt, expect.objectContaining({ maxTokens: 40, disableReasoning: true }));
+        expect(beforeDispatch).toHaveBeenCalledWith(route);
+        expect(onText).toHaveBeenCalledExactlyOnceWith('Remote title');
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(readCustomKey).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['is offline', { ok: false, status: 'skipped', reason: 'agent_unavailable' }, { status: 'skipped', reason: 'agent_unavailable' }],
+        ['no longer offers that engine', { ok: false, status: 'skipped', reason: 'model_unavailable' }, { status: 'skipped', reason: 'model_unavailable' }],
+        ['hits its limit', { ok: false, status: 'failed', reason: 'request_failed', quotaExhausted: true }, { status: 'failed', quotaExhausted: true }],
+        ['returns nothing', { ok: true, text: '  ' }, { status: 'failed', reason: 'empty_response' }],
+      ] as const)('uses the next model when that computer %s', async (_case, reply, attempt) => {
+        remoteText.request.mockResolvedValue(reply);
+        fetchMock.mockResolvedValueOnce(response('Local title'));
+        await expect(requestUtilityText(makerMock(true), prompt)).resolves.toMatchObject({
+          ok: true, text: 'Local title', auxiliaryRef: LOCAL, attempts: [{ ...attempt, auxiliaryRef: REMOTE }],
+        });
+      });
+
+      it('stops waiting at the caller timeout', async () => {
+        vi.useFakeTimers();
+        chainState.refs = [REMOTE];
+        let signal: AbortSignal | undefined;
+        remoteText.request.mockImplementation((_route, _prompt, opts) => {
+          signal = opts.signal;
+          return new Promise(() => {});
+        });
+        const pending = requestUtilityText(makerMock(true), prompt, { timeoutMs: 1_000 });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(pending).resolves.toMatchObject({ ok: false, reason: 'timeout' });
+        expect(signal?.aborted).toBe(true);
+      });
+
+      it('forgets failures recorded against a share that has since changed', async () => {
+        chainState.refs = [REMOTE];
+        remoteText.request.mockResolvedValue({ ok: false, status: 'failed', reason: 'request_failed', quotaExhausted: true });
+        await requestUtilityText(makerMock(true), prompt);
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ auxiliaryRef: REMOTE, status: 'isolated', reason: 'quota' });
+        remoteText.current = false;
+        expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      });
+
+      it('keeps Auto-review on this computer', async () => {
+        fetchMock.mockResolvedValueOnce(response('{"verdict":"allow"}'));
+        await expect(createCustomAutoReviewFallback()!(prompt, options)).resolves.toMatchObject({ ok: true, providerId: 'review-b' });
+        chainState.refs = [REMOTE];
+        expect(createCustomAutoReviewFallback()).toBeUndefined();
+        expect(remoteText.request).not.toHaveBeenCalled();
+      });
     });
 
     describe('budgeted auxiliary retries', () => {
@@ -2097,6 +2256,32 @@ describe('utility one-shot candidates', () => {
       if (refs.length) chainState.refs = [...refs];
       await requestUtilityText(makeMaker(), 'hello');
       expect(outcomes).toEqual([expected]);
+    });
+
+    it('连续三次仅因不支持图片而跳过时，不上报整条链故障', async () => {
+      chainState.refs = ['codex-gpt-5.4-nano', 'cat:text-only:codex:small'];
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'text-only', agents: ['codex'], auth: { method: 'apiKey' }, routing: {},
+        models: { codex: [{ id: 'small', supportsImageInput: false }] },
+      }] } as never);
+      const maker = makerMock(true);
+      for (let i = 0; i < 3; i++) {
+        const result = await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' });
+        expect(result).toMatchObject({ ok: false, reason: 'no_candidate', attempts: [
+          { incompatibleInput: true }, { incompatibleInput: true },
+        ] });
+      }
+      expect(outcomes).toEqual([]);
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('跳过纯文字模型后，视觉模型的真实故障仍上报', async () => {
+      chainState.refs = ['codex-gpt-5.4-nano', 'codex-gpt-5.4-mini'];
+      const maker = makerMock(true);
+      vi.mocked(maker.oneShot).mockRejectedValueOnce(new Error('codex down'));
+      await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' });
+      expect(outcomes).toEqual(['failed']);
     });
 
     it('stays silent when the caller rejects the final LiteLLM dispatch', async () => {
@@ -5714,6 +5899,123 @@ describe('utility one-shot candidates', () => {
     });
 
     const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
+    function predictionCore(source: string) {
+      predictionRow = {
+        source, agentKind: 'codex', status: 'active', workingDir: source === 'bot' ? null : 'C:\\work',
+        updatedAt: 200, lastTurnEndedAt: 200,
+      };
+      chainState.refs = [...AUTO_AUXILIARY_MODEL_CHAIN];
+      activeCatalog.mockReturnValue(xdCatalog('codex', AUTO_CHAT_MODELS.map(id => ({
+        id, nativeApi: 'openai-completions',
+      }))) as never);
+      readKey.mockReturnValue('xd-key');
+      const maker = makerMock(false);
+      const ports = { ownerScope: () => ownerState.key, stopped: () => false };
+      return createPromptRecommendationCore({
+        ...ports, drain: async () => {},
+        generate: params => generatePromptPredictionCore(params, {
+          ...ports, locale: () => 'zh-CN', models: () => [], current: () => true,
+          request: (prompt, options) => requestUtilityText(maker, prompt, options),
+        }),
+      });
+    }
+
+    it.each(['bot', 'desktop'])('continues automatic prompt prediction after invalid output for %s', async source => {
+      const core = predictionCore(source);
+      fetchMock.mockResolvedValueOnce(chatOk('第一步\n第二步') as never)
+        .mockResolvedValueOnce(chatOk('“展开讲讲第一步”') as never);
+      const request = { sessionId: source, agentKind: 'codex', turnGen: 1, completionRevision: 200 };
+      await expect(core.predict(request)).resolves.toEqual({ prompt: '展开讲讲第一步' });
+      await expect(core.predict({ ...request, cacheOnly: true })).resolves.toEqual({ prompt: '展开讲讲第一步' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect([bodyOf(0).model, bodyOf(1).model]).toEqual(AUTO_CHAT_MODELS.slice(0, 2));
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+    });
+
+    it.each([
+      { source: 'custom', count: 1 },
+      { source: 'auto', count: 3 },
+      { source: 'custom', count: 2 },
+    ] as const)('keeps auxiliary health after rejected predictions with $count $source candidates', async ({ source, count }) => {
+      const core = predictionCore('desktop');
+      chainState.source = source;
+      if (source === 'custom') chainState.refs = chainState.refs.slice(0, count);
+      const tracker = createAuxiliaryModelHealthTracker({
+        evaluate: () => [], notify: vi.fn(), now: Date.now, ownerKey: () => ownerState.key,
+      });
+      const report = vi.fn(tracker.reportChainOutcome);
+      setAuxiliaryChainOutcomeListener(report);
+      try {
+        fetchMock.mockResolvedValue(chatOk('第一步\n第二步') as never);
+        for (const completionRevision of [200, 300, 400]) {
+          predictionRow = { ...predictionRow, updatedAt: completionRevision, lastTurnEndedAt: completionRevision };
+          if (count === 2) fetchMock.mockResolvedValueOnce(rejected(429) as never);
+          await expect(core.predict({
+            sessionId: 'desktop', agentKind: 'codex', turnGen: completionRevision / 100, completionRevision,
+          })).resolves.toEqual({ prompt: null });
+        }
+        expect(fetchMock).toHaveBeenCalledTimes(3 * count);
+        expect(getAuxiliaryModelHealthSnapshot('desktop')).toEqual([]);
+        expect(tracker.get()).toEqual({ status: 'ok' });
+        expect(report.mock.calls).toEqual([['success'], ['success'], ['success']]);
+      } finally {
+        setAuxiliaryChainOutcomeListener(null);
+      }
+    });
+
+    it.each([
+      { status: 403, failures: 1 },
+      { status: 503, failures: 5 },
+    ])('recovers a paused route and conversation after rejected predictions following $status', async ({ status, failures }) => {
+      vi.useFakeTimers();
+      try {
+        const core = predictionCore('desktop');
+        chainState.source = 'custom';
+        chainState.refs = chainState.refs.slice(0, 1);
+        fetchMock.mockResolvedValue(rejected(status) as never);
+        for (let i = 0; i < failures; i++) {
+          await requestUtilityText(makerMock(false), 'Title', { source: 'title', sessionId: 'desktop' });
+        }
+        expect(getAuxiliaryModelHealthSnapshot('desktop')[0]?.status).toBe('isolated');
+        vi.advanceTimersByTime(60_001);
+        fetchMock.mockResolvedValue(chatOk('第一步\n第二步') as never);
+        for (const completionRevision of [200, 300, 400]) {
+          predictionRow = { ...predictionRow, updatedAt: completionRevision, lastTurnEndedAt: completionRevision };
+          await expect(core.predict({
+            sessionId: 'desktop', agentKind: 'codex', turnGen: completionRevision / 100, completionRevision,
+          })).resolves.toEqual({ prompt: null });
+          expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({
+            status: completionRevision === 200 ? 'recovered' : 'monitoring', failureCount: failures,
+          });
+          expect(getAuxiliaryModelHealthSnapshot('desktop').map(row => row.status))
+            .toEqual(completionRevision === 200 ? ['recovered'] : []);
+        }
+        expect(fetchMock).toHaveBeenCalledTimes(failures + 3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('recovers a paused automatic route even when the backup supplies the prediction', async () => {
+      vi.useFakeTimers();
+      try {
+        const core = predictionCore('bot');
+        fetchMock.mockResolvedValueOnce(rejected(403) as never).mockResolvedValueOnce(chatOk('标题') as never);
+        await requestUtilityText(makerMock(false), 'Title', { source: 'title', sessionId: 'bot' });
+        expect(getAuxiliaryModelHealthSnapshot()[0]?.status).toBe('isolated');
+        vi.advanceTimersByTime(60_001);
+        fetchMock.mockResolvedValueOnce(chatOk('第一步\n第二步') as never).mockResolvedValueOnce(chatOk('展开讲讲第一步') as never);
+        await expect(core.predict({ sessionId: 'bot', agentKind: 'codex', turnGen: 1, completionRevision: 200 }))
+          .resolves.toEqual({ prompt: '展开讲讲第一步' });
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({
+          model: AUTO_CHAT_MODELS[0], status: 'recovered', failureCount: 1, attemptCount: 2,
+        });
+        expect(getAuxiliaryModelHealthSnapshot('bot')).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it.each(AUTO_CHAT_MODELS.flatMap((id) => [
       { id, case: 'omitted', efforts: [] as string[], discovered: undefined },
       { id, case: 'explicit []', efforts: [] as string[], discovered: [] as string[] },

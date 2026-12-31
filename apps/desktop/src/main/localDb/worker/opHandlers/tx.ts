@@ -4,12 +4,14 @@ import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
 import { applyRestoredModelRoute } from '../../restoreModelRouteCore.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from './orcaMemberTx.js';
+import { runOrcaPeerCollabTransaction } from './orcaPeerCollabTx.js';
 import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
 import { createHash } from 'node:crypto';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
 import { planMessageDelete } from './messageDeletePlan.js';
+import { DELETED_USER_HEAD_TOMBSTONE_SQL, remapDeletedUserHeadTombstone } from '../../messageTombstoneEvidence.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
@@ -53,6 +55,7 @@ import type {
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
 import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
 import {
+  compactStoredToolResult,
   isBotGroupIdleArchiveEligible,
   runCompactSessionToolResultsExtended,
 } from './toolResultCompactionTx.js';
@@ -95,6 +98,7 @@ import type {
   BotsCreateChannelLaneArgs,
   BotsCreateThreadLaneArgs,
 } from '../../client/tx/types.js';
+import { carryForwardSkillUsageSources } from '../../skillUsageCarryForward.js';
 
 const MAX_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000, 30 * 60_000];
@@ -171,6 +175,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return orcaArchiveWorkersByTeam(db, txArgs);
     case 'orca.reconcileInactiveTeamWorkersForLead':
       return orcaReconcileInactiveTeamWorkersForLead(db, txArgs);
+    case 'orcaPeerCollab.tx':
+      return runOrcaPeerCollabTransaction(db, txArgs);
     case 'sessions.renameTitles':
       return sessionsRenameTitles(db, txArgs);
     case 'sessions.setStatus':
@@ -2218,6 +2224,15 @@ function skillUsageApplyMutation(db: Database.Database, args: unknown): void {
     return;
   }
 
+  if (kind === 'carryForward') {
+    const fromVersion = expectString(payload.fromVersion, 'fromVersion');
+    const toVersion = expectString(payload.toVersion, 'toVersion');
+    const rawFilePaths = expectArray(payload.rawFilePaths, 'rawFilePaths')
+      .map((value, index) => expectString(value, `rawFilePaths.${index}`));
+    carryForwardSkillUsageSources(db, fromVersion, toVersion, rawFilePaths);
+    return;
+  }
+
   if (kind === 'promote') {
     const analyzerVersion = expectString(payload.analyzerVersion, 'analyzerVersion');
     db.transaction(() => {
@@ -2521,9 +2536,10 @@ function messageUpdateContent(db: Database.Database, args: unknown): { changes: 
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const clientId = expectString(payload.clientId, 'clientId');
   const content = expectString(payload.content, 'content');
+  const visible = payload.unlessRewound === true ? ' AND rewind_at IS NULL' : '';
   const transaction = db.transaction(() => {
     const changes = db
-      .prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?')
+      .prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?' + visible)
       .run(content, sessionId, clientId).changes;
     if (changes > 0) {
       const row = db
@@ -2602,16 +2618,31 @@ function messageRewindUserAfterClear(
   const clientId = expectString(payload.clientId, 'clientId');
   const rewoundAt = expectNumber(payload.rewoundAt, 'rewoundAt');
   const discard = payload.discard === true;
+  const onlySteerUuid = payload.onlySteerUuid === undefined
+    ? undefined
+    : expectString(payload.onlySteerUuid, 'onlySteerUuid');
   const transaction = db.transaction(() => {
-    const changes = db
-      .prepare(
-        "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL",
-      )
-      .run(rewoundAt, sessionId, clientId).changes;
+    const changes = onlySteerUuid !== undefined
+      ? db
+          .prepare(
+            "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL AND json_valid(agent_meta) AND json_extract(agent_meta, '$.delivery') = 'steer' AND json_extract(agent_meta, '$.uuid') = ?",
+          )
+          .run(rewoundAt, sessionId, clientId, onlySteerUuid).changes
+      : db
+          .prepare(
+            "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL",
+          )
+          .run(rewoundAt, sessionId, clientId).changes;
     if (changes > 0 && discard) {
-      db.prepare(
-        "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ?",
-      ).run(sessionId, clientId, rewoundAt);
+      if (onlySteerUuid !== undefined) {
+        db.prepare(
+          "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ? AND json_valid(agent_meta) AND json_extract(agent_meta, '$.delivery') = 'steer' AND json_extract(agent_meta, '$.uuid') = ?",
+        ).run(sessionId, clientId, rewoundAt, onlySteerUuid);
+      } else {
+        db.prepare(
+          "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ?",
+        ).run(sessionId, clientId, rewoundAt);
+      }
       db.prepare(
         'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
       ).run(sessionId);
@@ -3205,7 +3236,7 @@ function compactSessionToolResults(
   });
 
   const selectSession = db.prepare(`
-    SELECT id
+    SELECT id, status
       FROM sessions
      WHERE id = ?
        AND status IN ('archived', 'deleted')
@@ -3246,9 +3277,64 @@ function compactSessionToolResults(
   `);
 
   return db.transaction(() => {
-    const session = selectSession.get(sessionId) as { id: string } | undefined;
+    const session = selectSession.get(sessionId) as { id: string; status: string } | undefined;
     if (!session) {
       return { compactedRows: 0, originalBytes: 0 };
+    }
+
+    if (session.status === 'archived') {
+      const hasCreatedAt = (
+        db.prepare("PRAGMA table_info('messages')").all() as Array<{ name: string }>
+      ).some((col) => col.name === 'created_at');
+      const selectArchivedBatch = hasCreatedAt
+        ? db.prepare(`
+            SELECT rowid, created_at AS createdAt, content
+              FROM messages
+             WHERE session_id = ?
+               AND created_at >= ?
+               AND (created_at > ? OR rowid > ?)
+               AND role = 'tool_result'
+               AND (${uncompactedContentPredicate}) = 1
+             ORDER BY created_at ASC, rowid ASC
+             LIMIT 100
+          `)
+        : db.prepare(`
+            SELECT rowid, content
+              FROM messages
+             WHERE session_id = ?
+               AND role = 'tool_result'
+               AND rowid > ?
+               AND (${uncompactedContentPredicate}) = 1
+             ORDER BY rowid ASC
+             LIMIT 100
+          `);
+      const updateArchivedMessage = db.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
+      let compactedRows = 0;
+      let originalBytes = 0;
+      let afterCreatedAt = Number.MIN_SAFE_INTEGER;
+      let afterRowid = 0;
+      for (;;) {
+        const batch = (
+          hasCreatedAt
+            ? selectArchivedBatch.all(session.id, afterCreatedAt, afterCreatedAt, afterRowid)
+            : selectArchivedBatch.all(session.id, afterRowid)
+        ) as Array<{ rowid: number; createdAt?: number; content: string }>;
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          if (hasCreatedAt && typeof row.createdAt === 'number') afterCreatedAt = row.createdAt;
+          afterRowid = row.rowid;
+          const rowBytes = Buffer.byteLength(row.content, 'utf8');
+          const nextContent = compactStoredToolResult(
+            row.content, rowBytes, now, extractToolResultDiagnostics, true, compactToolCardResult,
+          );
+          if (nextContent === null) continue;
+          updateArchivedMessage.run(nextContent, row.rowid);
+          compactedRows += 1;
+          originalBytes += rowBytes;
+        }
+        if (batch.length < 100) break;
+      }
+      return { compactedRows, originalBytes };
     }
 
     const summary = summarizeCandidates.get(session.id) as { originalBytes: number };
@@ -3902,15 +3988,16 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       throw invalidArgs('Source history changed while preparing recovery fork');
     }
     const sourceMessages = db.prepare(
-      `SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at
+      `SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at
        FROM messages
        WHERE session_id = ?
          AND (? IS NULL OR created_at > ?)
          AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?))
-         AND rewind_at IS NULL
+         AND (rewind_at IS NULL OR (? = 1 AND role = 'message_tombstone' AND content = 'null'
+           AND tool_use_id IS NULL AND agent_kind IS NULL AND ${DELETED_USER_HEAD_TOMBSTONE_SQL}))
        ORDER BY created_at ASC, rowid ASC`,
     ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt,
-      targetRowid, targetCreatedAt, targetRowid) as Array<ForkSourceMessage & { rowid: number }>;
+      targetRowid, targetCreatedAt, targetRowid, payload.copyDeletedUserHeads === true ? 1 : 0) as Array<ForkSourceMessage & { rowid: number; rewind_at: number | null }>;
     let sourceDigest: string | undefined;
     const getSourceDigest = (): string => {
       if (sourceDigest === undefined) {
@@ -3990,10 +4077,12 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       db.prepare("UPDATE sessions SET source = 'side-chat', extra_dirs = (SELECT extra_dirs FROM sessions WHERE id = ?), writable_dirs = (SELECT writable_dirs FROM sessions WHERE id = ?) WHERE id = ?")
         .run(sourceSessionId, sourceSessionId, newSessionId);
     }
+    const visibleSourceMessages = sourceMessages.filter(message => message.rewind_at === null);
     let forkClientIds: Map<string, string> | undefined;
     const getForkClientIds = (): Map<string, string> => {
       if (!forkClientIds) {
-        forkClientIds = new Map(sourceMessages.map((message, i) => [message.client_id, newMessageIds[i].clientId]));
+        forkClientIds = new Map(sourceMessages.flatMap((message, i) =>
+          message.rewind_at === null ? [[message.client_id, newMessageIds[i].clientId]] : []));
       }
       return forkClientIds;
     };
@@ -4002,9 +4091,9 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       `INSERT INTO messages
         (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
        VALUES `,
-      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       '',
-      9,
+      10,
     );
     const unmappedRefusalSwitches: Array<{
       newClientId: string;
@@ -4014,6 +4103,12 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
+      const createdAt = message.created_at - historyTimeOffset;
+      if (message.rewind_at !== null) {
+        insertBatch.push(ids.id, ids.clientId, newSessionId, 'message_tombstone', 'null', null,
+          remapDeletedUserHeadTombstone(message.agent_meta!, ids.id), null, createdAt, childCreatedAt);
+        continue;
+      }
       insertBatch.push(
         ids.id,
         ids.clientId,
@@ -4037,7 +4132,8 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
           message,
         ),
         message.agent_kind,
-        message.created_at - historyTimeOffset,
+        createdAt,
+        null,
       );
     }
     insertBatch.flush();
@@ -4050,12 +4146,12 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
         targetCreatedAt,
         targetRowid,
         historyTimeOffset,
-        sourceMessages,
-        newMessageIds,
+        visibleSourceMessages,
+        newMessageIds.filter((_, index) => sourceMessages[index].rewind_at === null),
         unmappedRefusalSwitches,
       );
     }
-    copyForkedImageRefs(db, sourceSessionId, newSessionId, sourceMessages);
+    copyForkedImageRefs(db, sourceSessionId, newSessionId, visibleSourceMessages);
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'
@@ -4096,7 +4192,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       );
     }
     assertCommit?.();
-    return { messageCount: sourceMessages.length };
+    return { messageCount: visibleSourceMessages.length };
   });
   return transaction();
 }

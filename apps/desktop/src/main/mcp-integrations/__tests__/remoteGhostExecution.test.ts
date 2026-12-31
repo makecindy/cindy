@@ -52,7 +52,9 @@ function makeGateway(opts: {
   const callGhostTool = opts.callGhostTool ?? vi.fn(async () => ({ ok: true as const, result: { messages: ['hi'] } }));
   const tracker = opts.tracker ?? new RemoteGhostCallTracker();
 
+  const onManualRead = vi.fn();
   const ports = {
+    onManualRead,
     publishPluginAppResult,
     pluginModelResult,
     getBotAuthorizationService: () => null,
@@ -93,6 +95,7 @@ function makeGateway(opts: {
 
   return {
     gateway: createGhostGateway(ports),
+    onManualRead,
     tracker,
     registerCall,
     publishPluginAppResult,
@@ -253,6 +256,12 @@ describe('createGhostGateway remote execution base (PR 1)', () => {
       });
       expect(manualRes.ok).toBe(true);
       expect(manualRes.hits?.length).toBeGreaterThan(0);
+      const read = { ghostId: 'feishu', namespace: null, path: 'guide' };
+      await h.gateway.readRemoteGhostManual({ ...read, toc: true });
+      expect(h.onManualRead).not.toHaveBeenCalled();
+      expect((await h.gateway.readRemoteGhostManual({ ...read, limit: 10 })).content).toBeTruthy();
+      await h.gateway.readRemoteGhostManual({ ...read, offset: 10 });
+      expect(h.onManualRead).toHaveBeenCalledTimes(1);
 
       const snapshot = await h.gateway.getRemoteGhostApprovalSnapshot('feishu', null, 'v1');
       expect(snapshot?.tools).toEqual({

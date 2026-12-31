@@ -1,5 +1,6 @@
 import {
-  captureCompanionImportOwner, companionImportEnvironment, getCompanionImportSetupStatus, useCindyImportSettings,
+  captureCompanionImportOwner, companionImportEnvironment, continueCompanionImport, getCompanionImportSetupStatus,
+  useCindyImportSettings,
 } from '../../../desktop/src/main/bot-import/companionImportCore.js';
 import { createCompanionConnectionsProviderCore } from '../../../desktop/src/main/bot-import/connectionProviderCore.js';
 import { createCompanionRuntime } from '../../../desktop/src/main/bot-import/runtimeCore.js';
@@ -9,6 +10,7 @@ const runtime = createCompanionRuntime({
   captureOwner: () => captureCompanionImportOwner(),
 });
 
+export const { finishCompanionEnvironmentRemoval } = runtime;
 export const { resolveCompanionRuntimeEnvironment } = createCompanionRuntime({
   environment: companionImportEnvironment,
   captureOwner: () => captureCompanionImportOwner(false),
@@ -20,8 +22,6 @@ export const companionConnectionsProvider = createCompanionConnectionsProviderCo
   setup: {
     status: getCompanionImportSetupStatus,
     useCindySettings: useCindyImportSettings,
-    async retry() {
-      throw new Error('Retrying the remaining import checks is not available on this computer yet. Saved data, commands and connections keep working.');
-    },
+    retry: continueCompanionImport,
   },
 });

@@ -11,6 +11,7 @@ export interface RewindAuthority<S> {
   clearBoundary(): number | null;
   assertWriter(): void;
   assertRecipient(): void;
+  underway?(): void;
 }
 
 export interface RewindAnchor {
@@ -26,6 +27,13 @@ export interface RewindTarget {
   requireLatestUser: boolean;
 }
 
+export interface NativeRewindPoint {
+  sdkSessionId: string;
+  uuid: string;
+}
+
+type RewindWrite = RewindCommitArgs & { nativeRewindPoint?: NativeRewindPoint };
+
 interface PreparedWorkspace {
   commit(beforeDispatch: () => void, beforeCommit: () => void, compensated: () => void): Promise<string[]>;
 }
@@ -33,15 +41,16 @@ interface PreparedWorkspace {
 export interface RewindEffects<S> {
   historyState(target: RewindTarget): RewindHistoryState;
   stop?(session: S, beforeStop: () => void): Promise<void>;
-  restoreWorkspace?(beforeWrite: (revision?: string) => void): Promise<void | PreparedWorkspace>;
+  restoreWorkspace?(beforeWrite: (revision?: string) => void): Promise<void | null | PreparedWorkspace>;
   unchangedWorkspace?(revision: string): Promise<boolean>;
   native?: {
     finalDispatchGuard: true;
     rejectUnconfirmed?(): never;
-    send(session: S, beforeSend: () => void): Promise<Partial<Pick<RewindCommitArgs,
-      'sdkSessionId' | 'nativeContextReset' | 'nativeForkAnchorSessionMap' | 'targetMessageUuid' | 'preserveMessageUuid'>>>;
+    discard?(): Promise<void>;
+    send(session: S, beforeSend: () => void): Promise<Partial<Pick<RewindWrite, 'sdkSessionId' | 'nativeContextReset'
+      | 'nativeForkAnchorSessionMap' | 'targetMessageUuid' | 'preserveMessageUuid' | 'nativeRewindPoint'>>>;
   };
-  commit(args: RewindCommitArgs, beforeCommit: () => void): Promise<string[]>;
+  commit(args: RewindWrite, beforeCommit: () => void): Promise<string[]>;
   publish(ids: string[], beforeDelivery: () => void): Promise<void>;
 }
 
@@ -77,6 +86,7 @@ export async function commitGuardedRewind<S>(input: {
     if (state !== 'eligible') throw new Error('Rewind target is not eligible: ' + state);
     check();
   };
+  const { discard } = effects.native;
   let dispatched = false;
   let restored = false;
   let restoring = false;
@@ -92,7 +102,7 @@ export async function commitGuardedRewind<S>(input: {
     check();
     const landed = priorState === 'anchor_absent';
     if (prior.phase === 'pending' && prior.restoring === true && prior.restored !== true &&
-        !(prior.dispatched === true && landed && !repeated)) {
+        !(prior.discardable === true || prior.dispatched === true && landed && !repeated)) {
       if (prior.dispatched) effects.native.rejectUnconfirmed?.();
       if (prior.dispatched || !repeated || priorState !== 'eligible' || typeof prior.revision !== 'string' ||
           !await effects.unchangedWorkspace?.(prior.revision))
@@ -100,8 +110,8 @@ export async function commitGuardedRewind<S>(input: {
       check();
       if (!records.read(record)?.equals(saved)) throw new Error('Rewind receipt changed');
     }
-    dispatched = prior.phase === 'pending' && priorState === 'eligible' && prior.dispatched === true;
-    if (prior.phase === 'pending' && prior.dispatched === true && (repeated || dispatched))
+    dispatched = !discard && prior.phase === 'pending' && priorState === 'eligible' && prior.dispatched === true;
+    if (!discard && prior.phase === 'pending' && prior.dispatched === true && (repeated || dispatched))
       effects.native.rejectUnconfirmed?.();
     if (dispatched && !repeated)
       throw new Error('Rewind requires reconciliation');
@@ -127,13 +137,14 @@ export async function commitGuardedRewind<S>(input: {
   }
   assertTarget();
   const intent = { operation: randomUUID(), sessionId: args.sessionId, anchor,
-    clear: target.clear, directory: records.identities(), restore: input.allowFileRestore };
+    clear: target.clear, directory: records.identities(), restore: input.allowFileRestore,
+    ...(discard ? { discardable: true } : {}) };
   const pending = () => ({ ...intent, phase: 'pending', ...(dispatched ? { dispatched } : {}),
     ...(restoring ? { restoring, revision } : {}), ...(restored ? { restored } : {}) });
   records.publish(record, pending(), check);
   await effects.stop?.(authority.original, assertTarget);
   assertTarget();
-  let workspace: PreparedWorkspace | void = undefined;
+  let workspace: PreparedWorkspace | null | void = undefined;
   if (input.allowFileRestore && !restored) {
     workspace = await effects.restoreWorkspace!(version => {
       assertTarget();
@@ -142,8 +153,9 @@ export async function commitGuardedRewind<S>(input: {
       revision = version;
       try { records.publish(record, pending(), assertTarget); }
       catch (error) { restoring = false; throw error; }
+      authority.underway?.();
     });
-    if (!workspace) {
+    if (workspace === undefined) {
       restored = true;
       records.publish(record, pending(), check);
     }
@@ -155,12 +167,13 @@ export async function commitGuardedRewind<S>(input: {
       assertTarget();
       if (dispatched) return;
       dispatched = true;
-      try { records.publish(record, pending(), assertTarget); }
+      try { if (!discard) records.publish(record, pending(), assertTarget); }
       catch (error) { dispatched = false; throw error; }
+      authority.underway?.();
     };
     if (workspace) {
       ids = await workspace.commit(beforeDispatch, check, () => {
-        if (dispatched || !restoring) return;
+        if (dispatched && !discard || !restoring) return;
         restoring = false;
         publishReceiptIfCurrent(pending());
       });
@@ -170,7 +183,8 @@ export async function commitGuardedRewind<S>(input: {
       ids = await effects.commit({ ...args, ...native, requireHistoryWriter: true }, check);
     }
   } catch (error) {
-    if (dispatched) effects.native.rejectUnconfirmed?.();
+    if (dispatched && discard) await discard();
+    else if (dispatched) effects.native.rejectUnconfirmed?.();
     throw error;
   }
   const receipt = { ...intent, phase: 'committed', ids };

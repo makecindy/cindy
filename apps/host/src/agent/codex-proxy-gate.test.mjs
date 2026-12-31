@@ -72,12 +72,22 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
 
   const requests = [];
   let upgrades = 0;
+  const quotaResetTime = new Date(Date.now() + 15 * 60_000);
+  quotaResetTime.setSeconds(0, 0);
+  const quotaResetClock = quotaResetTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
   const upstream = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
     requests.push({ url: req.url, headers: req.headers });
     if (req.url?.startsWith('/anthropic/')) {
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' }).end(anthropicSse);
+      return;
+    }
+    if (req.url?.startsWith('/custom-openai/') && req.url.endsWith('/responses') && raw.includes('quota-text')) {
+      res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
+        type: 'usage_limit_reached',
+        message: `The usage limit has been reached. Try again at ${quotaResetClock}.`,
+      } }));
       return;
     }
     if (req.url?.endsWith('/responses')) {
@@ -128,7 +138,7 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
   await config.list();
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
   t.after(() => mcp.close());
-  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
+  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
     groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   t.after(() => runtime.close());
   const token = runtime.inboundToken();
@@ -210,6 +220,15 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
       const refused = await post(proxies.main, { authorization: `Bearer ${GATEWAY_KEY}`, 'thread-id': threadId }, { model, input: 'hi', stream: true });
       assert.equal(refused.status, 403);
       await refused.text();
+      if (providerId === 'cprov-responses') {
+        const limited = await post(proxies.main, { authorization: `Bearer ${GATEWAY_KEY}`, 'thread-id': threadId, [CODEX_PROXY_TOKEN_HEADER]: token },
+          { model, input: 'quota-text', stream: true });
+        const body = await limited.json();
+        assert.equal(limited.status, 429);
+        assert.equal(body.error.type, 'usage_limit_reached');
+        assert.equal(body.error.message, `The usage limit has been reached. Try again at ${quotaResetClock}.`);
+        assert.equal(body.error.resets_at, quotaResetTime.getTime() / 1000);
+      }
     } finally {
       clearSessionProvider(sessionId);
       runtime.proxy.unregister(sessionId);

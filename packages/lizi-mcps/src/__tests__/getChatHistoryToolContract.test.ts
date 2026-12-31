@@ -36,4 +36,13 @@ describe('get_chat_history published contract', () => {
     expect(capability!.detail).toContain('get_chat_history({session_ids: [...]})');
     expect(capability!.detail).not.toContain('get_chat_history({sessionIds: [...]})');
   });
+
+  it('does not tell the model that remote ids can never be mixed with local ids', () => {
+    const registry = new XdtHelperToolRegistry();
+    registerGetChatHistoryTool(registry, {
+      history: { remote: {} } as unknown as XdtHelperHistoryDeps,
+    });
+
+    expect(registry.get('get_chat_history')!.description).not.toMatch(/remote ids cannot be mixed with local/i);
+  });
 });

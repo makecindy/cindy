@@ -2,14 +2,16 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureUserDataDir } from '../../userDataPath.js';
 const deps = vi.hoisted(() => ({ read: vi.fn(), session: vi.fn(), realpath: vi.fn(), stat: vi.fn(), query: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ query: deps.query }) }));
 vi.mock('node:fs/promises', () => ({ realpath: deps.realpath, stat: deps.stat }));
-vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: (url: string) => url === 'cindy-media://blobs/hash.png' ? { hash: 'hash' } : null }));
 vi.mock('../../cindy-media/ledger.js', () => ({ sessionCanRead: deps.read }));
-vi.mock('../../localDb/ipc/sessions.js', () => ({ getSessionFsSnapshot: deps.session }));
-import { assertSharedTaskMedia } from '../sharedTaskMediaAccess.js';
+vi.mock('../../localDb/sessionFsSnapshot.js', () => ({ getSessionFsSnapshot: deps.session }));
+import { assertSharedTaskMedia as assertMedia } from '../sharedTaskMediaAccess.js';
 import type { SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
+const assertSharedTaskMedia = (url: string, peer: SharedTaskPeerCapture) =>
+  assertMedia(url, peer, value => value === 'cindy-media://blobs/hash.png' ? { hash: 'hash' } : null);
 let current = true;
 const markdownPath = (file: string) => file.split(path.sep).join('/');
 const capture: SharedTaskPeerCapture = {
@@ -18,6 +20,7 @@ const capture: SharedTaskPeerCapture = {
 };
 beforeEach(() => {
   vi.resetAllMocks(); current = true;
+  configureUserDataDir(path.resolve('profile'));
   deps.realpath.mockImplementation(async (value: string) => path.resolve(value));
   deps.session.mockResolvedValue({ workingDir: path.resolve('workspace'), remoteHostId: null });
   deps.query.mockResolvedValue([]);
@@ -105,7 +108,7 @@ describe('shared task media access', () => {
     await expect(assertSharedTaskMedia('xdt-file://local?path=' + encodeURIComponent(file), capture)).rejects.toThrow('PERMISSION_DENIED');
   });
   it('reads host-materialized guest attachments but not a JSON-looking guest message', async () => {
-    const file = path.resolve('uploads/report%20final.pdf');
+    const file = path.resolve('profile/cc-agent/images/task/report%20final.pdf');
     const content = { files: [{ path: file }] };
     const row = { rowid: 1, role: 'user', agentMeta: JSON.stringify({ sharedTaskAuthor: { memberId: 'm' } }) };
     const url = 'xdt-file://local?path=' + encodeURIComponent(file);
@@ -113,6 +116,25 @@ describe('shared task media access', () => {
     await expect(assertSharedTaskMedia(url, capture)).resolves.toEqual({ file });
     deps.query.mockResolvedValue([{ ...row, content: JSON.stringify(JSON.stringify(content)) }]);
     await expect(assertSharedTaskMedia(url, capture)).rejects.toThrow('PERMISSION_DENIED');
+  });
+  it.each([
+    ['a guest message', { sharedTaskAuthor: { memberId: 'm' } }],
+    ['a plugin page message', { sourcePlugin: { pluginId: 'mcp-app:demo', name: 'Demo' } }],
+  ])('accepts attachments of %s only from the storage of this task', async (_kind, meta) => {
+    const read = (file: string) => {
+      deps.query.mockResolvedValue([{ rowid: 1, role: 'user', content: JSON.stringify({ text: file, files: [{ path: file }] }), agentMeta: JSON.stringify(meta) }]);
+      return assertSharedTaskMedia('xdt-file://local?path=' + encodeURIComponent(file), capture);
+    };
+    const upload = path.resolve('profile/cc-agent/images/task/report.pdf');
+    const blob = path.resolve('profile/cindy-media/blobs/aa', 'a'.repeat(64) + '.png');
+    for (const name of ['other/report.pdf', 'profile/cc-agent/images/other-task/report.pdf', 'other/' + path.basename(blob)]) {
+      await expect(read(path.resolve(name)), name).rejects.toThrow('PERMISSION_DENIED');
+    }
+    await expect(read(upload)).resolves.toEqual({ file: upload });
+    deps.read.mockResolvedValue(false);
+    await expect(read(blob)).rejects.toThrow('PERMISSION_DENIED');
+    deps.read.mockResolvedValue(true);
+    await expect(read(blob)).resolves.toEqual({ file: blob });
   });
   it('rechecks membership after reading outside-file provenance', async () => {
     const file = path.resolve('deliveries/report.pdf');
@@ -384,7 +406,7 @@ describe('shared task media access', () => {
     });
     await expect(
       assertSharedTaskMedia(`xdt-file://local?path=${encodeURIComponent(encodedInside)}`, capture),
-    ).resolves.toBe(spaceRoot);
+    ).resolves.toEqual({ file: decodedInside });
     expect(deps.realpath).toHaveBeenCalledWith(decodedInside);
   });
 });
