@@ -764,6 +764,7 @@ test('the account list shows each ChatGPT account\'s real sign-in and quota', un
 });
 
 const BELOW_RESERVE = /MODEL_SELECTION_UNAVAILABLE.*belowReserve/;
+const QUOTA_UNREADABLE = /MODEL_SELECTION_UNAVAILABLE.*quotaUnreadable/;
 const RESERVE = 10;
 const visitors = ['another computer of yours', 'a share guest'] as const;
 const accountsInUse = [
@@ -851,16 +852,22 @@ for (const used of accountsInUse) {
     assert.deepEqual(f.launchedAs(), [label]);
   });
 
-  test(`another computer may use ${name} while its quota cannot be read, unless the last saved reading is below the reserve`, unix, async t => {
+  test(`another computer cannot use ${name} while its quota cannot be read, until a saved reading shows it above the reserve`, unix, async t => {
     const f = await hostedFixture(t, 'another computer of yours', used, 'unreadable');
+    const save = (usedPercent: number) => writeStoredAccountUsage('openai', account, {
+      primary: { usedPercent, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: null,
+      accountFingerprint: codexAccountDisplayKey(`${account}@example.com`, `workspace-${account}`), updatedAt: Date.now() } as never);
+
+    await assert.rejects(f.start(), QUOTA_UNREADABLE);
+    if (!separate) assert.equal(await f.beforeSend(), 'below-reserve');
+    assert.deepEqual(f.launchedAs(), []);
+
+    await save(50);
     const session = await f.start();
     t.after(() => session.close());
-
     assert.equal(await f.beforeSend(), 'ok');
     assert.deepEqual(f.launchedAs(), [label]);
-    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
-    await writeStoredAccountUsage('openai', account, { primary: { usedPercent: 95, windowDurationMins: 300, resetsAt }, secondary: null,
-      accountFingerprint: codexAccountDisplayKey(`${account}@example.com`, `workspace-${account}`), updatedAt: Date.now() } as never);
+    await save(95);
     assert.equal(await f.beforeSend(), 'below-reserve');
   });
 }
@@ -941,3 +948,78 @@ for (const [name, close] of [
     assert.equal(f.calls('turn').length, 0);
   });
 }
+
+async function ownLoginConnection(t: TestContext, usedPercent: FakeAccount['usedPercent']) {
+  const f = await fixture(t);
+  await createCustomProvider({ id: OLDER, name: 'Older', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: MODEL, name: MODEL }] } } } as never);
+  await f.config.list();
+  const signIn = async (id: string, used: FakeAccount['usedPercent']) => {
+    f.nextLogin({ usedPercent: used }, 1, id);
+    assert.equal((await f.config.codexAccounts.loginCodexAccount(OLDER, () => true)).ok, true);
+  };
+  await signIn(SECOND, usedPercent);
+  f.remoteOpen.add(OLDER);
+  f.editStore('remote-model-access.json', allowOnly(MODEL));
+  const hosting = createHostBuiltinRemoteHosting({
+    getMaker: () => f.graph.maker, readProviders: async () => [], isRemoteProviderInvocationAllowed: () => true, piAgentHome: () => f.home,
+    modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null }) }),
+    readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve, readBoundPluginEngineBelowReserve: async () => undefined,
+  });
+  const beforeSend = (reserve = RESERVE, providerId = OLDER) => hosting.checkHostedReserve!({ controller: 'other', trust: 'owner', kind: 'codex', providerId,
+    hostSessionId: 'hosted', model: MODEL, controllerReservePercent: reserve });
+  const passTime = (ms: number) => { const now = Date.now; t.mock.method(Date, 'now', () => now() + ms); };
+  const authFile = path.join(f.config.codexAccounts.codexAccountHome(OLDER), 'auth.json');
+  return { ...f, signIn, beforeSend, passTime, authFile };
+}
+
+test('another computer is stopped on a separate ChatGPT login outside the account list once a running task takes it below the reserve', unix, async t => {
+  const f = await ownLoginConnection(t, 50);
+  assert.equal(await f.beforeSend(), 'ok');
+
+  f.setUsed(SECOND, 95);
+  f.passTime(60_000);
+
+  assert.equal(await f.beforeSend(), 'below-reserve');
+  assert.equal(await f.beforeSend(0), 'ok');
+});
+
+test('another computer is stopped on a separate ChatGPT login outside the account list while its quota cannot be read', unix, async t => {
+  const f = await ownLoginConnection(t, 'unreadable');
+
+  assert.equal(await f.beforeSend(), 'below-reserve');
+});
+
+test('another computer is stopped on a separate ChatGPT login outside the account list while its login file is damaged', unix, async t => {
+  const f = await ownLoginConnection(t, 50);
+  fs.writeFileSync(f.authFile, fs.readFileSync(f.authFile, 'utf8').slice(0, 20));
+
+  assert.equal(await f.beforeSend(), 'below-reserve');
+});
+
+test('a separate ChatGPT login outside the account list is checked against the account signed in now', unix, async t => {
+  const f = await ownLoginConnection(t, 50);
+  assert.equal(await f.beforeSend(), 'ok');
+
+  await f.signIn(THIRD, 95);
+  assert.equal(await f.beforeSend(), 'below-reserve');
+
+  await f.signIn(SECOND, 50);
+  assert.equal(await f.beforeSend(), 'ok');
+});
+
+test('a separate ChatGPT connection outside the account list that is signed out is left to the engine', unix, async t => {
+  const f = await ownLoginConnection(t, 95);
+  await f.config.codexAccounts.logoutCodexAccount(OLDER);
+
+  assert.equal(await f.beforeSend(), 'ok');
+});
+
+test('a connection that uses its own OpenAI key is left to the engine', unix, async t => {
+  const f = await ownLoginConnection(t, 95);
+  await createCustomProvider({ id: 'own-key', name: 'Own key', auth: { method: 'api_key' },
+    runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: MODEL, name: MODEL }] } } } as never);
+  await f.config.list();
+
+  assert.equal(await f.beforeSend(RESERVE, 'own-key'), 'ok');
+});

@@ -509,4 +509,28 @@ describe("buildConversationShareHtml 与聊天气泡同款渲染", () => {
     expect(wide).toMatch(/(?:^|;)height:28px(?:;|$)/);
     expect(wide).not.toContain("min-height:28px");
   });
+
+  it("keeps existing image-share text extraction for hidden rich text nodes", () => {
+    const body =
+      "```cindy-ui\n" +
+      JSON.stringify({
+        version: 1,
+        seq: 1,
+        op: "create",
+        id: "note",
+        kind: "text",
+        props: {
+          hidden: true,
+          text: "password=private-hidden-value",
+        },
+      }) +
+      "\n```";
+    const html = buildConversationShareHtml({
+      allShareableIds: ["rich-hidden"],
+      colors,
+      contentWidth: 390,
+      selectedMessages: [{ clientId: "rich-hidden", kind: "assistant", body }],
+    });
+    expect(html).not.toContain("private-hidden-value");
+  });
 });

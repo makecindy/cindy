@@ -62,7 +62,7 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     const answer = rendererAnswer.getStore();
     const rendererInput = answer?.session === session && answer.requestId === requestId;
     const remote = isDeviceLinkInvoke();
-    item = stampSharedTaskInput(item, sharedTask, item.createOpts);
+    item = stampSharedTaskInput(item, sharedTask, item.createOpts, { allowAnsweredQuestionReply: true });
     item = stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), remote, { rendererInput }),
       remote, readDeviceLinkInvokeSourceDevice(),
