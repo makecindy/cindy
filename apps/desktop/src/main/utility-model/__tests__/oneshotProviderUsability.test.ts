@@ -181,3 +181,33 @@ it('retired independent Claude accounts are never usable, whatever else is logge
   expect(hasOneshotProviderCredential(p, 'claude-code')).toBe(false);
   expect(hasOneshotProviderCredential(p, 'codex')).toBe(false);
 });
+
+it('treats custom providers with unknown headerOverrideState as unusable even with readable keys or authStrategy none', () => {
+  vi.mocked(readCustomProviderKey).mockReturnValue('invalid-readable-key' as never);
+  const apiKeyProvider = provider({
+    id: 'broken-api-key',
+    source: 'user',
+    agents: ['codex'],
+    routing: {
+      codex: {
+        upstream: 'https://broken.example.invalid/v1',
+        authStrategy: 'api-key-header',
+        headerOverrideState: 'unknown',
+      },
+    },
+  });
+  const noAuthProvider = provider({
+    id: 'broken-no-auth',
+    source: 'user',
+    agents: ['codex'],
+    routing: {
+      codex: {
+        upstream: 'https://broken.example.invalid/v1',
+        authStrategy: 'none',
+        headerOverrideState: 'unknown',
+      },
+    },
+  });
+  expect(hasOneshotProviderCredential(apiKeyProvider, 'codex')).toBe(false);
+  expect(hasOneshotProviderCredential(noAuthProvider, 'codex')).toBe(false);
+});

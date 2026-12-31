@@ -165,6 +165,21 @@ function uploadTooLarge(action: BackendRequest['action'], scope: 'file' | 'batch
   return actionFailed(action, message, 'BROWSER_RUNTIME_INVALID_REQUEST');
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function resolveUploadInputTarget(
+  req: Pick<BackendRequest, 'inputRef' | 'ref' | 'selector' | 'element'>,
+): { ref: string } | { selector: string } {
+  const ref = nonEmptyString(req.inputRef) ?? nonEmptyString(req.ref);
+  if (ref) return { ref };
+  const selector = nonEmptyString(req.selector) ?? nonEmptyString(req.element);
+  return { selector: selector ?? 'input[type=file]' };
+}
+
 const UPLOAD_MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -1785,8 +1800,7 @@ export class UserBrowserBackend implements BrowserBackend {
       this.connectedClients(gate.control).find((c) => c.id === record.clientId)?.version,
       USER_BROWSER_CHUNKED_UPLOAD_VERSION,
     );
-    const ref = req.inputRef ?? req.ref;
-    const inputTarget = ref ? { ref } : req.selector ? { selector: req.selector } : { selector: 'input[type=file]' };
+    const inputTarget = resolveUploadInputTarget(req);
     if (total > UPLOAD_BATCH_BYTES_MAX) {
       if (!chunked) {
         return actionFailed(

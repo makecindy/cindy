@@ -13,8 +13,12 @@ import type { ProviderView } from '@cindy/model-providers';
 import { and, desc, eq, gte, isNull } from 'drizzle-orm';
 
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import { ORCA_PEER_BOARD_CHANGED, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  getCachedOrcaPeerCollabSettingsService,
+  resolveOrcaPeerCollabEnvMode,
+} from '../../../desktop/src/main/maker-host/orcaPeerCollabSettingsCore.js';
 import { isOrcaPeerDeliveryItem, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
-import { isOrcaPeerCollabEnabled } from '../../../desktop/src/main/maker-ipc/orcaPeerCollabMode.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { DEFAULT_ORCA_WORKER_PERMISSION_MODE, resolveOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.js';
@@ -130,6 +134,7 @@ interface HostOrcaPorts {
   hasConfirmationChannel(sessionId: string): boolean;
   confirmationTimeoutMs?: number;
   t(key: string): string;
+  readOwnerStamp?: () => HostIpcOwnerStamp | null;
   publish(event: Record<string, unknown>): void;
 }
 
@@ -195,6 +200,9 @@ export function createHostOrca(ports: HostOrcaPorts) {
       permissionGeneration = generation;
     }
     if (current()) store.setRemoteWorkerStatusProvider(remoteWorkers.workerStatusProjection);
+    if (current() && resolveOrcaPeerCollabEnvMode() === 'on') {
+      await peerCollabHub.reconcileMissedDisableOnTakeover().catch(() => undefined);
+    }
   }
 
   const isPluginEnabled = (pluginId: 'collab', directory?: string) =>
@@ -227,13 +235,14 @@ export function createHostOrca(ports: HostOrcaPorts) {
     }
   }
   const localExecution = (id?: string) => !id || id === 'local' || id === ports.selfDeviceId();
+  const peerCollabSettings = getCachedOrcaPeerCollabSettingsService(ports.profileDir);
   const peerCollabStore = createOrcaPeerCollabStore();
   async function assertPeerExecution(
     targetSessionId: string,
     senderSessionId: string,
     expectedLinkEpoch?: number,
   ): Promise<void> {
-    if (!isOrcaPeerCollabEnabled()) {
+    if (!peerCollabSettings.isEffectiveEnabled()) {
       throwIpcError('PERMISSION_DENIED', 'Peer collaboration is disabled');
     }
     if (!senderSessionId || senderSessionId === targetSessionId) {
@@ -358,6 +367,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const resolveAttachment = createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => ports.profileDir));
   let restoredReportAcceptance: Parameters<typeof createOrcaInterAgentDispatcher>[0]['prepareRestoredReportAcceptance'];
   const dispatcher = createOrcaInterAgentDispatcher({
+    isOrcaPeerCollabEnabled: () => peerCollabSettings.isEffectiveEnabled(),
     planOrcaRosterNote: id => store.orcaTeamRosterNotes.plan(id),
     directWorkerRecovery: {
       getInputAbortSignal: id => coordinator().getInputAbortSignal(id),
@@ -570,6 +580,16 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
   const peerCollabHub = createOrcaPeerCollabHub({
     store: peerCollabStore,
+    isEnabled: () => peerCollabSettings.isEffectiveEnabled(),
+    getDisableEpoch: () => peerCollabSettings.getDisableEpoch(),
+    getDisableEpochState: () => peerCollabSettings.getDisableEpochState(),
+    getAccountScopeId: () => owner?.userId ?? '',
+    onBoardChanged: (event) => {
+      if (!current()) return;
+      const ownerStamp = ports.readOwnerStamp?.() ?? { dataOwnerId: owner?.userId ?? null, ownerGeneration: 0 };
+      if (!ownerStamp.dataOwnerId) return;
+      ports.publish({ type: 'plugin_push', channel: ORCA_PEER_BOARD_CHANGED, payload: event, ownerStamp });
+    },
     ...createDbOrcaTeamResolvers(),
     getCoordinator: () => coordinator(),
     dispatchPeerMessage: (params) =>
@@ -603,7 +623,24 @@ export function createHostOrca(ports: HostOrcaPorts) {
           context: `peer_message/${params.senderSessionId}/${params.targetSessionId}`,
         },
       }),
+    dispatchHostNotice: (params) =>
+      dispatch({
+        targetSessionId: params.targetSessionId,
+        rawContent: params.rawContent,
+        initialTaskClientId: params.clientId,
+        source: params.targetRole === 'lead' ? 'worker' : 'lead',
+        senderLabel: params.senderLabel,
+        ...(params.senderSessionId ? { senderSessionId: params.senderSessionId } : {}),
+        followUpEvent: { agentText: params.agentText, preserveTools: true },
+        meta: {
+          source: 'host-orca/peer-collab-notice',
+          context: params.context,
+        },
+      }),
+    isSessionWorking: (sessionId) => ports.input.isTurnRunning(sessionId) || coordinator().getProjection(sessionId).turnInProgress,
+    resumeWorkerQueueForRecovery: (sessionId) => coordinator().resumeRestoredQueueForStartup(sessionId),
     awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+    isActiveContext: () => !closed && ownerDbIsCurrent() && current(),
   });
   const team = createOrcaTeamService(remoteWorkers.wrapTeamDeps({
     captureControlAuthority: async () => {
@@ -678,12 +715,19 @@ export function createHostOrca(ports: HostOrcaPorts) {
     getWorkerQueuePaused: id => coordinator().isQueuePaused(id),
     getActiveInputClientId: (id, vendorGeneration) => coordinator().getActiveInputClientId(id, vendorGeneration),
     getActiveTurnDeliveredInputs: (id, opts) => coordinator().getActiveTurnDeliveredInputs(id, opts),
+    getPeerCollabHub: () => peerCollabHub,
     async sendAutoBridgeToLead(id, message, workerId, _report, reportClientId, sourceMessageClientId) {
       const result = await dispatch({ targetSessionId: id, rawContent: message, workerId, reportClientId,
         ...(sourceMessageClientId ? { senderMessageClientId: sourceMessageClientId } : {}),
         source: 'worker', senderLabel: 'Worker', autoBridge: true,
         meta: { source: 'maker-ipc/auto-bridge', context: `worker_auto_bridge/${id}/${workerId}` } });
-      if (result.ok) return { accepted: true };
+      if (result.ok) {
+        return {
+          accepted: true,
+          ...(result.mode === 'queued' && result.clientId ? { queuedMessageId: result.clientId } : {}),
+          ...(result.mode !== 'queued' ? { delivered: true as const } : {}),
+        };
+      }
       if (result.dispatchOutcome.kind === 'host-send' && result.dispatchOutcome.code === 'DELIVERY_UNKNOWN')
         return { accepted: false, deliveryUnknown: true as const };
       return { accepted: false, ...(result.reportRejected ? { reportRejected: true as const } : {}) };
@@ -701,7 +745,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       const link = await store.getWorkerLink({ workerId: id });
       return link ? (await store.listWorkersByLead(link.leadSessionId)).find(w => w.id === id)?.role : undefined;
     },
-    reportWithdrawalStanding: team.workerReportWithdrawalStanding,
+    reportWithdrawalStanding: team.resolveWorkerReportWithdrawalStanding,
     adoptQueuedReport: team.adoptWorkerQueuedReport,
     log,
   });
@@ -1593,6 +1637,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       for (const id of pendingTeamStarts.keys()) cancelTeamStarts(id);
       if (!closed && ownerDbIsCurrent()) store.setRemoteWorkerStatusProvider(null);
       closed = true;
+      peerCollabHub.dispose();
       remoteWorkers.stop();
       await Promise.allSettled(workerCreations);
       await permissions.idle();

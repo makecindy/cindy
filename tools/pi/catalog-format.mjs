@@ -171,11 +171,18 @@ export function toCindyCatalog(providers, generatedAt, { previous, onError, inco
                 const sameConnection = old?.upstream === (row.baseUrl ?? '') && old?.execution.pi.api === row.api;
                 const adapterDefaults = sameConnection ? old.execution.pi : {};
                 const next = toCindyProviderModel({ ...adapterDefaults, ...row,
+                  ...(sameConnection && row.output === undefined && Array.isArray(old?.modalities?.output)
+                    ? { output: old.modalities.output } : {}),
                   ...Object.fromEntries(['headers', 'thinkingLevelMap', 'compat', 'samplingParams']
                     .filter(key => row[key] === undefined && adapterDefaults[key] !== undefined)
                     .map(key => [key, adapterDefaults[key]])),
                 });
-                converted.set(next.id, sameConnection ? { ...old, ...next } : next);
+                const clearStaleImageMode = sameConnection && row.output !== undefined
+                  && old?.mode === 'image_generation'
+                  && Array.isArray(next.modalities?.output) && !next.modalities.output.includes('image');
+                const merged = sameConnection ? { ...old, ...next } : next;
+                if (clearStaleImageMode) delete merged.mode;
+                converted.set(next.id, merged);
               } catch (error) {
                 if (!onError) throw error;
                 complete = false;

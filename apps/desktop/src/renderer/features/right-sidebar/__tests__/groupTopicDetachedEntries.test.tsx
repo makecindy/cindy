@@ -117,6 +117,7 @@ function installElectronApi() {
     },
   );
   vi.stubGlobal('electronAPI', {
+    clientEndpoints: { shareBaseUrl: 'https://share.example' },
     platform: 'darwin',
     onSelectionContextMenuAddToChat: () => noopUnsub,
     getFilePath: (file: File) => mocks.filePaths.get(file) ?? '',
@@ -262,7 +263,7 @@ describe('detached topic window remaining session entries', () => {
     const pluginId = 'c' + '3'.repeat(24);
     const plugin = { pluginId, name: 'Team calendar', scope: 'organization', sourceType: 'server', icon: null };
     await mount([makeMessage({ id: 'plugin-reply', sequence: 2, content: 'See below\n[[cindy:org-plugin:' + pluginId + ']]' })],
-      'See below', 'root-1', 'tab-1', { organizationPreviews: async () => [plugin] });
+      'See below', 'root-1', 'tab-1', { groupPreviews: async () => [plugin] });
     await click(await screen.findByText(plugin.name));
     await vi.waitFor(() => expect(navigateGroupTopic).toHaveBeenCalledWith('tab-1', { type: 'plugin', pluginId }));
   });

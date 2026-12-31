@@ -58,7 +58,7 @@ vi.mock('node:fs/promises', async importOriginal => {
       const [file] = args;
       if (!native.codexProfile || file !== path.join(native.codexProfile, 'auth.json')) return fs.open(...args);
       return {
-        stat: async () => statSync(file),
+        stat: async (options?: Parameters<typeof statSync>[1]) => statSync(file, options),
         readFile: async () => readFileSync(file, 'utf8'),
         close: async () => {},
       };

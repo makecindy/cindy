@@ -732,6 +732,24 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  it('refuses owner-DM delivery without a bound owner instead of falling back to the source group', async () => {
+    const { firstAllowed } = await import('../ownerGuard.js');
+    const owner = vi.mocked(firstAllowed);
+    owner.mockReturnValue(null);
+    outbound.pushReplyAnchor('g/oc_g', 'om_t');
+    try {
+      await expect(outbound.sendInteractive(
+        'g/oc_g',
+        { body: '要执行危险操作', buttons: [] },
+        { deliverToOwnerDm: true },
+      )).rejects.toThrow(/owner/);
+      expect(larkMocks.create).not.toHaveBeenCalled();
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+    } finally {
+      owner.mockReturnValue('ou_owner');
+    }
+  });
+
   it.each(['media', 'file'])('resolves %s video only from the exact parent and topic', async (msg_type) => {
     const parent = {
       message_id: 'om_parent', chat_id: 'oc_group1', thread_id: 'omt_topic', msg_type,

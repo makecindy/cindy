@@ -1,6 +1,6 @@
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
+import { readModelGroupReserveForDispatch, readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import type { RemoteSubscriptionInvoke } from '../subscription-accounts/runtime.js';
 import { parsePluginEngineProviderId, pluginEngineProviderId } from './ids.js';
 import {
@@ -11,6 +11,7 @@ import {
   needsPluginAccountModelHandoff,
   pluginEngineHasAccountPool,
   readPluginEngineAccountBlocked,
+  readPluginEngineAccountReserveHold,
   readPluginEngineTaskAccount,
   readRemotePluginEngineAccount,
   refreshPluginEngineAccountForSend,
@@ -68,11 +69,13 @@ async function handOff(
   row: PluginEngineFailoverSession,
   task: TaskAccount,
   deps: Pick<PluginEngineFailoverDeps, 'isRunning' | 'rebuild' | 'log' | 'assertSelectionCurrent'>,
-  reason: 'disabled' | 'blocked' | 'model',
+  reason: 'disabled' | 'blocked' | 'model' | 'belowReserve' | 'quotaUnreadable',
+  reservePercent: number,
 ): Promise<boolean> {
   const owner = activeOwnerScopeKey();
   const lease = await acquirePluginEngineAccount(task.providerId, task.model, [], {
     resuming: false, exclude: new Set([task.accountId]), stayOnProvider: reason === 'model', modelSwitch: reason === 'model',
+    ...(reservePercent > 0 ? { reservePercent } : {}),
   });
   if (!lease) return false;
   try {
@@ -107,12 +110,15 @@ export async function preparePluginEngineModelSwitch(
   deps: Pick<PluginEngineFailoverDeps, 'isRunning' | 'rebuild' | 'assertSelectionCurrent'> & { detachModelGroup?: boolean },
 ): Promise<boolean> {
   if (row.remoteHostId || row.agentDeviceId || row.model === model) return false;
+  const owner = activeOwnerScopeKey();
   const task = taskAccount(sessionId, row);
   if (!task || !await needsPluginAccountModelHandoff(task.providerId, task.accountId, model)) return false;
   if (task.providerId !== task.routeProviderId || deps.isRunning(sessionId)
     || (!deps.detachModelGroup && await readModelGroupRoutedAccount(sessionId, task.routeProviderId)))
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Cannot switch the task subscription account');
-  if (!await handOff(sessionId, row, { ...task, model }, deps, 'model'))
+  const reservePercent = await readModelGroupReserveForDispatch(sessionId, task.routeProviderId, model) ?? 0;
+  if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
+  if (!await handOff(sessionId, row, { ...task, model }, deps, 'model', reservePercent))
     throw new Error('No subscription account is available');
   return true;
 }
@@ -166,6 +172,9 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
   if (!row || !task) return false;
   if (await readModelGroupRoutedAccount(sessionId, task.routeProviderId)) return false;
   assertOwner();
+  const reservePercent = task.model
+    ? await readModelGroupReserveForDispatch(sessionId, task.routeProviderId, task.model) ?? 0 : 0;
+  assertOwner();
   const pool = effectivePluginEnginePool(task.engineKey);
   const account = pool.accounts.find(entry => entry.id === task.accountId);
   if (account && !account.paused) {
@@ -173,15 +182,19 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
     const placement = pool.placement?.[task.accountId] ?? null;
     if (pool.accounts.filter(entry => (pool.placement?.[entry.id] ?? null) === placement).length < 2) return false;
     await refreshPluginEngineAccountForSend(task.engineKey, task.accountId, task.model);
-    if (!readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model) || deps.isRunning(sessionId)) return false;
+    assertOwner();
+    const reason = readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model) ? 'blocked'
+      : await readPluginEngineAccountReserveHold(task.engineKey, task.accountId, task.model, reservePercent);
+    assertOwner();
+    if (!reason || deps.isRunning(sessionId)) return false;
     try {
-      return await handOff(sessionId, row, task, deps, 'blocked');
+      return await handOff(sessionId, row, task, deps, reason, reservePercent);
     } catch {
       return false;
     }
   }
   if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
-  if (!(await handOff(sessionId, row, task, deps, 'disabled'))) throw new Error('No subscription account is available');
+  if (!(await handOff(sessionId, row, task, deps, 'disabled', reservePercent))) throw new Error('No subscription account is available');
   return true;
 }
 

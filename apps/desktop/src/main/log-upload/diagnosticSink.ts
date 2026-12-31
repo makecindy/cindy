@@ -1,4 +1,4 @@
-import type { DeviceLinkErrorCode } from '@cindy/device-link';
+import { REMOTE_DESKTOP_CHANNEL, type DeviceLinkErrorCode } from '@cindy/device-link';
 import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from '@cindy/maker-shared/device-link-contract';
 import {
   bucketMediaSizeBytes,
@@ -8,8 +8,11 @@ import {
   type StructuredDiagnosticEventInput,
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../shared/controlledModelCatalog.js';
+import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics.js';
 import type { AgentNetDialEvidence } from '../device-link/agentNetDialEvidence.js';
 import { agentNetMediaFailureReason } from '../device-link/agentNetMediaFailure.js';
+import { METADATA_SCOPE_CHANGED_MESSAGE, metadataScopeChangeOf, type MetadataScopeChange } from '../device-link/metadataScopeChange.js';
 
 const ERROR_CODES = {
   DEVICE_OFFLINE: true,
@@ -44,14 +47,43 @@ export function isDeviceLinkDiagnosticCode(code: string): boolean {
 const IPC_DETAIL_CODES = new Set([
   'NOT_FOUND', 'PERMISSION_DENIED', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'INTERNAL',
   'UNSUPPORTED_CAPABILITY', 'CONFLICT', 'BUSY', 'TIMEOUT', 'DEVICE_UNRESPONSIVE',
+  'MODEL_VISIBILITY_NOT_READY', 'REMOTE_AGENT_UNAVAILABLE',
 ]);
 
-function syncFailureReason(code: string, rawError?: string): string | undefined {
+const LOCAL_FAILURE_REASONS = [
+  'METADATA_SCOPE_CHANGED', 'MODEL_VISIBILITY_NOT_READY', 'REMOTE_AGENT_UNAVAILABLE',
+  'DEVICE_LINK_CONTROL_DISABLED', 'DEVICE_LINK_STANDBY', 'UNSUPPORTED_CAPABILITY', 'PERMISSION_DENIED',
+  'FILE_PEER_CANCELLED', 'REMOTE_DAEMON_OUTBOUND_FAILED', 'ABORTED', 'UNCLASSIFIED',
+] as const;
+type LocalFailureReason = typeof LOCAL_FAILURE_REASONS[number];
+
+export interface LocalSyncFailure {
+  reason: LocalFailureReason;
+  scopeChange?: MetadataScopeChange;
+}
+
+export function classifyLocalSyncFailure(error: unknown): LocalSyncFailure {
+  try {
+    if (!error || typeof error !== 'object') return { reason: 'UNCLASSIFIED' };
+    const { code, message, name } = error as { code?: unknown; message?: unknown; name?: unknown };
+    if (message === METADATA_SCOPE_CHANGED_MESSAGE) {
+      return { reason: 'METADATA_SCOPE_CHANGED', scopeChange: metadataScopeChangeOf(error) };
+    }
+    const tag = typeof message === 'string' ? /^\[([A-Z_]+)\]/.exec(message.slice(0, 96))?.[1] : undefined;
+    const reason = LOCAL_FAILURE_REASONS.find(known => known === code || known === tag || known === message);
+    return { reason: reason ?? (name === 'AbortError' ? 'ABORTED' : 'UNCLASSIFIED') };
+  } catch {
+    return { reason: 'UNCLASSIFIED' };
+  }
+}
+
+function syncFailureReason(code: string, rawError?: string, local?: LocalSyncFailure): string | undefined {
   if (code === 'IPC_ERROR') {
     const detail = /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_]+)\]/.exec(rawError?.slice(0, 96) ?? '')?.[1];
     if (detail && IPC_DETAIL_CODES.has(detail)) return detail;
   }
-  return isDeviceLinkDiagnosticCode(code) ? code : undefined;
+  if (isDeviceLinkDiagnosticCode(code)) return code;
+  return code === 'MAPPED_NOT_CONNECTED' ? undefined : local?.reason ?? 'UNCLASSIFIED';
 }
 
 const IPC_CAUSE_CODES = new Set<string>([
@@ -61,6 +93,46 @@ const IPC_CAUSE_CODES = new Set<string>([
 ]);
 
 const IPC_CAUSE_SCAN_CHARS = 160;
+
+const MODEL_CATALOG_CAUSES = new Map([
+  ['[PRECONDITION_FAILED] Model source is unavailable on the task computer', 'SOURCE_NOT_LISTED'],
+  ['[PRECONDITION_FAILED] Model source is no longer available', 'SOURCE_UNLISTED_DURING_READ'],
+  ['[PRECONDITION_FAILED] Model source refused access on the task computer', 'SOURCE_ACCESS_REFUSED'],
+  ['[PRECONDITION_FAILED] Model source is currently unavailable', 'SOURCE_READ_REJECTED'],
+  ['[PRECONDITION_FAILED] Same-account remote control required', 'SAME_ACCOUNT_REQUIRED'],
+  ['[PRECONDITION_FAILED] Model catalog account changed', 'CATALOG_ACCOUNT_CHANGED'],
+  ['[MODEL_VISIBILITY_NOT_READY] Model source directory is temporarily unavailable', 'SOURCE_DIRECTORY_DEGRADED'],
+]);
+
+const MODEL_CATALOG_CAUSE_CODES = new Set([
+  'REMOTE_AGENT_SHARE_UNAVAILABLE', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED',
+  'REMOTE_AGENT_SHARE_LEGACY_DISABLED',
+  'DEVICE_LINK_TIMEOUT', 'DEVICE_LINK_DEVICE_OFFLINE', 'DEVICE_LINK_NOT_CONNECTED', 'DEVICE_LINK_BUSY',
+  'DEVICE_LINK_DEVICE_UNRESPONSIVE', 'DEVICE_LINK_ACCESS_REVOKED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+]);
+
+function modelCatalogCause(rawError: string): string | undefined {
+  const text = rawError.replace(/^\[IPC_ERROR\]\s*/, '');
+  const known = MODEL_CATALOG_CAUSES.get(text);
+  if (known) return known;
+  const code = /^\[([A-Z_]{1,64})\]/.exec(text)?.[1];
+  return code && MODEL_CATALOG_CAUSE_CODES.has(code) ? code : undefined;
+}
+
+const REMOTE_DESKTOP_REFUSALS = new Set([
+  'DESKTOP_DELEGATED_TO_DAEMON', 'DESKTOP_SCREEN_UNAVAILABLE', 'INVALID_REQUEST',
+  'REMOTE_DAEMON_NOT_CONNECTED',
+]);
+
+function remoteDesktopCause(rawError: string): string | undefined {
+  const text = rawError.replace(/^\[IPC_ERROR\]\s*/, '');
+  if (text.startsWith('[NOT_SUPPORTED] requestRemoteDesktop ')) return 'HOST_NOT_SUPPORTED';
+  if (REMOTE_DESKTOP_REFUSALS.has(text)) return text;
+  if (text.startsWith('Command failed: ') || /^spawn .{1,400} EACCES$/.test(text)) return 'PEER_COMMAND_FAILED';
+  if (/^spawn .{1,400} ENOENT$/.test(text)) return 'PEER_COMMAND_MISSING';
+  const known = desktopDiagnosticCode(text);
+  return known.startsWith('DESKTOP_') ? known : undefined;
+}
 
 const NAMED_CHANNEL_DENIAL = /^(\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\] )?channel '([^']{1,200})' not allowed( remotely| for shared providers)?$/;
 const REDACTED_CHANNEL = 'UNKNOWN';
@@ -85,11 +157,31 @@ function channelDenialCause(channel: string, message?: string): string {
 const PEER_UNREACHABLE_CAUSE = 'PEER_UNREACHABLE';
 
 function notConnectedCause(message?: string): string {
-  switch (message?.replace(/^\[DEVICE_LINK_NOT_CONNECTED\] /, '')) {
+  switch (message?.replace(/^\[DEVICE_LINK_NOT_CONNECTED\] /, '').replace(/ \(request not sent\)$/, '')) {
     case 'peer is listed online but could not be reached yet': return PEER_UNREACHABLE_CAUSE;
     case 'not connected to relay':
     case 'no active connection':
     case 'relay connection lost': return 'LOCAL_LINK_DOWN';
+    default: return 'OTHER';
+  }
+}
+
+const PEER_REF = /^(.{1,48}) for peer \S{1,64}$/;
+
+function backpressureCause(message?: string): string {
+  const text = message?.replace(/^\[DEVICE_LINK_BUSY\] /, '') ?? '';
+  if (/^request expired before socket write within \d{1,9}ms$/.test(text)) return 'EXPIRED_BEFORE_WRITE';
+  switch (PEER_REF.exec(text)?.[1] ?? text) {
+    case 'local remote invoke queue is full': return 'LOCAL_QUEUE_FULL';
+    case 'remote invoke expired before dispatch': return 'LOCAL_QUEUE_EXPIRED';
+    case 'remote invoke expired across system suspend': return 'SYSTEM_SUSPEND';
+    case 'background refresh paused while checking relay connectivity': return 'RELAY_PROBE_PAUSE';
+    case 'reliable transport buffer is full': return 'PEER_SEND_BUFFER_FULL';
+    case 'websocket send buffer is full':
+    case 'relay frame burst budget is full': return 'SOCKET_SEND_BUFFER_FULL';
+    case 'Agent-Net session send backlog is full': return 'SESSION_SEND_BUFFER_FULL';
+    case 'invoke expired before session dispatch': return 'SESSION_QUEUE_EXPIRED';
+    case 'remote invoke execution queue is full': return 'REMOTE_EXECUTION_QUEUE_FULL';
     default: return 'OTHER';
   }
 }
@@ -127,10 +219,17 @@ function dialMeta(dial: AgentNetDialEvidence | null | undefined): Record<string,
 function syncFailureCause(code: string, channel: string, rawError?: string): string | undefined {
   if (code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED') return notConnectedCause(rawError);
   if (code === 'CHANNEL_NOT_ALLOWED') return channelDenialCause(channel, rawError);
+  if (code === 'BACKPRESSURE') return backpressureCause(rawError);
   if (code !== 'IPC_ERROR') return undefined;
   const text = rawError ?? '';
+  const catalogCause = channel === CONTROLLED_MODEL_CATALOG_CHANNEL ? modelCatalogCause(text) : undefined;
+  if (catalogCause) return catalogCause;
+  const desktopCause = channel === REMOTE_DESKTOP_CHANNEL ? remoteDesktopCause(text) : undefined;
+  if (desktopCause) return desktopCause;
   const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);
   if (/(?:localDb|DbClient) not ready/i.test(head)) return 'DB_NOT_READY';
+  if (head.startsWith("[NOT_FOUND] no local IPC handler for channel '")) return 'NO_LOCAL_HANDLER';
+  if (text === '[NOT_FOUND] Session does not exist') return 'SESSION_NOT_FOUND';
   const tokens = head.split(/[^A-Za-z0-9_]+/);
   if (text.length > IPC_CAUSE_SCAN_CHARS) tokens.pop();
   return tokens.find(token => IPC_CAUSE_CODES.has(token)) ?? 'OTHER';
@@ -162,14 +261,15 @@ export function recordSyncDiagnostic(input: {
   rawError?: string;
   peerId?: string;
   dial?: AgentNetDialEvidence | null;
+  local?: LocalSyncFailure;
 }): void {
   if (!recorder) return;
   const code = classifySyncErrorCode(input.rawError, input.code === 'MAPPED_NOT_CONNECTED' ? 'NOT_CONNECTED' : input.code);
   if ((input.operation === 'open-link' || input.operation === 'unsubscribe')
     && (code === 'SYNC_OFFLINE' || code === 'SYNC_NOT_CONNECTED')) return;
   if (input.operation === 'unsubscribe' && code === 'SYNC_LINK_CLOSED') return;
-  const reason = syncFailureReason(input.code, input.rawError);
-  const cause = syncFailureCause(input.code, input.channel, input.rawError);
+  const reason = syncFailureReason(input.code, input.rawError, input.local);
+  const cause = syncFailureCause(input.code, input.channel, input.rawError) ?? input.local?.scopeChange;
   recordStructuredDiagnostic({
     level: 'warn',
     category: 'sync-error',

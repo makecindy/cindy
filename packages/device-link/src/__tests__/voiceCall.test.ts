@@ -39,7 +39,26 @@ describe('remote voice call device-link contract', () => {
       REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
     );
     expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'read-segment' }], platform)).toBe(45_000);
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'preview-voice' }], platform)).toBe(45_000);
     expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'probe' }], platform)).toBeUndefined();
+  });
+
+  it('accepts only bounded voice previews with a complete selection', () => {
+    const speech = { mode: 'speech', providerId: 'xd', modelId: 'tts', protocol: 'openai', voice: 'alloy', speed: 1.25 };
+    const realtime = {
+      mode: 'realtime', providerId: 'relay', agent: 'pi', modelId: 'live', protocol: 'glm-realtime', voice: 'tongtong',
+    };
+    for (const selection of [speech, realtime]) {
+      const request = { op: 'preview-voice', callId: 'p1', selection, text: '你好' };
+      expect(parseRemoteVoiceCallRequest({ ...request, sessionId: 'task' })).toEqual(request);
+      expect(parseRemoteVoiceCallRequest({ ...request, text: ' ' })).toBeNull();
+      expect(parseRemoteVoiceCallRequest({ ...request, text: 'x'.repeat(257) })).toBeNull();
+      expect(parseRemoteVoiceCallRequest({ ...request, callId: '' })).toBeNull();
+      expect(parseRemoteVoiceCallRequest({ ...request, selection: { ...selection, modelId: '' } })).toBeNull();
+      expect(parseRemoteVoiceCallRequest({ ...request, selection: { ...selection, voice: '' } })).toBeNull();
+      expect(parseRemoteVoiceCallRequest({ ...request, selection: { ...selection, protocol: 'other' } })).toBeNull();
+    }
+    expect(parseRemoteVoiceCallRequest({ op: 'preview-voice', callId: 'p1', text: '你好' })).toBeNull();
   });
 
   it('validates and rejects malformed voice call requests', () => {

@@ -37,6 +37,8 @@ export default {
       await page.locator('[data-rail-item="provider:orchid"]').click();
       const row = page.getByRole('option', { name: /Gemini Neon/ });
       await row.hover();
+      if (ui.role === 'after') await row.locator('[data-unified-triple]').getByText('Antigravity', { exact: true }).waitFor();
+      await ui.capture('provider-row');
       await row.locator('[data-row-customize]').click();
       const harness = page.locator('[data-engine-capsule="acp:_root__cindy-antigravity-acp:agy"][aria-pressed="true"]');
       await harness.waitFor();

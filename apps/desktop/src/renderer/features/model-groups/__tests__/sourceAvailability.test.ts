@@ -60,6 +60,25 @@ describe('local subscription accounts that still have credits', () => {
     expect(candidateStatus(ROUTE, CANDIDATE, options, limitedTrace(), t, true)).toBeUndefined();
   });
 
+  it.each([true, undefined] as const)('shows a local cooldown with credits allowed: %s', allowCredits => {
+    const account = spentAccount({ hasCredits: true, unlimited: false, balance: '500' }, { status: 'ready' });
+    const bucket = account.usage!.codex!.buckets.codex!;
+    bucket.secondary!.usedPercent = 20;
+    const candidate = { ...CANDIDATE, allowCredits };
+    const trace = new Map([['route', [{ ...candidate, accountId: 'sub', modelName: 'gpt', sourceName: 'OpenAI', state: 'skipped', why: 'cooldown', quota: null, coolingUntilMs: Date.now() + 42_000, cooldownRemainingSeconds: 42 } as ModelGroupTraceEntry]]]);
+    expect(candidateStatus(ROUTE, candidate, optionsFor(account), trace, t, true)).toContain('modelGroups.why.cooldown');
+  });
+
+  it.each([true, undefined] as const)('shows a remote cooldown with credits allowed: %s', allowCredits => {
+    const account = spentAccount({ hasCredits: true, unlimited: false, balance: '500' }, { status: 'ready' });
+    account.usage!.codex!.buckets.codex!.secondary!.usedPercent = 20;
+    const candidate = { ...CANDIDATE, agentDeviceId: 'studio', allowCredits };
+    const [base] = optionsFor(account, 'studio');
+    const remote = { ...base!, pool: undefined, remotePool: base!.pool, usable: true, provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'] };
+    const trace = new Map([['route', [{ ...candidate, accountId: 'sub', modelName: 'gpt', sourceName: 'OpenAI', state: 'skipped', why: 'cooldown', quota: null, coolingUntilMs: Date.now() + 42_000, cooldownRemainingSeconds: 42 } as ModelGroupTraceEntry]]]);
+    expect(candidateStatus(ROUTE, candidate, [remote], trace, t, true)).toContain('modelGroups.why.cooldown');
+  });
+
   it('treats unlimited credits as usable', () => {
     const options = optionsFor(spentAccount({ hasCredits: true, unlimited: true, balance: null }));
     expect(wholeSourceStatus(options, SOURCE, t, true)).toBeUndefined();
