@@ -219,22 +219,17 @@ async function connectViaSocks5(proxy, destHost, destPort) {
   socket.setNoDelay(true);
   const reader = createSocketReader(socket);
 
-  let timedOut = false;
   const timer = setTimeout(() => {
-    timedOut = true;
-    const err = fail('CONNECT ' + authority + ' timed out');
-    reader.fail(err);
-    socket.destroy(err);
+    reader.fail(Object.assign(fail('CONNECT ' + authority + ' timed out'), { code: 'ETIMEDOUT' }));
+    socket.destroy();
   }, UPSTREAM_CONNECT_TIMEOUT_MS);
   if (timer.unref) timer.unref();
 
   const onError = (err) => {
-    reader.fail(timedOut ? fail('CONNECT ' + authority + ' timed out') : fail('unreachable: ' + err.message, err));
+    reader.fail(fail('unreachable: ' + err.message, err));
   };
   const onClose = () => {
-    reader.fail(timedOut
-      ? fail('CONNECT ' + authority + ' timed out')
-      : fail('closed the connection during the SOCKS5 handshake'));
+    reader.fail(fail('closed the connection during the SOCKS5 handshake'));
   };
   socket.on('error', onError);
   socket.on('close', onClose);
@@ -266,7 +261,11 @@ async function connectViaSocks5(proxy, destHost, destPort) {
 
     const head = await reader.read(4);
     if (head[0] !== 0x05) throw fail('returned non-SOCKS5 reply version 0x' + head[0].toString(16));
-    if (head[1] !== 0x00) throw fail('CONNECT ' + authority + ' failed: ' + socks5ReplyErrorText(head[1]));
+    if (head[1] !== 0x00) {
+      const err = fail('CONNECT ' + authority + ' failed: ' + socks5ReplyErrorText(head[1]));
+      if (head[1] === 0x05) err.code = 'ECONNREFUSED';
+      throw err;
+    }
     const atyp = head[3];
     let addrLen;
     if (atyp === 0x01) addrLen = 4;
@@ -298,7 +297,9 @@ function connectDirect(host, port) {
       autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS,
     });
     socket.setNoDelay(true);
-    const timer = setTimeout(() => socket.destroy(new Error('connect ' + host + ':' + port + ' timed out')), UPSTREAM_CONNECT_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      socket.destroy(Object.assign(new Error('connect ' + host + ':' + port + ' timed out'), { code: 'ETIMEDOUT' }));
+    }, UPSTREAM_CONNECT_TIMEOUT_MS);
     if (timer.unref) timer.unref();
     socket.once('connect', () => {
       clearTimeout(timer);
@@ -336,7 +337,9 @@ function connectViaHttpProxy(proxy, host, port) {
       if (head.length > 0) socket.unshift(head);
       resolve(socket);
     });
-    req.once('timeout', () => req.destroy(new Error('outbound proxy ' + proxy.url + ' CONNECT ' + authority + ' timed out')));
+    req.once('timeout', () => {
+      req.destroy(Object.assign(new Error('outbound proxy ' + proxy.url + ' CONNECT ' + authority + ' timed out'), { code: 'ETIMEDOUT' }));
+    });
     req.once('error', reject);
     req.end();
   });
@@ -427,6 +430,13 @@ async function openUpstream(host, port) {
   }
 }
 
+function tunnelFailureStatus(err) {
+  const code = err?.code ?? err?.cause?.code;
+  if (code === 'ETIMEDOUT') return 'Bad Gateway - upstream connection timed out';
+  if (code === 'ECONNREFUSED') return 'Bad Gateway - upstream connection refused';
+  return 'Bad Gateway';
+}
+
 function handleConnect(req, client, head) {
   track(client);
   client.on('error', () => client.destroy());
@@ -460,7 +470,7 @@ function handleConnect(req, client, head) {
         target: formatAuthority(target.host, target.port),
         message: err instanceof Error ? err.message : String(err),
       });
-      if (!client.destroyed) client.end('HTTP/1.1 502 Bad Gateway\\r\\n\\r\\n');
+      if (!client.destroyed) client.end('HTTP/1.1 502 ' + tunnelFailureStatus(err) + '\\r\\n\\r\\n');
     },
   );
 }
