@@ -132,6 +132,7 @@ import { toGhostPluginDetail, type GhostPluginDetail } from '../lib/ghostPluginV
 import { PLUGIN_MANAGEMENT_FRAME_CLASS } from '../PluginManagementLayout';
 import { RemotePluginReadOnlyDetail } from '../RemotePluginReadOnlyDetail';
 import { GhostAccountReuseSection } from '../GhostAccountReuseSection';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 const permissions: GhostPermissionItem[] = [
   {
@@ -213,9 +214,9 @@ it('keeps the enabled switch checked and explains when the plugin needs a restar
     manifest: { schemaVersion: 2, id: detail.ghostId, name: detail.name, version: detail.version, kind: 'chip', entry: 'main.js' },
     dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'r1' },
   };
-  render(<GhostPluginDetailView ghost={ghost} detail={{ ...detail, restartRequired: true }} panelStatus={null}
+  render(<ConfirmDialogProvider><GhostPluginDetailView ghost={ghost} detail={{ ...detail, restartRequired: true }} panelStatus={null}
     onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
-    onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} updateVersion="2.0.0" />);
+    onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} updateVersion="2.0.0" /></ConfirmDialogProvider>);
   expect(screen.getByText('Enabled but currently unavailable. Restart Cindy to use this plugin again.')).toBeTruthy();
   const toggle = screen.getByRole('switch');
   expect(toggle.getAttribute('aria-checked')).toBe('true');
