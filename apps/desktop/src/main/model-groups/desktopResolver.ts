@@ -782,8 +782,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId, { sourceStatus: true }),
-  remotePluginEngines: (agentDeviceId, captureSourceStatus) => readRemotePluginEngines(agentDeviceId, {
-    catalog: true, forAdmission: true, ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
+  remotePluginEngines: (agentDeviceId, captureSourceStatus, options) => readRemotePluginEngines(agentDeviceId, {
+    catalog: true,
+    ...(options?.background ? {} : { forAdmission: true }),
+    ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
   }),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),

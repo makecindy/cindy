@@ -701,6 +701,12 @@
       "progressUnavailable": "上限 {{limit}} · 耗用数据不可得",
       "paused": "此分享已达分享者所设近 30 日耗用上限。可易他供方以续，或请分享者调限。"
     },
+    "accountPick": {
+      "title": "分享与远程用何账号",
+      "description": "凡由分享或他机而来之新任务，皆依此法择账号。供方所在之电脑，其不经智能路由之任务亦依此。",
+      "saveFailed": "不能存此选法，请再试。",
+      "unsupported": "供方所在之电脑，今尚不能于此改选法。"
+    },
     "modelAccess": {
       "title": "许远程调用之模型",
       "description": "仅限远程调用，不涉此机使用。存后，于立差事、易模型及遣下一轮讯时生效。",
@@ -6788,6 +6794,54 @@
             "notReady": "Cindy 尚未备妥，请稍后再试。",
             "noModel": "无可用之模型。请察模型设置而后再试。",
             "failed": "理辑未竟，请稍后再试。"
+          },
+          "viewChanges": "察其所易（{{count}} 卷）",
+          "undo": "复旧",
+          "undoing": "复旧中…",
+          "undoneBadge": "已复旧",
+          "loadingChanges": "方载所易之录…",
+          "changesUnavailable": "无可察之更易录",
+          "concurrentActivityReason": "理辑之际，此伴另有动作，莫辨谁所更易，不可复旧",
+          "incompleteRecordReason": "所录未全，此同伴此次之改不可复原",
+          "fileTooLarge": "卷帙过大，未录其文，不可复旧",
+          "fileUnrecorded": "原容未录（非纯文、隐卷或符号链），不可复原",
+          "fileStatus": {
+            "added": "新增",
+            "modified": "更易",
+            "deleted": "删去"
+          },
+          "undoConfirm": {
+            "title": "复旧此番理辑乎？",
+            "description": "将按同伴整体复原此番所理记忆与技能卷；若其任一卷事后复改，则整跳过该同伴，免移出之文散佚。",
+            "confirm": "复旧此辑",
+            "cancel": "罢"
+          },
+          "undoResult": {
+            "allRestored": "已复 {{restored}} 卷",
+            "partial": "已复 {{restored}} 卷，略过 {{skipped}} 卷",
+            "noneRestored": "未复一卷，略过 {{skipped}} 卷",
+            "alreadyUndone": "此番理辑前已复旧",
+            "botMissing": "伴已删去，不能复旧",
+            "workspaceMissing": "伴之目录亡佚或已迁，不能复旧",
+            "tidyRunning": "方在理辑，俟毕再复旧",
+            "undoRunning": "方在复旧他次，稍候",
+            "notUndoable": "此番所易不可复旧",
+            "notFound": "未得此番理辑之更易录",
+            "failed": "复旧未成"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "理辑后已更易",
+            "missingAfterTidy": "理辑后已删去",
+            "existsAfterDelete": "既删而后复建",
+            "symlink": "遇符号链接，已略",
+            "invalidPath": "路径逾界",
+            "tooLarge": "卷帙过大，未录",
+            "unrecorded": "原容未录",
+            "concurrentActivity": "理辑之际此伴另有动作",
+            "botMissing": "伴已删去",
+            "workspaceMissing": "伴之目录亡佚或已迁",
+            "writeFailed": "写回未成",
+            "rollbackPreserved": "回退未竟，已留所复之卷"
           }
         }
       }
@@ -6912,7 +6966,7 @@
         "quota": "请向供应商核其余额及配额。"
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 Flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },

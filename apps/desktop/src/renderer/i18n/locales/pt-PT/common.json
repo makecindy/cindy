@@ -707,6 +707,12 @@
       "progressUnavailable": "Limite {{limit}} · dados indisponíveis",
       "paused": "Este fornecedor partilhado atingiu o limite de utilização de 30 dias definido por quem partilhou. Mude para outro fornecedor ou peça para ajustar o limite."
     },
+    "accountPick": {
+      "title": "Conta para uso remoto e partilhado",
+      "description": "As novas tarefas vindas de partilhas ou dos seus outros computadores escolhem a conta desta forma. As tarefas no computador do fornecedor que não usam roteamento inteligente também.",
+      "saveFailed": "Não foi possível guardar esta opção. Tente novamente.",
+      "unsupported": "O computador do fornecedor ainda não permite alterar isto aqui."
+    },
     "modelAccess": {
       "title": "Modelos permitidos para utilização remota",
       "description": "Limita apenas a utilização remota. A utilização local mantém-se inalterada. As alterações guardadas aplicam-se ao criar uma tarefa, mudar de modelo ou enviar a mensagem seguinte.",
@@ -6929,6 +6935,54 @@
             "notReady": "A Cindy ainda não estava pronta. Tente novamente dentro de momentos.",
             "noModel": "Não havia nenhum modelo disponível. Verifique as definições dos modelos e tente novamente.",
             "failed": "A organização não foi concluída. Tente mais tarde."
+          },
+          "viewChanges": "Ver alterações ({{count}})",
+          "undo": "Anular",
+          "undoing": "A anular…",
+          "undoneBadge": "Anulado",
+          "loadingChanges": "A carregar registo de alterações…",
+          "changesUnavailable": "Sem registo de alterações disponível",
+          "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem anular",
+          "incompleteRecordReason": "Algumas alterações não foram registadas por completo, pelo que este Amigo não pode ser anulado",
+          "fileTooLarge": "Demasiado grande para registar; não é possível anular",
+          "fileUnrecorded": "Conteúdo não registado (binário, não UTF-8, ficheiro oculto ou ligação simbólica); não é possível anular",
+          "fileStatus": {
+            "added": "Adicionado",
+            "modified": "Modificado",
+            "deleted": "Eliminado"
+          },
+          "undoConfirm": {
+            "title": "Anular esta organização?",
+            "description": "Os ficheiros de memória e Skill de cada Amigo são restaurados em conjunto apenas se nenhum tiver mudado depois; caso contrário, esse Amigo é ignorado para não perder conteúdo movido.",
+            "confirm": "Anular organização",
+            "cancel": "Cancelar"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} ficheiro(s) restaurado(s)",
+            "partial": "{{restored}} ficheiro(s) restaurado(s), {{skipped}} ignorado(s)",
+            "noneRestored": "Nenhum ficheiro restaurado; {{skipped}} ignorado(s)",
+            "alreadyUndone": "Esta execução já foi anulada",
+            "botMissing": "O amigo foi eliminado; operação interrompida",
+            "workspaceMissing": "A pasta do projeto do amigo falta ou foi movida; operação interrompida",
+            "tidyRunning": "A organização está a decorrer; aguarde que termine antes de anular",
+            "undoRunning": "Já está outra anulação em curso",
+            "notUndoable": "As alterações desta execução não podem ser anuladas",
+            "notFound": "Registo de alterações não encontrado para esta execução",
+            "failed": "Falha ao anular a organização"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Editado após a organização",
+            "missingAfterTidy": "Removido após a organização",
+            "existsAfterDelete": "Recriado após eliminação",
+            "symlink": "Ligação simbólica ignorada",
+            "invalidPath": "Caminho fora das pastas permitidas",
+            "tooLarge": "Demasiado grande para registar",
+            "unrecorded": "Conteúdo original não registado",
+            "concurrentActivity": "Amigo ativo durante a organização",
+            "botMissing": "Amigo eliminado",
+            "workspaceMissing": "Pasta do projeto em falta ou movida",
+            "writeFailed": "Falha ao restaurar o ficheiro",
+            "rollbackPreserved": "Ficheiro restaurado mantido após falha na reversão"
           }
         }
       }
@@ -7053,7 +7107,7 @@
         "quota": "Verifique o saldo e a quota junto do fornecedor."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },

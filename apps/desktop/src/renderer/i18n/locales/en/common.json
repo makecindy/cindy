@@ -701,6 +701,12 @@
       "progressUnavailable": "Limit {{limit}} · usage data unavailable",
       "paused": "This shared provider has reached the 30-day usage limit set by the sharer. Switch to another provider or ask the sharer to adjust the limit."
     },
+    "accountPick": {
+      "title": "Account choice for remote & sharing",
+      "description": "New sessions from people you share with or from your other computers pick an account this way. Sessions on the provider’s computer that don’t use smart routing do too.",
+      "saveFailed": "Could not save this choice. Try again.",
+      "unsupported": "The provider’s computer doesn’t support changing this here yet."
+    },
     "modelAccess": {
       "title": "Models allowed for remote use",
       "description": "Only limits remote use. Local use is unchanged. Saved changes apply when creating a session, switching models, or sending the next message.",
@@ -6849,6 +6855,54 @@
             "notReady": "Cindy wasn’t ready to run. Try again in a moment.",
             "noModel": "No model was available. Check your model settings, then try again.",
             "failed": "Tidying didn’t finish. Try again later."
+          },
+          "viewChanges": "View changes ({{count}})",
+          "undo": "Undo",
+          "undoing": "Undoing…",
+          "undoneBadge": "Undone",
+          "loadingChanges": "Loading change record…",
+          "changesUnavailable": "No change record available",
+          "concurrentActivityReason": "This buddy was working during tidying, so changes can’t be separated and undo isn’t available",
+          "incompleteRecordReason": "Some changes weren’t fully recorded, so this buddy can’t be undone",
+          "fileTooLarge": "Too large to record; undo isn’t available",
+          "fileUnrecorded": "Content wasn’t recorded (binary, non-UTF-8, hidden file, or symbolic link); undo isn’t available",
+          "fileStatus": {
+            "added": "Added",
+            "modified": "Modified",
+            "deleted": "Deleted"
+          },
+          "undoConfirm": {
+            "title": "Undo this tidying run?",
+            "description": "Each buddy’s memory and skill files are restored together only if none of them changed afterwards; otherwise that buddy is skipped so moved content isn’t lost.",
+            "confirm": "Undo tidying",
+            "cancel": "Cancel"
+          },
+          "undoResult": {
+            "allRestored": "Restored {{restored}} file(s)",
+            "partial": "Restored {{restored}} file(s), skipped {{skipped}}",
+            "noneRestored": "No files restored; skipped {{skipped}}",
+            "alreadyUndone": "This run was already undone",
+            "botMissing": "Buddy was deleted; undo stopped",
+            "workspaceMissing": "Buddy project folder is missing or moved; undo stopped",
+            "tidyRunning": "Tidying is in progress; wait until it finishes before undoing",
+            "undoRunning": "Another undo is already in progress",
+            "notUndoable": "Changes in this run can’t be undone",
+            "notFound": "Change record not found for this run",
+            "failed": "Failed to undo tidying run"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Edited after tidying",
+            "missingAfterTidy": "Removed after tidying",
+            "existsAfterDelete": "Recreated after deletion",
+            "symlink": "Skipped symbolic link",
+            "invalidPath": "Path outside allowed folders",
+            "tooLarge": "Too large to record",
+            "unrecorded": "Original content wasn’t recorded",
+            "concurrentActivity": "Buddy was working during tidying",
+            "botMissing": "Buddy was deleted",
+            "workspaceMissing": "Buddy project folder missing or moved",
+            "writeFailed": "Failed to write file back",
+            "rollbackPreserved": "Kept restored file after rollback failed"
           }
         }
       }
@@ -6973,7 +7027,7 @@
         "quota": "Check your balance or quota with the provider."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },

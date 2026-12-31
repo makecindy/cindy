@@ -701,6 +701,12 @@
       "progressUnavailable": "上限 {{limit}} · 用量数据不可用",
       "paused": "此分享已达到分享者设置的近 30 天用量上限。可切换其他供应商继续，或联系分享者调整上限。"
     },
+    "accountPick": {
+      "title": "分享与远程用哪个账号",
+      "description": "通过分享或从其他电脑发来的新任务，按这个选法分配账号。供应商所在的电脑上，没走智能路由的任务也按它选。",
+      "saveFailed": "未能保存选法，请重试。",
+      "unsupported": "供应商所在的电脑暂不支持在这里修改选法。"
+    },
     "modelAccess": {
       "title": "允许远程调用的模型",
       "description": "只限制远程调用，本机使用不受影响。保存后，创建任务、切换模型和发送下一条消息时生效。",
@@ -6788,6 +6794,54 @@
             "notReady": "Cindy 尚未准备好，请稍后重试。",
             "noModel": "没有可用的模型。请检查模型设置后重试。",
             "failed": "整理未能完成，请稍后重试。"
+          },
+          "viewChanges": "查看改动（{{count}} 个文件）",
+          "undo": "撤销",
+          "undoing": "撤销中…",
+          "undoneBadge": "已撤销",
+          "loadingChanges": "正在加载改动记录…",
+          "changesUnavailable": "没有可查看的改动记录",
+          "concurrentActivityReason": "整理期间该伙伴正在运行，无法区分改动来源，不支持撤销",
+          "incompleteRecordReason": "部分改动未完整记录，该伙伴本次改动不支持撤销",
+          "fileTooLarge": "文件过大，未记录内容，不支持撤销",
+          "fileUnrecorded": "原内容未记录（二进制、非 UTF-8、隐藏文件或符号链接），无法撤销",
+          "fileStatus": {
+            "added": "新增",
+            "modified": "修改",
+            "deleted": "删除"
+          },
+          "undoConfirm": {
+            "title": "撤销这次记忆整理？",
+            "description": "将按伙伴整体恢复这次整理的记忆和技能文件；如果某个伙伴有任意文件在整理后被改动，该伙伴会整体跳过，避免挪走的内容丢失。",
+            "confirm": "撤销整理",
+            "cancel": "取消"
+          },
+          "undoResult": {
+            "allRestored": "已退回 {{restored}} 个文件",
+            "partial": "已退回 {{restored}} 个文件，跳过 {{skipped}} 个文件",
+            "noneRestored": "未退回文件，已跳过 {{skipped}} 个文件",
+            "alreadyUndone": "这次整理已经撤销过了",
+            "botMissing": "伙伴已删除，无法撤销",
+            "workspaceMissing": "伙伴项目目录不存在或已移动，无法撤销",
+            "tidyRunning": "正在整理记忆，完成后再撤销",
+            "undoRunning": "正在撤销另一次整理，请稍候",
+            "notUndoable": "这次整理的改动不支持撤销",
+            "notFound": "未找到这次整理的改动记录",
+            "failed": "撤销整理失败"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "整理后已被修改",
+            "missingAfterTidy": "整理后已被删除",
+            "existsAfterDelete": "删除后又被新建",
+            "symlink": "遇到符号链接，已跳过",
+            "invalidPath": "路径超出允许范围",
+            "tooLarge": "文件过大，未记录",
+            "unrecorded": "原内容未记录",
+            "concurrentActivity": "整理期间该伙伴正在运行",
+            "botMissing": "伙伴已删除",
+            "workspaceMissing": "伙伴项目目录不存在或已移动",
+            "writeFailed": "写回失败",
+            "rollbackPreserved": "回滚未完成，已保留已恢复的文件"
           }
         }
       }
@@ -6912,7 +6966,7 @@
         "quota": "请到供应商处检查余额和剩余配额。"
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 Flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },

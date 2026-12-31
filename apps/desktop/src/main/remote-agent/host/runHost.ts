@@ -4648,6 +4648,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
           }
         };
+        const refuseForReserve = (reason: 'belowReserve' | 'quotaUnreadable'): never => {
+          const message = formatUnavailableModelGroup('', [reason]);
+          if (method === 'steer') throw new TurnDispatchRejectedError(`[MODEL_SELECTION_UNAVAILABLE] ${message}`);
+          return fail('MODEL_SELECTION_UNAVAILABLE', message);
+        };
         const currentReserveModel = () => pluginEngineRun
           ? (currentPluginEngineModel(run, handle) ?? run.authorizedModel ?? '')
           : (run.authorizedModel ?? '');
@@ -4691,10 +4696,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'Account reached quota reserve');
             }
           }
-          fail('MODEL_SELECTION_UNAVAILABLE',
-            formatUnavailableModelGroup('', [reserveStatus === 'quota-unreadable' ? 'quotaUnreadable' : 'belowReserve']));
+          refuseForReserve(reserveStatus === 'quota-unreadable' ? 'quotaUnreadable' : 'belowReserve');
         }
-        fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
+        refuseForReserve('belowReserve');
       };
       const modelProbe = isModelSwitchProbe(method);
       const targetOptions = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1])
@@ -5871,6 +5875,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           uploadChunkBytes: REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
           maxPayloadBytes: REMOTE_AGENT_MAX_PAYLOAD_BYTES,
           virtualWorkspace: true,
+          ...(!guest && !poolGuest ? { deviceShareWorkspace: true as const } : {}),
           ...(!guest && deps.providerAccess && deps.bindOwnerProviderRoute && deps.runtimeSelectionDeviceId?.()
             ? { runtimeSelectionReceipt: true as const } : {}),
           localApplication: true,
