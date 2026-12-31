@@ -6272,7 +6272,11 @@ async function discardRefusedLogin(outcome: Extract<LoginOutcome, { status: 'ok'
     binding?.invalidate();
     loginLeave = binding;
   }
-  if (outcome.accessToken === accessToken) return;
+  await revokeUncommittedLogin(outcome, realm);
+}
+
+async function revokeUncommittedLogin(outcome: LoginOutcome, realm: AuthRegion) {
+  if (outcome.status !== 'ok' || outcome.accessToken === accessToken) return;
   try { await createAuthClient(realm).logout(outcome.accessToken); } catch { }
 }
 
@@ -6632,11 +6636,11 @@ async function runLoginAction(
         if ('error' in callback) {
           throw new AuthApiError(callback.error, 0, 'Browser authorization did not complete');
         }
-        const exchange = await raceAuthBrowserCancellation(
-          client.exchangeAuthorizationCode(callback.code, codeVerifier),
-          cancellation.signal,
-        );
+        const bound = !!loginLeave?.source;
+        const issued = client.exchangeAuthorizationCode(callback.code, codeVerifier);
+        const exchange = await raceAuthBrowserCancellation(issued, browserSignal);
         if (exchange.cancelled) {
+          if (bound) void issued.then(outcome => revokeUncommittedLogin(outcome, loginRealm), () => {});
           throw new AuthApiError('USER_CANCELLED', 0, 'Browser authorization was cancelled');
         }
         return {

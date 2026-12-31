@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { AuthApiError, reduceAuthFlow, type ProviderConfig } from '@cindy/auth-client';
 import { describe, expect, it, vi } from 'vitest';
+import { createAuthBrowserAuthorizationSlot, raceAuthBrowserCancellation } from '../authLoopbackCallback';
 import { bindLoginLeave, createAccountLeaveGuard } from '../device-link/accountLeaveCore';
 import { loginPreparingErrorState, parseDesktopLoginAction } from '../../shared/authIpc';
 
@@ -38,7 +39,9 @@ function deferred<T>() {
 
 function setup({ cached = false, sealed = false, credentialStoreUnavailable = false } = {}) {
   const getProviders = vi.fn<() => Promise<ProviderConfig>>();
-  const cancelActive = vi.fn();
+  const slot = createAuthBrowserAuthorizationSlot();
+  const cancelActive = vi.fn(slot.cancelActive);
+  const exchangeAuthorizationCode = vi.fn();
   const logout = vi.fn();
   const verifyCode = vi.fn();
   const deps = {
@@ -62,11 +65,14 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     parseDesktopLoginAction,
     loginPreparingErrorState,
     getInstanceConfig: () => null,
-    createAuthClient: () => ({ getProviders, logout, verifyCode }),
+    createAuthClient: () => ({ getProviders, logout, verifyCode, exchangeAuthorizationCode }),
+    generatePKCE: () => ({ codeVerifier: 'v', codeChallenge: 'c' }),
+    openSystemBrowserAuthorization: async () => ({ code: 'callback' }),
+    raceAuthBrowserCancellation,
     probeCredentialEncryptionBackend: () => ({ ok: true }),
     mapLoginProvidersLoadFailure: () => ({ success: false, code: 'AUTH_SERVICE_UNAVAILABLE', state: null }),
     awaitLoginProvidersWithPreparingGate: (promise: Promise<ProviderConfig>) => promise,
-    browserAuthorizationSlot: { cancelActive },
+    browserAuthorizationSlot: { ...slot, cancelActive },
     isLoginFlowCommitSealed: () => sealed,
     isOwnerChangeShellPending: () => false,
     hostNotStartedInClientMode: () => false,
@@ -127,6 +133,7 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   return {
+    exchangeAuthorizationCode,
     revoke: logout,
     verifyCode,
     ...new Function(...Object.keys(deps), compiled)(...Object.values(deps)),
@@ -322,4 +329,27 @@ it.each([false, true])('discards old provider completion after reset, failure=%s
   expect(await old).toEqual({ success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null });
   expect(main.snapshot().state.step).toBe('code');
   expect(main.accepts(undefined)).toBe(false);
+});
+
+it.each(['cancel', 'reopen'])('revokes a late successful browser exchange after confirmed add %s', async operation => {
+  const main = setup({ cached: true });
+  const doc = new AbortController();
+  main.bind(Object.assign(() => {}, { source: doc.signal }));
+  const started = deferred<void>();
+  const reply = deferred<unknown>();
+  main.exchangeAuthorizationCode.mockImplementationOnce(() => { started.resolve(); return reply.promise; });
+  const pending = main.dispatch({ type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' }, doc.signal);
+  await started.promise;
+  if (operation === 'cancel') main.cancel();
+  else {
+    main.getProviders.mockResolvedValueOnce(providers);
+    await main.begin(Object.assign(() => {}, { source: doc.signal }));
+    main.code();
+  }
+  expect(await pending).toEqual({ success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null });
+  const current = main.snapshot();
+  reply.resolve({ status: 'ok', accessToken: 'late' });
+  await reply.promise;
+  expect(main.revoke.mock.calls).toEqual([['late']]);
+  expect(main.snapshot()).toEqual(current);
 });
