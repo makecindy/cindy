@@ -50,6 +50,7 @@ export type DeviceLinkShareRemoteAgentHostDeps = Pick<
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
+  | 'fastPolicy'
   | 'settleContextWindowBudget'
   | 'getTextGenerator'
   | 'textAdmission'
@@ -288,6 +289,14 @@ export function createProviderShareDeviceLinkInboundCore(
         return host.builtin.providerAccess.restricted(...args);
       },
     },
+    fastPolicy: async (controller, command) => {
+      const token = liveToken();
+      if (!token) notBound();
+      const receive = token.host.builtin?.fastPolicy ?? builtinUnavailable();
+      const result = await receive(controller, command);
+      if (!isTokenCurrent(token)) notBound();
+      return result;
+    },
     settleContextWindowBudget: (...args) => {
       const host = liveHost();
       if (!host) notBound();
@@ -517,6 +526,14 @@ export function createProviderShareDeviceLinkInboundCore(
             if (!isTokenActive()) notBound();
             await baseHostDeps.purgeHostedTranscripts!(...args);
             if (!isTokenActive()) notBound();
+          },
+        } : {}),
+        ...(host.builtin?.fastPolicy && baseHostDeps.fastPolicy ? {
+          fastPolicy: async (controller, command) => {
+            if (!isTokenActive()) notBound();
+            const result = await baseHostDeps.fastPolicy!(controller, command);
+            if (!isTokenActive()) notBound();
+            return result;
           },
         } : {}),
         ...(hasSettleBudget && baseHostDeps.settleContextWindowBudget ? {

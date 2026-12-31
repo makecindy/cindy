@@ -858,6 +858,7 @@ export function createProviderShareOwnerInboundCore(
       getTextGenerator: normal.builtin.getTextGenerator,
       textAdmission: normal.builtin.textAdmission,
       textReservePercent: normal.builtin.textReservePercent,
+      ...(normal.builtin.fastPolicy ? { fastPolicy: normal.builtin.fastPolicy } : {}),
       ...(normal.builtin.settleContextWindowBudget
         ? { settleContextWindowBudget: normal.builtin.settleContextWindowBudget }
         : {}),
@@ -899,6 +900,7 @@ export function createProviderShareOwnerInboundCore(
     | 'ownerModelAllowed'
     | 'readHostedSessionProvider'
     | 'purgeHostedTranscripts'
+    | 'fastPolicy'
     | 'settleContextWindowBudget'
     | 'getTextGenerator'
     | 'textAdmission'
