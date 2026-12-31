@@ -5,7 +5,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, LINK_OPEN_LOST, PEER_NOT_REACHED_MESSAGE, PEER_NOT_REACHED_UNSENT_MESSAGE, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
+import { DeviceLinkClient, isPeerOfflineUnconfirmedError, LINK_OPEN_LOST, PEER_NOT_REACHED_MESSAGE, PEER_NOT_REACHED_UNSENT_MESSAGE, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
   SERVER_CAPABILITY_NOTIFY,
@@ -14650,11 +14650,12 @@ describe('a computer that is listed online but not reached yet', () => {
   });
 
   it.each([
-    ['its socket says it was never written', 'task', true, false, true],
-    ['its socket does not vouch for it', 'task', undefined, false, false],
-    ['an earlier socket may have carried it', 'task', true, true, false],
-    ['it went to an own computer', null, true, false, false],
-  ] as const)('reports a message as unsent only when that is certain: %s', async (_name, task, neverWritten, replaced, notSent) => {
+    ['its socket says it was never written', 'task', 0, false, true],
+    ['its socket does not vouch for it', 'task', null, false, false],
+    ['a repeated copy is still on its way to the socket', 'task', 1, false, false],
+    ['an earlier socket may have carried it', 'task', 0, true, false],
+    ['it went to an own computer', null, 0, false, false],
+  ] as const)('reports a message as unsent only when that is certain: %s', async (_name, task, copiesOnTheWay, replaced, notSent) => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 120_000, transportRetryIntervalMs: 50 } });
     const peer = task ? sharedTaskHostPeer(task, 'dev-b') : 'dev-b';
@@ -14682,9 +14683,81 @@ describe('a computer that is listed online but not reached yet', () => {
         await vi.advanceTimersByTimeAsync(500);
         expect(writes().some(e => e.id === id)).toBe(true);
       }
+      const handedOver = h.sockets.flatMap(socket => socket.sent).filter(e => e.id === id).length;
       h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id, ...(task ? { sharedTask: writes()[0]!.sharedTask } : {}),
-        payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b', neverWritten } } as unknown as Envelope);
+        payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b',
+          ...(copiesOnTheWay === null ? {} : { neverWritten: { [id!]: handedOver - copiesOnTheWay } }) } } as unknown as Envelope);
       expect(await invoke).toMatchObject({ code: 'NOT_CONNECTED', message: notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE });
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['the socket vouches for it', 'local', 0, true],
+    ['a repeated copy is still on its way to the socket', 'local', 1, false],
+    ['another computer claims it', 'peer', 0, false],
+  ] as const)('judges a message behind a failed read on its own when %s', async (_name, from, copiesOnTheWay, notSent) => {
+    const h = makeHarness();
+    const peer = sharedTaskHostPeer('task', 'dev-b');
+    h.client.start(); await tick(); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+    try {
+      const opened = h.client.openLink(peer, {});
+      const scope = { sharedTask: { sharedTaskId: 'task', source: { role: 'host' as const }, target: { role: 'guest' as const, memberId: 'member' } } };
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h).at(-1)!.id, src: 'dev-b', dst: 'dev-self', ...scope,
+        payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+      const read = h.client.invoke(peer, { channel: 'local-db:sessions:get', args: ['session'] }).catch((error: unknown) => error);
+      const message = h.client.invoke(peer, { channel: 'maker:input:enqueue', args: [] }).catch((error: unknown) => error);
+      await tick();
+      const [first, second] = h.current().sent.filter(e => e.kind === 'invoke');
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id: first!.id, sharedTask: first!.sharedTask, ...(from === 'peer' ? { src: 'dev-b' } : {}),
+        payload: { code: 'DEVICE_OFFLINE', message: 'DEVICE_OFFLINE', dst: 'dev-b', neverWritten: { [first!.id!]: 1, [second!.id!]: 1 - copiesOnTheWay } } } as unknown as Envelope);
+      expect(await read).toMatchObject({ code: from === 'local' ? 'DEVICE_OFFLINE' : 'NOT_CONNECTED' });
+      expect(await message).toMatchObject({ code: notSent ? 'DEVICE_OFFLINE' : 'NOT_CONNECTED' });
+    } finally { h.client.stop(); }
+  });
+
+  it.each([
+    ['the relay hands back its only copy', { task: 'task', copies: 'one', from: 'relay', vouched: undefined }, true],
+    ['the relay hands back one of several copies', { task: 'task', copies: 'several', from: 'relay', vouched: undefined }, false],
+    ['an earlier connection may have carried it', { task: 'task', copies: 'reconnected', from: 'relay', vouched: undefined }, false],
+    ['its socket says no copy was written', { task: 'task', copies: 'several', from: 'relay', vouched: 'all' }, true],
+    ['its socket does not vouch for it', { task: 'task', copies: 'one', from: 'relay', vouched: 'none' }, false],
+    ['another computer claims it', { task: 'task', copies: 'one', from: 'peer', vouched: 'all' }, false],
+    ['it went to an own computer', { task: null, copies: 'several', from: 'relay', vouched: undefined }, true],
+  ] as const)('decides whether a message to an offline computer was undelivered when %s', async (_name, { task, copies, from, vouched }, undelivered) => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 120_000, transportRetryIntervalMs: 50 } });
+    const peer = task ? sharedTaskHostPeer(task, 'dev-b') : 'dev-b';
+    const scope = task ? { sharedTask: { sharedTaskId: task, source: { role: 'host' as const }, target: { role: 'guest' as const, memberId: 'member' } } } : {};
+    const writes = () => h.sockets.flatMap(socket => socket.sent).filter(e => e.kind === 'invoke');
+    const connect = async () => {
+      await vi.advanceTimersByTimeAsync(1); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+      const opened = h.client.openLink(peer, {});
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h).at(-1)!.id, src: 'dev-b', dst: 'dev-self', ...scope,
+        payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+    };
+    try {
+      h.client.start(); await connect();
+      const invoke = h.client.invoke(peer, { channel: 'maker:input:enqueue', args: [] }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(copies === 'one' ? 1 : 500);
+      if (copies === 'reconnected') {
+        const before = h.sockets.length;
+        h.current().close();
+        for (let i = 0; i < 60 && h.sockets.length === before; i++) await vi.advanceTimersByTimeAsync(1_000);
+        expect(h.sockets.length).toBeGreaterThan(before);
+        await connect();
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      const { id, sharedTask } = writes()[0]!;
+      const handedOver = writes().filter(e => e.id === id).length;
+      if (copies === 'one') expect(handedOver).toBe(1); else expect(handedOver).toBeGreaterThan(1);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id, ...(sharedTask ? { sharedTask } : {}), ...(from === 'peer' ? { src: 'dev-b' } : {}),
+        payload: { code: 'DEVICE_OFFLINE', message: 'offline', dst: 'dev-b',
+          ...(vouched ? { neverWritten: vouched === 'all' ? { [id!]: handedOver } : {} } : {}) } } as unknown as Envelope);
+      const error = await invoke;
+      expect(error).toMatchObject({ code: undelivered ? 'DEVICE_OFFLINE' : 'NOT_CONNECTED', inFlight: true });
+      expect(isPeerOfflineUnconfirmedError(error)).toBe(!undelivered);
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 

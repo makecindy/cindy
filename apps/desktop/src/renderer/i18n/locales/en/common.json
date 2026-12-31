@@ -9,6 +9,7 @@
     "directories": "Project folders · first is the default",
     "remove": "Remove",
     "add": "Add folder",
+    "enterPath": "Enter path",
     "permissions": "Permission limit",
     "plan": "Read only",
     "ask": "Guest confirms writes and commands",
@@ -70,7 +71,8 @@
     "SERVICE_CONNECTED": "Connected to the Cindy service on this computer",
     "SERVICE_HISTORY": "Desktop and remote devices now share the same sessions. Work continues in the background when you quit Desktop. Your previous desktop history is stored separately. To see it, disable the boot service and reopen Cindy.",
     "SERVICE_UPDATE": "Desktop and the background service have different builds. Install matching builds for the same region, then reopen Cindy.",
-    "WRITER_RESTART_REQUIRED": "The handover was recorded. Restart your computer once, then start the Cindy background service. If you already restarted, send the code below to support instead of restarting again.",
+    "WRITER_RESTART_REQUIRED": "Switching has started. Restart this computer once, then open Cindy before you change any files in it. The first launch can take a minute or two with no window showing, so don’t open Cindy again while you wait. If you see this message again after restarting, restart once more. If it keeps coming back, send the code below to support.",
+    "HOST_RESTART_REQUIRED": "The Cindy background service couldn’t start and needs a computer restart. Restart once, then open Cindy again. If you already restarted, send the code below to support instead of restarting again.",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
     "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
     "WRITER_STILL_RUNNING": "An older version or another instance of Cindy is still using this profile. Quit it completely, including any tray icon, then try again.",
@@ -80,6 +82,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy could not read your sign-in from this Mac, so it has not opened. Your sign-in and data are unchanged. Unlock your Mac, then open Cindy again. If macOS asks whether Cindy can use the keychain, choose Allow. If this message returns, send the code below to support.",
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
     "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
+    "SWITCH_POSTPONED": "Cindy couldn't switch to the background service this time. You can keep using Cindy as usual, and it will try again next time you open it.",
+    "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
+    "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
+    "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
+    "ENTRY_LINKED_HELP": "Quit any app that may be using the file, make a copy of it, then replace the original with the copy and keep the same name. Then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
     "WINDOW_DATA_COPY_RETRY": "Retry",
     "WINDOW_DATA_COPY_SKIP": "Continue without copying",
@@ -717,10 +724,10 @@
         "title": "Minimum quota reserve for remote & sharing",
         "followRouting": "Follow Smart routing",
         "followRoutingValue": "Follow Smart routing · {{percent}}%",
-        "hintFollowActive": "Defaults to local Smart routing (blocks remote & shared calls immediately at ≤ {{percent}}% remaining; no queueing or retry). Direct local use is unaffected.",
-        "hintFollowOff": "Defaults to local Smart routing (currently 0% / off; when set to 1–99%, calls are blocked immediately at the threshold with no queueing). Direct local use is unaffected.",
+        "hintFollowActive": "Defaults to local Smart routing (blocks remote & shared calls immediately at ≤ {{percent}}% remaining; no queueing or retry). When a model is selected directly on this computer, only Claude is checked against the Smart routing reserve.",
+        "hintFollowOff": "Defaults to local Smart routing (currently 0% / off; when set to 1–99%, calls are blocked immediately at the threshold with no queueing). When a model is selected directly on this computer, only Claude is checked against the Smart routing reserve.",
         "hintOff": "Set to 0% (off). Remote and shared calls are not blocked and can use the full quota.",
-        "hintCustom": "Blocks remote & shared calls on an account immediately at ≤ {{percent}}% remaining (errors when no fallback is available; no queueing or retry). Direct local use is unaffected.",
+        "hintCustom": "Blocks remote & shared calls on an account immediately at ≤ {{percent}}% remaining (errors when no fallback is available; no queueing or retry). When a model is selected directly on this computer, only Claude is checked against the Smart routing reserve.",
         "presetsAria": "Share quota reserve presets"
       }
     },
@@ -3116,9 +3123,6 @@
       "sessionDoneLabel": "System Notifications",
       "sessionDoneHint": "Notify when a session finishes, encounters an error, or needs a reply. Regular sessions notify only while the window is in the background. When Agent Notch or the Dynamic Island is on, they handle these alerts instead; with only the Dynamic Island on, errors still send a system notification.",
       "sessionDoneAria": "Toggle system notifications for sessions",
-      "strongReminderLabel": "Strong Reminders",
-      "strongReminderHint": "When a session finishes, encounters an error, or needs a reply, its row in the sidebar and the border of its conversation flash briefly, then stay highlighted until you view it. Useful with several split panes or windows open.",
-      "strongReminderAria": "Toggle strong reminders",
       "feishuLabel": "Send a Feishu / Lark DM when a session finishes or needs a reply",
       "feishuHint": "Sends a private message via the linked Feishu or Lark bot; only when the window is unfocused.",
       "feishuDisabledHint": "First set up the bot in “Feishu / Lark Bot” and DM it once to complete binding.",
@@ -5330,6 +5334,7 @@
         "refreshNoNew": "Model list is up to date — nothing new",
         "refreshFailed": "Model list couldn’t be refreshed — try again later",
         "refreshReconnect": "Model list couldn’t be refreshed. Reconnect this provider, then try again.",
+        "vertexCatalogUnavailable": "Couldn’t list Vertex AI models with this API key. Check the key and its permissions or add a model ID manually.",
         "refreshFetchDisabled": "Remote model catalog fetching is disabled — refresh skipped",
         "withdrawn": {
           "rowStatus": "Not listed at last refresh",
@@ -6027,6 +6032,16 @@
         "disabled": "LSP disabled — takes effect in new sessions",
         "toggleFailed": "Failed to toggle LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Switch to the Cindy background service",
+      "description": "Sessions run in the background service and continue after you quit Cindy. Switching starts the next time Cindy opens. You can’t go back to an older version afterward.",
+      "confirmTitle": "Switch to the Cindy background service?",
+      "confirmDescription": "Cindy restarts and begins switching, then asks you to restart your computer once. After that, you can’t go back to an older version of Cindy. All accounts on this computer switch together.",
+      "confirmAction": "Turn on and restart Cindy",
+      "notStarted": "Cindy couldn’t start switching last time, so this was turned off. You can keep using Cindy as usual, or try again.",
+      "disabled": "Turned off. This computer won’t switch.",
+      "failed": "Couldn’t save this setting. Try again."
     },
     "betaChannel": {
       "title": "Beta channel",
@@ -11174,8 +11189,8 @@
         "cindyVideoEdit": "Image-to-video (delegated to Cindy, reference images from its own media only)",
         "cindyMediaDeposit": "Can save images, video or audio it holds into your media library",
         "cindyMediaDepositDetail": "This lets AI work on material you paste or drop into the plugin. Saved items are recorded under this plugin, use at most {{quota}}, and are cleaned up when you uninstall it.",
-        "cindyTextOneshot": "Can ask Cindy's fast lane a question and receive a text answer",
-        "cindyTextOneshotDetail": "Uses the system's lightweight utility model chain (the same lane as auto titles). No Agent involved and no file access. Model charges may apply.",
+        "cindyTextOneshot": "Can send text and images to the provider of the model used and receive a text reply",
+        "cindyTextOneshotDetail": "Quick Q&A does not start an Agent or read your files. Model charges may apply.",
         "cindyEmbedText": "Can send text to be turned into vectors (for semantic search)",
         "cindyModelsDecisions": "Can call decision models (uses your model quota)",
         "cindyModelsRerank": "Can call reranking models (uses your model quota)",
@@ -11183,7 +11198,7 @@
         "cindyEmbedTextDetail": "Text is sent to the system embedding model and turned into numbers, up to {{max}} items per call. Model charges may apply. The vectors go only to the plugin — nothing is written to your own library.",
         "cindySearchWeb": "Can search the public web with Cindy AI",
         "cindySearchWebDetail": "Search requests access the public web and may consume Cindy AI quota.",
-        "cindyTextOneshotModelDetail": "Uses the system's lightweight utility model chain (the same lane as auto titles). No Agent involved and no file access. Model charges may apply. The plugin declares a preferred model: {{model}} (effective when available in the current catalog; your pin takes precedence).",
+        "cindyTextOneshotModelDetail": "Quick Q&A does not start an Agent or read your files. Model charges may apply. The plugin declares a preferred model: {{model}} (effective when available in the current catalog; your pin takes precedence).",
         "agentUserAction": "Can start a new Agent turn after you click a plugin card",
         "agentUserActionDetail": "Each click permits one turn only, and only in the session that owns the card.",
         "agentBackground": "Can automatically start new Agent turns in the background",
@@ -13745,6 +13760,11 @@
         "HOST_START_FAILED": {
           "body": "The Cindy background service ran into an error while starting.",
           "action": "Restart the Cindy background service and reopen Cindy. If it happens again, run cindy-host status to see why."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Sign in again",
+          "body": "The sign-in saved on this computer could not be read. Your local data and conversations are still here, and you can continue after signing in again.",
+          "multipleAccounts": "Any other accounts will also need to sign in again individually."
         }
       }
     },
@@ -15417,6 +15437,7 @@
     "rosterLoadFailed": "Could not load buddies",
     "rosterReload": "Reload buddies",
     "decisions": {
+      "label": "Decisions",
       "waiting_one": "{{count}} waiting for you",
       "waiting_other": "{{count}} waiting for you",
       "allDone": "All decided",
@@ -15452,6 +15473,8 @@
       "denied": "Not allowed",
       "answered": "Answered: {{answer}}",
       "unconfirmed": "Not confirmed as delivered yet. Check the result in the topic.",
+      "offlineUnconfirmed": "That computer is offline. Delivery is still unconfirmed. Reconnect it before checking the result in the original topic.",
+      "noLongerPending": "This request is no longer pending.",
       "retry": "It wasn't delivered. You can try again.",
       "open": {
         "complex": "This one needs to be handled in its topic.",
@@ -17841,7 +17864,7 @@
     },
     "projects": {
       "title": "Linked Projects",
-      "description": "Read project materials when needed. Linking a project does not assign its sessions or start background work.",
+      "description": "Read project materials when needed. Auto-review may block writes to a linked project used as a read-only reference even if its parent directory is writable. Write access depends on the tool and session permissions. Linking a project does not assign its sessions or start background work.",
       "empty": "No linked projects yet.",
       "choose": "Choose a project",
       "add": "Add",
@@ -20986,6 +21009,7 @@
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
       "acpInlineMediaLimit": "Images and other media in this conversation exceed the engine’s size limit.",
       "continueWithText": "Continue with text only",
+      "acpUnreadableMedia": "The engine couldn’t read a file or media in this conversation. Send a text-only message to continue. If that fails, start a new session.",
       "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
@@ -23073,8 +23097,6 @@
         "needsAttention": "Awaiting your input",
         "done": "Completed — click to view",
         "error": "Failed — click to view",
-        "needsAttentionShort": "Needs reply",
-        "errorShort": "Failed",
         "autoContinuePending": "Waiting to continue automatically"
       },
       "scheduleBinding": {
@@ -30407,7 +30429,10 @@
       "refused": "The model declined the request",
       "location": "This session can’t use this location"
     },
+    "cooldownKind": {"connection": "Connection failure", "billing": "Billing failure", "model": "Model failure", "device": "Device failure"},
+    "cooldownScope": {"device": "Device", "provider": "Provider", "account": "Account", "model": "Model"},
     "why": {
+      "cooldownUntil": "Temporarily skipped after a recent failure; shared across sessions. At selection, about {{seconds}} seconds remained before retry.",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",
       "expiring": "First by quota",
       "order": "The first available source",
@@ -30425,6 +30450,7 @@
       "limitedUntil": "Out of quota until {{reset}}",
       "belowReserve": "Reached the minimum quota reserve",
       "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
+      "quotaUnreadable": "Can't read the Claude quota right now, so nothing was sent to protect the minimum quota reserve. Try again later",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",
       "cheapest": "Lowest listed price",
       "cheapestFree": "Subscription quota left, no extra cost",

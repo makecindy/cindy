@@ -1,7 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
+import { REMOTE_DESKTOP_CHANNEL, REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
 import type { AgentNetDialEvidence } from './agentNetDialEvidence.js';
 import type { DeviceLinkIpcDeps } from './ipc';
+import { modelCatalogReadKind } from './modelCatalogReadKind.js';
 import {
   classifyLocalSyncFailure,
   isDeviceLinkDiagnosticCode,
@@ -32,6 +33,14 @@ interface Bucket {
 export type DeviceLinkIpcDiagnosticsLevel = 'info' | 'debug';
 
 const MAX_OK_CHANNELS = 8;
+
+const REMOTE_DESKTOP_OPERATIONS = new Set(['capabilities', 'screens', 'sessions', 'forceStop', 'lockScreen']);
+
+function remoteDesktopKind(channel: string, args: readonly unknown[]): string | undefined {
+  if (channel !== REMOTE_DESKTOP_CHANNEL) return undefined;
+  const op = (args[0] as { op?: unknown } | null | undefined)?.op;
+  return typeof op === 'string' && REMOTE_DESKTOP_OPERATIONS.has(op) ? op : 'other';
+}
 
 export interface DeviceLinkIpcFailure {
   operation: Operation;
@@ -147,7 +156,9 @@ export function createDeviceLinkIpcDiagnostics(
           : 'UNKNOWN'
         : operation;
     const kind = code !== 'OK' && operation === 'invoke' && args
-      ? diagnosticResourceCollection({ channel: safeChannel, args }) : undefined;
+      ? diagnosticResourceCollection({ channel: safeChannel, args }) ?? modelCatalogReadKind(safeChannel, args)
+        ?? remoteDesktopKind(safeChannel, args)
+      : undefined;
     const key = JSON.stringify([windowId, peer, operation, safeChannel, kind, code]);
     const existing = buckets.get(key);
     if (existing) {

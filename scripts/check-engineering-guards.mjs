@@ -50,6 +50,8 @@ function loadTs() {
   return cachedTs;
 }
 
+const STARTUP_ENTRY_FILE = 'apps/desktop/src/main/index.ts';
+
 export const STRICT_RULES = [
   'pkgNoAppImports',
   'rendererNoPrivilegedImports',
@@ -69,6 +71,7 @@ export const STRICT_RULES = [
   'noLocalModelVocabulary',
   'noAdHocExecutionPolicyGates',
   'noDirectFrontmatterParser',
+  'noStartupBareExit',
 ];
 
 export const RATCHET_RULES = [
@@ -764,6 +767,16 @@ export function scanFileSource(relPath, code) {
       ts.isStringLiteral(node.moduleReference.expression)
     ) {
       checkImportSpecifier(node.moduleReference.expression.text, Boolean(node.isTypeOnly), node);
+    }
+
+    if (rel === STARTUP_ENTRY_FILE && ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const bare = ts.isIdentifier(callee) && callee.text === 'exit';
+      const viaProcess = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)
+        && callee.expression.text === 'process' && callee.name.text === 'exit';
+      if (bare || viaProcess) {
+        add('noStartupBareExit', lineOf(sf, node), 'Electron exit returns instead of stopping; end startup with abortStartup()');
+      }
     }
 
     if (ts.isCallExpression(node)) {

@@ -344,6 +344,14 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `seq` 按发送计数：Claude Code 未经发送自行唤醒的轮次沿用上一次发送的 `seq`，客户端对它按原规则识别轮次开始。
 - 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。
 
+## Agent-Net 中转连接先连后断
+
+- 客户端建立中转 WebSocket 时在升级请求追加可选头 `x-agent-net-instance`：每个 `AgentNetSocket` 实例随机生成的 16 字节 base64url，重连时不变。它声明客户端认识控制帧 `{"type":"reconnect"}`，也让服务端识别同一客户端的前后两条连接；不是凭据，不写日志。
+- 官方中转副本退出前向带此头的连接发送 `reconnect`。客户端保留当前连接，另建一条，收到新 `hello` 后切换；旧连接再接收 1 秒在途数据报后关闭。切换不触发 `onRelayClosed`、`onRelayReplaced`、`onRelayConnected`，也不重置端到端会话。两次切换至少间隔 1 秒，建连失败时在旧连接仍可用期间每秒重试。
+- 切换中旧连接先断开时按普通断线上报，正在建立的连接即作为重连；此时的 `4409` 来自尚不支持并存的服务端，不计为身份冲突。等待期间打开的会话会等这条连接就绪。
+- `4401`、`4403`、`4408`、`4410` 的处理不变；切换后仍在收尾的旧连接收到撤权或访客授权到期时，同样立即结束整个会话并关闭新连接，只上报一次。桌面端由主进程持有网络连接、Worker 运行连接状态机，切换期间并存的连接断开时由状态机决定是否上报：替换连接未就绪就失败或被拒不上报，两条连接同时失去授权只上报一次。服务端在新连接还没用上就断开时会让设备回到旧连接，客户端继续使用旧连接并重试。
+- 旧客户端不带此头，服务端不会向其发送 `reconnect`（旧客户端会把未知控制帧当作协议错误），仍以 `1012` 重连。旧服务端和自建中转忽略此头，新客户端行为不变。两端可按任意顺序发布。
+
 ## Agent-Net 媒体直传加速备选路线
 
 - `media-direct-v1` 的直传签发响应（创建 `POST /api/agent-net/media` 返回 `{ id, chunkBytes, transfer?, preferAccelerate? }`、上传 `POST /api/agent-net/media/:id/upload` 返回 `{ request, accelerate?, preferAccelerate? }`，下载 `GET /api/agent-net/media/:id` 带 `x-agent-net-media-transfer: direct-v1` 返回 `{ transfer, size, request, accelerate?, preferAccelerate? }`）追加可选 append-only 字段 `accelerate?: DirectMediaRequest`（结构与 `request` 同源，由服务端用 OSS 传输加速域名独立签名）与 `preferAccelerate?: true`（服务端按客户端出口 IP 国家与 OSS 桶区域是否跨区给出的初始路由提示，仅在具备加速通道且跨区时返回，不参与鉴权、限流或计费）。
@@ -602,3 +610,10 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - **清空**：`RemoteDesktopCapabilities` 追加可选能力位 `clipboardClear` 和 `clipboardEmptyIsCleared`。前者表示被控端接受 `clipboardContent` 的 `action: "clear"`，请求须带 `sync: true` 和 `version`，版本不符时拒绝。后者表示被控端的 `CLIPBOARD_EMPTY` 已确认剪贴板里没有任何格式。
 - 核对版本与清空须在同一次系统操作里完成，不能先查版本再调用无条件清空。Windows 打开剪贴板后核对，GNOME 与 Hyprland 只释放 Cindy 自己仍持有的内容；macOS 没有原子接口，在同一脚本内连续核对与清空，版本不连续时不算清空成功。做不到核对的 Linux X11 不声明 `clipboardClear`；手机端没有对应原生接口，不清空手机本机，iOS 清空后仍可带动电脑清空。
 - 控制端只清空本次租约内由同步写入、版本未变的那一份。未声明能力的旧端不会收到 `clear`，它回复的 `CLIPBOARD_EMPTY` 也不会触发清空。中转无需升级。
+
+## 共享生图的失败原因
+
+- `maker:remote-agent:v1` 的 `shared-image` 读取结果为 `state: 'failed'` 时追加可选字段 `reason` 和 `notSent: true`，不新增通道、能力位或中转帧。`reason` 只取 `apps/desktop/src/main/cindy-media/sharedImageFailure.ts` 的固定清单，不带原始错误、账号、路径或提示词；接收端遇到清单外的值按 `unknown` 处理。
+- 仅当提供方能确认生图请求没有发出时才带 `notSent: true`，使用方据此显示明确失败。缺少该字段时一律按结果未知处理，不自动重试。组内转发沿用执行电脑给出的结论，不自行补上。
+- `sharedImageFailure.ts` 的 `REFUSED_BEFORE_DISPATCH` 只能列出仅在发请求之前出现的原因。以后若在请求发出之后再做授权或额度检查，必须改为明确记录请求是否已发出，不能继续按原因推断。
+- 旧提供方只返回 `state`，新使用方保持“未能确认结果”；旧使用方忽略新字段，行为不变。

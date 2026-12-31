@@ -48,6 +48,7 @@ import {
   clearDraft,
   getDraft,
   markRemoteDraftDeviceReconnected,
+  observeRemoteDraftDevicePresence,
   restoreRemoteOptimisticDraft,
   waitForComposerDraftHydration,
   watchRemoteComposerDraft,
@@ -19332,6 +19333,44 @@ describe('composerDraftSyncBridge', () => {
     expect(afterPush?.annotationImageSize).toEqual(imageSize);
     expect(needsAnnotationMaterialize(afterPush ? [afterPush] : [])).toBe(true);
     expect(localMutate).toHaveBeenCalledTimes(1);
+    resetComposerDraftSyncForTest();
+  });
+
+  it('uploads an annotated image once to a peer that ignores annotations while its link keeps reconnecting', async () => {
+    resetComposerDraftSyncForTest();
+    const adds: ComposerDraftMutation[] = [];
+    const remoteBlob = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+    let record: ComposerDraftRecord | null = null;
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft: record, revision: record?.revision ?? 0 };
+      }
+      const mutation = args[0] as Extract<ComposerDraftMutation, { op: 'addAttachment' }>;
+      adds.push(mutation);
+      const { id, name, mimeType, size, ext, category } = mutation.attachment;
+      const attachment: ComposerDraftAttachment = { id, name, mimeType, size, ext, category, mediaUrl: remoteBlob, addedAt: 1000 };
+      record = { sessionKey: mutation.sessionKey, text: '', attachments: [attachment], revision: adds.length, updatedAt: 1000 };
+      return { applied: true, revision: adds.length, attachment, draft: record };
+    });
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+    const deviceId = 'mac-ignores-annotations';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const strokes: ImageAnnotationStroke[] = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] }];
+    observeRemoteDraftDevicePresence({ deviceId, online: true, appVersion: '0.1.200' });
+    saveDraft(remoteKey, { text: null, attachments: [{
+      id: 'annotated', name: 'shot.png', path: 'clipboard://shot.png', ext: '.png', size: 1024,
+      category: 'image', mimeType: 'image/png', url: `cindy-media://blobs/${'8'.repeat(64)}.png`,
+      annotationStrokes: strokes,
+    }] });
+    await vi.waitFor(() => expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob));
+    for (let reconnect = 0; reconnect < 5; reconnect += 1) {
+      await markRemoteDraftDeviceReconnected(deviceId);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    expect(adds).toHaveLength(1);
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(strokes);
     resetComposerDraftSyncForTest();
   });
 

@@ -240,6 +240,7 @@ test('real apps/host/src/main.ts serve mounts the WeChat, Discord, Telegram, Fei
   for (const call of [feishu.reply, feishu.file, feishu.reaction, feishu.api, feishu.notice, feishu.found]) {
     assert.equal(call.isError, false, call.raw);
   }
+  assert.deepEqual(feishu.beforeLane, []);
   assert.deepEqual(feishu.lane.map(({ method, path: route }) => `${method} ${route}`), [
     'POST /open-apis/im/v1/messages/om_trigger/reply',
     'POST /open-apis/im/v1/files',

@@ -6225,6 +6225,22 @@ export default async function cindyBridge(piApi: any) {
       usageBefore: fitUsageTokens(ctx),
     };
   }
+  function fitChatAssistantTokens(ctx: any, usageTokens: number, tailRows: number) {
+    const manager = ctx?.sessionManager;
+    if (typeof manager?.getLeafEntry !== 'function' || typeof manager.getEntry !== 'function'
+        || typeof piCodingAgent.estimateTokens !== 'function') return usageTokens;
+    let entry = manager.getLeafEntry();
+    let toolTokens = 0;
+    for (let i = 0; i < tailRows && entry?.type === 'message' && entry.message?.role === 'toolResult'; i++) {
+      toolTokens += piCodingAgent.estimateTokens(entry.message);
+      entry = manager.getEntry(entry.parentId);
+    }
+    const assistant = entry?.type === 'message' ? entry.message : undefined;
+    const total = assistant?.usage?.totalTokens;
+    return assistant?.role === 'assistant' && assistant.api === 'openai-completions'
+      && Number.isSafeInteger(total) && total > 0 && total + toolTokens === usageTokens
+      ? total : usageTokens;
+  }
   function fitToolRequest(payload: any, model: any, ctx?: any) {
     const window = model?.contextWindow;
     if (!Number.isSafeInteger(window) || window <= 0) return { request: payload };
@@ -6274,7 +6290,7 @@ export default async function cindyBridge(piApi: any) {
     const lastAssistant = fitLastAssistant(rows);
     const usage = ctx?.getContextUsage?.();
     const usageTokens = Number.isSafeInteger(usage?.tokens) && usage.tokens > 0 ? usage.tokens : null;
-    const trustedTokens = lastAssistant >= 0
+    const trustedUsage = lastAssistant >= 0
       && usageTokens !== null
       && usage?.contextWindow === window
       && confirmedFitRequestTrust?.usageTokens === usageTokens
@@ -6283,6 +6299,8 @@ export default async function cindyBridge(piApi: any) {
       && fitRowsFingerprint(rows, 0, confirmedFitRequestTrust.rowsLength) === confirmedFitRequestTrust.rowsFingerprint
       && fitRowsFingerprint(rows, confirmedFitRequestTrust.rowsLength, lastAssistant + 1) === confirmedFitRequestTrust.responseFingerprint
       ? usageTokens : null;
+    const trustedTokens = trustedUsage !== null && model.api === 'openai-completions'
+      ? fitChatAssistantTokens(ctx, trustedUsage, rows.length - lastAssistant - 1) : trustedUsage;
     const measuredPrefixFingerprint = trustedTokens === null ? '' : fitRowsFingerprint(rows, 0, lastAssistant + 1);
     function measureInput(messages: any[]) {
       if (trustedTokens === null) return measure(messages);
