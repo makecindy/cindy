@@ -2054,10 +2054,16 @@ describe('production Session event pipeline', () => {
       }, stamp));
       if (status === 'stopped') expect(readBound).not.toHaveBeenCalled();
       else expect(readBound).toHaveBeenCalledWith('task', stamp.sessionTurnGeneration, stamp.sessionInstanceId);
-      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith(
-        'task', expect.objectContaining({ codexBodyLimitInputClientId: status === 'matched' ? 'failed-input' : undefined }),
-        expect.any(Object), 'error-row',
-      );
+      const call = vi.mocked(effects.fn('onTurnErrorEvent')).mock.calls.at(-1);
+      expect(call?.[0]).toBe('task');
+      const persistedData = call?.[1] as Record<string, unknown>;
+      expect(persistedData.message).toBe('request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes');
+      expect(persistedData.codexBodyLimitInputClientId).toBe(status === 'matched' ? 'failed-input' : undefined);
+      expect('codexBodyLimitInputClientId' in persistedData).toBe(status === 'matched');
+      expect(persistedData.reason).toBe(status === 'matched' ? 'codex-local-request-body-limit' : undefined);
+      expect('reason' in persistedData).toBe(status === 'matched');
+      if (status !== 'stopped') expect(call?.[2]).toEqual(expect.objectContaining({ replyToClientId: 'unverified-active' }));
+      expect(call?.[3]).toBe('error-row');
     } finally { await h.dispose(); }
   });
 

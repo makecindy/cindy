@@ -235,13 +235,18 @@ export function prepareSessionEvent(
       ...attributedEvent, agentMeta: { ...attributedEvent.agentMeta, replyToClientId: inputClientId },
     };
   }
-  const errorData = event.data as { reason?: string } | null;
+  const errorData = event.data as { reason?: string; codexBodyLimitInputClientId?: unknown } | null;
   if (isForegroundTerminal && event.type === 'error' && event.source === 'codex'
     && errorData?.reason === CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON) {
     const codexBodyLimitInputClientId = stoppedTurnSettled ? undefined : deps.agentInputCoordinatorHolder?.getLocalCodexBodyLimitInput?.(
       session.id, event.sessionTurnGeneration, event.sessionInstanceId,
     );
-    attributedEvent = { ...attributedEvent, data: { ...errorData, codexBodyLimitInputClientId } };
+    if (codexBodyLimitInputClientId) {
+      attributedEvent = { ...attributedEvent, data: { ...errorData, codexBodyLimitInputClientId } };
+    } else {
+      const { reason: _recoveryOnlyReason, codexBodyLimitInputClientId: _unverifiedInput, ...plainErrorData } = errorData;
+      attributedEvent = { ...attributedEvent, data: plainErrorData };
+    }
   }
   if (
     event.type === 'status' &&

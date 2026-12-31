@@ -1903,10 +1903,16 @@ export class AgentInputCoordinator {
     sessionId: string, vendorTurnGeneration: number | undefined, sessionInstanceId: string | undefined,
   ): string | undefined {
     const active = this.states.get(sessionId)?.activeTurn;
-    if (!sessionInstanceId || vendorTurnGeneration === undefined || !active?.item || active.stopped || !isActiveTurnDispatched(active)
-      || active.dispatchedInstanceId !== sessionInstanceId || active.vendorTurnGeneration !== vendorTurnGeneration
+    if (!sessionInstanceId || vendorTurnGeneration === undefined || !active?.item || active.stopped
+      || !active.persisted || (active.dispatchLifecycle !== 'sending' && !isActiveTurnDispatched(active))
+      || active.vendorTurnGeneration !== vendorTurnGeneration
       || active.preContinuationVendorTurnGeneration !== undefined || active.latestSteeringClientId
-      || !active.provenanceComplete || queuedDeviceInputOrigin(active.item) !== 'local') return;
+      || queuedDeviceInputOrigin(active.item) !== 'local') return;
+    const instanceId = isActiveTurnDispatched(active)
+      ? active.dispatchedInstanceId
+      : readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId));
+    if (instanceId !== sessionInstanceId) return;
+    if (isActiveTurnDispatched(active) && !active.provenanceComplete) return;
     const inputs = this.activeTurnDeliveredInputs(active);
     const [input] = inputs;
     if (inputs.length === 1 && input?.sourceKind === 'user' && input.delivery === 'turn'

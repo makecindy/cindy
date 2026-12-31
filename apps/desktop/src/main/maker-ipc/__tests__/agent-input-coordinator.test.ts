@@ -4912,6 +4912,26 @@ it.each(['local', 'remote', 'unknown', 'plugin'] as const)(
   },
 );
 
+it('binds the Codex body-limit failure while the local send is still resolving after persistence', async () => {
+  const h = createHarness();
+  h.setAgentKind('codex');
+  h.setTurnGeneration(9);
+  const persisted = deferred<void>();
+  const sendSettled = deferred<void>();
+  h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+    sendOpts.onVendorTurnReserved?.(9);
+    await persistQueuedUserMessage(sessionId, sendOpts);
+    persisted.resolve();
+    await sendSettled.promise;
+    return sendSuccess();
+  });
+  h.coordinator.enqueue('limit-task', makeItem('failed-input', 'A synthetic request', { localRendererInput: true }));
+  await persisted.promise;
+  expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', 9, 'harness-session')).toBe('failed-input');
+  sendSettled.resolve();
+  await flush();
+});
+
 describe('async question input admission', () => {
   it.each(['send', 'steer'] as const)('passes question identity through ordinary %s admission and persistence', async (action) => {
     const h = createHarness();
