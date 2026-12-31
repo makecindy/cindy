@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,6 +12,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { prepareAttachedClientDataDir } from '../../apps/desktop/src/main/attachedClientDataCore.js';
 import { GPU_RENDERING_POLICY_FILE } from '../../apps/desktop/src/main/gpuRenderingPolicy.js';
+import { windowsProfileWindow } from '../../apps/desktop/src/main/utils/pinnedDirectory.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const localRequire = createRequire(import.meta.url);
@@ -689,4 +690,174 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       );
     }
   });
+
+  test('Windows real Electron probe: profile-singleton preserves DPAPI os_crypt.encrypted_key and checks parked userData feasibility',
+    { skip: process.platform !== 'win32' && 'Windows DPAPI Local State probe runs on win32 only' }, async (t) => {
+      assert.ok(electronBinary, 'Real Electron binary must be installed for Windows Local State probe');
+      const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'win-local-state-probe-')));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const scriptsDir = path.join(root, 'scripts');
+      fs.mkdirSync(scriptsDir, { recursive: true });
+      const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+        !['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH'].includes(name)));
+
+      const codecScript = path.join(scriptsDir, 'codec.cjs');
+      fs.writeFileSync(codecScript, [
+        "const { app, safeStorage } = require('electron');",
+        "const fs = require('node:fs');",
+        'const [profile, mode, payload, outFile] = process.argv.slice(2);',
+        'app.setPath("userData", profile);',
+        'app.whenReady().then(() => {',
+        '  if (!safeStorage.isEncryptionAvailable()) throw new Error("safeStorage unavailable");',
+        '  const value = mode === "encrypt"',
+        '    ? safeStorage.encryptString(payload).toString("base64")',
+        '    : safeStorage.decryptString(Buffer.from(payload, "base64"));',
+        '  fs.writeFileSync(outFile, JSON.stringify({ value }));',
+        '  app.quit();',
+        '}).catch((err) => { console.error(err); app.exit(1); });',
+      ].join('\n'));
+
+      const singletonScript = path.join(scriptsDir, 'singleton.cjs');
+      fs.writeFileSync(singletonScript, [
+        "const { app } = require('electron');",
+        'const [profile, parkDir] = process.argv.slice(2);',
+        'app.setPath("userData", profile);',
+        'app.commandLine.appendSwitch("disable-background-networking");',
+        'process.once("disconnect", () => app.exit(0));',
+        'const acquired = app.requestSingleInstanceLock();',
+        'if (acquired && parkDir) app.setPath("userData", parkDir);',
+        'if (!acquired) {',
+        '  process.send({ acquired: false }, () => app.exit(0));',
+        '} else {',
+        '  app.whenReady().then(() => {',
+        '    setTimeout(() => process.send({ acquired: true, ready: true, userData: app.getPath("userData") }), 300);',
+        '  }).catch((err) => { console.error(err); app.exit(1); });',
+        '}',
+      ].join('\n'));
+
+      const runCodec = (profile: string, mode: 'encrypt' | 'decrypt', payload: string) => {
+        const outFile = path.join(root, `codec-${randomUUID()}.json`);
+        const res = spawnSync(electronBinary, [codecScript, profile, mode, payload, outFile], {
+          env: cleanEnv, windowsHide: true, timeout: 30_000, encoding: 'utf8',
+        });
+        assert.equal(res.status, 0, `codec ${mode} failed: ${res.stderr}`);
+        return (JSON.parse(fs.readFileSync(outFile, 'utf8')) as { value: string }).value;
+      };
+
+      const runSingleton = async (profile: string, parkDir: string, whileHeld?: (pid: number) => Promise<void>) => {
+        const child = spawn(electronBinary, [singletonScript, profile, parkDir], {
+          stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true, env: cleanEnv,
+        });
+        let stderr = '';
+        child.stderr?.setEncoding('utf8');
+        child.stderr?.on('data', (chunk: string) => { stderr += chunk; });
+        const exited = once(child, 'exit');
+        try {
+          const [msg] = await once(child, 'message') as [{ acquired: boolean; ready?: boolean; userData?: string }];
+          if (msg.acquired && whileHeld && child.pid) {
+            await whileHeld(child.pid);
+          }
+          return { msg, stderr };
+        } finally {
+          if (child.connected) child.disconnect();
+          await exited;
+        }
+      };
+
+      const secret = 'cindy-real-login-secret-v1';
+      const profileFull = path.join(root, 'profile-full');
+      fs.mkdirSync(profileFull);
+      const cipher = runCodec(profileFull, 'encrypt', secret);
+      const localStatePath = path.join(profileFull, 'Local State');
+      assert.equal(fs.existsSync(localStatePath), true);
+      const fullBeforeRaw = fs.readFileSync(localStatePath, 'utf8');
+      const fullBeforeStat = fs.lstatSync(localStatePath, { bigint: true });
+      const fullBeforeJson = JSON.parse(fullBeforeRaw) as { os_crypt?: { encrypted_key?: string } };
+      const originalEncryptedKey = fullBeforeJson.os_crypt?.encrypted_key;
+      assert.equal(typeof originalEncryptedKey, 'string');
+      assert.ok(originalEncryptedKey!.length > 64);
+
+      await runSingleton(profileFull, '');
+      const fullAfterRaw = fs.readFileSync(localStatePath, 'utf8');
+      const fullAfterStat = fs.lstatSync(localStatePath, { bigint: true });
+      const fullAfterKey = (JSON.parse(fullAfterRaw) as { os_crypt?: { encrypted_key?: string } }).os_crypt?.encrypted_key;
+      assert.equal(fullAfterKey, originalEncryptedKey, 'full Local State encrypted_key must stay identical');
+      assert.equal(runCodec(profileFull, 'decrypt', cipher), secret);
+      t.diagnostic(JSON.stringify({
+        probe: 'current-full-local-state',
+        sameIno: fullBeforeStat.ino === fullAfterStat.ino,
+        sameSize: fullBeforeStat.size === fullAfterStat.size,
+        sameBytes: fullBeforeRaw === fullAfterRaw,
+        beforeSize: Number(fullBeforeStat.size),
+        afterSize: Number(fullAfterStat.size),
+      }));
+
+      const profileMinimal = path.join(root, 'profile-minimal');
+      fs.mkdirSync(profileMinimal);
+      const minimalPath = path.join(profileMinimal, 'Local State');
+      const minimalBeforeRaw = JSON.stringify({ os_crypt: { encrypted_key: originalEncryptedKey } });
+      fs.writeFileSync(minimalPath, minimalBeforeRaw, 'utf8');
+      const minimalBeforeStat = fs.lstatSync(minimalPath, { bigint: true });
+      await runSingleton(profileMinimal, '');
+      const minimalAfterRaw = fs.readFileSync(minimalPath, 'utf8');
+      const minimalAfterStat = fs.lstatSync(minimalPath, { bigint: true });
+      const minimalAfterKey = (JSON.parse(minimalAfterRaw) as { os_crypt?: { encrypted_key?: string } }).os_crypt?.encrypted_key;
+      assert.equal(minimalAfterKey, originalEncryptedKey, 'minimal real Local State encrypted_key must stay identical');
+      assert.equal(runCodec(profileMinimal, 'decrypt', cipher), secret);
+      t.diagnostic(JSON.stringify({
+        probe: 'current-minimal-local-state',
+        sameIno: minimalBeforeStat.ino === minimalAfterStat.ino,
+        sameSize: minimalBeforeStat.size === minimalAfterStat.size,
+        sameBytes: minimalBeforeRaw === minimalAfterRaw,
+        beforeSize: Number(minimalBeforeStat.size),
+        afterSize: Number(minimalAfterStat.size),
+      }));
+
+      const profileFreshPark = path.join(root, 'profile-fresh-park');
+      const parkDir1 = path.join(root, 'park-1');
+      fs.mkdirSync(profileFreshPark);
+      fs.mkdirSync(parkDir1);
+      let secondAcquiredFresh: boolean | null = null;
+      let lockExistsWhileHeld = false;
+      let lockSizeWhileHeld = -1;
+      let hwndResult = 'untested';
+      await runSingleton(profileFreshPark, parkDir1, async (pid) => {
+        const lockFile = path.join(profileFreshPark, 'lockfile');
+        lockExistsWhileHeld = fs.existsSync(lockFile);
+        if (lockExistsWhileHeld) lockSizeWhileHeld = Number(fs.lstatSync(lockFile, { bigint: true }).size);
+        try {
+          hwndResult = `hwnd:${String(windowsProfileWindow(profileFreshPark, pid))}`;
+        } catch (err) {
+          hwndResult = `err:${err instanceof Error ? err.message : String(err)}`;
+        }
+        const second = await runSingleton(profileFreshPark, '');
+        secondAcquiredFresh = second.msg.acquired;
+      });
+      t.diagnostic(JSON.stringify({
+        probe: 'parked-fresh',
+        localStateCreated: fs.existsSync(path.join(profileFreshPark, 'Local State')),
+        lockExistsWhileHeld,
+        lockSizeWhileHeld,
+        lockRemovedAfterExit: !fs.existsSync(path.join(profileFreshPark, 'lockfile')),
+        secondAcquiredFresh,
+        hwndResult,
+      }));
+
+      const profileMinimalPark = path.join(root, 'profile-minimal-park');
+      const parkDir2 = path.join(root, 'park-2');
+      fs.mkdirSync(profileMinimalPark);
+      fs.mkdirSync(parkDir2);
+      const minParkPath = path.join(profileMinimalPark, 'Local State');
+      fs.writeFileSync(minParkPath, minimalBeforeRaw, 'utf8');
+      const minParkBefore = fs.lstatSync(minParkPath, { bigint: true });
+      await runSingleton(profileMinimalPark, parkDir2);
+      const minParkAfter = fs.lstatSync(minParkPath, { bigint: true });
+      const minParkAfterRaw = fs.readFileSync(minParkPath, 'utf8');
+      t.diagnostic(JSON.stringify({
+        probe: 'parked-minimal',
+        sameIno: minParkBefore.ino === minParkAfter.ino,
+        sameSize: minParkBefore.size === minParkAfter.size,
+        sameBytes: minimalBeforeRaw === minParkAfterRaw,
+      }));
+    });
 });

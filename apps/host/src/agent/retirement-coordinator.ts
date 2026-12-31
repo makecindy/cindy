@@ -91,8 +91,27 @@ function isReleasedDailyLog(name: string, today: string) {
   return day <= today && localLogDate(new Date(day + 'T12:00:00')) === day;
 }
 
-export async function sharedProfileFingerprint(root: string, fencedRegistry?: string) {
-  return (await scanSharedProfile(root, false, fencedRegistry)).fingerprint;
+export async function sharedProfileFingerprint(
+  root: string,
+  fencedRegistry?: string,
+  platform: NodeJS.Platform = process.platform,
+) {
+  return (await scanSharedProfile(root, false, fencedRegistry, undefined, undefined, platform)).fingerprint;
+}
+
+function isWindowsSingletonLockfile(
+  platform: NodeJS.Platform,
+  directory: string,
+  allowedDirectory: string,
+  name: string,
+  stat: BigIntStats,
+): boolean {
+  return platform === 'win32'
+    && directory === allowedDirectory
+    && name === 'lockfile'
+    && stat.isFile()
+    && stat.nlink === 1n
+    && stat.size === 0n;
 }
 
 function encodeFields(path: string, stat: BigIntStats) {
@@ -228,7 +247,14 @@ async function verifyManagedRemoteDaemonLink(
   return raw;
 }
 
-async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
+async function scanSharedProfile(
+  root: string,
+  hostOwned = false,
+  fencedRegistry?: string,
+  original?: ShmFields,
+  lockedWalIndex?: LockedWalIndex,
+  platform: NodeJS.Platform = process.platform,
+) {
   const [managedLinks, managedCodexLinks] = await Promise.all([
     readManagedSkillLinks(root),
     readManagedCodexLinks(root),
@@ -263,6 +289,9 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
   async function skipClientRegistration(path: string, name: string, stat: BigIntStats) {
     if (/^Singleton(?:Lock|Cookie|Socket)$/.test(name)) {
       if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      return true;
+    }
+    if (isWindowsSingletonLockfile(platform, dirname(path), clients, name, stat)) {
       return true;
     }
     if (clientLocks.includes(name)) {
@@ -333,6 +362,7 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
           /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
       const stat = lstatSync(path, { bigint: true });
+      if (isWindowsSingletonLockfile(platform, directory, root, name, stat)) continue;
       if (isFinderFile(name, stat)) continue;
       if (directory === clients && await skipClientRegistration(path, name, stat)) continue;
       if (directory === logs && name === 'current.log') {

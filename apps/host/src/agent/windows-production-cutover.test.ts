@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -338,4 +338,52 @@ test('only a finished clean shutdown lets Windows replace the installed files, n
       await lost.finishCleanShutdown();
     } finally { await lost.closeAfterShutdown(lost.release); }
     assert.equal(recorded(), false);
+  });
+
+test('Windows cutover produces identical reboot fingerprints across repeated lockfile recreations and admits after one reboot',
+  { skip: process.platform !== 'win32' && 'Windows singleton lockfile skip applies on win32 only' }, async t => {
+    const f = fixture(t);
+    const lockPath = join(f.profile, 'lockfile');
+    const snapshot = await f.capture();
+    assert.ok(snapshot && 'windows' in snapshot);
+    const baseAcquire = snapshot.windows.ports.acquire;
+    snapshot.windows.ports.acquire = async (dir) => {
+      const barrier = await baseAcquire(dir);
+      if (existsSync(lockPath)) unlinkSync(lockPath);
+      writeFileSync(lockPath, '');
+      return {
+        ...barrier,
+        async release() {
+          if (existsSync(lockPath)) unlinkSync(lockPath);
+          await barrier.release();
+        },
+      };
+    };
+
+    const readRebootFingerprint = () => {
+      const db = new DatabaseSync(f.file, { readOnly: true });
+      try {
+        return db.prepare('SELECT fingerprint FROM windows_reboot WHERE id=1').get()?.fingerprint;
+      } finally { db.close(); }
+    };
+
+    const fingerprints: unknown[] = [];
+    for (let i = 0; i < 3; i++) {
+      await assert.rejects(f.launch(Promise.resolve(snapshot)), reboot);
+      assert.equal(existsSync(lockPath), false);
+      fingerprints.push(readRebootFingerprint());
+    }
+    assert.equal(typeof fingerprints[0], 'string');
+    assert.equal(fingerprints[1], fingerprints[0]);
+    assert.equal(fingerprints[2], fingerprints[0]);
+
+    f.state.boot = bootId();
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
+    f.state.sample.started = Date.now() - 1000;
+    const host = await f.launch(Promise.resolve(snapshot));
+    try {
+      host.admission!.assertCurrent();
+      await host.finishCleanShutdown();
+    } finally { await host.closeAfterShutdown(host.release); }
+    assert.equal(handoverState(f.ledger), 'host');
   });
