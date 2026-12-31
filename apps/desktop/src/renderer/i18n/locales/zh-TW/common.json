@@ -5993,6 +5993,8 @@
       "cancel": "取消",
       "notStoppedTitle": "無法停止背景服務",
       "notStoppedDescription": "背景服務尚未停止，Cindy 沒有重新開啟。請稍後再試；如果一直如此，請重新啟動電腦。",
+      "reopenFailedTitle": "Cindy 無法重新開啟",
+      "reopenFailedDescription": "背景服務已經停止，但 Cindy 無法自動重新開啟。請結束 Cindy 再重新開啟。",
       "acknowledge": "知道了"
     },
     "betaChannel": {

@@ -5993,6 +5993,8 @@
       "cancel": "キャンセル",
       "notStoppedTitle": "バックグラウンドサービスを停止できませんでした",
       "notStoppedDescription": "バックグラウンドサービスがまだ停止していないため、Cindy は開き直していません。しばらくしてからもう一度お試しください。何度も起きる場合は、コンピューターを再起動してください。",
+      "reopenFailedTitle": "Cindy を開き直せませんでした",
+      "reopenFailedDescription": "バックグラウンドサービスは停止しましたが、Cindy を自動で開き直せませんでした。Cindy を終了して、もう一度開いてください。",
       "acknowledge": "了解"
     },
     "betaChannel": {

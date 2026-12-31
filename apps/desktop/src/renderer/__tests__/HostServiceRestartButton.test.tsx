@@ -117,6 +117,25 @@ describe('restart background service button', () => {
     expect(await screen.findByText(copy.notStoppedDescription)).toBeTruthy();
   });
 
+  it('says Cindy could not reopen when the old background service stopped but reopening failed', async () => {
+    hostServiceRestart.restart.mockResolvedValue({ status: 'reopen-failed' });
+    show(<HostServiceRestartButton />);
+    await click(copy.action);
+    expect(await screen.findByText(copy.reopenFailedDescription)).toBeTruthy();
+    expect(screen.queryByText(copy.notStoppedDescription)).toBeNull();
+    await click(copy.acknowledge);
+    await waitFor(() => expect(screen.getByRole('button', { name: copy.action }).hasAttribute('disabled')).toBe(false));
+  });
+
+  it('stays quiet when Cindy is already quitting or updating', async () => {
+    hostServiceRestart.restart.mockResolvedValue({ status: 'unavailable' });
+    show(<HostServiceRestartButton />);
+    await click(copy.action);
+    await waitFor(() => expect(screen.getByRole('button', { name: copy.action }).hasAttribute('disabled')).toBe(false));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('treats a broken connection to the restart like a stop that did not finish', async () => {
     hostServiceRestart.restart.mockRejectedValue(new Error('IPC closed'));
     show(<HostServiceRestartButton />);

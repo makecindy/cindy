@@ -6040,6 +6040,8 @@
       "cancel": "Batal",
       "notStoppedTitle": "Tidak dapat menghentikan layanan latar belakang",
       "notStoppedDescription": "Layanan latar belakang belum berhenti, jadi Cindy tidak dibuka ulang. Coba lagi nanti. Jika terus terjadi, mulai ulang komputer.",
+      "reopenFailedTitle": "Cindy tidak dapat dibuka ulang",
+      "reopenFailedDescription": "Layanan latar belakang sudah berhenti, tetapi Cindy tidak dapat dibuka ulang secara otomatis. Tutup Cindy lalu buka lagi.",
       "acknowledge": "Mengerti"
     },
     "betaChannel": {

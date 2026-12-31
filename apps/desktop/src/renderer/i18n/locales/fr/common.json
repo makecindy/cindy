@@ -6132,6 +6132,8 @@
       "cancel": "Annuler",
       "notStoppedTitle": "Impossible d’arrêter le service en arrière-plan",
       "notStoppedDescription": "Le service en arrière-plan ne s’est pas encore arrêté, Cindy ne s’est donc pas rouvert. Réessayez plus tard. Si cela se reproduit, redémarrez l’ordinateur.",
+      "reopenFailedTitle": "Cindy n’a pas pu se rouvrir",
+      "reopenFailedDescription": "Le service en arrière-plan s’est arrêté, mais Cindy n’a pas pu se rouvrir seul. Quittez Cindy puis rouvrez-le.",
       "acknowledge": "Compris"
     },
     "betaChannel": {

@@ -6055,6 +6055,8 @@
       "cancel": "Abbrechen",
       "notStoppedTitle": "Der Hintergrunddienst wurde nicht beendet",
       "notStoppedDescription": "Der Hintergrunddienst läuft noch, daher wurde Cindy nicht neu geöffnet. Versuche es später erneut. Passiert das immer wieder, starte den Computer neu.",
+      "reopenFailedTitle": "Cindy konnte nicht neu geöffnet werden",
+      "reopenFailedDescription": "Der Hintergrunddienst wurde beendet, aber Cindy konnte sich nicht selbst wieder öffnen. Beende Cindy und öffne es erneut.",
       "acknowledge": "Verstanden"
     },
     "betaChannel": {

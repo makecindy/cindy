@@ -60,7 +60,9 @@ async function startHost(state: 'idle' | 'busy') {
   const endpoint = readEndpointFileSafe(profile);
   if (endpoint.state !== 'present') throw new Error(`endpoint ${endpoint.state}`);
   reopenedWith.check = { profile, pid: endpoint.endpoint.pid };
-  return createDesktopHostServiceRestart({ profile, endpoint: endpoint.endpoint, holdConnectionNotice: () => () => {} });
+  return createDesktopHostServiceRestart({
+    profile, endpoint: endpoint.endpoint, holdConnectionNotice: () => () => {}, mayReopen: () => true, settled: () => {},
+  });
 }
 
 function stopRequests() {

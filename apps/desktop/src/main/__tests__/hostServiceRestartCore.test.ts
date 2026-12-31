@@ -5,7 +5,7 @@ import { createConnectionNoticeGate, createHostServiceRestart, desktopManagedHos
 
 const stopped: ControlledHostStopResult = { status: 'stopped', alreadyStopped: false, statusCode: 202 };
 
-function harness(results: Array<ControlledHostStopResult | Error>, cleanly = () => true) {
+function harness(results: Array<ControlledHostStopResult | Error>, cleanly = () => true, mayReopen: () => boolean = () => true) {
   const stop = vi.fn(async () => {
     const next = results.shift();
     if (!next) throw new Error('no more results');
@@ -16,10 +16,12 @@ function harness(results: Array<ControlledHostStopResult | Error>, cleanly = () 
   const reopen = vi.fn();
   const release = vi.fn();
   const holdConnectionNotice = vi.fn(() => release);
+  const settled = vi.fn();
+  const leaving = vi.fn(mayReopen);
   const log = { info: vi.fn(), warn: vi.fn() };
   return {
-    stop, stoppedCleanly, reopen, log, release, holdConnectionNotice,
-    service: createHostServiceRestart({ stop, stoppedCleanly, holdConnectionNotice, reopen, log }),
+    stop, stoppedCleanly, reopen, log, release, holdConnectionNotice, settled, mayReopen: leaving,
+    service: createHostServiceRestart({ stop, stoppedCleanly, mayReopen: leaving, holdConnectionNotice, reopen, settled, log }),
   };
 }
 
@@ -106,7 +108,8 @@ describe('restarting the background service', () => {
     const stop = vi.fn(() => new Promise<ControlledHostStopResult>(resolve => { finish = resolve; }));
     const reopen = vi.fn();
     const service = createHostServiceRestart({
-      stop, stoppedCleanly: () => true, holdConnectionNotice: () => () => {}, reopen, log: { info: vi.fn(), warn: vi.fn() },
+      stop, stoppedCleanly: () => true, mayReopen: () => true, holdConnectionNotice: () => () => {}, reopen,
+      settled: vi.fn(), log: { info: vi.fn(), warn: vi.fn() },
     });
     const first = service.run('if-idle');
     const second = service.run('drain');
@@ -148,6 +151,60 @@ describe('restarting the background service', () => {
     expect(h.holdConnectionNotice).toHaveBeenCalledOnce();
     expect(h.release).toHaveBeenCalledOnce();
     expect(h.reopen).not.toHaveBeenCalled();
+  });
+});
+
+describe('restarting while Cindy is quitting or updating', () => {
+  it('declines without stopping anything when Cindy is already quitting or installing an update', async () => {
+    const h = harness([stopped], () => true, () => false);
+    await expect(h.service.run('if-idle')).resolves.toEqual({ status: 'unavailable' });
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(h.holdConnectionNotice).not.toHaveBeenCalled();
+    expect(h.reopen).not.toHaveBeenCalled();
+  });
+
+  it('lets a quit that started during the stop go ahead instead of reopening Cindy', async () => {
+    let quitting = false;
+    const h = harness([stopped], () => true, () => !quitting);
+    h.stop.mockImplementationOnce(async () => { quitting = true; return stopped; });
+    await expect(h.service.run('if-idle')).resolves.toEqual({ status: 'unavailable' });
+    expect(h.reopen).not.toHaveBeenCalled();
+    expect(h.mayReopen).toHaveBeenCalledTimes(2);
+    expect(h.release).toHaveBeenCalledOnce();
+    expect(h.service.inProgress()).toBe(false);
+  });
+
+  it('counts as busy for automatic updates from the click until Cindy reopens', async () => {
+    let finish!: (result: ControlledHostStopResult) => void;
+    const h = harness([]);
+    h.stop.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    expect(h.service.inProgress()).toBe(false);
+    const running = h.service.run('if-idle');
+    expect(h.service.inProgress()).toBe(true);
+    finish(stopped);
+    await running;
+    expect(h.service.inProgress()).toBe(true);
+    expect(h.settled).not.toHaveBeenCalled();
+  });
+
+  it('stops counting as busy and tells the updater once a restart ends without reopening', async () => {
+    const h = harness([{ status: 'unconfirmed', reason: 'tasks_running', statusCode: 409 }]);
+    await h.service.run('if-idle');
+    expect(h.service.inProgress()).toBe(false);
+    expect(h.settled).toHaveBeenCalledOnce();
+  });
+});
+
+describe('when reopening Cindy fails', () => {
+  it('shows the real connection state again, explains, and lets the user try again', async () => {
+    const h = harness([stopped, { status: 'stopped', alreadyStopped: true }]);
+    h.reopen.mockImplementationOnce(() => { throw new Error('relaunch refused'); });
+    await expect(h.service.run('if-idle')).resolves.toEqual({ status: 'reopen-failed' });
+    expect(h.release).toHaveBeenCalledOnce();
+    expect(h.service.inProgress()).toBe(false);
+    expect(JSON.stringify(h.log.warn.mock.calls)).not.toContain('relaunch refused');
+    await expect(h.service.run('if-idle')).resolves.toEqual({ status: 'reopening' });
+    expect(h.reopen).toHaveBeenCalledTimes(2);
   });
 });
 

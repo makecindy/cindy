@@ -5993,6 +5993,8 @@
       "cancel": "罷",
       "notStoppedTitle": "背景服務未能止",
       "notStoppedDescription": "背景服務尚未止，Cindy 未復開。請稍後再試；若屢如此，請重啟電腦。",
+      "reopenFailedTitle": "Cindy 未能復開",
+      "reopenFailedDescription": "背景服務已止，然 Cindy 未能自復開。請退 Cindy 而復開之。",
       "acknowledge": "知矣"
     },
     "betaChannel": {

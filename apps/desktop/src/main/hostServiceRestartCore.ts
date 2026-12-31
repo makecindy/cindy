@@ -59,8 +59,10 @@ export interface HostStopConditions {
 export interface HostServiceRestartDeps {
   readonly stop: (conditions: HostStopConditions) => Promise<ControlledHostStopResult>;
   readonly stoppedCleanly: () => boolean;
+  readonly mayReopen: () => boolean;
   readonly holdConnectionNotice: () => () => void;
   readonly reopen: () => void;
+  readonly settled: () => void;
   readonly log: {
     info(message: string, fields?: Record<string, unknown>): void;
     warn(message: string, fields?: Record<string, unknown>): void;
@@ -69,6 +71,7 @@ export interface HostServiceRestartDeps {
 
 export interface HostServiceRestart {
   run(mode: HostServiceRestartMode): Promise<HostServiceRestartOutcome>;
+  inProgress(): boolean;
 }
 
 function refusedForRunningWork(result: ControlledHostStopResult): boolean {
@@ -80,11 +83,18 @@ export function createHostServiceRestart(deps: HostServiceRestartDeps): HostServ
   let reopening = false;
 
   async function attempt(mode: HostServiceRestartMode): Promise<HostServiceRestartOutcome> {
+    if (!deps.mayReopen()) {
+      deps.log.info('background service restart declined while Cindy is quitting or updating', { mode });
+      return { status: 'unavailable' };
+    }
     const release = deps.holdConnectionNotice();
     try {
       return await stopThenReopen(mode);
     } finally {
-      if (!reopening) release();
+      if (!reopening) {
+        release();
+        deps.settled();
+      }
     }
   }
 
@@ -106,8 +116,17 @@ export function createHostServiceRestart(deps: HostServiceRestartDeps): HostServ
       deps.log.warn('background service reported stopped but its endpoint or lock remains', { mode });
       return { status: 'not-stopped' };
     }
+    if (!deps.mayReopen()) {
+      deps.log.info('background service stopped while Cindy is quitting or updating; leaving Cindy closed', { mode });
+      return { status: 'unavailable' };
+    }
+    try {
+      deps.reopen();
+    } catch {
+      deps.log.warn('reopening Cindy after the background service stopped failed', { mode });
+      return { status: 'reopen-failed' };
+    }
     reopening = true;
-    deps.reopen();
     return { status: 'reopening' };
   }
 
@@ -117,5 +136,6 @@ export function createHostServiceRestart(deps: HostServiceRestartDeps): HostServ
       inFlight ??= attempt(mode).finally(() => { inFlight = null; });
       return inFlight;
     },
+    inProgress: () => inFlight !== null || reopening,
   };
 }

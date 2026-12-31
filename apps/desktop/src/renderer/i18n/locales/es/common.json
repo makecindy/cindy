@@ -6132,6 +6132,8 @@
       "cancel": "Cancelar",
       "notStoppedTitle": "No se pudo detener el servicio en segundo plano",
       "notStoppedDescription": "El servicio en segundo plano aún no se ha detenido, así que Cindy no se volvió a abrir. Inténtalo más tarde. Si sigue pasando, reinicia el equipo.",
+      "reopenFailedTitle": "Cindy no pudo volver a abrirse",
+      "reopenFailedDescription": "El servicio en segundo plano se detuvo, pero Cindy no pudo volver a abrirse sola. Cierra Cindy y vuelve a abrirlo.",
       "acknowledge": "Entendido"
     },
     "betaChannel": {

@@ -5993,6 +5993,8 @@
       "cancel": "取消",
       "notStoppedTitle": "没能停下后台服务",
       "notStoppedDescription": "后台服务还没有停下，Cindy 没有重新打开。请稍后再试；如果一直这样，请重启电脑。",
+      "reopenFailedTitle": "Cindy 没能重新打开",
+      "reopenFailedDescription": "后台服务已经停下，但 Cindy 没能自动重新打开。请退出 Cindy 再重新打开。",
       "acknowledge": "知道了"
     },
     "betaChannel": {

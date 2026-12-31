@@ -16,10 +16,13 @@ export function useHostServiceRestart(): HostServiceRestartControl | null {
   const running = useRef(false);
   const api = window.electronAPI?.hostServiceRestart;
 
-  const explainNotStopped = useCallback(async () => {
+  const explain = useCallback(async (reason: 'not-stopped' | 'reopen-failed') => {
+    const stopped = reason === 'reopen-failed';
     await confirm({
-      title: t('settings.hostServiceRestart.notStoppedTitle'),
-      description: t('settings.hostServiceRestart.notStoppedDescription'),
+      title: stopped ? t('settings.hostServiceRestart.reopenFailedTitle') : t('settings.hostServiceRestart.notStoppedTitle'),
+      description: stopped
+        ? t('settings.hostServiceRestart.reopenFailedDescription')
+        : t('settings.hostServiceRestart.notStoppedDescription'),
       confirmText: t('settings.hostServiceRestart.acknowledge'),
       showCancel: false,
     });
@@ -45,16 +48,16 @@ export function useHostServiceRestart(): HostServiceRestartControl | null {
         outcome = await api.restart('drain');
       }
       reopening = outcome.status === 'reopening';
-      if (!reopening) await explainNotStopped();
+      if (outcome.status === 'not-stopped' || outcome.status === 'reopen-failed') await explain(outcome.status);
     } catch {
-      await explainNotStopped();
+      await explain('not-stopped');
     } finally {
       if (!reopening) {
         running.current = false;
         setPending(false);
       }
     }
-  }, [api, confirm, explainNotStopped, t]);
+  }, [api, confirm, explain, t]);
 
   return api ? { pending, restart } : null;
 }

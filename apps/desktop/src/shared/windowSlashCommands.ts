@@ -9,7 +9,9 @@ export type HostServiceRestartMode = 'if-idle' | 'drain';
 export type HostServiceRestartOutcome =
   | { readonly status: 'reopening' }
   | { readonly status: 'busy' }
-  | { readonly status: 'not-stopped' };
+  | { readonly status: 'not-stopped' }
+  | { readonly status: 'unavailable' }
+  | { readonly status: 'reopen-failed' };
 export const JUMP_SESSION_COMMAND = 'jump-session';
 
 export function isWindowSlashCommand(name: string): boolean {

@@ -5993,6 +5993,8 @@
       "cancel": "취소",
       "notStoppedTitle": "백그라운드 서비스를 멈추지 못했습니다",
       "notStoppedDescription": "백그라운드 서비스가 아직 멈추지 않아 Cindy를 다시 열지 않았습니다. 잠시 후 다시 시도하세요. 계속 이러면 컴퓨터를 다시 시작하세요.",
+      "reopenFailedTitle": "Cindy를 다시 열지 못했습니다",
+      "reopenFailedDescription": "백그라운드 서비스는 멈췄지만 Cindy를 자동으로 다시 열지 못했습니다. Cindy를 종료한 뒤 다시 여세요.",
       "acknowledge": "확인했어요"
     },
     "betaChannel": {

@@ -10,7 +10,7 @@ import { hasManagedRetirement, managedSwitchPostponed, pendingManagedRetirement 
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from './hostHandoverSwitchIpc.js';
 import { desktopHostServiceRestartFor, hostServiceRestartHandler } from './hostServiceRestartIpc.js';
-import { createConnectionNoticeGate } from './hostServiceRestartCore.js';
+import { createConnectionNoticeGate, type HostServiceRestart } from './hostServiceRestartCore.js';
 import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
 import { createDesktopRoutineHandover } from './maker-ipc/v1RoutineHandover.js';
 import { authenticatedHostAttachment } from './host-cutover-launch.js';
@@ -370,6 +370,7 @@ function getAppDisplayVersionInfo(): AppDisplayVersionInfo {
 import {
   initUpdateService,
   getUpdateLockPath,
+  isUpdateRelaunchImminent,
   notifyUpdateAutoRelaunchBusyStateChanged,
   setUpdateAutoRelaunchBusyProbe,
 } from './updateService';
@@ -2216,11 +2217,13 @@ function installHostClientMode(): boolean {
   let applyHostAuthStateImpl: (auth: authManager.AuthState) => Promise<void> = async (auth) => {
     authManager.receiveHostAuthState(auth);
   };
+  let serviceRestart: HostServiceRestart | null = null;
   const relaunchActivityPolicy = {
     isLocalBusy: () =>
       hasActiveComputerDriverMaintenance()
       || hasActiveComputerDriverOperations()
-      || isComputerPermissionGuideActive(),
+      || isComputerPermissionGuideActive()
+      || (serviceRestart?.inProgress() ?? false),
   };
   setRelaunchActivityClientDelegate(
     createHostRelaunchActivityClientDelegate(hostClient, relaunchActivityPolicy),
@@ -3102,7 +3105,7 @@ function installHostClientMode(): boolean {
     hostUiCapabilities = hostClientUiCapabilities(capabilities);
     if (!hostUiCapabilities.length || !hostConnectionState) return;
     hostConnectionState = { ...hostConnectionState, capabilities: hostUiCapabilities };
-    sendToAllWindows('host-client:connection', hostConnectionState);
+    if (!connectionNotice.held) sendToAllWindows('host-client:connection', hostConnectionState);
   });
   void hostCapabilities.then((capabilities) => {
     if (capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)) {
@@ -3690,12 +3693,14 @@ function installHostClientMode(): boolean {
   ipcMain.on('host-client:retry', (event) => {
     if (isTrustedAppRendererEvent(event)) eventBridge.reconnect();
   });
-  const serviceRestart = desktopHostServiceRestartFor({
+  serviceRestart = desktopHostServiceRestartFor({
     hostClientMode: true,
     unattendedService: serviceAttached,
     delegation,
     attachment: authenticatedHostAttachment(),
     holdConnectionNotice: () => connectionNotice.hold(),
+    mayReopen: () => !isQuitting && !isUpdateRelaunchImminent(),
+    settled: () => notifyUpdateAutoRelaunchBusyStateChanged(),
   });
   if (serviceRestart) ipcMain.handle('host-client:service-restart', hostServiceRestartHandler(serviceRestart));
   hostServiceRestartOffered = serviceRestart !== null;

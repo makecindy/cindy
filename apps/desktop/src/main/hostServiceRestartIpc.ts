@@ -33,22 +33,30 @@ export interface DesktopHostServiceRestartOptions {
   readonly profile: string;
   readonly endpoint: Pick<EndpointIdentity, 'instanceId' | 'baseUrl' | 'pid'>;
   readonly holdConnectionNotice: () => () => void;
+  readonly mayReopen: () => boolean;
+  readonly settled: () => void;
 }
 
 export function createDesktopHostServiceRestart(options: DesktopHostServiceRestartOptions): HostServiceRestart {
-  const { profile, endpoint, holdConnectionNotice } = options;
+  const { profile, endpoint, holdConnectionNotice, mayReopen, settled } = options;
   return createHostServiceRestart({
     stop: conditions => requestControlledHostStop(profile, endpoint, { upgrade: false, ...conditions }),
     stoppedCleanly: () => readEndpointFileSafe(profile).state === 'absent' && isProfileLockFreeSync(profile),
+    mayReopen,
     holdConnectionNotice,
     reopen: reopenDesktopOnNewHost,
+    settled,
     log,
   });
 }
 
-export function desktopHostServiceRestartFor(input: HostServiceRestartOfferInput): HostServiceRestart | null {
+export function desktopHostServiceRestartFor(
+  input: HostServiceRestartOfferInput & Pick<DesktopHostServiceRestartOptions, 'mayReopen' | 'settled'>,
+): HostServiceRestart | null {
   const target = desktopManagedHostTarget(input);
-  return target ? createDesktopHostServiceRestart({ ...target, holdConnectionNotice: input.holdConnectionNotice }) : null;
+  return target ? createDesktopHostServiceRestart({
+    ...target, holdConnectionNotice: input.holdConnectionNotice, mayReopen: input.mayReopen, settled: input.settled,
+  }) : null;
 }
 
 export function hostServiceRestartHandler(restart: HostServiceRestart) {

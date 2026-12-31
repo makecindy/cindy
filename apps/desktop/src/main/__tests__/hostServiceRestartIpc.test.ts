@@ -23,6 +23,8 @@ import {
 const event = { sender: {} } as never;
 const endpoint = { instanceId: 'old-instance', baseUrl: 'http://127.0.0.1:4000', pid: 4321 };
 const holdConnectionNotice = () => () => {};
+const mayReopen = () => true;
+const settled = () => {};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -32,14 +34,14 @@ beforeEach(() => {
 it('offers nothing for a background service the desktop did not start', () => {
   const attachment = { profile: '/profile', ...endpoint };
   const delegation = { baseUrl: endpoint.baseUrl, instanceId: endpoint.instanceId, token: 't' };
-  const base = { hostClientMode: true, unattendedService: false, delegation, attachment, holdConnectionNotice };
+  const base = { hostClientMode: true, unattendedService: false, delegation, attachment, holdConnectionNotice, mayReopen, settled };
   expect(desktopHostServiceRestartFor({ ...base, unattendedService: true })).toBeNull();
   expect(desktopHostServiceRestartFor({ ...base, attachment: undefined })).toBeNull();
   expect(desktopHostServiceRestartFor(base)).not.toBeNull();
 });
 
 it('accepts only the two restart modes from a trusted Cindy window', async () => {
-  const restart = { run: vi.fn(async () => ({ status: 'busy' as const })) };
+  const restart = { run: vi.fn(async () => ({ status: 'busy' as const })), inProgress: () => false };
   const call = (value?: unknown) => hostServiceRestartHandler(restart)(event, value);
   await expect(call('if-idle')).resolves.toEqual({ status: 'busy' });
   await call('drain');
@@ -57,7 +59,7 @@ it('stops the attached background service as a user stop and reopens Cindy witho
   const originalArgv = process.argv;
   process.argv = ['/Applications/Cindy', '--profile-handover-result=done', '--keep'];
   try {
-    const service = createDesktopHostServiceRestart({ profile: '/profile', endpoint, holdConnectionNotice });
+    const service = createDesktopHostServiceRestart({ profile: '/profile', endpoint, holdConnectionNotice, mayReopen, settled });
     await expect(service.run('if-idle')).resolves.toEqual({ status: 'reopening' });
   } finally {
     process.argv = originalArgv;
@@ -76,7 +78,7 @@ it.each([
   mocks.stop.mockResolvedValue({ status: 'stopped', alreadyStopped: false, statusCode: 202 });
   mocks.endpoint.mockReturnValue(endpointState);
   mocks.lockFree.mockReturnValue(lockFree);
-  const service = createDesktopHostServiceRestart({ profile: '/profile', endpoint, holdConnectionNotice });
+  const service = createDesktopHostServiceRestart({ profile: '/profile', endpoint, holdConnectionNotice, mayReopen, settled });
   await expect(service.run('drain')).resolves.toEqual({ status: 'not-stopped' });
   expect(mocks.stop).toHaveBeenCalledExactlyOnceWith('/profile', endpoint, { upgrade: false, whenIdle: false, unlessBusy: false });
   expect(mocks.app.relaunch).not.toHaveBeenCalled();

@@ -6054,6 +6054,8 @@
       "cancel": "Cancel",
       "notStoppedTitle": "Couldn’t stop the background service",
       "notStoppedDescription": "The background service hasn’t stopped, so Cindy didn’t reopen. Try again later. If this keeps happening, restart your computer.",
+      "reopenFailedTitle": "Cindy couldn’t reopen",
+      "reopenFailedDescription": "The background service has stopped, but Cindy couldn’t open again on its own. Quit Cindy and open it again.",
       "acknowledge": "Got it"
     },
     "betaChannel": {
