@@ -639,3 +639,129 @@ test('upgrade stop waits for in-flight requests to drain before remote edge hand
   });
   assert.equal(undrainedOutcome, 'failed');
 });
+
+test('non-handoff stops start remote edge revocation immediately in parallel with draining requests and stuck auth refresh', { timeout: 5000 }, async t => {
+  for (const owner of [
+    { source: 'control', intent: 'uninstall', handoff: false },
+    { source: 'windows-shutdown', intent: null, handoff: false },
+  ] as const) {
+    const host = await businessInFlight(t);
+    const stuckAuthRefresh = Promise.withResolvers<void>();
+    const revoked = Promise.withResolvers<void>();
+    let revokeStarted = false;
+    let revokeFinished = false;
+    const calls = { clean: 0, closed: 0, failed: 0 };
+    const settled = finishHostStop(owner, {
+      shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), host.server, {
+        requestGraceMs: owner.source === 'windows-shutdown' ? WINDOWS_SHUTDOWN_REQUEST_GRACE_MS : undefined,
+        async handoff() {},
+        async prepare(errors) {
+          const retireInPrepare = (async () => {
+            revokeStarted = true;
+            revokeFinished = true;
+            revoked.resolve();
+          })();
+          const done = await Promise.allSettled([retireInPrepare, stuckAuthRefresh.promise]);
+          errors.push(...done.filter(result => result.status === 'rejected').map(result => result.reason));
+        },
+        async dispose() {},
+        async stopProxy() {},
+        closeResources() {},
+        releaseService() {},
+      }),
+      finishClean: async () => { calls.clean++; },
+      closeAfter: async () => { calls.closed++; },
+      ownershipLost: () => false,
+    }, { error() {}, fail() { calls.failed++; } });
+
+    await revoked.promise;
+    assert.equal(revokeStarted, true, owner.source);
+    assert.equal(revokeFinished, true, owner.source);
+    assert.equal(calls.closed, 0, owner.source);
+
+    host.release();
+    assert.equal((await host.business).status, 200);
+    stuckAuthRefresh.resolve();
+    const outcome = await settled;
+    assert.equal(outcome.status, 'completed', owner.source);
+    assert.deepEqual(calls, { clean: 1, closed: 1, failed: 0 });
+  }
+});
+
+for (const mode of ['handoff', 'gate-closed-revoke', 'undrained-revoke'] as const) {
+  test(`Mac SIGTERM ${mode} settles remote daemon immediately after drain even while offline auth refresh stays stuck past 3s`, { timeout: 5000 }, async t => {
+    const host = await businessInFlight(t);
+    const stuckAuthRefresh = Promise.withResolvers<void>();
+    const settledDaemon = Promise.withResolvers<string>();
+    const cut = Promise.withResolvers<void>();
+    const sigtermOwner: HostStopOwner = { source: 'sigterm', intent: null, handoff: true };
+    let authRefreshDone = false;
+    let revocationStartedDuringDrain = false;
+    const calls = { clean: 0, closed: 0, failed: 0 };
+
+    host.business.catch(() => {
+      if (mode !== 'undrained-revoke') host.release();
+      cut.resolve();
+    });
+
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const settled = finishHostStop(sigtermOwner, {
+      shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), host.server, {
+        cutRequestsAfterMs: MAC_SHUTDOWN_CUT_REQUESTS_MS,
+        async handoff() {},
+        async prepare(errors) {
+          const done = await Promise.allSettled([
+            stuckAuthRefresh.promise.then(() => { authRefreshDone = true; }),
+          ]);
+          errors.push(...done.filter(result => result.status === 'rejected').map(result => result.reason));
+        },
+        async afterDrain(errors, drained) {
+          const result = await settleHostRemoteDaemonStop({
+            owner: sigtermOwner,
+            drained,
+            gates: () => ({ ...openGates, revocationInProgress: revocationStartedDuringDrain }),
+            hasBridge: () => true,
+            handoff: () => {
+              settledDaemon.resolve('handed-off');
+              return true;
+            },
+            retire: async () => {
+              settledDaemon.resolve('retired');
+              return { status: 'confirmed' };
+            },
+          });
+          if (result === 'failed') errors.push(new Error('Remote daemon revocation failed'));
+        },
+        async dispose() {},
+        async stopProxy() {},
+        closeResources() {},
+        releaseService() {},
+      }),
+      finishClean: async () => { calls.clean++; },
+      closeAfter: async () => { calls.closed++; },
+      ownershipLost: () => false,
+    }, { error() {}, fail() { calls.failed++; } });
+
+    await new Promise(resolve => setImmediate(resolve));
+    if (mode === 'gate-closed-revoke') revocationStartedDuringDrain = true;
+
+    t.mock.timers.tick(MAC_SHUTDOWN_CUT_REQUESTS_MS);
+    await cut.promise;
+    if (mode === 'undrained-revoke') {
+      t.mock.timers.tick(5_000 - MAC_SHUTDOWN_CUT_REQUESTS_MS);
+    }
+
+    const daemonAction = await settledDaemon.promise;
+    assert.equal(daemonAction, mode === 'handoff' ? 'handed-off' : 'retired');
+    assert.equal(authRefreshDone, false, 'remote daemon stop must not wait for stuck offline auth refresh');
+
+    stuckAuthRefresh.resolve();
+    const outcome = await settled;
+    t.mock.timers.reset();
+    assert.equal(outcome.status, mode === 'undrained-revoke' ? 'failed' : 'completed');
+    assert.deepEqual(
+      { clean: calls.clean, closed: calls.closed, failed: calls.failed },
+      mode === 'undrained-revoke' ? { clean: 0, closed: 1, failed: 1 } : { clean: 1, closed: 1, failed: 0 },
+    );
+  });
+}

@@ -1094,6 +1094,7 @@ let daemonOwner: string | null = null;
 let attachingDaemon: { epoch: number; restarting: AttachedHostRemoteDaemonBridge | null } | null = null;
 
 let retiringDaemon: ReturnType<typeof edgeRetirement.retire> | undefined;
+let shutdownPreservesDaemonAuth = () => false;
 async function retireRemoteDaemon(reason: 'logout' | 'account-switch' | 'user') {
   maintenanceLifecycle.onBoundary();
   daemonEpoch++;
@@ -1226,7 +1227,8 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
       true,
       (patch) => {
         if (!retiringDaemon && epoch === daemonEpoch && activeOwner === ownerAtAttach
-          && remoteDaemonBridge === currentBridge && deviceLink === activeDeviceLink) {
+          && remoteDaemonBridge === currentBridge && deviceLink === activeDeviceLink
+          && (!isAppSessionBoundaryPending() || shuttingDown)) {
           currentBridge.syncSettings(patch);
         }
       },
@@ -7492,6 +7494,7 @@ function startDeviceLink(): void {
     getToken: async () => currentSessionToken,
     refreshToken: async () => { await refreshAuthSession(); },
     canRegister: () => hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && !authClosed,
+    canSyncDaemonSettings: () => hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && (!authClosed || shutdownPreservesDaemonAuth()),
     getRemoteControlAccount: getRemoteControlAccountForSession,
     agentNet: hostAgentNetPorts(),
     deviceDirectory: () => readDeviceLinkDeviceIds(),
@@ -7742,6 +7745,9 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     ),
   });
   const upgradeBridge = remoteEdgeHandoffAllowed(owner, readHandoffGates()) ? remoteDaemonBridge : null;
+  if (upgradeBridge) {
+    shutdownPreservesDaemonAuth = () => remoteEdgeHandoffAllowed(owner, readHandoffGates());
+  }
   shuttingDown = true;
   hostGuestAdoption.dispose();
   hostCompanyTokenReporting.dispose();
@@ -7759,17 +7765,28 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     cutRequestsAfterMs: owner.source === 'sigterm' && process.platform === 'darwin' ? MAC_SHUTDOWN_CUT_REQUESTS_MS : undefined,
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
-      const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose(), builtinDocsProvider?.close()]);
+      const retireInPrepare = !upgradeBridge
+        ? retireRemoteDaemon('user').then(receipt => {
+            if (receipt?.status === 'failed') errors.push(new Error('Remote daemon revocation failed'));
+          })
+        : undefined;
+      const settled = await Promise.allSettled([
+        retireInPrepare,
+        startup,
+        authRefreshFlight,
+        hostReviewPdf.dispose(),
+        builtinDocsProvider?.close(),
+      ]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },
-    afterDrain: async (errors, drained) => {
+    afterDrain: upgradeBridge ? async (errors, drained) => {
       const result = await settleHostRemoteDaemonStop({
         owner,
         drained,
         gates: readHandoffGates,
-        hasBridge: () => Boolean(upgradeBridge && remoteDaemonBridge === upgradeBridge),
+        hasBridge: () => remoteDaemonBridge === upgradeBridge,
         handoff: () => {
-          if (!upgradeBridge || !edgeRetirement.handoff(upgradeBridge, layout.version, daemonOwner, activeOwner)) {
+          if (!edgeRetirement.handoff(upgradeBridge, layout.version, daemonOwner, activeOwner)) {
             return false;
           }
           daemonEpoch++;
@@ -7780,7 +7797,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
         retire: () => retireRemoteDaemon('user'),
       });
       if (result === 'failed') errors.push(new Error('Remote daemon revocation failed'));
-    },
+    } : undefined,
     dispose: async () => {
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }

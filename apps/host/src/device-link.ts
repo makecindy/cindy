@@ -416,6 +416,7 @@ export interface HostDeviceLinkPorts {
   getWsUrl(): string;
   getToken(): Promise<string | null>;
   canRegister(): boolean;
+  canSyncDaemonSettings?(): boolean;
   getRemoteControlAccount?: () => string | null | false;
   telegram?: {
     source(): TelegramRemoteSource | null;
@@ -3838,10 +3839,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (--window.pending === 0 && !window.peers.size) window.release();
     };
   }
+  const syncDaemonSettings = (value = settings.readDeviceLinkSettings()) => {
+    if (!onDaemonSettingsSync || closed || activeOwnerScopeKey() !== owner) return;
+    const authorized = deps.canSyncDaemonSettings ? deps.canSyncDaemonSettings() : deps.canRegister();
+    onDaemonSettingsSync({
+      remoteControlEnabled: value.remoteControlEnabled && authorized,
+      remoteDesktopEnabled: value.remoteControlEnabled && value.remoteDesktopEnabled && authorized,
+      revokedControllers: [...value.revokedControllers],
+    });
+  };
   let activatingControlAccount = false;
   const sync = () => {
     if (!current()) {
       releaseSetupWindows();
+      syncDaemonSettings();
       return;
     }
     if (deps.getRemoteControlAccount && deps.canRegister() && !deps.profileHold?.() && hostOwnsSettings() && !activatingControlAccount) {
@@ -3885,11 +3896,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!value.remotePowerControlEnabled || !value.remoteControlEnabled || !deps.canRegister()) {
       hostWolService.cancelPendingPowerActions();
     }
-    onDaemonSettingsSync?.({
-      remoteControlEnabled: value.remoteControlEnabled && deps.canRegister(),
-      remoteDesktopEnabled: value.remoteControlEnabled && value.remoteDesktopEnabled && deps.canRegister(),
-      revokedControllers: [...value.revokedControllers],
-    });
+    syncDaemonSettings(value);
     if (delegatedToDaemon) {
       if (!daemonInboundBridgeAttached) {
         dispatch.dropAllControllers(client, 'shutdown');

@@ -9,7 +9,8 @@ import ts from 'typescript';
 import { WebSocketServer } from 'ws';
 import { accountVaultKey, type AuthRegion, type AuthTokenPair } from '@cindy/auth-client';
 import { PROTOCOL_VERSION } from '@cindy/device-link';
-import { beginAppSessionBoundary, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { beginAppSessionBoundary, commitVolatileAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { emptyAuthAccountVault, writeAuthAccountVaultToStore } from '../../../desktop/src/main/authAccountVaultCore.js';
 import { readGhostSkillProjectionBoundaryState } from '../../../desktop/src/main/authBoundaryQuarantine.js';
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
@@ -21,9 +22,12 @@ import { RemoteDaemonEdgeManager, type RevocableEdgeCredentialStore } from '../.
 import { createHostAccountSwitcher } from '../auth/account-switch.js';
 import { serializeHostSession } from '../auth/device-identity.mjs';
 import { attachHostToRemoteDaemon, type AttachedHostRemoteDaemonBridge } from '../remote-daemon-bridge.js';
+import { createHostDeviceLink } from '../device-link.js';
 import { finishHostStop } from '../assembly/host-stop.js';
 import { finishHostShutdown } from '../finish-host-shutdown.js';
+import { configureHostOwner } from './claude-auth.mjs';
 import {
+  remoteEdgeHandoffAllowed,
   settleHostRemoteDaemonStop,
   type HostStopHandoffGates,
   type HostStopOwner,
@@ -31,6 +35,7 @@ import {
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.js';
 import { createHostEdgeRetirement } from './remote-daemon-revocation.js';
 import { allowSkillProjectionOwnerCommit, reconcileHostSkillProjectionOwner, refuseSkillProjectionOwnerCommit } from './skill-projection-owner.js';
+import { createHostWorktreeLifecycle } from './worktree-lifecycle.js';
 
 async function fixture(t: TestContext, environment = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-edge-'));
@@ -153,6 +158,11 @@ async function fixture(t: TestContext, environment = false) {
     },
     async waitForRevokedController(peerId: string) {
       while (!daemon.getSettings().revokedControllers.includes(peerId)) {
+        await once(settingsChanged, 'settings', { signal: AbortSignal.timeout(4000) });
+      }
+    },
+    async waitForSettings(predicate: (settings: ReturnType<RemoteDaemonServer['getSettings']>) => boolean) {
+      while (!predicate(daemon.getSettings())) {
         await once(settingsChanged, 'settings', { signal: AbortSignal.timeout(4000) });
       }
     },
@@ -907,4 +917,163 @@ test('upgrade stop while revocation is in progress or pending refuses handoff, e
   assert.equal(kickResult.clean, 1);
   await kicking.waitForRevokedController('kicked-phone');
   assert.deepEqual(kicking.daemon.getSettings().revokedControllers, ['kicked-phone']);
+});
+
+test('upgrade stop through real deviceLink sync keeps remote desktop enabled across 2s poll and device kicks while still reflecting local disable and real sign-out', { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const appDataDir = path.join(f.dir, 'app-data');
+  fs.mkdirSync(appDataDir, { recursive: true });
+  configureAppDataDir(appDataDir);
+  configureHostOwner({ userDataDir: f.dir, ownerId: 'original' });
+  t.after(() => configureHostOwner({ userDataDir: f.dir, ownerId: null }));
+  commitVolatileAppSession('cloud', 'original', true);
+
+  let authenticated = true;
+  let identityReady = true;
+  let authClosed = false;
+  let shuttingDown = false;
+  let revocationInProgress = false;
+  let shutdownPreservesDaemonAuth = () => false;
+
+  const upgradeOwner: HostStopOwner = { source: 'control', intent: 'upgrade', handoff: true };
+  const observedPatches: Array<{ remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }> = [];
+
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const deviceLink = createHostDeviceLink({
+    profileHoldGeneration: () => 0,
+    profileDir: f.dir,
+    worktree: createHostWorktreeLifecycle(f.dir),
+    version: '1.0.0',
+    sessionInTurn: () => false,
+    getWsUrl: () => f.original.wsUrl,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => identityReady && authenticated && !authClosed,
+    canSyncDaemonSettings: () => identityReady && authenticated && (!authClosed || shutdownPreservesDaemonAuth()),
+    invoke: async (route: string) => ({ status: 404, body: { message: `unexpected ${route}` } }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    disableShareAvailability: async () => { throw new Error('Not part of this test'); },
+  } as unknown as Parameters<typeof createHostDeviceLink>[0]);
+  t.after(async () => {
+    t.mock.timers.reset();
+    await deviceLink.stop();
+  });
+
+  const diskSettings = createDeviceLinkSettingsStore({
+    getUserDataDir: () => f.dir,
+    preserveUnreadable: false,
+    withAvailabilityPolicyMutation: async (_opts, fn) => fn(),
+  });
+  await diskSettings.updateDeviceLinkSetting('remoteControlEnabled', () => true);
+  await diskSettings.updateDeviceLinkSetting('remoteDesktopEnabled', () => true);
+
+  const origSync = f.bridge.syncSettings.bind(f.bridge);
+  let bridgeAttached = true;
+  const delegateSync = (patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => {
+    if (!bridgeAttached) return;
+    if (!isAppSessionBoundaryPending() || shuttingDown) {
+      observedPatches.push(patch);
+      origSync(patch);
+    }
+  };
+  deviceLink.setDelegatedToDaemon(true, delegateSync, {
+    isOnline: () => true,
+    getConnectionEpoch: () => 1,
+    getPeerLinkGeneration: () => 1,
+    sendPush: () => {},
+    currentPresenceSnapshots: () => [],
+  } as never);
+
+  await f.waitForSettings(s => s.remoteControlEnabled === true && s.remoteDesktopEnabled === true);
+
+  const initialAuthClosed = authClosed;
+  const initialBoundaryPending = isAppSessionBoundaryPending();
+  const readHandoffGates = (): HostStopHandoffGates => ({
+    authClosed: initialAuthClosed,
+    authenticated,
+    identityReady,
+    boundaryPending: initialBoundaryPending,
+    ownershipLost: false,
+    revocationInProgress,
+  });
+  shutdownPreservesDaemonAuth = () => remoteEdgeHandoffAllowed(upgradeOwner, readHandoffGates());
+  shuttingDown = true;
+  authClosed = true;
+  observedPatches.length = 0;
+
+  t.mock.timers.tick(2_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert(observedPatches.length >= 1, '2-second poll should invoke daemon settings sync');
+  assert(
+    observedPatches.every(p => p.remoteControlEnabled === true && p.remoteDesktopEnabled === true),
+    '2-second poll during upgrade shutdown must not report remote control/desktop disabled',
+  );
+  assert.deepEqual(f.daemon.getSettings(), {
+    remoteControlEnabled: true,
+    remoteDesktopEnabled: true,
+    revokedControllers: [],
+  });
+
+  await deviceLink.revoke('kicked-phone');
+  await f.waitForRevokedController('kicked-phone');
+  assert.deepEqual(f.daemon.getSettings(), {
+    remoteControlEnabled: true,
+    remoteDesktopEnabled: true,
+    revokedControllers: ['kicked-phone'],
+  });
+
+  const releaseBoundary = beginAppSessionBoundary();
+  t.after(() => releaseBoundary());
+  observedPatches.length = 0;
+  await diskSettings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, 'kicked-during-drain'])]);
+  t.mock.timers.tick(2_000);
+  await f.waitForRevokedController('kicked-during-drain');
+  assert(observedPatches.length >= 1);
+  assert(observedPatches.every(p => p.remoteControlEnabled === true && p.remoteDesktopEnabled === true));
+  assert.deepEqual(f.daemon.getSettings(), {
+    remoteControlEnabled: true,
+    remoteDesktopEnabled: true,
+    revokedControllers: ['kicked-phone', 'kicked-during-drain'],
+  });
+
+  await diskSettings.updateDeviceLinkSetting('remoteDesktopEnabled', () => false);
+  t.mock.timers.tick(2_000);
+  await f.waitForSettings(s => s.remoteDesktopEnabled === false);
+  assert.deepEqual(f.daemon.getSettings(), {
+    remoteControlEnabled: true,
+    remoteDesktopEnabled: false,
+    revokedControllers: ['kicked-phone', 'kicked-during-drain'],
+  });
+  await diskSettings.updateDeviceLinkSetting('remoteDesktopEnabled', () => true);
+  t.mock.timers.tick(2_000);
+  await f.waitForSettings(s => s.remoteDesktopEnabled === true);
+
+  authenticated = false;
+  t.mock.timers.tick(2_000);
+  await f.waitForSettings(s => s.remoteControlEnabled === false && s.remoteDesktopEnabled === false);
+  assert.deepEqual(f.daemon.getSettings(), {
+    remoteControlEnabled: false,
+    remoteDesktopEnabled: false,
+    revokedControllers: ['kicked-phone', 'kicked-during-drain'],
+  });
+
+  authenticated = true;
+  t.mock.timers.tick(2_000);
+  await f.waitForSettings(s => s.remoteControlEnabled === true && s.remoteDesktopEnabled === true);
+
+  identityReady = false;
+  t.mock.timers.tick(2_000);
+  await f.waitForSettings(s => s.remoteControlEnabled === false && s.remoteDesktopEnabled === false);
+
+  identityReady = true;
+  t.mock.timers.tick(2_000);
+  await f.waitForSettings(s => s.remoteControlEnabled === true && s.remoteDesktopEnabled === true);
+
+  revocationInProgress = true;
+  t.mock.timers.tick(2_000);
+  await f.waitForSettings(s => s.remoteControlEnabled === false && s.remoteDesktopEnabled === false);
+
+  bridgeAttached = false;
+  releaseBoundary();
 });
