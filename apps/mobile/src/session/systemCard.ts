@@ -28,6 +28,7 @@ export type MobileSystemCardType =
   | 'agent-switch'
   | 'input-handoff'
   | 'task-move'
+  | 'runtime-notice'
   | 'mcp-app';
 export type MobileSystemCardPresentation = SystemCardPresentation & { handoffNotice?: string };
 
@@ -92,7 +93,7 @@ export function buildMobileSystemCardData(
     session: RemoteSession | null;
   },
 ): Record<string, unknown> {
-  if (type === 'goal-complete' || type === 'goal-resumed' || type === 'plugin-model-route' || type === 'context-rebuild' || type === 'auto-resume' || type === 'learn' || type === 'agent-switch' || type === 'input-handoff' || type === 'task-move' || type === 'mcp-app') return {};
+  if (type === 'goal-complete' || type === 'goal-resumed' || type === 'plugin-model-route' || type === 'context-rebuild' || type === 'auto-resume' || type === 'learn' || type === 'agent-switch' || type === 'input-handoff' || type === 'task-move' || type === 'mcp-app' || type === 'runtime-notice') return {};
   return buildSystemCardData(type, {
     ...options,
     localCommands: MOBILE_LOCAL_SYSTEM_COMMANDS,
@@ -151,6 +152,7 @@ export function formatMobileSystemCard(
   if (type === 'compact') return formatCompactCard(data);
   if (type === 'context-rebuild') return formatContextRebuildCard(data);
   if (type === 'task-move') return formatTaskMoveCard(data);
+  if (type === 'runtime-notice') return { title: typeof data?.text === 'string' ? data.text : '', rows: [] };
   if (type === 'goal-complete') return formatGoalCompleteCard(data);
   if (type === 'plugin-model-route') {
     const view = formatMobilePluginModelRouteCard(data);

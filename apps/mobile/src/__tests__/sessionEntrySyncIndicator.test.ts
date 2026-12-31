@@ -28,6 +28,14 @@ describe('immediate entry synchronization', () => {
     expect(hasSessionEntryPreviewMismatch('s', undefined, 'Answer', [message('**Answer**')], history)).toBe(false);
     expect(hasSessionEntryPreviewMismatch('s', undefined, 'Answer', [message('- Answer')], history)).toBe(false);
   });
+  it('ignores a trailing runtime notice in both preview comparisons', () => {
+    const rows = [
+      message('Answer'),
+      { ...message('Helper unavailable', 'assistant', 2), agentMeta: { runtimeNotice: 'codex-helper-unavailable' as const } },
+    ];
+    expect(hasSessionEntryPreviewMismatch('s', undefined, 'Answer', rows, history)).toBe(false);
+    expect(hasSessionEntryPreviewMismatch('s', 'Answer', null, rows, history)).toBe(false);
+  });
   it('does not mistake deferred work prose for missing messages even with a later tool row', () => {
     const folded: HistoryViewSnapshot<RemoteMessage> = { ...history, ready: true, items: [{
       type: 'work', key: 'w', summary: {

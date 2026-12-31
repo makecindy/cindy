@@ -1,4 +1,5 @@
 import type { AgentEvent, InteractionDecision, InteractionRequest, Session } from '@cindy/maker-core';
+import { runtimeNoticeForEvent } from '@cindy/maker-shared/runtime-notice';
 import type { AgentMeta } from '../../renderer/lib/ccAgent.types';
 import { isQuietScheduledOutput } from '../scheduler-host/silent-output.js';
 import { consumeClaudeOpusPlanMismatch } from '../maker-host/claude-gateway-error-observer.js';
@@ -87,7 +88,7 @@ export function routeStandaloneTextEvent(
   onStandaloneTextEvent: (
     sessionId: string,
     text: string,
-    agentMeta?: Pick<AgentMeta, 'botPrivateReply'> | null,
+    agentMeta?: Pick<AgentMeta, 'botPrivateReply' | 'runtimeNotice'> | null,
   ) => unknown,
 ): boolean {
   if (event.type === 'text' && event.standaloneText === true) {
@@ -102,8 +103,12 @@ export function routeStandaloneTextEvent(
       ? isBotGroupClientId(inputId) || (!!replyInputId?.startsWith('bot-dm:') && !event.runtimeRecovery)
       : event.agentMeta?.botPrivateReply;
     if (typeof text === 'string') {
-      onStandaloneTextEvent(session.id, text,
-        typeof privateReply === 'boolean' ? { botPrivateReply: privateReply } : null);
+      const runtimeNotice = runtimeNoticeForEvent(event);
+      const meta = {
+        ...(typeof privateReply === 'boolean' ? { botPrivateReply: privateReply } : {}),
+        ...(runtimeNotice ? { runtimeNotice } : {}),
+      };
+      onStandaloneTextEvent(session.id, text, Object.keys(meta).length > 0 ? meta : null);
     }
     return true;
   }

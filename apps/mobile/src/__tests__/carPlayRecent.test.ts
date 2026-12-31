@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { carPlayTargets } from '@/carplay/recent';
+import { carPlayConclusion, carPlayTargets } from '@/carplay/recent';
 import type { RemoteSession } from '@/session/types';
 
 function session(id: string, deviceId: string, overrides: Partial<RemoteSession> = {}): RemoteSession {
@@ -48,5 +48,17 @@ describe('carPlayTargets', () => {
       () => false,
     );
     expect(targets.map((target) => target.sessionId)).toEqual(['lead']);
+  });
+});
+
+describe('carPlayConclusion with runtime notices', () => {
+  it('reads the last real reply instead of a later notice', () => {
+    const row = (content: string, runtimeNotice?: 'codex-helper-unavailable') => ({
+      id: content, clientId: content, sessionId: 's1', role: 'assistant' as const, content,
+      toolUseId: null, createdAt: '2026-01-01T00:00:00.000Z', agentMeta: runtimeNotice ? { runtimeNotice } : null,
+    });
+    const notice = row('Helper unavailable.', 'codex-helper-unavailable');
+    expect(carPlayConclusion([notice, row('All checks passed.')])).toBe('All checks passed.');
+    expect(carPlayConclusion([notice])).toBe('');
   });
 });

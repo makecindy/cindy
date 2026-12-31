@@ -2213,6 +2213,16 @@ describe('normalizeRemoteMessages — /goal 持久记录与 plan_review 状态',
     expect(items[0].systemCardData).toMatchObject({ turnsUsed: 3, elapsedMs: 65000 });
   });
 
+  it('renders a marked helper notice as a system card and leaves identical prose as a reply', () => {
+    const content = 'cindy_helper is enabled but unavailable in this task.';
+    const items = normalizeRemoteMessages([
+      message({ id: 'n1', role: 'assistant', content, agentMeta: { runtimeNotice: 'codex-helper-unavailable' } }),
+      message({ id: 'n2', role: 'assistant', content }),
+    ]);
+    expect(items[0]).toMatchObject({ kind: 'system', systemCardType: 'runtime-notice', systemCardData: { text: content } });
+    expect(items[1]).toMatchObject({ kind: 'assistant', body: content });
+  });
+
   it('renders goal usage-resumed notices as goal-resumed system cards', () => {
     const items = normalizeRemoteMessages([
       message({

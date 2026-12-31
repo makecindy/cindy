@@ -1,3 +1,4 @@
+import { isRuntimeNoticeMeta } from '@cindy/maker-shared/runtime-notice';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { LocalHistoryPageRead } from './localHistoryPageRead';
 import {
@@ -676,6 +677,7 @@ export interface ChatMessage {
     | 'cmd'
     | 'goal-complete'
     | 'goal-resumed'
+    | 'runtime-notice'
     | 'orca-team-enable'
     | 'cindy-make-complete'
     | 'learn'
@@ -22859,6 +22861,16 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         isStreaming: false,
         systemCardType: 'plugin-model-route' as const,
         systemCardData: { ...m.agentMeta.pluginModelRoute },
+      };
+    }
+    if (m.role === 'assistant' && isRuntimeNoticeMeta(m.agentMeta)) {
+      return {
+        clientId: m.clientId,
+        role: m.role,
+        content: '',
+        isStreaming: false,
+        systemCardType: 'runtime-notice' as const,
+        systemCardData: { text: typeof m.content === 'string' ? m.content : '' },
       };
     }
     if (m.role === 'assistant' && m.agentMeta?.goalNotice) {

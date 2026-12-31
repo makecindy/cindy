@@ -12,6 +12,7 @@ import {
   messageContentToPreview,
   sortMessagesByCreatedAt,
 } from '@cindy/maker-shared/message-normalize';
+import { isRuntimeNoticeMeta } from '@cindy/maker-shared/runtime-notice';
 import type { InputProjection, QueuedRemoteMessage, RemoteMessage, RemoteSession } from '@/session/types';
 import {
   describeNonRetryableAgentError,
@@ -148,6 +149,7 @@ function findLastErrorBoundary(
   for (let index = sorted.length - 1; index >= 0; index--) {
     const message = sorted[index];
     if (message.clientId?.startsWith('mobile-system-')) continue;
+    if (message.role === 'assistant' && isRuntimeNoticeMeta(message.agentMeta)) continue;
     if (message.role !== 'error') return null;
     const content = parseRecord(message.content);
     const rawText = typeof content?.message === 'string'

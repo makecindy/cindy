@@ -1,3 +1,4 @@
+import { notRuntimeNoticeSql } from '@cindy/maker-shared/runtime-notice';
 import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 
 import { extractText } from '../sessionTaskSummary.logic.js';
@@ -65,6 +66,7 @@ export async function latestVisiblePreviewRow(
         eq(messages.sessionId, sessionId),
         sql`${messages.role} IN ('user', 'assistant')`,
         isNull(messages.rewindAt),
+        sql.raw(notRuntimeNoticeSql('"messages"')),
         sql`(${messages.role} != 'assistant' OR ${messages.content} NOT IN ${sql.raw(EMPTY_ASSISTANT_CONTENT_SQL)})`,
         sql`(${messages.agentMeta} IS NULL OR CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.autoResume') END IS NOT 1)`,
         or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
@@ -182,6 +184,7 @@ export async function latestMessage(
     eq(messages.role, role),
     sql`${messages.role} IN ('user', 'assistant')`,
     isNull(messages.rewindAt),
+    sql.raw(notRuntimeNoticeSql('"messages"')),
   ];
   if (clearedAt != null) conds.push(gt(messages.createdAt, clearedAt));
   const [row] = await db
@@ -214,6 +217,7 @@ export async function latestNonEmptyMessageText(
     eq(messages.role, role),
     sql`${messages.role} IN ('user', 'assistant')`,
     isNull(messages.rewindAt),
+    sql.raw(notRuntimeNoticeSql('"messages"')),
   ];
   if (clearedAt != null) conds.push(gt(messages.createdAt, clearedAt));
   const rows = await db

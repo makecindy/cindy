@@ -1,3 +1,4 @@
+import { notRuntimeNoticeSql } from '@cindy/maker-shared/runtime-notice';
 import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import {
@@ -11318,6 +11319,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           eq(messages.sessionId, workerSessionId),
           eq(messages.role, 'assistant'),
           isNull(messages.rewindAt),
+          sql.raw(notRuntimeNoticeSql('"messages"')),
         ),
       )
       .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -13878,6 +13880,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           eq(messages.sessionId, reviewerSessionId),
           eq(messages.role, 'assistant'),
           isNull(messages.rewindAt),
+          sql.raw(notRuntimeNoticeSql('"messages"')),
         ),
       )
       .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -20984,6 +20987,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               eq(messages.sessionId, sessionId),
               eq(messages.role, 'assistant'),
               isNull(messages.rewindAt),
+              sql.raw(notRuntimeNoticeSql('"messages"')),
               gte(messages.createdAt, sinceMs),
             ),
           )

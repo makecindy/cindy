@@ -1,3 +1,4 @@
+import { isRuntimeNoticeMeta } from '@cindy/maker-shared/runtime-notice';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
@@ -537,6 +538,21 @@ export function normalizeRemoteMessages(
       }
     }
 
+    if (message.role === 'assistant' && isRuntimeNoticeMeta(message.agentMeta)) {
+      result.push({
+        key: messageNormalizeKey(message),
+        source: message,
+        kind: 'system',
+        role: message.role,
+        label: 'system:runtime-notice',
+        body: '',
+        systemCardType: 'runtime-notice',
+        systemCardData: { text: contentToPreview(message.content) },
+        align: 'agent',
+        createdAt: message.createdAt,
+      });
+      continue;
+    }
     if (message.role === 'assistant') {
       const goalCard = normalizeGoalCard(message);
       if (goalCard) {

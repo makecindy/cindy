@@ -30,6 +30,7 @@ function findLastErrorBoundary(messages: readonly ChatMessage[]): ChatMessage | 
       message.systemCardType === 'context-rebuild' ||
       message.systemCardType === 'session-import' ||
       message.systemCardType === 'task-move' ||
+      message.systemCardType === 'runtime-notice' ||
       message.systemCardType === 'compact'
     )) continue;
     return message.role === 'error' && !message.diagnosticOnly ? message : null;

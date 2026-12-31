@@ -521,3 +521,37 @@ describe('session list projection backfill SQL', () => {
     }
   });
 });
+
+describe('session list preview with a runtime notice', () => {
+  const notice = 'cindy_helper is enabled but unavailable in this task.';
+  const marked = JSON.stringify({ runtimeNotice: 'codex-helper-unavailable' });
+  type Row = [role: string, content: string, agentMeta?: string];
+
+  function preview(rows: Row[]) {
+    const db = openPreviewDb();
+    try {
+      db.prepare('INSERT INTO sessions (id) VALUES (?)').run('s1');
+      const insert = db.prepare(
+        'INSERT INTO messages (id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      rows.forEach(([role, content, agentMeta], index) =>
+        insert.run(`m${index}`, 's1', role, JSON.stringify(content), agentMeta ?? null, index + 1));
+      db.prepare(SESSION_LIST_PROJECTION_BACKFILL_SQL).run(JSON.stringify([{ id: 's1' }]));
+      return (db.prepare('SELECT list_preview AS preview FROM sessions').get() as { preview: string | null }).preview;
+    } finally {
+      db.close();
+    }
+  }
+
+  it.each([
+    ['after a real answer', [['user', 'q'], ['assistant', 'real'], ['assistant', notice, marked]], 'real'],
+    ['before the first input is dispatched', [['user', 'q'], ['assistant', notice, marked]], 'q'],
+    ['with no other message', [['assistant', notice, marked]], null],
+    ['before a later answer', [['assistant', notice, marked], ['assistant', 'next']], 'next'],
+    ['for a real answer with identical text', [['user', 'q'], ['assistant', notice]], notice],
+    ['for an unrelated marker value', [['assistant', notice, '{"runtimeNotice":"other"}']], notice],
+    ['for a row with invalid metadata', [['assistant', 'kept', '{']], 'kept'],
+  ] as Array<[string, Row[], string | null]>)('keeps the real conversation %s', (_name, rows, expected) => {
+    expect(preview(rows)).toBe(expected);
+  });
+});

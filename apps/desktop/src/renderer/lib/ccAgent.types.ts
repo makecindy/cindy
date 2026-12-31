@@ -169,6 +169,8 @@ export interface CcMeta {
 
   goalNotice?: 'usage-resumed' | 'capacity-resumed' | 'network-resumed';
 
+  runtimeNotice?: import('@cindy/maker-shared/runtime-notice').RuntimeNotice;
+
   contextRebuild?: ContextRebuildMeta;
 
   cindyMakeCompletion?: import('../../shared/cindyMakeSession').CindyMakeCompletionMeta;

@@ -1,3 +1,4 @@
+import { isRuntimeNoticeMeta } from '@cindy/maker-shared/runtime-notice';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
@@ -22,7 +23,7 @@ const sensitive = /(?:https?:\/\/|www\.|[\\/][\w.-]+[\\/]|-----BEGIN|api[_ -]?ke
 export function carPlayConclusion(newestFirst: RemoteMessage[]): string {
   const last = newestFirst.find((message) =>
     message?.role === 'user' || message?.role === 'error' ||
-    (message?.role === 'assistant' && !message.agentMeta?.voiceCall),
+    (message?.role === 'assistant' && !message.agentMeta?.voiceCall && !isRuntimeNoticeMeta(message.agentMeta)),
   );
   if (last?.role !== 'assistant') return '';
   const text = extractMessageText(last);

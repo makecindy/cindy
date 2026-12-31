@@ -138,7 +138,7 @@ function sanitize(text: string): string {
 const INTERNAL_FIELDS = [
   'autoResume', 'autoReviewUserText', 'botTaskCoordination', 'botCollaboration', 'botPrivateReply',
   'parentUuid', 'parentToolUseId', 'parent_tool_use_id', 'mcpApp', 'contextRebuild',
-  'goalCompletion', 'goalNotice', 'cindyMakeCompletion', 'reviewRun', 'scheduleSkip',
+  'goalCompletion', 'goalNotice', 'runtimeNotice', 'cindyMakeCompletion', 'reviewRun', 'scheduleSkip',
   'samplingAttemptPending', 'failedSamplingAttempt',
 ];
 

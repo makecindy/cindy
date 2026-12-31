@@ -1,3 +1,4 @@
+import { isRuntimeNoticeMeta } from './runtimeNotice.js';
 import { groupWorkRuns } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
 import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
@@ -324,7 +325,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     ));
     const plainAssistant = !nested && row.role === 'assistant' && typeof row.content === 'string'
       && !meta?.botCollaboration && !meta?.botDirectMessage && !meta?.voiceCall
-      && !meta?.systemCardType && !meta?.goalCompletion && !meta?.goalNotice && !meta?.reviewRun && !meta?.pluginModelRoute;
+      && !meta?.systemCardType && !meta?.goalCompletion && !meta?.goalNotice && !isRuntimeNoticeMeta(meta) && !meta?.reviewRun && !meta?.pluginModelRoute;
     return { type: 'source', row, activity, archivable: activity || (
       plainAssistant && !isDeliveryProseText(row.content as string)
     ) };

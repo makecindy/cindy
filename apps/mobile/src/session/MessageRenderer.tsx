@@ -8521,7 +8521,7 @@ function MobileSystemCard({
   type: NonNullable<NormalizedRemoteMessage['systemCardType']>;
 }) {
   const styles = useThemedStyles(makeStyles);
-  if (type === 'compact' || type === 'goal-complete' || type === 'goal-resumed' || type === 'context-rebuild' || type === 'task-move') {
+  if (type === 'compact' || type === 'goal-complete' || type === 'goal-resumed' || type === 'context-rebuild' || type === 'task-move' || type === 'runtime-notice') {
     return <MobileBoundaryNotice type={type} data={data} />;
   }
   if (type === 'agent-switch') return <MobileAgentSwitchCard data={data} />;

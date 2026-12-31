@@ -467,3 +467,22 @@ describe('resolveSessionTailBanner — interrupted', () => {
     }))).toBeNull();
   });
 });
+
+describe('resolveSessionTailBanner — runtime notices', () => {
+  const failed = errorRow('e1', '2026-01-01T00:00:01.000Z', { message: 'stream disconnected before completion' });
+  const notice = (id: string, createdAt: string) => message({
+    id, role: 'assistant', content: 'helper unavailable', createdAt,
+    agentMeta: { runtimeNotice: 'codex-helper-unavailable' },
+  });
+  const notices = [notice('n1', '2026-01-01T00:00:02.000Z'), notice('n2', '2026-01-01T00:00:03.000Z')];
+
+  it('keeps the failure actionable when a reopened task only has notices after it', () => {
+    expect(resolveSessionTailBanner(baseInput({ messages: [failed, ...notices] })))
+      .toMatchObject({ kind: 'error-tail', clientId: 'e1' });
+  });
+
+  it('still ends the failure at a real reply', () => {
+    const reply = message({ id: 'a1', role: 'assistant', content: 'done', createdAt: '2026-01-01T00:00:04.000Z' });
+    expect(resolveSessionTailBanner(baseInput({ messages: [failed, ...notices, reply] }))).toBeNull();
+  });
+});
