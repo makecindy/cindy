@@ -1064,9 +1064,9 @@ async function resolveAccountUser(
       currentDeviceId = id;
       hostDeviceIdentity.setResolvedDevice(canRegister);
     },
-    fetch: hostAuthFetch,
     signal,
     inFlightSignal,
+    fetch: hostAuthFetch,
   });
 }
 
