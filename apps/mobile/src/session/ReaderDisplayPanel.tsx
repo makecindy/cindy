@@ -1,5 +1,4 @@
-import { useEffect } from 'react';
-import { BackHandler, Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { Minus, Plus, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -25,6 +24,7 @@ import {
   type ThemeColors,
 } from '@/theme/tokens';
 import { FileBrowserSegmentedControl } from './FileBrowserSegmentedControl';
+import { usePreviewBack } from './NativePreviewModal';
 import { useReaderDisplay } from './useReaderDisplay';
 
 export function ReaderDisplayPanel({ onClose }: { onClose(): void }) {
@@ -33,13 +33,7 @@ export function ReaderDisplayPanel({ onClose }: { onClose(): void }) {
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const { display, update } = useReaderDisplay();
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      onClose();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [onClose]);
+  usePreviewBack(onClose);
   const percent = new Intl.NumberFormat(i18n.language, { style: 'percent' }).format(display.fontScale);
   const sizeButton = (direction: -1 | 1) => {
     const disabled = display.fontScale === READER_FONT_SCALES[direction < 0 ? 0 : READER_FONT_SCALES.length - 1];

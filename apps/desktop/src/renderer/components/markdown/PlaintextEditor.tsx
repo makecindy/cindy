@@ -864,6 +864,12 @@ type PlaintextEditorInitialConfig = {
   skipWrap: boolean;
 };
 
+function editorThemeFor(config: PlaintextEditorInitialConfig, dark: boolean) {
+  if (config.isMarkdown) return dark ? markdownDarkEditorTheme : markdownLightEditorTheme;
+  if (config.useCodeChrome) return dark ? githubDarkEditorTheme : githubLightEditorTheme;
+  return dark ? plainDarkEditorTheme : plainLightEditorTheme;
+}
+
 interface ViewportTopAnchor {
   line: number | null;
   offset: number | null;
@@ -993,6 +999,10 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
     const mermaidLocaleCompartment = useRef(new Compartment()).current;
     const imageBaseDirCompartment = useRef(new Compartment()).current;
     const imageRemoteOriginCompartment = useRef(new Compartment()).current;
+    const themeCompartment = useRef(new Compartment()).current;
+    const isDarkModeRef = useRef(isDarkMode);
+    isDarkModeRef.current = isDarkMode;
+    const appliedThemeRef = useRef<{ view: EditorView; dark: boolean } | null>(null);
     const languageRef = useRef(language);
     languageRef.current = language;
     const appliedLanguageRef = useRef<{
@@ -1136,6 +1146,7 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
       if (!cmContainerRef.current) return;
       const initialConfig = initialConfigRef.current;
       if (!initialConfig) return;
+      const dark = isDarkModeRef.current;
       const initialLanguage = languageRef.current ?? initialConfig.language;
       const initialLanguageKey = resolveCodeMirrorLanguageKey(initialLanguage);
       const cachedLangExtension = initialConfig.skipHighlight
@@ -1145,7 +1156,7 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
         !initialConfig.skipHighlight && cachedLangExtension !== null
           ? [
               cachedLangExtension,
-              syntaxHighlighting(isDarkMode ? githubDarkHighlight : githubLightHighlight),
+              syntaxHighlighting(dark ? githubDarkHighlight : githubLightHighlight),
             ]
           : [];
       const extensions = [
@@ -1179,17 +1190,7 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
               markdownMouseSelection,
             ]
           : []),
-        initialConfig.isMarkdown
-          ? isDarkMode
-            ? markdownDarkEditorTheme
-            : markdownLightEditorTheme
-          : initialConfig.useCodeChrome
-          ? isDarkMode
-            ? githubDarkEditorTheme
-            : githubLightEditorTheme
-          : isDarkMode
-            ? plainDarkEditorTheme
-            : plainLightEditorTheme,
+        themeCompartment.of(editorThemeFor(initialConfig, dark)),
         searchHighlightField,
         editableCompartment.of(EditorView.editable.of(!readOnlyRef.current)),
         EditorView.updateListener.of((u) => {
@@ -1202,9 +1203,10 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
       const state = EditorState.create({ doc: docValueRef.current, extensions });
       const view = new EditorView({ state, parent: cmContainerRef.current });
       cmViewRef.current = view;
+      appliedThemeRef.current = { view, dark };
       appliedLanguageRef.current =
         cachedLangExtension !== null
-          ? { view, key: initialLanguageKey, dark: isDarkMode }
+          ? { view, key: initialLanguageKey, dark }
           : null;
       const restoreTargetLine = scrollLineRef.current;
       const restoreTargetOffset = scrollOffsetRef.current;
@@ -1302,9 +1304,19 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
         view.scrollDOM.removeEventListener('keydown', cancelRestoreForUserInput);
         view.destroy();
         cmViewRef.current = null;
+        appliedThemeRef.current = null;
         appliedLanguageRef.current = null;
       };
-    }, [isDarkMode, editableCompartment, tableLabelsCompartment, languageCompartment]);
+    }, [appIsDark, editableCompartment, tableLabelsCompartment, languageCompartment, themeCompartment]);
+
+    useEffect(() => {
+      const view = cmViewRef.current;
+      const initialConfig = initialConfigRef.current;
+      const applied = appliedThemeRef.current;
+      if (!view || !initialConfig || (applied?.view === view && applied.dark === isDarkMode)) return;
+      view.dispatch({ effects: themeCompartment.reconfigure(editorThemeFor(initialConfig, isDarkMode)) });
+      appliedThemeRef.current = { view, dark: isDarkMode };
+    }, [isDarkMode, themeCompartment]);
 
     useEffect(() => {
       const view = cmViewRef.current;

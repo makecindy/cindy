@@ -114,7 +114,7 @@ vi.mock('react-native', async () => {
       'data-row-count': String(data.length),
     }, ...data.slice(0, 5).map((item: string, index: number) => React.createElement(React.Fragment, { key: String(index) }, renderItem({ item, index }))));
     }),
-    Modal: ({ children, visible }: any) => visible ? React.createElement('div', { 'data-testid': 'modal' }, children) : null,
+    Modal: ({ children, visible, onRequestClose }: any) => visible ? React.createElement('div', { 'data-testid': 'modal', onKeyDown: () => onRequestClose() }, children) : null,
     Pressable: render('button'),
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     View: render('div'),
@@ -183,7 +183,7 @@ function makeAttachment(id: string, name: string, url: string): BotGroupAttachme
   return { id, name, category: 'file', mimeType: 'application/octet-stream', size: 32, path: null, url };
 }
 
-async function renderPreview(kind: 'html' | 'markdown' | 'json', fileName: string, text: string, urls: string | readonly string[] = 'https://files.example.test/' + fileName) {
+async function renderPreview(kind: 'html' | 'markdown' | 'json', fileName: string, text: string, urls: string | readonly string[] = 'https://files.example.test/' + fileName, embedded = false) {
   downloadState.text = text;
   const resolvedUrls = typeof urls === 'string' ? [urls] : [...urls];
   let resolveIndex = 0;
@@ -197,9 +197,10 @@ async function renderPreview(kind: 'html' | 'markdown' | 'json', fileName: strin
   });
   const onClose = vi.fn();
   await act(async () => {
-    root!.render(createElement(BotGroupTextAttachmentPreview, {
-      attachmentId: 'attachment-id', fileName, kind, resolve, onClose,
-    }));
+    const preview = createElement(BotGroupTextAttachmentPreview, {
+      attachmentId: 'attachment-id', fileName, kind, resolve, onClose, embedded,
+    });
+    root!.render(embedded ? createElement(NativePreviewModal, { onRequestClose: onClose }, preview) : preview);
     await new Promise(done => setTimeout(done, 0));
   });
   return { container: host, resolve, onClose, url: resolvedUrls[0]! };
@@ -264,6 +265,19 @@ describe('BotGroupTextAttachmentPreview', () => {
     await press('[data-testid="readerDisplay.close"]');
     expect(shown('panel')).toBeNull();
     expect(container.textContent).toContain('{}');
+  });
+
+  it.each([false, true])('closes only the reading options on system back, then the document (inside a gallery: %s)', async (embedded) => {
+    const { container, onClose } = await renderPreview('json', 'summary.json', '{}', undefined, embedded);
+    const back = () => act(async () => {
+      container.querySelector('[data-testid="modal"]')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true }));
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="message.readerDisplay.title"]')!.click());
+    await back();
+    expect(container.querySelector('[data-testid="readerDisplay.panel"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    await back();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('offers no reading options while a page or diagram is rendered', async () => {

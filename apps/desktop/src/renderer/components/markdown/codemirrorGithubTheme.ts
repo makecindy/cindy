@@ -10,7 +10,7 @@ const leading = (ratio: number) => `calc(${ratio} * var(--reader-leading, 1))`;
 
 const githubLightColors = {
   bg: 'transparent',
-  text: 'var(--reader-fg, #24292e)',
+  text: '#24292e',
   comment: '#6a737d',
   keyword: '#d73a49',
   literal: '#005cc5',
@@ -22,7 +22,7 @@ const githubLightColors = {
 
 const githubDarkColors = {
   bg: 'transparent',
-  text: 'var(--reader-fg, #c9d1d9)',
+  text: '#c9d1d9',
   comment: '#8b949e',
   keyword: '#ff7b72',
   literal: '#79c0ff',
@@ -31,6 +31,8 @@ const githubDarkColors = {
   function: '#d2a8ff',
   tag: '#7ee787',
 };
+
+const readerText = (c: typeof githubLightColors) => `var(--reader-fg, ${c.text})`;
 
 function makeHighlightStyle(c: typeof githubLightColors) {
   return HighlightStyle.define([
@@ -82,15 +84,15 @@ function makeHighlightStyle(c: typeof githubLightColors) {
     },
     {
       tag: [t.heading, t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6],
-      color: c.text,
+      color: readerText(c),
       fontWeight: '500',
     },
     { tag: t.quote, color: `var(--reader-muted, ${c.comment})` },
-    { tag: t.monospace, color: c.text },
-    { tag: [t.link, t.url], color: c.text, textDecoration: 'underline' },
+    { tag: t.monospace, color: readerText(c) },
+    { tag: [t.link, t.url], color: readerText(c), textDecoration: 'underline' },
     { tag: t.emphasis, fontStyle: 'italic' },
     { tag: t.strong, fontWeight: 'bold' },
-    { tag: [t.punctuation, t.bracket, t.derefOperator], color: c.text },
+    { tag: [t.punctuation, t.bracket, t.derefOperator], color: readerText(c) },
   ]);
 }
 
@@ -104,7 +106,7 @@ function makeEditorTheme(c: typeof githubLightColors, isDark: boolean) {
         fontSize: scaled(CODE_FONT_SIZE),
         backgroundColor: c.bg,
         height: '100%',
-        color: c.text,
+        color: readerText(c),
       },
       '.cm-scroller': {
         lineHeight: leading(1.5),
@@ -142,7 +144,7 @@ function makeEditorTheme(c: typeof githubLightColors, isDark: boolean) {
         textAlign: 'right',
         color: c.comment,
       },
-      '.cm-cursor, .cm-dropCursor': { borderLeftColor: c.text },
+      '.cm-cursor, .cm-dropCursor': { borderLeftColor: readerText(c) },
     },
     { dark: isDark },
   );

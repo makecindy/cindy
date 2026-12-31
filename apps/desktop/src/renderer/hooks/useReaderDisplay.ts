@@ -1,21 +1,28 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import {
   READER_PALETTE_MODES,
+  createReaderStorageMonitor,
   isDefaultReaderDisplay,
   normalizeReaderDisplay,
   parseReaderDisplay,
   type ReaderDisplay,
 } from '@cindy/maker-shared/reader-display';
+import { createLogger } from '@/lib/logger';
 
 export const READER_DISPLAY_STORAGE_KEY = 'reader.display.v1';
 
+const log = createLogger('reader-display');
+const storage = createReaderStorageMonitor((level, message) => log[level](message));
 let current: ReaderDisplay | null = null;
 const listeners = new Set<() => void>();
 
 function readStored(): ReaderDisplay {
   try {
-    return parseReaderDisplay(localStorage.getItem(READER_DISPLAY_STORAGE_KEY));
-  } catch {
+    const raw = localStorage.getItem(READER_DISPLAY_STORAGE_KEY);
+    storage.succeeded('read');
+    return parseReaderDisplay(raw);
+  } catch (error) {
+    storage.failed('read', error);
     return parseReaderDisplay(null);
   }
 }
@@ -49,7 +56,9 @@ function writeReaderDisplay(next: ReaderDisplay): void {
   try {
     if (isDefaultReaderDisplay(next)) localStorage.removeItem(READER_DISPLAY_STORAGE_KEY);
     else localStorage.setItem(READER_DISPLAY_STORAGE_KEY, JSON.stringify(next));
-  } catch {
+    storage.succeeded('write');
+  } catch (error) {
+    storage.failed('write', error);
   }
   listeners.forEach((listener) => listener());
 }

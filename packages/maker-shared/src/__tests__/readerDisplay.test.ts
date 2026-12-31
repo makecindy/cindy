@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createReaderStorageMonitor,
   DEFAULT_READER_DISPLAY,
   isDefaultReaderDisplay,
   normalizeReaderDisplay,
@@ -32,5 +33,22 @@ describe("reader display options", () => {
     expect(stepReaderFontScale(1, -1)).toBe(0.85);
     expect(stepReaderFontScale(0.85, -1)).toBe(0.85);
     expect(stepReaderFontScale(2, 1)).toBe(2);
+  });
+
+  it("reports a storage failure once until it recovers, without the stored content", () => {
+    const lines: string[] = [];
+    const storage = createReaderStorageMonitor((level, message) => lines.push(`${level} ${message}`));
+    storage.succeeded("write");
+    storage.failed("write", new TypeError("/private/path"));
+    storage.failed("write", new TypeError("/private/path"));
+    storage.failed("read", "disk");
+    storage.succeeded("write");
+    storage.failed("write", new TypeError("/private/path"));
+    expect(lines).toEqual([
+      "warn reader display write failed (TypeError)",
+      "warn reader display read failed (unknown)",
+      "info reader display write recovered",
+      "warn reader display write failed (TypeError)",
+    ]);
   });
 });

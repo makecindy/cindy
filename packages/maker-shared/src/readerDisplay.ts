@@ -64,3 +64,17 @@ export function stepReaderFontScale(current: ReaderFontScale, delta: 1 | -1): Re
   const index = READER_FONT_SCALES.indexOf(current) + delta;
   return READER_FONT_SCALES[Math.min(READER_FONT_SCALES.length - 1, Math.max(0, index))]!;
 }
+
+export function createReaderStorageMonitor(report: (level: "warn" | "info", message: string) => void) {
+  const failing = new Set<"read" | "write">();
+  return {
+    failed(stage: "read" | "write", error: unknown): void {
+      if (failing.has(stage)) return;
+      failing.add(stage);
+      report("warn", `reader display ${stage} failed (${error instanceof Error ? error.name : "unknown"})`);
+    },
+    succeeded(stage: "read" | "write"): void {
+      if (failing.delete(stage)) report("info", `reader display ${stage} recovered`);
+    },
+  };
+}

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const storage = vi.hoisted(() => ({
   getItem: vi.fn<(key: string) => Promise<string | null>>(),
-  setItem: vi.fn(async () => undefined),
+  setItem: vi.fn(async (_key: string, _value: string): Promise<void> => undefined),
   removeItem: vi.fn(async () => undefined),
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: storage }));
@@ -57,5 +57,17 @@ describe('mobile reader display store', () => {
     const { store } = await restartApp();
     await act(async () => { await store.updateReaderDisplay({ palette: 'theme' }); });
     expect(storage.removeItem).toHaveBeenCalledWith(KEY);
+  });
+
+  it('keeps the choice on screen and leaves a diagnostic when saving fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    storage.getItem.mockResolvedValue(null);
+    storage.setItem.mockRejectedValueOnce(new Error('disk full')).mockRejectedValueOnce(new Error('disk full'));
+    const { store, shown } = await restartApp();
+    await act(async () => { await store.updateReaderDisplay({ palette: 'night' }); });
+    await act(async () => { await store.updateReaderDisplay({ palette: 'sepia' }); });
+    expect(shown()).toMatchObject({ palette: 'sepia' });
+    expect(warn).toHaveBeenCalledExactlyOnceWith('[reader-display] reader display write failed (Error)');
+    warn.mockRestore();
   });
 });
