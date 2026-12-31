@@ -372,11 +372,20 @@ describe('PlanActionCard 取消(Esc)与 ⏎ 去重', () => {
 
   it('编辑反馈时批准行 ⏎ 隐藏; 发送按钮常驻, 仅在有文字时可点击发送', async () => {
     const onRespond = vi.fn();
-    const { container } = render(
+    const { container, rerender } = render(
       createElement(PlanActionCard, { requestId: 'pr-4', onRespond, onCancel: vi.fn() }),
     );
     const enterIcons = () => container.querySelectorAll('svg.lucide-corner-down-left');
     expect(enterIcons()).toHaveLength(1);
+
+    rerender(
+      createElement(PlanActionCard, { requestId: 'pr-4', onRespond, onCancel: vi.fn(), hasNewComment: true }),
+    );
+    expect(await collectUnsentWork()).toEqual(['question']);
+    rerender(
+      createElement(PlanActionCard, { requestId: 'pr-4', onRespond, onCancel: vi.fn(), hasNewComment: false }),
+    );
+    expect(await collectUnsentWork()).toEqual([]);
 
     fireEvent.click(screen.getByText('newChat.planReview.feedbackPlaceholder'));
     expect(enterIcons()).toHaveLength(0);

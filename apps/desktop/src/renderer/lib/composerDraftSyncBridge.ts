@@ -1275,6 +1275,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const staged = !remoteDeviceId && captureLocalComposerDraftStaging(key, localText.text);
       if ((!localText.pending && !staged) || confirmsLocalText) {
         update.text = nextDoc;
+        if (!remoteDeviceId) captureLocalComposerDraftStaging(key, nextDoc)?.();
         if (remoteDeviceId && confirmsLocalText) {
           retiredRemoteText = retireConfirmedRemoteText(
             key, confirmedText, localText.hasPendingLocalTextTimer,
@@ -2258,6 +2259,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         syncedText?.plain === plain &&
         syncedText.richKey === richKey
       ) {
+        captureLocalComposerDraftStaging(key, textDoc)?.();
+        confirmedEdits.set(key, localEdits.get(key) ?? 0);
         return;
       }
     }

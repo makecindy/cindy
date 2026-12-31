@@ -62,7 +62,7 @@ export function PlanActionCard({
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const feedbackRef = useRef(feedback);
   feedbackRef.current = feedback;
-  useUnsentWork('question', Boolean(feedback.trim()));
+  useUnsentWork('question', Boolean(feedback.trim()) || hasNewComment);
   const voiceSubmitRef = useRef(false);
   const pendingVoiceFocusRef = useRef(false);
   const mountedRef = useRef(true);

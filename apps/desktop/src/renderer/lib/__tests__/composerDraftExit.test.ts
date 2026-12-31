@@ -92,7 +92,6 @@ describe('drafts before an automatic restart', () => {
   }
 
   async function reopen(key: string) {
-    vi.stubGlobal('localStorage', memoryStorage());
     openDisk();
     const { store, collectUnsentWork } = await openWindow();
     await vi.waitFor(() => expect(store.getDraft(key)).toBeDefined());
@@ -106,6 +105,35 @@ describe('drafts before an automatic restart', () => {
     store.saveDraft(TASK, { text, attachments: [] });
     expect(await collectUnsentWork()).toEqual([]);
     expect((await reopen(TASK))?.text).toEqual(text);
+  });
+
+  it('clears replay staging when a saved draft is edited and reverted back to the saved text', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    const saved = store.plainTextToTiptapDoc('hello');
+    store.saveDraft(TASK, { text: saved, attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    store.saveDraft(TASK, { text: store.plainTextToTiptapDoc('helloa'), attachments: [] });
+    store.saveDraft(TASK, { text: saved, attachments: [] });
+    expect(localStorage.length).toBeGreaterThan(0);
+
+    expect(await collectUnsentWork()).toEqual([]);
+    expect(localStorage.length).toBe(0);
+    expect((await reopen(TASK))?.text).toEqual(saved);
+  });
+
+  it('clears matching replay staging left from a previous run on reopen', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    const saved = store.plainTextToTiptapDoc('hello');
+    store.saveDraft(TASK, { text: saved, attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    store.saveDraft(TASK, { text: store.plainTextToTiptapDoc('helloa'), attachments: [] });
+    store.saveDraft(TASK, { text: saved, attachments: [] });
+    expect(localStorage.length).toBeGreaterThan(0);
+
+    expect((await reopen(TASK))?.text).toEqual(saved);
+    expect(localStorage.length).toBe(0);
   });
 
   it.each([
