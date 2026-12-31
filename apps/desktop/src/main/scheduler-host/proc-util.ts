@@ -185,6 +185,7 @@ export interface SchedulerProcessHandle {
   child: ObservedProcess;
   scopeEmpty: () => boolean;
   terminate: (settled: (confirmed: boolean) => void) => void;
+  abandon?: () => void;
 }
 
 export type SchedulerOwnerOptions = Omit<ProcessOwnerOptions, 'terminate'> & KillProcessTreeOptions & {

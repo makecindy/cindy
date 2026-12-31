@@ -71,6 +71,31 @@ describe('foreground command termination', () => {
       await fsp.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('completes normally without terminating the scope when the shell exits on its own', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'shell-foreground-'));
+    const child = fakeChild();
+    let launched!: () => void;
+    const started = new Promise<void>(resolve => { launched = resolve; });
+    const terminate = vi.fn((done: (confirmed: boolean) => void) => done(true));
+    const abandon = vi.fn();
+    spawnScoped.mockImplementationOnce(() => {
+      launched();
+      return { child, scopeEmpty: () => false, terminate, abandon };
+    });
+    try {
+      const pending = runOnce('echo done', { cwd: dir });
+      await started;
+      child.emit('close', 0, null);
+      const result = await pending;
+      expect(result).toMatchObject({ exitCode: 0, timedOut: false, aborted: false });
+      expect(result.observationUnconfirmed).toBeUndefined();
+      expect(terminate).not.toHaveBeenCalled();
+      expect(abandon).toHaveBeenCalledTimes(1);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('ShellSession background observation', () => {

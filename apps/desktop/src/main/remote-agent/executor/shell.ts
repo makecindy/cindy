@@ -412,13 +412,15 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
         settled = true;
         const exit = result.kind === 'close' ? result : observation.exit;
         const output = buffer.toBuffer();
-        const released = releaseScope();
+        const forced = timedOut || aborted || exit?.signal != null;
+        let confirmed = true;
+        if (forced) confirmed = await releaseScope();
+        else scope.abandon?.();
         cleanup();
-        const confirmed = await released;
         resolve({
           output, exitCode: exit?.code ?? null, timedOut, aborted,
           ...(exit?.signal ? { signal: exit.signal } : {}),
-          ...(result.kind === 'kill-timeout' || !confirmed ? { observationUnconfirmed: true } : {}),
+          ...(forced && (result.kind === 'kill-timeout' || !confirmed) ? { observationUnconfirmed: true } : {}),
         });
       });
     })();

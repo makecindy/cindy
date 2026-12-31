@@ -130,6 +130,10 @@ function startJob(options: Record<string, unknown>, addon?: string, events = new
   return {
     child,
     scopeEmpty,
+    abandon() {
+      if (released || !streams) return;
+      streams.forEach(stream => stream.destroy());
+    },
     terminate(settled: (confirmed: boolean) => void) {
       try {
         if (scopeEmpty()) { settled(true); return; }
