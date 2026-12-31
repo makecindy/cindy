@@ -293,25 +293,40 @@ describe('MemorySection', () => {
       runId: concurrentRun.id,
       startedAt: concurrentRun.startedAt,
       finishedAt: concurrentRun.finishedAt,
-      bots: [{
-        botId: 'bot-b',
-        displayName: 'Beta',
-        concurrentActivity: true,
-        files: [
-          {
-            relativePath: '.cindy/memory/big.md',
-            status: 'added',
-            tooLarge: true,
-            undoable: false,
-          },
-          {
-            relativePath: '.cindy/memory/asset.bin',
-            status: 'modified',
-            unrecorded: true,
-            undoable: false,
-          },
-        ],
-      }],
+      bots: [
+        {
+          botId: 'bot-b',
+          displayName: 'Beta',
+          concurrentActivity: true,
+          files: [
+            {
+              relativePath: '.cindy/memory/big.md',
+              status: 'added',
+              tooLarge: true,
+              undoable: false,
+            },
+            {
+              relativePath: '.cindy/memory/asset.bin',
+              status: 'modified',
+              unrecorded: true,
+              undoable: false,
+            },
+          ],
+        },
+        {
+          botId: 'bot-c',
+          displayName: 'Gamma',
+          concurrentActivity: false,
+          files: [
+            {
+              relativePath: '.cindy/memory/note-001.md',
+              status: 'deleted',
+              beforeContent: 'old note\n',
+              undoable: false,
+            },
+          ],
+        },
+      ],
     });
     const undoRun = vi.fn<NonNullable<typeof window.electronAPI.maker.memoryTidyRunUndo>>();
     window.electronAPI.maker.memoryTidyStatus = readStatus;
@@ -325,6 +340,7 @@ describe('MemorySection', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: `${historyKey}.viewChanges: 1` }));
     expect(await screen.findByText(`${historyKey}.concurrentActivityReason`)).toBeTruthy();
+    expect(await screen.findByText(`${historyKey}.incompleteRecordReason`)).toBeTruthy();
     expect(await screen.findByText(`${historyKey}.fileTooLarge`)).toBeTruthy();
     expect(await screen.findByText(`${historyKey}.fileUnrecorded`)).toBeTruthy();
   });

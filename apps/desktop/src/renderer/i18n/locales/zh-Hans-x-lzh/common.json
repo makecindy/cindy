@@ -5403,6 +5403,7 @@
           "antigravityHydrogenDescription": "宜日常编程，执行迅捷。",
           "contextLimitRoute": "今 {{tokens}} tokens",
           "contextLimitOverWindow": "已逾上游所宣之长度，请求或将未成。",
+          "contextLimitOllamaNote": "此数唯行于 Cindy，不广 Ollama 服务端之上下文窗口。欲增其长，请察 Ollama 设置，或启动配置之 OLLAMA_CONTEXT_LENGTH。",
           "restoreDefault": "复预设",
           "engines": "引擎所支",
           "enginesHint": "兼容模式由 Cindy 于此机转换请求，预设为阖，可依需启之。",
@@ -6794,6 +6795,7 @@
           "loadingChanges": "方载所易之录…",
           "changesUnavailable": "无可察之更易录",
           "concurrentActivityReason": "理辑之际，此伴另有动作，莫辨谁所更易，不可复旧",
+          "incompleteRecordReason": "所录未全，此同伴此次之改不可复原",
           "fileTooLarge": "卷帙过大，未录其文，不可复旧",
           "fileUnrecorded": "原容未录（非纯文或符号链），不可复原",
           "fileStatus": {
@@ -6803,7 +6805,7 @@
           },
           "undoConfirm": {
             "title": "复旧此番理辑乎？",
-            "description": "将依理辑前之录，复原未尝再改之记忆与技艺诸卷。其后已更者则略而不覆。",
+            "description": "将按同伴整体复原此番所理记忆与技能卷；若其任一卷事后复改，则整跳过该同伴，免移出之文散佚。",
             "confirm": "复旧此辑",
             "cancel": "罢"
           },
@@ -20879,6 +20881,7 @@
       "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之默认模型，可于「模型供方 → 智能路由」复其原模型。若仍不能易，可至同伴之设置择「重启同伴」以重构上下文（言谈录与待发之讯皆存，败而待易之选则清），重启后再择可用或窗更小之模而发。",
+      "codexLocalRequestBodyLimit": "Codex 之请凡 {{observed}} 字节，逾本机 Proxy 之限 {{limit}} 字节。发一短文，可续此事。",
       "codexCompactProxyLimit": "Codex 压缩之请（{{observed}} 字节）逾本机 Proxy 之限（{{limit}} 字节）。续此事时，Cindy 将据旧录重建上下文。",
       "companionRequestTooLarge": "此同伴之往来已逾本机 Proxy 所限。可压缩或重建当前对话，以留文字进度与待发队列而续之。",
       "requestStillTooLarge": "压缩或重建之后仍逾其限，请删繁就简或去大附件再试，已免徒然重发。",
@@ -30264,18 +30267,8 @@
       "refused": "模型拒此请",
       "location": "此务不可用此处"
     },
-    "cooldownKind": {
-      "connection": "连接失败",
-      "billing": "计费失败",
-      "model": "模型失败",
-      "device": "设备失败"
-    },
-    "cooldownScope": {
-      "device": "设备范围",
-      "provider": "供应商范围",
-      "account": "账号范围",
-      "model": "模型范围"
-    },
+    "cooldownKind": {"connection": "连接失败", "billing": "计费失败", "model": "模型失败", "device": "设备失败"},
+    "cooldownScope": {"device": "设备范围", "provider": "供应商范围", "account": "账号范围", "model": "模型范围"},
     "why": {
       "cooldownUntil": "近因失败暂跳过，冷却诸差事共享；选择时距可重试约 {{seconds}} 秒。",
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",

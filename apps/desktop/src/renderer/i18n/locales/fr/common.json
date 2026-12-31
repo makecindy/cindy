@@ -5539,6 +5539,7 @@
           "antigravityHydrogenDescription": "Conçu pour le développement au quotidien et l’exécution rapide.",
           "contextLimitRoute": "Actuellement {{tokens}} jetons",
           "contextLimitOverWindow": "Supérieur à la fenêtre déclarée par le fournisseur ; les requêtes peuvent échouer.",
+          "contextLimitOllamaNote": "Cette valeur ne s’applique qu’à Cindy et n’agrandit pas la fenêtre de contexte du serveur Ollama. S’il vous faut plus de contexte, vérifiez les réglages d’Ollama ou OLLAMA_CONTEXT_LENGTH dans sa configuration de démarrage.",
           "restoreDefault": "Réinitialiser",
           "engines": "Prise en charge des moteurs",
           "enginesHint": "Le mode de compatibilité convertit les requêtes localement dans Cindy. Il est désactivé par défaut et peut être activé au besoin.",
@@ -6935,6 +6936,7 @@
           "loadingChanges": "Chargement du journal des modifications…",
           "changesUnavailable": "Aucun journal des modifications disponible",
           "concurrentActivityReason": "Cet ami était actif pendant le rangement ; impossible de distinguer l’origine des modifications ni d’annuler",
+          "incompleteRecordReason": "Certaines modifications n’ont pas été entièrement enregistrées ; cet Ami ne peut pas être annulé",
           "fileTooLarge": "Fichier trop volumineux pour être enregistré ; annulation indisponible",
           "fileUnrecorded": "Contenu non enregistré (fichier binaire, non UTF-8 ou lien symbolique) ; annulation indisponible",
           "fileStatus": {
@@ -6944,7 +6946,7 @@
           },
           "undoConfirm": {
             "title": "Annuler ce rangement ?",
-            "description": "Les fichiers de mémoire et de skills inchangés depuis cette exécution seront restaurés. Les fichiers modifiés ensuite seront ignorés.",
+            "description": "Les fichiers de mémoire et de skill de chaque Ami ne sont restaurés ensemble que si aucun n’a changé depuis ; sinon, cet Ami est ignoré afin de ne pas perdre de contenu déplacé.",
             "confirm": "Annuler le rangement",
             "cancel": "Fermer"
           },
@@ -21225,6 +21227,7 @@
       "targetModelLabel": "Modèle cible : {{model}}",
       "companionModelRequired": "Choisissez un modèle disponible pour cette conversation ou configurez celui de votre ami dans Réglages → Fournisseurs de modèles → Routage intelligent sur son ordinateur principal, puis réessayez le message initial.",
       "companionDefaultModelHint": "{{message}} Si vous venez de changer le modèle par défaut des amis, vous pouvez rétablir le précédent dans Fournisseurs → Routage intelligent. Si le changement échoue toujours, ouvrez les réglages des amis et choisissez « Redémarrer l’ami » pour reconstruire le contexte (l’historique des conversations et les messages en attente sont conservés, et la sélection de modèle en attente qui a échoué est effacée) ; choisissez ensuite un modèle disponible ou avec une fenêtre de contexte plus petite, puis renvoyez votre message.",
+      "codexLocalRequestBodyLimit": "La requête Codex ({{observed}} octets) dépasse la limite du proxy local ({{limit}} octets). Envoyez un court message texte pour continuer.",
       "codexCompactProxyLimit": "La demande de compression de Codex ({{observed}} octets) dépasse la limite du proxy local ({{limit}} octets). À la reprise, Cindy reconstruira le contexte à partir de l’historique enregistré.",
       "companionRequestTooLarge": "Cette conversation avec votre ami a dépassé la limite de taille du proxy local. Compactez-la ou reconstruisez-la pour conserver la progression texte et la file d’attente.",
       "requestStillTooLarge": "La requête dépasse encore la limite de taille après compactage ou reconstruction. Rien n’a été renvoyé ; raccourcissez le message ou retirez les pièces jointes volumineuses.",
@@ -30868,18 +30871,8 @@
       "refused": "Le modèle a refusé la demande",
       "location": "Cet emplacement est indisponible pour cette tâche"
     },
-    "cooldownKind": {
-      "connection": "Échec de connexion",
-      "billing": "Échec de facturation",
-      "model": "Échec du modèle",
-      "device": "Échec de l’appareil"
-    },
-    "cooldownScope": {
-      "device": "Appareil",
-      "provider": "Fournisseur",
-      "account": "Compte",
-      "model": "Modèle"
-    },
+    "cooldownKind": {"connection": "Échec de connexion", "billing": "Échec de facturation", "model": "Échec du modèle", "device": "Échec de l’appareil"},
+    "cooldownScope": {"device": "Appareil", "provider": "Fournisseur", "account": "Compte", "model": "Modèle"},
     "why": {
       "cooldownUntil": "Ignoré temporairement après un échec récent ; le délai est partagé entre les tâches. Lors de la sélection, il restait environ {{seconds}} secondes avant un nouvel essai.",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",

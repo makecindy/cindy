@@ -5464,6 +5464,7 @@
           "antigravityHydrogenDescription": "Für alltägliche Programmieraufgaben und schnelle Ausführung.",
           "contextLimitRoute": "Aktuell {{tokens}} Tokens",
           "contextLimitOverWindow": "Über dem vom Anbieter angegebenen Kontextfenster; Anfragen können fehlschlagen.",
+          "contextLimitOllamaNote": "Dieser Wert gilt nur für Cindy und vergrößert das Kontextfenster des Ollama-Servers nicht. Wenn du mehr Kontext brauchst, prüfe die Ollama-Einstellungen oder OLLAMA_CONTEXT_LENGTH in der Startkonfiguration.",
           "restoreDefault": "Standard wiederherstellen",
           "engines": "Engine-Unterstützung",
           "enginesHint": "Im Kompatibilitätsmodus wandelt Cindy Anfragen lokal um. Er ist standardmäßig ausgeschaltet und kann bei Bedarf aktiviert werden.",
@@ -6856,6 +6857,7 @@
           "loadingChanges": "Änderungsprotokoll wird geladen…",
           "changesUnavailable": "Kein Änderungsprotokoll verfügbar",
           "concurrentActivityReason": "Dieser Freund war während der Bereinigung aktiv; Änderungen lassen sich nicht trennen und nicht rückgängig machen",
+          "incompleteRecordReason": "Einige Änderungen wurden nicht vollständig aufgezeichnet, daher kann dieser Freund nicht rückgängig gemacht werden",
           "fileTooLarge": "Zu groß zum Aufzeichnen; Rückgängigmachen nicht verfügbar",
           "fileUnrecorded": "Inhalt wurde nicht aufgezeichnet (Binärdatei, kein UTF-8 oder symbolischer Link); Rückgängigmachen nicht verfügbar",
           "fileStatus": {
@@ -6865,7 +6867,7 @@
           },
           "undoConfirm": {
             "title": "Diese Bereinigung rückgängig machen?",
-            "description": "Speicher- und Skill-Dateien, die seither unverändert geblieben sind, werden wiederhergestellt. Später bearbeitete Dateien werden übersprungen.",
+            "description": "Die Erinnerungs- und Skill-Dateien jedes Freunds werden nur gemeinsam wiederhergestellt, wenn sich danach keine davon geändert hat; andernfalls wird dieser Freund übersprungen, damit verschobene Inhalte nicht verloren gehen.",
             "confirm": "Bereinigung rückgängig machen",
             "cancel": "Abbrechen"
           },
@@ -20991,6 +20993,7 @@
       "targetModelLabel": "Zielmodell: {{model}}",
       "companionModelRequired": "Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.",
       "companionDefaultModelHint": "{{message}} Falls du gerade das Standardmodell der Freunde geändert hast, kannst du unter Anbieter → Smartes Routing wieder das vorherige wählen. Wenn der Wechsel weiterhin fehlschlägt, öffne die Einstellungen der Freunde und wähle „Freund neu starten“, um den Kontext neu aufzubauen (Gesprächsverlauf und ausstehende Nachrichten bleiben erhalten, die fehlgeschlagene ausstehende Modellauswahl wird entfernt); wähle danach ein verfügbares Modell oder eines mit kleinerem Kontextfenster und sende erneut.",
+      "codexLocalRequestBodyLimit": "Die Codex-Anfrage ({{observed}} Byte) hat das lokale Proxy-Limit ({{limit}} Byte) überschritten. Sende eine kurze Textnachricht, um fortzufahren.",
       "codexCompactProxyLimit": "Die Codex-Anfrage zur Kontextkomprimierung ({{observed}} Byte) überschreitet das lokale Proxy-Limit ({{limit}} Byte). Beim Fortsetzen erstellt Cindy den Kontext aus dem gespeicherten Verlauf neu.",
       "companionRequestTooLarge": "Diese Freund-Unterhaltung hat das lokale Proxy-Größenlimit überschritten. Komprimiere oder baue sie neu auf, um Textfortschritt und Warteschlange zu behalten.",
       "requestStillTooLarge": "Die Anfrage überschreitet auch nach dem Komprimieren oder Neuaufbau das Größenlimit. Nichts wurde erneut gesendet; kürze die Nachricht oder entferne große Anhänge.",
@@ -30477,18 +30480,8 @@
       "refused": "Das Modell hat die Anfrage abgelehnt",
       "location": "Dieser Speicherort ist für diese Aufgabe nicht verfügbar"
     },
-    "cooldownKind": {
-      "connection": "Verbindungsfehler",
-      "billing": "Abrechnungsfehler",
-      "model": "Modellfehler",
-      "device": "Gerätefehler"
-    },
-    "cooldownScope": {
-      "device": "Gerät",
-      "provider": "Anbieter",
-      "account": "Konto",
-      "model": "Modell"
-    },
+    "cooldownKind": {"connection": "Verbindungsfehler", "billing": "Abrechnungsfehler", "model": "Modellfehler", "device": "Gerätefehler"},
+    "cooldownScope": {"device": "Gerät", "provider": "Anbieter", "account": "Konto", "model": "Modell"},
     "why": {
       "cooldownUntil": "Nach einem kürzlichen Fehler vorübergehend übersprungen; die Wartezeit gilt für alle Aufgaben. Bei der Auswahl verblieben etwa {{seconds}} Sekunden bis zum erneuten Versuch.",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",

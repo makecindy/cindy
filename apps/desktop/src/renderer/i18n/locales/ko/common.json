@@ -5403,6 +5403,7 @@
           "antigravityHydrogenDescription": "일상적인 코딩과 빠른 실행에 적합합니다.",
           "contextLimitRoute": "현재 {{tokens}} tokens",
           "contextLimitOverWindow": "제공자가 명시한 한도를 초과하여 요청이 실패할 수 있습니다.",
+          "contextLimitOllamaNote": "이 값은 Cindy에만 적용되며 Ollama 서버의 컨텍스트 창을 늘리지 않습니다. 더 긴 컨텍스트가 필요하면 Ollama 설정 또는 시작 구성의 OLLAMA_CONTEXT_LENGTH를 확인하세요.",
           "restoreDefault": "기본값 복원",
           "engines": "엔진 지원",
           "enginesHint": "호환 모드에서는 Cindy가 로컬에서 요청을 변환합니다. 기본적으로 꺼져 있으며 필요할 때 켤 수 있습니다.",
@@ -6794,6 +6795,7 @@
           "loadingChanges": "변경 기록 불러오는 중…",
           "changesUnavailable": "볼 수 있는 변경 기록이 없습니다",
           "concurrentActivityReason": "정리 중 이 동반자에 다른 활동이 있어 변경 출처를 구분할 수 없으므로 되돌릴 수 없습니다",
+          "incompleteRecordReason": "일부 변경 내용이 완전히 기록되지 않아 이 동반자의 변경은 실행 취소할 수 없습니다",
           "fileTooLarge": "파일이 너무 커서 기록되지 않았으며 되돌릴 수 없습니다",
           "fileUnrecorded": "내용이 기록되지 않아(바이너리, 비 UTF-8 또는 심볼릭 링크) 실행 취소할 수 없습니다",
           "fileStatus": {
@@ -6803,7 +6805,7 @@
           },
           "undoConfirm": {
             "title": "이 정리를 되돌릴까요?",
-            "description": "정리 이후 변경되지 않은 메모리와 스킬 파일을 원래대로 복원합니다. 이후 수정된 파일은 덮어쓰지 않고 건너뜁니다.",
+            "description": "각 동반자의 기억과 스킬 파일은 정리 이후 변경된 파일이 없을 때만 함께 복원됩니다. 하나라도 변경된 동반자는 이동된 내용이 손실되지 않도록 전체를 건너뜁니다.",
             "confirm": "정리 되돌리기",
             "cancel": "취소"
           },
@@ -20888,6 +20890,7 @@
       "targetModelLabel": "대상 모델: {{model}}",
       "companionModelRequired": "이 채팅에 사용 가능한 모델을 선택하거나, 주 컴퓨터의 설정 → 모델 제공자 → 스마트 라우팅에서 동반자의 모델을 설정한 뒤 원래 메시지를 다시 시도하세요.",
       "companionDefaultModelHint": "{{message}} 방금 동반자들의 기본 모델을 변경했다면 「제공자 → 스마트 라우팅」에서 원래 모델로 되돌릴 수 있습니다. 그래도 전환되지 않으면 동반자 설정에서 「동반자 다시 시작」을 선택해 컨텍스트를 다시 준비하세요(대화 기록과 대기 중인 메시지는 유지되고, 실패한 대기 중 모델 선택은 정리됩니다). 다시 시작한 뒤 사용 가능한 모델이나 더 작은 컨텍스트 창의 모델을 다시 선택해 보내세요.",
+      "codexLocalRequestBodyLimit": "Codex 요청({{observed}}바이트)이 로컬 프록시 한도({{limit}}바이트)를 초과했습니다. 짧은 텍스트 메시지를 보내 계속하세요.",
       "codexCompactProxyLimit": "Codex 압축 요청({{observed}}바이트)이 로컬 프록시 한도({{limit}}바이트)를 초과했습니다. 계속하면 Cindy가 저장된 기록을 바탕으로 컨텍스트를 다시 구성합니다.",
       "companionRequestTooLarge": "이 동반자 대화가 로컬 프록시 요청 크기 한도를 초과했습니다. 텍스트 진행 상황과 대기열을 유지한 채 압축하거나 재구성해 이어갈 수 있습니다.",
       "requestStillTooLarge": "압축 또는 재구성 후에도 요청이 크기 한도를 초과합니다. 다시 전송하지 않았습니다. 메시지를 줄이거나 큰 첨부 파일을 제거한 뒤 다시 시도해 주세요.",
@@ -30264,18 +30267,8 @@
       "refused": "모델이 요청을 거부했습니다",
       "location": "이 작업에서는 이 위치를 사용할 수 없습니다"
     },
-    "cooldownKind": {
-      "connection": "연결 실패",
-      "billing": "결제 실패",
-      "model": "모델 실패",
-      "device": "기기 실패"
-    },
-    "cooldownScope": {
-      "device": "기기 범위",
-      "provider": "제공자 범위",
-      "account": "계정 범위",
-      "model": "모델 범위"
-    },
+    "cooldownKind": {"connection": "연결 실패", "billing": "결제 실패", "model": "모델 실패", "device": "기기 실패"},
+    "cooldownScope": {"device": "기기 범위", "provider": "제공자 범위", "account": "계정 범위", "model": "모델 범위"},
     "why": {
       "cooldownUntil": "최근 실패로 일시적으로 건너뛰었습니다. 대기 시간은 작업 간 공유되며 선택 시 다시 시도까지 약 {{seconds}}초 남았습니다.",
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",

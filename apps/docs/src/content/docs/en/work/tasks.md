@@ -388,10 +388,9 @@ Open **Settings → Personalization → Memory** and expand **Recent runs** unde
 
 Cindy keeps detailed change records for the **5 most recent** runs that modified files. Older runs remain in the list without diff or undo actions. Undo isn’t available, or skips specific files, in the following cases:
 
-- Every file is checked before restoring: files edited, deleted, or recreated after tidying are skipped so newer work isn’t overwritten. The summary shows how many files were restored and lists any skipped files with their reasons.
+- Undo runs per buddy as a whole: before writing anything, Cindy verifies every changed file for that buddy. If any file was edited, deleted, or recreated after tidying, or hits a symbolic link, that buddy is skipped completely without modifying its files (so content moved between files is never lost), and the blocking files are listed. Other buddies in the same run are unaffected. Verified buddies are restored in order (deleted files first, then modified files, then added files removed); if a write fails mid-way, remaining steps stop immediately so added files aren’t removed.
 - If a buddy had other activity during the tidying run (or activity couldn’t be verified), you can still view its changes, but undo isn’t offered for that buddy.
-- Files larger than 128 KiB, or changes exceeding the 1 MiB per-run recording limit, are marked too large to record and can’t be undone; changes involving binary, non-UTF-8 files, or symbolic links are also marked unrecorded and can’t be undone.
-- When a buddy has many memory or skill files and a snapshot hits the scan limit, uncertain additions or deletions aren’t listed or offered for undo so untouched files aren’t removed.
+- If any file for a buddy is larger than 128 KiB, exceeds the 1 MiB per-run recording limit, involves a binary, non-UTF-8 file, or symbolic link, or if a snapshot hit the scan limit, you can still inspect the recorded changes (uncertain additions or deletions are omitted when truncated), but undo isn’t offered for that buddy as a whole.
 - If pre-tidying content couldn’t be captured, tidying still runs and the entry shows **No change record available**.
 - Each run can be undone only once, and tidying and undo can’t run at the same time.
 - If a buddy was deleted, its project folder is missing or moved, or a path hits a symbolic link, undo stops or skips those files rather than writing elsewhere.

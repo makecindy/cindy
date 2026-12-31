@@ -5464,6 +5464,7 @@
           "antigravityHydrogenDescription": "Designed for everyday coding and fast execution.",
           "contextLimitRoute": "Current {{tokens}} tokens",
           "contextLimitOverWindow": "Above the provider’s declared window; requests may fail.",
+          "contextLimitOllamaNote": "This value applies only to Cindy and does not enlarge the Ollama server’s context window. If you need more context, check Ollama’s settings or OLLAMA_CONTEXT_LENGTH in its startup configuration.",
           "restoreDefault": "Restore default",
           "engines": "Engine support",
           "enginesHint": "Compatibility mode converts requests locally in Cindy. It is off by default and can be enabled when needed.",
@@ -6854,7 +6855,8 @@
           "undoneBadge": "Undone",
           "loadingChanges": "Loading change record…",
           "changesUnavailable": "No change record available",
-          "concurrentActivityReason": "This buddy was active during tidying, so changes can’t be separated and undo isn’t available",
+          "concurrentActivityReason": "This buddy was working during tidying, so changes can’t be separated and undo isn’t available",
+          "incompleteRecordReason": "Some changes weren’t fully recorded, so this buddy can’t be undone",
           "fileTooLarge": "Too large to record; undo isn’t available",
           "fileUnrecorded": "Content wasn’t recorded (binary, non-UTF-8, or symbolic link); undo isn’t available",
           "fileStatus": {
@@ -6864,7 +6866,7 @@
           },
           "undoConfirm": {
             "title": "Undo this tidying run?",
-            "description": "Memory and skill files that haven’t changed since this run will be restored. Files edited afterwards will be skipped.",
+            "description": "Each buddy’s memory and skill files are restored together only if none of them changed afterwards; otherwise that buddy is skipped so moved content isn’t lost.",
             "confirm": "Undo tidying",
             "cancel": "Cancel"
           },
@@ -6889,7 +6891,7 @@
             "invalidPath": "Path outside allowed folders",
             "tooLarge": "Too large to record",
             "unrecorded": "Original content wasn’t recorded",
-            "concurrentActivity": "Buddy was active during tidying",
+            "concurrentActivity": "Buddy was working during tidying",
             "botMissing": "Buddy was deleted",
             "workspaceMissing": "Buddy project folder missing or moved",
             "writeFailed": "Failed to write file back"
@@ -21030,6 +21032,7 @@
       "targetModelLabel": "Target model: {{model}}",
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
+      "codexLocalRequestBodyLimit": "The Codex request ({{observed}} bytes) exceeded the local proxy limit ({{limit}} bytes). Send a short text message to continue.",
       "codexCompactProxyLimit": "The Codex compaction request ({{observed}} bytes) exceeded the local proxy limit ({{limit}} bytes). When you continue, Cindy will rebuild the context from saved history.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
       "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
@@ -30475,18 +30478,8 @@
       "refused": "The model declined the request",
       "location": "This session can’t use this location"
     },
-    "cooldownKind": {
-      "connection": "Connection failure",
-      "billing": "Billing failure",
-      "model": "Model failure",
-      "device": "Device failure"
-    },
-    "cooldownScope": {
-      "device": "Device",
-      "provider": "Provider",
-      "account": "Account",
-      "model": "Model"
-    },
+    "cooldownKind": {"connection": "Connection failure", "billing": "Billing failure", "model": "Model failure", "device": "Device failure"},
+    "cooldownScope": {"device": "Device", "provider": "Provider", "account": "Account", "model": "Model"},
     "why": {
       "cooldownUntil": "Temporarily skipped after a recent failure; shared across sessions. At selection, about {{seconds}} seconds remained before retry.",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

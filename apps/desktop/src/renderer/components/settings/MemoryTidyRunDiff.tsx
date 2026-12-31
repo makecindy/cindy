@@ -334,29 +334,36 @@ export function MemoryTidyRunDiff({
           blockedReason={undoSummary.blockedReason}
         />
       )}
-      {detail.bots.map((bot) => (
-        <section key={bot.botId} className="flex min-w-0 flex-col gap-1.5">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h4 className="text-12 font-medium text-[var(--text-primary)]">{bot.displayName}</h4>
-            {bot.concurrentActivity && (
-              <span className="text-11 text-[var(--text-secondary)]">
-                {t('settings.memory.tidy.history.concurrentActivityReason')}
-              </span>
-            )}
-          </div>
-          <div className="flex min-w-0 flex-col gap-1.5">
-            {bot.files.map((file) => (
-              <TidyFileChangeItem
-                key={file.relativePath}
-                runId={detail.runId}
-                botId={bot.botId}
-                file={file}
-                defaultOpen={defaultOpenFile}
-              />
-            ))}
-          </div>
-        </section>
-      ))}
+      {detail.bots.map((bot) => {
+        const botIncomplete = !bot.concurrentActivity && bot.files.length > 0 && bot.files.every((file) => !file.undoable);
+        return (
+          <section key={bot.botId} className="flex min-w-0 flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h4 className="text-12 font-medium text-[var(--text-primary)]">{bot.displayName}</h4>
+              {bot.concurrentActivity ? (
+                <span className="text-11 text-[var(--text-secondary)]">
+                  {t('settings.memory.tidy.history.concurrentActivityReason')}
+                </span>
+              ) : botIncomplete ? (
+                <span className="text-11 text-[var(--text-secondary)]">
+                  {t('settings.memory.tidy.history.incompleteRecordReason')}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex min-w-0 flex-col gap-1.5">
+              {bot.files.map((file) => (
+                <TidyFileChangeItem
+                  key={file.relativePath}
+                  runId={detail.runId}
+                  botId={bot.botId}
+                  file={file}
+                  defaultOpen={defaultOpenFile}
+                />
+              ))}
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }

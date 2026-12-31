@@ -22,6 +22,11 @@ const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
 const IS_WIN32 = process.platform === 'win32';
 const POSIX_MODE_MASK = 0o777n;
+const APPLY_STATUS_ORDER: Record<TidyFileChangeStatus, number> = {
+  deleted: 0,
+  modified: 1,
+  added: 2,
+};
 
 export type TidyChangeStatus = 'recorded' | 'unavailable';
 export type TidyFileChangeStatus = 'added' | 'modified' | 'deleted';
@@ -74,6 +79,7 @@ export interface TidyBotChangeRecord {
   displayName: string;
   workspace: string;
   concurrentActivity: boolean;
+  snapshotTruncated?: boolean;
   files: TidyFileChangeRecord[];
 }
 
@@ -461,11 +467,13 @@ export function buildTidyRunChangeDetail(input: {
   for (const candidate of input.candidates) {
     const beforeSnap = input.before.get(candidate.botId) ?? { files: new Map<string, FileSnapshotEntry>(), truncated: false };
     const afterSnap = input.after.get(candidate.botId) ?? { files: new Map<string, FileSnapshotEntry>(), truncated: false };
+    const snapshotTruncated = beforeSnap.truncated || afterSnap.truncated;
     const beforeFiles = beforeSnap.files;
     const afterFiles = afterSnap.files;
     const allPaths = [...new Set([...beforeFiles.keys(), ...afterFiles.keys()])].sort((a, b) => a.localeCompare(b));
     const concurrentActivity = input.concurrentByBot.get(candidate.botId) ?? true;
     const files: TidyFileChangeRecord[] = [];
+    let botHasBlockingFile = false;
 
     for (const relativePath of allPaths) {
       if (!isAllowedTidyRelativePath(relativePath)) continue;
@@ -479,6 +487,7 @@ export function buildTidyRunChangeDetail(input: {
       const entryUnrecorded = beforeEntry?.kind === 'unrecorded' || afterEntry?.kind === 'unrecorded';
       if (entryUnrecorded) {
         files.push({ relativePath, status, unrecorded: true, undoable: false });
+        botHasBlockingFile = true;
         changedFileCount += 1;
         continue;
       }
@@ -486,6 +495,7 @@ export function buildTidyRunChangeDetail(input: {
       const entryTooLarge = beforeEntry?.kind === 'too-large' || afterEntry?.kind === 'too-large';
       if (entryTooLarge) {
         files.push({ relativePath, status, tooLarge: true, undoable: false });
+        botHasBlockingFile = true;
         changedFileCount += 1;
         continue;
       }
@@ -499,31 +509,38 @@ export function buildTidyRunChangeDetail(input: {
 
       if (storedBytes + deltaBytes > TIDY_CHANGE_MAX_RUN_BYTES) {
         files.push({ relativePath, status, tooLarge: true, undoable: false });
+        botHasBlockingFile = true;
         changedFileCount += 1;
         continue;
       }
 
       storedBytes += deltaBytes;
-      const undoable = !concurrentActivity;
       files.push({
         relativePath,
         status,
         ...(beforeContent !== undefined ? { beforeContent } : {}),
         ...(afterContent !== undefined ? { afterContent } : {}),
         ...(beforeMode !== undefined ? { beforeMode } : {}),
-        undoable,
+        undoable: true,
       });
       changedFileCount += 1;
-      if (undoable) undoableFileCount += 1;
     }
 
     if (files.length > 0) {
+      const botUndoable = !concurrentActivity && !snapshotTruncated && !botHasBlockingFile;
+      const finalizedFiles = botUndoable
+        ? files
+        : files.map((file) => (file.undoable ? { ...file, undoable: false } : file));
+      if (botUndoable) {
+        undoableFileCount += finalizedFiles.length;
+      }
       bots.push({
         botId: candidate.botId,
         displayName: candidate.displayName,
         workspace: candidate.workspace,
         concurrentActivity,
-        files,
+        ...(snapshotTruncated ? { snapshotTruncated: true } : {}),
+        files: finalizedFiles,
       });
     }
   }
@@ -730,24 +747,33 @@ function parseDetailPayload(raw: unknown, expectedRunId: string, requireAllowedP
   const parsedBots: TidyBotChangeRecord[] = [];
   for (const bot of bots) {
     if (!bot || typeof bot !== 'object') return null;
-    const { botId, displayName, workspace, concurrentActivity, files } = bot as Record<string, unknown>;
+    const { botId, displayName, workspace, concurrentActivity, snapshotTruncated, files } = bot as Record<string, unknown>;
     if (typeof botId !== 'string' || !botId) return null;
     if (typeof displayName !== 'string') return null;
     if (typeof workspace !== 'string' || !workspace) return null;
     if (typeof concurrentActivity !== 'boolean') return null;
     if (!Array.isArray(files)) return null;
+    const isTruncated = snapshotTruncated === true;
     const parsedFiles: TidyFileChangeRecord[] = [];
     for (const file of files) {
       const parsedFile = parseFileChangeRecord(file, requireAllowedPath);
       if (parsedFile) {
-        parsedFiles.push({
-          ...parsedFile,
-          undoable: parsedFile.undoable && !concurrentActivity,
-        });
+        parsedFiles.push(parsedFile);
       }
     }
     if (parsedFiles.length > 0) {
-      parsedBots.push({ botId, displayName, workspace, concurrentActivity, files: parsedFiles });
+      const botUndoable = !concurrentActivity && !isTruncated && parsedFiles.every((file) => file.undoable);
+      const normalizedFiles = botUndoable
+        ? parsedFiles
+        : parsedFiles.map((file) => (file.undoable ? { ...file, undoable: false } : file));
+      parsedBots.push({
+        botId,
+        displayName,
+        workspace,
+        concurrentActivity,
+        ...(isTruncated ? { snapshotTruncated: true } : {}),
+        files: normalizedFiles,
+      });
     }
   }
   const parsedUndo = parseUndoRecord(undo);
@@ -816,6 +842,53 @@ export async function readTidyRunChangeDetailView(
   return detail ? toTidyRunChangeDetailView(detail) : null;
 }
 
+async function inspectSafeTargetParentReadOnly(
+  workspace: string,
+  workspaceReal: string,
+  relativePath: string,
+  allowMissingDirs: boolean,
+  assertCurrent?: () => void,
+): Promise<
+  | { ok: true; targetPath: string; rootDir: string; parentExists: boolean }
+  | { ok: false; reason: 'symlink' | 'invalid-path' | 'missing-after-tidy' | 'write-failed' }
+> {
+  if (!isAllowedTidyRelativePath(relativePath)) {
+    return { ok: false, reason: 'invalid-path' };
+  }
+  const segments = relativePath.split('/');
+  const parentSegments = segments.slice(0, -1);
+  const rootDir = path.join(workspace, segments[0]!, segments[1]!);
+
+  let current = workspace;
+  let deepestExisting = workspace;
+  let parentExists = true;
+  for (const seg of parentSegments) {
+    assertCurrent?.();
+    current = path.join(current, seg);
+    let stat: BigIntStats | null = null;
+    try {
+      stat = await fs.lstat(current, { bigint: true });
+    } catch (error) {
+      if (!isMissingError(error)) return { ok: false, reason: 'write-failed' };
+    }
+    if (!stat) {
+      if (!allowMissingDirs) return { ok: false, reason: 'missing-after-tidy' };
+      parentExists = false;
+      break;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return { ok: false, reason: 'symlink' };
+    deepestExisting = current;
+  }
+
+  const checkDirReal = await fs.realpath(deepestExisting).catch(() => null);
+  if (!checkDirReal || !isInsideDir(workspaceReal, checkDirReal)) {
+    return { ok: false, reason: 'symlink' };
+  }
+
+  const targetPath = path.join(workspace, ...segments);
+  return { ok: true, targetPath, rootDir, parentExists };
+}
+
 async function inspectSafeTargetParent(
   workspace: string,
   workspaceReal: string,
@@ -852,8 +925,7 @@ async function inspectSafeTargetParent(
       stat = await fs.lstat(current, { bigint: true }).catch(() => null);
       if (!stat) return { ok: false, reason: 'write-failed' };
     }
-    if (stat.isSymbolicLink()) return { ok: false, reason: 'symlink' };
-    if (!stat.isDirectory()) return { ok: false, reason: 'symlink' };
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return { ok: false, reason: 'symlink' };
   }
 
   const parentReal = await fs.realpath(current).catch(() => null);
@@ -865,8 +937,17 @@ async function inspectSafeTargetParent(
   return { ok: true, targetPath, rootDir };
 }
 
+interface VerifiedFileState {
+  content: string;
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  mode?: number;
+}
+
 async function readCurrentFileExact(targetPath: string): Promise<
-  | { ok: true; content: string; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; mode?: number }
+  | ({ ok: true } & VerifiedFileState)
   | { ok: false; reason: 'missing-after-tidy' | 'symlink' | 'modified-after-tidy' }
 > {
   let stat: BigIntStats;
@@ -936,6 +1017,17 @@ function nonUndoableFileSkipReason(file: TidyFileChangeRecord, fallback: TidyUnd
   return fallback;
 }
 
+function isBotUndoable(bot: TidyBotChangeRecord): boolean {
+  return !bot.concurrentActivity && !bot.snapshotTruncated && bot.files.length > 0 && bot.files.every((file) => file.undoable);
+}
+
+interface PlannedUndoFile {
+  file: TidyFileChangeRecord;
+  targetPath: string;
+  rootDir: string;
+  current?: VerifiedFileState;
+}
+
 export async function undoTidyRunChanges(input: {
   ownerRoot: string;
   runId: string;
@@ -968,15 +1060,13 @@ export async function undoTidyRunChanges(input: {
   }
 
   const allFiles = detail.bots.flatMap((bot) => bot.files.map((file) => ({ bot, file })));
-  const undoableFiles = allFiles.filter(({ bot, file }) => !bot.concurrentActivity && file.undoable);
-  if (undoableFiles.length === 0) {
+  const undoableBots = detail.bots.filter(isBotUndoable);
+  if (undoableBots.length === 0) {
     const blockedReason: TidyUndoBlockedReason = detail.bots.some((bot) => bot.concurrentActivity)
       ? 'concurrent-activity'
-      : allFiles.some(({ file }) => file.unrecorded) && !allFiles.some(({ file }) => file.tooLarge)
-        ? 'unrecorded'
-        : allFiles.some(({ file }) => file.tooLarge)
-          ? 'too-large'
-          : 'unrecorded';
+      : allFiles.some(({ file }) => file.tooLarge)
+        ? 'too-large'
+        : 'unrecorded';
     return {
       runId,
       status: 'not-undoable',
@@ -1006,6 +1096,20 @@ export async function undoTidyRunChanges(input: {
       continue;
     }
 
+    if (!isBotUndoable(bot)) {
+      const explicitBlockers = bot.files.filter((file) => file.unrecorded || file.tooLarge);
+      const reportFiles = explicitBlockers.length > 0 ? explicitBlockers : bot.files;
+      for (const file of reportFiles) {
+        skippedFiles.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: file.relativePath,
+          reason: nonUndoableFileSkipReason(file, 'unrecorded'),
+        });
+      }
+      continue;
+    }
+
     const liveBot = liveById.get(bot.botId);
     if (!liveBot) {
       for (const file of bot.files) {
@@ -1013,7 +1117,7 @@ export async function undoTidyRunChanges(input: {
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
-          reason: nonUndoableFileSkipReason(file, 'bot-missing'),
+          reason: 'bot-missing',
         });
       }
       continue;
@@ -1025,7 +1129,7 @@ export async function undoTidyRunChanges(input: {
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
-          reason: nonUndoableFileSkipReason(file, 'workspace-missing'),
+          reason: 'workspace-missing',
         });
       }
       continue;
@@ -1039,7 +1143,7 @@ export async function undoTidyRunChanges(input: {
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
-          reason: nonUndoableFileSkipReason(file, wsReason),
+          reason: wsReason,
         });
       }
       continue;
@@ -1052,26 +1156,19 @@ export async function undoTidyRunChanges(input: {
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
-          reason: nonUndoableFileSkipReason(file, 'workspace-missing'),
+          reason: 'workspace-missing',
         });
       }
       continue;
     }
 
+    const blockers: TidyUndoSkippedFile[] = [];
+    const planned: PlannedUndoFile[] = [];
+
     for (const file of bot.files) {
       assertCurrent();
-      if (!file.undoable) {
-        skippedFiles.push({
-          botId: bot.botId,
-          displayName: bot.displayName,
-          relativePath: file.relativePath,
-          reason: nonUndoableFileSkipReason(file, 'concurrent-activity'),
-        });
-        continue;
-      }
-
       if (!isAllowedTidyRelativePath(file.relativePath)) {
-        skippedFiles.push({
+        blockers.push({
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
@@ -1080,7 +1177,7 @@ export async function undoTidyRunChanges(input: {
         continue;
       }
 
-      const parentCheck = await inspectSafeTargetParent(
+      const parentCheck = await inspectSafeTargetParentReadOnly(
         liveBot.workspace,
         workspaceReal,
         file.relativePath,
@@ -1088,7 +1185,7 @@ export async function undoTidyRunChanges(input: {
         assertCurrent,
       );
       if (!parentCheck.ok) {
-        skippedFiles.push({
+        blockers.push({
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: file.relativePath,
@@ -1097,12 +1194,10 @@ export async function undoTidyRunChanges(input: {
         continue;
       }
 
-      const { targetPath, rootDir } = parentCheck;
-
-      if (file.status === 'modified') {
-        const current = await readCurrentFileExact(targetPath);
+      if (file.status === 'modified' || file.status === 'added') {
+        const current = await readCurrentFileExact(parentCheck.targetPath);
         if (!current.ok) {
-          skippedFiles.push({
+          blockers.push({
             botId: bot.botId,
             displayName: bot.displayName,
             relativePath: file.relativePath,
@@ -1111,7 +1206,7 @@ export async function undoTidyRunChanges(input: {
           continue;
         }
         if (current.content !== file.afterContent) {
-          skippedFiles.push({
+          blockers.push({
             botId: bot.botId,
             displayName: bot.displayName,
             relativePath: file.relativePath,
@@ -1119,12 +1214,102 @@ export async function undoTidyRunChanges(input: {
           });
           continue;
         }
+        planned.push({
+          file,
+          targetPath: parentCheck.targetPath,
+          rootDir: parentCheck.rootDir,
+          current,
+        });
+        continue;
+      }
+
+      if (parentCheck.parentExists) {
+        const existing = await fs.lstat(parentCheck.targetPath, { bigint: true }).catch((error) => {
+          if (isMissingError(error)) return null;
+          return 'error' as const;
+        });
+        if (existing === 'error') {
+          blockers.push({
+            botId: bot.botId,
+            displayName: bot.displayName,
+            relativePath: file.relativePath,
+            reason: 'write-failed',
+          });
+          continue;
+        }
+        if (existing !== null) {
+          blockers.push({
+            botId: bot.botId,
+            displayName: bot.displayName,
+            relativePath: file.relativePath,
+            reason: existing.isSymbolicLink() ? 'symlink' : 'exists-after-delete',
+          });
+          continue;
+        }
+      }
+
+      planned.push({
+        file,
+        targetPath: parentCheck.targetPath,
+        rootDir: parentCheck.rootDir,
+      });
+    }
+
+    if (blockers.length > 0) {
+      skippedFiles.push(...blockers);
+      continue;
+    }
+
+    const ordered = [...planned].sort(
+      (a, b) =>
+        APPLY_STATUS_ORDER[a.file.status] - APPLY_STATUS_ORDER[b.file.status]
+        || a.file.relativePath.localeCompare(b.file.relativePath),
+    );
+
+    for (let idx = 0; idx < ordered.length; idx += 1) {
+      assertCurrent();
+      const item = ordered[idx]!;
+      const { file } = item;
+      let failReason: TidyUndoSkipReason | null = null;
+
+      if (file.status === 'deleted') {
+        const parentReady = await inspectSafeTargetParent(
+          liveBot.workspace,
+          workspaceReal,
+          file.relativePath,
+          true,
+          assertCurrent,
+        );
+        if (!parentReady.ok) {
+          failReason = parentReady.reason;
+        } else {
+          const existing = await fs.lstat(parentReady.targetPath, { bigint: true }).catch((error) => {
+            if (isMissingError(error)) return null;
+            return 'error' as const;
+          });
+          if (existing === 'error') {
+            failReason = 'write-failed';
+          } else if (existing !== null) {
+            failReason = existing.isSymbolicLink() ? 'symlink' : 'exists-after-delete';
+          } else {
+            try {
+              assertCurrent();
+              await writeNewFileExclusive(parentReady.targetPath, file.beforeContent ?? '', file.beforeMode);
+            } catch (error) {
+              if (isAbortError(error)) throw error;
+              const code = (error as NodeJS.ErrnoException)?.code;
+              failReason = code === 'EEXIST' ? 'exists-after-delete' : 'write-failed';
+            }
+          }
+        }
+      } else if (file.status === 'modified') {
+        const current = item.current!;
         try {
-          await writeFileAtomicNoFollow(targetPath, file.beforeContent ?? '', {
+          await writeFileAtomicNoFollow(item.targetPath, file.beforeContent ?? '', {
             mode: current.mode,
             beforeReplace: async () => {
               assertCurrent();
-              const recheck = await fs.lstat(targetPath, { bigint: true });
+              const recheck = await fs.lstat(item.targetPath, { bigint: true });
               if (
                 recheck.isSymbolicLink()
                 || !recheck.isFile()
@@ -1139,43 +1324,15 @@ export async function undoTidyRunChanges(input: {
               }
             },
           });
-          restoredCount += 1;
         } catch (error) {
           if (isAbortError(error)) throw error;
-          const skipReason = (error as { tidySkipReason?: TidyUndoSkipReason } | null)?.tidySkipReason ?? 'write-failed';
-          skippedFiles.push({
-            botId: bot.botId,
-            displayName: bot.displayName,
-            relativePath: file.relativePath,
-            reason: skipReason,
-          });
+          failReason = (error as { tidySkipReason?: TidyUndoSkipReason } | null)?.tidySkipReason ?? 'write-failed';
         }
-        continue;
-      }
-
-      if (file.status === 'added') {
-        const current = await readCurrentFileExact(targetPath);
-        if (!current.ok) {
-          skippedFiles.push({
-            botId: bot.botId,
-            displayName: bot.displayName,
-            relativePath: file.relativePath,
-            reason: current.reason,
-          });
-          continue;
-        }
-        if (current.content !== file.afterContent) {
-          skippedFiles.push({
-            botId: bot.botId,
-            displayName: bot.displayName,
-            relativePath: file.relativePath,
-            reason: 'modified-after-tidy',
-          });
-          continue;
-        }
+      } else {
+        const current = item.current!;
         try {
           assertCurrent();
-          const recheck = await fs.lstat(targetPath, { bigint: true });
+          const recheck = await fs.lstat(item.targetPath, { bigint: true });
           if (
             recheck.isSymbolicLink()
             || !recheck.isFile()
@@ -1184,65 +1341,37 @@ export async function undoTidyRunChanges(input: {
             || recheck.size !== current.size
             || recheck.mtimeNs !== current.mtimeNs
           ) {
-            skippedFiles.push({
-              botId: bot.botId,
-              displayName: bot.displayName,
-              relativePath: file.relativePath,
-              reason: recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy',
-            });
-            continue;
+            failReason = recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy';
+          } else {
+            await fs.unlink(item.targetPath);
+            await removeEmptyDirsUpToRoot(path.dirname(item.targetPath), item.rootDir, assertCurrent);
           }
-          await fs.unlink(targetPath);
-          await removeEmptyDirsUpToRoot(path.dirname(targetPath), rootDir, assertCurrent);
-          restoredCount += 1;
         } catch (error) {
           if (isAbortError(error)) throw error;
+          failReason = 'write-failed';
+        }
+      }
+
+      if (failReason !== null) {
+        skippedFiles.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: file.relativePath,
+          reason: failReason,
+        });
+        for (let remainingIdx = idx + 1; remainingIdx < ordered.length; remainingIdx += 1) {
+          const remaining = ordered[remainingIdx]!;
           skippedFiles.push({
             botId: bot.botId,
             displayName: bot.displayName,
-            relativePath: file.relativePath,
+            relativePath: remaining.file.relativePath,
             reason: 'write-failed',
           });
         }
-        continue;
+        break;
       }
 
-      const existing = await fs.lstat(targetPath, { bigint: true }).catch((error) => {
-        if (isMissingError(error)) return null;
-        return 'error' as const;
-      });
-      if (existing === 'error') {
-        skippedFiles.push({
-          botId: bot.botId,
-          displayName: bot.displayName,
-          relativePath: file.relativePath,
-          reason: 'write-failed',
-        });
-        continue;
-      }
-      if (existing !== null) {
-        skippedFiles.push({
-          botId: bot.botId,
-          displayName: bot.displayName,
-          relativePath: file.relativePath,
-          reason: existing.isSymbolicLink() ? 'symlink' : 'exists-after-delete',
-        });
-        continue;
-      }
-      try {
-        assertCurrent();
-        await writeNewFileExclusive(targetPath, file.beforeContent ?? '', file.beforeMode);
-        restoredCount += 1;
-      } catch (error) {
-        if (isAbortError(error)) throw error;
-        const code = (error as NodeJS.ErrnoException)?.code;
-        skippedFiles.push({
-          botId: bot.botId,
-          displayName: bot.displayName,
-          relativePath: file.relativePath,
-          reason: code === 'EEXIST' ? 'exists-after-delete' : 'write-failed',
-        });
-      }
+      restoredCount += 1;
     }
   }
 

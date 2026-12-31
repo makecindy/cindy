@@ -5539,6 +5539,7 @@
           "antigravityHydrogenDescription": "Projetado para programação diária e execução rápida.",
           "contextLimitRoute": "Atual: {{tokens}} tokens",
           "contextLimitOverWindow": "Acima da janela declarada pelo provedor; as requisições podem falhar.",
+          "contextLimitOllamaNote": "Este valor vale apenas para o Cindy e não amplia a janela de contexto do servidor Ollama. Se precisar de mais contexto, verifique os ajustes do Ollama ou OLLAMA_CONTEXT_LENGTH na configuração de inicialização.",
           "restoreDefault": "Restaurar padrão",
           "engines": "Suporte do mecanismo",
           "enginesHint": "O modo de compatibilidade converte solicitações localmente na Cindy. Ele fica desativado por padrão e pode ser ativado quando necessário.",
@@ -6935,6 +6936,7 @@
           "loadingChanges": "Carregando registro de alterações…",
           "changesUnavailable": "Nenhum registro de alterações disponível",
           "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem desfazer",
+          "incompleteRecordReason": "Algumas alterações não foram registradas por completo, portanto este Amigo não pode ser desfeito",
           "fileTooLarge": "Grande demais para registrar; não é possível desfazer",
           "fileUnrecorded": "Conteúdo não registrado (binário, não UTF-8 ou link simbólico); não é possível desfazer",
           "fileStatus": {
@@ -6944,7 +6946,7 @@
           },
           "undoConfirm": {
             "title": "Desfazer esta organização?",
-            "description": "Os arquivos de memória e Skill que não mudaram desde esta execução serão restaurados. Arquivos editados depois serão ignorados.",
+            "description": "Os arquivos de memória e Skill de cada Amigo são restaurados em conjunto apenas se nenhum tiver mudado depois; caso contrário, esse Amigo é ignorado para não perder conteúdo movido.",
             "confirm": "Desfazer organização",
             "cancel": "Cancelar"
           },
@@ -21225,6 +21227,7 @@
       "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Configurações → Provedores de modelos → Roteamento inteligente no computador principal. Depois, tente enviar a mensagem original novamente.",
       "companionDefaultModelHint": "{{message}} Se você acabou de alterar o modelo padrão dos amigos, pode voltar ao anterior em Provedores → Roteamento inteligente. Se a troca continuar falhando, abra as configurações dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico da conversa e as mensagens pendentes são mantidos, e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e envie novamente.",
+      "codexLocalRequestBodyLimit": "A solicitação do Codex ({{observed}} bytes) excedeu o limite do proxy local ({{limit}} bytes). Envie uma mensagem de texto curta para continuar.",
       "codexCompactProxyLimit": "A solicitação de compactação do Codex ({{observed}} bytes) excedeu o limite do proxy local ({{limit}} bytes). Ao continuar, a Cindy reconstruirá o contexto com base no histórico salvo.",
       "companionRequestTooLarge": "Esta conversa com seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",
       "requestStillTooLarge": "A solicitação ainda excede o limite de tamanho após compactação ou reconstrução. Nada foi reenviado; reduza a mensagem ou remova anexos grandes antes de tentar novamente.",
@@ -30869,18 +30872,8 @@
       "refused": "O modelo recusou a solicitação",
       "location": "Esta tarefa não pode usar este local"
     },
-    "cooldownKind": {
-      "connection": "Falha de conexão",
-      "billing": "Falha de cobrança",
-      "model": "Falha do modelo",
-      "device": "Falha do dispositivo"
-    },
-    "cooldownScope": {
-      "device": "Dispositivo",
-      "provider": "Provedor",
-      "account": "Conta",
-      "model": "Modelo"
-    },
+    "cooldownKind": {"connection": "Falha de conexão", "billing": "Falha de cobrança", "model": "Falha do modelo", "device": "Falha do dispositivo"},
+    "cooldownScope": {"device": "Dispositivo", "provider": "Provedor", "account": "Conta", "model": "Modelo"},
     "why": {
       "cooldownUntil": "Ignorado temporariamente após uma falha recente; o tempo de espera é compartilhado entre tarefas. Na seleção, restavam cerca de {{seconds}} segundos para tentar novamente.",
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
