@@ -420,7 +420,10 @@ async function resolvePiControl(title: string, raw: unknown, context: PiInternal
     }
     if (expired()) throw new Error('Internal request expired');
     return JSON.stringify(result);
-  } catch {
+  } catch (error) {
+    if (!hook && !expired() && error instanceof Error && 'action' in error && error.action === 'block') {
+      return JSON.stringify({ blocked: true, error: 'Model request blocked by task plugin' });
+    }
     return JSON.stringify({ error: hook ? 'Tool hook failed' : 'Model request control failed' });
   }
 }
@@ -4604,14 +4607,23 @@ export class PiAgent extends BaseAgent {
         const requestIdentity = !subagent && input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
         const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
         const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
-        const result = await control({ phase: input.phase,
-          ...(requestIdentity ? { requestIdentity } : {}),
-          providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
-          model: sourceModel?.id ?? input.model,
-          ...(input.request ? { request: input.request } : {}),
-          ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
-          ...(input.failure ? { failure: input.failure } : {}),
-        });
+        let result;
+        try {
+          result = await control({ phase: input.phase,
+            ...(requestIdentity ? { requestIdentity } : {}),
+            providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
+            model: sourceModel?.id ?? input.model,
+            ...(input.request ? { request: input.request } : {}),
+            ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
+            ...(input.failure ? { failure: input.failure } : {}),
+          });
+        } catch (error) {
+          if (!subagent && error instanceof Error && 'action' in error && error.action === 'block') {
+            if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
+            ctx.pendingDispatchedRequestLimits = undefined;
+          }
+          throw error;
+        }
         if (control !== activeModelRequestControl || internalExpired(subagent)) throw new Error('Model request control expired');
         if (!subagent && result.skip) {
           if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
@@ -5886,6 +5898,11 @@ export class PiAgent extends BaseAgent {
                 nativeRecovery.publish('pi', event.type, {});
                 break;
               case 'compaction_end':
+                nativeRecovery.publish('pi', event.type, {
+                  aborted: event.aborted === true,
+                  success: !isFailedOrAbortedPiCompaction(event),
+                });
+                break;
               case 'agent_settled':
                 nativeRecovery.publish('pi', event.type, { aborted: event.aborted === true });
                 break;

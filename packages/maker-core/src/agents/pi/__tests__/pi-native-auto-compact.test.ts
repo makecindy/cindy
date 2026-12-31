@@ -15,6 +15,7 @@ const knobs = vi.hoisted(() => ({
   compactClearsUsage: false,
   outputLimited: undefined as boolean | undefined,
   rpcCalls: [] as Array<Record<string, unknown>>,
+  sentMessages: [] as Array<Record<string, unknown>>,
   switchSessionSuccess: true,
   bridgeAckSuccess: true,
   runtimeVersion: '1.0.0',
@@ -168,7 +169,9 @@ vi.mock("../rpc-client.js", () => ({
       }
       return { success: true, data: { entries: [] } };
     }
-    send(): void {}
+    send(msg: Record<string, unknown>): void {
+      knobs.sentMessages.push(msg);
+    }
     async close(): Promise<void> {
       knobs.closeCalls += 1;
       this.isClosed = true;
@@ -248,6 +251,7 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.compactClearsUsage = false;
     knobs.outputLimited = undefined;
     knobs.rpcCalls = [];
+    knobs.sentMessages = [];
     knobs.switchSessionSuccess = true;
     knobs.bridgeAckSuccess = true;
     knobs.runtimeVersion = '1.0.0';
@@ -506,8 +510,8 @@ describe("PiAgent native auto-compaction ownership", () => {
     };
   }
 
-  async function start(): Promise<AgentSessionHandle> {
-    return new PiAgent(buildDeps()).startSession({
+  async function start(deps = buildDeps()): Promise<AgentSessionHandle> {
+    return new PiAgent(deps).startSession({
       sessionId: "s1",
       workingDir: cwd,
       model: "m",
@@ -1666,6 +1670,67 @@ describe("PiAgent native auto-compaction ownership", () => {
     await handle.setModel!("p");
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     await handle.close();
+  });
+
+  it.each([
+    { aborted: false, result: null, errorMessage: 'compaction failed', expectedSuccess: false },
+    { aborted: true, result: null, errorMessage: undefined, expectedSuccess: false },
+    { aborted: false, result: { tokensBefore: 200_000, estimatedTokensAfter: 20_000 }, errorMessage: undefined, expectedSuccess: true },
+  ])('publishes compaction_end success=$expectedSuccess to nativeRecoveryObserver (aborted=$aborted)', async ({ aborted, result, errorMessage, expectedSuccess }) => {
+    const published: Array<{ engine: string; type: string; data: Record<string, unknown> }> = [];
+    const deps = buildDeps();
+    deps.nativeRecoveryObserver = () => ({
+      publish(engine, type, data) {
+        published.push({ engine, type, data });
+      },
+    });
+    const handle = await start(deps);
+    try {
+      knobs.onEvent?.({ type: 'compaction_end', aborted, result, ...(errorMessage ? { errorMessage } : {}) });
+      expect(published).toContainEqual({
+        engine: 'pi',
+        type: 'compaction_end',
+        data: { aborted, success: expectedSuccess },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each(['block', 'error'] as const)('reports %s rejections from model request control over the bridge', async (kind) => {
+    const handle = await start();
+    try {
+      await handle.send(
+        { type: 'user', content: 'Hello' },
+        {
+          [MODEL_REQUEST_CONTROL]: async () => {
+            if (kind === 'block') {
+              throw Object.assign(new Error('private block reason'), { action: 'block' });
+            }
+            throw new Error('private failure');
+          },
+        },
+      );
+      knobs.sentMessages = [];
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-1',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm' }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-1')).toBe(true);
+      });
+      const response = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-1');
+      expect(JSON.parse(String(response?.value))).toEqual(
+        kind === 'block'
+          ? { blocked: true, error: 'Model request blocked by task plugin' }
+          : { error: 'Model request control failed' },
+      );
+    } finally {
+      await handle.close();
+    }
   });
 });
 

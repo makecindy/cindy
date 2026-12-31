@@ -5301,3 +5301,45 @@ it('persists direct ghost-call disablement when mcp-sync omits the flag', async 
   mcpGateway.register(pi, { directGhostCall: JSON.parse(env.CINDY_PI_MCP_BRIDGE).directGhostCall });
   expect(registered).not.toContain('mcp__cindy__ghost_call');
 });
+
+it('aborts the native request when model request control returns blocked and continues when degraded', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('async function runtimeModelControl(ctx: any, input: any): Promise<any> {');
+  const end = source.indexOf('function currentPermissionState():', start);
+  const compiled = ts.transpileModule(
+    source.slice(start, end) + '\n(globalThis as any).runtimeModelControl = runtimeModelControl;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const sandbox: Record<string, unknown> = {
+    process: { env: {} },
+    compactModelRequestPayload: () => ({ request: {}, retained: [], keptTexts: new Map() }),
+    pruneBridgeModelOriginals: () => {},
+    retainBridgeOriginal: () => undefined,
+    rehydrateModelRequest: (request: unknown) => request,
+    modelRequestRetentionSecret: 'secret',
+    createHmac,
+  };
+  runInNewContext(compiled, sandbox);
+  const runControl = sandbox.runtimeModelControl as (ctx: unknown, input: unknown) => Promise<unknown>;
+
+  const degradedAbort = vi.fn();
+  await expect(runControl(
+    { abort: degradedAbort, ui: { input: async () => JSON.stringify({ degraded: true }) } },
+    { phase: 'payload', provider: 'cindy', model: 'm' },
+  )).resolves.toEqual({});
+  expect(degradedAbort).not.toHaveBeenCalled();
+
+  const blockedAbort = vi.fn();
+  await expect(runControl(
+    { abort: blockedAbort, ui: { input: async () => JSON.stringify({ blocked: true, error: 'Model request blocked by task plugin' }) } },
+    { phase: 'payload', provider: 'cindy', model: 'm' },
+  )).rejects.toThrow('Model request blocked by task plugin');
+  expect(blockedAbort).toHaveBeenCalledOnce();
+
+  const defaultBlockedAbort = vi.fn();
+  await expect(runControl(
+    { abort: defaultBlockedAbort, ui: { input: async () => JSON.stringify({ blocked: true }) } },
+    { phase: 'payload', provider: 'cindy', model: 'm' },
+  )).rejects.toThrow('Model request blocked by task plugin');
+  expect(defaultBlockedAbort).toHaveBeenCalledOnce();
+});
