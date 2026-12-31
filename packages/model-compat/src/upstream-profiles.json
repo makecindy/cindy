@@ -1147,6 +1147,14 @@
     "adapter": "openai-chat",
     "authKind": "key",
     "modelReasoningEffortMap": {
+      "deepseek-v4.1-flash-1214": {
+        "minimal": "high",
+        "low": "high",
+        "medium": "high",
+        "high": "high",
+        "xhigh": "high",
+        "max": "max"
+      },
       "deepseek-v4-pro": {
         "low": "low",
         "medium": "high",

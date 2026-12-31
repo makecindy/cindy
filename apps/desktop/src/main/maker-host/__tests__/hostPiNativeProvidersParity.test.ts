@@ -437,7 +437,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned supportsReasoning=false once discovery clears it and manual efforts are set', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+    const model = 'unlisted-bailian-reasoning-model';
     const initialCfg = {
       id: 'token-plan-stale-pin', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
@@ -547,7 +547,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned reasoning metadata without reasoningOverride on discovery refresh and user config edits', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+    const model = 'unlisted-bailian-reasoning-model';
     const baseCfg = {
       id: 'token-plan-stale-auto', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
