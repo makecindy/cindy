@@ -159,6 +159,7 @@ interface PendingRemoteClearEntry {
   clearedAt: number;
   gestureAt?: number;
   latestRecord?: ComposerDraftRecord;
+  pushedClearRevision?: number;
   request?: Promise<boolean>;
 }
 
@@ -2264,7 +2265,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         revision > Math.max(pending.baseRevision ?? 0, localClearedRev)) {
       lastRevisionByKey.set(revKey, revision);
       localClearRevisionByKey.set(revKey, revision);
-      settleRemoteClear(key, pending, revision);
+      if (inFlightLocal > 0) pending.pushedClearRevision = revision;
+      else settleRemoteClear(key, pending, revision);
       return;
     }
     if (inFlightLocal > 0 || revision <= localClearedRev) {
@@ -2676,6 +2678,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       );
       if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
       if (!res) {
+        if (pending.pushedClearRevision !== undefined) settleRemoteClear(key, pending, pending.pushedClearRevision);
         if (pendingRemoteClearsByKey.get(key) !== pending) return true;
         if (isRemoteDeviceRefusedOnCurrentLink(pending.deviceId)) {
           pendingRemoteClearsByKey.delete(key);
@@ -2685,6 +2688,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied) {
+        const dirty = dirtyRemoteTextByKey.get(key);
+        if (
+          pendingRemoteClearsByKey.get(key) === pending &&
+          dirty?.deviceId === pending.deviceId &&
+          dirty.baseRevision !== undefined &&
+          dirty.baseRevision < res.revision
+        ) {
+          dirty.baseRevision = res.revision;
+        }
         localClearRevisionByKey.set(
           revKey,
           Math.max(localClearRevisionByKey.get(revKey) ?? 0, res.revision),
@@ -2693,7 +2705,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       settleRemoteClear(key, pending, res.revision, res.applied ? null : res.draft);
       return true;
     } catch {
-      return isOwnerGenerationCurrent(ownerId, generation) && !pendingRemoteClearsByKey.has(key);
+      if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
+      if (pending.pushedClearRevision !== undefined) settleRemoteClear(key, pending, pending.pushedClearRevision);
+      return !pendingRemoteClearsByKey.has(key);
     } finally {
       if (isOwnerGenerationCurrent(ownerId, generation)) {
         const nextCount = (inFlightLocalClearsByKey.get(revKey) ?? 0) - 1;
@@ -3156,6 +3170,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           ready.add(sessionId);
           continue;
         }
+        const hasSyncedNonTextContent =
+          (syncedAttachmentIdsByKey.get(key)?.size ?? 0) > 0 ||
+          (syncedBrowserCommentsSigByKey.get(key) ?? '[]') !== '[]';
         const hasPendingDifferentReplay = Boolean(
           synced &&
           synced.plain.trim().length > 0 &&
@@ -3170,7 +3187,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           localReady &&
           window.electronAPI?.hostClientMode &&
           (
-            ((!synced || synced.plain.trim().length === 0) && (syncedAttachmentIdsByKey.get(key)?.size ?? 0) > 0) ||
+            ((!synced || synced.plain.trim().length === 0) && hasSyncedNonTextContent) ||
             hasPendingDifferentReplay
           )
         ) {
@@ -5565,7 +5582,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ) {
         edit.baseRevision = existingDirty.baseRevision;
       }
-      if (inFlightTextByKey.has(key)) edit.baseRevision ??= lastRevisionByKey.get(revKey) ?? 0;
+      if (inFlightTextByKey.has(key) || pendingRemoteClearsByKey.has(key)) {
+        edit.baseRevision ??= lastRevisionByKey.get(revKey) ?? 0;
+      }
       dirtyRemoteTextByKey.set(key, {
         ...edit,
         ownerId: ownerAtStart,
@@ -5635,14 +5654,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     try {
       if (target.kind === 'remote' && pendingRemoteClearsByKey.has(key)) {
         const cleared = await flushPendingClearForKey(key, ownerAtStart, generation);
+        const queued = dirtyRemoteTextByKey.get(key);
         if (
           !cleared ||
           !isOwnerGenerationCurrent(ownerAtStart, generation) ||
           !isClearEpochCurrent(key, clearEpochAtStart) ||
-          !dirtyRemoteTextByKey.has(key)
+          !matchesDirtyRemoteVersion(queued, edit)
         ) {
           return;
         }
+        edit.baseRevision = queued?.baseRevision;
       }
       let baseRevision = edit.baseRevision ?? lastRevisionByKey.get(revKey);
       const editAtDispatch = localEdits.get(key) ?? 0;

@@ -8331,6 +8331,47 @@ describe('composerDraftSyncBridge', () => {
     expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('later draft');
   });
 
+  it.each(['ack', 'push-before-ack', 'drain-before-ack', 'push-then-drain', 'rejected', 'peer-clear'] as const)(
+    'advances the queued remote edit baseline only for our confirmed clear: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = 'remote-sess-queued-clear';
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      const first = Promise.withResolvers<unknown>();
+      const clear = Promise.withResolvers<unknown>();
+      remoteInvoke.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => clear.promise);
+      const writing = bridge.pushText(sessionKey, plainTextToComposerDocument('sent'));
+      const clearing = bridge.pushClear(sessionKey, 'sent');
+      const next = plainTextToComposerDocument('next draft');
+      activeText.set(sessionKey, next);
+      await bridge.pushText(sessionKey, next);
+      const clearedAt = Date.now() + 1000;
+      const applied = mode !== 'rejected' && mode !== 'peer-clear';
+      const finishFirst = async () => {
+        first.resolve({ applied: true, revision: 1, draft: null });
+        await writing;
+      };
+      if (mode === 'push-before-ack' || mode === 'push-then-drain' || mode === 'peer-clear') {
+        remotePushCb?.({
+          deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+          payload: { sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: clearedAt, clearedAt },
+        });
+      }
+      const drainBeforeAck = mode === 'drain-before-ack' || mode === 'push-then-drain' || mode === 'peer-clear';
+      if (drainBeforeAck) await finishFirst();
+      clear.resolve({ applied, revision: 2, draft: null, clearedAt });
+      await clearing;
+      if (!drainBeforeAck) {
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot.revision).toBe(applied ? 2 : 0);
+        await finishFirst();
+      }
+      expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        expect.objectContaining({ op: 'setText', text: 'next draft', baseRevision: applied ? 2 : 0 }),
+      ]);
+    },
+  );
+
   it('preserves post-clear edits when the locally initiated clear push echoes before or after RPC completion, while honoring later remote clears', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();
@@ -16546,6 +16587,7 @@ describe('composerDraftSyncBridge', () => {
   it.each([
     'marked-replay-reconciles',
     'legacy-import-reconciles',
+    'marked-replay-deferred-ownership',
     'marked-replay-preserved-when-reconcile-fails',
   ] as const)(
     'protects and reconciles recoveries against newer browser-comment-only host hydration: %s',
@@ -16640,12 +16682,19 @@ describe('composerDraftSyncBridge', () => {
         return { applied: true, draft: hostDraft, revision: hostDraft.revision };
       });
 
+      let knownLocal = mode !== 'marked-replay-deferred-ownership';
       const bridge = createBridge({
-        isKnownLocalSession: (sid: string) => sid === sessionKey,
+        isKnownLocalSession: (sid: string) => knownLocal && sid === sessionKey,
         resolveRemoteSessionDeviceId: () => null,
       });
       await bridge.hydrateOwner(ownerId, ownerPrefix);
 
+      if (!knownLocal) {
+        expect(setTextMutations).toHaveLength(0);
+        knownLocal = true;
+        bridge.resumeLegacyDrafts();
+        await vi.waitFor(() => expect(setTextMutations).toHaveLength(1));
+      }
       expect(setTextMutations).toHaveLength(1);
       expect(setTextMutations[0]).toEqual(expect.objectContaining({
         op: 'setText',
