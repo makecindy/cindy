@@ -121,16 +121,17 @@ function modelCatalogCause(rawError: string): string | undefined {
 
 const REMOTE_DESKTOP_REFUSALS = new Set([
   'DESKTOP_DELEGATED_TO_DAEMON', 'DESKTOP_SCREEN_UNAVAILABLE', 'INVALID_REQUEST',
+  'REMOTE_DAEMON_NOT_CONNECTED',
 ]);
 
 function remoteDesktopCause(rawError: string): string | undefined {
   const text = rawError.replace(/^\[IPC_ERROR\]\s*/, '');
   if (text.startsWith('[NOT_SUPPORTED] requestRemoteDesktop ')) return 'HOST_NOT_SUPPORTED';
   if (REMOTE_DESKTOP_REFUSALS.has(text)) return text;
-  if (text.startsWith('Command failed: ')) return 'PEER_COMMAND_FAILED';
-  if (/^spawn .{1,400} (?:ENOENT|EACCES)$/.test(text)) return 'PEER_COMMAND_MISSING';
+  if (text.startsWith('Command failed: ') || /^spawn .{1,400} EACCES$/.test(text)) return 'PEER_COMMAND_FAILED';
+  if (/^spawn .{1,400} ENOENT$/.test(text)) return 'PEER_COMMAND_MISSING';
   const known = desktopDiagnosticCode(text);
-  return known === 'UNKNOWN_ERROR' ? undefined : known;
+  return known.startsWith('DESKTOP_') ? known : undefined;
 }
 
 const NAMED_CHANNEL_DENIAL = /^(\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\] )?channel '([^']{1,200})' not allowed( remotely| for shared providers)?$/;

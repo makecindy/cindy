@@ -147,12 +147,12 @@
 - `meta.channel=device-link:remote-desktop:v1`（主窗口里的远程桌面入口，不含远程桌面窗口自己的请求）另看两项，取值都来自固定清单，没有 `meta.kind` 的是旧版本：
   - `meta.kind` 是请求项。`capabilities`、`screens`、`sessions` 是后台探测，没打开远程桌面也会发；`forceStop`、`lockScreen` 是用户操作；`other` 是清单外。
   - `meta.code` 只在连接错误码是 `IPC_ERROR` 时按下列清单分类，认不出时沿用其他通道的取值，都不匹配为 `OTHER`：
-    - `HOST_NOT_SUPPORTED`：对方是没有远程桌面功能的 Host。它上线时会声明未开启，正常不会被探测，出现就说明发起方没拿到这个声明。
-    - `DESKTOP_DELEGATED_TO_DAEMON`：对方已把远程桌面交给后台服务，请求却送到了主程序。
+    - `HOST_NOT_SUPPORTED`：对方是没有远程桌面功能的 Host。它上线时会声明未开启，正常不会被探测。出现时先查发起方当时有没有拿到这个声明。
+    - `DESKTOP_DELEGATED_TO_DAEMON`：对方已把远程桌面交给后台服务，请求却送到了主程序。`REMOTE_DAEMON_NOT_CONNECTED`：对方主程序转交时，后台服务已断开。
     - `DESKTOP_UNAVAILABLE`、`DESKTOP_DISABLED`：对方没开远程控制或远程桌面，或不允许这台电脑。对方关着远程桌面时，`capabilities` 会正常返回未开启，不算失败。
-    - `PEER_COMMAND_FAILED`、`PEER_COMMAND_MISSING`：对方读取屏幕信息时，本机命令执行失败或不存在。
+    - `PEER_COMMAND_FAILED`、`PEER_COMMAND_MISSING`：对方处理请求时，要用的本机命令执行失败（含没有执行权限），或命令不存在。
     - 其余 `DESKTOP_*` 与 `INVALID_REQUEST` 是对方返回的错误码原值。
-  - `capabilities` 失败且原因不是断线、离线一类时，结果保留 5 分钟，之后入口仍显示着就会再查，所以同一台设备约每 5 分钟一条不代表用户在反复点击。
+  - `capabilities` 失败时，除检查中断、离线和要求加密这三类外，结果缓存 5 分钟。没有 5 分钟定时器：过期后，入口下一次重新渲染时才会再查。所以同一台设备隔 5 分钟多出现一条，不代表用户在反复点击。
 - 失败按窗口、设备、操作、通道、集合（或模型目录的读取项、远程桌面的请求项）和连接错误码分组，每个统计周期（最长 30 秒）每组只报第一次。没有连接错误码的失败同属一组，所以条数不是失败总数，同一周期里后出现的其他原因不会报出。
 - 10 秒内相邻的同类记录会合并进 `repeatCount`，`reason` 或 `meta.code` 不同的不合并。和旧版本比总量时，要按 `repeatCount` 累加，不能直接比条数。
 

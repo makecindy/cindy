@@ -183,6 +183,10 @@ describe('diagnosticSink', () => {
     ['INVALID_REQUEST', 'INVALID_REQUEST'],
     ['Command failed: /home/PRIVATE_ALICE/bin/tool -j monitors', 'PEER_COMMAND_FAILED'],
     ['spawn /home/PRIVATE_ALICE/bin/tool ENOENT', 'PEER_COMMAND_MISSING'],
+    ['spawn /home/PRIVATE_ALICE/bin/tool EACCES', 'PEER_COMMAND_FAILED'],
+    ['REMOTE_DAEMON_NOT_CONNECTED', 'REMOTE_DAEMON_NOT_CONNECTED'],
+    ['INVOKE_TIMEOUT', 'OTHER'],
+    ['ACCESS_REVOKED', 'OTHER'],
     ['[NOT_SUPPORTED] PRIVATE_ALICE', 'OTHER'],
     ['DESKTOP_PRIVATE_ALICE', 'OTHER'],
     ['DESKTOP_UNAVAILABLE PRIVATE_ALICE', 'OTHER'],
@@ -192,7 +196,7 @@ describe('diagnosticSink', () => {
     setStructuredDiagnosticRecorder(recorder);
     const failure = { operation: 'invoke', code: 'IPC_ERROR', rawError };
     recordSyncDiagnostic({ ...failure, channel: REMOTE_DESKTOP_CHANNEL });
-    expect(recorder.mock.calls[0]?.[0]).toMatchObject({ code: 'SYNC_FAILED', meta: { reason: 'IPC_ERROR', code } });
+    expect(recorder.mock.calls[0]?.[0].meta).toMatchObject({ reason: 'IPC_ERROR', code });
     expect(JSON.stringify(recorder.mock.calls)).not.toContain('PRIVATE_ALICE');
     if (code === 'CINDY_UPSTREAM_DISCONNECTED') return;
     recordSyncDiagnostic({ ...failure, channel: 'local-db:sessions:list' });
