@@ -1091,6 +1091,12 @@ function parseNonNegativeInt(raw: string | undefined): number | null {
   return value;
 }
 
+function normalizeXmlSchemaInteger(raw: string): string | null {
+  const trimmed = raw.replace(/^[\t\n\r ]+/, '').replace(/[\t\n\r ]+$/, '');
+  if (!/^[+-]?[0-9]+$/.test(trimmed)) return null;
+  return trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
+}
+
 function readParagraphStyleId(xml: string): string {
   return (readElementAttr(xml, 'pStyle', 'val') ?? '').trim();
 }
@@ -1098,8 +1104,8 @@ function readParagraphStyleId(xml: string): string {
 function parseNumberingLevel(lvlContent: string): NumberingLevel {
   const paragraphStyleId = readParagraphStyleId(lvlContent);
   const startRaw = readElementAttr(lvlContent, 'start', 'val');
-  const start =
-    startRaw !== null && /^-?\d+$/.test(startRaw) ? parseNonNegativeInt(startRaw) : 0;
+  const normalizedStart = startRaw !== null ? normalizeXmlSchemaInteger(startRaw) : null;
+  const start = normalizedStart !== null ? parseNonNegativeInt(normalizedStart) : 0;
   const numFmtRaw = readElementAttr(lvlContent, 'numFmt', 'val');
   const numFmt = numFmtRaw !== null ? numFmtRaw.trim() : 'decimal';
   const lvlTextTag = findOpenTag(lvlContent, 'lvlText');
@@ -1148,8 +1154,10 @@ function parseNumberingDefinitions(xml: string, skipped: boolean): NumberingDefi
         return;
       }
       const startOverrideRaw = readElementAttr(overrideContent, 'startOverride', 'val');
-      if (startOverrideRaw !== null && /^-?\d+$/.test(startOverrideRaw)) {
-        const parsed = parseNonNegativeInt(startOverrideRaw);
+      const normalizedStartOverride =
+        startOverrideRaw !== null ? normalizeXmlSchemaInteger(startOverrideRaw) : null;
+      if (normalizedStartOverride !== null) {
+        const parsed = parseNonNegativeInt(normalizedStartOverride);
         if (parsed === null) invalidOverride = true;
         else startOverrides.set(ilvl, parsed);
       }

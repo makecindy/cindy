@@ -1004,6 +1004,174 @@ describe('readDocxPreview', () => {
     ]);
   });
 
+  it('normalizes XML Schema integer spellings for numbering starts and overrides', async () => {
+    const item = (numId: string, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const expectedBlocks = (markers: (string | undefined)[]) =>
+      markers.map((marker, index) => ({
+        kind: 'listItem' as const,
+        ordered: true,
+        level: 0,
+        text: index === 0 ? 'A' : 'B',
+        ...(marker === undefined ? {} : { marker }),
+      }));
+    const parseNumbering = async (numberingXml: string) => {
+      const buffer = await buildZip({
+        'word/document.xml': `<w:document xmlns:w="${wordNamespace}"><w:body>${item('1', 'A')}${item('1', 'B')}</w:body></w:document>`,
+        'word/numbering.xml': numberingXml,
+      });
+      return parseDocxBuffer(buffer);
+    };
+    const parseStart = (startXml: string) =>
+      parseNumbering(`<w:numbering xmlns:w="${wordNamespace}">
+        <w:abstractNum w:abstractNumId="0">
+          <w:lvl w:ilvl="0">${startXml}<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      </w:numbering>`);
+    const parseOverride = (overrideXml: string) =>
+      parseNumbering(`<w:numbering xmlns:w="${wordNamespace}">
+        <w:abstractNum w:abstractNumId="0">
+          <w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/>${overrideXml}</w:num>
+      </w:numbering>`);
+
+    for (const raw of [
+      '7',
+      '+7',
+      '007',
+      '+007',
+      ' 7 ',
+      '\t+007\t',
+      '\n7\n',
+      '\r+7\r',
+      ' \t\r\n+0007 \t\r\n',
+      '&#32;+&#x37;&#9;',
+    ]) {
+      const data = await parseStart(`<w:start w:val="${raw}"/>`);
+      expect(data.blocks).toEqual(expectedBlocks(['7.', '8.']));
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    }
+
+    for (const startXml of [
+      '<w:start w:val="0"/>',
+      '<w:start w:val=" +000 "/>',
+      '<w:start w:val="&#32;+&#48;&#9;"/>',
+      '',
+    ]) {
+      const data = await parseStart(startXml);
+      expect(data.blocks).toEqual(expectedBlocks(['0.', '1.']));
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    }
+
+    for (const raw of ['1000000', ' +1000000 ', '\t+0001000000\n']) {
+      const data = await parseStart(`<w:start w:val="${raw}"/>`);
+      expect(data.blocks).toEqual(expectedBlocks(['1000000.', '1000001.']));
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    }
+
+    for (const raw of ['-1', ' -7 ', '-0', '1000001', ' +1000001 ', '9007199254740993']) {
+      const data = await parseStart(`<w:start w:val="${raw}"/>`);
+      expect(data.blocks).toEqual(expectedBlocks([undefined, undefined]));
+      expect(data.numberingIncomplete).toBe(true);
+    }
+
+    for (const raw of [
+      ' \t\r\n ',
+      '7 0',
+      ' + 7 ',
+      '+',
+      '-',
+      '++7',
+      '--7',
+      '+-7',
+      '7.0',
+      '7.',
+      '7e0',
+      '7E0',
+      '7pt',
+      '0x7',
+      '\u00a07\u00a0',
+      '\u3000+7\u3000',
+      '\ufeff7',
+    ]) {
+      const data = await parseStart(`<w:start w:val="${raw}"/>`);
+      expect(data.blocks).toEqual(expectedBlocks(['0.', '1.']));
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    }
+
+    for (const [overrideXml, markers] of [
+      [
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val=" +7 "/></w:lvlOverride>',
+        ['7.', '8.'],
+      ],
+      [
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val=" \t\r\n+0007\n\t "/></w:lvlOverride>',
+        ['7.', '8.'],
+      ],
+      [
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="&#32;+&#x37;&#9;"/></w:lvlOverride>',
+        ['7.', '8.'],
+      ],
+      [
+        '<w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="\t+0004\r\n"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:lvlOverride>',
+        ['4.', '5.'],
+      ],
+      [
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val=" +7 "/><w:lvl w:ilvl="0"><w:start w:val="2"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:lvlOverride>',
+        ['7.', '8.'],
+      ],
+      [
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val=" +1000000 "/></w:lvlOverride>',
+        ['1000000.', '1000001.'],
+      ],
+    ] as const) {
+      const data = await parseOverride(overrideXml);
+      expect(data.blocks).toEqual(expectedBlocks([...markers]));
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    }
+
+    for (const overrideXml of [
+      '<w:lvlOverride w:ilvl="0"><w:startOverride w:val=" \t\r\n "/></w:lvlOverride>',
+      '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="+ 7"/></w:lvlOverride>',
+      '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="++7"/></w:lvlOverride>',
+      '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="7.0"/></w:lvlOverride>',
+      '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="7e0"/></w:lvlOverride>',
+      '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="7pt"/></w:lvlOverride>',
+      '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="\u00a07"/></w:lvlOverride>',
+    ]) {
+      const data = await parseOverride(overrideXml);
+      expect(data.blocks).toEqual(expectedBlocks(['3.', '4.']));
+      expect(data.truncated).toBe(false);
+      expect(data.numberingIncomplete).toBeUndefined();
+    }
+
+    for (const overrideXml of [
+      '<w:lvlOverride w:ilvl="0"><w:startOverride w:val=" -7 "/></w:lvlOverride>',
+      '<w:lvlOverride w:ilvl="0"><w:startOverride w:val=" +1000001 "/></w:lvlOverride>',
+      '<w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="\t-7\n"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:lvlOverride>',
+    ]) {
+      const data = await parseOverride(overrideXml);
+      expect(data.blocks).toEqual(expectedBlocks([undefined, undefined]));
+      expect(data.numberingIncomplete).toBe(true);
+    }
+
+    const ilvlData = await parseNumbering(`<w:numbering xmlns:w="${wordNamespace}">
+      <w:abstractNum w:abstractNumId="0">
+        <w:lvl w:ilvl=" 0 "><w:start w:val="7"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+    </w:numbering>`);
+    expect(ilvlData.blocks).toEqual(expectedBlocks([undefined, undefined]));
+    expect(ilvlData.numberingIncomplete).toBe(true);
+  });
+
   it.each(['bullet', 'none'])('restarts decimal children under a new %s parent unless disabled', async (format) => {
     const numberingXml = `<w:numbering>
       <w:abstractNum w:abstractNumId="1">
