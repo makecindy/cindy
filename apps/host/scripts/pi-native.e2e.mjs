@@ -171,7 +171,7 @@ try {
     if (target.startsWith('https://api.x.ai/')) return realFetch(`${endpoint}/xai/${target.slice('https://api.x.ai/'.length)}`, ...rest);
     return realFetch(target.startsWith('https://chatgpt.com/') ? `${endpoint}/chatgpt/${target.slice('https://chatgpt.com/'.length)}` : url, ...rest);
   };
-  codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
+  codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
     groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   proxy = createHostClaudeProxyRuntime({ profileDir: profile, gateway: () => modelAccess.gateway,
     fastRequestPolicy: codexRuntime.fastRequestPolicy, subscriptions: codexRuntime.subscriptions,
@@ -180,7 +180,7 @@ try {
   await proxy.ready();
   assert.equal(new URL(proxy.endpoint()).hostname, '127.0.0.1');
   graph = createHostAgentGraph({ userDataDir: profile, providerConfig: config, gateway: modelAccess.gateway,
-    binaryPath: path.join(root, 'no-claude-binary'), piBinaryPath: piBinary, claudeProxy: proxy, codexRuntime, mcpRuntime: mcp, mcpProviders: [],
+    binaryPath: () => path.join(root, 'no-claude-binary'), piBinaryPath: piBinary, claudeProxy: proxy, codexRuntime, mcpRuntime: mcp, mcpProviders: [],
     storage: new OwnerSessionStorage({ db: () => database }) });
 
   assert.ok(graph.pi, 'the Host registers Pi when a Pi binary is given');

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { awaitAgentInputQueueSnapshotPersistence } from '../localDb/agentInputQueueSnapshots.js';
-import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import {
   getSchedulerTargetLiveSession,
@@ -8,6 +8,7 @@ import {
   hasPendingSchedulerTargetInput,
   isSchedulerTargetSessionBusy,
 } from '../maker-ipc/register.js';
+import { pendingPrPublishFallback } from '../cindy-brain/prPublishFallback.js';
 import { createQuietRunArchive, shouldKeepSilentDispatchOpen, type QuietRunArchivePorts } from './quietRunArchiveCore.js';
 
 let inflightScheduledRunProbe: ((sessionId: string, excludeRunId?: string) => boolean) | null = null;
@@ -42,7 +43,18 @@ const quietArchivePorts: QuietRunArchivePorts = {
   getLiveSession: id => getSchedulerTargetLiveSession(id),
   lastUserActionAt: (id: string) => getSessionLastUserActionAt(id),
   hasInflightScheduledRun,
+  pendingTurnEndWork: (id: string) => pendingPrPublishFallback(id),
   flushQueueSnapshots: (id: string) => awaitAgentInputQueueSnapshotPersistence(id).catch(() => undefined),
+  async shouldKeepOpen({ id, automation }) {
+    if (!automation) return false;
+    const activePrFollow = await getDbClient().queryOne(
+      `SELECT 1 FROM schedules
+       WHERE target_session_id = ? AND status = 'active' AND pr_trigger <> 'null'
+       LIMIT 1`,
+      [id],
+    );
+    return Boolean(activePrFollow);
+  },
   async writeArchive(id, { beforeWrite, beforeCleanup, archivedAt }) {
     await patchSessionMetaInDb(id, { status: 'archived' }, { routeLockHeld: true, beforeWrite, beforeCleanup, archivedAt });
   },

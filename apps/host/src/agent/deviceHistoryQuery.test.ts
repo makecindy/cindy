@@ -20,7 +20,7 @@ import { createDeviceHistoryQuery, type DispatchHistoryQuery } from './deviceHis
 const ownerId = 'history-owner';
 const peer = 'companion-laptop';
 const input = { tool: 'list_sessions', args: {} };
-const invoke = (id: string, src = peer): Envelope => ({ v, kind: 'invoke', src, id, payload: { channel, args: [input] } });
+const invoke = (id: string, src = peer, name: string = channel): Envelope => ({ v, kind: 'invoke', src, id, payload: { channel: name, args: [input] } });
 
 async function database(t: TestContext) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'device-history-')));
@@ -79,7 +79,11 @@ function fixture(t: TestContext, dispatch?: DispatchHistoryQuery) {
     transport.sendInvokeResult(peer, id, payload);
     return frames.at(-1)!;
   };
-  return { run, frame, query, send, frames,
+  const fail = (id: string, message: string) => {
+    transport.sendInvokeResult(peer, id, { ok: false, error: { code: 'IPC_ERROR', message } });
+    return frames.at(-1)!;
+  };
+  return { run, frame, query, send, fail, frames,
     disconnect() { release(peer); }, revoke() { revoked = true; }, reconnect() { generation++; },
     queue() { queued = true; }, acknowledge() { queued = false; progress(peer); }, jam() { jammed = 1; } };
 }
@@ -103,6 +107,7 @@ test('only authenticated device frames may read the four history views', async t
   await f.frame(invoke('wrong'), async () => {
     await assert.rejects(f.run(input, 'forged'), /access expired/);
     await assert.rejects(f.run(input, peer, 'local-db:history:messages'), /access expired/);
+    await assert.rejects(f.run(input, peer, 'maker:rewind:commit'), /access expired/);
     await assert.rejects(f.run({ ...input, args: { device: 'another' } }), /cannot forward/);
   });
   for (const tool of ['list_teammates', 'list_tasks', 'list_sessions', 'search_chat_history']) {
@@ -125,6 +130,37 @@ test('only authenticated device frames may read the four history views', async t
     t.diagnostic('max observed ms=' + Math.max(...slow.first));
   }
 });
+
+test('a rewind frame only admits its own channel, once, and never for a guest', async t => {
+  const seen: unknown[] = [];
+  const f = fixture(t, async (request, args) => { request.assertCallerAuthorized(); seen.push(args); return 'done'; });
+  const commit = 'maker:rewind:commit';
+  await database(t);
+  const guest = sharedTaskGuestPeer('task-fixture', 'member-fixture', 'guest');
+  await f.frame(invoke('guest', guest, commit), async () => { await assert.rejects(f.run(['s', 'q'], guest, commit), /access expired/); });
+  await f.frame(invoke('commit', peer, commit), async () => {
+    for (const name of [channel, 'maker:rewind:preview']) await assert.rejects(f.run(['s', 'q'], peer, name), /access expired/);
+    assert.equal(await f.run(['s', 'q'], peer, commit), 'done');
+    await assert.rejects(f.run(['s', 'q'], peer, commit), /access expired/);
+    assert.equal(f.send('commit', 'done')[2].ok, true);
+  });
+  assert.deepEqual(seen, [['s', 'q']]);
+});
+
+for (const cut of ['nothing', 'revoke', 'reconnect', 'disconnect'] as const) {
+  test('a refused rewind reports its reason only while the device is still admitted: ' + cut, async t => {
+    await database(t);
+    const f = fixture(t, async () => { throw new Error('[SESSION_RUNNING] busy'); });
+    const commit = 'maker:rewind:commit';
+    await f.frame(invoke('refused', peer, commit), async () => {
+      await assert.rejects(f.run(['s', 'q'], peer, commit), /SESSION_RUNNING/);
+      if (cut !== 'nothing') f[cut]();
+      const payload = f.fail('refused', '[SESSION_RUNNING] busy')[2];
+      assert.ok(!payload.ok);
+      assert.match(payload.error.message, cut === 'nothing' ? /SESSION_RUNNING/ : /PERMISSION_DENIED/);
+    });
+  });
+}
 
 test('device authority stays bound to the first frame until delivery settles', async t => {
   const { install } = await database(t);

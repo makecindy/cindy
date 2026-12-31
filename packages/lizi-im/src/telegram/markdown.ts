@@ -286,21 +286,57 @@ function renderInline(text: string): string {
   return rendered + renderInlineText(text.slice(last));
 }
 
+function applyInlineEmphasis(text: string): string {
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/__([^_]+)__/g, '<b>$1</b>')
+    .replace(/(^|[^*\w])\*([^*\n]+)\*(?=[^*\w]|$)/g, '$1<i>$2</i>')
+    .replace(/~~([^~]+)~~/g, '<s>$1</s>');
+}
+
+function bareDestinationEnd(text: string, afterScheme: number): number {
+  let depth = 0;
+  const limit = Math.min(text.length - 1, afterScheme + 2048);
+  for (let i = afterScheme; i <= limit; i++) {
+    const ch = text[i]!;
+    if (/\s/.test(ch)) break;
+    if (ch === '\\' && /[()\\]/.test(text[i + 1] ?? '')) {
+      i++;
+      continue;
+    }
+    if (ch === '(') depth++;
+    if (ch === ')') {
+      if (depth === 0) return i > afterScheme ? i : -1;
+      depth--;
+    }
+  }
+  return -1;
+}
+
 function renderInlineText(text: string): string {
-  let out = escapeHtml(text);
-  out = out.replace(
-    /(!?)\[([^\]]{0,512})\]\((?:&lt;(https?:\/\/(?:(?!&[lg]t;)\S){1,2048})&gt;|(https?:\/\/[^)\s]{1,2048}))\)/gi,
-    (match, image: string, label: string, angled?: string, bare?: string) => {
-      const url = angled ?? bare;
-      if (!url || (!image && !label)) return match;
-      return `<a href="${url.replace(/"/g, '&quot;')}">${label || url}</a>`;
-    },
-  );
-  out = out.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  out = out.replace(/__([^_]+)__/g, '<b>$1</b>');
-  out = out.replace(/(^|[^*\w])\*([^*\n]+)\*(?=[^*\w]|$)/g, '$1<i>$2</i>');
-  out = out.replace(/~~([^~]+)~~/g, '<s>$1</s>');
-  return out;
+  const links: string[] = [];
+  const escaped = escapeHtml(text);
+  const link = /(!?)\[([^\]]{0,512})\]\((?:&lt;(https?:\/\/(?:(?!&[lg]t;)\S){1,2048})&gt;\)|(https?:\/\/))/gi;
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = link.exec(escaped))) {
+    const [, image, label, angled, scheme] = match;
+    if (!image && !label) continue;
+    let url = angled;
+    if (scheme) {
+      const end = bareDestinationEnd(escaped, link.lastIndex);
+      if (end < 0) continue;
+      url = escaped.slice(link.lastIndex - scheme.length, end).replace(/\\([()\\])/g, '$1');
+      link.lastIndex = end + 1;
+    }
+    out += escaped.slice(cursor, match.index) + `<a:${links.length}>`;
+    cursor = link.lastIndex;
+    const renderedLabel = label ? applyInlineEmphasis(label) : url;
+    links.push(`<a href="${url.replace(/"/g, '&quot;')}">${renderedLabel}</a>`);
+  }
+  out = applyInlineEmphasis(out + escaped.slice(cursor));
+  return out.replace(/<a:(\d+)>/g, (_, index: string) => links[Number(index)] ?? '');
 }
 
 function extractImageTokens(

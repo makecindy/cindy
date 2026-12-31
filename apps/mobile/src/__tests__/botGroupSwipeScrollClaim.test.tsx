@@ -234,3 +234,22 @@ it('leaves horizontal scroll styles untouched outside android', () => {
     Platform.OS = previousOs;
   }
 });
+
+it('keeps child mounted when transitioning from standby to enabled swipe-to-reply', () => {
+  const onReply = vi.fn();
+  act(() => root.render(
+    <BotGroupSwipeToReply enabled={false} standby>
+      <span data-testid="bubble">正在发送</span>
+    </BotGroupSwipeToReply>,
+  ));
+  const before = host.querySelector('[data-testid="bubble"]');
+  expect(before).not.toBeNull();
+  expect(latest('pan').enabled).toBe(false);
+  act(() => root.render(
+    <BotGroupSwipeToReply enabled standby={false} onReply={onReply}>
+      <span data-testid="bubble">正在发送</span>
+    </BotGroupSwipeToReply>,
+  ));
+  expect(host.querySelector('[data-testid="bubble"]')).toBe(before);
+  expect(latest('pan').enabled).toBe(true);
+});

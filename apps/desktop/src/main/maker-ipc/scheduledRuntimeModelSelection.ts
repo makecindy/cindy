@@ -30,8 +30,16 @@ export async function applyScheduledRuntimeModelSelection(
   });
   if (result.deferred) throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
   if (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result)) {
+    const targetWindow = result.contextWindowConfirmationRequired;
+    const currentWindow = result.currentContextWindowForConfirmation;
     throw new ScheduledModelSelectionApplyError(
-      route, result.superseded ? 'superseded' : 'context-window-confirmation',
+      route,
+      result.superseded
+        ? 'superseded'
+        : typeof targetWindow === 'number' && typeof currentWindow === 'number' && currentWindow > 0 &&
+          targetWindow >= currentWindow
+          ? 'context-window-high-usage'
+          : 'context-window-confirmation',
     );
   }
   return thinking;

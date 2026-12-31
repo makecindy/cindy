@@ -160,7 +160,7 @@ for (const [kind, agentKind, modelId] of [['openai', 'codex', 'gpt-5.4'], ['anth
   test(`a task on another ${kind} account is refused until Host runs it on that account`, TIMEOUT, async t => {
     const f = await fixture(t);
     const second = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000002`;
-    await updatePool(kind, () => ({ ...defaultPool(), accounts: [...defaultPool().accounts, { ...defaultPool().accounts[0]!, id: second }] }));
+    await updatePool(kind, () => ({ ...defaultPool(), ...(kind === 'openai' ? { legacyCodexDefault: true } : {}), accounts: [...defaultPool().accounts, { ...defaultPool().accounts[0]!, id: second }] }));
     await writeAccountBindings(['task:on-main'], kind, 'default');
     await writeAccountBindings(['task:on-second'], kind, second);
     await writeAccountBindings(['native:native-on-history'], kind, second);

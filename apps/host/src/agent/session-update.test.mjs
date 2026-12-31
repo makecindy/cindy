@@ -7,7 +7,7 @@ import {
   unwrapSessionDeletionInvoke,
 } from '@cindy/device-link';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import util from 'node:util';
@@ -57,10 +57,10 @@ import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
-import { Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
+import { Maker, PiByomModelAbsentError, PiByomRouteAbsentError } from '@cindy/maker-core';
 import { createMainI18n } from '../../../desktop/src/main/i18n.ts';
 import { ColdPiRehydrationError } from '../../../desktop/src/main/maker-ipc/coldPiRehydrationFailure.ts';
-import { createCustomProvider, deleteCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
+import { createCustomProvider, deleteCustomProvider, updateCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { getSessionLastLiveUsage, _resetSessionLastLiveUsageForTests } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 
 const WINDOWS = { big: 200_000, small: 100_000, huge: 300_000 };
@@ -828,6 +828,174 @@ test('deleted custom provider: Node Host recovers explicit user switch on cold P
     error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
   );
   assert.equal((await f.row(blockedId)).providerId, storedId);
+});
+
+test('renamed model on active custom provider: Node Host recovers explicit same-provider switch on cold Pi with real SQLite customProviders table', { timeout: 30_000 }, async t => {
+  const providerId = 'host-renamed-model-conn';
+  const oldModel = 'deepseek-v4.1-flash-1214';
+  const newModel = '百炼-deepseek-v4.1-flash-1214';
+  const providerViews = [{
+    id: providerId,
+    name: 'Host Renamed Model Provider',
+    source: 'user',
+    connected: true,
+    agents: ['pi'],
+    routing: { pi: {} },
+    models: {
+      pi: [{
+        id: newModel,
+        name: newModel,
+        contextWindow: 128_000,
+        contextWindowVerified: true,
+        efforts: [],
+        defaultEffort: null,
+        piApi: 'openai-completions',
+      }],
+    },
+  }];
+  const f = await fixture(t, { providerViews });
+  await createCustomProvider({
+    id: providerId,
+    name: 'Host Renamed Model Provider',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://renamed.example.invalid/v1',
+        models: [{ id: oldModel, name: oldModel, contextWindow: 200_000 }],
+      },
+    },
+  });
+  await updateCustomProvider(providerId, {
+    id: providerId,
+    name: 'Host Renamed Model Provider',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://renamed.example.invalid/v1',
+        models: [{ id: newModel, name: newModel, contextWindow: 128_000 }],
+      },
+    },
+  });
+
+  const id = 'host-pi-renamed-model';
+  await f.task(id, { agentKind: 'pi', model: oldModel, contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId,
+    sdkSessionId: 'pi-native-renamed-1',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, id));
+  setSessionProvider(id, providerId);
+
+  const handoffs = [];
+  let rehydrateCalls = 0;
+  const rollover = createContextOverflowRollover({
+    getSessionRow: async sid => f.row(sid),
+    listMessages: async () => [{ role: 'user', content: 'Resume renamed model task on host', clientId: 'u1', createdAt: 1 }],
+    findLatestRebuildMeta: async () => null,
+    getLiveSession: () => undefined,
+    rehydrateColdPiRuntimeForWindowVerification: async sid => {
+      rehydrateCalls += 1;
+      throw new ColdPiRehydrationError('bootstrap-failed', `session ${sid} bootstrap failed`, {
+        cause: new PiByomModelAbsentError(providerId, oldModel, 'model absent'),
+      });
+    },
+    closeSession: async () => {},
+    drainPersistQueue: async () => {},
+    commitRebuild: async (sid, handoff) => {
+      handoffs.push(handoff);
+      await f.database.drizzle.update(sessions).set({ sdkSessionId: null, contextTokens: 0 }).where(eq(sessions.id, sid));
+    },
+    setPendingHandoff: () => {},
+    replayUserMessage: async () => ({ accepted: true }),
+    withCloseSuppressed: async (_sid, fn) => fn(),
+    log: quiet,
+  });
+
+  const published = [];
+  const selection = createHostRuntimeSelection({
+    getMaker: () => ({
+      getSession: () => undefined,
+      getSessionMeta: async () => ({ id, agentKind: 'pi', model: oldModel }),
+      closeSession: async () => {},
+      listActiveSessions: () => [],
+    }),
+    getMakerIfReady: () => ({ getSession: () => undefined }),
+    publish: event => published.push(event),
+    createDbMessage: async () => {},
+    pendingHandoff: { set() {}, readGeneration: () => 0 },
+    listProviderViews: async () => providerViews,
+    resolveConfiguredContextWindow: (_catalog, _agentKind, pid, modelId) =>
+      pid === providerId && modelId === newModel ? 128_000 : null,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    inputQueue: {
+      contextRecoveryRollover: () => rollover,
+      accountSelectionReplay: () => undefined, scheduledQuotaOrigin: () => undefined,
+      sessionDbAgentKind: () => 'pi',
+      isTurnRunning: () => false,
+      isHeldForDesktop: () => false,
+      profileRouteStartupSignal: () => new AbortController().signal,
+      wakeSession() {},
+      refreshQueuedRoute() {},
+      cancelUsageLimitWait() {},
+      startPorts: () => ({
+        buildCreateOptsWithStderr: opts => opts,
+        checkWorkDirExists: async () => true,
+        synthesizeOrcaVendorOptionsFromDb: async () => {},
+        readSessionExtraDirsFromDb: async () => [],
+        bootstrapSession: async () => {
+          rehydrateCalls += 1;
+          throw new PiByomModelAbsentError(providerId, oldModel, 'model absent');
+        },
+      }),
+    },
+    log: quiet,
+  });
+
+  const staged = await selection.setModel(id, newModel, providerId, undefined, undefined);
+  assert.equal(staged.pendingUntilSend, true);
+  await selection.applyPendingAgentSwitch(id, { bootstrapAfterSwitch: false });
+  assert.equal(rehydrateCalls, 1);
+  assert.equal(handoffs.length, 1);
+  assert.match(handoffs[0], /Resume renamed model task on host/);
+  const updated = await f.row(id);
+  assert.equal(updated.providerId, providerId);
+  assert.equal(updated.model, newModel);
+  assert.equal(updated.sdkSessionId, null);
+  assert.ok(published.some(event =>
+    event.type === 'session_changed' && event.sessionId === id &&
+    event.patch?.contextTokens === 0 && event.patch?.contextWindow === 128_000));
+
+  await updateCustomProvider(providerId, {
+    id: providerId,
+    name: 'Host Renamed Model Provider',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://renamed.example.invalid/v1',
+        models: [
+          { id: oldModel, name: oldModel, contextWindow: 200_000 },
+          { id: newModel, name: newModel, contextWindow: 128_000 },
+        ],
+      },
+    },
+  });
+  const blockedId = 'host-pi-renamed-model-still-stored';
+  await f.task(blockedId, { agentKind: 'pi', model: oldModel, contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId,
+    sdkSessionId: 'pi-native-renamed-2',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, blockedId));
+  setSessionProvider(blockedId, providerId);
+  await selection.setModel(blockedId, newModel, providerId, undefined, undefined);
+  await assert.rejects(
+    selection.applyPendingAgentSwitch(blockedId, { bootstrapAfterSwitch: false }),
+    error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  );
+  assert.equal((await f.row(blockedId)).model, oldModel);
 });
 
 test('model change: a control caller lands the pending pick at once, but not after its authority ended', { timeout: 30_000 }, async t => {
@@ -1836,23 +2004,50 @@ test('a rejected Codex tool switch reports unknown usage once and leaves the ori
   assert.deepEqual(live.setModelCalls, []);
 });
 
-test('Host Worker runtime writes cannot stage a switch from an ACP source observed after admission', { timeout: 30_000 }, async t => {
+test('Host Worker runtime stages a local built-in switch from ACP for the next send', { timeout: 30_000 }, async t => {
   const id = 'worker-source-changed';
   const f = await fixture(t);
   await f.task(id, { agentKind: 'acp', model: 'offline-model' });
-  await f.database.drizzle.update(sessions).set({ providerId: 'acp-plugin:fixture:offline' }).where(eq(sessions.id, id));
+  await f.database.drizzle.update(sessions).set({
+    providerId: 'acp-plugin:fixture:offline', permissionMode: 'auto', orcaRole: 'worker',
+  }).where(eq(sessions.id, id));
+  const originalMessage = { id: randomUUID(), clientId: 'original-dispatch', sessionId: id, role: 'user',
+    content: 'Continue work in this directory', createdAt: Date.now() };
+  await f.database.drizzle.insert(messages).values(originalMessage);
+  const before = await f.row(id);
+  const workFile = path.join(before.workingDir, 'in-progress.txt');
+  writeFileSync(workFile, 'in-progress edits');
   const input = { targetSessionId: id, expectedGeneration: 0,
     patch: { harness: 'claude-code', agentDeviceId: null, model: 'big', providerId: 'prov-a' } };
 
-  const rejected = await f.selection.setOrcaWorkerRuntime(input, () => {});
+  const rejected = await f.selection.setOrcaWorkerRuntime({
+    ...input, patch: { ...input.patch, model: 'missing-model' },
+  }, () => {});
   assert.equal(rejected.ok, false);
+  assert.equal(rejected.errorCode, 'ROUTE_UNAVAILABLE', JSON.stringify(rejected));
+  assert.match(rejected.message, /missing-model/);
   assert.equal(f.selection.pendingSwitches.get(id), undefined);
-  assert.equal((await f.row(id)).model, 'offline-model');
+  assert.deepEqual(await f.row(id), before);
 
-  const accepted = await f.selection.setSessionRuntimeForControl(input, () => {});
+  const accepted = await f.selection.setOrcaWorkerRuntime(input, () => {});
   assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  assert.equal(accepted.effectiveBoundary, 'next_send');
   assert.equal(accepted.effectiveProfile.agentKind, 'acp');
   assert.equal(accepted.pendingMutation?.profile.agentKind, 'claude-code');
+  assert.deepEqual(await f.row(id), before);
+  await f.selection.applyPendingAgentSwitch(id);
+  const after = await f.row(id);
+  assert.equal(after.id, before.id);
+  assert.equal(after.agentKind, 'cc');
+  assert.equal(after.model, 'big');
+  assert.equal(after.providerId, 'prov-a');
+  assert.equal(after.workingDir, before.workingDir);
+  assert.equal(after.permissionMode, before.permissionMode);
+  assert.equal(after.orcaRole, before.orcaRole);
+  const [stored] = await f.database.drizzle.select().from(messages).where(eq(messages.id, originalMessage.id));
+  assert.equal(stored.sessionId, id);
+  assert.equal(stored.content, originalMessage.content);
+  assert.equal(readFileSync(workFile, 'utf8'), 'in-progress edits');
 });
 
 test('pin: pinning through /sessions/update asks for the card summary once, unpinning does not, and a failing request leaves the update applied', { timeout: 30_000 }, async t => {

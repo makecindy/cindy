@@ -203,6 +203,56 @@ it('renders attached handoffs and leftover handoffs with their labels', () => {
   expect(view.queryByText('message.voiceCall.sendFailed')).toBeNull();
 });
 
+it('preserves and renders every handoff for a turn with multiple handoffs in the live transcript sheet', () => {
+  const callRecord: RemoteVoiceCallRecord = {
+    callId: 'call-multi',
+    startedAt: 1_000,
+    turns: [
+      {
+        id: 'turn-0',
+        role: 'user',
+        text: '查一下明天的天气，再给小王发消息说会议改到三点',
+        at: 1_100,
+      },
+    ],
+    handoffs: [
+      {
+        id: 'voice-task:call-multi:turn-0',
+        inputId: 'turn-0',
+        text: '查一下明天的天气',
+        state: 'failed',
+      },
+      {
+        id: 'voice-task:call-multi:2:turn-0',
+        inputId: 'turn-0',
+        text: '给小王发消息说会议改到三点',
+        state: 'accepted',
+      },
+      {
+        id: 'voice-task:call-multi:orphan',
+        inputId: 'missing-turn',
+        text: '补发任务一',
+        state: 'completed',
+      },
+      {
+        id: 'voice-task:call-multi:2:orphan',
+        inputId: 'missing-turn',
+        text: '补发任务二',
+        state: 'failed',
+      },
+    ],
+  };
+  store.setTargetAndSnapshot(callTarget, makeSnapshot({ callRecord }));
+  store.openTranscript();
+  const view = render(<MobileVoiceCallTranscriptSheet />);
+  expect(view.getByText('查一下明天的天气 · message.voiceCall.handoff.failed')).toBeTruthy();
+  expect(view.getByText('给小王发消息说会议改到三点 · message.voiceCall.handoff.accepted')).toBeTruthy();
+  expect(view.getByText('补发任务一')).toBeTruthy();
+  expect(view.getByText('message.voiceCall.handoff.completed')).toBeTruthy();
+  expect(view.getByText('补发任务二')).toBeTruthy();
+  expect(view.getByText('message.voiceCall.handoff.failed')).toBeTruthy();
+});
+
 it('displays serverModel over the tier label when confirmed and falls back when cleared', async () => {
   store.setTargetAndSnapshot(
     callTarget,

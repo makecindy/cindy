@@ -172,3 +172,15 @@ it('shows worktree waiting inside the open goal dialog and clears it when creati
   expect(dialog.queryByRole('status')).toBeNull();
   expect(close).toHaveBeenCalledWith(false);
 });
+
+it('shows the excluded attachments notice only when the composer has attachments or comments', () => {
+  const view = render(<NewGoalDialog open onOpenChange={vi.fn()} initialObjective="Ship fix" />);
+  const dialog = within(screen.getByRole('alertdialog'));
+  expect(dialog.queryByText('goal.newGoalDialog.attachmentsNotIncluded')).toBeNull();
+
+  view.rerender(<NewGoalDialog open onOpenChange={vi.fn()} initialObjective="Ship fix" hasExcludedDraftAttachments />);
+  expect(dialog.getByText('goal.newGoalDialog.attachmentsNotIncluded')).toBeTruthy();
+
+  view.rerender(<NewGoalDialog open onOpenChange={vi.fn()} initialObjective="Ship fix" hasExcludedDraftAttachments={false} />);
+  expect(dialog.queryByText('goal.newGoalDialog.attachmentsNotIncluded')).toBeNull();
+});

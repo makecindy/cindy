@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPromptRecommendationCore } from '../../maker-ipc/promptRecommendationCore.js';
 import { generatePromptPredictionCore } from '../../maker-ipc/promptPredictionCore.js';
+import { AccountServiceUnreachableError, CodexAccountReadDeferred } from '../../subscription-accounts/accountServiceError.js';
 
 let predictionRow: Record<string, unknown>;
 vi.mock('../../localDb/client/current.js', () => ({
@@ -29,6 +30,13 @@ import { saveAuxiliaryModelSettings } from '../../maker-ipc/auxiliary-model-sett
 vi.mock('../../app-settings/runtime.js', () => ({ registerRuntimeSettingsSection: vi.fn() }));
 vi.mock('../../cindyAiProviderName.js', () => ({ getCindyAiProviderName: () => 'Cindy AI' }));
 vi.mock('../oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
+const remoteText = vi.hoisted(() => ({
+  request: vi.fn<import('../remoteUtilityText.js').RemoteUtilityText['request']>(),
+  current: true,
+}));
+vi.mock('../remoteUtilityText.js', () => ({
+  remoteUtilityText: { request: remoteText.request, captureRoute: () => () => remoteText.current },
+}));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 const writeChain = vi.hoisted(() => vi.fn());
 vi.mock('../auxiliary-model-settings-store.js', () => ({ writeAuxiliaryModelSettingsPatch: writeChain }));
@@ -49,7 +57,7 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
 }));
 vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
-  return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };
+  return { getDesktopAuxiliaryRoutingCatalog: () => projectedCatalog() ?? getActiveCatalog() };
 });
 vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaReadyForSession: localReady }));
 
@@ -271,6 +279,93 @@ describe('utility one-shot candidates', () => {
       },
     ]);
   });
+
+  const url = 'data:image/png;base64,AA==';
+  const parts = [{ type: 'text' as const, text: 'p' }, { type: 'image' as const, url }];
+
+  it('Cindy AI 内置视觉通道按聊天协议发送图文', async () => {
+    readKey.mockReturnValue('test-key');
+    chainState.refs = ['litellm-gpt-5.4-mini'];
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({
+      choices: [{ message: { content: 'answer' } }],
+    }) } as never);
+    expect(await requestUtilityText(makerMock(false), 'p', { parts })).toMatchObject({ ok: true });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.messages[0].content).toEqual([parts[0], { type: 'image_url', image_url: { url } }]);
+  });
+
+  it.each(['codex-gpt-5.4-mini', 'cat:openai-test:codex:small'])(
+    '图文请求跳过 %s 后，紧接着的文字请求仍能使用它', async ref => {
+      const catalog = ref.startsWith('cat:');
+      chainState.refs = [ref];
+      activeCatalog.mockReturnValue({ providers: [{
+        id: catalog ? 'openai-test' : 'openai', name: 'Text', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://model.example', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+        models: { codex: [{ id: catalog ? 'small' : 'gpt-5.4-mini', name: 'Text', mode: 'chat', supportsImageInput: false }] },
+      }] } as never);
+      readCustomKey.mockReturnValue('test-key');
+      const maker = makerMock(true);
+      expect(await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' })).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      if (catalog) fetchMock.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({
+        choices: [{ message: { content: 'answer' } }],
+      }) } as never);
+      expect(await requestUtilityText(maker, 'p', { source: 'plugin-text' })).toMatchObject({ ok: true });
+      expect(catalog ? fetchMock : maker.oneShot).toHaveBeenCalledOnce();
+    });
+
+  it('默认链跳过纯文字模型，Codex 接收图文输入', async () => {
+    chainState.refs.reverse();
+    readKey.mockReturnValue('test-key');
+    activeCatalog.mockReturnValue({ providers: ['openai', 'xd'].map(id => ({
+      id, routing: {}, models: { codex: [{ id: 'gpt-5.4-mini', supportsImageInput: id === 'openai' }] },
+    })) } as never);
+    const maker = makerMock(true);
+    expect(await requestUtilityText(maker, 'p', { parts })).toMatchObject({ ok: true });
+    expect(maker.oneShot).toHaveBeenCalledWith('codex', 'p', expect.objectContaining({ parts }));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('网关模型只登记在 claude-code 路由时按其图片能力 %s 决定是否发送', async supportsImageInput => {
+    readKey.mockReturnValue('test-key');
+    chainState.refs = ['litellm-kimi-k2.6'];
+    activeCatalog.mockReturnValue({ providers: [{
+      id: 'xd', routing: {}, models: { codex: [], 'claude-code': [{ id: 'moonshotai/kimi-k2.6', supportsImageInput }] },
+    }] } as never);
+    if (supportsImageInput) fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({
+      choices: [{ message: { content: 'answer' } }],
+    }) } as never);
+    expect(await requestUtilityText(makerMock(false), 'p', { parts })).toMatchObject({ ok: supportsImageInput });
+    expect(fetchMock).toHaveBeenCalledTimes(supportsImageInput ? 1 : 0);
+  });
+
+  it.each(['openai-chat', 'openai-responses', 'anthropic-messages'] as const)(
+    '图文按 %s 协议编码，固定模型禁用视觉时不转发', async wireProtocol => {
+      const model = { id: 'model', name: 'Model', mode: 'chat', supportsImageInput: false };
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'mixed', name: 'Mixed', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://model.example', authStrategy: 'api-key-header', wireProtocol } },
+        models: { codex: [model] },
+      }] } as never);
+      readCustomKey.mockReturnValue('test-key');
+      const ask = () => requestUtilityText(makerMock(true), 'p', { parts, providerId: 'mixed', agentKind: 'codex', model: 'model' });
+      expect(await ask()).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      model.supportsImageInput = true;
+      fetchMock.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({
+        choices: [{ message: { content: 'answer' } }], content: [{ type: 'text', text: 'answer' }], output_text: 'answer',
+      }) } as never);
+      expect(await ask()).toMatchObject({ ok: true, text: 'answer' });
+      const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+      if (wireProtocol === 'openai-responses') {
+        expect(body.input[0].content).toEqual([{ type: 'input_text', text: 'p' }, { type: 'input_image', image_url: url }]);
+      } else {
+        expect(body.messages[0].content).toEqual([parts[0], wireProtocol === 'anthropic-messages'
+          ? { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } }
+          : { type: 'image_url', image_url: { url } }]);
+      }
+    });
 
   describe('custom Auto-review fallback', () => {
     const prompt = 'Review policy\n<review_input>\nuser request and action\n</review_input>';
@@ -539,6 +634,77 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
     });
 
+    describe('OpenAI subscription account preparation', () => {
+      const run = () => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId: 'chat' });
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        chainState.refs = ['cat:pool-a:codex:gpt-5.5'];
+        projectedCatalog.mockReturnValue({ providers: [{
+          id: 'pool-a', name: 'Subscription', source: 'builtin', subscriptionPool: 'openai',
+          agents: ['codex'], auth: { method: 'oauth' },
+          routing: { codex: { upstream: 'https://chatgpt.example/api/v1', authStrategy: 'oauth-passthrough' } },
+          models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 272_000 }] },
+        }] } as never);
+      });
+
+      afterEach(() => { acquireAccount.mockReset().mockResolvedValue(null); });
+
+      it.each([
+        ['deferred read', () => new CodexAccountReadDeferred(undefined)],
+        ['unreachable service', () => new AccountServiceUnreachableError('fixture')],
+      ] as const)('debounces a temporary %s and recovers', async (_name, failure) => {
+        acquireAccount.mockImplementation(async () => { throw failure(); });
+        for (let n = 1; n <= 5; n++) {
+          expect(await run()).toMatchObject({ ok: false, attempts: [{ status: 'skipped', reason: 'auth_probe_failed' }] });
+          expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason: 'auth_probe_failed', failureCount: n });
+          expect(getAuxiliaryModelHealthSnapshot('chat').map(row => row.status)).toEqual(n < 3 ? [] : [n === 5 ? 'isolated' : 'warning']);
+        }
+        await run();
+        expect(acquireAccount).toHaveBeenCalledTimes(5);
+        expect(fetchMock).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(60_001);
+        acquireAccount.mockReset().mockResolvedValue(null);
+        readCodexDispatchAuth.mockResolvedValue({ accessToken: 'test-token', accountId: 'pool-account', canDispatch: () => true });
+        fetchMock.mockResolvedValueOnce({ ok: true, text: async () => 'data: {"type":"response.output_text.delta","delta":"Title"}\ndata: [DONE]\n' } as never);
+        expect((await run()).ok).toBe(true);
+        expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
+      });
+
+      it.each([
+        ['temporary', () => new CodexAccountReadDeferred(undefined), 'failed'],
+        ['login required', () => new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'), 'no_candidate'],
+      ] as const)('classifies a %s account failure for the chain health', async (_name, failure, outcome) => {
+        acquireAccount.mockImplementation(async () => { throw failure(); });
+        const tracker = createAuxiliaryModelHealthTracker({
+          evaluate: () => [{ ref: chainState.refs[0], label: 'GPT-5.5', issue: 'no_credential' }],
+          notify: vi.fn(), now: Date.now, ownerKey: () => ownerState.key,
+        });
+        const report = vi.fn(tracker.reportChainOutcome);
+        setAuxiliaryChainOutcomeListener(report);
+        try {
+          await run();
+          expect(report.mock.calls).toEqual([[outcome]]);
+          expect(tracker.get()).toMatchObject(outcome === 'failed' ? { status: 'ok' } : { status: 'unavailable', kind: 'config' });
+          if (outcome !== 'failed') return;
+          await run();
+          expect(tracker.get()).toEqual({ status: 'ok' });
+          await run();
+          expect(tracker.get()).toMatchObject({ status: 'unavailable', kind: 'runtime' });
+        } finally {
+          setAuxiliaryChainOutcomeListener(null);
+        }
+      });
+
+      it('still pauses immediately when the account requires login', async () => {
+        acquireAccount.mockRejectedValue(new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'));
+        expect(await run()).toMatchObject({ ok: false, attempts: [{ status: 'skipped', reason: 'not_authenticated' }] });
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason: 'not_authenticated', status: 'isolated', failureCount: 0 });
+        await run();
+        expect(acquireAccount).toHaveBeenCalledOnce();
+      });
+    });
+
     it.each(['auto', 'custom'] as const)('keeps %s fallback success silent when the preferred auth probe fails', async source => {
       chainState.source = source;
       chainState.refs = ['codex-gpt-5.4-mini', chainState.refs[1]];
@@ -785,6 +951,7 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('isolated');
       expect(fetchMock).toHaveBeenCalledTimes(2);
       fetchMock.mockResolvedValue(response('Title'));
+      writeChain.mockResolvedValueOnce(true);
       expect(await save()).toEqual({ ok: true, tested: chainState.refs });
       expect(fetchMock).toHaveBeenCalledTimes(4);
       expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('recovered');
@@ -1388,14 +1555,77 @@ describe('utility one-shot candidates', () => {
       expect(readCustomKey).not.toHaveBeenCalled();
     });
 
-    it.each(['text', 'review'] as const)('does not reinterpret remote pins for %s', async consumer => {
-      chainState.refs = ['remote-cat:other:cat:review-a:codex:small'];
-      const result = consumer === 'text'
-        ? await requestUtilityText(makerMock(true), prompt)
-        : await createCustomAutoReviewFallback()!(prompt, options);
-      expect(result.ok).toBe(false);
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(readCustomKey).not.toHaveBeenCalled();
+    describe('models on another computer', () => {
+      const REMOTE = 'remote-cat:other:cat:review-a:codex:small';
+      const LOCAL = 'cat:review-b:codex:small';
+
+      beforeEach(() => {
+        remoteText.current = true;
+        remoteText.request.mockReset();
+        chainState.refs = [REMOTE, LOCAL];
+      });
+
+      it('sends the request to that computer and never to the same-named local provider', async () => {
+        remoteText.request.mockImplementation(async (_route, _prompt, opts) => {
+          expect(await opts.beforeDispatch()).toBe(true);
+          return { ok: true, text: ' Remote title ' };
+        });
+        const beforeDispatch = vi.fn(async () => true);
+        const onText = vi.fn();
+        await expect(requestUtilityText(makerMock(true), prompt, { maxTokens: 40, beforeDispatch, onText })).resolves.toMatchObject({
+          ok: true, text: 'Remote title', providerId: 'review-a', model: 'small', auxiliaryRef: REMOTE,
+        });
+        const route = { agentDeviceId: 'other', providerId: 'review-a', agentKind: 'codex', model: 'small' };
+        expect(remoteText.request).toHaveBeenCalledExactlyOnceWith(route, prompt, expect.objectContaining({ maxTokens: 40, disableReasoning: true }));
+        expect(beforeDispatch).toHaveBeenCalledWith(route);
+        expect(onText).toHaveBeenCalledExactlyOnceWith('Remote title');
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(readCustomKey).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['is offline', { ok: false, status: 'skipped', reason: 'agent_unavailable' }, { status: 'skipped', reason: 'agent_unavailable' }],
+        ['no longer offers that engine', { ok: false, status: 'skipped', reason: 'model_unavailable' }, { status: 'skipped', reason: 'model_unavailable' }],
+        ['hits its limit', { ok: false, status: 'failed', reason: 'request_failed', quotaExhausted: true }, { status: 'failed', quotaExhausted: true }],
+        ['returns nothing', { ok: true, text: '  ' }, { status: 'failed', reason: 'empty_response' }],
+      ] as const)('uses the next model when that computer %s', async (_case, reply, attempt) => {
+        remoteText.request.mockResolvedValue(reply);
+        fetchMock.mockResolvedValueOnce(response('Local title'));
+        await expect(requestUtilityText(makerMock(true), prompt)).resolves.toMatchObject({
+          ok: true, text: 'Local title', auxiliaryRef: LOCAL, attempts: [{ ...attempt, auxiliaryRef: REMOTE }],
+        });
+      });
+
+      it('stops waiting at the caller timeout', async () => {
+        vi.useFakeTimers();
+        chainState.refs = [REMOTE];
+        let signal: AbortSignal | undefined;
+        remoteText.request.mockImplementation((_route, _prompt, opts) => {
+          signal = opts.signal;
+          return new Promise(() => {});
+        });
+        const pending = requestUtilityText(makerMock(true), prompt, { timeoutMs: 1_000 });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(pending).resolves.toMatchObject({ ok: false, reason: 'timeout' });
+        expect(signal?.aborted).toBe(true);
+      });
+
+      it('forgets failures recorded against a share that has since changed', async () => {
+        chainState.refs = [REMOTE];
+        remoteText.request.mockResolvedValue({ ok: false, status: 'failed', reason: 'request_failed', quotaExhausted: true });
+        await requestUtilityText(makerMock(true), prompt);
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ auxiliaryRef: REMOTE, status: 'isolated', reason: 'quota' });
+        remoteText.current = false;
+        expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      });
+
+      it('keeps Auto-review on this computer', async () => {
+        fetchMock.mockResolvedValueOnce(response('{"verdict":"allow"}'));
+        await expect(createCustomAutoReviewFallback()!(prompt, options)).resolves.toMatchObject({ ok: true, providerId: 'review-b' });
+        chainState.refs = [REMOTE];
+        expect(createCustomAutoReviewFallback()).toBeUndefined();
+        expect(remoteText.request).not.toHaveBeenCalled();
+      });
     });
 
     describe('budgeted auxiliary retries', () => {
@@ -2098,6 +2328,32 @@ describe('utility one-shot candidates', () => {
       if (refs.length) chainState.refs = [...refs];
       await requestUtilityText(makeMaker(), 'hello');
       expect(outcomes).toEqual([expected]);
+    });
+
+    it('连续三次仅因不支持图片而跳过时，不上报整条链故障', async () => {
+      chainState.refs = ['codex-gpt-5.4-nano', 'cat:text-only:codex:small'];
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'text-only', agents: ['codex'], auth: { method: 'apiKey' }, routing: {},
+        models: { codex: [{ id: 'small', supportsImageInput: false }] },
+      }] } as never);
+      const maker = makerMock(true);
+      for (let i = 0; i < 3; i++) {
+        const result = await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' });
+        expect(result).toMatchObject({ ok: false, reason: 'no_candidate', attempts: [
+          { incompatibleInput: true }, { incompatibleInput: true },
+        ] });
+      }
+      expect(outcomes).toEqual([]);
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('跳过纯文字模型后，视觉模型的真实故障仍上报', async () => {
+      chainState.refs = ['codex-gpt-5.4-nano', 'codex-gpt-5.4-mini'];
+      const maker = makerMock(true);
+      vi.mocked(maker.oneShot).mockRejectedValueOnce(new Error('codex down'));
+      await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' });
+      expect(outcomes).toEqual(['failed']);
     });
 
     it('stays silent when the caller rejects the final LiteLLM dispatch', async () => {

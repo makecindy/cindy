@@ -32,6 +32,7 @@ const scheduledModelSelectionFailureReasons = {
   'switch-unsupported': 'the runtime does not support switching to this model',
   superseded: 'the selection was superseded',
   'context-window-confirmation': 'the context window change requires confirmation',
+  'context-window-high-usage': 'this session is already using most of its context window; compact the session, then retry',
 } as const;
 
 type ScheduledModelSelectionFailureReason = keyof typeof scheduledModelSelectionFailureReasons;
@@ -48,6 +49,8 @@ export function formatScheduledModelSelectionFailure(
 ): string {
   return `Scheduled model selection could not be applied (model: ${displayDiagnosticModel(model, catalogConfirmed)}, source: ${displayScheduledSource(providerId, runtimeConfirmed)}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
 }
+
+export class PiModelWindowConfirmationError extends Error {}
 
 export class ScheduledModelSelectionApplyError extends Error {
   constructor(

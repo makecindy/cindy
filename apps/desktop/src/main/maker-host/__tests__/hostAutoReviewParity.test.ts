@@ -22,7 +22,7 @@ vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaRe
 vi.mock('../../utility-model/UtilityModelSelection.js', () => ({ getUtilityModelChainProfiles: () => { throw new Error('legacy profile chain read'); } }));
 vi.mock('../createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../active-catalog.js');
-  return { getDesktopSelectableCatalog: () => getActiveCatalog() };
+  return { getDesktopAuxiliaryRoutingCatalog: () => getActiveCatalog() };
 });
 vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: async () => null }));
 

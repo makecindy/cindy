@@ -5,9 +5,10 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, LINK_OPEN_LOST, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
+import { DeviceLinkClient, isPeerOfflineUnconfirmedError, LINK_OPEN_LOST, PEER_NOT_REACHED_MESSAGE, PEER_NOT_REACHED_UNSENT_MESSAGE, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
+  SERVER_CAPABILITY_NOTIFY,
   DeviceLinkError,
   sharedTaskHostPeer,
   SHARED_TASK_RELAY_CAPABILITY,
@@ -126,9 +127,11 @@ function makeHarness(opts?: {
   peerFailurePolicy?: ConstructorParameters<typeof DeviceLinkClient>[0]['peerFailurePolicy'];
   reliablePeerTransport?: ConstructorParameters<typeof DeviceLinkClient>[0]['reliablePeerTransport'];
   backoffOfflineLinkOpen?: boolean;
+  coalesceControllerOpens?: boolean;
   peerResetReadRetry?: ConstructorParameters<typeof DeviceLinkClient>[0]['peerResetReadRetry'];
   invokeMetrics?: ConstructorParameters<typeof DeviceLinkClient>[0]['invokeMetrics'];
   frameAuth?: ConstructorParameters<typeof DeviceLinkClient>[0]['frameAuth'];
+  waitUntilOnlineAllowed?: () => boolean;
   transportAllowed?: () => boolean;
   retainDirectPathsOnRelayLoss?: boolean;
   directRuntime?: DirectRuntime;
@@ -156,8 +159,10 @@ function makeHarness(opts?: {
     reliablePeerTransport: opts?.reliablePeerTransport,
     peerResetReadRetry: opts?.peerResetReadRetry,
     backoffOfflineLinkOpen: opts?.backoffOfflineLinkOpen,
+    coalesceControllerOpens: opts?.coalesceControllerOpens,
     invokeMetrics: opts?.invokeMetrics,
     frameAuth: opts?.frameAuth,
+    waitUntilOnlineAllowed: opts?.waitUntilOnlineAllowed,
     transportAllowed: opts?.transportAllowed,
     retainDirectPathsOnRelayLoss: opts?.retainDirectPathsOnRelayLoss,
     directRuntime: opts?.directRuntime,
@@ -176,6 +181,80 @@ function makeHarness(opts?: {
 const tick = (ms = 0): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('host transport policy', () => {
+  it.each(['new patch', 'retry timer'])('drops stale Agent-Net presence rejected on a %s without replaying it', async (trigger) => {
+    vi.useFakeTimers();
+    const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const h = makeHarness({ logger, timing: { pingIntervalMs: 60_000, presenceRetryIntervalMs: 50 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      const timers = vi.getTimerCount();
+      const sent = ws.sent.length;
+      ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+      h.client.sendPresence({ busy: true });
+      expect(vi.getTimerCount()).toBe(timers + 1);
+
+      ws.bufferedAmount = 0;
+      const rejectStale = () => { throw new Error('AGENT_NET_OWNER_CHANGED'); };
+      const send = vi.spyOn(ws, 'send').mockImplementationOnce(rejectStale).mockImplementationOnce(rejectStale);
+      if (trigger === 'new patch') h.client.sendPresence({ remoteControlEnabled: false });
+      else await vi.advanceTimersByTimeAsync(50);
+      expect(vi.getTimerCount()).toBe(timers);
+      h.client.sendPresence({ remoteDesktopEnabled: false });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('AGENT_NET_OWNER_CHANGED'));
+      expect(ws.sent).toHaveLength(sent);
+      expect(h.client.getStatus()).toBe('online');
+
+      h.client.sendPresence({ remoteControlEnabled: true });
+      expect(ws.sent.slice(sent)).toEqual([
+        { v: PROTOCOL_VERSION, kind: 'presence-set', payload: { remoteControlEnabled: true } },
+      ]);
+      send.mockImplementationOnce(rejectStale);
+      h.client.sendPresence({ busy: false });
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('limits stale owner handling to the exact presence socket rejection', async () => {
+    vi.useFakeTimers();
+    const transportAllowed = vi.fn(() => true);
+    const h = makeHarness({ transportAllowed });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack([SERVER_CAPABILITY_NOTIFY]);
+      const send = vi.spyOn(ws, 'send');
+      const changed = new Error('AGENT_NET_OWNER_CHANGED');
+      transportAllowed.mockImplementationOnce(() => { throw changed; });
+      expect(() => h.client.sendPresence({ busy: true })).toThrow(changed);
+      expect(send).not.toHaveBeenCalled();
+      for (const error of [
+        new DeviceLinkError('CHANNEL_NOT_ALLOWED', changed.message),
+        new Error('AGENT_NET_OWNER_CHANGED: unrelated'),
+        new Error('AGENT_NET_SOCKET_CLOSED'),
+      ]) {
+        send.mockImplementationOnce(() => { throw error; });
+        expect(() => h.client.sendPresence({ busy: false })).toThrow(error);
+      }
+      send.mockImplementationOnce(() => { throw changed; });
+      expect(() => h.client.sendNotify({
+        category: 'session-done', title: 'Done', deepLink: 'cindy://session/test', collapseId: 'test',
+      })).toThrow(changed);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['new patch', 'retry timer'])('discards pending presence when policy denies a %s', async (trigger) => {
     vi.useFakeTimers();
     let allowed = true;
@@ -1136,6 +1215,95 @@ describe('outbound invoke admission', () => {
 });
 
 describe('self-hosted relay device signatures', () => {
+  describe('a handshake waiting for the computer to prove its identity', () => {
+    const offer = { controllerName: 'test', protocolVersion: 1, appVersion: '1' };
+    async function setup() {
+      vi.useFakeTimers();
+      let state: 'ready' | 'needed' = 'needed';
+      const session = {};
+      const h = makeHarness({ coalesceControllerOpens: true, timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000 },
+        frameAuth: () => ({ sign: () => ({ signature: 'unit' }), verify: () => true, peerChallenge: { session, state: () => state } }) });
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      const ws = h.current();
+      return {
+        client: h.client,
+        opens: () => ws.sent.filter(env => env.kind === 'link-open'),
+        needProof: () => { state = 'needed'; },
+        prove: async () => {
+          state = 'ready';
+          ws.push({ v: 1, kind: 'push', id: 'auth-response', src: 'host', payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } } });
+          await vi.advanceTimersByTimeAsync(0);
+        },
+        accept: () => ws.push({ v: 1, kind: 'link-accept', id: ws.sent.find(env => env.kind === 'link-open')!.id, src: 'host',
+          payload: { appVersion: '1', allowlistHash: 'hash' } }),
+      };
+    }
+    function guard() {
+      const gate = { allowed: true, refused: 0, beforeDispatch: () => {
+        if (gate.allowed) return;
+        gate.refused += 1;
+        throw new DeviceLinkError('NOT_CONNECTED', 'refused locally');
+      } };
+      return gate;
+    }
+
+    it.each(['unchanged', 'refused', 'refused only while waiting'] as const)('checks beforeDispatch when the wait ends (%s)', async mode => {
+      const h = await setup();
+      try {
+        const gate = guard();
+        const opening = h.client.openLink('host', offer, undefined, gate).catch(error => error);
+        expect(h.opens()).toHaveLength(0);
+        gate.allowed = mode === 'unchanged';
+        await vi.advanceTimersByTimeAsync(3_000);
+        if (mode === 'refused only while waiting') gate.allowed = true;
+        await h.prove();
+        await vi.advanceTimersByTimeAsync(3_000);
+        if (mode === 'refused') {
+          expect(await opening).toMatchObject({ code: 'NOT_CONNECTED', message: 'refused locally' });
+          expect(h.opens()).toHaveLength(0);
+          expect(gate.refused).toBe(1);
+        } else {
+          expect(new Set(h.opens().map(env => env.id)).size).toBe(1);
+          h.accept();
+          expect(await opening).toMatchObject({ appVersion: '1' });
+        }
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
+
+    it('keeps resending and accepting a handshake that was already written', async () => {
+      const h = await setup();
+      try {
+        const gate = guard();
+        const opening = h.client.openLink('host', offer, undefined, gate).catch(error => error);
+        await h.prove();
+        expect(h.opens()).toHaveLength(1);
+        gate.allowed = false;
+        h.needProof();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await h.prove();
+        expect(h.opens().length).toBeGreaterThan(1);
+        expect(new Set(h.opens().map(env => env.id)).size).toBe(1);
+        h.accept();
+        expect(await opening).toMatchObject({ appVersion: '1' });
+        expect(gate.refused).toBe(0);
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
+
+    it.each([true, false])('sends a shared handshake while one of its requests is still wanted (%s)', async wanted => {
+      const h = await setup();
+      try {
+        const [first, second] = [guard(), guard()];
+        const results = [first, second].map(gate => h.client.openLink('host', offer, undefined, gate).catch(error => error));
+        first.allowed = false;
+        second.allowed = wanted;
+        await h.prove();
+        expect(h.opens()).toHaveLength(wanted ? 1 : 0);
+        if (wanted) h.accept();
+        expect(await Promise.all(results)).toMatchObject(Array(2).fill(wanted ? { appVersion: '1' } : { code: 'NOT_CONNECTED' }));
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
+  });
+
   it.each(['drain', 'identity', 'stop'] as const)('keeps burst-held authentication results safe on %s', async mode => {
     vi.useFakeTimers();
     let ready = false;
@@ -9006,6 +9174,57 @@ describe('DeviceLinkClient', () => {
     expect(h.sockets.length).toBe(0);
   });
 
+  it('waitUntilOnline:waitUntilOnlineAllowed 返回 false 且未上线时立即 NOT_CONNECTED，且已上线与退避重连循环不受抑制', async () => {
+    vi.useFakeTimers();
+    let allowed = false;
+    let blockSocket = true;
+    const warn = vi.fn();
+    const debug = vi.fn();
+    const h = makeHarness({
+      waitUntilOnlineAllowed: () => allowed,
+      logger: { debug, info: vi.fn(), warn, error: vi.fn() },
+      beforeSocket: () => {
+        if (blockSocket) throw Object.assign(new Error('LOCAL_PARKED'), { retryAt: Date.now() + 60_000, quietBackoff: true });
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(h.sockets.length).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
+
+      allowed = true;
+      blockSocket = false;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(h.sockets.length).toBe(1);
+      h.current().ack();
+      expect(h.client.getStatus()).toBe('online');
+
+      allowed = false;
+      await expect(h.client.waitUntilOnline(50)).resolves.toBeUndefined();
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('transportAllowed 初始为 false 且仅在 createWebSocket 内置为 true 时仍可达 socket 工厂并上线', async () => {
+    let encrypted = false;
+    const h = makeHarness({
+      transportAllowed: () => encrypted,
+      beforeSocket: () => { encrypted = true; },
+    });
+    h.client.start();
+    const waiting = h.client.waitUntilOnline(1_000);
+    await tick();
+    expect(h.sockets.length).toBe(1);
+    h.current().ack();
+    await expect(waiting).resolves.toBeUndefined();
+    expect(h.client.getStatus()).toBe('online');
+    h.client.stop();
+  });
+
   it('默认行为(桌面)不受影响:不调用 connectNow/waitUntilOnline 时,断线仍按退避不提前重连', async () => {
     const h = makeHarness({ timing: { reconnectBaseMs: 50, reconnectMaxMs: 200 } });
     h.client.start();
@@ -14204,6 +14423,39 @@ describe('mobile control handshakes on one relay', () => {
     }
   });
 
+  it('checks beforeDispatch before sending, keeps sharing the handshake and ignores later changes', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const phone = makeRelayClient(relay, 'phone', undefined, { coalesceControllerOpens: true });
+    const host = makeRelayClient(relay, 'host');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const opens = () => relay.deliveredTo.get('host')?.filter(e => e.kind === 'link-open') ?? [];
+    let allowed = true;
+    const beforeDispatch = vi.fn(() => { if (!allowed) throw new DeviceLinkError('LINK_NOT_OPEN', 'refused locally'); });
+    try {
+      for (const target of [phone, host]) target.start();
+      await pump();
+      phone.closeLink('host', 'user');
+      allowed = false;
+      await expect(phone.openLink('host', offer, undefined, { beforeDispatch })).rejects.toThrow('refused locally');
+      await pump();
+      expect(opens()).toHaveLength(0);
+      allowed = true;
+      beforeDispatch.mockClear();
+      const pending = [phone.openLink('host', offer, undefined, { beforeDispatch }), phone.openLink('host', offer, undefined, { beforeDispatch })];
+      await pump();
+      expect(opens()).toHaveLength(1);
+      allowed = false;
+      host.sendLinkAccept('phone', opens()[0]!.id!, { appVersion: '1', allowlistHash: 'hash' });
+      await pump();
+      await expect(Promise.all(pending)).resolves.toMatchObject([{ appVersion: '1' }, { appVersion: '1' }]);
+      expect(beforeDispatch).toHaveBeenCalledTimes(2);
+    } finally {
+      for (const target of [phone, host]) target.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('bounds sharing by peer, offer, guards, deadline, settled state and local close', async () => {
     vi.useFakeTimers();
     const relay = new MemoryRelay();
@@ -14345,7 +14597,9 @@ describe('a computer that is listed online but not reached yet', () => {
     try {
       const first = h.client.openLink('dev-b', {});
       unreachable(h, opens(h)[0]!.id!);
-      await expect(first).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      await expect(first).rejects.toMatchObject({
+        code: 'NOT_CONNECTED', message: expect.stringContaining('peer is listed online but could not be reached yet'),
+      });
       const second = h.client.openLink('dev-b', {});
       expect(opens(h)).toHaveLength(2);
       h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[1]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash' } });
@@ -14371,6 +14625,140 @@ describe('a computer that is listed online but not reached yet', () => {
       expect(h.client.isLinkReady('dev-b')).toBe(false);
       expect(states).not.toContain('offline');
     } finally { h.client.stop(); }
+  });
+
+  it.each([
+    ['a shared task', sharedTaskHostPeer('task', 'dev-b'), true],
+    ['an own computer', 'dev-b', false],
+  ] as const)('says whether opening %s left the request unsent, however often the open was repeated', async (_name, peer, notSent) => {
+    const h = makeHarness();
+    h.client.start(); await tick(); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+    try {
+      for (const repeated of [false, true]) {
+        const opened = h.client.openLink(peer, {}).catch((error: unknown) => error);
+        const { id, sharedTask } = opens(h).at(-1)!;
+        const fail = (code: string) => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id,
+          ...(sharedTask ? { sharedTask } : {}), payload: { code, message: 'dialing', dst: 'dev-b' } } as unknown as Envelope);
+        if (repeated) fail(LINK_OPEN_LOST);
+        expect(opens(h).filter(open => open.id === id)).toHaveLength(repeated ? 2 : 1);
+        fail(PEER_UNREACHABLE);
+        const error = await opened as DeviceLinkError;
+        expect(error.code).toBe('NOT_CONNECTED');
+        expect(error.message).toBe(notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE);
+      }
+    } finally { h.client.stop(); }
+  });
+
+  it.each([
+    ['its socket says it was never written', 'task', 0, false, true],
+    ['its socket does not vouch for it', 'task', null, false, false],
+    ['a repeated copy is still on its way to the socket', 'task', 1, false, false],
+    ['an earlier socket may have carried it', 'task', 0, true, false],
+    ['it went to an own computer', null, 0, false, false],
+  ] as const)('reports a message as unsent only when that is certain: %s', async (_name, task, copiesOnTheWay, replaced, notSent) => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 120_000, transportRetryIntervalMs: 50 } });
+    const peer = task ? sharedTaskHostPeer(task, 'dev-b') : 'dev-b';
+    const scope = task ? { sharedTask: { sharedTaskId: task, source: { role: 'host' as const }, target: { role: 'guest' as const, memberId: 'member' } } } : {};
+    const writes = () => h.current().sent.filter(e => e.kind === 'invoke');
+    const connect = async () => {
+      await vi.advanceTimersByTimeAsync(1); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+      const opened = h.client.openLink(peer, {});
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h).at(-1)!.id, src: 'dev-b', dst: 'dev-self', ...scope,
+        payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+    };
+    try {
+      h.client.start(); await connect();
+      const invoke = h.client.invoke(peer, { channel: 'maker:input:enqueue', args: [] }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(writes().length).toBeGreaterThan(1);
+      const { id } = writes()[0]!;
+      if (replaced) {
+        const before = h.sockets.length;
+        h.current().close();
+        for (let i = 0; i < 60 && h.sockets.length === before; i++) await vi.advanceTimersByTimeAsync(1_000);
+        expect(h.sockets.length).toBeGreaterThan(before);
+        await connect();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(writes().some(e => e.id === id)).toBe(true);
+      }
+      const handedOver = h.sockets.flatMap(socket => socket.sent).filter(e => e.id === id).length;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id, ...(task ? { sharedTask: writes()[0]!.sharedTask } : {}),
+        payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b',
+          ...(copiesOnTheWay === null ? {} : { neverWritten: { [id!]: handedOver - copiesOnTheWay } }) } } as unknown as Envelope);
+      expect(await invoke).toMatchObject({ code: 'NOT_CONNECTED', message: notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE });
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['the socket vouches for it', 'local', 0, true],
+    ['a repeated copy is still on its way to the socket', 'local', 1, false],
+    ['another computer claims it', 'peer', 0, false],
+  ] as const)('judges a message behind a failed read on its own when %s', async (_name, from, copiesOnTheWay, notSent) => {
+    const h = makeHarness();
+    const peer = sharedTaskHostPeer('task', 'dev-b');
+    h.client.start(); await tick(); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+    try {
+      const opened = h.client.openLink(peer, {});
+      const scope = { sharedTask: { sharedTaskId: 'task', source: { role: 'host' as const }, target: { role: 'guest' as const, memberId: 'member' } } };
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h).at(-1)!.id, src: 'dev-b', dst: 'dev-self', ...scope,
+        payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+      const read = h.client.invoke(peer, { channel: 'local-db:sessions:get', args: ['session'] }).catch((error: unknown) => error);
+      const message = h.client.invoke(peer, { channel: 'maker:input:enqueue', args: [] }).catch((error: unknown) => error);
+      await tick();
+      const [first, second] = h.current().sent.filter(e => e.kind === 'invoke');
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id: first!.id, sharedTask: first!.sharedTask, ...(from === 'peer' ? { src: 'dev-b' } : {}),
+        payload: { code: 'DEVICE_OFFLINE', message: 'DEVICE_OFFLINE', dst: 'dev-b', neverWritten: { [first!.id!]: 1, [second!.id!]: 1 - copiesOnTheWay } } } as unknown as Envelope);
+      expect(await read).toMatchObject({ code: from === 'local' ? 'DEVICE_OFFLINE' : 'NOT_CONNECTED' });
+      expect(await message).toMatchObject({ code: notSent ? 'DEVICE_OFFLINE' : 'NOT_CONNECTED' });
+    } finally { h.client.stop(); }
+  });
+
+  it.each([
+    ['the relay hands back its only copy', { task: 'task', copies: 'one', from: 'relay', vouched: undefined }, true],
+    ['the relay hands back one of several copies', { task: 'task', copies: 'several', from: 'relay', vouched: undefined }, false],
+    ['an earlier connection may have carried it', { task: 'task', copies: 'reconnected', from: 'relay', vouched: undefined }, false],
+    ['its socket says no copy was written', { task: 'task', copies: 'several', from: 'relay', vouched: 'all' }, true],
+    ['its socket does not vouch for it', { task: 'task', copies: 'one', from: 'relay', vouched: 'none' }, false],
+    ['another computer claims it', { task: 'task', copies: 'one', from: 'peer', vouched: 'all' }, false],
+    ['it went to an own computer', { task: null, copies: 'several', from: 'relay', vouched: undefined }, true],
+  ] as const)('decides whether a message to an offline computer was undelivered when %s', async (_name, { task, copies, from, vouched }, undelivered) => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 120_000, transportRetryIntervalMs: 50 } });
+    const peer = task ? sharedTaskHostPeer(task, 'dev-b') : 'dev-b';
+    const scope = task ? { sharedTask: { sharedTaskId: task, source: { role: 'host' as const }, target: { role: 'guest' as const, memberId: 'member' } } } : {};
+    const writes = () => h.sockets.flatMap(socket => socket.sent).filter(e => e.kind === 'invoke');
+    const connect = async () => {
+      await vi.advanceTimersByTimeAsync(1); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+      const opened = h.client.openLink(peer, {});
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h).at(-1)!.id, src: 'dev-b', dst: 'dev-self', ...scope,
+        payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+    };
+    try {
+      h.client.start(); await connect();
+      const invoke = h.client.invoke(peer, { channel: 'maker:input:enqueue', args: [] }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(copies === 'one' ? 1 : 500);
+      if (copies === 'reconnected') {
+        const before = h.sockets.length;
+        h.current().close();
+        for (let i = 0; i < 60 && h.sockets.length === before; i++) await vi.advanceTimersByTimeAsync(1_000);
+        expect(h.sockets.length).toBeGreaterThan(before);
+        await connect();
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      const { id, sharedTask } = writes()[0]!;
+      const handedOver = writes().filter(e => e.id === id).length;
+      if (copies === 'one') expect(handedOver).toBe(1); else expect(handedOver).toBeGreaterThan(1);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id, ...(sharedTask ? { sharedTask } : {}), ...(from === 'peer' ? { src: 'dev-b' } : {}),
+        payload: { code: 'DEVICE_OFFLINE', message: 'offline', dst: 'dev-b',
+          ...(vouched ? { neverWritten: vouched === 'all' ? { [id!]: handedOver } : {} } : {}) } } as unknown as Envelope);
+      const error = await invoke;
+      expect(error).toMatchObject({ code: undelivered ? 'DEVICE_OFFLINE' : 'NOT_CONNECTED', inFlight: true });
+      expect(isPeerOfflineUnconfirmedError(error)).toBe(!undelivered);
+    } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
   it('ignores the local-only code when another computer sends it', async () => {
@@ -14995,6 +15383,164 @@ describe('host-triggered recovery of previously reliable links', () => {
       random.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  describe('reopening a link the host lost without an offline notice', () => {
+    async function reopenFixture(limits: { transportMaxRetryAttempts?: number } = {}) {
+      const relay = new MemoryRelay();
+      const sockets = vi.spyOn(relay, 'makeWebSocket');
+      const timing = { transportRetryIntervalMs: 2000, ...limits };
+      const host = makeRelayClient(relay, 'host', timing);
+      const mac = makeRelayClient(relay, 'mac', timing);
+      const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+      let accepting = true;
+      const heldOpens: Array<() => void> = [];
+      host.onFrame(env => {
+        const { src, id } = env;
+        if (!src || !id) return;
+        if (env.kind === 'link-open') {
+          const accept = () => { host.sendLinkAccept(src, id, { appVersion: '1', allowlistHash: 'hash' }); };
+          if (accepting) accept(); else heldOpens.push(accept);
+        }
+        if (env.kind === 'invoke') host.sendInvokeResult(src, id, { ok: true, result: 'ok' });
+      });
+      const open = async () => {
+        const opening = mac.openLink('host', { controllerName: 'Mac', protocolVersion: 1, appVersion: '1' });
+        await pump();
+        await opening;
+      };
+      const push = (bytes: number) => mac.sendPush('host', 'device-link:voice:dictionary:sync-state', { data: 'x'.repeat(bytes) });
+      const dropHostUnseen = async () => {
+        relay.disconnect('host');
+        await vi.advanceTimersByTimeAsync(50);
+        await pump();
+      };
+      const pushFrames = () => (relay.deliveredTo.get('host') ?? []).filter(env =>
+        env.src === 'mac' && env.kind === 'push' && (env.payload as { channel?: string }).channel !== DEVICE_LINK_TRANSPORT_ACK_CHANNEL).length;
+      host.start();
+      mac.start();
+      await vi.advanceTimersByTimeAsync(1);
+      await pump();
+      await open();
+      return {
+        relay, mac, sockets, pump, open, push, dropHostUnseen, pushFrames,
+        holdOpens: () => { accepting = false; },
+        releaseOpens: () => { accepting = true; for (const accept of heldOpens.splice(0)) accept(); },
+        stop: () => { host.stop(); mac.stop(); sockets.mockRestore(); },
+      };
+    }
+
+    it.each([
+      ['a lost large push', [190 * 1024]],
+      ['a lost large push behind a small one', [200, 190 * 1024]],
+      ['two lost large pushes', [190 * 1024, 190 * 1024]],
+    ] as const)('delivers %s before queued reads expire behind it', async (_name, sizes) => {
+      vi.useFakeTimers();
+      const f = await reopenFixture();
+      try {
+        await f.dropHostUnseen();
+        const socketsBefore = f.sockets.mock.calls.length;
+        for (const bytes of sizes) f.push(bytes);
+        await f.open();
+        const channels = ['maker:provider:list', 'maker:get-capabilities', 'maker:model-catalog:read', 'maker:remote-resources:manifest',
+          'local-db:sessions:list'];
+        const outcomes = Promise.all(channels.map(channel => f.mac.invoke('host', { channel, args: [] }, 12_000, { background: true })
+          .then(() => 'ok', (error: DeviceLinkError) => error.code)));
+        for (let second = 0; second < 13; second++) {
+          await vi.advanceTimersByTimeAsync(1000);
+          await f.pump();
+        }
+        await expect(outcomes).resolves.toEqual(channels.map(() => 'ok'));
+        expect(f.sockets.mock.calls).toHaveLength(socketsBefore);
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it('does not give up on the link early when no resend is left', async () => {
+      vi.useFakeTimers();
+      const f = await reopenFixture({ transportMaxRetryAttempts: 1 });
+      try {
+        await f.dropHostUnseen();
+        const socketsBefore = f.sockets.mock.calls.length;
+        f.push(190 * 1024);
+        await f.pump();
+        await f.open();
+        const route = vi.spyOn(f.relay, 'route');
+        await vi.advanceTimersByTimeAsync(5000);
+        await f.pump();
+        expect(route.mock.calls.filter(([src, , env]) => src === 'mac' && env.kind === 'link-close')).toEqual([]);
+        expect(f.sockets.mock.calls).toHaveLength(socketsBefore);
+        route.mockRestore();
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it('confirms the reopened link before resending the lost push', async () => {
+      vi.useFakeTimers();
+      const f = await reopenFixture();
+      try {
+        await f.dropHostUnseen();
+        f.push(190 * 1024);
+        await f.pump();
+        const route = vi.spyOn(f.relay, 'route');
+        await f.open();
+        await vi.advanceTimersByTimeAsync(2100);
+        await f.pump();
+        const channels = route.mock.calls.filter(([src, , env]) => src === 'mac' && env.kind === 'push')
+          .map(([, , env]) => (env.payload as { channel?: string }).channel === DEVICE_LINK_TRANSPORT_ACK_CHANNEL ? 'confirm' : 'push');
+        expect(channels[0]).toBe('confirm');
+        expect(channels).toContain('push');
+        route.mockRestore();
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it('repairs a lost push once however often the link is reopened', async () => {
+      vi.useFakeTimers();
+      const f = await reopenFixture();
+      try {
+        await f.dropHostUnseen();
+        f.push(190 * 1024);
+        await f.pump();
+        const written = f.pushFrames();
+        expect(written).toBeGreaterThan(0);
+        const dropAll = () => { for (let i = 0; i < written; i++) f.relay.dropNext((src, env) => src === 'mac' && env.kind === 'push'
+          && (env.payload as { channel?: string }).channel !== DEVICE_LINK_TRANSPORT_ACK_CHANNEL); };
+        const dropped = vi.spyOn(f.relay, 'route');
+        const writes = () => dropped.mock.calls.filter(([src, , env]) => src === 'mac' && env.kind === 'push'
+          && (env.payload as { channel?: string }).channel !== DEVICE_LINK_TRANSPORT_ACK_CHANNEL).length;
+        dropAll();
+        for (let i = 0; i < 5; i++) {
+          await f.open();
+          await vi.advanceTimersByTimeAsync(2100);
+        }
+        expect(writes()).toBe(written);
+        dropped.mockRestore();
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
+
+    it.each(['delivered', 'small', 'written after the reopen'] as const)('does not resend a push that is %s', async (mode) => {
+      vi.useFakeTimers();
+      const f = await reopenFixture();
+      try {
+        const bytes = mode === 'small' ? 8 * 1024 : 190 * 1024;
+        if (mode !== 'delivered') await f.dropHostUnseen();
+        if (mode === 'written after the reopen') f.holdOpens();
+        else f.push(bytes);
+        await f.pump();
+        const opening = f.open();
+        if (mode === 'written after the reopen') {
+          await f.pump();
+          f.push(bytes);
+          await f.pump();
+          f.releaseOpens();
+        }
+        const before = f.pushFrames();
+        await f.pump();
+        await opening;
+        await vi.advanceTimersByTimeAsync(mode === 'small' ? 500 : 5000);
+        await f.pump();
+        expect(before).toBeGreaterThan(0);
+        expect(f.pushFrames()).toBe(before);
+      } finally { f.stop(); vi.useRealTimers(); }
+    });
   });
 
   it('clears a lost large head push and replays lost invokes immediately when recovering after relayPeerWentOffline on the same remote stream', async () => {

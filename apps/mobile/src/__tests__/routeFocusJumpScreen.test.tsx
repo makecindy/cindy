@@ -121,23 +121,33 @@ async function coldOpen(w: World) {
 
 describe('opening an early-message link right after the app starts', () => {
   it('still lands on the message when the page is unfocused at first, the focus flag arrives late and the first sync replaces messages', async () => {
-    let firstSync = true;
-    const w = world(async () => {
-      if (firstSync) {
-        firstSync = false;
-        w.messageAuthority.epoch += 1;
-      }
-      return [early, successor];
-    });
-    await coldOpen(w);
-    expect(w.step).not.toBe('cancelled');
-    await show(w, true);
-    w.screenFocusEffectRan.current = true;
-    await vi.waitFor(() => expect(w.onFocus).toHaveBeenCalledWith('early'));
-    expect(w.step).toBe('done');
-    expect(w.around.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(w.onNotFound).not.toHaveBeenCalled();
-    expect(w.onError).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      let firstSync = true;
+      const w = world(async () => {
+        if (firstSync) {
+          firstSync = false;
+          w.messageAuthority.epoch += 1;
+        }
+        return [early, successor];
+      });
+      await coldOpen(w);
+      expect(w.step).not.toBe('cancelled');
+      await show(w, true);
+      w.screenFocusEffectRan.current = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      expect(w.step).toBe('retrying');
+      expect(w.onFocus).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      expect(w.onFocus).toHaveBeenCalledWith('early');
+      expect(w.step).toBe('done');
+      expect(w.around.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(w.onNotFound).not.toHaveBeenCalled();
+      expect(w.onError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('tells the user a missing message cannot be found instead of staying silent', async () => {
@@ -151,15 +161,25 @@ describe('opening an early-message link right after the app starts', () => {
   });
 
   it('ends with a could-not-locate notice when the page never becomes current and the old lookup gets nowhere', async () => {
-    const w = world(async () => [early, successor]);
-    await show(w, true, 300);
-    await act(async () => { await w.tail.refresh(); });
-    await vi.waitFor(() => {
+    vi.useFakeTimers();
+    try {
+      const w = world(async () => [early, successor]);
+      await show(w, true, 300);
+      await act(async () => { await w.tail.refresh(); });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(w.step).toBe('legacy');
+      await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+      expect(w.onLegacyTimeout).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(w.onLegacyTimeout).toHaveBeenCalledOnce();
       expect(w.step).toBe('expired');
-    }, { timeout: 3_000 });
-    expect(w.onFocus).not.toHaveBeenCalled();
-    expect(w.onNotFound).not.toHaveBeenCalled();
+      expect(w.onFocus).not.toHaveBeenCalled();
+      expect(w.onNotFound).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('ends with a could-not-locate notice when the computer never answers', async () => {
