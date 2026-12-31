@@ -3,6 +3,7 @@ import { lstat, readlink, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { AdmissionError, admissionDiagnosticCode } from '@cindy/maker-core/handover-gate';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { refuseProfile } from '../../../desktop/src/main/managedProfileCheckCore.js';
 
 const log = createLogger('host:profile-links');
 
@@ -102,10 +103,9 @@ type ProfileLinkStage = 'readlink' | 'plugin-target-realpath' | 'link-lstat';
 
 function failWithDiagnostic(stage: ProfileLinkStage) {
   return (error: unknown): never => {
-    log.warn('profile link verification failed', JSON.stringify({
-      operation: 'read-profile-link', stage, code: admissionDiagnosticCode(error) ?? 'UNKNOWN',
-    }));
-    throw new AdmissionError('HANDOVER_UNVERIFIED');
+    const diagnostic = { operation: 'read-profile-link', stage, code: admissionDiagnosticCode(error) ?? 'UNKNOWN' } as const;
+    log.warn('profile link verification failed', JSON.stringify(diagnostic));
+    throw refuseProfile(diagnostic);
   };
 }
 

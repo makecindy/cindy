@@ -60,7 +60,8 @@ export function HostSwitchCell() {
     <SettingsRow
       {...setting.anchorProps}
       title={setting.title}
-      hint={state?.failed ? t('settings.hostSwitch.notStarted') : setting.description}
+      hint={state?.postponed ? t('profileHandover.SWITCH_POSTPONED')
+        : state?.failed ? t('settings.hostSwitch.notStarted') : setting.description}
       trailing={
         <Switch
           {...setting.controlProps}

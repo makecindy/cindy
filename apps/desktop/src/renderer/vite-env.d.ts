@@ -2725,7 +2725,7 @@ interface ElectronAPI {
     recoveringSession?: boolean;
     localSessionBlock?: 'other-instance' | 'unavailable';
     /** Client mode only: why the Host serving this window did not start (shared/hostStartFailure.ts). */
-    hostUnavailable?: { reason: string } | null;
+    hostUnavailable?: { reason: string; hasMultipleAccounts?: boolean } | null;
   }>;
   authGetLoginState: () => Promise<DesktopLoginActionResult>;
   authDispatchLoginAction: (action: DesktopLoginAction) => Promise<DesktopLoginActionResult>;

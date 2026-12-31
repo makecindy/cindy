@@ -8,6 +8,16 @@ import {
   resolveVerifiedWindowsPhysicalPath,
   sameVerifiedWindowsPhysicalPath,
 } from './windowsPhysicalPathCore.js';
+import {
+  createVerifyPool,
+  defaultVerifyThreads,
+  minThreadedEntries,
+  VerifyThreadFailure,
+  type VerifyFsKind,
+  type VerifyJob,
+  type VerifyPool,
+  type VerifyThreadsOption,
+} from './releaseVerifyPool.js';
 
 type Files = typeof fs;
 type RealFsKind = 'fs' | 'original-fs';
@@ -115,6 +125,11 @@ function tryLoadOriginalFs(): unknown {
     }
   }
   return undefined;
+}
+
+export function loadRealFs(kind: RealFsKind): Files | null {
+  if (kind === 'fs') return fs;
+  return (tryLoadOriginalFs() as Files | undefined) ?? null;
 }
 
 function detectRealFsKind(io: Files): RealFsKind | null {
@@ -295,7 +310,21 @@ type ManagedPackageCheck = 'managed-host-package' | 'managed-host-directory' | '
   'managed-package-files' | 'managed-tree-observer' | 'managed-release-metadata';
 
 export async function verifyHostRelease(io: Files, root: string, target: ReleaseTarget, pin: ReleasePin,
-  checking?: (check: ManagedPackageCheck) => void, diagnostic?: StartupDiagnostic) {
+  checking?: (check: ManagedPackageCheck) => void, diagnostic?: StartupDiagnostic, threads?: VerifyThreadsOption) {
+  if (threads && threads.workers >= 2) {
+    try {
+      return await verifyHostReleaseOnce(io, root, target, pin, checking, diagnostic, threads);
+    } catch (error) {
+      if (!(error instanceof VerifyThreadFailure)) throw error;
+      threads.onMode?.('fallback');
+    }
+  }
+  return verifyHostReleaseOnce(io, root, target, pin, checking, diagnostic, undefined);
+}
+
+async function verifyHostReleaseOnce(io: Files, root: string, target: ReleaseTarget, pin: ReleasePin,
+  checking: ((check: ManagedPackageCheck) => void) | undefined, diagnostic: StartupDiagnostic | undefined,
+  threads: VerifyThreadsOption | undefined) {
   const { platform, arch, version, region } = target;
   requireRelease(['darwin', 'linux', 'win32'].includes(platform) && ['arm64', 'x64'].includes(arch) &&
     ['global', 'cn'].includes(region) && /^\d+\.\d+\.\d+$/.test(version) && version !== '0.0.0' &&
@@ -355,6 +384,8 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
   };
 
   const realFsKind = detectRealFsKind(io);
+  const useThreads = Boolean(threads && realFsKind && Object.keys(entries).length >= minThreadedEntries(threads));
+  if (threads && !useThreads) threads.onMode?.('single');
   const verifyBuffers = createVerifyBuffers();
   const verifyPolicy: RegularReleaseFilePolicy = {
     platform,
@@ -375,6 +406,9 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
     bytesSinceYield += BigInt(bytesRead);
     if (bytesSinceYield >= BigInt(YIELD_EVERY_BYTES)) await yieldToMainThread();
   }
+
+  let pool: VerifyPool | undefined;
+  const dispatched: Array<{ file: string; observer: boolean }> = [];
 
   async function visit(dir: string, relPrefix: string) {
     const items = realFsKind
@@ -410,6 +444,15 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
       requireRelease(typeof expected === 'string');
       remaining.delete(name);
       const observer = observes && name === TREE_OBSERVER;
+      if (pool) {
+        const job: VerifyJob = { index: dispatched.length, file, name, expected, isObserver: observer };
+        dispatched.push({ file, observer });
+        const room = pool.add(job);
+        filesSinceYield += 1;
+        if (room) await room;
+        if (filesSinceYield >= YIELD_EVERY_FILES) await yieldToMainThread();
+        continue;
+      }
       const { id, header, size } = await verifyRegularReleaseFile(
         io,
         { file, name, expected, isObserver: observer },
@@ -426,7 +469,29 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
       }
     }
   }
-  await visit(canonicalRoot, '');
+  if (useThreads && threads && realFsKind) {
+    pool = createVerifyPool({
+      workers: threads.workers,
+      launcher: threads.launcher,
+      init: { fsKind: realFsKind satisfies VerifyFsKind, platform, nodeName: node, rootDev },
+      ...(threads.stallMs !== undefined ? { stallMs: threads.stallMs } : {}),
+    });
+  }
+  try {
+    await visit(canonicalRoot, '');
+    if (pool) {
+      const results = await pool.finish();
+      requireRelease(results.length === dispatched.length);
+      for (const [index, result] of results.entries()) {
+        const { file, observer } = dispatched[index]!;
+        files.rememberId(file, result.id);
+        if (observer) verifyObserverPostRead(file, result.header);
+      }
+      threads?.onMode?.('threaded');
+    }
+  } finally {
+    if (pool) await pool.abort();
+  }
   checking?.('managed-tree-observer');
   requireObserver(!observes || observerSeen);
   checking?.('managed-checksum-manifest');
@@ -445,7 +510,7 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
 
 type Launch = ReleaseTarget & {
   resources: string; executable: string; packaged: boolean; custom: boolean;
-  reset: boolean; api: boolean; unused: boolean; result?: string;
+  reset: boolean; api: boolean; unused: boolean; result?: string; verifyWorker?: string;
 };
 
 export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Launch, diagnostic?: StartupDiagnostic) {
@@ -484,7 +549,8 @@ export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Lau
       requireRelease(JSON.parse(source.toString('utf8')).sourceCommit === pin.commit);
       check = 'managed-host-package';
       const checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), { ...launch, embedded: true }, pin,
-        current => { check = current; }, diagnostic);
+        current => { check = current; }, diagnostic,
+        defaultVerifyThreads(launch.platform, launch.verifyWorker));
       const release = Object.freeze({
         version: launch.version,
         commit: pin.commit,

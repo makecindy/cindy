@@ -67,6 +67,7 @@ import { isSvg, SVG_MIME } from './svgDocument.js';
 import { mimeOf } from '../device-link/mediaMime.js';
 import type { LocalMediaPathAuthInput } from './localPathAccessCore.js';
 import { generateSharedImage } from './sharedImageClient.js';
+import { SharedImageFailure } from './sharedImageFailure.js';
 import { invokeSharedImageSource, resolveSharedImageSource } from './sharedImageCatalog.js';
 import {
   countMediaInvocations,
@@ -1855,12 +1856,13 @@ async function submitProviderInvocation(
     if (dispatchDeferred) {
       return rollbackUnsubmittedInvocation(invocation, scope, db, dispatchDeferred);
     }
+    const sharedFailure = error instanceof SharedImageFailure ? error : undefined;
     await transitionMediaInvocation(
       {
         id: invocation.id,
         owner: invocation.owner,
         from: 'submitting',
-        to: dispatchBlocked ? 'failed' : 'unknown',
+        to: dispatchBlocked || sharedFailure?.notSent ? 'failed' : 'unknown',
       },
       db,
       ledgerFence(scope, invocation.owner),
@@ -1870,11 +1872,20 @@ async function submitProviderInvocation(
       providerId,
       modelId: providerModel.id,
       error: mediaErrorForLog(error),
+      ...(sharedFailure ? { reason: sharedFailure.reason, notSent: sharedFailure.notSent } : {}),
     });
+    if (sharedFailure?.notSent) {
+      return failure('SHARED_IMAGE_NOT_SENT', `${sharedFailure.description}，本次生成未发出`, false, {
+        outcomeKnown: true,
+        allowedActions: ['choose_another_model', 'use_another_tool'],
+      });
+    }
     return submissionOutcomeUnknown(
-      error instanceof Error
-        ? `第三方媒体请求未能确认结果：${mediaErrorForLog(error)}`
-        : '第三方媒体请求未能确认结果；不要自动重提',
+      sharedFailure && sharedFailure.reason !== 'unknown'
+        ? `第三方媒体请求未能确认结果：${sharedFailure.description}；不要自动重提`
+        : error instanceof Error
+          ? `第三方媒体请求未能确认结果：${mediaErrorForLog(error)}`
+          : '第三方媒体请求未能确认结果；不要自动重提',
     );
   }
   if ('url' in result) {
