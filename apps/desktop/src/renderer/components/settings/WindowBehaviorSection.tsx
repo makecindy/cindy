@@ -10,6 +10,7 @@ import { useSwallowActivationClickSettings } from '@/hooks/useSwallowActivationC
 import { BehaviorRow } from './BehaviorRow';
 import { useLoginItemSetting } from '@/hooks/useLoginItemSetting';
 import { useMenubarSetting } from '@/hooks/useMenubarSetting';
+import { toast } from '@/lib/toast';
 import {
   isLinuxCloseBehavior,
   isWindowsCloseBehavior,
@@ -58,6 +59,7 @@ export function WindowBehaviorSection() {
           : Promise.reject(new Error('Unsupported close behavior for this platform'));
     void update.catch(() => {
       setCloseBehaviorState(previous);
+      toast.error(t('settings.agentResource.saveFailed'));
     });
   };
 

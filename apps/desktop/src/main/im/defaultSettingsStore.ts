@@ -7,6 +7,7 @@ export { __testing, inspectImDefaultSettings, interpretHostImDefaults } from './
 
 const ownerSettingsPath = () => ownerScopedImUserDataPath('im-default-settings.json');
 export const {
+  isImDefaultSettingsUnreadable,
   readImDefaultSettings,
   readImDefaultSettingsState,
   writeImDefaultSettingsPatch,

@@ -281,17 +281,26 @@ describe('sharedProjectPrefs', () => {
 
   it('旧版全局默认只在升级后第一次启动时清一次', () => {
     const reset = vi.fn();
-    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, reset })).toBe(true);
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, isUnreadable: () => false, reset })).toBe(true);
     expect(reset).toHaveBeenCalledTimes(1);
 
-    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, reset })).toBe(false);
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, isUnreadable: () => false, reset })).toBe(false);
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('设置文件暂时读不了时不算清过, 下次启动读到了再清', () => {
+    const reset = vi.fn();
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => false, isUnreadable: () => true, reset })).toBe(false);
+    expect(reset).not.toHaveBeenCalled();
+
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, isUnreadable: () => false, reset })).toBe(true);
     expect(reset).toHaveBeenCalledTimes(1);
   });
 
   it('从没改过全局默认的电脑不重置, 之后写入的值也不会被清', () => {
     const reset = vi.fn();
-    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => false, reset })).toBe(false);
-    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, reset })).toBe(false);
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => false, isUnreadable: () => false, reset })).toBe(false);
+    expect(clearLegacyGlobalDefaultsOnce({ isCustomized: () => true, isUnreadable: () => false, reset })).toBe(false);
     expect(reset).not.toHaveBeenCalled();
   });
 

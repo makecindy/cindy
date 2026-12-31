@@ -18,6 +18,8 @@ import {
   type SyncedProjectOrderMode,
   type SyncedProjectOrderSnapshot,
 } from '@cindy/maker-shared/project-order-sync';
+import { i18n } from '@/i18n';
+import { toast } from '@/lib/toast';
 import {
   MACHINE_ALL,
   MACHINE_LOCAL,
@@ -270,7 +272,10 @@ export function useLocalHostProjectOrder(seed?: {
         if (!cancelled) setSnapshot(applied);
       }).catch(() => {
         if (cancelled || seedAttempts >= 3) return;
-        seedRetryTimer = setTimeout(() => seedIfNeeded(snapshotRef.current), 1500);
+        seedRetryTimer = setTimeout(() => {
+          fetchAttempts = 0;
+          fetchOnce();
+        }, 1500);
       });
     };
     const fetchOnce = () => {
@@ -325,6 +330,7 @@ export function useLocalHostProjectOrder(seed?: {
       setSnapshot(next);
       return { kind: 'ok', snapshot: next };
     } catch {
+      toast.error(i18n.t('projectSettings.failed'));
       return { kind: 'transient' };
     }
   }, []);

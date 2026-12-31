@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Check, ListChecks, X } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { toast } from '@/lib/toast';
 import type { SetupMigrationChecklistItem } from '../../../shared/setupMigration';
 import { checklistItemTitle } from './SetupMigrationChecklist';
 import { openChecklistRoute } from './checklistTargets';
@@ -81,7 +82,10 @@ export function SetupMigrationWalkthroughBar() {
     void api
       ?.dismiss({ kind: 'checklist-item', id: current.id })
       .then(() => notifySetupMigrationStateChanged())
-      .catch(() => {});
+      .catch(() => {
+        setItems((latest) => latest.map((item) => (item.id === current.id ? { ...item, done: false } : item)));
+        toast.error(t('settings.agentResource.saveFailed'));
+      });
     const next = nextWalkthroughItem(doneItems);
     if (next) openChecklistRoute(next);
   };

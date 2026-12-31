@@ -185,6 +185,18 @@ export function isAppSessionBoundaryLocallyPending(): boolean {
   return boundaryDepth > 0;
 }
 
+function saveActiveMode(mode: AppSessionMode): void {
+  try {
+    store.writePatch({ activeMode: mode });
+  } catch (error) {
+    if (!store.isUnreadable()) throw error;
+    log.warn('app session mode could not be saved; it applies until this run ends', {
+      mode,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export function commitActiveAppSession(
   mode: AppSessionMode,
   cloudOwnerId?: string | null,
@@ -205,7 +217,7 @@ export function commitActiveAppSession(
     return { ...previous };
   }
 
-  store.writePatch({ activeMode: mode });
+  saveActiveMode(mode);
   invalidateSessionRequests();
   if (ownerChanged) appSessionCommitBoundaryHook?.();
   active = {

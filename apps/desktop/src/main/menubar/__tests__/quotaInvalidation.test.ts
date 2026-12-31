@@ -1129,6 +1129,23 @@ it.each([{ lowAlert: false }, { lowAlert: true }])('a closed hover card reads fo
   panel.stop();
 });
 
+it('puts the panel back to the saved options when a change cannot be saved', async () => {
+  mocks.settings = { lowAlert: false };
+  overview = new QuotaOverviewService();
+  mocks.collect.mockImplementation(async () => emptyMenubarInputs(Date.now(), 'Fixture'));
+  const publish = vi.fn();
+  const panel = new QuotaPanelController({ publish, open() {} }, { openNewTask() {}, overview });
+  panel.start();
+  await vi.advanceTimersByTimeAsync(0);
+  const saved = panel.view;
+  expect(saved).not.toBeNull();
+  vi.spyOn(overview, 'updateSettings').mockImplementation(() => { throw new Error('menubar settings file is unreadable'); });
+  publish.mockClear();
+  expect(() => panel.handle({ type: 'settings', patch: { currency: 'USD' } })).not.toThrow();
+  expect(publish).toHaveBeenCalledExactlyOnceWith(saved);
+  panel.stop();
+});
+
 it('refreshes a hover card at most once a minute however often the pointer reopens it', async () => {
   mocks.settings = { lowAlert: false };
   overview = new QuotaOverviewService();

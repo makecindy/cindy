@@ -68,6 +68,7 @@ import {
 import { createWorkspacePrefsMirror } from './workspacePrefsMirror.js';
 import { lookupWorkspaces, retiredAliasPairs } from './projectWorkspaces.js';
 import {
+  isImDefaultSettingsUnreadable,
   readImDefaultSettingsState,
   resetImDefaultSettingsChannel,
   resetImDefaultSettingsGlobal,
@@ -1424,6 +1425,7 @@ export function startHookControlAccount(): void {
     const cleared = clearLegacyGlobalDefaultsOnce({
       isCustomized: () =>
         readImDefaultSettingsState().isCustomized || readImDefaultSettingsState('slack').isCustomized,
+      isUnreadable: isImDefaultSettingsUnreadable,
       reset: () => {
         resetImDefaultSettingsGlobal();
         resetImDefaultSettingsChannel('slack');

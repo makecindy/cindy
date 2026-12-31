@@ -30940,15 +30940,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await maker.setAgentMemory(agentKind, readMemorySettingsState().value[settingKey]).catch(() => {});
       throw error;
     }
-    let settingsState = readMemorySettingsState();
+    let settingsState: ReturnType<typeof readMemorySettingsState>;
     try {
       settingsState = writeMemorySetting(settingKey, enabled);
     } catch (err) {
-      log.warn('memory:set persistence failed (in-session change still applied)', {
+      log.warn('memory:set persistence failed; restoring the previous setting', {
         agentKind,
         enabled,
         error: err instanceof Error ? err.message : String(err),
       });
+      await maker.setAgentMemory(agentKind, readMemorySettingsState().value[settingKey]).catch(() => {});
+      throw err;
     }
     return {
       ...result,
