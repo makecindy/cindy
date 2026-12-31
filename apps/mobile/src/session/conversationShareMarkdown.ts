@@ -413,6 +413,36 @@ function findLineIndexAtOffset(lineOffsets: readonly number[], offset: number): 
   return lo;
 }
 
+function findInlineBlockEnd(
+  source: string,
+  start: number,
+  blockContext?: InlineCodeBlockContext,
+): number {
+  const firstNewline = source.indexOf("\n", start);
+  if (firstNewline < 0) return source.length;
+  const { startBqDepth, startMaxIndent } = computeInlineCodeStartContext(source, start);
+  let relLine = blockContext
+    ? findLineIndexAtOffset(blockContext.lineOffsets, blockContext.baseOffset + start)
+    : -1;
+  let lineStart = firstNewline + 1;
+  while (lineStart <= source.length) {
+    if (blockContext) {
+      relLine += 1;
+      if (blockContext.blockStartLines.has(blockContext.chunkStartLine + relLine)) {
+        return lineStart - 1;
+      }
+    }
+    const nextNewline = source.indexOf("\n", lineStart);
+    const lineEnd = nextNewline < 0 ? source.length : nextNewline;
+    if (isInlineCodeBoundaryLine(source.slice(lineStart, lineEnd), startBqDepth, startMaxIndent)) {
+      return lineStart - 1;
+    }
+    if (nextNewline < 0) break;
+    lineStart = nextNewline + 1;
+  }
+  return source.length;
+}
+
 function findInlineCodeSpanEnd(
   source: string,
   tickStart: number,
@@ -438,28 +468,9 @@ function findInlineCodeSpanEnd(
   if (sameLineHit >= 0) return sameLineHit;
   if (firstNewline < 0) return -1;
 
-  const { startBqDepth, startMaxIndent } = computeInlineCodeStartContext(source, tickStart);
-  let relLine = blockContext
-    ? findLineIndexAtOffset(blockContext.lineOffsets, blockContext.baseOffset + tickStart)
-    : -1;
-  let lineStart = firstNewline + 1;
-  while (lineStart <= source.length) {
-    if (blockContext) {
-      relLine += 1;
-      if (blockContext.blockStartLines.has(blockContext.chunkStartLine + relLine)) {
-        return -1;
-      }
-    }
-    const nextNewline = source.indexOf("\n", lineStart);
-    const lineEnd = nextNewline < 0 ? source.length : nextNewline;
-    const line = source.slice(lineStart, lineEnd);
-    if (isInlineCodeBoundaryLine(line, startBqDepth, startMaxIndent)) return -1;
-    const hit = findClosingTicksInRange(source, lineStart, lineEnd, closingTicks, tickCount);
-    if (hit >= 0) return hit;
-    if (nextNewline < 0) break;
-    lineStart = nextNewline + 1;
-  }
-  return -1;
+  const blockEnd = findInlineBlockEnd(source, tickStart, blockContext);
+  if (blockEnd <= firstLineEnd) return -1;
+  return findClosingTicksInRange(source, firstNewline + 1, blockEnd, closingTicks, tickCount);
 }
 
 function isAsciiLetter(code: number): boolean {
@@ -487,7 +498,19 @@ function isInlineHtmlSpace(ch: string): boolean {
   return ch === " " || ch === "\t" || ch === "\n";
 }
 
-function findInlineAngleConstructEnd(source: string, start: number): number {
+function findInlineAngleConstructEnd(
+  source: string,
+  start: number,
+  blockContext?: InlineCodeBlockContext,
+): number {
+  const end = findRawInlineAngleConstructEnd(source, start);
+  if (end < 0) return -1;
+  const firstNewline = source.indexOf("\n", start);
+  if (firstNewline < 0 || end < firstNewline) return end;
+  return end < findInlineBlockEnd(source, start, blockContext) ? end : -1;
+}
+
+function findRawInlineAngleConstructEnd(source: string, start: number): number {
   if (source[start] !== "<" || start + 2 >= source.length) return -1;
   const next = source[start + 1];
 
@@ -637,7 +660,7 @@ function findMatchingBracket(
       continue;
     }
     if (ch === "<") {
-      const angleEnd = findInlineAngleConstructEnd(source, i);
+      const angleEnd = findInlineAngleConstructEnd(source, i, blockContext);
       if (angleEnd >= 0) {
         i = angleEnd;
         continue;
@@ -772,11 +795,17 @@ function sanitizeImagesInText(
   blockContext?: InlineCodeBlockContext,
 ): string {
   let output = "";
+  let angleUntil = 0;
   let index = 0;
   while (index < text.length) {
     if (text[index] === "\\" && index + 1 < text.length) {
       output += text.slice(index, index + 2);
       index += 2;
+      continue;
+    }
+    if (text[index] === "`" && index < angleUntil) {
+      output += "`";
+      index += 1;
       continue;
     }
     if (text[index] === "`") {
@@ -919,12 +948,8 @@ function sanitizeImagesInText(
     }
 
     if (text[index] === "<") {
-      const angleEnd = findInlineAngleConstructEnd(text, index);
-      if (angleEnd >= 0) {
-        output += text.slice(index, angleEnd + 1);
-        index = angleEnd + 1;
-        continue;
-      }
+      const angleEnd = findInlineAngleConstructEnd(text, index, blockContext);
+      if (angleEnd >= angleUntil) angleUntil = angleEnd + 1;
     }
 
     output += text[index];
@@ -1049,7 +1074,7 @@ function rewriteReferencesInSegment(
       continue;
     }
     if (segment[index] === "<") {
-      const angleEnd = findInlineAngleConstructEnd(segment, index);
+      const angleEnd = findInlineAngleConstructEnd(segment, index, blockContext);
       if (angleEnd >= 0) {
         output += segment.slice(index, angleEnd + 1);
         index = angleEnd + 1;

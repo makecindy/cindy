@@ -2420,4 +2420,39 @@ describe("formatConversationShareMarkdown", () => {
       { text: "Plain", href: "https://example.com/plain.pdf" },
     ]);
   });
+
+  it("bounds inline angle-bracket constructs to the current inline block and never skips filtering images inside them", () => {
+    const img = "![p](https://e.com/a.png?X-Amz-Signature=demo-sig)";
+    const crossBlockCases: Array<[string, string]> = [
+      ["comment across blank line", `x <!--\n\n${img}\n\n-->`],
+      ["attr across blank line", `<a b="\n\n${img}\n\n">`],
+      ["pi across blank line", `x <?\n\n${img}\n\n?>`],
+      ["cdata across blank line", `x <![CDATA[\n\n${img}\n\n]]>`],
+      ["declaration across blank line", `x <!A b\n\n${img}\n\n>`],
+      ["comment across list items", `- x <!--\n- ${img}\n- -->`],
+      ["comment across heading", `x <!--\n# ${img}\n-->`],
+      ["comment across blockquote", `x <!--\n> ${img}\n\n-->`],
+      ["attr across list items", `- <a b="\n- ${img}\n- ">`],
+    ];
+
+    for (const [label, body] of crossBlockCases) {
+      const markdown = formatConversationShareMarkdown(
+        [{ clientId: `angle-cross-${label}`, kind: "assistant", body }],
+        { title: "AngleCross", userLabel: "You", assistantLabel: "Cindy" },
+      );
+      expect(markdown, label).toContain("[p]");
+      expect(markdown, label).not.toContain("X-Amz-Signature");
+    }
+
+    const sameParagraphControls = [
+      '<span class="tag" title="ok">plain text</span>',
+      '`![keep-in-code](cindy-media://blobs/keep-angle.png)`',
+    ].join("\n\n");
+    const ctrlMd = formatConversationShareMarkdown(
+      [{ clientId: "angle-ctrl", kind: "assistant", body: sameParagraphControls }],
+      { title: "AngleCtrl", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(ctrlMd).toContain('<span class="tag" title="ok">plain text</span>');
+    expect(ctrlMd).toContain("`![keep-in-code](cindy-media://blobs/keep-angle.png)`");
+  });
 });
