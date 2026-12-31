@@ -94,8 +94,9 @@ describe('drafts before an automatic restart', () => {
   async function reopen(key: string) {
     vi.stubGlobal('localStorage', memoryStorage());
     openDisk();
-    const { store } = await openWindow();
+    const { store, collectUnsentWork } = await openWindow();
     await vi.waitFor(() => expect(store.getDraft(key)).toBeDefined());
+    expect(await collectUnsentWork()).toEqual([]);
     return store.getDraft(key);
   }
 
