@@ -956,44 +956,80 @@ test('5. invalidated selected extra account (paused, signed out, or removed) is 
 });
 
 test('6. mixed OpenAI pool with an API key member never secretly falls back to the primary ChatGPT subscription account', unix, async t => {
-  const f = await createJointFixture(t);
-  await f.registerGroup('openai');
-  await createCustomProvider({
-    id: 'work-key',
-    name: 'Work API Key',
-    auth: { method: 'apiKey' },
-    runtimes: { codex: { baseUrl: 'https://api.openai.com/v1', models: [{ id: CODEX_MODEL, name: CODEX_MODEL }] } },
-  } as never);
-  f.config.mutationSecrets.writeKey('work-key', 'codex', 'fake-test-key-mixed-pool');
-  await f.config.list();
-  await saveApiKeyPoolMembers('openai', [{ connectionId: 'work-key' }], () => {});
+  await t.test('all subscription accounts paused with API key member fails explicitly with REMOTE_AGENT_GROUP_UNAVAILABLE and restored primary still refuses mixed pool', async st => {
+    const f = await createJointFixture(st);
+    await f.registerGroup('openai');
+    await createCustomProvider({
+      id: 'work-key',
+      name: 'Work API Key',
+      auth: { method: 'apiKey' },
+      runtimes: { codex: { baseUrl: 'https://api.openai.com/v1', models: [{ id: CODEX_MODEL, name: CODEX_MODEL }] } },
+    } as never);
+    f.config.mutationSecrets.writeKey('work-key', 'codex', 'fake-test-key-mixed-pool');
+    await f.config.list();
+    await saveApiKeyPoolMembers('openai', [{ connectionId: 'work-key' }], () => {});
 
-  await updatePool('openai', pool => ({
-    ...pool,
-    accounts: pool.accounts.map(account => ({ ...account, paused: true })),
-  }));
-  await f.createSessionRow('grp-mixed-apikey-only', 'codex', 'openai', CODEX_MODEL);
-  assert.equal(isMixedOpenAiPoolRoute('grp-mixed-apikey-only', 'openai', null), true);
+    await updatePool('openai', pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => ({ ...account, paused: true })),
+    }));
+    await f.createSessionRow('grp-mixed-apikey-only', 'codex', 'openai', CODEX_MODEL);
+    assert.equal(isMixedOpenAiPoolRoute('grp-mixed-apikey-only', 'openai', null), true);
 
-  const apiKeyAttempt = await f.sendGroupTurn('grp-mixed-apikey-only', 'codex', 'openai', CODEX_MODEL, 'api key member');
-  assert.equal(apiKeyAttempt.terminal?.type ?? 'rejected', apiKeyAttempt.terminal ? 'error' : 'rejected');
-  const apiKeyDetail = JSON.stringify(apiKeyAttempt);
-  assert.match(apiKeyDetail, /API key members|UNSUPPORTED_CAPABILITY/i);
-  assert.equal(apiKeyPoolMember(readAccountBinding('task:grp-mixed-apikey-only', 'openai')?.accountId ?? '')?.connectionId, 'work-key',
-    'group mixed-pool allocator must select work-key API key member rather than falling back to a subscription account');
-  assert.deepEqual(f.codexLaunchedAccounts(), [], 'API key member in mixed pool must never launch primary ChatGPT account');
+    const apiKeyAttempt = await f.sendGroupTurn('grp-mixed-apikey-only', 'codex', 'openai', CODEX_MODEL, 'api key member');
+    assert.equal(apiKeyAttempt.terminal?.type, 'error');
+    assert.match(JSON.stringify(apiKeyAttempt.terminal), /REMOTE_AGENT_GROUP_UNAVAILABLE/i);
+    assert.equal(readAccountBinding('task:grp-mixed-apikey-only', 'openai'), undefined,
+      'paused subscription accounts must not bind the task to primary or any subscription account');
+    assert.deepEqual(f.codexLaunchedAccounts(), [], 'paused subscription pool with API key member must never launch any Codex account');
+    const pausedProjection = f.queue.projection('grp-mixed-apikey-only');
+    assert.equal(pausedProjection.turnInProgress, false);
+    assert.equal(pausedProjection.queueSnapshot?.dispatchClientId ?? null, null);
+    assert.match(String(pausedProjection.error ?? ''), /REMOTE_AGENT_GROUP_UNAVAILABLE/i,
+      `failed paused-pool turn must surface REMOTE_AGENT_GROUP_UNAVAILABLE on projection rather than staying stuck without a result: ${JSON.stringify(pausedProjection)}`);
 
-  await updatePool('openai', pool => ({
-    ...pool,
-    accounts: pool.accounts.map(account => ({ ...account, paused: false })),
-  }));
-  await f.createSessionRow('grp-mixed-with-healthy-primary', 'codex', 'openai', CODEX_MODEL);
-  assert.equal(isMixedOpenAiPoolRoute('grp-mixed-with-healthy-primary', 'openai', null), true);
+    await updatePool('openai', pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => ({ ...account, paused: false })),
+    }));
+    await f.createSessionRow('grp-mixed-with-healthy-primary', 'codex', 'openai', CODEX_MODEL);
+    assert.equal(isMixedOpenAiPoolRoute('grp-mixed-with-healthy-primary', 'openai', null), true);
 
-  const mixedAttempt = await f.sendGroupTurn('grp-mixed-with-healthy-primary', 'codex', 'openai', CODEX_MODEL, 'mixed pool');
-  assert.equal(mixedAttempt.terminal?.type ?? 'rejected', mixedAttempt.terminal ? 'error' : 'rejected');
-  assert.match(JSON.stringify(mixedAttempt), /API key members|UNSUPPORTED_CAPABILITY/i);
-  assert.deepEqual(f.codexLaunchedAccounts(), [], 'mixed pool must never secretly launch primary ChatGPT account');
+    const mixedAttempt = await f.sendGroupTurn('grp-mixed-with-healthy-primary', 'codex', 'openai', CODEX_MODEL, 'mixed pool');
+    assert.equal(mixedAttempt.terminal?.type ?? 'rejected', mixedAttempt.terminal ? 'error' : 'rejected');
+    assert.match(JSON.stringify(mixedAttempt), /API key members|UNSUPPORTED_CAPABILITY/i);
+    assert.deepEqual(f.codexLaunchedAccounts(), [], 'mixed pool must never secretly launch primary ChatGPT account');
+  });
+
+  await t.test('unpaused subscription accounts unavailable (quota exhausted) still keep model listed, pick work-key, and fail with UNSUPPORTED_CAPABILITY', async st => {
+    const fLimited = await createJointFixture(st, {
+      codex: {
+        default: { usedPercent: 100 },
+        [SECOND]: { usedPercent: 100 },
+        [THIRD]: { usedPercent: 100 },
+      },
+    });
+    await fLimited.registerGroup('openai');
+    await createCustomProvider({
+      id: 'work-key',
+      name: 'Work API Key',
+      auth: { method: 'apiKey' },
+      runtimes: { codex: { baseUrl: 'https://api.openai.com/v1', models: [{ id: CODEX_MODEL, name: CODEX_MODEL }] } },
+    } as never);
+    fLimited.config.mutationSecrets.writeKey('work-key', 'codex', 'fake-test-key-mixed-pool-limited');
+    await fLimited.config.list();
+    await saveApiKeyPoolMembers('openai', [{ connectionId: 'work-key' }], () => {});
+
+    await fLimited.createSessionRow('grp-mixed-apikey-limited', 'codex', 'openai', CODEX_MODEL);
+    assert.equal(isMixedOpenAiPoolRoute('grp-mixed-apikey-limited', 'openai', null), true);
+
+    const limitedAttempt = await fLimited.sendGroupTurn('grp-mixed-apikey-limited', 'codex', 'openai', CODEX_MODEL, 'api key member when subscriptions exhausted');
+    assert.equal(limitedAttempt.terminal?.type ?? 'rejected', limitedAttempt.terminal ? 'error' : 'rejected');
+    assert.match(JSON.stringify(limitedAttempt), /API key members|UNSUPPORTED_CAPABILITY/i);
+    assert.equal(apiKeyPoolMember(readAccountBinding('task:grp-mixed-apikey-limited', 'openai')?.accountId ?? '')?.connectionId, 'work-key',
+      'group mixed-pool allocator must select work-key API key member rather than falling back to a subscription account');
+    assert.deepEqual(fLimited.codexLaunchedAccounts(), [], 'API key member in mixed pool must never launch primary ChatGPT account');
+  });
 });
 
 test('7. unbound primary account (#26730) is never picked or launched as fallback and group skips it for a bound extra account', unix, async t => {
