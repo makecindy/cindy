@@ -27,37 +27,47 @@ let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
 let pendingVisibleContext,pendingTeardown;
 let closingRetained=false,teardownId,finalSaveId,pausedSave,inFlightSave;
-let teardownReply,pausedSaveTimer,pendingFinalSave;
+let teardownReply,pausedSaveDeadline,pausedSaveTimer,pendingFinalSave,finalSavePending=false;
 let messageGrantUntil=-1;
 const viewStateSave=message=>['cindy/view-state/set','ui/set-view-state'].includes(message?.method)&&'id' in message;
 const rejectUnavailable=id=>frame.contentWindow.postMessage({jsonrpc:'2.0',id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
-const forwardMessage=message=>{
- let record;
- if(!closingRetained&&viewStateSave(message)&&(Number.isSafeInteger(message.id)||typeof message.id==='string')){
-  record=inFlightSave={id:message.id,settled:false};
+const releaseInFlightSave=()=>{
+ const record=inFlightSave;
+ if(!record?.settled)return;
+ inFlightSave=undefined;
+ if(record.deferred&&!pausedSave&&finalSaveId===undefined){
+  pausedSave={message:record.message,generation};
+  pausedSaveTimer=setTimeout(()=>sendFinalSave(record.message),Math.max(0,pausedSaveDeadline-performance.now()));
  }
- const request=invoke({op:'message',message});
- if(record){
-  void request.then(()=>true,()=>true).then(()=>{
-   record.settled=true;
-   if(inFlightSave===record&&closingRetained&&!stopped){
-    rejectUnavailable(record.id);
-    inFlightSave=undefined;
-    advanceClosing();
-   }
-  });
- }
- return request;
+ if(record.message.id!==pausedSave?.message.id||record.deferred)rejectUnavailable(record.message.id);
+};
+const forwardMessage=(message,retainedTeardownId)=>{
+ const save=viewStateSave(message)&&(Number.isSafeInteger(message.id)||typeof message.id==='string');
+ const request=invoke({op:'message',message,retainedTeardownId:save?(retainedTeardownId??null):undefined});
+ if(closingRetained||!save)return request;
+ const record=inFlightSave={message,settled:false,deferred:false};
+ return request.then(receipt=>{
+  record.settled=true;
+  record.deferred=receipt?.retainedSaveDeferred===true;
+  if(inFlightSave===record&&closingRetained&&!stopped&&teardownId!==undefined){
+   releaseInFlightSave();
+   advanceClosing();
+  }
+  return receipt;
+ });
 };
 const advanceClosing=()=>{
  if(stopped||!closingRetained||inFlightSave&&!inFlightSave.settled)return;
  if(pendingFinalSave){
   const message=pendingFinalSave;
   pendingFinalSave=undefined;
-  void forwardMessage(message).then(receipt=>finalSaveReply(receipt?.reply),fail);
+  void forwardMessage(message,teardownId).then(receipt=>finalSaveReply(receipt?.reply),fail);
   return;
  }
- if(teardownReply)finishTeardown(teardownReply);
+ if(teardownReply){
+  if(pausedSave&&finalSaveId===undefined)sendFinalSave(pausedSave.message);
+  else if(!finalSavePending)finishTeardown(teardownReply);
+ }
 };
 const toolActivity=active=>{
  if(initialToolActive===active)return;
@@ -85,7 +95,7 @@ const stop=()=>{
 };
 const relay=reply=>{
  let delivered=false;
- if(inFlightSave&&reply.method===undefined&&reply.id===inFlightSave.id&&('result' in reply||'error' in reply)){
+ if(inFlightSave&&reply.method===undefined&&reply.id===inFlightSave.message.id&&('result' in reply||'error' in reply)){
   inFlightSave=undefined;
   delivered=true;
  }
@@ -99,6 +109,7 @@ const finishTeardown=reply=>{
 };
 const finalSaveReply=reply=>{
  if(stopped||finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId||!('result' in reply||'error' in reply))return;
+ finalSavePending=false;
  if(!pausedSave){
   relay(reply);
   if(teardownReply)finishTeardown(teardownReply);
@@ -110,11 +121,12 @@ const finalSaveReply=reply=>{
 const sendFinalSave=message=>{
  clearTimeout(pausedSaveTimer);
  finalSaveId=message.id;
+ finalSavePending=true;
  if(inFlightSave&&!inFlightSave.settled){
   pendingFinalSave=message;
   return;
  }
- void forwardMessage(message).then(receipt=>finalSaveReply(receipt?.reply),fail);
+ void forwardMessage(message,teardownId).then(receipt=>finalSaveReply(receipt?.reply),fail);
 };
 const releaseSaves=()=>{
  if(stopped||windowPaused&&(!closingRetained||teardownId===undefined))return;
@@ -125,10 +137,7 @@ const releaseSaves=()=>{
    rejectUnavailable(save.message.id);
    pausedSaveTimer=setTimeout(()=>sendFinalSave(save.message),900);
   }
-  if(inFlightSave&&inFlightSave.settled){
-   if(inFlightSave.id!==save?.message.id)rejectUnavailable(inFlightSave.id);
-   inFlightSave=undefined;
-  }
+  releaseInFlightSave();
   return;
  }
  if(!save)return;
@@ -139,7 +148,10 @@ const deliverPendingTeardown=()=>{
  const reply=pendingTeardown;
  pendingTeardown=undefined;
  if(!reply)return;
- if(closingRetained)teardownId=reply.id;
+ if(closingRetained){
+  teardownId=reply.id;
+  pausedSaveDeadline=performance.now()+900;
+ }
  relay(reply);
  releaseSaves();
 };
@@ -230,7 +242,7 @@ window.addEventListener('message',event=>{
    if(pausedSave){
     teardownReply=message;
     if(finalSaveId===undefined)sendFinalSave(pausedSave.message);
-   }else if(inFlightSave&&!inFlightSave.settled){
+   }else if(finalSavePending||inFlightSave&&!inFlightSave.settled){
     teardownReply=message;
    }else return finishTeardown(message);
   }
@@ -292,7 +304,7 @@ const sendAfterHandshake=message=>{
    if(firstToolStartUntil!==undefined)toolActivity(true);
   }
   const receipt=await forwardMessage(message);
-  if(receipt?.reply&&!stopped&&generation===current)relay(receipt.reply);
+  if(receipt?.reply&&!stopped&&!closingRetained&&generation===current)relay(receipt.reply);
  };
  // Await handshake receipts, not long-running tool calls, before the next document.
  const delivery=handshakeDelivery?handshakeDelivery.then(send):send();

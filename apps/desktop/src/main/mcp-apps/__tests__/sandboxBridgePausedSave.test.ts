@@ -6,6 +6,9 @@ import ts from 'typescript';
 import { McpUiResourceTeardownResultSchema } from '@modelcontextprotocol/ext-apps';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createViewState } from '@cindy/ext-apps';
+import type { AppConnection, AppServerConfig } from '../connection.js';
+import { McpAppsHost, appServerRevision } from '../host.js';
+import { handleMcpAppFrameOperation } from '../operations.js';
 import { mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
 
 const resourceOrigin = 'cindy-mcp-app://view-view';
@@ -86,13 +89,13 @@ function wrapper(viewId = 'view-view') {
   return f;
 }
 
-function page(f: ReturnType<typeof wrapper>) {
+function page(f: ReturnType<typeof wrapper>, restored: unknown = { version: 1, note: 'retention-before-hide' }) {
   let next = 100;
   const waiting = new Map<unknown, { resolve(value: unknown): void; reject(error: unknown): void }>();
   const app = {
     onteardown: undefined as undefined | ((...args: unknown[]) => Promise<unknown>),
     getHostCapabilities: () => ({ experimental: { 'cindy/view-state': { maxBytes: 65536 } } }),
-    getHostContext: () => ({ 'cindy/view-state': { version: 1, note: 'retention-before-hide' } }),
+    getHostContext: () => ({ 'cindy/view-state': restored }),
     request: ({ method, params }: { method: string; params: unknown }) => new Promise((resolve, reject) => {
       const id = next++;
       waiting.set(id, { resolve, reject });
@@ -663,4 +666,140 @@ it.each(sdks)('keeps two cards isolated when switching cards during retained sav
   expect(second.forwarded()).toEqual([saveB]);
   expect(JSON.stringify(first.forwarded())).not.toContain('b-latest');
   expect(JSON.stringify(second.forwarded())).not.toContain('a-latest');
+});
+
+it.each(sdks.flatMap(([sdk, load]) =>
+  (['late', 'no further edits', 'early eviction', 'unresponsive page', 'accepted', 'storage failure'] as const).map(timing => ({ sdk, load, timing })),
+))('restores the final edit from $sdk on $timing', async ({ load, timing }) => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const initial = { version: 1, note: 'initial' };
+  const latest = { version: 1, note: 'latest' };
+  const older = { version: 1, note: 'older' };
+  const caller = 'renderer:1';
+  const task = 'task';
+  const owner = {};
+  let visible = true;
+  let stored = initial;
+  const peerDraft = { version: 1, note: 'peer draft' };
+  const savePeer = vi.fn();
+  const save = vi.fn(async ({ json }: { json: string | null }) => { stored = JSON.parse(json!); });
+  if (timing === 'storage failure') save.mockRejectedValueOnce(new Error('fixture write failed'));
+  const tool = { name: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
+  const config: AppServerConfig = {
+    id: 'fixture', url: 'https://example.invalid', transport: 'http',
+    plugin: {
+      instance: 'fixture', revision: 'one', packageSha256: 'hash', directory: '/fixture', title: 'Fixture',
+      trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [],
+      assertCurrent() {}, createTransport() { throw new Error('unused'); },
+    },
+  };
+  const connection = {
+    config, getClient: async () => ({ getServerCapabilities: () => ({}) }), tools: vi.fn(async () => [tool]),
+    resource: async () => ({ result: { contents: [{ uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '' }] } }),
+    listen: () => () => {}, close: async () => {},
+  } as unknown as AppConnection;
+  const host = new McpAppsHost({
+    owner: () => owner, config: () => config, connection: () => connection,
+    readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config),
+      resourceUri: 'ui://form', tool, arguments: {}, result: { content: [] } }),
+    writeCard: async () => {}, authorizeTool: vi.fn(), sendMessage: vi.fn(),
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+    viewState: (_owner, _session, clientId) => clientId === 'card'
+      ? { read: async () => stored, save }
+      : { read: async () => peerDraft, save: savePeer },
+  });
+  const frame = (id: string, input: unknown) => handleMcpAppFrameOperation(host, caller, task, id, input, async () => {});
+  const initialize = async (id: string) => {
+    await frame(id, { op: 'message', message: { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'fixture', version: '1' }, appCapabilities: {} } } });
+    await vi.advanceTimersByTimeAsync(0);
+    const events = await host.poll(caller, task, id, 0);
+    await frame(id, { op: 'message', message: { jsonrpc: '2.0', method: 'ui/notifications/initialized' } });
+    await vi.advanceTimersByTimeAsync(0);
+    const response = events.find(({ message }) => message && 'id' in message && message.id === 1)?.message;
+    if (!response || !('result' in response)) throw new Error('Missing initialize result');
+    return response.result.hostContext as Record<string, unknown>;
+  };
+  try {
+    const { viewId } = await host.open(caller, task, 'card', {});
+    const context = await initialize(viewId);
+    if (timing === 'late') {
+      const peer = await host.open(caller, task, 'peer', {});
+      expect((await initialize(peer.viewId))['cindy/view-state']).toEqual(peerDraft);
+    }
+    const f = wrapper();
+    const app = page(f, context['cindy/view-state']);
+    const state = load()(app, initial);
+    if (timing === 'unresponsive page') app.onteardown = () => new Promise(() => {});
+    const deliver = async (request: { index: number }) => {
+      const input = JSON.parse(f.fetch.mock.calls[request.index][1].body);
+      const receipt = await frame(viewId, input);
+      await f.respond(request.index, receipt);
+    };
+    const suspend = async (paused: boolean) => {
+      visible = !paused;
+      await host.setSuspended(caller, task, viewId, paused, true);
+      f.pause(paused);
+    };
+    state.set(older);
+    await vi.advanceTimersByTimeAsync(40);
+    await suspend(true);
+    await vi.advanceTimersByTimeAsync(26_360);
+    expect(f.forwarded()).toEqual([]);
+    const beforeClose = timing === 'accepted' || timing === 'storage failure';
+    const expected = ['no further edits', 'early eviction', 'unresponsive page'].includes(timing) ? older : latest;
+    let delayedIndex: number | undefined;
+    let oldReceipt: unknown;
+    if (timing !== 'early eviction') {
+      await suspend(false);
+      await vi.advanceTimersByTimeAsync(0);
+      const delayed = f.requests().find(request => request.message?.id === 100)!;
+      expect(delayed.message.params.state).toEqual(older);
+      delayedIndex = delayed.index;
+      if (beforeClose) {
+        oldReceipt = await frame(viewId, JSON.parse(f.fetch.mock.calls[delayed.index][1].body));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      if (expected === latest) state.set(latest);
+      await vi.advanceTimersByTimeAsync(40);
+      await suspend(true);
+    }
+    f.closeRetained();
+    const closing = host.teardown(caller, task, viewId, false, true);
+    await vi.advanceTimersByTimeAsync(0);
+    const teardown = await host.poll(caller, task, viewId, 0);
+    expect(teardown).toEqual([expect.objectContaining({ message: expect.objectContaining({ method: 'ui/resource-teardown' }) })]);
+    await f.poll(teardown);
+    await vi.advanceTimersByTimeAsync(160);
+    if (delayedIndex !== undefined) {
+      if (beforeClose) await f.respond(delayedIndex, oldReceipt);
+      else await deliver({ index: delayedIndex });
+    }
+    if (timing === 'unresponsive page') {
+      expect(f.requests().some(request => request.retainedTeardownId != null)).toBe(false);
+      await vi.advanceTimersByTimeAsync(740);
+    }
+    const final = f.requests().find(request => request.retainedTeardownId != null)!;
+    expect(final.message.params.state).toEqual(expected);
+    await deliver(final);
+    expect(stored).toEqual(expected);
+    const writes = beforeClose ? [older, expected] : [expected];
+    expect(save.mock.calls.map(([snapshot]) => snapshot.json)).toEqual(writes.map(value => JSON.stringify(value)));
+    expect(savePeer).not.toHaveBeenCalled();
+    const saved = await host.poll(caller, task, viewId, teardown[0].seq);
+    await f.poll(saved);
+    if (timing === 'unresponsive page') await vi.advanceTimersByTimeAsync(100);
+    else await deliver(f.requests().find(request => request.message?.method === undefined && request.message?.id !== undefined)!);
+    await closing;
+    const reopened = await host.open(caller, task, 'card', {});
+    const restored = await initialize(reopened.viewId);
+    expect(load()(page(wrapper(), restored['cindy/view-state']), initial).get()).toEqual(expected);
+  } finally {
+    const resetting = host.reset();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await resetting;
+  }
 });
