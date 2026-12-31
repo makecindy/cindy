@@ -350,7 +350,7 @@ If your buddy hands work to another session, click the title after **Handed to**
 
 In a buddy’s main chat on desktop, you’ll see **N waiting for you** above the message box when one of its topics or tasks needs an answer or permission. If a task fails, the same place shows **N failed**. Open it to pick an answer, add a condition, or choose **Allow once** or **Don't allow**. When you need to see images or read something long, choose **View images to choose** or **Open topic** to handle it there.
 
-If it says your choice isn’t confirmed as delivered yet, Cindy can’t tell whether it arrived. Let Cindy check again, or look at the result in the topic, before you submit it a second time.
+If the computer running the task is offline, you can still open the original topic and see content that has already loaded. Reconnect that computer to Cindy before checking the result. If delivery is still unconfirmed, wait for Cindy to check or look for the latest status in the topic. Submit again only if the original request is still waiting for your decision.
 
 ## Change a buddy’s main computer
 

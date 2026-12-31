@@ -11,6 +11,7 @@ import { clearPeerMedia, recordPeerMedia, canStagePeerMedia } from '@/device-lin
 
 const io = vi.hoisted(() => ({
   os: 'android',
+  saveFileAs: vi.fn(),
   freeBytes: 4 * 1024 ** 3,
   size: 5,
   sizes: new Map<string, number>(),
@@ -27,6 +28,8 @@ const io = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({ Platform: { get OS() { return io.os; } } }));
+
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => ({ saveFileAs: io.saveFileAs }) }));
 
 vi.mock('expo-file-system/legacy', () => ({
   createDownloadResumable: (url: string, uri: string, _options?: unknown, progress?: typeof io.progress) => {
@@ -526,6 +529,18 @@ describe('share temp downloads', () => {
     expect(create).toHaveBeenCalledExactlyOnceWith({ overwrite: false });
     expect(io.download).not.toHaveBeenCalled();
     expect(io.remove).not.toHaveBeenCalled();
+  });
+
+  it.each(['http', 'https'])('stages a %s original without a caller signal at the depth accepted by Android Save As', async scheme => {
+    const { saveMediaUrlToPhone } = await import('@/session/saveFileToPhone');
+    const url = scheme + '://example.invalid/photo.png';
+    io.saveFileAs.mockReset().mockResolvedValue('saved');
+    await expect(saveMediaUrlToPhone(url, 'image/png', 'photo.png')).resolves.toBe('saved');
+    const uri = io.saveFileAs.mock.calls[0]![0];
+    expect(uri).toMatch(/^file:\/\/\/app\/cache\/remote-media-share\/[^/]+\/photo\.png$/);
+    expect(io.resumable).toHaveBeenCalledExactlyOnceWith(url, uri);
+    expect(io.saveFileAs).toHaveBeenCalledExactlyOnceWith(uri, 'photo.png', 'image/png');
+    expect(io.remove).toHaveBeenCalledExactlyOnceWith(uri);
   });
 
   it('keeps the existing download path when no cancellation signal is given', async () => {

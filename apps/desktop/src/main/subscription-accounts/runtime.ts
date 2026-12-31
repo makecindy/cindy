@@ -6,6 +6,12 @@ import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { subscriptionUsageFingerprint } from './usageFingerprint.js';
 import { randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
+import {
+  mergeSubscriptionPoolClaudeModels,
+  mergeSubscriptionPoolCodexModels,
+  type ClaudePoolAccountModelEntry,
+  type CodexPoolAccountModelEntry,
+} from './poolModelsMergeCore.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -162,7 +168,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -2153,8 +2159,7 @@ export function readSubscriptionPoolClaudeModels(
   const state = currentRuntime();
   const historical = options.includeBoundAccounts ? readProviderBoundAccountIds('anthropic', providerId) : new Set<string>();
   const serving = new Set(servingAccounts(found).map(account => account.id));
-  const models = new Map<string, CatalogModel>();
-  let discoveryUnavailable = false;
+  const entries: ClaudePoolAccountModelEntry[] = [];
   if (!found.off || options.includeBoundAccounts) for (const account of found.pool.accounts) {
     if ((!serving.has(account.id) && !historical.has(account.id)) || (account.paused && !historical.has(account.id))
       || disconnectedFor(found.pool, 'anthropic', account.id)) continue;
@@ -2163,15 +2168,15 @@ export function readSubscriptionPoolClaudeModels(
     const auth = subscriptionCatalogSignIn(state.cache.get(keyOf('anthropic', account.id)), options)?.auth;
     const snapshot = state.claudeModels.get(account.id);
     if (!auth?.authenticated) continue;
-    if (!snapshot || !(snapshot.auth === auth || (!!auth.identity && snapshot.auth.identity === auth.identity))
-      || (snapshot.failedAt !== undefined && snapshot.models.length === 0)) {
-      discoveryUnavailable = true;
-      continue;
-    }
-    for (const model of snapshot.models) if (!models.has(model.id)) models.set(model.id, model);
+    entries.push({
+      authenticated: true,
+      snapshotMatchesAuth: Boolean(snapshot && (snapshot.auth === auth || (!!auth.identity && snapshot.auth.identity === auth.identity))),
+      models: snapshot?.models,
+      failed: snapshot?.failedAt !== undefined,
+    });
   }
-  if (models.size === 0 && discoveryUnavailable) return null;
-  const next = [...models.values()];
+  const next = mergeSubscriptionPoolClaudeModels(entries);
+  if (next === null) return null;
   const catalogs = state.claudeCatalogs ??= new Map();
   const cacheKey = `${providerId}:${options.includeBoundAccounts ? 'bound' : options.includeLastConfirmed ? 'display' : 'current'}`;
   const previous = catalogs.get(cacheKey);
@@ -2476,27 +2481,27 @@ export function readSubscriptionPoolCodexModels(
   const found = poolFor(providerId);
   if (!found || found.kind !== 'openai') return null;
   const state = currentRuntime();
-  const models = new Map<string, CatalogModel>();
-  const retainedDisplayModels = new Map<string, CatalogModel>();
   const historical = options.includeBoundAccounts ? readProviderBoundAccountIds('openai', providerId) : new Set<string>();
   const serving = new Set(servingAccounts(found).map(account => account.id));
   const accounts = found.pool.accounts.filter(account => serving.has(account.id) || historical.has(account.id));
+  const entries: CodexPoolAccountModelEntry[] = [];
   if (!found.off || options.includeBoundAccounts) for (const account of accounts) {
     if (disconnectedFor(found.pool, 'openai', account.id)) continue;
     if ((account.paused && !historical.has(account.id)) || readLegacyCodexProviderId(account.id)) continue;
     if ([...state.logins].some(([key, login]) => key.startsWith('openai:') && login.accountId === account.id)) continue;
     const shown = subscriptionCatalogSignIn(state.cache.get(keyOf('openai', account.id)), options);
     const snapshot = state.codexModels.get(account.id);
-    if (!shown?.auth.authenticated || !snapshot || !sameCodexModelAccount(snapshot, shown)) continue;
-    const display = options.includeLastConfirmed && !options.includeBoundAccounts
-      ? snapshot.retainedDisplay : undefined;
-    for (const model of snapshot.models) if (!models.has(model.id)) models.set(model.id, model);
-    for (const model of display?.models ?? []) {
-      if (!retainedDisplayModels.has(model.id)) retainedDisplayModels.set(model.id, model);
-    }
+    if (!shown?.auth.authenticated || !snapshot) continue;
+    entries.push({
+      authenticated: true,
+      snapshotMatchesAuth: sameCodexModelAccount(snapshot, shown),
+      models: snapshot.models,
+      retainedDisplayModels: snapshot.retainedDisplay?.models,
+    });
   }
-  for (const [id, model] of retainedDisplayModels) if (!models.has(id)) models.set(id, model);
-  const next = [...models.values()];
+  const next = mergeSubscriptionPoolCodexModels(entries, {
+    includeRetainedDisplay: options.includeLastConfirmed && !options.includeBoundAccounts,
+  });
   const catalogs = state.codexCatalogs ??= new Map();
   const cacheKey = `${providerId}:${options.includeBoundAccounts ? 'bound' : options.includeLastConfirmed ? 'display' : 'current'}`;
   const previous = catalogs.get(cacheKey);
@@ -2672,6 +2677,18 @@ export async function readSubscriptionSessionUsage(provider: SubscriptionProvide
   return info.usage ?? null;
 }
 
+async function reserveSnapshot(
+  state: OwnerRuntime, provider: SubscriptionProvider, id: string, reservePercent: number,
+  fresh = false, verifyLogin = fresh, quota: CodexSelectionQuota = 'read',
+): Promise<AccountSnapshot> {
+  const info = await snapshot(state, provider, id, verifyLogin, fresh, quota, undefined, false, false, false, reservePercent);
+  if (provider !== 'anthropic' || reservePercent <= 0 || fresh || !info.auth.authenticated || info.unavailable
+    || providerGroupUsageSnapshot(info.usage?.claudeUsage, Date.now())) return info;
+  const throttle = state.claudeUsageThrottle.get(keyOf(provider, id));
+  if (throttle && claudeUsageEffectiveFailedRetryAt(throttle) > Date.now()) return info;
+  return snapshot(state, provider, id, false, true);
+}
+
 export async function readSubscriptionTaskUsage(
   provider: SubscriptionProvider,
   keys: { sessionId?: string | null; nativeSessionId?: string | null; providerId?: string | null },
@@ -2698,10 +2715,12 @@ export async function readSubscriptionTaskUsage(
         && readAccountBinding(bindingKey, provider)?.accountId === binding.accountId;
     };
     if (!current()) return null;
-    const info = await snapshot(state, provider, binding.accountId, fresh, fresh, 'read', undefined, false, false, false, options.nearReservePercent ?? 0);
+    const info = await reserveSnapshot(state, provider, binding.accountId, options.nearReservePercent ?? 0, fresh);
     assertOwner(state);
+    const heldWithoutUsage = options.boundOnly === true && provider === 'anthropic';
+    if (heldWithoutUsage && current() && info.unavailable) return {};
     if (!current() || !info.auth.authenticated) return null;
-    return info.usage ?? null;
+    return info.usage ?? (heldWithoutUsage ? {} : null);
   }
   if (options.boundOnly) return undefined;
   const routeId = keys.providerId || provider;
@@ -2729,8 +2748,15 @@ export async function readSubscriptionTaskUsage(
 }
 
 export async function readBoundSubscriptionBelowReserve(
-  providerId: string, sessionId: string, model: string, reservePercent: number, nativeSessionId?: string | null,
+  ...args: Parameters<typeof readBoundSubscriptionReserveHold>
 ): Promise<boolean | undefined> {
+  const hold = await readBoundSubscriptionReserveHold(...args);
+  return hold === undefined ? undefined : hold !== false;
+}
+
+export async function readBoundSubscriptionReserveHold(
+  providerId: string, sessionId: string, model: string, reservePercent: number, nativeSessionId?: string | null,
+): Promise<PoolReserveHold | false | undefined> {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return undefined;
   if (ref.apiKey) return false;
@@ -2744,7 +2770,22 @@ export async function readBoundSubscriptionBelowReserve(
     sessionId, nativeSessionId, providerId,
   }, { boundOnly: true, nearReservePercent: reservePercent });
   if (!usage) return undefined;
-  return poolBoundBelowReserve(ref.kind, usage, model, reservePercent, Date.now());
+  const now = Date.now();
+  if (poolReserveHold(ref.kind, usage, model, reservePercent, now) === 'quotaUnreadable') return 'quotaUnreadable';
+  const below = poolBoundBelowReserve(ref.kind, usage, model, reservePercent, now);
+  return below === true ? 'belowReserve' : below;
+}
+
+export async function readSubscriptionAccountReserveHold(
+  provider: SubscriptionProvider, accountId: string, model: string | undefined, reservePercent: number,
+): Promise<PoolReserveHold | null> {
+  if (reservePercent <= 0) return null;
+  const state = currentRuntime();
+  const info = await reserveSnapshot(state, provider, accountId, reservePercent);
+  assertOwner(state);
+  if (provider === 'anthropic' && info.unavailable) return 'quotaUnreadable';
+  if (!info.auth.authenticated) return null;
+  return poolReserveHold(provider, info.usage, model, reservePercent, Date.now());
 }
 
 export async function readLegacySubscriptionBelowReserve(
@@ -2755,10 +2796,10 @@ export async function readLegacySubscriptionBelowReserve(
   if (reservePercent <= 0) return false;
   const state = currentRuntime();
   assertOwner(state);
-  const info = await snapshot(state, provider, 'default', false, false, 'read', undefined, false, false, false, reservePercent);
+  const info = await reserveSnapshot(state, provider, 'default', reservePercent);
   assertOwner(state);
-  if (!info.auth.authenticated || !info.usage) return undefined;
-  return poolBoundBelowReserve(provider, info.usage, model ?? '', reservePercent, Date.now());
+  if (!info.auth.authenticated || (!info.usage && provider !== 'anthropic')) return undefined;
+  return poolBoundBelowReserve(provider, info.usage ?? {}, model ?? '', reservePercent, Date.now());
 }
 
 function runtimeWithSwitchableSibling(provider: SubscriptionProvider, accountId: string): OwnerRuntime | null {
@@ -3956,11 +3997,8 @@ export async function acquireSubscriptionAccount(
     if (apiKeyPoolMember(id)) return;
     const readStartedAt = performance.now();
     const verifyLinked = !options.dryRun && scoped.some(account => account.id === id && account.linkedLogin);
-    const info = await snapshot(
-      state, provider, id, verifyLinked, false,
-      options.dryRun || options.planQuotaOnly ? 'read' : quota,
-      undefined, false, false, false, options.reservePercent ?? 0,
-    );
+    const info = await reserveSnapshot(state, provider, id, control ? 0 : options.reservePercent ?? 0, false, verifyLinked,
+      options.dryRun || options.planQuotaOnly ? 'read' : quota);
     if (retryIdentity && id === retryIdentity.accountId && info.auth.authenticated
       && !info.unavailable && info.accountKey === retryIdentity.accountKey) {
       retryCredentialCurrent = await readRetryCredentialGuard(id, retryIdentity.accountKey);
@@ -3993,13 +4031,9 @@ export async function acquireSubscriptionAccount(
       remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
     }) !== true) return true;
     const boundReserve = options.reservePercent ?? 0;
+    if (provider === 'anthropic') return poolReserveHold(provider, info.usage, model, boundReserve, Date.now()) !== null;
     if (boundReserve > 0 && info.usage) {
-      const usage = providerGroupMemberUsageState(
-        info.usage,
-        provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model,
-        Date.now(),
-        agent,
-      );
+      const usage = providerGroupMemberUsageState(info.usage, model?.replace(/^chatgpt\//, ''), Date.now(), agent);
       if (usage.limited || (usage.minWindowLeft != null && usage.minWindowLeft <= boundReserve)) return true;
     }
     return false;
@@ -4094,14 +4128,15 @@ export async function acquireSubscriptionAccount(
         && !usage.limited && cooling !== undefined && !cooling.modelLimited && !authCooled && !accountLimitCooled;
       const overloadHold = !control && planQuotaOnly && baseAdmissible && (!binding || rebind) && distinctAccounts >= 2
         && accountOverloadProbation(state, provider, a.id, model);
-      const reservePercent = options.reservePercent ?? 0;
-      const belowReserve = reservePercent > 0 && (usage.limited
-        || (usage.minWindowLeft != null && usage.minWindowLeft <= reservePercent));
+      const hold = poolReserveHold(provider, info?.usage, model, options.reservePercent ?? 0, now);
+      const reserveHold = hold === 'quotaUnreadable' && (!accountReady || info?.unavailable) ? null : hold;
+      const belowReserve = reserveHold !== null;
       return {
         ...a,
         cooling,
         planQuotaCooling,
         belowReserve,
+        reserveHold,
         missingModel,
         isApiKey: false,
         paused: control ? false : a.paused,
@@ -4190,9 +4225,8 @@ export async function acquireSubscriptionAccount(
     }
     if (!selected || !member || !member.usable || (!control && member.paused)) {
       const reserveCandidates = member ? [member] : members.filter(a => !a.paused && !grouped.exclude.has(a.id));
-      if (!control && reserveCandidates.some(a => 'belowReserve' in a && a.belowReserve)) {
-        throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
-      }
+      const reserveHolds = reserveCandidates.flatMap(a => 'reserveHold' in a && a.reserveHold ? [a.reserveHold] : []);
+      if (!control && reserveHolds.length) throw poolReserveHoldError(reserveHolds);
       if (needsModelMembership && options.agent === 'pi' && options.resuming === false && !options.dryRun
         && isPiSubscriptionModelId(model)
         && reserveCandidates.length && reserveCandidates.every(a => {

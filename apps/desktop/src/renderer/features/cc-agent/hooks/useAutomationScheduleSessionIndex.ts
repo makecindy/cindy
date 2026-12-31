@@ -147,7 +147,7 @@ export function useLocalFailedScheduleSessionIds(enabled = true): ReadonlySet<st
   );
 }
 
-export function subscribePublishedAutomationScheduleSessionIndex(listener: () => void): () => void {
+function subscribePublishedIndex(listener: () => void): () => void {
   publishedIndexListeners.add(listener);
   return () => {
     publishedIndexListeners.delete(listener);
@@ -166,7 +166,7 @@ export function usePublishedAutomationScheduleSessionIndex(): ReadonlyMap<
   AutomationScheduleSessionInfo
 > {
   return useSyncExternalStore(
-    subscribePublishedAutomationScheduleSessionIndex,
+    subscribePublishedIndex,
     getPublishedAutomationScheduleSessionIndex,
     getPublishedAutomationScheduleSessionIndex,
   );
@@ -177,7 +177,7 @@ export function useAutomationScheduleSessionInfo(
 ): AutomationScheduleSessionInfo | undefined {
   const remoteInfo = useRemoteSessionScheduleInfo(sessionId ?? '');
   const localInfo = useSyncExternalStore(
-    subscribePublishedAutomationScheduleSessionIndex,
+    subscribePublishedIndex,
     () => (sessionId ? publishedIndex.get(sessionId) : undefined),
     () => (sessionId ? publishedIndex.get(sessionId) : undefined),
   );

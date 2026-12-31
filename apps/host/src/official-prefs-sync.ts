@@ -1,5 +1,7 @@
 import type { HookControlManager } from '../../desktop/src/main/hook-control/manager.js';
-import { prefsBindingKey, prefsProjectionTeams, prefsTeamIsCurrent } from '../../desktop/src/main/hook-control/prefsChannelBinding.js';
+import {
+  applyPushedWorkspacePrefs, prefsBindingKey, prefsProjectionTeams, prefsTeamIsCurrent,
+} from '../../desktop/src/main/hook-control/prefsChannelBinding.js';
 import { retiredAliasPairs } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
 import {
   commitHostSharedProjectPrefs, hasHostSharedAbsorbChanges, hasPendingHostSharedSourceProofs,
@@ -9,7 +11,7 @@ import {
 import type { SlackHookStore } from '../../desktop/src/main/hook-control/store.js';
 import { createWorkspacePrefsMirror } from '../../desktop/src/main/hook-control/workspacePrefsMirror.js';
 import {
-  applyIncomingServerWorkspacePrefs, clearWorkspacePrefsFor, getHostWorkspacePrefsStore, listWorkspacePrefs,
+  clearWorkspacePrefsFor, getHostWorkspacePrefsStore, listWorkspacePrefs,
   markWorkspacePrefsMigrated, moveWorkspacePrefsToRenamed, type HookPrefsChannel, type WorkspacePrefsStoreFile,
 } from '../../desktop/src/main/hook-control/workspacePrefsStore.js';
 import {
@@ -221,14 +223,10 @@ export function createOfficialPrefsSync(ports: OfficialPrefsSyncPorts) {
           await commitHostSharedProjectPrefs(null, { assertWritable: check, assertCurrent: check });
           check();
         }
-        const before = listWorkspacePrefs(channel);
-        const view = ports.manager().snapshot();
-        const here = (row: HookWorkspacePrefs) => prefsTeamIsCurrent(view, channel, row.teamId ?? null);
-        const current = [...server.filter(here), ...before.filter(row => !here(row))];
-        applyIncomingServerWorkspacePrefs(channel, current);
+        const applied = applyPushedWorkspacePrefs(ports.manager().snapshot(), channel, server);
         const after = listWorkspacePrefs(channel);
         markWorkspacePrefsMigrated(channel);
-        return runSettle(channel, check, { before, after, server: current });
+        return runSettle(channel, check, { ...applied, after });
       });
     },
     async syncShared(assertRequest?: () => void) {
