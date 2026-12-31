@@ -9,6 +9,7 @@
     "directories": "Carpetas de trabajo (la primera es la predeterminada)",
     "remove": "Quitar",
     "add": "Añadir carpeta",
+    "enterPath": "Escribir ruta",
     "permissions": "Permisos máximos",
     "plan": "Solo lectura",
     "ask": "El invitado confirma escrituras y comandos",

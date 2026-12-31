@@ -9,6 +9,7 @@
     "directories": "Arbeitsordner (erster als Standard)",
     "remove": "Entfernen",
     "add": "Ordner hinzufügen",
+    "enterPath": "Pfad eingeben",
     "permissions": "Maximale Rechte",
     "plan": "Nur lesen",
     "ask": "Gast bestätigt Schreibzugriffe und Befehle",
