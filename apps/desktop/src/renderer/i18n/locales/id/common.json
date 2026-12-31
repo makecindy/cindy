@@ -23188,7 +23188,8 @@
         "unarchived_one": "Dipulihkan {{count}} tugas",
         "unarchived_other": "Dipulihkan {{count}} tugas",
         "partialFailure": "Dipulihkan {{ok}}, {{fail}} gagal. Coba lagi.",
-        "empty": "Tidak ada tugas terarsip yang bisa dipulihkan di proyek ini"
+        "empty": "Tidak ada tugas terarsip yang bisa dipulihkan di proyek ini",
+        "nothingToRestore": "Tidak ada tugas terarsip yang bisa dipulihkan"
       },
       "bulkSelection": {
         "selected": "{{count}} dipilih",

@@ -23519,7 +23519,8 @@
         "unarchived_other": "{{count}} tâches restaurées",
         "partialFailure": "{{ok}} restaurées, {{fail}} en échec, veuillez réessayer",
         "empty": "Aucune tâche archivée à restaurer dans ce projet",
-        "unarchived_many": "{{count}} tâches restaurées"
+        "unarchived_many": "{{count}} tâches restaurées",
+        "nothingToRestore": "Aucune tâche archivée à restaurer"
       },
       "bulkSelection": {
         "selected": "{{count}} sélectionnées",

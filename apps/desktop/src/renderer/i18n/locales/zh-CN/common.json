@@ -23092,7 +23092,8 @@
         "unarchived_one": "已恢复 {{count}} 个任务",
         "unarchived_other": "已恢复 {{count}} 个任务",
         "partialFailure": "已恢复 {{ok}} 个，{{fail}} 个失败，请重试",
-        "empty": "该项目下没有可恢复的任务"
+        "empty": "该项目下没有可恢复的任务",
+        "nothingToRestore": "没有可恢复的任务"
       },
       "bulkSelection": {
         "selected": "已选 {{count}} 个",

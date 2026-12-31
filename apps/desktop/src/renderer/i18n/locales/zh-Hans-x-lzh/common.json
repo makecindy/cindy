@@ -23092,7 +23092,8 @@
         "unarchived_one": "已复 {{count}} 个差事",
         "unarchived_other": "已复 {{count}} 个差事",
         "partialFailure": "已复 {{ok}} 个，{{fail}} 个未成，请再试",
-        "empty": "此案下无可解封存之差事"
+        "empty": "此案下无可解封存之差事",
+        "nothingToRestore": "无可复原之差事"
       },
       "bulkSelection": {
         "selected": "已择 {{count}} 个",

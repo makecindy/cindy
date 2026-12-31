@@ -23092,7 +23092,8 @@
         "unarchived_one": "작업 {{count}}개를 복원했습니다",
         "unarchived_other": "작업 {{count}}개를 복원했습니다",
         "partialFailure": "{{ok}}개 복원, {{fail}}개 실패. 다시 시도하세요",
-        "empty": "이 프로젝트에 보관을 해제할 작업이 없습니다"
+        "empty": "이 프로젝트에 보관을 해제할 작업이 없습니다",
+        "nothingToRestore": "복원할 보관된 작업이 없습니다"
       },
       "bulkSelection": {
         "selected": "{{count}}개 선택됨",
