@@ -3850,13 +3850,16 @@ test('4.05-N r4: real Host auto-resume inherits unresolved explicit report only 
         assert.ok(h.input.projection(sidM).autoResumePending, `real auto-resume must arm for ${scenario}`);
 
         let resumeTicks = 0;
+        let lastTickAt = performance.now();
         await settleUntil(
           () => {
             const proj = h.input.projection(sidM);
             if (proj.turnInProgress && h.maker.getSession(sidM)?.isTurnRunning()) return true;
-            if (!proj.turnInProgress && proj.autoResumePending && resumeTicks < 120) {
+            const now = performance.now();
+            if (!proj.turnInProgress && proj.autoResumePending && resumeTicks < 120 && now - lastTickAt >= 25) {
               t.mock.timers.tick(500);
               resumeTicks += 1;
+              lastTickAt = now;
             }
             return false;
           },
