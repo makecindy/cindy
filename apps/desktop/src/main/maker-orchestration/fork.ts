@@ -472,13 +472,49 @@ async function recoverForkRefusalPositions(db: DbClient['drizzle'], sessionId: s
   });
 }
 
+const MAX_FORK_ANCESTRY_DEPTH = 64;
+
+async function collectForkAttachmentSessionIds(
+  db: DbClient['drizzle'],
+  source: { id: string; parentSessionId: string | null; createdAt: number; clearedAt: number | null },
+): Promise<string[]> {
+  const sessionIds = [source.id];
+  const visited = new Set(sessionIds);
+  if (source.clearedAt !== null && source.clearedAt >= source.createdAt) {
+    return sessionIds;
+  }
+  let nextParentId = source.parentSessionId;
+  let childCreatedAt = source.createdAt;
+  while (nextParentId && !visited.has(nextParentId) && visited.size < MAX_FORK_ANCESTRY_DEPTH) {
+    visited.add(nextParentId);
+    const [parent] = await db
+      .select({
+        id: sessions.id,
+        parentSessionId: sessions.parentSessionId,
+        createdAt: sessions.createdAt,
+        clearedAt: sessions.clearedAt,
+      })
+      .from(sessions)
+      .where(eq(sessions.id, nextParentId))
+      .limit(1);
+    if (!parent) break;
+    sessionIds.push(parent.id);
+    if (parent.clearedAt !== null && parent.clearedAt >= parent.createdAt && parent.clearedAt < childCreatedAt) {
+      break;
+    }
+    nextParentId = parent.parentSessionId;
+    childCreatedAt = parent.createdAt;
+  }
+  return sessionIds;
+}
+
 function buildForkHandoff(opts: {
   agentKind: ForkEngineKind;
   reason: NonNullable<ForkNativeSource['rebuildReason']>;
   rows: Array<Omit<ForkTimelineMessage, 'id' | 'rowid'> & { rowid?: number; refusedTurnStart?: { createdAt: number; rowid: number } }>;
   targetContextWindow?: number | null;
   sessionId: string;
-  sourceSessionId: string;
+  sourceSessionIds: readonly string[];
   includeContextBoundaries?: boolean;
 }) {
   const label = opts.agentKind === 'codex' ? 'Codex' : opts.agentKind === 'pi' ? 'Pi'
@@ -502,7 +538,7 @@ function buildForkHandoff(opts: {
     fromAgentKind: dbToMakerEngineKind(opts.agentKind),
     targetContextWindow: opts.targetContextWindow,
     sessionId: opts.sessionId,
-    companionSessionIds: [opts.sourceSessionId],
+    companionSessionIds: opts.sourceSessionIds,
     reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
   });
 }
@@ -1775,13 +1811,16 @@ async function forkSessionAtMessage(
     : null;
   const handoffRows = needsHandoff || nativeCodexSwitchIndex !== undefined
     ? await recoverForkRefusalPositions(db, sourceSessionId, sourceMessages) : sourceMessages;
+  const attachmentSessionIds = needsHandoff || nativeCodexSwitchIndex !== undefined
+    ? await collectForkAttachmentSessionIds(db, source)
+    : [source.id];
   const resetHandoff = nativeCodexSwitchIndex !== undefined ? buildForkHandoff({
     rows: handoffRows.slice(0, nativeCodexSwitchIndex + 1),
     agentKind: forkSource.agentKind, reason: 'native-session-recovery',
-    sessionId: newSessionId, sourceSessionId: source.id, targetContextWindow,
+    sessionId: newSessionId, sourceSessionIds: attachmentSessionIds, targetContextWindow,
   }) : undefined;
   const recoveryMarker = needsHandoff ? buildForkRecoveryMarker({
-    source: forkSource, rows: handoffRows, sessionId: newSessionId, sourceSessionId: source.id, now, sourceMessagesDigest,
+    source: forkSource, rows: handoffRows, sessionId: newSessionId, sourceSessionIds: attachmentSessionIds, now, sourceMessagesDigest,
     newMessageIds: newMessageIds.filter((_, index) => copyRows[index].rewindAt == null),
     agentKind: forkSource.agentKind,
     chatHistoryOnly: Boolean(selectedTarget) || rebuildSwitchHandoff,
@@ -2050,7 +2089,8 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
     clientId: createMonotonicUuidV7(now),
   }));
   const recoveryMarker = newSdkSessionId === null ? buildForkRecoveryMarker({
-    source, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
+    source, rows: sourceMessages, newMessageIds, sessionId: newSessionId,
+    sourceSessionIds: await collectForkAttachmentSessionIds(db, source), now,
     agentKind: 'codex', reason: 'native-session-recovery',
     targetContextWindow: await ports.resolveHandoffWindow(sourceSessionId, { ...source, agentKind: 'codex' }),
   }) : undefined;

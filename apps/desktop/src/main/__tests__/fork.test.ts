@@ -5103,6 +5103,173 @@ describe('forkSessionAtMessage', () => {
     },
   );
 
+  it.each(['recovery', 'switch-fallback', 'switch-native'] as const)(
+    'retains verified ancestor file references across repeated forks (%s)',
+    async (mode) => {
+      const agentKind = mode === 'recovery' ? 'cc' : 'codex';
+      const sdkSessionId = mode === 'recovery' ? 'claude-source' : 'child-codex-thread';
+      const history = [
+        {
+          role: 'user',
+          content: serializeMessageContent('user', {
+            text: 'Check inherited attachments',
+            images: [],
+            files: [
+              { name: 'spec.pdf', url: 'xdt-image://root-session/spec.pdf' },
+              { name: 'notes.txt', path: '/cache/cc-agent/images/root-session/notes.txt' },
+              { name: 'mid.pdf', url: 'xdt-image://mid-session/mid.pdf' },
+              { name: 'current.pdf', url: 'xdt-image://src-session/current.pdf' },
+              { name: 'other.pdf', url: 'xdt-image://other-session/other.pdf' },
+            ],
+          }),
+        },
+        { role: 'assistant', content: 'Reviewed inherited files' },
+        ...(mode === 'recovery'
+          ? []
+          : [
+              {
+                role: 'agent_switch',
+                content: JSON.stringify({
+                  fromAgentKind: 'cc',
+                  toAgentKind: 'codex',
+                  resumed: false,
+                  fromSdkSessionId: null,
+                  handoff: 'Trimmed preview',
+                  handoffChars: 5000,
+                  consumed: true,
+                }),
+              },
+              ...(mode === 'switch-native'
+                ? [
+                    { role: 'user', agentKind: 'codex', content: '/compact' },
+                    {
+                      role: 'assistant',
+                      agentKind: 'codex',
+                      content: 'Native result',
+                      agentMeta: JSON.stringify({
+                        turnCompleted: true,
+                        nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-turn' },
+                      }),
+                    },
+                  ]
+                : []),
+            ]),
+      ].map((row, i) => makeMessageRow({ id: `anc-${i}`, clientId: `anc-${i}`, createdAt: 1000 + i, rowid: i + 1, ...row }));
+      const target = makeMessageRow({ role: 'user', agentKind, content: 'Second fork question', createdAt: 2000, rowid: 20 });
+      selectQueue.push(
+        [makeSourceRow({ id: 'src-session', parentSessionId: 'mid-session', createdAt: 1500, agentKind, sdkSessionId })],
+        [target],
+        history,
+        [{ id: 'mid-session', parentSessionId: 'root-session', createdAt: 1200, clearedAt: null }],
+        [{ id: 'root-session', parentSessionId: null, createdAt: 900, clearedAt: null }],
+        [
+          makeSourceRow({
+            agentKind,
+            sdkSessionId: mode === 'switch-native' ? 'grandchild-thread' : null,
+            parentSessionId: 'src-session',
+          }),
+        ],
+      );
+      if (mode === 'switch-native') {
+        forkSdkSessionMock.mockResolvedValueOnce({
+          newSdkSessionId: 'grandchild-thread',
+          uuidMap: new Map(),
+          usedNativeForkAnchor: true,
+        });
+      }
+
+      await forkSessionAtMessage('src-session', target.clientId);
+
+      const tx = txCalls.find((call) => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
+      const handoff = mode === 'switch-native' ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
+      expect(handoff).toContain('file spec.pdf · xdt-image://root-session/spec.pdf');
+      expect(handoff).toContain('file notes.txt · xdt-image://root-session/notes.txt');
+      expect(handoff).toContain('file mid.pdf · xdt-image://mid-session/mid.pdf');
+      expect(handoff).toContain('file current.pdf · xdt-image://src-session/current.pdf');
+      expect(handoff).not.toContain('xdt-image://other-session/');
+      expect(handoff).toContain(`"session_ids":["${forkedSessionIdFromTx()}"]`);
+      expect(handoff).not.toContain('/cache/');
+    },
+  );
+
+  it('stops attachment ancestry at an intermediate session cleared before the fork', async () => {
+    const history = [
+      {
+        role: 'user',
+        content: serializeMessageContent('user', {
+          text: 'Check cleared boundary',
+          images: [],
+          files: [
+            { name: 'stale-root.pdf', url: 'xdt-image://root-session/stale-root.pdf' },
+            { name: 'mid.pdf', url: 'xdt-image://mid-session/mid.pdf' },
+          ],
+        }),
+      },
+      { role: 'assistant', content: 'Ack' },
+    ].map((row, i) => makeMessageRow({ id: `clr-${i}`, clientId: `clr-${i}`, createdAt: 1400 + i, rowid: i + 1, ...row }));
+    const target = makeMessageRow({ role: 'user', agentKind: 'cc', content: 'Next', createdAt: 2000, rowid: 10 });
+    selectQueue.push(
+      [makeSourceRow({ id: 'src-session', parentSessionId: 'mid-session', createdAt: 1500, agentKind: 'cc', sdkSessionId: 'claude-source' })],
+      [target],
+      history,
+      [{ id: 'mid-session', parentSessionId: 'root-session', createdAt: 1200, clearedAt: 1300 }],
+      [makeSourceRow({ agentKind: 'cc', sdkSessionId: null, parentSessionId: 'src-session' })],
+    );
+
+    await forkSessionAtMessage('src-session', target.clientId);
+
+    const handoff = String(forkRecoveryContentFromTx().handoff);
+    expect(handoff).toContain('file mid.pdf · xdt-image://mid-session/mid.pdf');
+    expect(handoff).not.toContain('xdt-image://root-session/');
+  });
+
+  it('retains ancestor file references when forkSessionStripEncrypted falls back to history recovery', async () => {
+    const history = [
+      makeMessageRow({
+        id: 'strip-u1',
+        clientId: 'strip-u1',
+        role: 'user',
+        agentKind: 'codex',
+        createdAt: 1000,
+        rowid: 1,
+        content: serializeMessageContent('user', {
+          text: 'Inspect root file',
+          images: [],
+          files: [
+            { name: 'spec.pdf', url: 'xdt-image://root-session/spec.pdf' },
+            { name: 'other.pdf', url: 'xdt-image://other-session/other.pdf' },
+          ],
+        }),
+      }),
+      makeMessageRow({
+        id: 'strip-a1',
+        clientId: 'strip-a1',
+        role: 'assistant',
+        agentKind: 'codex',
+        createdAt: 1001,
+        rowid: 2,
+        content: 'Done',
+      }),
+    ];
+    selectQueue.push(
+      [makeSourceRow({ id: 'src-session', parentSessionId: 'root-session', createdAt: 1500, agentKind: 'codex', sdkSessionId: 'codex-thread' })],
+      [],
+      history,
+      [{ id: 'root-session', parentSessionId: null, createdAt: 900, clearedAt: null }],
+      [makeSourceRow({ agentKind: 'codex', sdkSessionId: null, parentSessionId: 'src-session' })],
+    );
+    forkSdkSessionMock.mockRejectedValueOnce(
+      Object.assign(new Error('indexed history'), { code: 'CODEX_HISTORY_RECOVERY_REQUIRED' }),
+    );
+
+    await forkSessionStripEncrypted('src-session');
+
+    const handoff = String(forkRecoveryContentFromTx().handoff);
+    expect(handoff).toContain('file spec.pdf · xdt-image://root-session/spec.pdf');
+    expect(handoff).not.toContain('xdt-image://other-session/');
+    expect(handoff).toContain(`"session_ids":["${forkedSessionIdFromTx()}"]`);
+  });
+
   it.each([
     { compacted: false, refork: false, eventRole: 'assistant', completed: true },
     { compacted: true, refork: false, eventRole: 'assistant', completed: true },
