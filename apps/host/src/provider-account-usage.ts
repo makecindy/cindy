@@ -15,6 +15,33 @@ import { recordQuotaFailure } from './provider-quota-diagnostics.js';
 import type { HostUsageService } from './agent/usage-service.js';
 import { readDefaultSubscriptionPoolView } from './device-link-usage-plugins.js';
 
+function currentPluginAccounts(providerIds: ReadonlySet<string>) {
+  const members = new Map<string, Set<string | undefined>>();
+  if (!providerIds.size) return members;
+  let engines;
+  try { engines = listPluginEngineViews(); }
+  catch (error) {
+    recordQuotaFailure('plugin-engines', error);
+    return members;
+  }
+  for (const engine of engines) {
+    const id = engine.providerId;
+    if (!providerIds.has(id) || engine.suspended || engine.availability.state === 'unavailable' || !engine.reportsUsage) continue;
+    if (!engine.accounts?.methods.length) {
+      members.set(id, new Set([undefined]));
+      continue;
+    }
+    try {
+      const { accounts } = readPluginEnginePoolSnapshot(id);
+      members.set(id, new Set(accounts.filter(account =>
+        !account.paused && (account.status === 'ready' || account.status === 'limited')).map(account => account.id)));
+    } catch (error) {
+      recordQuotaFailure('plugin-pool', error);
+    }
+  }
+  return members;
+}
+
 export async function readHostProviderAccountUsage(
   listProviders: () => Promise<ProviderView[]>,
   usage: Pick<HostUsageService, 'readClaudeSubscription' | 'readXaiSubscription'> | null,
@@ -63,6 +90,9 @@ export async function readHostProviderAccountUsage(
     readBalance: async () => null, readUsage: async () => null, activities: () => [], sessionRow: async () => null, selfDeviceName: '',
   });
   if (!current()) return unavailable;
-  const sources = collected.localSubscriptions.filter(source => isReadableProviderQuotaSource(source, codexAccountConnected));
+  const plugins = currentPluginAccounts(new Set(collected.localSubscriptions
+    .filter(source => source.family === 'plugin').map(source => source.providerId)));
+  const sources = collected.localSubscriptions.filter(source => isReadableProviderQuotaSource(source, codexAccountConnected)
+    && (source.family !== 'plugin' || plugins.get(source.providerId)?.has(source.localPoolAccountId)));
   return projectProviderAccountUsage(sources, providerId, Date.now(), false, collected.staleProviderIds);
 }

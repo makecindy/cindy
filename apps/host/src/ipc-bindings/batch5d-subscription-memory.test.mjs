@@ -333,7 +333,7 @@ test('the held Host reads a native binding backup without repairing it', { timeo
   assert.deepEqual(h.fingerprint(), revoked);
 });
 
-test('plugin pool and bound session reads never start account or quota probes', { timeout: TEST_TIMEOUT_MS }, async t => {
+async function pluginQuotaHarness(t) {
   const h = await createHarness(t);
   const engineKey = 'fixture:engine';
   const providerId = `acp-plugin:${engineKey}`;
@@ -373,6 +373,39 @@ test('plugin pool and bound session reads never start account or quota probes', 
     },
   });
   t.after(() => reconcilePluginHarnesses([]));
+  return { h, engineKey, providerId, ghost, probes, useIdentityOnly() { identityOnly = true; } };
+}
+
+for (const removed of ['pool account', 'pooled engine', 'standalone engine']) {
+  test('Host quota excludes a removed ' + removed + ' while another provider is pending', { timeout: TEST_TIMEOUT_MS }, async t => {
+    const { engineKey, providerId, ghost, probes, useIdentityOnly } = await pluginQuotaHarness(t);
+    const standalone = removed === 'standalone engine';
+    if (standalone) useIdentityOnly();
+    reconcilePluginHarnesses([ghost]);
+    if (!standalone) await readPluginEnginePoolView(providerId);
+    const read = async mutate => readHostProviderAccountUsage(async () => [
+      { id: 'xai', name: 'xAI', source: 'builtin', auth: { method: 'oauth', native: 'xai' }, connected: true, routing: {} },
+    ], {
+      readXaiSubscription: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        await mutate();
+        return { creditUsagePercent: 10, resetsAt: Date.now() / 1000 + 3600, updatedAt: Date.now() };
+      },
+    }, assert.fail);
+    const before = await read(() => {});
+    assert.ok(before.accounts.some(row => row.providerId === providerId && row.status === 'available'));
+    probes.length = 0;
+    const after = await read(() => removed === 'pool account'
+      ? updatePluginEnginePool(engineKey, pool => ({ ...pool, accounts: [] }))
+      : reconcilePluginHarnesses([]));
+    assert.deepEqual(after.accounts.map(row => row.providerId), ['xai']);
+    assert.equal(after.status, 'available');
+    if (!standalone) assert.deepEqual(probes, []);
+  });
+}
+
+test('plugin pool and bound session reads never start account or quota probes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { h, engineKey, providerId, ghost, probes, useIdentityOnly } = await pluginQuotaHarness(t);
   const cold = h.fingerprint();
   assert.equal((await h.invokeSubscription({ action: 'read', providerId })).configured, false);
   assert.deepEqual(probes, [], 'cold read must not reconcile installed plugins');
@@ -450,7 +483,7 @@ test('plugin pool and bound session reads never start account or quota probes', 
     clock.mock.restore();
   }
 
-  identityOnly = true;
+  useIdentityOnly();
   reconcilePluginHarnesses([ghost]);
   const identityOnlyPool = await h.invokeSubscription({ action: 'read', providerId });
   assert.deepEqual(identityOnlyPool.pluginEngine.methods, []);
