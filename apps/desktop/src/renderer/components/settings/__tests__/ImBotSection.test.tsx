@@ -326,6 +326,7 @@ describe('ImBotSection', () => {
     renderWithSearch('imBot.cindy.taptap');
 
     expect(screen.getByTestId('official-taptap')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /^settings\.imBot\.apps\.taptap · settings\.imBot\.ways\.official/ })).toBeTruthy();
   });
 
   it('opens the official DingTalk (organization) page from its search result', () => {

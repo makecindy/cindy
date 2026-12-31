@@ -554,7 +554,8 @@ function ImBotPages({
         </>
       );
     } else if (nav.page === 'official') {
-      content = appHeader(t('settings.imBot.ways.official'), <OfficialBadge />);
+      const officialTitle = t('settings.imBot.ways.official');
+      content = appHeader(def.id === 'taptap' ? `${appName(def.id)} · ${officialTitle}` : officialTitle, <OfficialBadge />);
       if (def.official && officialVisible(def)) officialShow = def.official;
     } else {
       if (nav.page === 'personal') {
