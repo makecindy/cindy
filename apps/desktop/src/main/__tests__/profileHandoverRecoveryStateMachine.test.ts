@@ -668,7 +668,7 @@ const refusedStartRollsBack = async (platform: 'win32' | 'darwin') => {
   const retired = await exitedChild(0);
   const binding = managedBinding(f.context());
   expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
-  f.state.boot = `${platform}:${randomUUID()}`;
+  f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
   if (platform === 'win32') {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
     f.state.started = Date.now() - 1_000;
@@ -959,7 +959,7 @@ async function slowHost(platform: 'win32' | 'darwin', port: number) {
     }
     return { result: await run, seconds: Math.round((elapsed - from) / 1_000) };
   };
-  const restart = () => { f.state.boot = `${platform}:${randomUUID()}`; f.state.started = Date.now() - 1_000; };
+  const restart = () => { f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`; f.state.started = Date.now() - 1_000; };
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'], now: Date.now() + 60_000 });
   return {
     ...f, endpoint, open, restart, starts: () => starts,
@@ -1344,7 +1344,7 @@ it('G2 negative matrix on win32: endpoint in flight, partial takeover, fingerpri
     expect(recoveryMessage(route, k => k)).toContain('[PH-REBOOT]');
   }
   expect(partialStarts).toBe(2);
-  fPartial.state.boot = 'win32:' + randomUUID();
+  fPartial.state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   fPartial.state.started = Date.now() - 1_000;
   expect(await continuePartial()).toBe('CLIENT');
@@ -1526,7 +1526,7 @@ async function changesVersion(platform: 'win32' | 'darwin' | 'linux', stop: Vers
       async start() { starts++; return run(); },
     });
   const restart = (counts = true) => {
-    f.state.boot = `${platform}:${randomUUID()}`;
+    f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
     vi.setSystemTime(Date.now() + 60_000);
     f.state.started = Date.now() - 1_000;
     f.state.bootType = counts ? 0 : 1;
@@ -1618,7 +1618,7 @@ const otherComputerNeverStarts = async (platform: 'win32' | 'darwin' | 'linux') 
   const f = await createCutoverFixture(platform);
   const retired = await exitedChild(0);
   expect(await f.runPreflight(managedBinding(f.context()), retired.pid!)).toBe('REBOOT');
-  f.state.boot = `${platform}:${randomUUID()}`;
+  f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
   let starts = 0;
   for (const version of ['1.2.3', '1.2.4', '1.2.2']) {
     f.state.version = version;
