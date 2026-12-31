@@ -456,6 +456,80 @@ test('an exemption added by the PR itself is not honoured, and the report asks a
   assert.deepEqual(later.proposedExemptions, []);
 });
 
+const RENAME_HOST = 'apps/host/src/demo-rename.ts';
+const twoChannelIpc = (saveBody, renameBody) => [
+  "import { ipcMain, app } from 'electron';",
+  "import { saveDemo } from './demoCore.js';",
+  '',
+  'export function registerDemoIpc(db: any) {',
+  "  ipcMain.handle('demo:save', async (_event, raw: { name: string }) => {",
+  ...saveBody.map((line) => `    ${line}`),
+  '  });',
+  "  ipcMain.handle('demo:rename', async (_event, raw: { name: string }) => {",
+  ...renameBody.map((line) => `    ${line}`),
+  '  });',
+  "  ipcMain.handle('demo:window', () => app.getName());",
+  '}',
+  '',
+].join('\n');
+const twoChannelCoverage = (saveBody, renameBody) => {
+  const save = 5;
+  const rename = save + saveBody.length + 2;
+  const windowLine = rename + renameBody.length + 2;
+  return {
+    rows: [
+      { channel: 'demo:save', kind: 'invoke', category: 'contract', file: IPC, line: save, sites: [`${IPC}:${save}`] },
+      { channel: 'demo:rename', kind: 'invoke', category: 'contract', file: IPC, line: rename, sites: [`${IPC}:${rename}`] },
+      { channel: 'demo:window', kind: 'invoke', category: 'B', file: IPC, line: windowLine, sites: [`${IPC}:${windowLine}`] },
+    ],
+  };
+};
+const plainBody = ['return saveDemo(db, raw.name);'];
+const renameHostRoutes = (body) => `export const renameRoutes = { 'demo:rename': (name: string) => ${body} };\n`;
+const savedHostRoutes = "import { saveDemo } from '../../desktop/src/main/demo/demoCore.js';\nexport const routes = { 'demo:save': (db: any, name: string) => saveDemo(db, name.trim().slice(0, 64)) };\n";
+
+function twoChannelRepo(config) {
+  const r = servedRepo(config);
+  r.change({ [IPC]: twoChannelIpc(plainBody, plainBody), [RENAME_HOST]: renameHostRoutes('name') });
+  r.base = r.git('rev-parse', 'HEAD');
+  return r;
+}
+
+test('changing the Host handler of one Host-served channel does not excuse desktop-only growth in another channel', () => {
+  const r = twoChannelRepo();
+  const result = analyze({ repo: r.dir, base: r.base, head: r.change({ [IPC]: twoChannelIpc(grownBody, grownBody), [HOST_ROUTES]: savedHostRoutes }), coverage: twoChannelCoverage(grownBody, grownBody) });
+  assert.deepEqual(result.violations.map((v) => [v.check, v.net, v.channels.flatMap((entry) => entry.channels)]), [['host-served', 4, ['invoke:demo:rename']]]);
+  assert.deepEqual(result.violations[0].hostFiles, [RENAME_HOST]);
+  assert.deepEqual(result.notices.map((n) => [n.check, n.net, n.channels.flatMap((entry) => entry.channels), n.hostChanges]), [['host-served', 4, ['invoke:demo:save'], [HOST_ROUTES]]]);
+  const report = renderReport(result);
+  assert.match(report, /✗ Host 已经接管的通道，本 PR 只在桌面那份实现里净增 4 行，Host 那份没有跟着改。\n[^\n]*\n    · invoke:demo:rename/);
+  assert.match(report, /本 PR 改到的 Host 代码（apps\/host\/src\/demo-routes\.ts）只对应别的通道/);
+  assert.match(report, /· Host 已接管的通道（invoke:demo:save），桌面那份净增 4 行；本 PR 同时改了 Host 那份（apps\/host\/src\/demo-routes\.ts）/);
+
+  const small = twoChannelRepo({ allowanceLines: 2, exemptions: [] });
+  const fewLines = ['const name = raw.name.trim();', 'return saveDemo(db, name);'];
+  const tolerated = analyze({ repo: small.dir, base: small.base, head: small.change({ [IPC]: twoChannelIpc(grownBody, fewLines), [HOST_ROUTES]: savedHostRoutes }), coverage: twoChannelCoverage(grownBody, fewLines) });
+  assert.deepEqual(tolerated.violations, []);
+  assert.deepEqual(tolerated.notices.map((n) => [n.check, n.hostChanges]), [['host-served', [HOST_ROUTES]]]);
+});
+
+test('desktop growth in two Host-served channels passes with one reviewer note when the PR updates both Host handlers', () => {
+  const r = twoChannelRepo();
+  const result = analyze({ repo: r.dir, base: r.base, head: r.change({ [IPC]: twoChannelIpc(grownBody, grownBody), [HOST_ROUTES]: savedHostRoutes, [RENAME_HOST]: renameHostRoutes('name.trim()') }), coverage: twoChannelCoverage(grownBody, grownBody) });
+  assert.deepEqual(result.violations, []);
+  assert.deepEqual([...result.served.hostChanges].sort(), [RENAME_HOST, HOST_ROUTES]);
+  assert.deepEqual(result.notices.map((n) => [n.check, n.net]), [['host-served', 8]]);
+});
+
+test('a Host-served exemption added by the PR itself is listed for an approver to confirm', () => {
+  const r = servedRepo();
+  const selfExempt = { allowanceLines: 0, exemptions: [{ file: IPC, check: 'host-served', reason: 'window-only preview' }] };
+  const result = analyze({ repo: r.dir, base: r.base, head: r.change({ [IPC]: handler(grownBody), [CONFIG_REL_PATH]: `${JSON.stringify(selfExempt)}\n` }), coverage: servedCoverage(13) });
+  assert.deepEqual(result.violations.map((v) => v.check), ['host-served']);
+  assert.deepEqual(result.proposedExemptions.map((entry) => [entry.file, entry.check]), [[IPC, 'host-served']]);
+  assert.match(renderReport(result), /新增了 apps\/desktop\/src\/main\/demo\/ipc\.ts 的 host-served 豁免[\s\S]*MagicLizi 或 zqchris/);
+});
+
 test('the CLI skips without building the coverage inventory when no desktop main source changed', () => {
   const r = repo();
   r.change({ 'scripts/host-channel-coverage.mjs': 'process.exit(3);\n' });
