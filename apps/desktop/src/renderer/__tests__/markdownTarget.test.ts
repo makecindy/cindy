@@ -298,9 +298,9 @@ describe('classifyMarkdownLinkTarget', () => {
 
   it.each(['guide.md#api/cli', 'guide.md#api%2Fcli', 'guide.md#api%5Ccli'])(
     'keeps the attachment for a bare filename with a slash in its fragment %s', (href) => {
-      expect(classifyMarkdownLinkTarget(href, [
-        { name: 'guide.md', path: '/uploads/guide.md' },
-      ])).toMatchObject({ kind: 'resolved-local', absPath: '/uploads/guide.md' });
+      const files = [{ name: 'guide.md', path: '/uploads/guide.md' }];
+      expect(classifyMarkdownLinkTarget(href, files)).toMatchObject({ kind: 'local-candidate', documentFallbacks: { files } });
+      expect([...markdownDocumentFallbacks(href, files)]).toMatchObject([{ knownPath: '/uploads/guide.md' }]);
     },
   );
 

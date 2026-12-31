@@ -114,6 +114,14 @@ describe('local Markdown document links', () => {
     expect(await screen.findByText(path.join(workingDir, expected))).toBeTruthy();
   });
 
+  it.each(['guide.md#api/cli', 'guide.md#api%2Fcli', 'guide.md#api%5Ccli'])(
+    'opens a unique attachment for a bare filename with fragment %s', async (href) => {
+      renderLink(href, [], true, [{ name: 'guide.md', path: '/uploads/guide.md' }]);
+      fireEvent.click(screen.getByRole('link', { name: 'guide.md' }));
+      expect(await screen.findByText('/uploads/guide.md')).toBeTruthy();
+    },
+  );
+
   it('still opens a unique attachment by bare filename', async () => {
     renderLink('guide.md', ['docs/guide.md'], true, [{ name: 'guide.md', path: '/uploads/guide.md' }]);
     fireEvent.click(screen.getByRole('button', { name: 'guide.md' }));
