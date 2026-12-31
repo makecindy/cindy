@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSharedTasks } from '../device-link/useSharedTasks';
 import { noteSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
 import { notifySharedTaskMembershipChanged, refreshSharedTaskList } from '../device-link/sharedTaskMembershipSignal';
+import { setMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
+import { setActiveSelfHostedRelay } from '../device-link/selfHostedRelayRouting';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { sharedTaskHostPeer, type SharedTaskListItem } from '@cindy/device-link';
 import { presignMobileAttachmentUpload } from '@/session/mobileAttachmentUpload';
@@ -30,6 +32,11 @@ vi.mock('react-native', () => ({ AppState: {
 } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => state.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => state.link }));
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
+vi.mock('@/device-link/agentNetSharing', async () => {
+  const { getMobileAgentNetPreferences } = await import('@/device-link/agentNetPreferences');
+  return { mobileAgentNetSharingEnabled: () => getMobileAgentNetPreferences().enabled };
+});
 vi.mock('@/device-link/agentNetRuntime', () => ({ mobileAgentNetSession: (peer: string) => state.sessions.has(peer) ? {} : null }));
 vi.mock('@/device-link/useSharedTaskApi', () => ({ useSharedTaskApi: () => state.api }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: state.store }));
@@ -38,9 +45,11 @@ let root: Root;
 let ownedTasks: readonly SharedTaskListItem[];
 function Probe() { ownedTasks = useSharedTasks(); return null; }
 async function render() { await act(async () => root.render(createElement(Probe))); }
-beforeEach(() => {
+beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers(); vi.resetAllMocks();
+  setActiveSelfHostedRelay(null);
+  await setMobileAgentNetPreferences({ enabled: true });
   state.api.list.mockResolvedValue([]);
   state.store.getSessions.mockReturnValue([{ id: 'owned-task', deviceLinkDeviceId: 'desktop', source: 'desktop' } as RemoteSession]);
   state.auth.isAuthenticated = true; state.auth.accountGeneration = 1;
@@ -438,9 +447,9 @@ describe('a joined task whose host computer is offline', () => {
   });
 
   it('reads again as soon as the host returns, without retrying other offline hosts', async () => {
-    connect('other'); disconnect('other'); offline.set('other', 'DEVICE_OFFLINE');
     await goOffline('away');
     state.api.list.mockResolvedValue([share('away'), share('other')]);
+    connect('other'); disconnect('other'); offline.set('other', 'DEVICE_OFFLINE');
     await advance(12 * 60_000);
     const before = opened('other');
     state.link.openLink.mockClear(); state.link.invoke.mockClear();
@@ -465,9 +474,9 @@ describe('a joined task whose host computer is offline', () => {
   });
 
   it('still retries every offline host when one returns while a manual refresh is queued', async () => {
-    connect('other'); disconnect('other'); offline.set('other', 'DEVICE_OFFLINE');
     await goOffline('away');
     state.api.list.mockResolvedValue([share('away'), share('other')]);
+    connect('other'); disconnect('other'); offline.set('other', 'DEVICE_OFFLINE');
     await advance(12 * 60_000);
     let finish!: () => void;
     state.api.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]); }));
@@ -508,5 +517,136 @@ describe('a joined task whose host computer is offline', () => {
     await act(async () => { connect('away'); });
     await advance(4 * 60_000);
     expect(opened('away')).toBe(1);
+  });
+
+  const otherRelay = { relayId: 'relay', name: 'Relay', baseUrl: 'https://self-hosted.example.test', credential: null, signing: null };
+  describe.each([
+    ['encrypted connections are turned off', () => setMobileAgentNetPreferences({ enabled: false })],
+    ['the phone moves to another relay', async () => { setActiveSelfHostedRelay(otherRelay); }],
+  ] as const)('when %s', (_name, change) => {
+    it('reads a slowed host again within one round, without a session signal', async () => {
+      await goOffline('away');
+      await advance(13 * 60_000);
+      offline.delete('away');
+      state.link.openLink.mockClear(); state.link.invoke.mockClear();
+      await act(async () => { await change(); });
+      await advance(30_000);
+      expect([opened('away'), read('away')]).toEqual([1, 1]);
+    });
+
+    it('does not slow down a host that goes offline afterwards', async () => {
+      connect('away');
+      state.api.list.mockResolvedValue([share('away')]);
+      await render();
+      await act(async () => { await change(); });
+      disconnect('away'); offline.set('away', 'DEVICE_OFFLINE');
+      state.link.openLink.mockClear();
+      await advance(10 * 60_000);
+      expect(opened('away')).toBe(20);
+      offline.delete('away');
+      await advance(30_000);
+      expect(read('away')).toBe(2);
+    });
+  });
+
+  it('slows down again on the new relay once the host has connected there', async () => {
+    await goOffline('away');
+    await act(async () => { setActiveSelfHostedRelay(otherRelay); });
+    offline.delete('away');
+    await act(async () => { connect('away'); });
+    await advance(30_000);
+    disconnect('away'); offline.set('away', 'DEVICE_OFFLINE');
+    state.link.openLink.mockClear();
+    await advance(HOUR);
+    expect(opened('away')).toBe(14);
+  });
+
+  it('does not carry connected hosts over to another account', async () => {
+    await goOffline('away');
+    setMobileAuthOwner('next-owner'); state.auth.accountGeneration++;
+    await render();
+    state.link.openLink.mockClear();
+    await advance(10 * 60_000);
+    expect(opened('away')).toBe(20);
+  });
+
+  it.each([
+    ['forgets a host once a complete list no longer has its task', [], 20],
+    ['remembers a host while the list is incomplete', Object.assign([], { authorityIncomplete: true }), 3],
+    ['remembers a host while its task could not be read', Object.assign([], { unavailableSharedTaskIds: ['away'] }), 3],
+  ] as const)('%s', async (_name, listed, expected) => {
+    connect('away');
+    state.api.list.mockResolvedValue([share('away')]);
+    await render();
+    state.api.list.mockResolvedValueOnce(listed as unknown as SharedTaskListItem[]);
+    await advance(30_000);
+    disconnect('away'); offline.set('away', 'DEVICE_OFFLINE');
+    await act(async () => { notifySharedTaskMembershipChanged(); });
+    state.link.openLink.mockClear();
+    await advance(10 * 60_000);
+    expect(opened('away')).toBe(expected);
+  });
+});
+
+describe('a round that is overtaken while it runs', () => {
+  const share = (id: string) => ({ sharedTaskId: id, sessionId: id + '-task', ownerAccountId: 'other', hostDeviceId: 'desktop', title: id, revision: 1 });
+  const peerOf = (id: string) => sharedTaskHostPeer(id, 'desktop');
+  const targets = (mock: { mock: { calls: unknown[][] } }) => mock.mock.calls.map(([peer]) => peer);
+  beforeEach(() => {
+    state.link.sharedTaskAvailable = true;
+    state.store.getSessions.mockReturnValue([]);
+    state.link.invoke.mockImplementation(async (_peer: string, _channel: string, [id]: [string]) => ({ id, source: 'desktop' }));
+  });
+  function hold<T>() {
+    let release!: (value: T) => void;
+    return { promise: new Promise<T>(resolve => { release = resolve; }), release: (value: T) => release(value) };
+  }
+  async function leave(remaining: SharedTaskListItem[]) {
+    state.api.list.mockResolvedValue(remaining);
+    await act(async () => { notifySharedTaskMembershipChanged(); });
+  }
+
+  it('drops an outdated list before confirming tasks or reading the computer directory', async () => {
+    const list = hold<SharedTaskListItem[]>();
+    state.api.list.mockReturnValueOnce(list.promise);
+    await render();
+    await leave([]);
+    await act(async () => { list.release([owned]); });
+    expect(state.api.list).toHaveBeenCalledTimes(2);
+    expect(state.link.invoke).not.toHaveBeenCalled();
+    expect(state.link.readDeviceList).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not connect to a later task that was left while an earlier one was still connecting', async () => {
+    const open = hold<void>();
+    state.link.openLink.mockReturnValueOnce(open.promise);
+    state.api.list.mockResolvedValue([share('first'), share('left')]);
+    await render();
+    await leave([share('first')]);
+    await act(async () => { open.release(); });
+    expect(targets(state.link.openLink)).toEqual([peerOf('first'), peerOf('first')]);
+    expect(targets(state.store.setDeviceSessions)).toEqual([peerOf('first')]);
+  });
+
+  it('does not put back a task that was left while it was being read', async () => {
+    const reading = hold<unknown>();
+    state.link.invoke.mockReturnValueOnce(reading.promise);
+    state.api.list.mockResolvedValue([share('left')]);
+    await render();
+    await leave([]);
+    await act(async () => { reading.release({ id: 'left-task', source: 'desktop' }); });
+    expect(state.store.setDeviceSessions).not.toHaveBeenCalled();
+    expect(state.api.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('finishes every round while the user keeps refreshing by hand', async () => {
+    let pulls = 0;
+    const pull = () => { if (pulls < 5) { pulls += 1; refreshSharedTaskList(); refreshSharedTaskList(); } };
+    state.link.readDeviceList.mockImplementation(async () => { pull(); return { devices: [{ deviceId: 'desktop' }] }; });
+    state.api.list.mockResolvedValue([share('first'), share('second')]);
+    await render();
+    expect(pulls).toBe(5);
+    expect(state.api.list).toHaveBeenCalledTimes(6);
+    expect(targets(state.store.setDeviceSessions)).toEqual(Array.from({ length: 6 }, () => [peerOf('first'), peerOf('second')]).flat());
   });
 });

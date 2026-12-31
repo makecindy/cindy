@@ -106,6 +106,7 @@ vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: () => wire.open
 
 import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
+import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
 import { isSharedTaskHostSessionLost, onSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
@@ -190,8 +191,11 @@ describe('a shared task host session becoming ready', () => {
   const ready = vi.fn();
   const session = () => ({ closedReason: null, open: vi.fn(async () => accept), request: vi.fn(), close: vi.fn() });
   let off: () => void;
-  beforeEach(() => { ready.mockClear(); off = onSharedTaskHostSessionReady(ready); });
-  afterEach(() => off());
+  beforeEach(() => {
+    vi.spyOn(MobileAgentNetEngine, 'available').mockReturnValue(true);
+    ready.mockClear(); off = onSharedTaskHostSessionReady(ready);
+  });
+  afterEach(() => { off(); vi.mocked(MobileAgentNetEngine.available).mockRestore(); });
 
   it('is announced only for shared task hosts, and is known to be lost once it ends', async () => {
     const peer = sharedTaskHostPeer('announced', 'host');
@@ -202,6 +206,18 @@ describe('a shared task host session becoming ready', () => {
     expect(isSharedTaskHostSessionLost(peer)).toBe(false);
     net.session = null;
     expect(isSharedTaskHostSessionLost(peer)).toBe(true);
+  });
+
+  it('is no longer remembered once encrypted connections are turned off, even after turning them on again', async () => {
+    const peer = sharedTaskHostPeer('switched-off', 'host');
+    net.session = session();
+    await act(async () => { net.handlers!(peer); });
+    net.session = null;
+    expect(isSharedTaskHostSessionLost(peer)).toBe(true);
+    await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
   });
 
   it.each([
