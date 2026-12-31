@@ -33,10 +33,7 @@ const states = (send: ReturnType<typeof vi.fn>) => send.mock.calls.map(([channel
   expect(channel).toBe(CHANNEL);
   return value;
 });
-const pass = async (ms: number) => {
-  await vi.advanceTimersByTimeAsync(ms);
-  await vi.dynamicImportSettled();
-};
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -127,7 +124,6 @@ describe('screen locked broadcast', () => {
     win.emit('focus');
     probe.mockResolvedValue('unlocked');
     answer('locked');
-    await pass(0);
     await pass(0);
     expect(probe).toHaveBeenCalledTimes(2);
     expect(states(send)).toEqual([true, false]);

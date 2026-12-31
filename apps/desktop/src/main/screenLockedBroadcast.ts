@@ -1,6 +1,7 @@
 import { app, type BrowserWindow } from 'electron';
 import { SCREEN_LOCKED_CHANGE_CHANNEL } from '../shared/screenLock';
 import { onPowerMonitorEvent, type PowerMonitorEventSource } from './powerMonitorHub.js';
+import { probeDesktopLockState } from './remote-desktop/inputHost.js';
 
 export const SCREEN_LOCK_RECHECK_MS = 5 * 60_000;
 
@@ -18,7 +19,6 @@ let stopEvents: (() => void) | null = null;
 
 async function readStillLocked(): Promise<boolean> {
   if (!app.isPackaged || (process.platform !== 'darwin' && process.platform !== 'win32')) return false;
-  const { probeDesktopLockState } = await import('./remote-desktop/inputHost.js');
   return (await probeDesktopLockState()) === 'locked';
 }
 
