@@ -202,7 +202,7 @@ it('keeps guest admission separate while listing shares owned by the same accoun
   state.link.invoke.mockResolvedValue({ id: 'guest-task' });
   await render();
   expect(ownedTasks).toEqual([confirmedOwned]);
-  expect(state.link.openLink).toHaveBeenCalledExactlyOnceWith(sharedTaskHostPeer('joined', 'desktop'));
+  expect(state.link.openLink).toHaveBeenCalledExactlyOnceWith(sharedTaskHostPeer('joined', 'desktop'), { background: true });
   expect(state.store.setDeviceSessions).toHaveBeenCalledExactlyOnceWith(sharedTaskHostPeer('joined', 'desktop'), guest.title, [{ id: 'guest-task' }]);
   expect(state.api.leave).not.toHaveBeenCalled();
 });

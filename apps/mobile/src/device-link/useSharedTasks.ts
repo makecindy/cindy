@@ -129,7 +129,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
               continue;
             }
             readingPeer = peer;
-            await openLink(peer);
+            await openLink(peer, { background: true });
             if (!latest()) return null;
             const session = await invoke<RemoteSession>(peer, 'local-db:sessions:get', [task.sessionId]);
             if (!latest()) return null;

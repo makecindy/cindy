@@ -1034,6 +1034,165 @@ describe('checking whether a silent computer answers again', () => {
     });
   });
 
+  describe.each(['own computer', 'shared task'] as const)('when the link to the %s has to be opened again first', kind => {
+    const { peer, src, scope, topic, channel } = kinds[kind];
+    const probes = () => wire.sent.filter(env => env.kind === 'invoke' && channelOf(env) === channel).length;
+    const peerCloses = (reason: string) => relay().push({ v: 1, kind: 'link-close', src, dst: 'mobile', payload: { reason }, ...scope });
+    const later = async () => {
+      const connections = wire.sockets.length;
+      for (let waited = 0; waited < 10_000; waited += 500) {
+        await answerDials();
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      expect(wire.sockets).toHaveLength(connections);
+    };
+
+    beforeEach(async () => {
+      auth.apiFetch.mockImplementation((async (path: string) => path.includes('/shared-tasks/')
+        ? { sharedTaskId: shareId, sessionId: 'task', ownerAccountId: 'owner', hostDeviceId: 'host-1', revision: 1, status: 'active', title: 'Task', guests: [] }
+        : { devices: [] }) as never);
+      wire.answer = env => ({ ...acceptFor(env, { capabilities: [] }), ...scope });
+      wire.answerInvoke = env => channelOf(env) === channel ? null
+        : { v: 1, kind: 'invoke-result', id: env.id, src, dst: 'mobile', payload: { ok: true, result: { ok: true, result: null } }, ...scope };
+      await mount();
+      await start(() => context.openLink(peer));
+      await answerDials();
+      await start(() => context.subscribe('home', peer, [topic]));
+      await answerDials();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await answerDials();
+      await act(async () => {
+        for (let i = 0; i < 3; i += 1) settleDeviceSend(peer, acquireDeviceSendSlot(peer), 'timeout');
+      });
+      expect(unresponsiveDevicesStore.has(peer)).toBe(true);
+      await act(async () => {
+        expediteDeviceResponsivenessProbe(peer);
+        peerCloses('transport-timeout');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      wire.sent.length = 0;
+      for (let i = 0; i < 120 && net.dials.length === 0; i += 1) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect([net.dials.length > 0, opens(src), probes()]).toEqual([true, 0, 0]);
+    });
+
+    it.each(['nothing changed', 'the transport timed out again'] as const)('opens the link and checks once when %s', async change => {
+      if (change !== 'nothing changed') await act(async () => { peerCloses('transport-timeout'); await vi.advanceTimersByTimeAsync(0); });
+      for (let i = 0; i < 120 && probes() === 0; i += 1) {
+        await answerDials();
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      expect(opens(src)).toBeGreaterThan(0);
+      expect(probes()).toBe(1);
+    });
+
+    it.each(['user', 'shutdown', 'toggle-off'] as const)('neither opens nor checks after the computer closed the link (%s)', async reason => {
+      await act(async () => { peerCloses(reason); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      expect.soft([opens(src), probes()]).toEqual([0, 0]);
+      await later();
+      expect([opens(src), probes()]).toEqual([0, 0]);
+    });
+
+    it('still opens for the user who asked before the computer closed the link', async () => {
+      await act(async () => { resetDeviceResponsivenessTracking(); });
+      const open = await start(() => context.openLink(peer));
+      await act(async () => { peerCloses('user'); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
+      expect(opens(src)).toBeGreaterThan(0);
+    });
+
+    it('opens at once when the user asks after a silent computer closed the link', async () => {
+      await act(async () => { peerCloses('user'); await vi.advanceTimersByTimeAsync(0); });
+      const open = await start(() => context.openLink(peer));
+      await answerDials();
+      expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
+      expect(unresponsiveDevicesStore.has(peer)).toBe(false);
+    });
+
+    it('opens at once when the user retries after a silent computer closed the link', async () => {
+      await act(async () => { peerCloses('user'); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      const open = await start(() => context.reopenLink(peer));
+      await answerDials();
+      expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
+    });
+
+    it('fails fast again when the computer goes silent after the user already retried', async () => {
+      await act(async () => { peerCloses('user'); await vi.advanceTimersByTimeAsync(0); });
+      await start(() => context.openLink(peer));
+      await answerDials();
+      await act(async () => { for (let i = 0; i < 3; i += 1) settleDeviceSend(peer, acquireDeviceSendSlot(peer), 'timeout'); });
+      const again = await start(() => context.openLink(peer));
+      expect(again.result()).toMatchObject({ error: { code: 'DEVICE_UNRESPONSIVE' } });
+    });
+
+    it('fails fast when the computer recovered by itself and only then went silent again', async () => {
+      await act(async () => { peerCloses('user'); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      await act(async () => { settleDeviceSend(peer, acquireDeviceSendSlot(peer, undefined, { allowProbe: true }), 'responded'); });
+      expect(unresponsiveDevicesStore.has(peer)).toBe(false);
+      await act(async () => { for (let i = 0; i < 3; i += 1) settleDeviceSend(peer, acquireDeviceSendSlot(peer), 'timeout'); });
+      expect(unresponsiveDevicesStore.has(peer)).toBe(true);
+      const open = await start(() => context.openLink(peer));
+      expect(open.result()).toMatchObject({ error: { code: 'DEVICE_UNRESPONSIVE' } });
+    });
+
+    if (kind === 'own computer') it('still checks by itself when the computer drops offline and comes back without closing the link', async () => {
+      await act(async () => { presence(false); await vi.advanceTimersByTimeAsync(100); presence(true); await vi.advanceTimersByTimeAsync(0); });
+      const connections = wire.sockets.length;
+      for (let waited = 0; waited < 35_000 && probes() === 0; waited += 500) {
+        await answerDials();
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      expect(probes()).toBe(1);
+      expect(wire.sockets).toHaveLength(connections);
+    });
+
+    it('still checks by itself over a new connection after the computer closed the link', async () => {
+      await act(async () => { peerCloses('shutdown'); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      const connections = wire.sockets.length;
+      for (let waited = 0; waited < 90_000 && wire.sockets.length === connections; waited += 500) {
+        expect([opens(src), probes()]).toEqual([0, 0]);
+        await answerDials();
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      expect(wire.sockets.length).toBeGreaterThan(connections);
+      for (let waited = 0; waited < 35_000 && probes() === 0; waited += 500) {
+        await answerDials();
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      expect(probes()).toBeGreaterThan(0);
+    });
+
+    it('leaves a silent computer that closed the link alone while the app only refreshes in the background', async () => {
+      await act(async () => { peerCloses('user'); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      wire.sent.length = 0;
+      const connections = wire.sockets.length;
+      for (let waited = 0; waited < 10_000; waited += 1_000) {
+        const open = await start(() => context.openLink(peer, { background: true }));
+        await answerDials();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        expect(open.result()).toMatchObject({ error: { code: 'DEVICE_UNRESPONSIVE' } });
+      }
+      expect([opens(src), probes()]).toEqual([0, 0]);
+      expect(wire.sockets).toHaveLength(connections);
+    });
+
+    it('opens and resumes recovery when the user asks after the computer closed the link', async () => {
+      await act(async () => { peerCloses('user'); resetDeviceResponsivenessTracking(); await vi.advanceTimersByTimeAsync(0); });
+      const open = await start(() => context.openLink(peer));
+      await answerDials();
+      expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
+      const before = opens(src);
+      await act(async () => { peerCloses('transport-timeout'); await vi.advanceTimersByTimeAsync(0); });
+      await later();
+      expect(opens(src)).toBeGreaterThan(before);
+    });
+  });
+
   it('still opens a link the user asked for when the computer closes the previous one meanwhile', async () => {
     await mount();
     const open = await openWhileDialing();
