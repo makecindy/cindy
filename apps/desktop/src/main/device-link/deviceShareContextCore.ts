@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { isInsideCanonicalRoot } from './deviceSharePathCore.js';
 
 const maxBytes = 32 * 1024;
 const maxSearchDepth = 64;
@@ -16,8 +17,7 @@ async function direct(file: string) {
 }
 
 export async function readSharedProjectContext(root: string, cwd: string, signal: AbortSignal) {
-  const relative = path.relative(root, cwd);
-  if (path.isAbsolute(relative) || relative.split(path.sep).includes('..') ||
+  if (!isInsideCanonicalRoot(root, cwd) ||
     !(await direct(root))?.isDirectory() || !(await direct(cwd))?.isDirectory()) throw Error('DEVICE_SHARE_DENIED');
   const documents: { source: string; text: string }[] = [];
   let remaining = maxBytes;
