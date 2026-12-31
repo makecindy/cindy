@@ -98,6 +98,7 @@ export function registerUnsentWorkIpc(): void {
 export async function readUnsentWork(): Promise<UnsentWork[]> {
   try {
     const deadline = Date.now() + UNSENT_WORK_WINDOW_TIMEOUT_MS;
+    let recheckedForWait = false;
     for (;;) {
       const windows = BrowserWindow.getAllWindows().filter(isUnsentWorkWindow);
       if (windows.length === 0) return [];
@@ -107,8 +108,10 @@ export async function readUnsentWork(): Promise<UnsentWork[]> {
       const current = BrowserWindow.getAllWindows().filter(isUnsentWorkWindow);
       const queried = new Set(windows.map(({ webContents }) => webContents));
       const hasNewWindow = current.some(({ webContents }) => !queried.has(webContents));
-      const multiWindowWaited = windows.length > 1 && Date.now() - passStart >= UNSENT_WORK_RECHECK_THRESHOLD_MS;
-      if (!hasNewWindow && !multiWindowWaited) return [];
+      const shouldRecheckForWait = !recheckedForWait && windows.length > 1
+        && Date.now() - passStart >= UNSENT_WORK_RECHECK_THRESHOLD_MS;
+      if (!hasNewWindow && !shouldRecheckForWait) return [];
+      if (shouldRecheckForWait) recheckedForWait = true;
       if (Date.now() >= deadline) return [...NOT_RESPONDING];
     }
   } catch { return [...NOT_RESPONDING]; }

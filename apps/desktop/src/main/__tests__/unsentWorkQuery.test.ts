@@ -213,3 +213,45 @@ it('enforces the total window timeout across the recheck round', async () => {
   await vi.advanceTimersByTimeAsync(1);
   expect(done).toHaveBeenCalledWith(['window-not-responding']);
 });
+
+it('rechecks at most once for slow multi-window replies when every round returns empty', async () => {
+  vi.useFakeTimers();
+  const main = openWindow();
+  const side = openWindow({ url: 'file:///app/index.html?sidebarWindow=1' });
+  const read = readUnsentWork();
+  await vi.advanceTimersByTimeAsync(200);
+  main.reply([]);
+  side.reply([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(main.requests).toHaveLength(2);
+  expect(side.requests).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(200);
+  main.reply([]);
+  side.reply([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(main.requests).toHaveLength(2);
+  expect(side.requests).toHaveLength(2);
+  expect(await read).toEqual([]);
+});
+
+it('still queries a window opened during the second round', async () => {
+  vi.useFakeTimers();
+  const main = openWindow();
+  const side = openWindow({ url: 'file:///app/index.html?sidebarWindow=1' });
+  const read = readUnsentWork();
+  await vi.advanceTimersByTimeAsync(200);
+  main.reply([]);
+  side.reply([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(main.requests).toHaveLength(2);
+  const late = openWindow({ url: 'file:///app/index.html?sidebarWindow=1' });
+  await vi.advanceTimersByTimeAsync(200);
+  main.reply([]);
+  side.reply([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(late.requests).toHaveLength(1);
+  main.reply([]);
+  side.reply([]);
+  late.reply(['draft']);
+  expect(await read).toEqual(['draft']);
+});
