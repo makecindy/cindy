@@ -19861,6 +19861,7 @@
       "attachmentMissingNamed": "Berkas lampiran “{{name}}” tidak ditemukan. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
       "attachmentMissingList": "Berkas lampiran berikut tidak ditemukan: {{names}}. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
       "attachmentMissingUnnamed": "Berkas lampiran tidak ditemukan. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
+      "attachmentMissingMayHaveArrived": "Komputer mungkin sudah menerima pesan ini. Saat dicoba lagi, hal itu diperiksa lebih dulu.",
       "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
       "maintenanceRetry": "Layanan latar belakang Cindy sedang bersiap untuk pemeliharaan. Draf Anda tetap tersimpan. Coba lagi nanti.",
       "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",

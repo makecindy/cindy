@@ -19916,6 +19916,7 @@
       "attachmentMissingNamed": "The file for “{{name}}” can’t be found. It may have been moved or deleted. Put it back, then retry.",
       "attachmentMissingList": "The files for these attachments can’t be found: {{names}}. They may have been moved or deleted. Put them back, then retry.",
       "attachmentMissingUnnamed": "An attached file can’t be found. It may have been moved or deleted. Put it back, then retry.",
+      "attachmentMissingMayHaveArrived": "The computer may have already received this message. Retrying checks that first.",
       "invalidInput": "The computer rejected the message because its contents are invalid.",
       "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
       "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",

@@ -19791,6 +19791,7 @@
       "attachmentMissingNamed": "找不到附件「{{name}}」的文件，可能已被移动或删除。放回原处后可以重试。",
       "attachmentMissingList": "找不到这些附件的文件：{{names}}。可能已被移动或删除，放回原处后可以重试。",
       "attachmentMissingUnnamed": "找不到附件的文件，可能已被移动或删除。放回原处后可以重试。",
+      "attachmentMissingMayHaveArrived": "电脑可能已经收到这条消息，重试时会先核对。",
       "invalidInput": "这条消息有无效内容，电脑未接收。",
       "maintenanceRetry": "Cindy 后台服务正在准备维护。草稿已保留，请稍后重试。",
       "profileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
