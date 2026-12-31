@@ -31,6 +31,7 @@ import { buildPlatformServiceSpec } from '../../../remote-daemon/src/service/pla
 import { hostPackagedReleaseIdentity } from '../runtime-layout.mjs';
 import { knownHostLeaseFileState, type HostRuntimeLease } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
+import { profileLoss, type ProfileLossPlace } from './profile-loss.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 
 async function acquireClientBarrier(profile: string): Promise<StartupBarrier | undefined> {
@@ -52,15 +53,15 @@ function registrationStamp(profile: string) {
   }).join('|');
 }
 
-export function monitorOriginalRegistration(profile: string) {
+export function monitorOriginalRegistration(profile: string, watchPath: typeof watch = watch) {
   const names = registrationNames;
   const scope = cutoverScope(profile);
   const lifetime = new AbortController();
-  const lose = () => lifetime.abort(new AdmissionError('WRITER_STILL_RUNNING'));
-  const watcher = watch(profile, { persistent: false }, (_, name) => {
-    if (name == null || names.includes(name.split(/[\\/]/, 1)[0])) lose();
+  const lose = (place: ProfileLossPlace, detail?: unknown) => lifetime.abort(profileLoss('WRITER_STILL_RUNNING', place, detail));
+  const watcher = watchPath(profile, { persistent: false }, (_, name) => {
+    if (name == null || names.includes(name.split(/[\\/]/, 1)[0])) lose('registration-change', name ?? 'unnamed');
   });
-  watcher.on('error', lose);
+  watcher.on('error', error => lose('registration-watch', error));
   const watches = [watcher];
   const stamp = () => registrationStamp(profile);
   try {
@@ -68,8 +69,8 @@ export function monitorOriginalRegistration(profile: string) {
     for (const name of names) {
       const file = join(profile, name);
       if (lstatSync(file, { bigint: true, throwIfNoEntry: false })) {
-        const tracked = watch(file, { persistent: false }, lose);
-        tracked.on('error', lose);
+        const tracked = watchPath(file, { persistent: false }, () => lose('registration-change', name));
+        tracked.on('error', error => lose('registration-watch', error));
         watches.push(tracked);
       }
     }
@@ -78,8 +79,8 @@ export function monitorOriginalRegistration(profile: string) {
       signal: lifetime.signal,
       initial,
       assertCurrent() {
-        try { if (scope !== cutoverScope(profile) || initial !== stamp()) lose(); }
-        catch { lose(); }
+        try { if (scope !== cutoverScope(profile) || initial !== stamp()) lose('registration-stamp'); }
+        catch (error) { lose('registration-stamp', error); }
         lifetime.signal.throwIfAborted();
       },
       close() { for (const tracked of watches) tracked.close(); },
@@ -88,12 +89,12 @@ export function monitorOriginalRegistration(profile: string) {
 }
 
 export async function listenForCutoverClient(lease: AdmissionLease, endpoint: CutoverEndpoint, token: string,
-  acquireBarrier = acquireClientBarrier, onLost?: () => void) {
+  acquireBarrier = acquireClientBarrier, onLost?: (reason: unknown) => void) {
   return listenForProfileClient(lease, endpoint, token, acquireBarrier, onLost);
 }
 
 export function listenForServiceClient(profile: string, service: HostRuntimeLease, endpoint: CutoverEndpoint,
-  token: string, onLost: () => void) {
+  token: string, onLost: (reason: unknown) => void) {
   if (!parseCutoverReleaseIdentity(endpoint)?.region || service.lockPath !== join(profile, 'cindy-host-service.lock.db'))
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   const assertCurrent = () => {
@@ -104,7 +105,7 @@ export function listenForServiceClient(profile: string, service: HostRuntimeLeas
 }
 
 async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'assertCurrent'>,
-  endpoint: CutoverEndpoint, token: string, acquireBarrier: typeof acquireClientBarrier, onLost?: () => void) {
+  endpoint: CutoverEndpoint, token: string, acquireBarrier: typeof acquireClientBarrier, onLost?: (reason: unknown) => void) {
   lease.assertCurrent();
   const scope = cutoverScope(lease.profile);
   const socket = cutoverSocket(scope, endpoint.instanceId);
@@ -168,7 +169,7 @@ async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'a
   };
   const lost = () => {
     void release().catch(() => {});
-    onLost?.();
+    onLost?.(signal?.reason);
   };
   signal?.addEventListener('abort', lost, { once: true });
   try {
@@ -618,7 +619,7 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
     bindSharedTaskRetirement: bind && lease ? (current: Parameters<typeof bind>[1]) => bind(lease, current) : undefined,
     signal: cutover?.signal,
     clientRegistry(directory: string) { return occupancy.admission || serviceClient ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
-    listen(endpoint: CutoverEndpoint, token: string, lost: () => void) {
+    listen(endpoint: CutoverEndpoint, token: string, lost: (reason: unknown) => void) {
       const packaged = endpoint.version === undefined && endpoint.commit === undefined
         ? hostPackagedReleaseIdentity() : null;
       const boundEndpoint: CutoverEndpoint = packaged ? { ...endpoint, ...packaged } : endpoint;

@@ -311,6 +311,7 @@ import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/lo
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
 import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { captureCutoverStartup, startHostProfileCutover } from './agent/production-cutover.js';
+import { observeProfileLoss } from './agent/profile-loss.js';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readAdoptedSessionState } from './credentials/session.mjs';
@@ -1515,6 +1516,7 @@ let offMakerSessionClosed: (() => void) | null = null;
 let offOrcaLedgerSessionClosed: (() => void) | null = null;
 let gitSnapshot: HostGitSnapshot | null = null;
 const hostLog = createLogger('host');
+const reportProfileLoss = observeProfileLoss(cutoverSignal, loss => hostLog.warn('profile ownership lost', loss));
 const companionLog = createLogger('host-companion');
 const providerSyncLog = createLogger('host-provider-sync');
 let hostProviderUse: HostProviderUse | null = null;
@@ -7666,7 +7668,10 @@ server.listen(PORT, '127.0.0.1', async () => {
   const baseUrl = `http://127.0.0.1:${address.port}`;
   try {
     if (profileOccupancy.admission || unattended) {
-      closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, stop);
+      closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, reason => {
+        reportProfileLoss(reason);
+        stop();
+      });
       if (shuttingDown) { closeCutoverSocket(); return; }
     }
     removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId);
