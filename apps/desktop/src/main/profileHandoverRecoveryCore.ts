@@ -164,6 +164,8 @@ export function evaluateFirstStartRollback(input: {
   return 'block';
 }
 
+const isLedgerIdle = (ledgerStage: string | undefined) => ledgerStage === 'OFFLINE' || ledgerStage === 'PENDING';
+
 export function evaluateAdoptedReboot(input: {
   readonly platform: NodeJS.Platform;
   readonly adopted: boolean;
@@ -180,7 +182,7 @@ export function evaluateAdoptedReboot(input: {
   readonly existingCheckpoint: StoredRecoveryCheckpoint | null;
 }): { readonly allow: true; readonly recovery: RecoveryWitness } | { readonly allow: false } {
   if (input.platform === 'linux' || !input.adopted || input.hostState !== 'absent' ||
-    input.ledgerStage !== 'OFFLINE' || input.exitCode !== 75 || input.signalCode !== null) {
+    !isLedgerIdle(input.ledgerStage) || input.exitCode !== 75 || input.signalCode !== null) {
     return { allow: false };
   }
   const witness = input.witness;
@@ -217,7 +219,7 @@ export function verifyAdoptedRebootRoute(input: {
 }): boolean {
   if ((input.platform !== 'darwin' && input.platform !== 'win32') ||
     (input.endpointStatus !== 'absent' && input.endpointStatus !== 'stale') ||
-    input.ledgerStage !== 'OFFLINE') return false;
+    !isLedgerIdle(input.ledgerStage)) return false;
   const { checkpoint, witness, transport } = input;
   if (!checkpoint || checkpoint.started !== true || !checkpoint.recovery || !witness || !transport) return false;
   if (input.platform === 'win32' && witness.clean !== null) return false;

@@ -24,14 +24,13 @@ vi.mock('node:timers/promises', async importOriginal => ({
 }));
 
 import {
-  acquireHostAdmission, AdmissionError, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE,
-  type HandoverGate,
+  acquireHostAdmission, AdmissionError, isHostProfileAdopted,
 } from '@cindy/maker-core/handover-gate';
 import {
   cutoverProof, cutoverScope, cutoverSocket, proofMatches, publishWindowsTransportClose, retirementFileIdentity,
 } from '../host-cutover-launch';
 import { linuxCutoverPaths, publishLinuxRecord, publishLinuxRetirement, readLinuxCutover } from '../linuxCutoverBinding';
-import { recoveryMessage, recoveryStage } from '../profileHandoverRecovery';
+import { recoveryMessage, recoveryStage, unavailableHost } from '../profileHandoverRecovery';
 import {
   createProfileHandoverLauncher, managedBinding, managedRoute, readManagedReceipt, runManagedCoordinator,
   type ProfileHandoverPorts,
@@ -60,6 +59,11 @@ afterEach(async () => {
   polling.pause = ms => ms;
   for (const close of dispose.splice(0).reverse()) await close();
 });
+
+type CutoverGate = {
+  verifyRetirement(profile: string, lockedWalIndex?: () => undefined, hostOwned?: boolean): Promise<void>;
+  sealRetirement?(): void;
+};
 
 async function exitedChild(code = 0) {
   const child = spawn(process.execPath, ['-e', `process.exit(${code})`], { stdio: 'ignore' });
@@ -122,7 +126,7 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
         captureWindowsStartup(root: string, ports: typeof probes): Promise<unknown>;
         openWindowsCutover(root: string, snapshot: unknown, monitor: () => unknown): Promise<{
           release(): Promise<void>;
-          cutover: Pick<HandoverGate, 'verifyRetirement' | 'sealRetirement'>;
+          cutover: CutoverGate;
         }>;
       }>('../../../../host/src/agent/windows-production-cutover');
       return openWindowsCutover(source, await captureWindowsStartup(source, probes),
@@ -132,7 +136,7 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
       const { openRebootWitness } = await vi.importActual<{ openRebootWitness(path: string): { close(): void } }>(
         '../../../../host/src/agent/reboot-witness');
       const { prepareRetirementCutover } = await vi.importActual<{
-        prepareRetirementCutover(input: unknown): Promise<Pick<HandoverGate, 'verifyRetirement' | 'sealRetirement'>>;
+        prepareRetirementCutover(input: unknown): Promise<CutoverGate>;
       }>('../../../../host/src/agent/retirement-coordinator');
       const witness = openRebootWitness(source);
       const cutover = await prepareRetirementCutover({
@@ -166,7 +170,7 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
             ctime: String(lstatSync(registry, { bigint: true }).ctimeNs),
           });
         },
-      } as Pick<HandoverGate, 'verifyRetirement' | 'sealRetirement'>,
+      } as CutoverGate,
       async release() {},
     };
   }
@@ -252,7 +256,25 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
     };
   }
 
-  return { appData, paths, source, target, file, state, context, openGate, runPreflight, admitAndServe, startLiveServer };
+  async function stopTakeoverEarly(changed?: () => void) {
+    const gate = await openGate();
+    const locked = () => undefined;
+    try {
+      const stopped = await acquireHostAdmission(target, {
+        verifyRetirement: (root, hostOwned) => gate.cutover.verifyRetirement(root, locked, hostOwned),
+        fenceDatabases: async () => { changed?.(); },
+        sealRetirement() {
+          gate.cutover.sealRetirement?.();
+          throw new Error('the power went out');
+        },
+      }, true).catch((error: unknown) => error);
+      if (changed) expect(stopped).toMatchObject({ code: 'WRITER_RESTART_REQUIRED' });
+      expect(recoveryStage(unavailableHost(target))).toBe('PENDING');
+      expect(isHostProfileAdopted(target)).toBe(true);
+    } finally { await gate.release(); }
+  }
+
+  return { appData, paths, source, target, file, state, context, openGate, runPreflight, admitAndServe, stopTakeoverEarly, startLiveServer };
 }
 
 it('G1 Windows: adopted abnormal exit with fresh witness returns REBOOT, passes managedRoute(REBOOT), survives BootType=1 repeat, and recovers on BootType=0', async () => {
@@ -1195,6 +1217,36 @@ slowly('after takeover, closing Cindy and opening it again needs no restart', as
   expect(f.starts()).toBe(starts + 1);
 });
 
+for (const [reason, port, stop] of [
+  ['a file changed', 42116, 'changed'],
+  ['the Host crashed once the record was cleared', 42117, 'crashed'],
+  ['the power went out once the record was cleared', 42118, 'power'],
+] as const) slowly(`a takeover cut short because ${reason} asks for a restart and then finishes`, async platform => {
+  const f = await slowHost(platform, port);
+  await f.ready();
+  expect((await f.open(async () => {
+    await f.stopTakeoverEarly(stop === 'changed' ? () => { writeFileSync(join(f.source, 'notes.json'), '{}'); } : undefined);
+    return { ...running(f.endpoint.pid), exitCode: stop === 'changed' ? 75 : 1 };
+  })).result).toBe(stop === 'changed' ? 'VERIFY' : 'OFFLINE');
+  if (stop !== 'changed') expect(readManagedReceipt(f.file, platform === 'win32').reboot).toBeNull();
+  if (stop === 'power') f.restart();
+  const start = async () => {
+    try { await f.admitAndServe(f.endpoint); }
+    catch (error) {
+      expect(error).toMatchObject({ code: 'WRITER_RESTART_REQUIRED' });
+      return { ...running(f.endpoint.pid), exitCode: 75 };
+    }
+    return running(f.endpoint.pid);
+  };
+  for (const opened of [start, unexpectedStart]) {
+    expect((await f.open(opened)).result).toBe('REBOOT');
+    expect(recoveryStage(await managedRoute(f.context(), 'REBOOT').catch(error => error))).toBe('REBOOT');
+  }
+  f.restart();
+  expect((await f.open(start)).result).toBe('CLIENT');
+  expect(f.starts()).toBe(3);
+});
+
 slowly('a new record is not followed before the Host that wrote it has stopped', async platform => {
   const f = await slowHost(platform, 42111);
   await f.ready();
@@ -1261,16 +1313,35 @@ it('G2 negative matrix on win32: endpoint in flight, partial takeover, fingerpri
     async preflight() { throw new Error('unexpected'); },
     async start() {
       partialStarts++;
-      const db = new DatabaseSync(join(fPartial.target, WRITER_ADMISSION_LEDGER_FILE));
-      try {
-        db.exec("CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)");
-        db.prepare("INSERT INTO handover VALUES(1, 'pending', ?)").run(fPartial.target);
-      } finally { db.close(); }
+      await fPartial.stopTakeoverEarly(() => { writeFileSync(join(fPartial.source, 'notes.json'), '{}'); });
       return exit75Partial;
     },
   })).toBe('VERIFY');
   expect(isHostProfileAdopted(fPartial.target)).toBe(true);
   expect(partialStarts).toBe(1);
+  const partialEndpoint = { instanceId: randomUUID(), pid: process.pid + 42063, baseUrl: 'http://127.0.0.1:42063' };
+  const continuePartial = () => runManagedCoordinator(fPartial.context(), retired.pid!, bindPartial, {
+    async preflight() { throw new Error('unexpected'); },
+    async start() {
+      partialStarts++;
+      try { await fPartial.admitAndServe(partialEndpoint); }
+      catch (error) {
+        expect(error).toMatchObject({ code: 'WRITER_RESTART_REQUIRED' });
+        return exit75Partial;
+      }
+      return { pid: partialEndpoint.pid, exitCode: null, signalCode: null };
+    },
+  });
+  for (const _ of [1, 2]) {
+    expect(await continuePartial()).toBe('REBOOT');
+    const route = await managedRoute(fPartial.context(), 'REBOOT').catch(e => e);
+    expect(recoveryMessage(route, k => k)).toContain('[PH-REBOOT]');
+  }
+  expect(partialStarts).toBe(2);
+  fPartial.state.boot = 'win32:' + randomUUID();
+  vi.setSystemTime(Date.now() + 60_000);
+  fPartial.state.started = Date.now() - 1_000;
+  expect(await continuePartial()).toBe('CLIENT');
 
   const fDrift = await createCutoverFixture('win32');
   const bindDrift = managedBinding(fDrift.context());
