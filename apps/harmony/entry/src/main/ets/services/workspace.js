@@ -62,6 +62,7 @@ const sortHomeDevices = rows => rows.slice().sort((a, b) =>
   (!!a.offline !== !!b.offline ? (a.offline ? 1 : -1) : compareDevicesByName({ name: a.title || '', deviceId: a.id }, { name: b.title || '', deviceId: b.id })));
 const companionDisplayDefaults = { companionsCollapsed: false, showCollapsedCompanionAvatars: true };
 const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks: false };
+const SHARED_LINK_WAIT_MS = 15_000;
 
 function displayName(uri, limit = 80) {
   try { return decodeURIComponent(uri.split(/[?#]/)[0].split('/').pop()).replace(/[\u0000-\u001f]/g, '').slice(0, limit); }
@@ -720,6 +721,7 @@ export class Workspace {
     this.ready = this.directoryReady = false;
     this.management = new HomeManagement(this);
     this.notification = undefined;
+    this.clearDeferredSharedLink();
     this.companions = null;
     this.recentImages.clear();
     this.historyThumbnails.clear();
@@ -732,6 +734,7 @@ export class Workspace {
     this.start();
   }
   start() {
+    this.clearDeferredSharedLink();
     this.client?.stop();
     this.localCache ??= this.cache;
     this.cache = this.settings.relays.scopeCache(this.localCache);
@@ -784,6 +787,8 @@ export class Workspace {
     }).catch(e => { if (client === this.client) this.report(e); });
     client.onStatusChange(status => {
       if (this.client !== client) return;
+      if (status === 'stopped') this.clearDeferredSharedLink();
+      this.connectionEpoch = (this.connectionEpoch || 0) + 1;
       this.version++;
       this.callController?.handleHostDisconnected();
       this.directoryReady = false;
@@ -811,6 +816,9 @@ export class Workspace {
         if (this.state.homeGuide && ['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) return;
         this.report(error);
       });
+    });
+    client.onSeparateCrossAccountStatus?.(status => {
+      if (this.client === client && status === 'online') this.resumeDeferredSharedLink(client);
     });
     client.onFrame(env => {
       if (client !== this.client || !env.src) return;
@@ -1025,6 +1033,7 @@ export class Workspace {
   }
   async devices(syncHome = true) {
     const client = this.client;
+    this.directoryReads = (this.directoryReads || 0) + 1;
     if (syncHome) this.suppressedPeers?.clear();
     let flight = this.directoryFlight;
     if (!flight || flight.client !== client) {
@@ -1150,25 +1159,67 @@ export class Workspace {
   }
   async recover() {
     const version = this.version;
-    if (this.notification && !this.notification.chatActorId) return this.openNotification();
-    if (await this.devices(false) === false) return;
+    const client = this.client;
+    const connectionEpoch = this.connectionEpoch;
+    const invitationRevision = this.state.invitationRevision || 0;
+    const openedGuest = () => (this.state.invitationRevision || 0) !== invitationRevision || !!this.guestTarget;
+    let routeError;
+    let directoryAttempted = false;
+    if (this.notification && !this.notification.chatActorId) {
+      const directoryReads = this.directoryReads || 0;
+      const wasDirectoryReady = this.directoryReady;
+      try {
+        await this.openNotification();
+      } catch (error) {
+        routeError = error;
+      }
+      if (this.client !== client || this.connectionEpoch !== connectionEpoch) return;
+      directoryAttempted = (this.directoryReads || 0) !== directoryReads || (!wasDirectoryReady && this.directoryReady);
+      if (directoryAttempted && !this.deferredSharedLink) {
+        if (routeError) throw routeError;
+        return;
+      }
+    }
+    if (!directoryAttempted && await this.devices(false) === false) return;
     const { device, task } = this.state;
     const retryIds = [...this.homeAccess.revoked.keys()].filter(id => this.homeAccess.computers.get(id)?.online);
     const syncing = this.home?.sync(true);
     if (this.home && retryIds.length) this.checkHomeAccess(retryIds).catch(() => {});
-    if (version !== this.version) return syncing;
+    const throwRouteError = () => {
+      if (routeError && this.client === client && this.connectionEpoch === connectionEpoch) throw routeError;
+    };
+    if (version !== this.version) {
+      await syncing;
+      throwRouteError();
+      return;
+    }
     if (this.taskHome && !device) {
+      if (openedGuest()) {
+        await syncing;
+        throwRouteError();
+        return;
+      }
       const preferred = await this.cache.read(this.key('home-device', '', ''));
-      if (version !== this.version || this.state.device) return;
+      if (version !== this.version || this.state.device || openedGuest()) {
+        await syncing;
+        throwRouteError();
+        return;
+      }
       const next = this.homeHost(this.state.devices, preferred);
       if (next) await this.openDevice(next.id, { automatic: true });
       await syncing;
+      throwRouteError();
       return;
     }
-    if (!device || !this.available(device)) return syncing;
+    if (!device || !this.available(device)) {
+      await syncing;
+      throwRouteError();
+      return;
+    }
     await this.connectDevice(device, version);
     if (version === this.version && task) await this.attachTask(version);
     else if (version === this.version && this.newDraft && !this.state.agent) await this.configureNew();
+    throwRouteError();
   }
   homeHost(devices, preferred) {
     return devices.find(host => host.id === preferred) || (devices.length === 1 ? devices[0] : undefined);
@@ -1209,7 +1260,10 @@ export class Workspace {
   }
   async openDevice(id, { automatic = false } = {}) {
     if (!this.state.devices.some(d => d.id === id)) throw new Error('电脑不在当前账号的设备列表');
-    if (!automatic) this.navigationEpoch++;
+    if (!automatic) {
+      this.navigationEpoch++;
+      this.clearDeferredSharedLink();
+    }
     const version = ++this.version;
     this.limit = 40;
     this.resetTask();
@@ -1345,7 +1399,10 @@ export class Workspace {
     const lookup = () => roster.rows().find(row => row.key === key);
     const row = lookup();
     if (!row) throw new Error('伙伴已不可访问');
-    if (!fromRoom) this.navigationEpoch++;
+    if (!fromRoom) {
+      this.navigationEpoch++;
+      this.clearDeferredSharedLink();
+    }
     if (row.group || row.actor) return roster.openRoom(row);
     if (!this.available(row.host)) throw new Error('请等待伙伴的电脑上线');
     const navigation = this.navigationEpoch;
@@ -1606,6 +1663,7 @@ export class Workspace {
   cloudHistory(older) { return this.companions?.readRoom(older); }
   async enterTask(id, companion) {
     this.navigationEpoch++;
+    this.clearDeferredSharedLink();
     if (this.companions?.open) this.companions.close();
     const version = ++this.version;
     this.resetTask();
@@ -3594,6 +3652,7 @@ export class Workspace {
   }
   external(event) {
     if (event.relayInvitation) {
+      this.clearDeferredSharedLink();
       this.settings.relays.invitation = event.relayInvitation;
       this.show({ relayInvitationRevision: (this.state.relayInvitationRevision || 0) + 1 });
       return;
@@ -3601,12 +3660,14 @@ export class Workspace {
     if (event.agentNetInvitation) { this.report(feedbackError('guest_agent_net')); return; }
     if(event.invitation) {
       if(event.invitation.server!==sharedTaskInvitationServer(deviceLinkApiBaseUrl)) { this.report(feedbackError('guest_invalid')); return; }
+      this.clearDeferredSharedLink();
       this.invitation=event.invitation.invitation;
       this.show({invitationRevision:(this.state.invitationRevision||0)+1}); return;
     }
     if (event.error) { this.show({ error: event.error }); return; }
     if (event.share) {
       this.navigationEpoch++;
+      this.clearDeferredSharedLink();
       this.notification = null;
       this.share = event.share;
       const files = event.share.uris.map(uri => displayName(uri) || '附件');
@@ -3616,6 +3677,7 @@ export class Workspace {
     }
     if (event.taskLink) {
       this.navigationEpoch++;
+      this.clearDeferredSharedLink();
       this.notification = { ...event.taskLink, fromLink: true, owner: this.session?.id };
       if (this.session && this.state.relay === 'online') this.openNotification().catch(e => this.report(e));
       return;
@@ -3626,6 +3688,7 @@ export class Workspace {
       this.show({ error: '通知所属账号与当前登录账号不匹配' }); return;
     }
     this.navigationEpoch++;
+    this.clearDeferredSharedLink();
     this.notification = event.target;
     if (event.target.chatActorId ? this.companions : this.state.relay === 'online') this.openNotification().catch(e => this.report(e));
   }
@@ -3639,6 +3702,7 @@ export class Workspace {
     while (this.notification && this.session) {
       const target = this.notification;
       this.notification = null;
+      this.clearDeferredSharedLink();
       if (target.chatActorId) {
         await this.routeChatNotification(target);
       } else if (target.owner !== this.session.id && !(target.fromLink && !target.owner)) {
@@ -3699,17 +3763,76 @@ export class Workspace {
     if (!buddy || sessionId !== row.id) throw feedbackError('room_unavailable');
     return buddy;
   }
+  crossAccountSharingPending() {
+    if (!this.settings.relays.route) return false;
+    const cross = this.client?.crossAccountConnection?.();
+    return !!cross && cross !== this.client && cross.getStatus?.() !== 'online' && !cross.hasServerCapability?.(SHARED_TASK_CAPABILITY);
+  }
+  clearDeferredSharedLink() {
+    const pending = this.deferredSharedLink;
+    if (!pending) return;
+    this.deferredSharedLink = undefined;
+    clearTimeout(pending.timer);
+  }
+  isDeferredSharedLinkActive(pending) {
+    return this.client === pending.client &&
+      this.authEpoch === pending.epoch &&
+      this.navigationEpoch === pending.navigation &&
+      !this.notification &&
+      this.session?.id === pending.owner;
+  }
+  deferSharedLink(target) {
+    this.clearDeferredSharedLink();
+    const pending = {
+      target: { ...target },
+      client: this.client,
+      epoch: this.authEpoch,
+      navigation: this.navigationEpoch,
+      owner: this.session?.id,
+    };
+    pending.timer = setTimeout(() => {
+      if (this.deferredSharedLink !== pending) return;
+      this.clearDeferredSharedLink();
+      if (this.isDeferredSharedLinkActive(pending)) this.report(feedbackError('network_retry'));
+    }, SHARED_LINK_WAIT_MS);
+    this.deferredSharedLink = pending;
+  }
+  resumeDeferredSharedLink(client) {
+    const pending = this.deferredSharedLink;
+    if (!pending) return;
+    if (!this.isDeferredSharedLinkActive(pending)) {
+      this.clearDeferredSharedLink();
+      return;
+    }
+    if (client.crossAccountConnection?.()?.hasServerCapability?.(SHARED_TASK_CAPABILITY) !== true) return;
+    this.clearDeferredSharedLink();
+    void this.openDeferredSharedLink(pending);
+  }
+  async openDeferredSharedLink(pending) {
+    try {
+      const guest = await this.guestTasks.linkTarget(pending.target);
+      if (!this.isDeferredSharedLinkActive(pending)) return;
+      this.guestTarget = guest;
+      this.show({ invitationRevision: (this.state.invitationRevision || 0) + 1 });
+    } catch (error) {
+      if (this.isDeferredSharedLinkActive(pending)) this.report(error);
+    }
+  }
   async routeNotification(target) {
-    if (this.settings.relays.route) return;
+    if (this.settings.relays.route && !target.fromLink) return;
     const current = this.notificationGuard(), version = this.version;
     const openShared = guest => {
       if (!current() || version !== this.version) return;
       this.guestTarget = guest;
       this.show({ invitationRevision: (this.state.invitationRevision || 0) + 1 });
     };
-    if (target.fromLink && isSharedTaskPeer(target.host)) return openShared(await this.guestTasks.linkTarget(target));
+    if (target.fromLink && isSharedTaskPeer(target.host)) {
+      if (this.crossAccountSharingPending()) return this.deferSharedLink(target);
+      return openShared(await this.guestTasks.linkTarget(target));
+    }
     const hostlessMessage = target.fromLink && !target.host && target.message;
-    if (hostlessMessage) {
+    const skippedHostlessShared = hostlessMessage && this.crossAccountSharingPending();
+    if (hostlessMessage && !skippedHostlessShared) {
       const guest = await this.guestTasks.linkTarget(target, { allowMissing: true });
       if (!current() || version !== this.version) return;
       if (guest) return openShared(guest);
@@ -3737,7 +3860,8 @@ export class Workspace {
         }
       }
       if (!hosts.size) {
-        if (hostlessMessage) throw feedbackError('guest_closed');
+        if (this.crossAccountSharingPending()) return this.deferSharedLink(target);
+        if (hostlessMessage && !skippedHostlessShared) throw feedbackError('guest_closed');
         return openShared(await this.guestTasks.linkTarget(target));
       }
       if (hosts.size !== 1) throw feedbackError('action_unavailable');
@@ -3821,6 +3945,7 @@ export class Workspace {
   async openSearchResult(hit) {
     if (!this.session || !this.available(hit.host)) throw feedbackError('action_unavailable');
     this.navigationEpoch++;
+    this.clearDeferredSharedLink();
     await this.routeNotification({ task: hit.id, host: hit.host, message: hit.clientId });
   }
   async searchHistory(text, scope, status, task) {
@@ -4429,6 +4554,7 @@ export class Workspace {
   }
   back() {
     this.navigationEpoch++;
+    this.clearDeferredSharedLink();
     return this.leaveView();
   }
   async leaveView(current) {
@@ -4459,6 +4585,7 @@ export class Workspace {
     this.native?.invalidateExternal?.();
     this.share = null;
     this.notification = null;
+    this.clearDeferredSharedLink();
     this.guestTasks.close(); this.invitation=undefined; this.guestTarget=undefined;
     this.authEpoch++;
     this.nameRevision++; this.renamingSelf = undefined;

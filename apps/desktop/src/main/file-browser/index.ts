@@ -22,6 +22,7 @@ import path from 'node:path';
 import { FILE_BROWSER_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 
 import { createLogger } from '../logger.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { getRipgrepBinaryPath } from '../maker-host/runtime-configs.js';
 import { remoteInvoke } from '../device-link/index.js';
 import { downloadToFile, removeRemote } from '../device-link/mediaTransfer.desktop.js';
@@ -1047,7 +1048,13 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             content: args.content,
             expectedResolvedPath: args.expectedResolvedPath,
           })
-        : await writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath, undefined, { preserveAccessAcl: true });
+        : await trackManualTeammateWrite(
+            {
+              path: typeof args.workdir === 'string' ? path.resolve(args.workdir, args.relPath ?? '') : null,
+              crossProcess: options.hostClientMode === true,
+            },
+            () => writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath, undefined, { preserveAccessAcl: true }),
+          );
       return { ok: true as const, ...result };
     } catch (err) {
       if (args.remoteHostId || !(err instanceof Error && 'aclFailureLogged' in err && err.aclFailureLogged === true)) {
@@ -1064,7 +1071,13 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             workdir: args.workdir,
             relPath: args.relPath,
           })
-        : await createFile(args.workdir, args.relPath);
+        : await trackManualTeammateWrite(
+            {
+              path: typeof args.workdir === 'string' ? path.resolve(args.workdir, args.relPath ?? '') : null,
+              crossProcess: options.hostClientMode === true,
+            },
+            () => createFile(args.workdir, args.relPath),
+          );
       return { ok: true as const, stat };
     } catch (err) {
       log.warn('create-file failed', { relPath: args.relPath, error: String(err) });
@@ -1079,7 +1092,13 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             workdir: args.workdir,
             relPath: args.relPath,
           })
-        : await createFolder(args.workdir, args.relPath);
+        : await trackManualTeammateWrite(
+            {
+              path: typeof args.workdir === 'string' ? path.resolve(args.workdir, args.relPath ?? '') : null,
+              crossProcess: options.hostClientMode === true,
+            },
+            () => createFolder(args.workdir, args.relPath),
+          );
       return { ok: true as const, stat };
     } catch (err) {
       log.warn('create-folder failed', { relPath: args.relPath, error: String(err) });
@@ -1095,7 +1114,15 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             fromRel: args.fromRel,
             toRel: args.toRel,
           })
-        : await renameEntry(args.workdir, args.fromRel, args.toRel);
+        : await trackManualTeammateWrite(
+            {
+              paths: typeof args.workdir === 'string'
+                ? [path.resolve(args.workdir, args.fromRel ?? ''), path.resolve(args.workdir, args.toRel ?? '')]
+                : [],
+              crossProcess: options.hostClientMode === true,
+            },
+            () => renameEntry(args.workdir, args.fromRel, args.toRel),
+          );
       return { ok: true as const, stat };
     } catch (err) {
       log.warn('rename-entry failed', {
@@ -1115,7 +1142,13 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
           relPath: args.relPath,
         });
       } else {
-        await deleteEntry(args.workdir, args.relPath);
+        await trackManualTeammateWrite(
+          {
+            path: typeof args.workdir === 'string' ? path.resolve(args.workdir, args.relPath ?? '') : null,
+            crossProcess: options.hostClientMode === true,
+          },
+          () => deleteEntry(args.workdir, args.relPath),
+        );
       }
       return { ok: true as const };
     } catch (err) {

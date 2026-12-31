@@ -158,6 +158,8 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       import { join } from 'node:path';
       ${PROXY_HELPER ? `import { userProcessTable } from ${JSON.stringify(cutoverUrl)};` : ''}
       import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
+      import { createLogger } from ${JSON.stringify(new URL('../../../desktop/src/main/logger.ts', import.meta.url).href)};
+      const taskLog = message => { if (process.env.CINDY_HOST_TEST_TASK_LOG) createLogger('maker/s:' + process.env.CINDY_HOST_TEST_TASK_LOG).info(message); };
       const realProcesses = ${PROXY_HELPER ? 'userProcessTable' : 'null'};
       const above = (rows, pid) => {
         const chain = [];
@@ -204,12 +206,14 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
             return opening;
           },
           async drainClients(stopProxy) {
+            taskLog('running');
             try { await stopProxy(); } finally { if (opening) await (await opening)(); }
           },
           async finishCleanShutdown(removeEndpoint) {
             if (!cutover || !('checkpoint' in cutover) || cutover.signal.aborted) return;
             removeEndpoint?.();
             await cutover.checkpoint();
+            taskLog('process exited');
             await cutover.finishClean(() => { try { occupancy.release(); } finally { releaseServiceLease(); } });
           },
           async closeAfterShutdown(release) {

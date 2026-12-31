@@ -1,5 +1,16 @@
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
+import {
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  findPluginEngineCatalogModel,
+  isPluginEngineEffort,
+  isPluginEngineSelectable,
+  pluginEngineCatalogCandidateFromView,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+  resolveInheritedPluginEngineSelection,
+} from '../../shared/pluginEngines.js';
+import { resolveHostRoutedEngineModel } from './pluginEngineHostCatalog.js';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import type {
@@ -34,15 +45,189 @@ const invalid = (message: string): Resolution => ({
   message,
 });
 
+function isLocalAgentDeviceRequest(
+  requestedAgentDeviceId: string | null | undefined,
+  leadAgentDeviceId: string | null | undefined,
+  isSelfDeviceId: ((deviceId: string) => boolean) | undefined,
+): boolean {
+  const isLocalId = (value: string | null | undefined) =>
+    !value || value === 'local' || Boolean(isSelfDeviceId?.(value));
+  if (requestedAgentDeviceId === undefined) return isLocalId(leadAgentDeviceId);
+  return isLocalId(requestedAgentDeviceId);
+}
+
+async function tryInheritLeadAcpWorker(
+  input: OrcaWorkerCreateRequest,
+  lead: OrcaLeadSessionSnapshot,
+  deps: Pick<
+    OrcaWorkerCreationDeps,
+    | 'isSelfDeviceId'
+    | 'admitPluginEngineWorker'
+    | 'readLocalPluginEngines'
+    | 'readLocalPluginHostCatalog'
+    | 'readRemotePluginEngineSupport'
+  >,
+): Promise<Resolution | null> {
+  if (
+    lead.agentKind !== 'acp'
+    || lead.remoteHostId
+    || !pluginEngineKeyFromProviderId(lead.providerId)
+    || input.agent !== undefined
+    || input.providerId !== undefined
+    || input.modelGroup !== undefined
+    || input.botId !== undefined
+  ) {
+    return null;
+  }
+  const leadProviderId = lead.providerId!.trim();
+  const leadEffort = lead.pluginEffort || lead.effort || undefined;
+
+  if (input.executionDeviceId !== undefined) {
+    if (input.model !== undefined || input.agentDeviceId !== undefined || !deps.readRemotePluginEngineSupport) {
+      return null;
+    }
+    const support = await deps.readRemotePluginEngineSupport(input.executionDeviceId).catch(() => null);
+    if (!support?.supportsPluginEngines || !support.pluginEngines?.length) return null;
+    const resolved = resolveInheritedPluginEngineSelection({
+      callerProviderId: leadProviderId,
+      callerModel: lead.model,
+      callerEffort: leadEffort,
+      requestedEffort: input.effort,
+      requestedFast: input.fast,
+      requireSupportedEffort: true,
+      requireSupportedFast: true,
+      candidates: support.pluginEngines,
+      allowFallbackKey: true,
+    });
+    if (!resolved || resolved.providerId.length > 200 || resolved.model.length > 200) return null;
+    return {
+      ok: true,
+      params: {
+        ...input,
+        agent: 'acp',
+        providerId: resolved.providerId,
+        model: resolved.model,
+        ...(resolved.effort ? { effort: resolved.effort as OrcaWorkerCreateParams['effort'] } : {}),
+      },
+      defaults: { source: 'original-policy' },
+    };
+  }
+
+  if (
+    !deps.admitPluginEngineWorker
+    || !isLocalAgentDeviceRequest(input.agentDeviceId, lead.agentDeviceId, deps.isSelfDeviceId)
+  ) {
+    return null;
+  }
+
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(leadProviderId);
+  if (hostProviderId) {
+    const leadModel = lead.model?.trim() || '';
+    const requestedModel = input.model?.trim();
+    const targetModel = requestedModel ?? leadModel;
+    if (!targetModel || targetModel === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
+    if (!deps.readLocalPluginEngines || !deps.readLocalPluginHostCatalog) return null;
+    const [views, hostCatalog] = await Promise.all([
+      Promise.resolve(deps.readLocalPluginEngines(leadProviderId, targetModel)).catch(() => null),
+      deps.readLocalPluginHostCatalog().catch(() => null),
+    ]);
+    if (!views?.length || !hostCatalog) return null;
+    const engineKey = pluginEngineKeyFromProviderId(leadProviderId);
+    const engine = views.find((item) => item.key === engineKey);
+    if (!engine || !isPluginEngineSelectable(engine)) return null;
+    const routedModel = resolveHostRoutedEngineModel(engine, hostCatalog, hostProviderId, targetModel);
+    if (!routedModel) return null;
+    if (input.model === undefined && input.fast !== undefined && input.fast !== false) return null;
+    let selectedEffort: OrcaWorkerCreateParams['effort'];
+    if (input.effort !== undefined) {
+      if (!isPluginEngineEffort(input.effort) || !routedModel.efforts.includes(input.effort)) {
+        return input.model !== undefined
+          ? invalid(
+              `effort "${input.effort}" not supported by model "${routedModel.id}". valid: ${routedModel.efforts.join(', ') || 'none'}`,
+            )
+          : null;
+      }
+      selectedEffort = input.effort;
+    } else if (
+      routedModel.id === leadModel
+      && isPluginEngineEffort(leadEffort)
+      && routedModel.efforts.includes(leadEffort)
+    ) {
+      selectedEffort = leadEffort;
+    } else if (routedModel.defaultEffort) {
+      selectedEffort = routedModel.defaultEffort;
+    }
+    return {
+      ok: true,
+      params: {
+        ...input,
+        agent: 'acp',
+        providerId: leadProviderId,
+        model: routedModel.id,
+        ...(selectedEffort ? { effort: selectedEffort } : {}),
+      },
+      defaults: { source: 'original-policy' },
+    };
+  }
+
+  if (!deps.readLocalPluginEngines) return null;
+  const views = await Promise.resolve(deps.readLocalPluginEngines(leadProviderId, input.model ?? lead.model)).catch(() => null);
+  if (!views?.length) return null;
+  const candidates = views.map(pluginEngineCatalogCandidateFromView);
+  const resolved = resolveInheritedPluginEngineSelection({
+    callerProviderId: leadProviderId,
+    callerModel: lead.model,
+    callerEffort: leadEffort,
+    requestedModel: input.model,
+    requestedEffort: input.effort,
+    requestedFast: input.fast,
+    requireSupportedEffort: input.model === undefined,
+    requireSupportedFast: input.model === undefined,
+    candidates,
+    allowFallbackKey: false,
+  });
+  if (!resolved) return null;
+  if (input.model !== undefined && input.effort !== undefined) {
+    const matchedEngine = candidates.find((candidate) => candidate.providerId === resolved.providerId);
+    const matchedModel = matchedEngine ? findPluginEngineCatalogModel(matchedEngine.models, resolved.model) : undefined;
+    const offeredEfforts = (matchedModel?.efforts ?? []).filter(isPluginEngineEffort);
+    if (!isPluginEngineEffort(input.effort) || !offeredEfforts.includes(input.effort)) {
+      return invalid(
+        `effort "${input.effort}" not supported by model "${resolved.model}". valid: ${offeredEfforts.join(', ') || 'none'}`,
+      );
+    }
+  }
+  return {
+    ok: true,
+    params: {
+      ...input,
+      agent: 'acp',
+      providerId: resolved.providerId,
+      model: resolved.model,
+      ...(resolved.effort ? { effort: resolved.effort as OrcaWorkerCreateParams['effort'] } : {}),
+    },
+    defaults: { source: 'original-policy' },
+  };
+}
+
 export async function resolveWorkerCreationDefaults(
   input: OrcaWorkerCreateRequest,
   lead: OrcaLeadSessionSnapshot,
   deps: Pick<
     OrcaWorkerCreationDeps,
-    'getCreationSelection' | 'getProviderRoutingContext' | 'getAvailableModels' | 'isSelfDeviceId'
+    | 'getCreationSelection'
+    | 'getProviderRoutingContext'
+    | 'getAvailableModels'
+    | 'isSelfDeviceId'
+    | 'admitPluginEngineWorker'
+    | 'readLocalPluginEngines'
+    | 'readLocalPluginHostCatalog'
+    | 'readRemotePluginEngineSupport'
   >,
   remoteDefault?: OrcaRemoteWorkerDefault,
 ): Promise<Resolution> {
+  const inheritedAcp = await tryInheritLeadAcpWorker(input, lead, deps);
+  if (inheritedAcp) return inheritedAcp;
   if (remoteDefault && input.useCreationPrefs && input.executionDeviceId && !lead.remoteHostId
     && !input.botId && !input.modelGroup && !input.agentDeviceId && !input.providerId
     && (!input.agent || input.agent === remoteDefault.agent)

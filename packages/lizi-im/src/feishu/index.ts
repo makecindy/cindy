@@ -949,6 +949,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return wsClient.getCurrentBotAppId();
   }
 
+  getQuestionAccountKey(): string | undefined {
+    return outbound.getBoundQuestionAccountKey();
+  }
+
   setLifecycleAnnouncement(enabled: boolean): boolean {
     if (!storage.writeLifecycleAnnouncement(enabled)) return false;
     wsClient.setLifecycleAnnouncement(enabled);

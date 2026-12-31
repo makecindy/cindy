@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
     "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
     "SWITCH_POSTPONED": "Cindy couldn't switch to the background service this time. You can keep using Cindy as usual, and it will try again next time you open it.",
+    "SWITCH_POSTPONED_UNSENT": "There is unsent content, so Cindy didn’t switch to the background service this time. Reopen Cindy once you’re done to try again.",
     "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
     "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
@@ -90,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
     "WINDOW_DATA_COPY_RETRY": "Retry",
     "WINDOW_DATA_COPY_SKIP": "Continue without copying",
-    "WINDOW_DATA_COPY_CANCEL": "Quit"
+    "WINDOW_DATA_COPY_CANCEL": "Quit",
+    "MAC_LOGIN_SESSION_BUSY": "You signed out of macOS and back in while work was still running in Cindy, so the previous background service was kept alive. Opening links, files, or system prompts may not work until you quit and reopen Cindy after it finishes."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -699,6 +701,12 @@
       "progress": "Last 30 days: {{used}} / {{limit}} (excluding cache)",
       "progressUnavailable": "Limit {{limit}} · usage data unavailable",
       "paused": "This shared provider has reached the 30-day usage limit set by the sharer. Switch to another provider or ask the sharer to adjust the limit."
+    },
+    "accountPick": {
+      "title": "Account choice for remote & sharing",
+      "description": "New sessions from people you share with or from your other computers pick an account this way. Sessions on the provider’s computer that don’t use smart routing do too.",
+      "saveFailed": "Could not save this choice. Try again.",
+      "unsupported": "The provider’s computer doesn’t support changing this here yet."
     },
     "modelAccess": {
       "title": "Models allowed for remote use",
@@ -6848,6 +6856,54 @@
             "notReady": "Cindy wasn’t ready to run. Try again in a moment.",
             "noModel": "No model was available. Check your model settings, then try again.",
             "failed": "Tidying didn’t finish. Try again later."
+          },
+          "viewChanges": "View changes ({{count}})",
+          "undo": "Undo",
+          "undoing": "Undoing…",
+          "undoneBadge": "Undone",
+          "loadingChanges": "Loading change record…",
+          "changesUnavailable": "No change record available",
+          "concurrentActivityReason": "This buddy was working during tidying, so changes can’t be separated and undo isn’t available",
+          "incompleteRecordReason": "Some changes weren’t fully recorded, so this buddy can’t be undone",
+          "fileTooLarge": "Too large to record; undo isn’t available",
+          "fileUnrecorded": "Content wasn’t recorded (binary, non-UTF-8, hidden file, or symbolic link); undo isn’t available",
+          "fileStatus": {
+            "added": "Added",
+            "modified": "Modified",
+            "deleted": "Deleted"
+          },
+          "undoConfirm": {
+            "title": "Undo this tidying run?",
+            "description": "Each buddy’s memory and skill files are restored together only if none of them changed afterwards; otherwise that buddy is skipped so moved content isn’t lost.",
+            "confirm": "Undo tidying",
+            "cancel": "Cancel"
+          },
+          "undoResult": {
+            "allRestored": "Restored {{restored}} file(s)",
+            "partial": "Restored {{restored}} file(s), skipped {{skipped}}",
+            "noneRestored": "No files restored; skipped {{skipped}}",
+            "alreadyUndone": "This run was already undone",
+            "botMissing": "Buddy was deleted; undo stopped",
+            "workspaceMissing": "Buddy project folder is missing or moved; undo stopped",
+            "tidyRunning": "Tidying is in progress; wait until it finishes before undoing",
+            "undoRunning": "Another undo is already in progress",
+            "notUndoable": "Changes in this run can’t be undone",
+            "notFound": "Change record not found for this run",
+            "failed": "Failed to undo tidying run"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Edited after tidying",
+            "missingAfterTidy": "Removed after tidying",
+            "existsAfterDelete": "Recreated after deletion",
+            "symlink": "Skipped symbolic link",
+            "invalidPath": "Path outside allowed folders",
+            "tooLarge": "Too large to record",
+            "unrecorded": "Original content wasn’t recorded",
+            "concurrentActivity": "Buddy was working during tidying",
+            "botMissing": "Buddy was deleted",
+            "workspaceMissing": "Buddy project folder missing or moved",
+            "writeFailed": "Failed to write file back",
+            "rollbackPreserved": "Kept restored file after rollback failed"
           }
         }
       }
@@ -6972,7 +7028,7 @@
         "quota": "Check your balance or quota with the provider."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -7269,32 +7325,42 @@
     "agentResource": {
       "saveFailed": "Failed to save. Try again.",
       "title": "Agent Resource Usage",
-      "description": "Limit the system resources Agent command-line work can use, so parallel tests or builds don't slow down your computer. Defaults to full speed and applies only to local Agents, not remote (SSH) machines.",
+      "description": "Limit the system resources Agent command-line work can use, so parallel tests or builds don't slow down your computer. Defaults to Auto and applies only to local Agents, not remote (SSH) machines.",
       "preset": "Profile",
       "presets": {
         "full": "Full Speed",
-        "balanced": "Balanced",
-        "background": "Background"
+        "balanced": "Auto",
+        "background": "Low Impact"
       },
       "presetHints": {
-        "full": "No limits (default). Agents use the machine at full speed; when switching back from another profile, Agents already running only fully recover after they restart.",
-        "balanced": "Command queueing + lower priority + toolchain thread caps: Agents keep working while foreground apps always come first.",
-        "background": "Lowest priority (efficiency cores on macOS) + a strict concurrency limit: quiet and responsive, but Agents run noticeably slower.",
+        "full": "No limits. Agents use the machine at full speed; when switching back from another profile, Agents already running only fully recover after they restart.",
+        "balanced": "Default. Commands run freely while the computer is idle. When it gets sluggish or memory runs low, fewer new heavy commands start, then the limit recovers step by step.",
+        "background": "Lowest priority + a strict concurrency limit: quiet and responsive, but Agents run noticeably slower.",
         "custom": "Custom combination. Adjust the fields below directly."
       },
       "maxConcurrent": "Concurrent Command Limit",
-      "maxConcurrentHint": "Maximum number of commands the Claude Code engine may run at once; extra commands wait in a queue. 0 means unlimited. Codex commands run inside their own sandbox without a per-command hook and are covered by the priority and thread-cap layers instead.",
+      "maxConcurrentHint": "Shared by all Sessions on this computer. Heavy commands such as tests and builds, including those in the background, wait in a queue once the limit is reached. 0 means unlimited. Pi and plugin engines don't queue and are covered by the priority and thread limits.",
       "priority": "Process Priority",
-      "priorityHint": "Lower it so Agents only use idle capacity and foreground apps stay responsive. Lowering reaches running Agents within about 15 seconds; raising it back to Normal only applies to newly started Agents.",
+      "priorityHint": "Lower it so Agents and the commands they start give way to foreground apps. Running commands adjust within about 15 seconds. On a Mac, Low only applies while the computer is sluggish, and speed recovers right away; on other systems, some running Agents only fully recover after they restart.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Low",
         "lowest": "Lowest"
       },
       "capThreads": "Cap Toolchain Parallelism",
-      "capThreadsHint": "Injects environment variables such as VITEST_MAX_FORKS and MAKEFLAGS so a single test or build command can't take every CPU core. Applies only to newly started Agents; variables you set yourself are never overridden.",
+      "capThreadsHint": "Injects environment variables such as CARGO_BUILD_JOBS and GOMAXPROCS so a single test or build command can't take every CPU core. Applies only to newly started Agents; variables you set yourself are never overridden.",
       "delegationDepth": "Delegation Depth Limit",
-      "delegationDepthHint": "Maximum number of nested Session delegations along the source chain. Defaults to 4; set 0 to disable the depth check (concurrency and rate limits still apply). Changes take effect immediately."
+      "delegationDepthHint": "Maximum number of nested Session delegations along the source chain. Defaults to 4; set 0 to disable the depth check (concurrency and rate limits still apply). Changes take effect immediately.",
+      "powerSaving": "Save power when it runs short",
+      "powerSavingHint": "On a Mac, when the battery drops to 20%, keeps draining while plugged in, or Low Power Mode is on, at most 2 heavy commands run at once and Agents drop to the lowest priority. Your settings stay as they are and take effect again once power recovers.",
+      "powerNotice": {
+        "lowBattery": "Battery is low. Agents are running slower to save power.",
+        "losingCharge": "The battery is draining while plugged in. Agents are running slower to save power.",
+        "lowPowerMode": "Low Power Mode is on. Agents are running slower to save power.",
+        "resume": "Resume normal speed",
+        "dismiss": "Dismiss",
+        "resumeFailed": "Couldn't resume normal speed. Try again."
+      }
     },
     "piPackages": {
       "title": "Pi extensions",
@@ -9607,7 +9673,8 @@
           "hintProjectUnavailable": "The model set for “{{project}}” in Projects and models isn’t available right now. Choose another one there, or pick one for this group here.",
           "hintFixed": "This group has its own model. Sessions in this group whose model hasn’t been changed switch on their next message; new sessions use this model.",
           "followDefault": "Follow “New conversation” settings",
-          "followProject": "Follow project “{{project}}”"
+          "followProject": "Follow project “{{project}}”",
+          "followCompanion": "Follow buddy"
         },
         "permission": {
           "label": "Permissions",
@@ -9667,14 +9734,44 @@
           "resume": "Resume",
           "chip": "Members can ask",
           "pausedChip": "Members paused",
-          "resumeFailed": "Couldn’t resume. Try again later."
+          "resumeFailed": "Couldn’t resume. Try again later.",
+          "enabledHint": "When on, other members who @mention the bot also get answers, using this group’s project and model.",
+          "allChip": "Members use group permissions",
+          "permission": {
+            "label": "Member permissions",
+            "default": {
+              "title": "Auto-review at most",
+              "hint": "Their requests don’t count as your approval, so external or sensitive changes ask you first. Your own questions still use this group’s permissions."
+            },
+            "all": {
+              "title": "Same as this group’s permissions (same as me)",
+              "hint": "Members run directly with this group’s permissions. Personal memory edits and cross-session controls remain protected."
+            },
+            "allConfirm": {
+              "title": "Let all members in {{name}} use this group’s permissions?",
+              "description": "Members will no longer be capped at Auto-review and will run with this group’s current permission ({{mode}}). If you later switch this group to Full access, members will get Full access too. Personal memory edits and cross-session controls remain protected.",
+              "bypassTitle": "Let all members in {{name}} run with Full access?",
+              "bypassDescription": "This group currently uses Full access. Anyone in the group who @mentions the bot can read or write files and run commands on this computer without confirmation, and group messages may steer what it does. Personal memory edits and cross-session controls remain protected. Only turn this on in groups you fully trust.",
+              "confirm": "Allow",
+              "cancel": "Cancel"
+            },
+            "allBypassWarning": "Full access is enabled: anyone in the group who @mentions the bot can read or write files and run commands without confirmation."
+          }
         },
         "statusCustom": "Own settings",
         "shownHint": "Showing {{shown}} of {{total}}. Type a name to filter.",
-        "fieldsNote": "Project, model and permission changes apply when the next session starts in this group; sessions in progress aren’t moved.",
+        "fieldsNote": "Model and permission changes apply from the next message. Project changes apply when the next session starts; sessions in progress aren’t moved.",
         "dm": {
           "name": "Direct messages",
           "kind": "All DMs"
+        },
+        "dmNote": "Model and permission changes apply from the next message.",
+        "groupActivation": {
+          "label": "When to reply",
+          "hint": "“All messages” reads every message in the group and uses more model calls.",
+          "mention": "@mentions only",
+          "always": "All messages",
+          "alwaysChip": "All messages"
         }
       },
       "companionBots": {
@@ -9688,7 +9785,8 @@
         "chats": "Groups and DMs",
         "chatsHint": "Open a row to give it its own project, model, and permissions. Anything not set uses the defaults above.",
         "more": "More settings",
-        "connection": "Connection"
+        "connection": "Connection",
+        "chatsHintCompanion": "Open a row to give it its own project, model, and permissions. Anything not set uses the buddy’s defaults."
       },
       "bots": {
         "title": "Bots",
@@ -10189,6 +10287,10 @@
         "right-tab-next": {
           "label": "Next right sidebar tab",
           "description": "Switch to the next tab in the right sidebar"
+        },
+        "reopen-closed-tab": {
+          "label": "Reopen closed tab",
+          "description": "Reopen the last closed tab in the right sidebar"
         },
         "find-in-page": {
           "label": "Find in page",
@@ -13755,8 +13857,7 @@
           "action": "If you recently used a newer version of Cindy, first update Cindy on this computer to the latest version, then restart the Cindy background service and reopen Cindy. Otherwise, run cindy-host status to see why."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "The Cindy background service couldn't reach the sign-in service while starting.",
-          "action": "Check your network, then restart the Cindy background service and reopen Cindy."
+          "body": "Can't reach the sign-in service. Check your network."
         },
         "HOST_START_FAILED": {
           "body": "The Cindy background service ran into an error while starting.",
@@ -19813,6 +19914,10 @@
       "inputNotSupported": "This computer does not support sending this type of message to the session.",
       "taskClearedBeforeSend": "The session was cleared or is being cleared. The message is still saved on this device.",
       "pluginEngineLeadOnly": "That computer only accepts messages for this plugin engine session from the Lead’s computer.",
+      "attachmentMissingNamed": "The file for “{{name}}” can’t be found. It may have been moved or deleted. Put it back, then retry.",
+      "attachmentMissingList": "The files for these attachments can’t be found: {{names}}. They may have been moved or deleted. Put them back, then retry.",
+      "attachmentMissingUnnamed": "An attached file can’t be found. It may have been moved or deleted. Put it back, then retry.",
+      "attachmentMissingMayHaveArrived": "The computer may have already received this message. Retrying checks that first.",
       "invalidInput": "The computer rejected the message because its contents are invalid.",
       "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
       "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
@@ -20132,7 +20237,17 @@
       "ruleSeparator": ", ",
       "submitting": "Submitting your decision…",
       "submissionFailed": "No confirmation was received. Check your connection and try again if the prompt is still open.",
-      "requestEnded": "This permission request has ended or was already handled. Check the latest status."
+      "requestEnded": "This permission request has ended or was already handled. Check the latest status.",
+      "attachmentTargetLabel": "Send to",
+      "attachmentExternalBadge": "External group",
+      "attachmentExternalHint": "External group chat. Sent files cannot be recalled — check the destination and files.",
+      "attachmentTopicLabel": "Topic:",
+      "attachmentFilesHeaderOne": "Attachments · 1 file",
+      "attachmentFilesHeader": "Attachments · {{count}} files",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 more file",
+      "attachmentMoreFiles": "{{count}} more files",
+      "attachmentMessageNote": "Message: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Device",
@@ -21141,8 +21256,8 @@
       "piContextWindowBudget": "The local check estimated this request at {{estimatedInput, number}} tokens after shortening tool results. Only {{availableInput, number}} input tokens are available ({{contextWindow, number}} total, with {{outputReserve, number}} reserved for output). This request wasn’t sent to the model. Compact the context and try again, or start a new session with less input.",
       "piOllamaContextNearLimit": "Context may be close to the model’s running limit, and the local model returned a template error. Compact the context and try again, reduce the size of a single tool output, or start a new session with the details you need to continue.",
       "attachmentAccessDeniedTitle": "Cindy cannot read the source attachment; the message was not sent.",
-      "attachmentSourceUnavailableNamed": "“{{name}}” is no longer available",
-      "attachmentSourceUnavailable": "An attachment is no longer available",
+      "attachmentSourceUnavailableNamed": "The file for “{{name}}” can’t be found",
+      "attachmentSourceUnavailable": "An attached file can’t be found",
       "attachmentSourceUnavailableRecovery": "Remove or re-add the attachment, then send the message.",
       "workdirMissing": "This session’s working directory no longer exists, so your message was not sent.",
       "checkoutMissingObject": "Git can’t read an object needed for checkout. Fetch the missing objects into your local repository and try again.",
@@ -24053,6 +24168,12 @@
           "truncatedNotice": "Showing first {{shownRows}} rows and {{shownCols}} columns of {{totalRows}} rows and {{totalCols}} columns",
           "truncatedRowsNotice": "Showing first {{shownRows}} of {{totalRows}} rows",
           "truncatedColsNotice": "Showing first {{shownCols}} of {{totalCols}} columns"
+        },
+        "docx": {
+          "loading": "Loading document preview…",
+          "empty": "This document is empty",
+          "truncatedNotice": "This document is large; showing a truncated preview — open it in a system app for the full content",
+          "numberingIncompleteNotice": "Some list numbers could not be accurately restored and were not renumbered automatically"
         },
         "outline": {
           "title": "Outline",
@@ -29327,6 +29448,9 @@
     "playVideo": "Play video",
     "openVideoSource": "Open original video",
     "calculationUnavailable": "Unable to calculate this value.",
+    "viewSource": "View block source",
+    "copySource": "Copy source",
+    "copySourceFailed": "Couldn’t copy. Select the text and copy it manually.",
     "incomplete": "Some content could not be displayed.",
     "run": "Run",
     "callDone": "Submitted",
@@ -30441,8 +30565,18 @@
       "refused": "The model declined the request",
       "location": "This session can’t use this location"
     },
-    "cooldownKind": {"connection": "Connection failure", "billing": "Billing failure", "model": "Model failure", "device": "Device failure"},
-    "cooldownScope": {"device": "Device", "provider": "Provider", "account": "Account", "model": "Model"},
+    "cooldownKind": {
+      "connection": "Connection failure",
+      "billing": "Billing failure",
+      "model": "Model failure",
+      "device": "Device failure"
+    },
+    "cooldownScope": {
+      "device": "Device",
+      "provider": "Provider",
+      "account": "Account",
+      "model": "Model"
+    },
     "why": {
       "cooldownUntil": "Temporarily skipped after a recent failure; shared across sessions. At selection, about {{seconds}} seconds remained before retry.",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

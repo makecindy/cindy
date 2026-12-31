@@ -1714,6 +1714,24 @@ describe('mobile same-account media transport', () => {
   const version = 'a'.repeat(64);
   const url = 'xdt-image://local/a.png';
 
+  it('starts a mutable image inline only on a confirmed cache miss, never during a validation or refresh', async () => {
+    const uninstall = installPeerStreamTransport(() => true);
+    const file = 'xdt-file://open?path=%2Fproject%2Fsmall.png';
+    const size = 100_000;
+    const invoke = vi.fn(async (_device, _channel, [_request]) => ({
+      size, version, ossKey: '', mimeType: 'image/png', inlineBase64: Buffer.alloc(size, 17).toString('base64'),
+    }));
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const options = { stream: false, originalImage: true, revalidate: true };
+      await maker.fetchRemoteMedia(file, { ...options, originalCacheMiss: true });
+      await maker.fetchRemoteMedia(file, options);
+      await maker.fetchRemoteMedia(file, { ...options, originalCacheMiss: true, skipCache: true });
+      await maker.fetchRemoteMedia(file, { ...options, originalCacheMiss: true, metadataOnly: true });
+      expect(invoke.mock.calls.map(call => call[2][0].mediaStart)).toEqual(['image', undefined, undefined, undefined]);
+    } finally { uninstall(); }
+  });
+
   it('uses one response for an original photo at the supported relay limit', async () => {
     const uninstall = installPeerStreamTransport(() => true, () => 'relay');
     const size = 768 * 1024;
@@ -1882,6 +1900,72 @@ describe('mobile same-account media transport', () => {
       expect(opened).toBe(true);
       expect(invoke.mock.calls.map(call => call[2][0].mediaStart)).toEqual(same ? [undefined] : [undefined, 'video']);
     } finally { uninstall(); authOwnerTesting.reset(); }
+  });
+
+  it('uses a stream that becomes available during video preparation before considering upload', async () => {
+    let ready = false;
+    const uninstall = installPeerStreamTransport(() => ready, () => 'relay');
+    const file = { size: 4 * 1024 * 1024, version, mimeType: 'video/mp4', transferRequired: true, ossKey: '' };
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      ready = true;
+      return request.mediaStart === 'video'
+        ? { ...file, playbackBase64: Buffer.alloc(131072, 3).toString('base64'), playbackOffset: 0 }
+        : file;
+    });
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, metadata, _guard, _signal, _compat, reader) => {
+      expect(reader).toBeDefined();
+      try { expect((await reader!(0, 131071))?.[0]).toBe(3); }
+      finally { reader?.close(); }
+      return metadata;
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      await maker.fetchRemoteMedia('xdt-video://cache/late.mp4', { playback: true, stream: false, revalidate: true });
+      expect(invoke.mock.calls.map(call => call[2][0].mediaStart)).toEqual([undefined, 'video']);
+      expect(invoke.mock.calls.every(call => call[2][0].prepareOnly)).toBe(true);
+    } finally { uninstall(); }
+  });
+
+  it('defers a passive video upload after direct miss and honors a later play on an older desktop', async () => {
+    const file = { size: 4 * 1024 * 1024, version, mimeType: 'video/mp4', transferRequired: true, ossKey: '' };
+    const peer = vi.fn(async () => null);
+    const off = installPeerFileDownload(peer);
+    const invoke = vi.fn(async (_device, _channel, [request]) => request.prepareOnly
+      ? file : { ...file, transferRequired: false, ossKey: 'server/clip' });
+    const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+    const url = 'xdt-video://cache/missed.mp4';
+    const options = { playback: true, stream: false, revalidate: true };
+    try {
+      await expect(maker.fetchRemoteMedia(url, { ...options, videoUploadRequested: () => false }))
+        .rejects.toThrow('VIDEO_PREFETCH_DEFERRED');
+      expect(peer).toHaveBeenCalledOnce();
+      expect(invoke).toHaveBeenCalledOnce();
+      await expect(maker.fetchRemoteMedia(url, { ...options, videoUploadRequested: () => true }))
+        .resolves.toMatchObject({ ossKey: 'server/clip' });
+      expect(invoke.mock.calls.map(call => call[2][0].prepareOnly)).toEqual([true, true, false]);
+    } finally { off(); }
+  });
+
+  it('passes live play demand from the chat cache to the upload fallback without caching a deferred preview as failure', async () => {
+    const { createCachedRemoteMediaQueue } = await import('@/session/cachedRemoteMediaQueue');
+    const file = { size: 4 * 1024 * 1024, version, mimeType: 'video/mp4', transferRequired: true, ossKey: '' };
+    const invoke = vi.fn(async (_device, _channel, [request]) => request.prepareOnly
+      ? file : { ...file, transferRequired: false, ossKey: 'server/clip' });
+    const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+    const apiFetch = vi.fn(async () => ({ getUrl: 'https://media.test/clip.mp4', expiresAt: '2999-01-01' }));
+    const media = { kind: 'video' as const, url: 'xdt-video://cache/queued.mp4', adaptivePlayback: true as const };
+    const chat = createCachedRemoteMediaQueue(() => ({
+      deviceId: 'mac', diskSource: url => url, fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: apiFetch as unknown as import('@/session/cachedRemoteMediaQueue').CachedRemoteMediaDeps['apiFetch'],
+    }));
+    try {
+      await expect(chat.queue.request(media, { prefetch: true })).rejects.toThrow('VIDEO_PREFETCH_DEFERRED');
+      expect(apiFetch).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenCalledOnce();
+      await expect(chat.queue.request(media, { front: true })).resolves.toMatchObject({ previewable: true });
+      expect(apiFetch).toHaveBeenCalledOnce();
+      expect(invoke.mock.calls.map(call => call[2][0].prepareOnly)).toEqual([true, true, false]);
+    } finally { chat.releaseAll(); }
   });
 
   it('opens the player from metadata plus prefix, then requests only versioned blocks and cancels read-ahead on close', async () => {
