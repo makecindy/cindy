@@ -13,7 +13,7 @@ import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-lo
 import { createHostServer } from './server.mjs';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 import { HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
-import { classifyHostStartFailureDetail } from './start-failure.ts';
+import { classifyHostStartFailureDetail, readTemporarySignInFailure } from './start-failure.ts';
 
 import {
   ANSWER_WAIT_MS, ChromiumProxyUnavailableError, FIRST_BACKOFF_MS, PING_TIMEOUT_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, WARMUP_WAIT_MS, createChromiumProxyHelper, helperEnv, helperUrl,
@@ -479,7 +479,7 @@ test('remote desktop loses its permission when the sign-in is known to be gone, 
       startHostSystemProxySettings: async () => undefined, resolveAccountUser, warn() {}, isHostProfileHeldSync,
       hostRemoteDesktop: { start: async () => { calls.push('start'); }, revoke: async () => { calls.push('revoke'); } },
       retireRemoteDaemon: async () => undefined, startupRetry: { isRunning: () => false },
-      retryStartWhenReachable() {}, classifyHostStartFailureDetail,
+      retryStartWhenReachable() {}, classifyHostStartFailureDetail, readTemporarySignInFailure,
     });
     const startup = await listening;
     await settle();
@@ -490,6 +490,7 @@ test('remote desktop loses its permission when the sign-in is known to be gone, 
   assert.deepEqual(await start(async () => null), ['revoke']);
   assert.deepEqual(await start(ended), ['revoke']);
   assert.deepEqual(await start(async () => { throw new HostRefreshDeferredError('offline', { networkFailure: true }); }), ['start']);
+  assert.deepEqual(await start(async () => { throw new HostRefreshDeferredError('busy', { status: 503 }); }), ['start']);
   assert.deepEqual(await start(async () => { throw new Error('unexpected'); }), ['start']);
   assert.deepEqual(await start(ended, () => true), ['start'], 'a desktop that holds the profile looks after its own permission');
 });

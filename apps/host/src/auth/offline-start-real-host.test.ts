@@ -160,6 +160,7 @@ type OfflineStart = Awaited<ReturnType<typeof startOffline>>;
 test('a Host started offline signs in by itself with the newest saved sign-in once the service answers', { timeout: 240_000 }, async (t) => {
   const { host, owner, profile, service, window, savedToken } = await startOffline(t);
   const { state } = service;
+  fs.writeFileSync(path.join(profile, 'device-link-settings.json'), JSON.stringify({ remoteControlEnabled: true }));
   const expired = expiredImageTransfer(profile);
   await waitForAuthState(host, (body) => {
     assert.ok(waitsForNetwork(body), 'every window keeps the same reason between attempts');
