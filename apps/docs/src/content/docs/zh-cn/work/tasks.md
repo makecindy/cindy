@@ -21,6 +21,10 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/reopenClosedSidebarTab.ts"
+  - "apps/desktop/src/shared/appShortcuts.ts"
   - "apps/desktop/src/main/git-review/commitOpsCore.ts"
   - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
@@ -114,8 +118,12 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
+  - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
+  - "apps/desktop/src/main/sessionMarkdownSave.ts"
+  - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
+verified: 2026-12-31
+verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -202,6 +210,10 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 在可发送消息的桌面任务中，打开右侧的**审查**，展开文件，点击行号添加批注。要引用片段，先在同一变更块的同一侧选中代码，再点击选区内的行号。删除行用旧文件行号，新增行用新文件行号。
 
 可以连续给多个文件添加批注，在差异下方编辑或删除。点击**发送批注**会把所有批注合成一条消息发给当前任务，原有输入草稿会保留。取消勾选**发送后清空**可保留已发批注。发送失败时，检查任务状态后重试。批注仅保存在当前窗口中，重新加载窗口后会消失。
+
+## 恢复右侧栏刚关闭的标签页
+
+在桌面端任务中，按 **⌘⇧T**（macOS）或 **Ctrl+Shift+T**（Windows / Linux），可按关闭先后倒序恢复当前任务右侧栏里刚关掉的网页、文件、媒体预览或代码审查标签页，每个任务最多记住最近 10 条。右侧栏处于收起状态且有可恢复记录时，会自动展开并恢复。在群聊中，这组快捷键仍用于开关话题列表。可在**设置 → 快捷键**中自定义该快捷键。
 
 ## 在飞书等聊天中继续项目任务
 
@@ -351,6 +363,8 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 
 桌面端群聊中，如果灰色消息下方提示「尚未确认送达」，请保留这条消息，先别重复发送。你可以在手机上查看同一个群或话题，核对消息是否已经出现。暂时看不到消息也不能确定发送失败。如果看到「前面的消息未能发出」，先查看前一条失败消息的提示。
 
+如果前一条消息显示「没发出去」，可点 **重试**，或在决定放弃发送时点 **删除**。如果是提交前的本地写入失败，写入恢复后，Cindy 会自动继续按顺序发送。
+
 ## 从一条消息开始话题
 
 在桌面端的伙伴私聊中，把鼠标移到自己或伙伴的消息上，点击 **创建话题**。已有回复时，点击 **查看话题** 回到原来的讨论。要并行讨论另一件事，在另一条消息上创建话题。
@@ -392,3 +406,7 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 打开「设置」→「通用」→「协同」→「伙伴主聊轮换」。要按当前上下文占用轮换，填入 Token 数并保存。留空关闭此条件。缺少当前底层会话的读数时，仍按消息数、字节数和年龄检查。轮换保留主聊、历史、定时任务和绑定。
 
 点「重置主聊轮换」可单独恢复默认值。默认每 60 分钟检查，空闲 30 分钟后，达到 800 条消息、8 MiB，或满 30 天且至少 40 条消息即可轮换。达到 2000 条或 16 MiB 无需等空闲。
+
+## 导出任务
+
+在桌面端打开本机任务的菜单并选择**导出任务…**。默认保持**任务包**可生成用于另一台 Cindy 导入的 `.cshare` 文件；切换到**Markdown 文本**可将你和 AI 的对话文字保存为 `.md` 文件，不含工具记录、思考过程和图片文件。

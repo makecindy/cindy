@@ -45,6 +45,15 @@ function ids(sessionId = task.id) {
   return runTaskTagsTransaction(db, { action: 'get', sessionIds: [sessionId] }).sessions[0]!.tags.map(tag => tag.id);
 }
 
+function selectTags(count: number) {
+  const others = Array.from({ length: count - 1 }, (_, i) => `extra-${i}`);
+  for (const id of others) {
+    runTaskTagsTransaction(db, { action: 'create', newId: id, name: id, color: 'blue' });
+  }
+  runTaskTagsTransaction(db, { action: 'attach', sessionIds: [task.id], tagIds: [red, ...others] });
+  return others;
+}
+
 function clickLabel(name: string, detail = 1) {
   fireEvent.click(screen.getByRole('button', { name }), { detail });
 }
@@ -124,6 +133,86 @@ describe('closing the task tag editor', () => {
     expect(form.writes()).toEqual([attach, detach]);
     expect(ids()).toEqual([red, blue]);
     expect(form.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { count: 31, additions: [blue], detachFirst: false },
+    { count: 31, additions: [blue, green], detachFirst: true },
+    { count: 32, additions: [blue], detachFirst: true },
+  ])('replaces a label with $additions at $count selected labels', async ({ count, additions, detachFirst }) => {
+    const others = selectTags(count);
+    const form = await openEditor();
+    clickLabel('Red');
+    await advance(100);
+    clickLabel('Blue');
+    if (additions.includes(green)) clickLabel('Green');
+    done();
+    await advance(400);
+
+    const attach = { action: 'attach', sessionIds: [task.id], tagIds: additions };
+    const detach = { action: 'detach', sessionIds: [task.id], tagIds: [red] };
+    expect(form.writes()).toEqual(detachFirst ? [detach, attach] : [attach, detach]);
+    expect(new Set(ids())).toEqual(new Set([...others, ...additions]));
+    expect(form.onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('leaves the original selection intact when the replacement would still exceed the limit', async () => {
+    const others = selectTags(32);
+    const form = await openEditor();
+    clickLabel('Red');
+    clickLabel('Blue');
+    clickLabel('Green');
+    done();
+    await advance(400);
+
+    expect(form.writes()).toEqual([{ action: 'attach', sessionIds: [task.id], tagIds: [blue, green] }]);
+    expect(new Set(ids())).toEqual(new Set([red, ...others]));
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('taskTags.failed');
+  });
+
+  it('can retry just the addition after making room at the limit', async () => {
+    const others = selectTags(32);
+    let attempts = 0;
+    const form = await openEditor(async request => {
+      if (request.action === 'attach' && attempts++ === 0) throw new Error('offline');
+    });
+    clickLabel('Red');
+    clickLabel('Blue');
+    done();
+    await advance(400);
+
+    expect(new Set(ids())).toEqual(new Set(others));
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('taskTags.offline');
+
+    clickLabel('Blue');
+    done();
+    await advance(400);
+    expect(form.writes().map(write => write.action)).toEqual(['detach', 'attach', 'attach']);
+    expect(new Set(ids())).toEqual(new Set([...others, blue]));
+    expect(form.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not add or close after switching tasks while making room at the limit', async () => {
+    const others = selectTags(32);
+    const gate = Promise.withResolvers<void>();
+    const form = await openEditor(() => gate.promise);
+    clickLabel('Red');
+    clickLabel('Blue');
+    done();
+    await advance(0);
+    form.switchTask();
+    await advance(0);
+    await act(async () => { gate.resolve(); });
+    await advance(400);
+
+    expect(form.writes()).toEqual([{ action: 'detach', sessionIds: [task.id], tagIds: [red] }]);
+    expect(new Set(ids())).toEqual(new Set(others));
+    expect(ids(nextTask.id)).toEqual([]);
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog').textContent).toContain('Other task');
   });
 
   it('does not replay a single click that already saved after 300 ms', async () => {

@@ -10128,6 +10128,10 @@
           "label": "다음 오른쪽 사이드바 탭",
           "description": "오른쪽 사이드바의 다음 탭으로 전환합니다"
         },
+        "reopen-closed-tab": {
+          "label": "닫은 탭 다시 열기",
+          "description": "오른쪽 사이드바에서 마지막으로 닫은 탭을 다시 엽니다"
+        },
         "find-in-page": {
           "label": "페이지 내 찾기",
           "description": "현재 페이지나 열려 있는 문서에서 텍스트를 검색합니다"
@@ -27303,6 +27307,10 @@
     "export": {
       "title": "작업 내보내기",
       "sensitiveWarning": "전체 채팅 기록과 도구 출력이 포함되며 민감한 정보가 있을 수 있습니다. 신뢰하는 사람에게만 공유하세요.",
+      "formatLabel": "내보내기 형식",
+      "formatBundle": "작업 패키지",
+      "formatMarkdown": "Markdown 텍스트",
+      "markdownHint": "사용자와 AI의 텍스트만 포함하며 도구 기록, 추론 과정, 이미지 파일은 포함하지 않습니다.",
       "encryptLabel": "비밀번호로 내보내기 파일 암호화",
       "passwordPlaceholder": "비밀번호(4자 이상)",
       "passwordConfirmPlaceholder": "비밀번호 다시 입력",
@@ -27318,6 +27326,7 @@
       "doneFull": "내보냈습니다. 받는 사람이 대화를 그대로 이어갈 수 있습니다.",
       "donePartial": "내보냈습니다. 일부 기록 트랜스크립트가 누락되었습니다(이어가기는 가능합니다).",
       "doneDbOnly": "채팅 기록만 내보냈습니다(받는 사람이 원활하게 이어갈 수 없습니다).",
+      "doneMarkdown": "Markdown으로 내보냈습니다",
       "failed": "내보내기 실패"
     },
     "error": {
@@ -29125,6 +29134,9 @@
     "playVideo": "동영상 재생",
     "openVideoSource": "원본 동영상 열기",
     "calculationUnavailable": "이 값을 계산할 수 없습니다.",
+    "viewSource": "이 블록의 원문 보기",
+    "copySource": "원문 복사",
+    "copySourceFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요.",
     "incomplete": "일부 내용을 표시하지 못했습니다.",
     "run": "실행",
     "callDone": "제출됨",

@@ -10128,6 +10128,10 @@
           "label": "右栏后一分页",
           "description": "切至右侧栏之后一分页"
         },
+        "reopen-closed-tab": {
+          "label": "复启已闭分页",
+          "description": "复启右侧栏中甫闭之分页"
+        },
         "find-in-page": {
           "label": "页内寻",
           "description": "于当前页面或所启文档中寻字"
@@ -27303,6 +27307,10 @@
     "export": {
       "title": "输出差事",
       "sensitiveWarning": "所输含完整言谈与工具输出，或有敏感信息，请确认受者可信。",
+      "formatLabel": "输出格式",
+      "formatBundle": "差事包",
+      "formatMarkdown": "Markdown 文本",
+      "markdownHint": "仅录君与 AI 之言，不含器用记录、思虑过程及图画档案。",
       "encryptLabel": "以密码加密所输之卷",
       "passwordPlaceholder": "密码（至少 4 位）",
       "passwordConfirmPlaceholder": "再书密码",
@@ -27318,6 +27326,7 @@
       "doneFull": "已输。彼方接手，可无缝续谈",
       "donePartial": "已输，部分历史转录有缺（仍可续谈）",
       "doneDbOnly": "已输，唯含言谈录（受者不能无缝续谈）",
+      "doneMarkdown": "已输为 Markdown",
       "failed": "输之未成"
     },
     "error": {
@@ -29125,6 +29134,9 @@
     "playVideo": "播影",
     "openVideoSource": "启原影",
     "calculationUnavailable": "此项暂不可计。",
+    "viewSource": "览此段原文",
+    "copySource": "复制原文",
+    "copySourceFailed": "未能复制，请自选原文复制。",
     "incomplete": "部分内容，未能示之。",
     "run": "行之",
     "callDone": "已呈",

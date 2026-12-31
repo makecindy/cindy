@@ -10190,6 +10190,10 @@
           "label": "Next right sidebar tab",
           "description": "Switch to the next tab in the right sidebar"
         },
+        "reopen-closed-tab": {
+          "label": "Reopen closed tab",
+          "description": "Reopen the last closed tab in the right sidebar"
+        },
         "find-in-page": {
           "label": "Find in page",
           "description": "Search text on the current page or in the open document"
@@ -27488,6 +27492,10 @@
     "export": {
       "title": "Export session",
       "sensitiveWarning": "The export includes full chat history and tool outputs, possibly with sensitive information. Only share with trusted recipients.",
+      "formatLabel": "Export format",
+      "formatBundle": "Session bundle",
+      "formatMarkdown": "Markdown text",
+      "markdownHint": "Includes only your messages and AI replies—no tool logs, reasoning, or image files.",
       "encryptLabel": "Encrypt the exported file with a password",
       "passwordPlaceholder": "Password (at least 4 characters)",
       "passwordConfirmPlaceholder": "Confirm password",
@@ -27503,6 +27511,7 @@
       "doneFull": "Exported. The recipient can continue the chat seamlessly.",
       "donePartial": "Exported. Some transcript history is missing (still resumable).",
       "doneDbOnly": "Exported with chat history only (the recipient cannot seamlessly continue).",
+      "doneMarkdown": "Exported as Markdown",
       "failed": "Export failed"
     },
     "error": {
@@ -29321,6 +29330,9 @@
     "playVideo": "Play video",
     "openVideoSource": "Open original video",
     "calculationUnavailable": "Unable to calculate this value.",
+    "viewSource": "View block source",
+    "copySource": "Copy source",
+    "copySourceFailed": "Couldn’t copy. Select the text and copy it manually.",
     "incomplete": "Some content could not be displayed.",
     "run": "Run",
     "callDone": "Submitted",

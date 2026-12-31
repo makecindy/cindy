@@ -271,13 +271,15 @@ function sameCodexModelAccount(snapshot: CodexModelSnapshot | undefined, info: P
 interface SubscriptionCatalogAccountOptions {
   includeBoundAccounts?: boolean;
   includeLastConfirmed?: boolean;
+  retainUnreachable?: boolean;
 }
 
 function subscriptionCatalogSignIn(
   info: AccountSnapshot | undefined, options: SubscriptionCatalogAccountOptions,
 ): Pick<AccountSnapshot, 'auth' | 'accountKey'> | undefined {
   if (info?.auth.authenticated) return info;
-  return info?.unavailable && options.includeLastConfirmed && !options.includeBoundAccounts ? info.lastConfirmed : undefined;
+  if (!info?.unavailable || options.includeBoundAccounts) return undefined;
+  return options.includeLastConfirmed || (options.retainUnreachable && info.unreachable) ? info.lastConfirmed : undefined;
 }
 
 interface PublishedSubscriptionCatalog {
@@ -1819,7 +1821,7 @@ function servingAccounts(found: NonNullable<ReturnType<typeof poolFor>>) {
 }
 export function hasConnectedSubscriptionPool(
   providerId: string,
-  options: { includeBoundAccounts?: boolean } = {},
+  options: { includeBoundAccounts?: boolean; retainUnreachable?: boolean } = {},
 ): boolean {
   const found = poolFor(providerId);
   if (!found || (found.off && !options.includeBoundAccounts)) return false;
@@ -1828,7 +1830,9 @@ export function hasConnectedSubscriptionPool(
   const serving = new Set(servingAccounts(found).map(account => account.id));
   return found.pool.accounts.filter(account => (serving.has(account.id) || historical.has(account.id))
     && !disconnectedFor(found.pool, found.kind, account.id))
-    .some(account => state.cache.get(keyOf(found.kind, account.id))?.auth.authenticated === true);
+    .some(account => subscriptionCatalogSignIn(state.cache.get(keyOf(found.kind, account.id)), {
+      includeBoundAccounts: options.includeBoundAccounts, retainUnreachable: options.retainUnreachable,
+    })?.auth.authenticated === true);
 }
 
 export function hasCreatedOpenAiImageAuth(providerId: string): boolean {
@@ -2499,13 +2503,16 @@ export function readSubscriptionPoolCodexModels(
   const serving = new Set(servingAccounts(found).map(account => account.id));
   const accounts = found.pool.accounts.filter(account => serving.has(account.id) || historical.has(account.id));
   const entries: CodexPoolAccountModelEntry[] = [];
+  let retained = false;
   if (!found.off || options.includeBoundAccounts) for (const account of accounts) {
     if (disconnectedFor(found.pool, 'openai', account.id)) continue;
     if ((account.paused && !historical.has(account.id)) || readLegacyCodexProviderId(account.id)) continue;
     if ([...state.logins].some(([key, login]) => key.startsWith('openai:') && login.accountId === account.id)) continue;
-    const shown = subscriptionCatalogSignIn(state.cache.get(keyOf('openai', account.id)), options);
+    const info = state.cache.get(keyOf('openai', account.id));
+    const shown = subscriptionCatalogSignIn(info, options);
     const snapshot = state.codexModels.get(account.id);
     if (!shown?.auth.authenticated || !snapshot) continue;
+    retained ||= shown !== info;
     entries.push({
       authenticated: true,
       snapshotMatchesAuth: sameCodexModelAccount(snapshot, shown),
@@ -2517,7 +2524,7 @@ export function readSubscriptionPoolCodexModels(
     includeRetainedDisplay: options.includeLastConfirmed && !options.includeBoundAccounts,
   });
   const catalogs = state.codexCatalogs ??= new Map();
-  const cacheKey = `${providerId}:${options.includeBoundAccounts ? 'bound' : options.includeLastConfirmed ? 'display' : 'current'}`;
+  const cacheKey = `${providerId}:${options.includeBoundAccounts ? 'bound' : options.includeLastConfirmed ? 'display' : retained ? 'retained' : 'current'}`;
   const previous = catalogs.get(cacheKey);
   if (previous && previous.length === next.length && next.every((model, index) => previous[index] === model)) return previous;
   catalogs.set(cacheKey, next);

@@ -10191,6 +10191,10 @@
           "label": "Nächster Tab in der rechten Seitenleiste",
           "description": "Zum nächsten Tab in der rechten Seitenleiste wechseln"
         },
+        "reopen-closed-tab": {
+          "label": "Geschlossenen Tab wieder öffnen",
+          "description": "Zuletzt geschlossenen Tab in der rechten Seitenleiste wieder öffnen"
+        },
         "find-in-page": {
           "label": "Auf Seite suchen",
           "description": "Text auf der aktuellen Seite oder im geöffneten Dokument suchen"
@@ -27490,6 +27494,10 @@
     "export": {
       "title": "Aufgabe exportieren",
       "sensitiveWarning": "Der Export enthält den vollständigen Chatverlauf und alle Tool-Ausgaben, möglicherweise mit sensiblen Informationen. Teile ihn nur mit vertrauenswürdigen Empfängern.",
+      "formatLabel": "Exportformat",
+      "formatBundle": "Aufgabenpaket",
+      "formatMarkdown": "Markdown-Text",
+      "markdownHint": "Enthält nur deine Nachrichten und AI-Antworten – keine Werkzeugprotokolle, Denkschritte oder Bilddateien.",
       "encryptLabel": "Exportierte Datei mit einem Passwort verschlüsseln",
       "passwordPlaceholder": "Passwort (mindestens 4 Zeichen)",
       "passwordConfirmPlaceholder": "Passwort bestätigen",
@@ -27505,6 +27513,7 @@
       "doneFull": "Exportiert. Der Empfänger kann den Chat nahtlos fortsetzen.",
       "donePartial": "Exportiert. Ein Teil des aufgezeichneten Verlaufs fehlt (Fortsetzen ist weiterhin möglich).",
       "doneDbOnly": "Nur mit Chatverlauf exportiert (der Empfänger kann den Chat nicht nahtlos fortsetzen).",
+      "doneMarkdown": "Als Markdown exportiert",
       "failed": "Export fehlgeschlagen"
     },
     "error": {
@@ -29323,6 +29332,9 @@
     "playVideo": "Video abspielen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",
+    "viewSource": "Quelltext dieses Blocks anzeigen",
+    "copySource": "Quelltext kopieren",
+    "copySourceFailed": "Bitte den Text auswählen und manuell kopieren.",
     "incomplete": "Einige Inhalte konnten nicht angezeigt werden.",
     "run": "Ausführen",
     "callDone": "Gesendet",

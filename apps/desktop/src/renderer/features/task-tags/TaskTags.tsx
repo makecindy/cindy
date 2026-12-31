@@ -504,11 +504,21 @@ export function TaskTagEditor({ session, onClose }: { session: Session; onClose:
     };
   }, [session.id, session.deviceLinkDeviceId, session.deviceLinkConnectionStatus, blocked]);
   async function finishEditing() {
-    const pending = [...clickTimer.current.keys()];
-    for (const timer of clickTimer.current.values()) clearTimeout(timer);
+    const selectedIds = new Set(selected.map((tag) => tag.id));
+    const attach: string[] = [];
+    const detach: string[] = [];
+    for (const [id, timer] of clickTimer.current) {
+      clearTimeout(timer);
+      if (selectedIds.has(id)) detach.push(id);
+      else attach.push(id);
+    }
     clickTimer.current.clear();
-    for (const action of ['attach', 'detach'] as const) {
-      const tagIds = pending.filter((id) => selected.some((tag) => tag.id === id) === (action === 'detach'));
+    const maxTagsPerTask = 32;
+    const afterAttach = selectedIds.size + attach.length;
+    const detachFirst = afterAttach > maxTagsPerTask && afterAttach - detach.length <= maxTagsPerTask;
+    const actions = detachFirst ? (['detach', 'attach'] as const) : (['attach', 'detach'] as const);
+    for (const action of actions) {
+      const tagIds = action === 'attach' ? attach : detach;
       if (tagIds.length && !(await run({ action, sessionIds: [session.id], tagIds }))) return;
     }
     onClose();

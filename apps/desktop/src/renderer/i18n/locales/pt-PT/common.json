@@ -10293,6 +10293,10 @@
           "label": "Separador seguinte da barra lateral direita",
           "description": "Mudar para o separador seguinte da barra lateral direita"
         },
+        "reopen-closed-tab": {
+          "label": "Reabrir separador fechado",
+          "description": "Reabrir o último separador fechado na barra lateral direita"
+        },
         "find-in-page": {
           "label": "Localizar na página",
           "description": "Pesquisar texto na página atual ou no documento aberto"
@@ -27829,6 +27833,10 @@
     "export": {
       "title": "Exportar tarefa",
       "sensitiveWarning": "A exportação inclui todo o histórico da conversa e os resultados das ferramentas, que podem conter informações sensíveis. Partilhe apenas com destinatários de confiança.",
+      "formatLabel": "Formato de exportação",
+      "formatBundle": "Pacote de tarefa",
+      "formatMarkdown": "Texto Markdown",
+      "markdownHint": "Inclui apenas as suas mensagens e respostas da IA, sem registos de ferramentas, raciocínio ou ficheiros de imagem.",
       "encryptLabel": "Encriptar o ficheiro exportado com uma palavra-passe",
       "passwordPlaceholder": "Palavra-passe (pelo menos 4 caracteres)",
       "passwordConfirmPlaceholder": "Confirmar palavra-passe",
@@ -27844,6 +27852,7 @@
       "doneFull": "Exportado. O destinatário pode continuar a conversa sem interrupções.",
       "donePartial": "Exportado. Falta parte do histórico de transcrições (ainda é possível retomar).",
       "doneDbOnly": "Exportado apenas com o histórico da conversa (o destinatário não pode continuar sem interrupções).",
+      "doneMarkdown": "Exportado como Markdown",
       "failed": "Falha na exportação"
     },
     "error": {
@@ -29676,6 +29685,9 @@
     "playVideo": "Reproduzir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
+    "viewSource": "Ver código deste bloco",
+    "copySource": "Copiar código",
+    "copySourceFailed": "Não foi possível copiar. Selecione o texto e copie-o manualmente.",
     "incomplete": "Não foi possível apresentar algum conteúdo.",
     "run": "Executar",
     "callDone": "Enviado",

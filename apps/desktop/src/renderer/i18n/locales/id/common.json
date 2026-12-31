@@ -10175,6 +10175,10 @@
           "label": "Tab sidebar kanan berikutnya",
           "description": "Berpindah ke tab berikutnya di sidebar kanan"
         },
+        "reopen-closed-tab": {
+          "label": "Buka kembali tab yang ditutup",
+          "description": "Membuka kembali tab terakhir yang ditutup di sidebar kanan"
+        },
         "find-in-page": {
           "label": "Cari di halaman",
           "description": "Cari teks di halaman saat ini atau di dokumen yang terbuka"
@@ -27407,6 +27411,10 @@
     "export": {
       "title": "Ekspor tugas",
       "sensitiveWarning": "Ekspor memuat seluruh obrolan dan keluaran alat, bisa berisi informasi sensitif. Pastikan penerimanya tepercaya.",
+      "formatLabel": "Format ekspor",
+      "formatBundle": "Paket tugas",
+      "formatMarkdown": "Teks Markdown",
+      "markdownHint": "Hanya menyertakan pesan Anda dan balasan AI—tanpa log alat, proses berpikir, atau berkas gambar.",
       "encryptLabel": "Enkripsi berkas ekspor dengan kata sandi",
       "passwordPlaceholder": "Kata sandi (minimal 4 karakter)",
       "passwordConfirmPlaceholder": "Konfirmasi kata sandi",
@@ -27422,6 +27430,7 @@
       "doneFull": "Sudah diekspor. Penerima bisa melanjutkan obrolan tanpa putus.",
       "donePartial": "Sudah diekspor. Sebagian transkrip lama hilang, tetapi obrolan masih bisa dilanjutkan.",
       "doneDbOnly": "Sudah diekspor dengan riwayat obrolan saja. Penerima tidak bisa melanjutkan obrolan tanpa putus.",
+      "doneMarkdown": "Diekspor sebagai Markdown",
       "failed": "Ekspor gagal"
     },
     "error": {
@@ -29240,6 +29249,9 @@
     "playVideo": "Putar video",
     "openVideoSource": "Buka video asli",
     "calculationUnavailable": "Nilai ini tidak bisa dihitung.",
+    "viewSource": "Lihat sumber blok ini",
+    "copySource": "Salin sumber",
+    "copySourceFailed": "Gagal menyalin. Pilih teks dan salin secara manual.",
     "incomplete": "Sebagian konten tidak bisa ditampilkan.",
     "run": "Jalankan",
     "callDone": "Terkirim",
