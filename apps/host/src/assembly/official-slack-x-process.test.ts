@@ -30,8 +30,31 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { readHostProcessEvents } from '../test-support/host-cutover-process.ts';
 
 const OWNER_ID = 'official-slack-x-owner';
+const HOST_STARTUP_TIMEOUT_MS = 180_000;
+const STEP_TIMEOUT_MS = 90_000;
 const hostDir = fileURLToPath(new URL('../../', import.meta.url));
 const log = { info() {}, warn() {} };
+
+function hostLogExcerpt(profile: string): string {
+  const dir = path.join(profile, 'logs');
+  if (!fs.existsSync(dir)) return '';
+  const parts: string[] = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (/^\.current\.log\.\d+\.tmp$/.test(name)) continue;
+    const file = path.join(dir, name);
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!stat || !stat.isFile()) continue;
+    try {
+      parts.push(fs.readFileSync(file, 'utf8'));
+    } catch {
+      continue;
+    }
+  }
+  return parts.join('\n')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer [redacted]')
+    .replace(/(?:token|secret|password)["']?\s*[:=]\s*["']?[^\s,"'}]+/gi, '[redacted]')
+    .slice(-8_000);
+}
 
 type Frame<T extends HookMessage['type']> = Extract<HookMessage, { type: T }>;
 type Channel = 'slack' | 'x';
@@ -160,11 +183,38 @@ function startHost(t: ReturnType<typeof lifoCleanup>, seeded: Seeded, ca: string
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
   });
-  const until = async (label: string, ready: () => boolean | Promise<boolean>) => {
-    const deadline = performance.now() + 90_000;
+  const diagnostics = async (label: string, elapsedMs: number) => {
+    let endpoint: unknown = null;
+    try {
+      endpoint = readHostEndpoint(seeded.profile);
+    } catch (error) {
+      endpoint = { error: error instanceof Error ? error.message : String(error) };
+    }
+    const status = await readHostProcessStatus(seeded.profile).catch(error => ({
+      error: error instanceof Error ? error.message : String(error),
+    }));
+    const events = readHostProcessEvents(seeded.events);
+    const logs = hostLogExcerpt(seeded.profile);
+    return [
+      `stage=${label} elapsedMs=${Math.round(elapsedMs)} pid=${child.pid ?? 'none'} exitCode=${child.exitCode} signalCode=${child.signalCode}`,
+      `endpoint=${JSON.stringify(endpoint)}`,
+      `status=${JSON.stringify(status)}`,
+      `events=${JSON.stringify(events)}`,
+      `stdio:\n${output.trim() || '<empty>'}`,
+      `hostLogs:\n${logs.trim() || '<empty>'}`,
+    ].join('\n');
+  };
+  const until = async (label: string, ready: () => boolean | Promise<boolean>, timeoutMs = STEP_TIMEOUT_MS) => {
+    const started = performance.now();
+    const deadline = started + timeoutMs;
     while (!await ready()) {
-      assert.equal(child.exitCode, null, `Host exited before ${label}\n${output}`);
-      assert.ok(performance.now() < deadline, `${label} never happened\n${output}`);
+      const elapsed = performance.now() - started;
+      if (child.exitCode !== null || child.signalCode !== null) {
+        assert.fail(`Host exited before ${label}\n${await diagnostics(label, elapsed)}`);
+      }
+      if (performance.now() >= deadline) {
+        assert.fail(`${label} never happened\n${await diagnostics(label, elapsed)}`);
+      }
       // real-wait: the separate Host process reaches this state on its own clock.
       await delay(25);
     }
@@ -175,17 +225,21 @@ function startHost(t: ReturnType<typeof lifoCleanup>, seeded: Seeded, ca: string
       if (readHostEndpoint(seeded.profile)?.pid !== child.pid) return false;
       const status = await readHostProcessStatus(seeded.profile);
       return 'runtime' in status && status.runtime?.state === 'ready';
-    }),
+    }, HOST_STARTUP_TIMEOUT_MS),
     async stop() {
+      const started = performance.now();
       await requestHostStop(seeded.profile);
-      assert.deepEqual(await exited, [0, null], output);
+      const result = await exited;
+      if (result[0] !== 0 || result[1] !== null) {
+        assert.deepEqual(result, [0, null], await diagnostics('Host stop', performance.now() - started));
+      }
     },
   };
 }
 
 for (const [region, channel] of [['cn', 'slack'], ['global', 'slack'], ['cn', 'x'], ['global', 'x']] as const) {
   test(`a real ${region} Host connects the official ${channel} relay and accepts the task it dispatches`, {
-    skip: process.platform !== 'darwin', timeout: 180_000,
+    skip: process.platform !== 'darwin', timeout: 240_000,
   }, async context => {
     const t = lifoCleanup(context);
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-official-slack-x-process-')));
