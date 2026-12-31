@@ -115,7 +115,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         rootClientId,
         ...(focusMessageId ? { focusMessageId } : {}),
         threadSessionId,
-        title: topicTabTitle(getConfirmedDmTopicTitle(threadSessionId) ?? listedTitle ?? existingProjection?.title) ?? newTopicTitle(root?.content),
+        title: topicTabTitle(getConfirmedDmTopicTitle(threadSessionId, undefined, listedTitle ?? existingProjection?.title))
+          ?? newTopicTitle(root?.content),
       }));
     },
     [bot.id, profile?.sessions, rootSessionId],
@@ -290,7 +291,12 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       return [{ ...session, sessionId: session.id, ...session.threadRoot }];
     });
   }, [indexOpen, detailTopics]);
-  const openThread = open?.rootSessionId === rootSessionId ? threads.get(open.rootClientId) : undefined;
+  const historyRoot = open && open.rootSessionId !== rootSessionId ? open.rootSessionId : null;
+  const { threads: historyThreads } = useBotDmThreadList(
+    bot.id, historyRoot, openSessionId ? [openSessionId] : [],
+    historyAvailable && windowShown && !indexOpen && !useNativeSidebar && !!openSessionId,
+  );
+  const openThread = open ? (historyRoot ? historyThreads : threads).get(open.rootClientId) : undefined;
   return (
     <BotDmThreadsProvider value={value}>
       <div ref={threadLayoutRef} className="flex h-full min-w-0 flex-1">

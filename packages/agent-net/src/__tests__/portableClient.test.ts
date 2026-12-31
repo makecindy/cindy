@@ -1504,3 +1504,46 @@ it.each([
   })).rejects.toMatchObject({ status: is401 ? 401 : 400 });
   expect(attempts).toBe(2);
 });
+
+it.each(['portable', 'node'] as const)('names the running %s client to the relay and reports its reconnect notice', async kind => {
+  const identity = generateIdentity('switching-client'), { bootstrap } = createPrivateNetwork('Reconnect notice', identity);
+  const hello = JSON.stringify({ type: 'hello', deviceId: identity.deviceId, protocolVersion: 2, devices: [], delegations: [] });
+  const notice = JSON.stringify({ type: 'reconnect' });
+  const headers: Array<Record<string, string>> = [];
+  const open = async (options: { instance?: string } | undefined, messages: string[]) => {
+    if (kind === 'node') {
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, send() {}, close() {}, terminate() {} });
+      const pending = new AgentNetClient('https://relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, {
+        createWebSocket: (_url, socketOptions) => { headers.push(socketOptions.headers as Record<string, string>); return ws as never; },
+      }).connect(options);
+      queueMicrotask(() => { for (const message of messages) ws.emit('message', Buffer.from(message), false); });
+      return { uplink: await pending, receive: (message: string) => { ws.emit('message', Buffer.from(message), false); } };
+    }
+    const ws: BinarySocket = { readyState: 1, bufferedAmount: 0, binaryType: '', onmessage: null, onerror: null, onclose: null, send() {}, close() {} };
+    const pending = new PortableAgentNetClient('https://relay.example.test', { identity,
+      sign: async text => signature(identity.signingPrivateKey, text), random: async () => Buffer.alloc(32, 7).toString('base64url') },
+    bootstrap.ownerCertificate, bootstrap.rootPublicKey, { verifyCertificate, assertCurrent() {},
+      sha256: value => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket: (_url, socketHeaders) => { headers.push(socketHeaders); return ws; } }).connect(options);
+    await vi.waitFor(() => expect(ws.onmessage).not.toBeNull());
+    for (const message of messages) ws.onmessage!({ data: message });
+    return { uplink: await pending, receive: (message: string) => { ws.onmessage!({ data: message }); } };
+  };
+
+  const { uplink, receive } = await open({ instance: 'running-client-0001' }, [hello]);
+  const reconnect = vi.fn(), closed = vi.fn();
+  uplink.on('reconnect', reconnect);
+  uplink.once('close', closed);
+  expect(uplink.reconnectRequested).toBe(false);
+  receive(notice);
+  await vi.waitFor(() => expect(reconnect).toHaveBeenCalledOnce());
+  expect(uplink.reconnectRequested).toBe(true);
+  expect(closed).not.toHaveBeenCalled();
+  uplink.close();
+
+  const early = await open(undefined, [hello, notice]);
+  await vi.waitFor(() => expect(early.uplink.reconnectRequested).toBe(true));
+  early.uplink.close();
+  await expect(open(undefined, [notice, hello])).rejects.toThrow(/^(UNTRUSTED_DIRECTORY|INVALID_CONTROL)$/);
+  expect(headers.map(sent => sent['x-agent-net-instance'])).toEqual(['running-client-0001', undefined, undefined]);
+});

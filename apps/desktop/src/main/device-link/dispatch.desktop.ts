@@ -115,6 +115,7 @@ export const {
   setRemoteWorkingDirGuard,
   setRemoteReviewInputGuard,
   setProviderShareAccess,
+  setDeviceShareDispatchHost,
   notifyProviderShareCatalogChanged,
   invalidateSharedProviderCatalogCache,
   invalidateRemoteTerminalAuthorization,
@@ -174,6 +175,7 @@ export const {
   providerShareActiveControllers,
   revokeProviderShareControllers,
   abortProviderShareReshareRuns,
+  abortProviderShareSessions,
   __testing,
   remoteAgentLimitUsage
 } = createInboundDispatch({

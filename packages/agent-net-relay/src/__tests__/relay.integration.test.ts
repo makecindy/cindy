@@ -494,7 +494,7 @@ describe('independent V2 relay', () => {
     await f.restart();
     expect((await f.client.request<{ delegations: unknown[] }>('GET', '/directory')).delegations).toHaveLength(accepted);
   });
-  it.each(['shared-task', 'provider-share'] as const)('persists %s membership and immediately fences revoked transport credentials', async kind => {
+  it.each(['shared-task', 'provider-share', 'device-share'] as const)('persists %s membership and immediately fences revoked transport credentials', async kind => {
     let at = Date.now();
     const actors = { 'Bearer unit-owner': { accountId: 'owner-account', deviceId: 'owner' },
       'Bearer unit-guest': { accountId: 'guest-account', deviceId: 'external-visitor' } };
@@ -527,6 +527,22 @@ describe('independent V2 relay', () => {
       const invite = await call('/shared-tasks/' + resourceId + '/invites', 'POST', {}, true);
       const joined = await call('/shared-tasks/join', 'POST', { invitation: invite.body.invitation, displayName: 'Unit guest' });
       expect(joined.body.status).toBe('joined'); memberId = joined.body.memberId;
+    } else if (kind === 'device-share') {
+      expect((await call('/device-shares', 'POST', { deviceName: 'Host' }, true, false)).status).toBe(401);
+      const created = await call('/device-shares', 'POST', { deviceName: 'Host' }, true);
+      expect(created.status).toBe(200);
+      resourceId = created.body.shareId;
+      const input = { invitation: created.body.invitation };
+      expect((await call('/device-shares/join', 'POST', input, true)).status).toBe(404);
+      const attempts = await Promise.all([call('/device-shares/join', 'POST', input), call('/device-shares/join', 'POST', input)]);
+      expect(attempts.map(a => a.status).sort()).toEqual([200, 404]);
+      const joined = attempts.find(a => a.status === 200)!.body;
+      expect(joined).toMatchObject({ shareId: resourceId, hostDeviceId: 'owner', guestSubject: 'guest-account', memberVersion: 1 });
+      memberId = joined.memberId;
+      expect((await call('/device-shares', 'GET', undefined, true)).body).toEqual({ shares: [joined] });
+      expect((await call('/device-shares/received', 'GET', undefined)).body).toEqual({ shares: [joined] });
+      expect((await call('/device-shares/' + resourceId + '/revoke', 'POST', {})).status).toBe(401);
+      expect((await call('/device-shares/received', 'GET', undefined, true)).body).toEqual({ shares: [] });
     } else {
       const revokedLink = await call('/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
         deviceName: 'Host', identityCard: 'unit-verified-card' }, true);
@@ -565,15 +581,18 @@ describe('independent V2 relay', () => {
     const uplink = await guest.connect(); f.uplinks.push(uplink);
     const closed = once(uplink, 'close');
     const revoked = kind === 'shared-task' ? await call('/shared-tasks/' + resourceId + '/members/' + memberId + '/remove', 'POST', {}, true)
+      : kind === 'device-share' ? await call('/device-shares/' + resourceId + '/revoke', 'POST', {}, true)
       : await call('/provider-shares/members/' + memberId + '/pause', 'POST', {}, true);
     expect(revoked.status).toBe(200); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
     expect((await f.client.directory()).some(view => view.certificate.deviceId === 'owner')).toBe(true);
     await f.restart();
-    const rows = kind === 'shared-task' ? await call('/shared-tasks/' + resourceId, 'GET', undefined, true)
+    const rows = kind === 'device-share' ? await call('/device-shares/received', 'GET', undefined)
+      : kind === 'shared-task' ? await call('/shared-tasks/' + resourceId, 'GET', undefined, true)
       : await call('/provider-shares/received', 'GET', undefined);
     expect(rows.status).toBe(200);
     if (kind === 'shared-task') expect(rows.body.guests).toHaveLength(0);
+    else if (kind === 'device-share') expect(rows.body.shares).toEqual([]);
     else expect(rows.body.shares[0].status).toBe('paused');
     await expect(f.client.request('POST', '/grants', { delegation })).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
@@ -1183,6 +1202,7 @@ describe('independent V2 relay', () => {
           const updated = await ownerSock.waitForFrame(frame => frame.type === 'directory' && (frame.delegations?.length ?? 0) === 0);
           expect(updated.delegations).toEqual([]);
           expect(txSpy).toHaveBeenCalledTimes(1);
+          await txSpy.mock.results[0].value;
           txSpy.mockRestore();
           await vi.waitFor(async () => {
             const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as {
@@ -1209,10 +1229,13 @@ describe('independent V2 relay', () => {
         });
         await ownerApi.request('POST', '/join-requests/' + req.requestId + '/approve', { certificate: memberCert });
         const memberSock = await openRaw(memberId, memberCert, { autoPong: mode !== 'heartbeat-timeout' });
+        const presenceWrite = vi.spyOn(Store.prototype, 'transaction');
         memberSock.ws.send(JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [] }));
         await ownerSock.waitForFrame(
           frame => frame.type === 'directory' && !!frame.devices?.some(d => d.certificate.deviceId === 'member' && d.online),
         );
+        await presenceWrite.mock.results[0].value;
+        presenceWrite.mockRestore();
         await vi.waitFor(async () => {
           const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
           expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(start);
@@ -1533,7 +1556,10 @@ describe('independent V2 relay', () => {
         await published;
         return link;
       };
+      const presenceWrite = vi.spyOn(Store.prototype, 'transaction');
       const firstMember = await connect(memberApi);
+      await presenceWrite.mock.results[0].value;
+      presenceWrite.mockRestore();
       await vi.waitFor(async () => {
         const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
         expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(start);
@@ -1586,6 +1612,7 @@ describe('independent V2 relay', () => {
       expect((await secondClosed)[0]).toBe(1001);
       await offlineBeforeReconnect;
       await deferredEntered;
+      const deferredWrite = txSpy.mock.results.at(-1)!.value;
 
       clock = timeoutAt + 5_000;
       const reconnectedAt = clock;
@@ -1598,6 +1625,7 @@ describe('independent V2 relay', () => {
         if (m) staleViews.push(m.online);
       });
       continueDeferred();
+      await deferredWrite;
       await vi.waitFor(async () => {
         const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
         expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(reconnectedAt);
@@ -1835,7 +1863,9 @@ describe('independent V2 relay', () => {
     cleanups.push(() => { ws.terminate(); });
     const messages = on(ws, 'message', { signal: AbortSignal.timeout(3_000) });
     try {
-      const { value: [hello] } = await messages.next();
+      const first = await messages.next();
+      if (first.done) throw new Error('Relay closed before hello');
+      const [hello] = first.value;
       expect(JSON.parse(hello.toString())).toMatchObject({ type: 'hello', relayProbe: true });
       ws.send('{"type":"relay-probe"}');
       for await (const [data] of messages) {
@@ -1958,6 +1988,69 @@ describe('independent V2 relay', () => {
     await f.restart(); await expect(new AgentNetClient(f.relay.url, m.identity, m.certificate, f.rootPublicKey).directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
   });
 
+  it.each(['expiry', 'shrink'] as const)('drops late WS and UDP executor traffic after %s without losing the other executor', async mode => {
+    let at = Date.now();
+    const f = await fixture({ now: () => at });
+    const previous = await f.join('previous'), healthy = await f.join('healthy');
+    const guest = generateIdentity('guest');
+    const base = createDelegation(f.owner, f.certificate, { kind: 'provider-share', resourceId: 'share', guest,
+      scope: { memberId: 'member', guestSubject: 'guest-subject', memberVersion: 1 } });
+    at = base.issuedAt;
+    const previousUntil = at + (mode === 'expiry' ? 10_000 : 120_000);
+    const grant = (includePrevious: boolean) => {
+      const plain = { ...base, executors: [
+        { certificate: healthy.certificate, generation: 'healthy', expiresAt: base.expiresAt },
+        ...(includePrevious ? [{ certificate: previous.certificate, generation: 'previous', expiresAt: previousUntil }] : []),
+      ] };
+      return { ...plain, signature: signature(f.owner.signingPrivateKey, delegationPayload(plain)) };
+    };
+    const initial = grant(true);
+    await f.client.request('POST', '/grants', { delegation: initial });
+    const old = await previous.client.connect(), good = await healthy.client.connect(), owner = await f.client.connect();
+    const api = new AgentNetClient(f.relay.url, guest, f.certificate, f.rootPublicKey, initial);
+    const g = await api.connect();
+    f.uplinks.push(old, good, owner, g);
+    const source = 'guest:' + initial.id;
+    const first = nextPacket(old);
+    g.send('previous', Buffer.of(1));
+    expect(await first).toEqual([source, Buffer.of(1)]);
+    const received = nextPacket(old);
+    if (mode === 'expiry') at = previousUntil;
+    else {
+      const changed = once(g, 'directory');
+      await f.client.request('POST', '/grants', { delegation: grant(false), previousSignature: initial.signature });
+      await changed;
+      expect(g.devices.map(view => view.certificate.deviceId)).not.toContain('previous');
+    }
+    at += 1_100;
+    const socket = createSocket('udp4');
+    cleanups.push(() => { socket.close(); });
+    const sendUdp = (id: string, n: number) => socket.send(encodeUdpUp(g.udp!, BigInt(n), udpRelayPeerHash(id), Buffer.of(n)),
+      f.relay.udpAddress!.port, '127.0.0.1');
+    const check = async (forward: () => void, n: number) => {
+      const delivered = nextPacket(good);
+      forward();
+      expect(await Promise.race([delivered, once(g, 'close')])).toEqual([source, Buffer.of(n)]);
+    };
+    await check(() => { sendUdp('previous', 2); sendUdp('healthy', 3); }, 3);
+    await check(() => {
+      for (let i = 0; i < 128; i++) g.send('previous', Buffer.of(4));
+      g.send('healthy', Buffer.of(5));
+    }, 5);
+    owner.send('previous', Buffer.of(6));
+    expect(await received).toEqual(['owner', Buffer.of(6)]);
+    const closed = once(g, 'close');
+    at += 1_900;
+    if (mode === 'expiry') sendUdp('previous', 8);
+    else g.send('previous', Buffer.of(7));
+    expect(await closed).toEqual([1008, 'scope violation', undefined]);
+    const replacement = await api.connect();
+    f.uplinks.push(replacement);
+    const denied = once(replacement, 'close');
+    replacement.send('previous', Buffer.of(9));
+    expect(await denied).toEqual([1008, 'scope violation', undefined]);
+  });
+
   it('rejects malformed datagrams before forwarding and limits guests on the WebSocket and the UDP port as well', async () => {
     const f = await fixture(); const m = await f.join();
     const ws = new WebSocket(f.relay.url.replace(/^http/, 'ws') + API + '/ws', { headers: { authorization: authorization(f.owner, f.certificate, 'GET', API + '/ws') } });
@@ -2066,4 +2159,109 @@ describe('independent V2 relay', () => {
     expect(directory.some((entry) => entry.certificate.deviceId === f.certificate.deviceId)).toBe(true);
     expect(httpStatuses).toEqual([200]);
   });
+});
+
+it('routes a pool guest over a native scoped socket with the group owner offline and fences revoked grants', async () => {
+  const root = generateKeyPairSync('ed25519').privateKey;
+  const identities = [generateIdentity('group'), generateIdentity('source'), generateIdentity('guest')];
+  const certificates = identities.map(identity => issueCertificate(root, { networkId: 'account:' + identity.deviceId,
+    subject: identity.deviceId, identity, role: 'owner' }));
+  const f = await fixture({ mode: 'official', bootstrap: undefined, enroll: async req => {
+    const certificate = certificates[Number(req.headers['x-test-device'])];
+    return { certificate, rootPublicKey: publicBytes(root), networkId: certificate.networkId,
+      name: 'Account network', deviceName: certificate.deviceId };
+  }, sharing: {
+    async authenticate(req) {
+      const identity = identities[Number(req.headers['x-test-device'])];
+      return { accountId: identity.deviceId, deviceId: identity.deviceId, networkId: String(req.headers['x-test-network']) };
+    },
+    providers: { hostCapability: 'provider-share-v1', identityCards: {
+      async verify() { return { displayName: 'Unit guest', avatarUrl: null, region: 'global' as const }; },
+      async inspect() { throw new Error('Unused'); },
+    } },
+  } });
+  for (const i of [0, 1, 2]) {
+    expect((await fetch(f.relay.url + API + '/enroll', { method: 'POST', headers: { 'x-test-device': String(i) }, body: '{}' })).status).toBe(200);
+  }
+  const clients = identities.map((identity, i) => new AgentNetClient(f.relay.url, identity, certificates[i], publicBytes(root)));
+  const call = async (who: number, network: number, path: string, data?: unknown, status = 200) => {
+    const target = API + '/sharing' + path, method = data ? 'POST' : 'GET';
+    const body = data ? JSON.stringify(data) : '';
+    const response = await fetch(f.relay.url + target, { method, headers: {
+      'x-test-device': String(who), 'x-test-network': certificates[network].networkId,
+      ...(who === network ? { 'x-agent-net-authorization': clients[who].header(method, target, body) } : {}),
+      ...(path.startsWith('/transport') ? { 'x-agent-net-applicant':
+        Buffer.from(JSON.stringify(createRequestProof(identities[who], method, target, body))).toString('base64url') } : {}),
+    }, ...(body ? { body } : {}) });
+    const result = await response.json();
+    expect(response.status, path + ' ' + JSON.stringify(result.error)).toBe(status);
+    return result;
+  };
+  async function share(owner: number, guest: number) {
+    const link = await call(owner, owner, '/provider-shares/links', { providerId: 'unit-provider', providerLabel: 'Provider',
+      deviceName: 'Host', identityCard: 'unit-card' });
+    const request = await call(guest, owner, '/provider-shares/requests', { invitation: link.invitation, identityCard: 'unit-card' });
+    return call(owner, owner, '/provider-shares/requests/' + request.requestId + '/approve', {});
+  }
+  const source = await share(1, 0);
+  const { shareId, memberId } = await share(0, 2);
+  const transport = (who: number, resourceId: string, member: string, status = 200) =>
+    call(who, 1, '/transport', { kind: 'provider-share', resourceId, memberId: member,
+      signingKey: identities[who].signingKey, transportKey: identities[who].transportKey }, status);
+  await transport(0, source.shareId, source.memberId);
+  const key = createHash('sha256').update('provider-group-reshare\0' + shareId + '\0' + memberId).digest('hex').slice(0, 32);
+  const pin = { certificate: certificates[0], signature: signature(identities[0].signingPrivateKey,
+    JSON.stringify(['cindy-agent-net/pool-route/1', shareId, memberId, certificates[1].networkId, publicBytes(root),
+      'source', 'unit-provider'])) };
+  const policy = { shareId, entries: [{ memberId, pin, sourceShareId: source.shareId, sourceMemberId: source.memberId,
+    models: ['permitted'], limit: 1 }] };
+  await call(0, 0, '/provider-shares/pool/publish', { shareId, entries: [{ ...policy.entries[0],
+    pin: { ...pin, signature: signature(identities[1].signingPrivateKey, 'untrusted') } }] }, 403);
+  await call(0, 0, '/provider-shares/pool/publish', policy);
+  const list = () => call(2, 0, '/provider-shares/received');
+  expect((await list()).shares[0]).not.toHaveProperty('poolRoutes');
+  const approve = (sourceDeviceId: string, approvedAt = Date.now(), generation = 'decision-1') => call(1, 1, '/provider-shares/pool/approve', {
+    sourceShareId: source.shareId, entries: [{ sourceMemberId: source.memberId, key, generation, approvedAt, sourceDeviceId }],
+  });
+  expect((await approve('other')).routes).toEqual([]);
+  expect((await approve('group', 1)).routes).toEqual([]);
+  const host = await clients[1].connect();
+  f.uplinks.push(host);
+  host.presence(true, ['provider-share-v1']);
+  const { routes } = await approve('group');
+  expect(routes).toMatchObject([{ memberId, key, guestSubject: 'guest', models: ['permitted'], limit: 1 }]);
+  const { resourceId } = routes[0];
+  expect((await approve('group')).routes[0].resourceId).toBe(resourceId);
+  await expect.poll(async () => (await list()).shares[0]).toMatchObject({ hostOnline: false,
+    poolRoutes: [{ resourceId, hostDeviceId: 'source', hostDeviceOnline: true, memberId, pin }] });
+  await transport(0, resourceId, memberId, 404);
+  await transport(2, source.shareId, source.memberId, 404);
+  await transport(2, resourceId, memberId);
+  const { delegationRequests } = await clients[1].request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+  const csr = delegationRequests.find(item => item.resourceId === resourceId)!;
+  expect(csr).toMatchObject({ hostDeviceId: 'source', scope: { memberId, guestSubject: 'guest' } });
+  const grant = await clients[1].acceptDelegationRequest(csr, () => undefined);
+  const visitor = new AgentNetClient(f.relay.url, identities[2], certificates[1], publicBytes(root), grant);
+  const uplink = await visitor.connect();
+  f.uplinks.push(uplink);
+  const packet = randomBytes(64), received = nextPacket(host);
+  uplink.send('source', packet);
+  expect((await received)[1]).toEqual(packet);
+  const closed = once(uplink, 'close');
+  await call(1, 1, '/provider-shares/pool/approve', { sourceShareId: source.shareId, entries: [] });
+  expect(await closed).toEqual([4410, 'access unavailable', undefined]);
+  await expect(visitor.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
+  expect((await list()).shares[0]).not.toHaveProperty('poolRoutes');
+  expect((await approve('group')).routes).toEqual([]);
+  const nextApproval = Date.now() + 1;
+  const next = await approve('group', nextApproval, 'decision-2');
+  expect(next.routes[0].resourceId).not.toBe(resourceId);
+  await call(0, 0, '/provider-shares/pool/publish', { shareId, entries: [{ ...policy.entries[0], limit: 2 }] });
+  await expect.poll(async () => (await list()).shares[0]).toMatchObject({ poolRoutes: [{ resourceId: next.routes[0].resourceId }] });
+  const changed = await approve('group', nextApproval, 'decision-2');
+  expect(changed.routes[0].resourceId).toBe(next.routes[0].resourceId);
+  expect(changed.routes[0].limit).toBe(2);
+  await transport(2, resourceId, memberId, 404);
+  await call(0, 0, '/provider-shares/members/' + memberId + '/pause', {});
+  expect((await list()).shares[0]).not.toHaveProperty('poolRoutes');
 });

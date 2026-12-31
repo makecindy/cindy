@@ -1,12 +1,16 @@
 import './boot-env.js';
 import './boot-settings.js';
 import './boot-cli.js';
+import { createDeviceShareSessionPorts } from '../../desktop/src/main/device-link/deviceShareSessionCore.js';
 import { currentUnattended, serviceStatus } from './unattended/cli.ts';
 import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
-import { assembleHostStop, finishHostStop } from './assembly/host-stop.ts';
+import {
+  WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
+  wireHostWindowsShutdown,
+} from './assembly/windows-shutdown.ts';
 import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
@@ -39,12 +43,18 @@ import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ip
 import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
-import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import type { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import {
+  createHostAvailabilityRevocation,
+  createHostLegacyShareAvailabilityDisabler,
+  type HostLegacyShareAvailabilityDisableOptions,
+} from './assembly/agent-net-pool-revoke.js';
 import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
 import type { HostStartFailureReason } from '../../desktop/src/shared/hostStartFailure.js';
-import { classifyHostStartFailure, HostAccountMismatchError, HostSignInRequiredError } from './start-failure.js';
+import { classifyHostStartFailure, classifyHostStartFailureDetail, HostAccountMismatchError, HostSignInRequiredError } from './start-failure.js';
+import { isUndecryptableCredentialError } from '../../desktop/src/main/authSafeStorageHealth.js';
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
@@ -58,7 +68,6 @@ import { getRemoteControlAccountForSession } from '../../desktop/src/main/device
 import { workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
-import { resolveSessionDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostEdgeRetirement } from './agent/remote-daemon-revocation.js';
 import { createHostDeviceLink } from './device-link.js';
@@ -100,6 +109,7 @@ import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { assembleHostCompanionImCleanup } from './assembly/companion-im-cleanup.js';
+import { publishRemovedTasks } from './agent/companion-removal.js';
 import { companionMcpProviders, createHostCompanionRecovery } from './assembly/companion-imports.js';
 import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { restoreServicePath } from './service-path.js';
@@ -123,14 +133,14 @@ import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
-import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
+import { createHostWriteAdmission, createProfileHoldNotifier, holdError, runHostRequest } from './agent/profile-hold.js';
 import { hostSessionRowPorts } from './assembly/maker-session-lifecycle.js';
 import { createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
   createHostProfileCoexistenceMonitor, createHostProfileHoldInput, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
-import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, createProviderGroupTaskCheck } from './agent/send-preflight.js';
+import { assertHostTaskExecutionSupported } from './agent/send-preflight.js';
 import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
 import { createHostTaskCreate } from './agent/taskCreateCore.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
@@ -150,17 +160,17 @@ import { createHostAccountSwitcher } from './auth/account-switch.ts';
 import { createHostLoginFlow } from './auth/login-flow.ts';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 import {
-  hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, LOCAL_PROFILE_DATA_OWNER_ID, readsLocalStartup,
+  hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, LOCAL_PROFILE_DATA_OWNER_ID, persistHostSessionMode, readsLocalStartup,
   verifyPersistedCloudOwner,
 } from './auth/local-mode.ts';
+import { assembleHostGuestAdoption } from './assembly/guest-adoption.ts';
 import { createLocalModeCutover } from './agent/m8/localModeCutover.ts';
-import { getOrCreateHostDeviceId } from './auth/device-identity.mjs';
+import { createHostAdoptedDeviceIdentity } from './assembly/adopted-device-identity.js';
 import { createHostSharedGlobalSkills } from './agent/shared-global-skills.js';
 import { createHostAgentSkillList } from './agent/agent-skills.js';
-import { resolveRuntimeDeviceId } from '../../desktop/src/main/deviceId.js';
 import os from 'node:os';
 import path from 'node:path';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import fsPromises, { readFile } from 'node:fs/promises';
 import { withRehydrateCloseSuppressed } from '../../desktop/src/main/maker-host/rehydrateCloseSuppression.js';
 import { getManagedWorktreeBasePath } from '../../desktop/src/shared/managedWorktreePaths.js';
@@ -261,6 +271,7 @@ import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.j
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
 import { createStartupResumeCore, hostStartupResumePorts } from './agent/startupResumeCore.js';
 import { createStartupResumeDispatcher, startupResumeQueuePorts, type StartupResumeInputQueue } from './agent/startupResumeDispatcher.js';
+import { createHostPeerCollabRecovery } from './agent/orcaPeerCollabRecovery.js';
 import { readCompanionFailoverSnapshot } from '../../desktop/src/main/localDb/companionFailoverSnapshot.js';
 import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
@@ -287,7 +298,8 @@ import { imRegionalProductionFor } from './assembly/im-regional-production.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
-import { createHostGroupStorage } from './assembly/provider-group-storage.js';
+import { createHostProviderGroupCutover } from './assembly/provider-group/provider-group-cutover.js';
+import type { HostProviderGroupRecoveryQueue } from './assembly/provider-group/provider-group-recovery.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
@@ -316,6 +328,7 @@ import { createHostMcpRuntime } from './agent/mcp-runtime.js';
 import { describeModelCatalog } from '../../desktop/src/main/model-groups/modelCatalog.js';
 import { hostCatalogContext } from './agent/catalog.js';
 import { getHostOrcaSavedTeamsService } from './assembly/orca-saved-teams.js';
+import { getHostOrcaPeerCollabSettingsService } from './assembly/orca-peer-collab.js';
 import { createTaskActionConfirmation } from '../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { captureHostSavedTeamsAccountInput, createHostOrcaMcp } from './agent/orca-mcp.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
@@ -382,6 +395,7 @@ import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
 import { createHostUsagePricing } from './agent/usage-pricing.ts';
 import { createHostUsageRecording } from './agent/usage-recording.ts';
+import { createHostAnalyticsPreferenceNotifier, isHostProfileWriteBlocked, wireHostCompanyTokenReporting } from './assembly/company-token-reporting.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
@@ -415,7 +429,9 @@ import { logoutHostSession } from './auth/logout.mjs';
 import { listInstalledPlugins } from './plugins.mjs';
 import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
-import { dataOwnerStorageKey, ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { createOfficialAuthorizationOpener } from './official-authorization.js';
+import { resolveHostOfficialAccount } from './official-account-identity.js';
 import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../../desktop/src/main/hook-control/persistedInboxBinding.js';
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
@@ -439,7 +455,6 @@ import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.
 import { createHostAuxiliaryModelChain } from './agent/auxiliary-model-chain.js';
 import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
 import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
-import { prepareMarketShare } from '../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
@@ -451,7 +466,7 @@ import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createHostMcpDuplicateChoices } from './agent/mcp-duplicate-choices.js';
 import { toolAutoReviewAction } from '@cindy/maker-core';
 import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
-import { getGhostCard, listGhostCardsBySession } from '../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { getGhostCard, listGhostCardsBySession, listTaskPrCards } from '../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { listActiveSessions, listRunningSessions } from './sessions.mjs';
 import {
@@ -464,6 +479,7 @@ import { applySidebarSettingsChange } from './sidebar-settings-change.js';
 import { createHostByokCodexRefresher, createHostByokRuntime, type HostByokRuntime } from './agent/byok-runtime.js';
 import { isExternalOrganizationByokUser } from '../../desktop/src/main/model-access/organizationManaged.js';
 import { createCredentialStore } from './credentials/store.mjs';
+import { adoptDesktopCredentialKey } from './credentials/desktop-key.js';
 import { createHostServer } from './server.mjs';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
@@ -487,7 +503,7 @@ import { createHostScheduleAgentLocation } from './agent/scheduler-agent-locatio
 import { createHostTaskAgentLocation } from './agent/agent-location.js';
 import { sessionLeavingShare, type ShareTaskRoute, type ShareTaskSessionChange, type ShareTaskTurnScope } from './agent/shareTaskLeaseCore.js';
 import { createHostSharedModelSource } from './assembly/shared-model-source.js';
-import { withPlacesReturned } from './assembly/shared-model-tasks.js';
+import { createHostSharedModelGroupPort, withPlacesReturned } from './assembly/shared-model-tasks.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
@@ -511,7 +527,7 @@ import type { ContextRecoveryKind } from './agent/context-recovery.ts';
 import { createHostContextRecoveryWiring } from './agent/context-recovery-wiring.ts';
 import { lockSessionRoute } from './agent/session-route-lock.mjs';
 import { listPiRuntimePaletteCommands, mergePiPackageCommands, shouldListPiPackageCommands } from '../../desktop/src/shared/piPackages.js';
-import { createHostSessionUpdate } from './agent/session-update.ts';
+import { createHostSessionUpdate, type SessionUpdateOptions } from './agent/session-update.ts';
 import { createHostSessionMovePorts, createRecentWorkdirsChangedPush } from './agent/session-move.ts';
 import { createHostTouchUserSend } from './agent/touch-user-send.ts';
 import { setLiveCcSessionBridge } from '../../desktop/src/main/maker-host/claude-transcript-relocation.ts';
@@ -528,6 +544,7 @@ import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/m
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { wireHelperSessionTools } from './assembly/helper-session-tools.js';
 import { setSessionActivityProvisioningLookup, setSessionActivityTurnRunningLookup } from '../../desktop/src/main/maker-ipc/sessionActivityProjection.js';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
@@ -537,10 +554,14 @@ import { promoteProjectQuery } from '../../desktop/src/main/hook-control/promote
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { hostHandoffSourceResolvers } from './agent/handoff-source-resolvers.js';
 import { getForSession, getMultiboxEnvForWorkingDir, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
+import { readRecycleRecord } from '../../desktop/src/main/worktree/recycleJournal.js';
 import { shouldKeepSilentDispatchOpen, type QuietArchiveAttempt } from '../../desktop/src/main/scheduler-host/quietRunArchiveCore.js';
 import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
+import { wireAsyncUserQuestions } from './assembly/async-user-questions.js';
+import { createHostSchedulerScriptUsage } from './assembly/scheduler-script-usage.js';
+import { hostChatAttachments } from './media-store.js';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { readHostSessionList, readHostSession } from './session-reads.js';
 import { createHostMessageStore, createHostMessageRecovery, imClaimPersistence } from './message-store.js';
@@ -562,7 +583,8 @@ import {
 } from '../../desktop/src/shared/groupBotSettings.js';
 import { readModelGroupsConfig } from '../../desktop/src/main/model-groups/store.js';
 import { modelGroupsConfigForRemote } from '../../desktop/src/shared/modelGroups.js';
-import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
+import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings, useHostManualProxySettings } from './outbound-proxy.ts';
+import { warmHostSystemCaInBackground } from './tls-system-ca.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
@@ -641,10 +663,17 @@ async function readStatusSkillProjectionBoundary(processStatus: { running: boole
   return readSkillProjectionBoundaryStatus(owner);
 }
 
-const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
-  ? startHostSystemProxySettings().catch((error: unknown) => {
-    console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
-  }) : undefined;
+const serving = command === undefined || command === 'serve';
+const startProxy = () => startHostSystemProxySettings().catch((error: unknown) => {
+  console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
+});
+let proxyWarmup = command === 'login' || command === 'pi' ? startProxy() : undefined;
+if (serving) useHostManualProxySettings();
+if (serving || proxyWarmup) {
+  void warmHostSystemCaInBackground().catch((error: unknown) => {
+    console.warn('[host] system CA warmup failed:', error instanceof Error ? error.name : 'UnknownError');
+  });
+}
 if (command === 'providers') {
   process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
     stdout: text => console.log(text),
@@ -667,7 +696,9 @@ if (command === 'providers') {
     const login = await readAdoptedSessionState({
       userDataDir: resolveHostDataDir(),
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
-    }).catch(() => ({ authenticated: null, realm: null, credentialStoreUnavailable: true }));
+    }).catch((error: unknown) => (isUndecryptableCredentialError(error)
+      ? { authenticated: null, realm: null, signInUnreadable: true }
+      : { authenticated: null, realm: null, credentialStoreUnavailable: true }));
     const processStatus = await readHostProcessStatus(resolveHostDataDir());
     const state = { ...login, ...processStatus,
       skillProjectionBoundary: await readStatusSkillProjectionBoundary(processStatus) };
@@ -692,6 +723,7 @@ if (command === 'providers') {
       if (state.authenticated && (state.skillProjectionBoundary === 'missing-or-invalid' || state.skillProjectionBoundary === 'other-owner')) {
         console.log('Run cindy-host login again to finish setting up this account\'s Skills.');
       }
+      if ('signInUnreadable' in login) console.error('Saved sign-in cannot be read. Your local data is intact; sign in again with Cindy or cindy-host login.');
       if ('credentialStoreUnavailable' in login) console.error('Credential store is unavailable; unlock it to inspect sign-in status.');
     }
   } catch (error) {
@@ -827,7 +859,9 @@ configureWindowsAtomicRename({
 });
 const managedPhase = process.argv.some(arg => arg.startsWith('--managed-handover='))
   ? await (await import('../../desktop/src/main/profileHandoverLauncher.js')).managedServe(hostRuntimeLayout(),
-    resolveHostAppDataDir(), resolveHostRegion(), profileDir, (await import('./agent/retirement-coordinator.js')).localWriterBoot)
+    resolveHostAppDataDir(), resolveHostRegion(), profileDir, (await import('./agent/retirement-coordinator.js')).localWriterBoot,
+    key => adoptDesktopCredentialKey(profileDir, key), async (profile, hostOwned) =>
+      (await import('./agent/profileCheckCore.js')).checkSharedProfile(profile, hostOwned))
   : undefined;
 const cutoverStartup = managedPhase && process.platform === 'win32'
   ? await captureCutoverStartup(profileDir, true, { enabled: true })
@@ -854,6 +888,14 @@ if (managedPhase === 'preflight') {
   process.exit(1);
 }
 cutoverSignal = profileOccupancy.signal;
+proxyWarmup = startProxy();
+const hostDeviceIdentity = createHostAdoptedDeviceIdentity({
+  admission: profileOccupancy.admission,
+  cutoverSignal,
+  isProfileHeldSync: isHostProfileHeldSync,
+  profileDir: resolveHostDataDir,
+  syncDeviceLinkRegistration: () => deviceLink?.syncRegistrationState(),
+});
 initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });
 setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');
 const instanceId = maintenanceBootstrap.instanceId;
@@ -869,7 +911,7 @@ const pluginChromium = createHostChromiumRuntime(layout);
 let chromiumReadiness: HostChromiumReadiness | undefined;
 
 interface RuntimeState {
-  state: 'uninitialized' | 'ready' | 'error' | 'blocked';
+  state: 'uninitialized' | 'awaiting-guest-adoption' | 'ready' | 'error' | 'blocked';
   owner: string | null;
   storage: 'unopened' | 'ready' | 'error';
   agents?: string[];
@@ -877,6 +919,7 @@ interface RuntimeState {
   detail?: string;
   coexistence?: { state: CoexistenceState['state'] | 'waiting-for-turns'; desktops: number[] };
   unavailable?: HostStartFailureReason | null;
+  unavailableMultipleAccounts?: boolean;
 }
 
 const observeSkillProjectionBoundary = createSkillProjectionBoundaryObserver(createLogger('host-skill-projection'));
@@ -890,6 +933,14 @@ const harnessBinaries = createHostHarnessBinaries({
   harnessRoot: () => layout.harnessRoot,
   onUnavailable: (kind, error) => hostLog.warn('harness binary unavailable', { kind, error }),
 });
+
+function tryLaunchHarnessPath(kind: 'claude-code' | 'codex'): string | null {
+  try {
+    return harnessBinaries.launchPath(kind);
+  } catch {
+    return null;
+  }
+}
 
 function warnIfNoAgentBinaries(binaries: Record<string, string | boolean | null>) {
   if (Object.values(binaries).some(Boolean)) return;
@@ -929,6 +980,8 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       },
       holds: profileHolds,
       afterHold() {
+        hostAvailabilityRevocation?.pause();
+        hostDeviceIdentity.syncIfAdopted();
         telegramPausing ??= telegram?.pause()
           .catch(() => hostLog.warn('Telegram shutdown during profile hold failed'))
           .finally(() => { telegramPausing = null; }) ?? null;
@@ -963,6 +1016,9 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       if (!telegram) flushScheduleNotifications();
       void orca?.restoreReportQueues();
       startupResume.resumeAfterHold();
+      hostDeviceIdentity.syncIfAdopted();
+      hostAvailabilityRevocation?.trigger();
+      void peerCollabRecovery.runIfReady('release');
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
   });
@@ -982,6 +1038,8 @@ async function resolveAccountUser(
   const endpoints = readAuthEndpoints(realm);
   return readHostAccountUser({
     realm, epoch, baseUrl: endpoints.authApiBaseUrl, expectedOwner, profile: resolveHostDataDir, packageRegion: hostPackageRegion,
+    adoptedDesktopIdentity: () => hostDeviceIdentity.isAdoptedDesktopProfile,
+    assertWritable: hostDeviceIdentity.assertAdoptedWritable,
     stale: () => authClosed || epoch !== authRefreshEpoch,
     dispatchProfile: () => hostProfile.dispatchProjection(),
     clearAccount: () => { account = { authenticated: false, realm: null }; },
@@ -992,7 +1050,7 @@ async function resolveAccountUser(
     },
     setDevice(id, canRegister) {
       currentDeviceId = id;
-      remoteIdentityReady = canRegister();
+      hostDeviceIdentity.setResolvedDevice(canRegister);
     },
     fetch: hostAuthFetch,
   });
@@ -1018,7 +1076,6 @@ function adoptAccountRead({ authEpoch: epoch, sequence, ...user }: HostAccountRe
 let accountUser: AccountUser | null = null;
 
 let currentSessionToken: string | null = null;
-let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
 const hostRemoteAttachments = createHostRemoteAttachmentAssembly({
@@ -1049,7 +1106,7 @@ async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
   const deviceId = currentDeviceId;
   const isCurrent = () => bridge?.client.isConnected === true && bridge === remoteDaemonBridge &&
     link === deviceLink && owner === activeOwner && owner === daemonOwner && deviceId === currentDeviceId &&
-    !shuttingDown && !authClosed && !isAppSessionBoundaryPending() && account.authenticated && remoteIdentityReady;
+    !shuttingDown && !authClosed && !isAppSessionBoundaryPending() && account.authenticated && hostDeviceIdentity.isRemoteIdentityReady();
   if (!link || !isCurrent()) return;
   const config = await link.buildRemoteDaemonEdgeConfig().catch(() => null);
   if (config && isCurrent()) {
@@ -1216,7 +1273,7 @@ let authRefreshFlight: Promise<boolean> | null = null;
 let authRefreshEpoch = 0;
 const authRefreshBackoff = new AuthRefreshBackoff();
 async function refreshAuthSession(options?: { serverRejectedToken?: boolean }): Promise<boolean> {
-  if (authClosed) return false;
+  if (authClosed || getActiveAppSession().mode === 'local') return false;
   const epoch = authRefreshEpoch;
   if (options?.serverRejectedToken && authRefreshBackoff.serverRejectedToken(epoch))
     armAuthRefreshTimer(epoch, authRefreshBackoff.runtimeRemaining(epoch));
@@ -1262,10 +1319,11 @@ function armAuthRefreshTimer(epoch: number, delay: number): void {
   refreshTimer.unref();
 }
 async function performAuthRefresh(): Promise<boolean> {
+  if (authClosed || getActiveAppSession().mode === 'local') return false;
   const epoch = authRefreshEpoch;
   try {
     const user = await resolveAccountUser(runtime.owner, epoch);
-    if (authClosed || epoch !== authRefreshEpoch) return false;
+    if (authClosed || epoch !== authRefreshEpoch || getActiveAppSession().mode === 'local') return false;
     if (user) {
       if (adoptAccountRead(user, account.realm ?? resolveHostRegion())) {
         eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
@@ -1277,7 +1335,7 @@ async function performAuthRefresh(): Promise<boolean> {
     deferAuthRefresh(epoch, null);
     return false;
   } catch (error) {
-    if (authClosed || epoch !== authRefreshEpoch) return false;
+    if (authClosed || epoch !== authRefreshEpoch || getActiveAppSession().mode === 'local') return false;
     if (isDefinitiveRefreshError(error) || error instanceof HostSessionMissingError || error instanceof HostCrossRegionPersonalAccountError) {
       void invalidateHostSession('account-unavailable').catch(error => {
         console.warn('[host] expired-account cleanup failed:', error instanceof Error ? error.message : 'cleanup failed');
@@ -1327,7 +1385,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
       if (deleted) await deviceLink?.sshAccessSignedOut().catch(() => undefined);
       else account = { authenticated: false, realm: account.realm, error: 'Sign in again with cindy-host login' };
       currentSessionToken = null;
-      remoteIdentityReady = false;
+      hostDeviceIdentity.clearRemoteIdentity();
       await Promise.resolve();
       const requestsDrained = server.pauseOwnerRequests();
       fileConfirmation.cleanupAll('session_closed');
@@ -1335,6 +1393,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
       stopPluginAuthorization?.(); stopPluginAuthorization = null;
       offRemotePluginSetupChange?.(); offRemotePluginSetupChange = null;
       plugins?.authorization.cancelPending();
+      asyncQuestions.clear();
       interactionBroker.dispose();
       await pluginGateway?.host.reset();
       await requestsDrained;
@@ -1348,6 +1407,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
     if (errors.length) throw errors[0];
     if (ran && deleted && !shuttingDown) {
       runtime.unavailable = null;
+      runtime.unavailableMultipleAccounts = false;
       server.resumeOwnerRequests();
       eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
     }
@@ -1362,7 +1422,7 @@ const serverApi = createHostServerApi({
   token: () => currentSessionToken, refresh: refreshAuthSession,
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
 });
-const pluginAutomationAccount = createHostPluginAutomationAccounts({ request: serverApi, state: () => ({ realm: account.realm, authenticated: account.authenticated, closed: authClosed, identityReady: remoteIdentityReady, deviceId: currentDeviceId }) });
+const pluginAutomationAccount = createHostPluginAutomationAccounts({ request: serverApi, state: () => ({ realm: account.realm, authenticated: account.authenticated, closed: authClosed, identityReady: hostDeviceIdentity.isRemoteIdentityReady(), deviceId: currentDeviceId }) });
 const cloudGuestCommandLog = createLogger('cloud-guest-commands');
 let lastCloudGuestEndpointWarnAt = -Infinity;
 const readCloudGuestModelAccessBaseUrl = (realm?: 'cn' | 'global' | null): string | null => {
@@ -1452,7 +1512,7 @@ const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().
 const hostGroupTools = createHostGroupToolAuthority(groupI18n.t);
 let providerConfig: ReturnType<typeof createHostProviderConfig> | null = null;
 let codexRuntime: ReturnType<typeof createHostCodexRuntime> | null = null;
-let activeCodexBinaryPath: string | null = null;
+let activeCodexAvailable = false;
 let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
 let orca: HostOrca | null = null;
 let mcpRuntime: ReturnType<typeof createHostMcpRuntime> | null = null;
@@ -1549,6 +1609,7 @@ let hostConfirmations: ReturnType<typeof createHostConfirmations> | null = null;
 let wave4Confirmations: Wave4ConfirmationsWiring | null = null;
 const nativeEventConnections = new Set<symbol>();
 let availabilityPolicy: ReturnType<typeof createAvailabilityPolicy> | null = null;
+let hostAvailabilityRevocation: ReturnType<typeof createHostAvailabilityRevocation> | null = null;
 let remoteProviderAccessStore: ReturnType<typeof createRemoteProviderAccessStore> | null = null;
 let hostUsageService: HostUsageService | null = null;
 let disposeHostUsageRuntime: (() => void) | null = null;
@@ -1594,7 +1655,10 @@ function openHostOwnerDatabase(ownerId: string) {
     ...maintenanceSupervision.openDatabasePorts(ownerId),
   });
 }
-async function ensureRuntime(ownerId: string): Promise<void> {
+async function ensureRuntime(
+  ownerId: string,
+  options?: { readonly skipGuestAdoptionPrepare?: boolean; readonly startup?: boolean },
+): Promise<void> {
   if (activeOwner !== null) {
     if (activeOwner === ownerId) return;
     throw new Error('owner switch is not supported while the host is running');
@@ -1639,6 +1703,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const state = await readAdoptedSessionState({
       userDataDir: dataDir,
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+      log: (level, message, fields) => hostLog[level](message, fields),
     });
     account = { authenticated: false, realm: state.realm };
     if (!state.authenticated) throw new HostSignInRequiredError();
@@ -1653,13 +1718,50 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (!localOwner) configureHostOwner({ userDataDir: dataDir, ownerId });
   else if (getActiveAppSession().dataOwnerId !== ownerId) configureHostOwner({ userDataDir: dataDir, ownerId, mode: 'local' });
   observeSkillProjectionBoundary(ownerId);
-  const openDb = () => openHostOwnerDatabase(ownerId);
   const { realm } = account;
   const generation = getActiveDataOwnerPushStamp().ownerGeneration;
+  const initialHoldGeneration = inputQueue.profileHoldGeneration();
   const current = () => !shuttingDown && (localOwner
     ? getActiveAppSession().mode === 'local'
     : !authClosed && account.authenticated && account.realm === realm && accountUser?.id === ownerId)
     && !isAppSessionBoundaryPending() && getActiveDataOwnerPushStamp().ownerGeneration === generation;
+  if (!localOwner && !options?.skipGuestAdoptionPrepare) {
+    const assertAdoptionWritable = () => {
+      if (shuttingDown || authClosed || isAppSessionBoundaryPending()) {
+        throw new OwnerDatabaseError('DB_INIT_FAILED', 'host owner session changed during local profile adoption');
+      }
+      if (inputQueue.isHeldForDesktop() || inputQueue.profileHoldGeneration() !== initialHoldGeneration) {
+        throw new HostProfileInUseError('profile held by desktop during local profile adoption');
+      }
+      if (getActiveDataOwnerPushStamp().ownerGeneration !== generation) {
+        throw new OwnerDatabaseError('DB_INIT_FAILED', 'host owner generation changed during local profile adoption');
+      }
+      if (profileOccupancy.admission) {
+        profileOccupancy.admission.assertCurrent();
+        if (realpathSync.native(dataDir) !== profileOccupancy.admission.profile) {
+          throw new HostProfileInUseError('profile admission mismatch during local profile adoption');
+        }
+      }
+    };
+    const prepared = await hostGuestAdoption.prepareCloudOwner(ownerId, assertAdoptionWritable, options);
+    if (prepared.kind === 'decision-required') {
+      runtimeLease = null;
+      lease.release();
+      runtime.state = 'awaiting-guest-adoption';
+      runtime.owner = ownerId;
+      runtime.storage = 'unopened';
+      runtime.unavailable = null;
+      return;
+    }
+    if (prepared.kind === 'failed') {
+      hostLog.warn('local profile adoption failed; blocking cloud database open', {
+        ownerId,
+        error: prepared.message,
+      });
+      throw new OwnerDatabaseError('DB_INIT_FAILED', prepared.message);
+    }
+  }
+  const openDb = () => openHostOwnerDatabase(ownerId);
   const opened = !startupSettled && (realm || localOwner) && current()
     ? await migrationProgress.open({
       owner: ownerId,
@@ -1713,16 +1815,17 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const credentials = await createCredentialStore({ userDataDir: dataDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined });
   ownerCredentials = credentials;
-  const harnessBinaryPaths = await harnessBinaries.resolve();
-  warnIfNoAgentBinaries(harnessBinaryPaths);
+  const harnessBinaryAvailability = await harnessBinaries.resolve();
+  warnIfNoAgentBinaries(harnessBinaryAvailability);
   providerConfig = createHostProviderConfig({ profileDir: dataDir, ownerId, credentials,
     readByokDisplayProviders: async onUnavailable => { refreshByokOwner(); return byokProjection?.getDisplayProviders(onUnavailable) ?? []; },
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     gatewayConnected: () => Boolean(currentGateway()),
     getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
-    getCodexBinary: () => harnessBinaryPaths.codex,
-    getClaudeBinary: () => harnessBinaryPaths['claude-code'],
+    getCodexBinary: () => tryLaunchHarnessPath('codex'),
+    getClaudeBinary: () => tryLaunchHarnessPath('claude-code'),
+    getPiBinary: () => harnessBinaryAvailability.pi,
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
     openExternal: async url => { await openSystemBrowser(url); } });
   await providerConfig.loadCatalog({
@@ -1730,9 +1833,27 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     url: process.env.XDT_MODELS_URL, localPath: process.env.XDT_MODELS_PATH,
     disableFetch: process.env.XDT_DISABLE_MODELS_FETCH === '1',
   });
-  availabilityPolicy = createAvailabilityPolicy(disableShareAvailability, {
+  hostAvailabilityRevocation?.stop();
+  hostAvailabilityRevocation = createHostAvailabilityRevocation({
+    profile: dataDir,
+    owner: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() && account.authenticated && accountUser?.id === ownerId ? ownerId : null),
+    deviceId: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() && account.authenticated && accountUser?.id === ownerId ? currentDeviceId : null),
+    codec: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() ? ownerCredentials : null),
+    authApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
+    serverApi,
+    outboundFetch: hostOutbound.outboundFetch,
+    disableShareAvailability,
     assertWritable: assertHostIpcWritable,
+    holdGeneration: () => inputQueue.profileHoldGeneration(),
+    runScoped: runHostRequest,
+    canRun: () => !shuttingDown && !isAppSessionBoundaryPending() && !hostWriteRefusal() && !inputQueue.isHeldForDesktop()
+      && activeOwnerScopeKey() === pluginOwner && account.authenticated && accountUser?.id === ownerId && Boolean(currentDeviceId),
+    captureOwner: () => () => !shuttingDown && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === pluginOwner
+      && account.authenticated && accountUser?.id === ownerId,
+    deviceLink: () => deviceLink,
+    warn: (message, details) => hostLog.warn(message, details),
   });
+  availabilityPolicy = hostAvailabilityRevocation.policy;
   remoteProviderAccessStore = createRemoteProviderAccessStore({
     withAvailabilityPolicyMutation: (providerId, work) =>
       availabilityPolicy!.withAvailabilityPolicyMutation(providerId, async () => {
@@ -1848,6 +1969,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return deviceLink.listAccountDevices();
     },
     hasConfirmationChannel: id => deviceLink?.hasOrcaConfirmationChannel(id) === true,
+    readOwnerStamp: readSessionOwnerStamp,
     t: i18n.t, publish: event => eventHub.publish(event),
   });
   await ownerOrca.initialize();
@@ -1956,6 +2078,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   }, pluginId);
   const readLocalHostLogs = (options?: Parameters<typeof readHostMainLogTail>[1]) =>
     readHostMainLogTail({ getLogDir }, options);
+  const isSessionWaitingOrPendingSync = (sessionId: string) =>
+    inputQueue.hasPendingQueuedWork(sessionId)
+    || interactionBroker.hasPending(sessionId)
+    || fileConfirmation.pendingSnapshots(sessionId).length > 0
+    || (plugins?.authorization.bridge.pendingSnapshots(sessionId).length ?? 0) > 0;
   const hibernation: HibernateTaskWorktreePorts = {
     fsOps: fsPromises,
     withAccountContext: async (_callerSessionId, run) => {
@@ -1987,11 +2114,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         getCurrentDbClientSnapshot(),
       ),
     isSessionBusy: (sessionId) => isHostTaskBusyForArchive(sessionId),
-    isSessionWaitingOrPending: async (sessionId) =>
-      inputQueue.hasPendingQueuedWork(sessionId)
-      || interactionBroker.hasPending(sessionId)
-      || fileConfirmation.pendingSnapshots(sessionId).length > 0
-      || (plugins?.authorization.bridge.pendingSnapshots(sessionId).length ?? 0) > 0,
+    isSessionWaitingOrPending: async (sessionId) => isSessionWaitingOrPendingSync(sessionId),
     isSessionSharedTaskActive: (sessionId) => isSessionSharedTaskActive(sessionId),
     hasLiveRuntime: (sessionId) => Boolean(agentGraph?.maker.getSession(sessionId)),
     quiesceIdleRuntime: async (sessionId) => {
@@ -2074,28 +2197,45 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
+      authorizeOrdinarySessionSend: (target, caller) =>
+        orca ? orca.peerCollabHub.authorizeOrdinarySessionSend(target, caller) : Promise.resolve({ allowed: true as const }),
     }),
     listActiveSessionIds: () => {
       const running = [...listHostInTurnSessionIds(), ...inputQueue.listSessionsPreparingHandoffFirstInput()];
       return hostWorktreeProvisioning?.listRunningAndProvisioningSessionIds(running) ?? running;
     },
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
+    sessionTools: wireHelperSessionTools({
+      isSharedGuestTurnActive,
+      isSessionSharedTaskActive,
+      activeInputClientIds: id => inputQueue.activeInputClientIds(id),
+      isActiveInputAccountScoped: id => inputQueue.isActiveInputAccountScoped(id),
+      updateSession: (sessionId, patch, options, assertWriteAllowed, onWriteDispatched) =>
+        serverDeps.updateSession(sessionId, patch, options, assertWriteAllowed, onWriteDispatched),
+      whenTurnErrorPersisted: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
+      isBusyForArchive: isHostTaskBusyForArchive,
+      readArchiveProtection: () => wave4.readArchiveProtection(),
+      acknowledgeSessionRead: taskId => deviceLink?.acknowledgeSessionRead(taskId, 'explicit') ?? Promise.resolve(),
+      publish: event => eventHub.publish(event),
+      schedules: hostScheduler.operations,
+      captureMaintenance: wiredMaintenance.capture,
+      isWaitingOrPending: isSessionWaitingOrPendingSync,
+      isSessionRunning: id => inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true,
+      onManualTitleWrite: id => hostAutoTitle.markManuallyRenamed(id),
+      executeTaskTags: taskTags.executeTaskTags,
+      worktree: {
+        lifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
+        onChanged: sessionId => hibernation.onWorktreeChanged(sessionId),
+      },
+    }),
     groupChat: {
       getService: () => groupEntry?.agentTools,
       pluginMarket: {
         async lookup(id) {
           const { results } = await pluginMarketApi.resolve([{ key: '0', pluginId: id }]);
           const row = results[0];
-          return row?.status === 'available' && row.plugin.id === id ? row.plugin.scope : null;
+          return row?.status === 'available' && row.plugin.id === id ? { scope: row.plugin.scope, name: row.plugin.name } : null;
         },
-        share: async id => (await prepareMarketShare({
-          serverError: ServerApiError, request: serverApi, token: () => currentSessionToken, refresh: refreshAuthSession,
-          realm: pluginMarketRealm, region: pluginMarketRealm(),
-          baseUrl: () => readAuthEndpoints(pluginMarketRealm()).shareBaseUrl ?? '',
-          session: () => ({ mode: getActiveAppSession().mode, ownerGeneration: getActiveAppSession().generation,
-            isAuthenticated: account.authenticated }),
-          allowClipboard: () => {},
-        }, id, { includeAttribution: false })).url,
       },
       avatar: {
         getSession: id => agentGraph?.maker.getSession(id), t: i18n.t,
@@ -2144,9 +2284,38 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     turnNotification: {
       setCurrentTurnNotification: ({ sessionId, mode }) => inputQueue.setCurrentTurnNotification(sessionId, mode),
     },
+    asyncQuestions: asyncQuestions.tools,
+    subscriptionUsage: {
+      isCallerBlocked: id => isSharedGuestTurnActive(id) || isSessionSharedTaskActive(id) || inputQueue.isActiveInputGuestScoped(id),
+      readLocal: readDefaultSubscriptionUsage,
+      readSessionAccount: (providerId, query) => readDefaultSubscriptionSessionAccount(providerId, query, { localView: true }),
+      scriptUsage: () => createHostSchedulerScriptUsage({
+        deviceLink: () => deviceLink,
+        held: () => inputQueue.isHeldForDesktop(),
+        holdGeneration: () => inputQueue.profileHoldGeneration(),
+        selfDeviceId: () => currentDeviceId,
+      }),
+      link: () => deviceLink,
+    },
     getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
+    },
+    imChannels: {
+      holdGeneration: () => inputQueue.profileHoldGeneration(),
+      getInputState: id => inputQueue.taskActionInput(id),
+      isActiveInputAccountScoped: id => inputQueue.isActiveInputAccountScoped(id),
+      isSharedGuestTurnActive,
+      isSessionSharedTaskActive,
+      authorizePath: request => pluginGateway?.authorizeSessionPath(request)
+        ?? Promise.resolve({ allowed: false, reason: 'Host plugin gateway is unavailable.' }),
+      getPersonalDiscordIm: check => telegram?.personalDiscordIm?.(check) ?? null,
+    },
+    imOutbound: {
+      officialConnection: () => telegram?.officialFeishuSettings() ?? null,
+      slackBridge: () => null,
+      peerInbox: () => hostPeerInbox?.inbox() ?? null,
+      outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
     },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
@@ -2156,7 +2325,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
     cindyImages: createHostPluginCindyImagePorts({ modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
-    cindyVideos: createHostPluginCindyVideoPorts({ modelAccess: () => modelAccess,
+    cindyVideos: createHostPluginCindyVideoPorts({ gatewayMedia: sessionControlAdmission ? () => modelServices.gatewayMedia : undefined, modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindyTextModels: createHostPluginCindyTextModelPorts({ graph: () => agentGraph, gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess, auxiliaryModels: () => hostAuxiliaryModels, readCustomProviderKey: (providerId, agentKind) => providerConfig?.readKey(providerId, agentKind) ?? null, pricing: () => usagePricing.getGatewayModelPricing(), holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
@@ -2244,8 +2413,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (!plugins.pluginPauseFailure() && pluginManager.hasPendingMutationRecovery()) await pluginManager.retryInterruptedMutationsAfterDbReady();
 
   const pluginRuntime = plugins;
+  const gatewayOwnerStamp = getActiveDataOwnerPushStamp();
   pluginGateway = createHostPluginGateway({ maintenance, runtime: pluginRuntime, profileDir: dataDir, ownerId,
     version: layout.version, credentials, fileConfirmation,
+    openExternal: async url => { await openSystemBrowser(url); },
+    onProfileHold: listener => profileHolds.subscribe(listener),
+    onCustomMcpChanged: () => { if (pluginRuntime.current()) broadcastMcpChanged(gatewayOwnerStamp); },
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     assertWritable: () => assertHostIpcWritable(),
@@ -2395,7 +2568,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
   stopPluginAuthorization = initializeHostPluginRemoteAuthorization({ authorization: plugins.authorization,
     root: (...parts) => ownerScopedPath(dataDir, ownerId, ...parts), credentials,
-    identity: () => currentDeviceId && remoteIdentityReady && account.authenticated && accountUser?.id === ownerId
+    identity: () => currentDeviceId && hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && accountUser?.id === ownerId
       ? { realm: (account.realm ?? resolveHostRegion()) as 'cn' | 'global', membershipId: ownerId, deviceId: currentDeviceId } : null,
     available: peer => deviceLink?.canAuthorize(peer) ?? false,
   });
@@ -2501,9 +2674,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   hostTools.providers.push(...builtinDocsProvider.providers, ...builtinSshProvider.providers);
   hostTools.services.replace(hostTools.providers);
 
-  const claudeBinary = harnessBinaryPaths['claude-code'];
-  const codexBinary = harnessBinaryPaths.codex;
-  const piBinary = harnessBinaryPaths.pi;
+  const hasClaudeBinary = harnessBinaryAvailability['claude-code'];
+  const hasCodexBinary = harnessBinaryAvailability.codex;
+  const piBinary = harnessBinaryAvailability.pi;
   {
     const gateway = modelAccess!.gateway;
     let memoryReview: ReturnType<ReturnType<typeof createHostAgentGraph>['autoReview']['memoryReview']> | undefined;
@@ -2519,9 +2692,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
       diagnose: (stage, reason) => hostLog.info('model request plugin diagnostic', { stage, reason }),
     });
-    if (codexBinary) {
-      activeCodexBinaryPath = codexBinary;
-      codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
+    if (hasCodexBinary) {
+      activeCodexAvailable = true;
+      codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: () => harnessBinaries.launchPath('codex'),
       sshCodex: hostSsh.codex,
       config: providerConfig, modelAccess: modelAccess!, groupStorage: { groups: hostProviderGroups, bindings: hostProviderBindings }, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
@@ -2529,7 +2702,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       runtimeModelRequestPolicy: hostModelRequestPolicy,
     });
     }
-    if (claudeBinary || piBinary) {
+    if (hasClaudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
         fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings }).requestPolicy,
@@ -2559,6 +2732,17 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       onWorktreeChanged: hibernation.onWorktreeChanged,
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
+      deviceShareSession: createDeviceShareSessionPorts({
+        profile: ownerScopedPath(dataDir, ownerId),
+        getSession: id => agentGraph?.maker.getSession(id),
+        current: () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending(),
+        async invoke(shareId, request) {
+          if (!deviceLink) throw new Error('DEVICE_SHARE_UNAVAILABLE');
+          return deviceLink.invokeDeviceShare(shareId, request);
+        },
+        request: (session, request, signal, isCurrent) =>
+          interactionBroker.requestHost(session.id, request, signal, { session, isCurrent }),
+      }),
       sharedModels: {
         source: sharedModelSource,
         realm: hostAccountRealm,
@@ -2579,6 +2763,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       },
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
       isProviderGroupTask,
+      ...providerGroupCutover.graphPorts,
       appVersion: layout.version,
       onSessionClose: (id, close) => {
         if (!close.transient && (close.reason === 'requested' || close.reason === 'unexpected'))
@@ -2626,6 +2811,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         }
         assertHostIpcWritable();
       },
+      onNativeModelsChanged: providerId => {
+        if (isAppSessionBoundaryPending()) return;
+        const stamp = getActiveDataOwnerPushStamp();
+        eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: { providerId }, ownerStamp: stamp });
+        tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, { providerId }, stamp);
+      },
       onPiPackagesChanged: () => {
         if (isAppSessionBoundaryPending()) return;
         const stamp = getActiveDataOwnerPushStamp();
@@ -2648,8 +2839,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         store: credentials,
         ownerId,
       }),
-      binaryPath: claudeBinary,
-      codexBinaryPath: codexBinary ?? undefined,
+      binaryPath: hasClaudeBinary ? () => harnessBinaries.launchPath('claude-code') : null,
+      codexBinaryPath: hasCodexBinary ? () => harnessBinaries.launchPath('codex') : undefined,
       piBinaryPath: piBinary ?? undefined,
       piKernelOfficialBaseUrl: process.env.XDT_CDN_BASE_URL,
       storage: sessionStorage,
@@ -2680,16 +2871,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       if (event.type === 'session:closed') ownerOrca.team.forgetSessionMemoryState(event.sessionId);
     });
     gitSnapshot = createHostGitSnapshot(agentGraph.maker);
-    agentAuth = createHostAgentAuth({ maker: agentGraph.maker, readApiKey: () => gateway?.credential ?? null,
+    agentAuth = createHostAgentAuth({ maker: agentGraph.maker, nativeModels: providerConfig.nativeModelDiscovery, readApiKey: () => gateway?.credential ?? null,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }) });
     if (makerMemory.isEnabled()) await makerMemory.enable();
     runtime.agents = [...agentGraph.maker.listAvailableAgents()];
     runtime.agentLane = currentGateway() ? 'gateway-key' : 'claude-subscription';
     inputQueue.startIdleRelease();
   }
-  if (claudeBinary) {
+  if (hasClaudeBinary) {
     const ownerSession = activeOwnerScopeKey();
-    const done = readClaudeSubscriptionState({ binary: claudeBinary, env: { PATH: process.env.PATH } })
+    const done = readClaudeSubscriptionState({ binary: () => tryLaunchHarnessPath('claude-code'), env: { PATH: process.env.PATH } })
       .then((state) => { if (activeOwnerScopeKey() === ownerSession) claudeState = state; })
       .catch((error: unknown) => {
         if (activeOwnerScopeKey() === ownerSession) claudeState = { error: error instanceof Error ? error.message : String(error) };
@@ -2741,6 +2932,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         }));
       }
     };
+    await providerGroupCutover.ownerReady();
     await startScheduler();
     if (getCurrentDbClientSnapshot()?.client === schedulerOwner && agentGraph) {
       startupQueuedResumeRunner?.cancel();
@@ -2780,7 +2972,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         log: (message, fields) => hostLog.info(message, fields),
       });
       startupQueuedResumeRunner = runner;
-      void runner.run().catch((error: unknown) => {
+      void runner.run().then(async () => {
+        if (isCurrent()) {
+          await peerCollabRecovery.runIfReady('startup');
+        }
+      }).catch((error: unknown) => {
         hostLog.warn('startup queued input auto-resume failed', {
           error: error instanceof Error ? error.message : String(error),
         });
@@ -2797,11 +2993,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending()
       && isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown });
     const officialIdentity = currentDeviceId;
-    const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
+    const officialCurrent = () => telegramCurrent() && hostDeviceIdentity.isRemoteIdentityReady() && currentDeviceId === officialIdentity;
     let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
     const readOfficialEndpoints = () => officialEndpoints ??=
       readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
     const officialLease = sessionControlAdmission?.current();
+    const officialAccount = resolveHostOfficialAccount(ownerId, Boolean(officialLease));
+    if (!officialAccount) console.warn('[host] official IM channels are unavailable: this Host does not know its package region.');
     telegram = await initializeHostTelegramRuntime({
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
@@ -2828,14 +3026,21 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       pendingHandoff, createMessage: insertSessionMessage,
       sessionCreated: sessionDraftPorts.emitSessionCreated,
       publish: event => eventHub.publish(event),
-      ...(telegramStorage && officialIdentity && { official: {
+      ...(telegramStorage && officialIdentity && officialAccount && { official: {
         admission: officialLease ?? undefined,
         isCurrent: officialCurrent,
         onStatusChanged: view => eventHub.publish({
           type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED,
           ownerStamp: getActiveDataOwnerPushStamp(), payload: view,
         }),
-        accountFingerprint: dataOwnerStorageKey(ownerId),
+        ...officialAccount,
+        openAuthorization: createOfficialAuthorizationOpener({
+          isCurrent: officialCurrent, hasDesktop: () => server.hasNativeClient(),
+          ownerStamp: getActiveDataOwnerPushStamp, publish: event => eventHub.publish(event),
+          hint: message => console.warn(message),
+        }),
+        getSlackUrl: () => readOfficialEndpoints().slackHookWsUrl ?? '',
+        getXUrl: () => readOfficialEndpoints().xHookWsUrl ?? '',
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
@@ -2876,10 +3081,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
+  void providerConfig.nativeModelDiscovery.resume();
+  hostCompanyTokenReporting.refresh();
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
+  runtime.unavailableMultipleAccounts = false;
   await telegram?.start();
   if (agentGraph && toolOwnerCurrent()) {
     if (!telegram) flushScheduleNotifications();
@@ -3026,7 +3234,7 @@ const { maintenance, lifecycle: maintenanceLifecycle, supervision: maintenanceSu
   baseSources: {
     turn: () => agentGraph ? inputQueue.maintenanceTurns(listHostInTurnSessionIds()) : null,
     'queue-write': () => inputQueue.maintenanceWrites(),
-    interaction: () => interactionBroker.pendingCount(),
+    interaction: () => interactionBroker.blockingPendingCount(),
     scheduler: () => hostScheduler.maintenanceActiveCount(),
     background: () => {
       if (!agentGraph) return null;
@@ -3063,7 +3271,7 @@ const projectSearch = assembleProjectSearch({
 });
 eventHub.subscribe(maintenance.onHostEvent);
 const cloudGuestBinding = process.platform === 'linux' ? createCloudGuestBinding(() => {
-  if (!deviceLink || !remoteIdentityReady || !account.authenticated || authClosed || shuttingDown ||
+  if (!deviceLink || !hostDeviceIdentity.isRemoteIdentityReady() || !account.authenticated || authClosed || shuttingDown ||
     isAppSessionBoundaryPending() || isHostProfileHeldSync() || accountUser?.membershipKind !== 'org') return null;
   const session = getActiveAppSession();
   return {
@@ -3094,10 +3302,15 @@ eventHub.subscribe((event: { type?: string }) => {
   if (event.type !== 'auth_changed') return;
   hostProviderUse?.resumed(false);
   hostPeerInbox?.noteChanged();
+  hostAvailabilityRevocation?.trigger();
 });
 profileWritableListeners.add(() => {
   hostProviderUse?.resumed(false);
   hostPeerInbox?.noteChanged();
+  void providerConfig?.nativeModelDiscovery.onProfileWritable();
+});
+profileHolds.subscribe(() => {
+  if (inputQueue.isHeldForDesktop()) providerConfig?.nativeModelDiscovery.pauseForHold();
 });
 const taskTags = createTaskTagService({
   captureDataOwnerBroadcastScope,
@@ -3146,14 +3359,37 @@ setSessionOpeningModelAdmission(async body => {
   return { ...body, ...execution, effort: execution.effort ?? '',
     agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind };
 });
-const { groups: hostProviderGroups, bindings: hostProviderBindings } = createHostGroupStorage(() => null);
-const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
-const isProviderGroupTask = createProviderGroupTaskCheck({ hostProviderBindings, hostProviderGroups });
+const providerGroupCutover = createHostProviderGroupCutover({
+  queue: () => inputQueue as unknown as HostProviderGroupRecoveryQueue,
+  getSession: id => agentGraph?.maker.getSession(id),
+  usageWaits: () => startupUsageLimitWaits,
+  usage: () => hostUsageService,
+  deviceLink: () => deviceLink,
+  goal: () => hostGoal,
+  companionShadow: () => hostCompanionShadow(),
+  surfaced: (sessionId, detail) => { eventHub.publish({ type: 'auto_resume_error_surfaced', sessionId, detail }); },
+  log: hostLog,
+});
+const { groups: hostProviderGroups, bindings: hostProviderBindings } = providerGroupCutover.storage;
+const { assertProviderExecutionSupported, isProviderGroupTask } = providerGroupCutover;
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
 const interactionBroker = createInteractionBroker({
   hub: eventHub,
   onPendingInteraction: (sessionId: string) => inputQueue.wakePresetSilentTurnForInteraction(sessionId),
+  onBlockingInteractionResolved: (sessionId: string) => inputQueue.onInteractionResolved(sessionId),
+});
+const asyncQuestions = wireAsyncUserQuestions({
+  isReady: () => runtime.state === 'ready',
+  isBoundaryPending: isAppSessionBoundaryPending,
+  getInputQueue: () => inputQueue,
+  getSession: id => agentGraph?.maker.getSession(id),
+  interactionBroker,
+  attachments: {
+    ingestChatImageBuffer: params => hostChatAttachments.ingestChatImageBuffer(params),
+    ingestChatImageFromPath: params => hostChatAttachments.ingestChatImageFromPath(params),
+    onPersistFailure: info => hostLog.warn('Failed to persist ask_user_question image attachment', info),
+  },
 });
 const fileConfirmation = new GhostGrantConfirmBridge({
   broadcast: (channel, payload) => eventHub.publish({
@@ -3163,11 +3399,20 @@ const fileConfirmation = new GhostGrantConfirmBridge({
 });
 const interactions = {
   ...interactionBroker,
+  hasPendingBlocking: (sessionId: string) => interactionBroker.hasPendingBlocking(sessionId)
+    || (orca?.pendingConfirmations(sessionId)?.length ?? 0) > 0
+    || fileConfirmation.pendingSnapshots(sessionId).length > 0
+    || (plugins?.authorization.bridge.pendingSnapshots(sessionId)?.length ?? 0) > 0,
   pending: (sessionId: string) => [...interactionBroker.pending(sessionId),
     ...(orca?.pendingConfirmations(sessionId) ?? []).map(({ request }) => ({ requestId: request.requestId, request })),
     ...fileConfirmation.pendingSnapshots(sessionId).map(({ request }) => ({ requestId: request.requestId, request })),
     ...(plugins?.authorization.bridge.pendingSnapshots(sessionId) ?? []).map(({ request }) => ({ requestId: request.requestId, request }))],
-  respond: (sessionId: string | null, requestId: string, decision: unknown) => {
+  respond: async (
+    sessionId: string | null,
+    requestId: string,
+    decision: unknown,
+    origin?: { trustedLocalRenderer?: boolean; remote?: boolean },
+  ) => {
     const orcaDecision = orca?.respond(sessionId, requestId, decision);
     if (orcaDecision !== undefined) return orcaDecision;
     const pending = fileConfirmation.pendingSnapshots().find(item => item.request.requestId === requestId);
@@ -3179,6 +3424,14 @@ const interactions = {
       return Boolean(command && (!sessionId || sessionId === setup.sessionId) && !isAppSessionBoundaryPending()
         && plugins?.authorization.bridge.resolve(requestId, command));
     }
+    const asyncResult = await asyncQuestions.respondIfAsyncQuestion({
+      sessionId,
+      requestId,
+      decision,
+      trustedLocalRenderer: origin?.trustedLocalRenderer === true,
+      remote: origin?.remote === true,
+    });
+    if (asyncResult !== null) return asyncResult.accepted;
     return interactionBroker.respond(sessionId, requestId, decision);
   },
   detach: (id: string, reason?: string) => {
@@ -3301,6 +3554,7 @@ const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) 
 const sessionControlAdmission = createSessionControlAdmission(runtimeAdmission,
   () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(), onAppSessionInvalidated);
 const inputQueue = createInputQueue({
+  ...providerGroupCutover.queuePorts,
   getLocalDeviceId: () => currentDeviceId,
   sessionControlAdmission,
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
@@ -3328,6 +3582,7 @@ const inputQueue = createInputQueue({
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
   getOrca: () => orca,
+  isOrcaPeerCollabEnabled: () => getHostOrcaPeerCollabSettingsService(profileDir).isEffectiveEnabled(),
   checkTurnProvider: (session: Session) => agentGraph?.checkTurnProvider(session),
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,
@@ -3391,6 +3646,7 @@ const inputQueue = createInputQueue({
     getOwner: getCurrentDbClientSnapshot, assertCurrent, remoteAttachments: hostRemoteAttachments.attachmentsPort,
   }),
   interactions,
+  bindAsyncQuestionDispatcher: (session: Session) => asyncQuestions.bindSession(session),
   getMaker: () => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
     return agentGraph.maker;
@@ -3510,6 +3766,7 @@ const sharedModelSource = createHostSharedModelSource({
   onProfileHold: profileHolds.subscribe,
   warn: code => hostLog.warn('shared model source degraded', { code }),
 });
+const sharedModelGroupPort = createHostSharedModelGroupPort(() => agentGraph?.sharedModelTasks);
 const taskAgentLocation = createHostTaskAgentLocation(scheduleAgentLocation, sharedModelSource.location);
 eventHub.subscribe((event: ShareTaskSessionChange) => {
   const sessionId = sessionLeavingShare(event);
@@ -3608,6 +3865,7 @@ const hostScheduler = createHostScheduler({
       };
     },
     assertActionCurrent: () => assertTaskActionCurrent(),
+    readRecycleRecord: (worktreePath, sessionId) => readRecycleRecord(worktreePath, sessionId),
     assertSourceAllowed: (row) => {
       try {
         assertHostTaskExecutionSupported({ ...row, botId: null }, false, false);
@@ -3818,6 +4076,26 @@ const declareStartupResume = (): void => {
   startupResumeDeclared = true;
   startupResume.start();
 };
+const peerCollabRecovery = createHostPeerCollabRecovery({
+  isCurrent: () =>
+    getCurrentDbClientSnapshot() !== null
+    && agentGraph !== null
+    && !isAppSessionBoundaryPending()
+    && isHostRuntimeLivenessOpen({
+      localOwner: activeOwner === LOCAL_PROFILE_DATA_OWNER_ID,
+      authClosed,
+      shuttingDown,
+    })
+    && orca !== null,
+  scopeKey: activeOwnerScopeKey,
+  holdGeneration: () => inputQueue.profileHoldGeneration(),
+  isHeld: () => inputQueue.isHeldForDesktop(),
+  isEnabled: () => orca?.peerCollabHub.isEnabled() === true,
+  recover: async () => {
+    await orca?.peerCollabHub.recoverPeerCollabOnStartup();
+  },
+  logWarn: (message, fields) => hostLog.warn(message, fields),
+});
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   liveRuntime.retire(); stopWave4Ingress();
@@ -3830,6 +4108,7 @@ const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
   startupResume.cancel();
+  peerCollabRecovery.reset();
   stopCompanionRuntime();
   hostScheduler.beginStop();
   telegram?.stopIngress();
@@ -3851,6 +4130,7 @@ const enqueueUserInput = createUserInputEnqueue({
 });
 
 const runtimeSelection = createHostRuntimeSelection({
+  ...providerGroupCutover.selectionPorts,
   llamaCppPreflight: localModels.preflight,
   agentLocation: taskAgentLocation,
   describeAgentDevice: agentDeviceId => agentDeviceId === null ? readHostDeviceName() : deviceLink?.getKnownDeviceName(agentDeviceId) ?? null,
@@ -3879,6 +4159,7 @@ const runtimeSelection = createHostRuntimeSelection({
     if (!agentGraph) throw new Error('agent runtime is not ready');
     return agentGraph.modelWindow.contextWindowBudgetChangesEffectiveWindow(input);
   },
+  getContextWindowCatalog: () => agentGraph?.modelContext.getRoutingCatalog() ?? getActiveCatalog(),
   codexProxyAuthInjectionState: () => codexRuntime?.proxy.getCodexProxyAuthInjectionState() ?? null,
   inputQueue: inputQueue as unknown as Parameters<typeof createHostRuntimeSelection>[0]['inputQueue'],
   readProviderGroupBinding: sessionId => hostProviderBindings.readProviderGroupBinding(sessionId),
@@ -3926,6 +4207,8 @@ const hostSessionControl = createHostSessionControl({
   },
   detachSessionModelGroup: async (id, beforeMutation) =>
     (await hostModelGroups.handlers.unbindSession({ sessionId: id }, undefined, beforeMutation)).unbound,
+  authorizeSessionQueueRead: (id, caller) =>
+    orca ? orca.peerCollabHub.authorizeSessionQueueRead(id, caller) : Promise.resolve({ allowed: true as const }),
   assertLocalOrcaExecution: async (id, row) => {
     if (!orca) throw new Error('Collaboration runtime is unavailable');
     await orca.assertLocalExecution(id, row);
@@ -4302,7 +4585,7 @@ const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
 const hostProviderSettings = {
   providerSettingsQueues: createProviderSettingsQueues(),
   listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
-  withAvailabilityPolicyMutation: <T>(providerId: string, run: () => Promise<T>): Promise<T> => {
+  withAvailabilityPolicyMutation: <T>(providerId: string | undefined, run: () => Promise<T>): Promise<T> => {
     if (!availabilityPolicy) {
       throwIpcError('PRECONDITION_FAILED', 'Host runtime is not ready');
     }
@@ -4394,7 +4677,7 @@ deletionFlight = createAccountDeletionRetirement({
   signOut(realm) {
     authClosed = true;
     cloudGuestCommands.stop();
-    remoteIdentityReady = false;
+    hostDeviceIdentity.clearRemoteIdentity();
     currentSessionToken = null;
     accountUser = null;
     account = { authenticated: false, realm };
@@ -4406,6 +4689,7 @@ deletionFlight = createAccountDeletionRetirement({
 });
 const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
   currentDeviceId: () => currentDeviceId,
+  resolveFallbackDeviceId: hostDeviceIdentity.resolveProfileDeviceId,
   keyringApplication: () => process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   withRefreshFlight(_original, renew) {
     if (!authRefreshFlight) authRefreshFlight = renew().finally(() => { authRefreshFlight = null; });
@@ -4504,6 +4788,7 @@ const refreshMcpHarnesses = createHostMcpHarnessRefresher({
       && current.ownerGeneration === ingress.ownerGeneration;
   },
 });
+const analyticsPreferenceChanges = createHostAnalyticsPreferenceNotifier();
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
   broadcastMcpChanged, refreshMcpHarnesses, setupPluginLifecycle: wave4.setupMarketLifecycle,
@@ -4511,6 +4796,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   llamaCppOwner: localModels.current,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
   registerWave4Window: wave4.registerSessionWindow, bindWave4SignedOutRequest: wave4.bindSignedOutRequest,
+  hostCompanionImCleanup, servicePath,
   captureOfficialIm, importedImBot: wave4.importedImBot, resumeCompanionImports: () => resumeCompanionInvitations(),
   captureWave4: wave4.capture, registerWave4Media: wave4.registerMedia,
   captureMaintenance: wiredMaintenance.capture,
@@ -4540,7 +4826,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   maintenanceBridge: maintenanceSupervision.bridge, databaseMaintenanceSupervision: maintenanceSupervision.databaseMaintenance,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
   deviceLink: () => deviceLink,
-  messageTurn, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
+  messageTurn, onAnalyticsPreferenceChanged: analyticsPreferenceChanges.notify, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
   readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, runtimeSelection, serverApi,
   sessionDraftPorts, skillhubMarketFetch, startupResume, taskWriteAdmission,
@@ -4551,6 +4837,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   get claudeStartupProbe() { return claudeStartupProbe; },
   get companionAssembly() { return companionAssembly; },
   get currentDeviceId() { return currentDeviceId; },
+  resolveFallbackDeviceId: hostDeviceIdentity.resolveProfileDeviceId,
   get currentSessionToken() { return currentSessionToken; },
   get groupEntry() { return groupEntry; },
   get hostSsh() { return hostSsh; },
@@ -4576,6 +4863,18 @@ const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices
 const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 const resumeCompanionInvitations = createHostCompanionRecovery({ profileDir, profile: () => hostAssemblyContext.companionProfile, servicePath,
   im: hostRegionalIm, isReady: () => runtime.state === 'ready' && account.authenticated && !authClosed && !hostWriteRefusal() });
+providerGroupCutover.start(hostWiringServices, {
+  deviceLink: () => deviceLink,
+  codexRuntime: () => codexRuntime,
+  remoteProviderAccess: () => remoteProviderAccessStore,
+  remoteModelAccess: () => pluginEngines?.remoteModelAccess,
+  hostUsageService: () => hostUsageService,
+  goal: () => hostGoal,
+  companionShadow: hostCompanionShadow,
+  runtimeSelection: () => runtimeSelection,
+  withAvailabilityPolicyMutation: hostProviderSettings.withAvailabilityPolicyMutation,
+  shareExecution: () => sharedModelGroupPort,
+});
 const ipcRoute = createSkillhubHostIpcRoute({
   deletionReplies: true,
   instanceId,
@@ -4711,7 +5010,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     assertWritable: assertHostIpcWritable,
     getCodexHome: () => path.join(profileDir, 'codex-home'),
-    getCodexBinaryPath: () => activeCodexBinaryPath,
+    getCodexBinaryPath: () => (activeCodexAvailable ? tryLaunchHarnessPath('codex') : null),
     readAgentMemoryStatus: createHostMemoryStatusReader({
       getRuntime: () => runtime.state === 'ready' ? agentGraph ?? null : null,
       hasMemoryManager: () => Boolean(makerMemory),
@@ -4757,8 +5056,9 @@ const ipcRoute = createSkillhubHostIpcRoute({
       return agentGraph.applyCodexSpawnConfigChangeWithRestart(persist, stillValid);
     },
     broadcastModelFavoritesChanged: () => {
-      eventHub.publish({ type: 'plugin_push', channel: MODEL_FAVORITES_CHANGED, payload: {} });
-      tapWindowBroadcast(MODEL_FAVORITES_CHANGED, {}, getActiveDataOwnerPushStamp());
+      const ownerStamp = getActiveDataOwnerPushStamp();
+      eventHub.publish({ type: 'plugin_push', channel: MODEL_FAVORITES_CHANGED, payload: {}, ownerStamp });
+      tapWindowBroadcast(MODEL_FAVORITES_CHANGED, {}, ownerStamp);
     },
     getUsageService: () => hostUsageService,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -4929,6 +5229,12 @@ const serverDeps = {
     : runtime.unavailable === HOST_PROFILE_IN_USE_BY_DESKTOP
       ? { reason: runtime.unavailable, message: profileInUseAtStartMessage() }
       : { reason: runtime.unavailable }),
+  ensureLocalDbReady: (
+    input: { readonly ownerId: string; readonly guestAdoption?: import('../../desktop/src/shared/guestAdoption.js').GuestAdoptionRequest },
+    onProgress?: (progress: import('./auth/hostGuestAdoptionCore.ts').HostGuestAdoptionProgressEvent) => void,
+  ) => hostGuestAdoption.ensureReadyForClient(input.ownerId, input.guestAdoption, onProgress),
+  onClientAttachment: (supportsGuestAdoption: boolean) => hostGuestAdoption.onClientAttachment(supportsGuestAdoption),
+  onNativeClientChanged: (connected: boolean) => hostGuestAdoption.onNativeClientChanged(connected),
   claimStop: (intent: HostStopIntent) => hostStop.claimStop(intent),
   subagentRuns: subagentReads,
   token: apiToken,
@@ -5110,11 +5416,10 @@ const serverDeps = {
             userDataDir: resolveHostDataDir(),
             keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
           });
-          const { machineIdSync } = createRequire(import.meta.url)('node-machine-id');
           const client = new CindyAuthClient({
             baseUrl: endpoints.authApiBaseUrl,
             region: realm,
-            deviceId: resolveSessionDevice(store.read(AUTH_SESSION_KEY), () => resolveRuntimeDeviceId(machineIdSync, '', resolveHostDataDir())),
+            deviceId: hostDeviceIdentity.resolveSessionDeviceId(store.read(AUTH_SESSION_KEY)),
             clientType: 'desktop',
             fetch: (input, init) => hostAuthFetch(input, init),
           });
@@ -5145,7 +5450,10 @@ const serverDeps = {
       }
       finally {
         logoutInFlight = false;
-        if (loggedOut) runtime.unavailable = null;
+        if (loggedOut) {
+          runtime.unavailable = null;
+          runtime.unavailableMultipleAccounts = false;
+        }
         commitVolatileAppSession('signed-out', null, true);
         releaseBoundary();
         eventHub.clear();
@@ -5202,7 +5510,7 @@ const serverDeps = {
         forgetProvisionalSession(sessionId);
       },
     });
-    return (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task'; markHandledSilent?: boolean },
+    return (sessionId: string, patch: Record<string, unknown>, options?: SessionUpdateOptions,
       assertRemote?: () => void, onWriteDispatched?: () => void) => {
       const owner = activeOwnerScopeKey();
       return run(sessionId, patch, options, () => {
@@ -5338,6 +5646,7 @@ const serverDeps = {
     projection: (sessionId: string) => inputQueue.getProjection(sessionId),
   },
   interactions,
+  bindAsyncQuestionDispatcher: (session: Session) => asyncQuestions.bindSession(session),
   agentCommands: async (input: { agentKind?: string; sessionId?: string }) => {
     const rawKind = String(input.agentKind ?? '');
     if (rawKind === 'acp') return { success: false, error: "Agent 'acp' is not registered" };
@@ -5474,7 +5783,8 @@ const serverDeps = {
   },
   pluginRuntimeStates: () => plugins?.runtimeStates() ?? { states: {} },
   getPluginCard: async (callId: string) => ({ card: await getGhostCard(callId) }),
-  listPluginCards: async (sessionId: string) => ({ cards: await listGhostCardsBySession(sessionId) }),
+  listPluginCards: async (sessionId: unknown) => typeof sessionId === 'string'
+    ? { cards: await listGhostCardsBySession(sessionId) } : listTaskPrCards(sessionId),
   setPluginEnabled: (id: string, enabled: boolean, approval?: string) => {
     if (!plugins) throw new Error('Plugin runtime is not ready');
     return plugins.setEnabled(id, enabled, approval);
@@ -5491,7 +5801,11 @@ function projectAuthState() {
     ...(local ? { mode: 'local' as const } : {}),
     generation: session.generation, deviceId: currentDeviceId,
     accountDeletionRestored: hostAssemblyContext.accountRestoredNotice.readAuthStateProjection(),
-    unavailable: runtime.unavailable ?? null });
+    unavailable: runtime.unavailable
+      ? (runtime.unavailable === 'HOST_SIGN_IN_UNREADABLE' && runtime.unavailableMultipleAccounts
+        ? { reason: runtime.unavailable, hasMultipleAccounts: true }
+        : runtime.unavailable)
+      : null });
 }
 
 let stopIdleImMaintenance: ReturnType<typeof startIdleWorktreeMaintenance> | undefined;
@@ -5516,6 +5830,9 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   await selfHostedRelayOwner.releaseOwnerRuntime();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
+  const retiringAvailabilityRevocation = hostAvailabilityRevocation;
+  hostAvailabilityRevocation = null;
+  retiringAvailabilityRevocation?.stop();
   unsubscribeCompanionAuth?.();
   unsubscribeCompanionAuth = undefined;
   stopCompanionRuntime();
@@ -5536,10 +5853,12 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   hostSettingsObservation.retire();
   retireMaintenanceHolder('deviceLink');
   hostRemoteAttachments.clearDeviceLinkTransfer();
-  remoteIdentityReady = false;
+  hostDeviceIdentity.clearRemoteIdentity();
   cloudGuestCommands.stop();
   endAuthRefreshes();
-  coexistenceMonitor?.stop(); coexistenceMonitor = null;
+  hostCompanyTokenReporting.refresh();
+  coexistenceMonitor?.stop(); coexistenceMonitor = null; runtime.coexistence = undefined;
+  hostCompanyTokenReporting.suspend();
   const errors: unknown[] = [];
   const attempt = async (operation: () => unknown) => {
     try { await operation(); } catch (error) { errors.push(error); }
@@ -5548,6 +5867,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     startupQueuedResumeRunner?.cancel();
     startupQueuedResumeRunner = null;
     startupResume.cancel();
+    peerCollabRecovery.reset();
     receiverPorts = null;
     await attempt(wiredMaintenance.retire);
     await attempt(() => hostRegionalIm.closeOwner());
@@ -5571,6 +5891,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     hostTools?.close();
     retireMaintenanceHolder('hostTerminal');
     stopPluginAuthorization?.(); stopPluginAuthorization = null;
+    asyncQuestions.clear();
     interactionBroker.dispose();
     await attempt(() => agentAuth?.close());
     await attempt(() => modelAccess?.close());
@@ -5603,6 +5924,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     hostSsh = null;
     await attempt(() => drainingOrca);
     await attempt(() => closingConnections);
+    await attempt(() => providerGroupCutover.beforeOwnerChange());
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
     await attempt(() => inputQueue.drainHistories());
@@ -5617,10 +5939,12 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => drainedPlugins);
     await attempt(() => drainedApps);
     pluginManager?.disposeNotificationIndex();
+    await attempt(() => retiringAvailabilityRevocation?.whenIdle());
     await attempt(() => usageRecording.drain());
     await attempt(() => botDirectory.drain());
     await attempt(() => sharedGlobalSkills.drain());
     await attempt(disposeBotSkillRuntimeCache);
+    await attempt(() => providerGroupCutover.retire());
     await attempt(() => closeStorage?.());
   } finally {
     platformTools = null;
@@ -5647,7 +5971,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     gitSnapshot = null;
     mcpRuntime = null;
     codexRuntime = null;
-    activeCodexBinaryPath = null;
+    activeCodexAvailable = false;
     claudeProxy = null;
     providerConfig = null;
     ownerCredentials = null;
@@ -5676,24 +6000,62 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     runtime.state = 'uninitialized';
     runtime.storage = 'unopened';
     runtime.owner = null;
+    hostGuestAdoption.reset();
   }
   if (errors.length) throw new AggregateError(errors, 'Owner runtime cleanup failed');
 }
 let startup: Promise<void> = Promise.resolve();
 let startupSettled = false;
 
+const hostGuestAdoption = assembleHostGuestAdoption({
+  getUserDataDir: resolveHostDataDir, isUnattended: () => Boolean(unattended), server: () => server,
+  waitForStartup: () => startup, isShuttingDown: () => shuttingDown, isAuthClosed: () => authClosed,
+  setAuthClosed: (closed) => { authClosed = closed; }, isBoundaryPending: isAppSessionBoundaryPending,
+  isAuthenticated: () => account.authenticated, getAccountUserId: () => accountUser?.id ?? null,
+  getActiveOwner: () => activeOwner, runtime, isSessionStorageOpen: () => sessionStorage !== null,
+  isHeldForDesktop: () => inputQueue.isHeldForDesktop(), getProfileAdmission: () => profileOccupancy.admission,
+  getOwnerGeneration: () => getActiveDataOwnerPushStamp().ownerGeneration,
+  getHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  captureAuth: () => ({ user: accountUser, token: currentSessionToken, deviceId: currentDeviceId, realm: account.realm }),
+  restoreAuth: (saved) => {
+    accountUser = saved.user as typeof accountUser; currentSessionToken = saved.token;
+    currentDeviceId = saved.deviceId; account = { authenticated: true, realm: saved.realm }; authClosed = false;
+  },
+  ensureRuntimeForAdoption: (ownerId) => ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true }),
+  startDeviceLink, attachRemoteDaemon: () => { void maybeAttachHostRemoteDaemon(); },
+  hasRemoteDaemon: () => Boolean(remoteDaemonBridge),
+  startRemoteWorkers: () => orca?.startRemoteWorkers() ?? Promise.resolve(),
+  scheduleAuthRefresh, startLinuxCloudGuestCommands: startCloudGuestCommands,
+  stopCloudGuestCommands: () => cloudGuestCommands.stop(), endAuthRefreshes,
+  retireRemoteDaemon: () => retireRemoteDaemon('account-switch'),
+  signOutSshAccess: () => deviceLink?.sshAccessSignedOut() ?? Promise.resolve(),
+  cleanupPendingConfirmations: () => {
+    fileConfirmation.cleanupAll('session_closed');
+    plugins?.authorization.bridge.cleanupAll('session_closed');
+  },
+  waitAuthRefreshFlight: () => authRefreshFlight ?? Promise.resolve(),
+  recoverSkills: () => {
+    hostLearn.recover();
+    recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+    recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
+  },
+  beginHandoff: beginHostOwnerHandoff, runBoundary: steps => runOwnerBoundary(ownerBoundary, steps),
+  disposeRuntime: disposeOwnerRuntime, prepareDefaultBot: () => { void botDirectory.prepareDefault(); }, log: hostLog,
+});
+
 const createHostAuthClient = (realm: 'cn' | 'global') => {
   const endpoints = readAuthEndpoints(realm);
   return new CindyAuthClient({
     baseUrl: endpoints.authApiBaseUrl,
     region: realm,
-    deviceId: getOrCreateHostDeviceId(resolveHostDataDir()),
+    deviceId: hostDeviceIdentity.resolveProfileDeviceId(),
     clientType: 'desktop',
     fetch: (input, init) => hostAuthFetch(input, init),
   });
 };
 
 const checkHostProfileHeldForAuth = async (): Promise<boolean> => {
+  if (hostDeviceIdentity.isAuthHeldByAdoptionLoss()) return true;
   if (isHostProfileHeldSync()) return true;
   if (coexistenceMonitor !== null) {
     return runtime.coexistence?.state === 'desktop-running';
@@ -5715,7 +6077,7 @@ const checkHostProfileHeldForAuth = async (): Promise<boolean> => {
 const accountSwitcher = createHostAccountSwitcher({
   userDataDir: resolveHostDataDir(),
   packageRegion: hostPackageRegion(),
-  getDeviceId: () => getOrCreateHostDeviceId(resolveHostDataDir()),
+  getDeviceId: hostDeviceIdentity.resolveProfileDeviceId,
   openStore: () => createCredentialStore({
     userDataDir: resolveHostDataDir(),
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
@@ -5725,13 +6087,14 @@ const accountSwitcher = createHostAccountSwitcher({
   isProfileHeld: checkHostProfileHeldForAuth,
   isLogoutInFlight: () => logoutInFlight || !!deletionFlight?.busy,
   isLoginCommitSealed: () => loginFlow.isCommitSealed(),
-  hasActiveRuntime: () => activeOwner !== null,
+  hasActiveRuntime: () => activeOwner !== null || runtime.state === 'awaiting-guest-adoption',
   hasRunningTurns: () => inputQueue.hasRunningTurns(),
-  getCurrentAccount: () => (
-    activeOwner && (account.realm === 'cn' || account.realm === 'global')
-      ? { ownerId: activeOwner, realm: account.realm }
-      : null
-  ),
+  getCurrentAccount: () => {
+    const owner = activeOwner ?? (runtime.state === 'awaiting-guest-adoption' ? runtime.owner : null);
+    return owner && (account.realm === 'cn' || account.realm === 'global')
+      ? { ownerId: owner, realm: account.realm }
+      : null;
+  },
   readProjectionBoundaryState: () => {
     configureUserDataDir(resolveHostDataDir());
     return readGhostSkillProjectionBoundaryState();
@@ -5786,6 +6149,7 @@ const accountSwitcher = createHostAccountSwitcher({
     offRemotePluginSetupChange?.();
     offRemotePluginSetupChange = null;
     plugins?.authorization.cancelPending();
+    asyncQuestions.clear();
     interactionBroker.dispose();
     await pluginGateway?.host.reset();
     await requestsDrained;
@@ -5801,11 +6165,11 @@ const accountSwitcher = createHostAccountSwitcher({
     if (invalidation) await invalidation.catch(() => undefined);
     authClosed = false;
     currentSessionToken = pair.accessToken;
-    currentDeviceId = getOrCreateHostDeviceId(resolveHostDataDir());
-    remoteIdentityReady = true;
+    currentDeviceId = hostDeviceIdentity.activateAccountDevice();
     const user = { ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) };
     adoptAuthenticatedAccount(user, hostProfile.dispatchProjection(), realm, 'session');
     await ensureRuntime(ownerId);
+    if (runtime.state !== 'ready') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
@@ -5819,6 +6183,7 @@ const accountSwitcher = createHostAccountSwitcher({
     authClosed = false;
     account = { authenticated: false, realm };
     await ensureRuntime(ownerId);
+    if (runtime.state !== 'ready') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
@@ -5826,6 +6191,17 @@ const accountSwitcher = createHostAccountSwitcher({
     scheduleAuthRefresh();
   },
   commitVolatileCloud: (ownerId) => commitVolatileAppSession('cloud', ownerId, true),
+  persistCloudSessionMode: () => persistHostSessionMode(
+    resolveHostDataDir(),
+    localAdmission,
+    'cloud',
+    () => {
+      if (shuttingDown || inputQueue.isHeldForDesktop()) {
+        throw new HostProfileInUseError('profile held by desktop');
+      }
+      assertHostIpcWritable();
+    },
+  ),
   enterErrorState: (reason) => {
     authClosed = true;
     cloudGuestCommands.stop();
@@ -5834,8 +6210,9 @@ const accountSwitcher = createHostAccountSwitcher({
     runtime.state = 'error';
     runtime.detail = reason;
     runtime.unavailable = reason;
+    runtime.unavailableMultipleAccounts = false;
   },
-  clearUnavailable: () => { runtime.unavailable = null; },
+  clearUnavailable: () => { runtime.unavailable = null; runtime.unavailableMultipleAccounts = false; },
   clearEvents: () => eventHub.clear(),
   publishAuthChanged: () => {
     eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
@@ -5942,6 +6319,7 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
     accountUser = null;
     currentSessionToken = null;
     runtime.unavailable = null;
+    runtime.unavailableMultipleAccounts = false;
     runtime.detail = target.mode === 'signed-out' ? 'no signed-in session' : undefined;
     localRuntimePending = target.mode === 'local' && startupSettled;
     eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
@@ -6006,6 +6384,21 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined }).catch((error: unknown) => { store = null; throw error; }));
   let core: Promise<WebAssembly.Module> | null = null;
   const fixedUdpPort = parseAgentNetUdpPort(process.env[AGENT_NET_UDP_PORT_ENV], agentNetLog);
+  const expectedOwnerScope = activeOwnerScopeKey();
+  const agentNetIdentity = hostDeviceIdentity.createAgentNetIdentityPorts({
+    realm,
+    base,
+    credentials,
+    getSubject: () => accountUser?.id ?? null,
+    isOwnerWritable: (subject) =>
+      !shuttingDown
+      && !authClosed
+      && !isAppSessionBoundaryPending()
+      && account.realm === realm
+      && accountUser?.id === subject
+      && activeOwner === subject
+      && activeOwnerScopeKey() === expectedOwnerScope,
+  });
   return {
     base: () => base,
     subject: () => accountUser?.id ?? null,
@@ -6013,8 +6406,10 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
     deviceName: readHostDeviceName,
     bindPort: () => fixedUdpPort,
     readSecret: async key => (await credentials()).read(key),
-    writeSecret: async (key, value) => { (await credentials()).write(key, value); },
+    writeSecret: async (key, value) => { assertHostIpcWritable(); (await credentials()).write(key, value, assertHostIpcWritable); },
+    ...agentNetIdentity,
     enroll: (url, body) => serverApi('/api/agent-net/enroll', { baseUrl: url, method: 'POST', body, timeoutMs: 10_000, cache: 'no-store',
+      beforeDispatch: assertHostIpcWritable, authAdmission: () => { assertHostIpcWritable(); return true; },
       logLabel: '/api/agent-net/enroll', redactErrorDetails: true, allowedRedactedErrorCodes: ['DEVICE_REENROLLMENT_REQUIRES_APPROVAL'] }),
     fetch: (input, init) => hostOutbound.outboundFetch(input, init),
     createWebSocket: async (url, options) => new WebSocket(url, { ...options, agent: await createHostWebSocketAgent(url) }),
@@ -6022,12 +6417,6 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
     coreModule: () => (core ??= readFile(layout.agentNetCore).then(bytes => WebAssembly.compile(bytes))
       .catch((error) => { core = null; throw error; })),
     deviceLinkDeviceIds: () => readDeviceLinkDeviceIds(realm),
-    directoryCacheFile: () => {
-      const subject = accountUser?.id;
-      if (!subject) return null;
-      const scope = createHash('sha256').update(JSON.stringify([base, subject])).digest('hex').slice(0, 32);
-      return path.join(resolveHostDataDir(), 'agent-net', scope, 'directory.json');
-    },
     log: agentNetLog,
   };
 }
@@ -6133,6 +6522,7 @@ function initHostUsageRuntime(ownerScope: string): void {
   let lastDefaultXaiToken: string | null | undefined;
   let defaultXaiInvalidationPending = false;
   const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
+    hasCredentials: () => !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin('xai')),
     readCredentials: async () => {
       if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
       try {
@@ -6204,6 +6594,8 @@ function initHostUsageRuntime(ownerScope: string): void {
       broadcastSubscriptionAccountUsage(providerId, value);
     };
     const reader = createXaiSubscriptionUsageReader({
+      hasCredentials: () =>
+        isCurrentOwner() && !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin(providerId)),
       readCredentials: async () => {
         if (!isCurrentOwner() || inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
           return null;
@@ -6249,6 +6641,7 @@ function initHostUsageRuntime(ownerScope: string): void {
     const entry = {
       reader,
       peekCached: () => {
+        if (!providerConfig?.grok.hasGrokOAuthLogin(providerId)) return null;
         const currentToken = peekXaiAccessToken(providerId);
         if (!isCurrentOwner() || currentToken !== cachedToken) return null;
         return cached;
@@ -6383,6 +6776,22 @@ function initHostUsageRuntime(ownerScope: string): void {
             lastDefaultXaiOwner = currentOwner;
             lastDefaultXaiToken = currentToken;
           }
+          if (options?.cacheOnly === true) {
+            if (
+              !providerConfig?.grok.hasGrokOAuthLogin('xai')
+              || defaultXaiInvalidationPending
+              || currentOwner !== lastDefaultXaiOwner
+              || currentToken !== lastDefaultXaiToken
+            ) {
+              if (currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
+                defaultXaiInvalidationPending = true;
+              }
+              return null;
+            }
+            return inputQueue.isHeldForDesktop()
+              ? readXaiSubscriptionUsageSnapshot()
+              : xaiSubscriptionReader.read({ cacheOnly: true });
+          }
           if (inputQueue.isHeldForDesktop()) {
             if (defaultXaiInvalidationPending || currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
               defaultXaiInvalidationPending = true;
@@ -6397,6 +6806,9 @@ function initHostUsageRuntime(ownerScope: string): void {
           return null;
         }
         const entry = getIndependentXaiReader(providerId);
+        if (options?.cacheOnly === true) {
+          return entry.peekCached();
+        }
         if (inputQueue.isHeldForDesktop()) {
           return options?.fresh === true ? null : entry.peekCached();
         }
@@ -6595,7 +7007,7 @@ function startDeviceLink(): void {
   });
   const providerSyncFacts = () => ({
     owner: activeOwnerScopeKey(), realm: chatRealm(), endpoint: chatEndpoint(), deviceId: currentDeviceId,
-    signedIn: remoteIdentityReady && account.authenticated && !authClosed && !isAppSessionBoundaryPending(),
+    signedIn: hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && !authClosed && !isAppSessionBoundaryPending(),
     appVersion: layout.version,
   });
   const providerSync = createHostProviderSync({
@@ -6675,7 +7087,7 @@ function startDeviceLink(): void {
     warn: message => hostLog.warn(message),
   });
   const companionEntry = createHostCompanionEntry({
-    selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
+    selfDeviceId: () => hostDeviceIdentity.isRemoteIdentityReady() ? currentDeviceId : null,
     projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
     deleteCompanion(...args) {
       const active = companionAssembly?.runtime();
@@ -6706,7 +7118,7 @@ function startDeviceLink(): void {
   companionAssembly = createHostCompanionAssembly({
     facts: () => ({
       owner: activeOwnerScopeKey(), realm: chatRealm(), endpoint: chatEndpoint(), device: currentDeviceId,
-      snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady, authenticated: account.authenticated, authClosed,
+      snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady: hostDeviceIdentity.isRemoteIdentityReady(), authenticated: account.authenticated, authClosed,
       graphReady: agentGraph !== null, runtimeReady: runtime.state === 'ready', boundaryPending: isAppSessionBoundaryPending(),
     }),
     input: {
@@ -6747,10 +7159,7 @@ function startDeviceLink(): void {
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
       migrateProjectSchedules: hostScheduler.migrateCompanionProjectSchedules,
-      onRetiredTasksChanged: (states) => {
-        for (const { id, status, source } of states) eventHub.publish({ type: 'session_changed', action: 'update',
-          sessionId: id, status, patch: { status, source } });
-      },
+      onRetiredTasksChanged: publishRemovedTasks(eventHub.publish),
       cleanupIm: hostCompanionImCleanup.cleanupForBot,
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence, expectedClearBoundaryMs) =>
@@ -6808,7 +7217,7 @@ function startDeviceLink(): void {
   });
   const refreshCompanionAndDirectory = (authChanged?: boolean) => {
     companionAssembly?.refresh(authChanged);
-    void botDirectory.prepareDefault();
+    if (!hostGuestAdoption.shouldDeferDefaultBot(activeOwner)) void botDirectory.prepareDefault();
   };
   refreshCompanionRuntime = authChanged => {
     refreshCompanionAndDirectory(authChanged);
@@ -6893,6 +7302,12 @@ function startDeviceLink(): void {
     },
   });
   const remoteAgentBuiltinHosting = createHostBuiltinRemoteHosting({
+    getOneShot: () => agentGraph?.autoReview.oneShot,
+    textAdmission: {
+      holdGeneration: inputQueue.profileHoldGeneration,
+      assertAccepting: () => maintenance.assertAccepting(),
+      assertWritable: assertHostIpcWritable,
+    },
     getMaker: () => agentGraph?.maker ?? null,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
@@ -6911,9 +7326,12 @@ function startDeviceLink(): void {
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
+    unattended: !!unattended,
     maintenance,
     remotePluginCalls: () => pluginGateway,
+    deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },
+    ...providerGroupCutover.linkPorts,
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
       invokeHostLearnFromDevice(ipcRoute, instanceId, getActiveDataOwnerPushStamp(), channel, args, assertAuthorized),
@@ -6947,7 +7365,7 @@ function startDeviceLink(): void {
         type: 'group_resource_changed', groupId, ownerStamp: captureDataOwnerBroadcastScope().ownerStamp,
       }),
       execution: {
-        deviceId: () => remoteIdentityReady && account.authenticated && !authClosed && agentGraph && runtime.state === 'ready'
+        deviceId: () => hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && !authClosed && agentGraph && runtime.state === 'ready'
           ? currentDeviceId : null,
         companionCanClaim: hostCompanionCanClaim,
         log: error => groupLog.warn('Host group executor unavailable', error),
@@ -7062,7 +7480,7 @@ function startDeviceLink(): void {
     getWsUrl: () => endpoint.replace(/^https:/, 'wss:') + '/api/device-link/ws',
     getToken: async () => currentSessionToken,
     refreshToken: async () => { await refreshAuthSession(); },
-    canRegister: () => remoteIdentityReady && account.authenticated && !authClosed,
+    canRegister: () => hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && !authClosed,
     getRemoteControlAccount: getRemoteControlAccountForSession,
     agentNet: hostAgentNetPorts(),
     deviceDirectory: () => readDeviceLinkDeviceIds(),
@@ -7136,6 +7554,8 @@ function startDeviceLink(): void {
     publish: event => eventHub.publish(event),
     availabilityPolicy: availabilityPolicy ?? undefined,
     disableShareAvailability,
+    disableAgentNetPool: hostAvailabilityRevocation?.disableAgentNetPool,
+    assertAvailabilityWritable: assertHostIpcWritable,
     remoteAgentPluginEngines: {
       getMaker: () => agentGraph?.maker ?? null,
       supportsHostToolsOnly: providerId => pluginEngines?.remoteUse.supportsPluginEngineHostToolsOnly(providerId) === true,
@@ -7161,21 +7581,17 @@ function startDeviceLink(): void {
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
   startupResume.start();
+  hostAvailabilityRevocation?.attachDeviceLink(deviceLink);
 }
 
-async function disableShareAvailability(shareId: string) {
-  const baseUrl = readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl;
-  if (!baseUrl) throw new Error('Device Link endpoint is unavailable');
-  await serverApi(`/api/device-link/provider-shares/availability/${encodeURIComponent(shareId)}/disable`, {
-    baseUrl,
-    method: 'POST',
-    body: {},
-    timeoutMs: 15_000,
-    cache: 'no-store',
-    allowedRedactedErrorCodes: ['NOT_FOUND'],
-    logLabel: '/api/device-link/provider-shares/availability',
-    redactErrorDetails: true,
-  });
+function disableShareAvailability(shareId: string, options?: HostLegacyShareAvailabilityDisableOptions): Promise<void> {
+  return createHostLegacyShareAvailabilityDisabler({
+    serverApi,
+    deviceLinkApiBaseUrl: () => readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl,
+    activeOwnerScopeKey,
+    isAppSessionBoundaryPending,
+    assertWritable: assertHostIpcWritable,
+  })(shareId, options);
 }
 
 server.on('error', (error) => {
@@ -7218,6 +7634,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       readAdoptedSessionState: () => readAdoptedSessionState({
         userDataDir: dataDir,
         keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+        log: (level, message, fields) => hostLog[level](message, fields),
       }),
       setAccountRealm: (realm) => { account = { authenticated: false, realm }; },
       resolveAccountUser: (expectedOwner) => resolveAccountUser(expectedOwner),
@@ -7247,8 +7664,8 @@ server.listen(PORT, '127.0.0.1', async () => {
     if (resolved.mode === 'session' && !adoptAccountRead(resolved.user, resolved.realm)) {
       throw new Error('Unable to adopt the signed-in Host account');
     }
-    await ensureRuntime(owner);
-    if (resolved.mode === 'local') return;
+    await ensureRuntime(owner, { startup: true });
+    if (resolved.mode === 'local' || runtime.state !== 'ready') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
@@ -7257,6 +7674,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     const state = await readAdoptedSessionState({
       userDataDir: dataDir,
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+      log: (level, message, fields) => hostLog[level](message, fields),
     });
     account = { authenticated: false, realm: state.realm };
     if (state.authenticated) await refreshAuthSession();
@@ -7267,7 +7685,9 @@ server.listen(PORT, '127.0.0.1', async () => {
     finally { commitVolatileAppSession('signed-out', null, true); }
     runtime.state = blocked ? 'blocked' : 'error';
     runtime.detail = error instanceof Error ? error.message : String(error);
-    runtime.unavailable = classifyHostStartFailure(error);
+    const classified = classifyHostStartFailureDetail(error);
+    runtime.unavailable = classified?.reason ?? null;
+    runtime.unavailableMultipleAccounts = classified?.hasMultipleAccounts === true;
     console.error('cindy-host initialization failed:', runtime.detail);
     if (unattended && !shuttingDown && runtime.unavailable === 'HOST_SIGN_IN_SERVICE_UNREACHABLE') {
       process.exitCode = 1;
@@ -7285,13 +7705,25 @@ const stopMemoryLog = startMemoryLog({
   intervalMs: 10 * 60_000,
 });
 let shuttingDown = false;
+const hostCompanyTokenReporting = wireHostCompanyTokenReporting({
+  profileDir, fetch: hostAuthFetch, projectAuthState, getAccessToken: () => currentSessionToken,
+  getRealm: () => account.realm, isAuthClosed: () => authClosed, isShuttingDown: () => shuttingDown,
+  isProfileHeld: () => isHostProfileWriteBlocked({
+    holdReason: inputQueue.profileHoldReason(),
+    coexistenceState: runtime.coexistence?.state,
+    monitorActive: coexistenceMonitor !== null,
+  }), refreshAuth: refreshAuthSession,
+  eventHub, profileHolds, profileWritableListeners, subscribePreference: analyticsPreferenceChanges.subscribe,
+});
 let linuxInstallWatch: ReturnType<typeof startLinuxInstallWatch> | undefined;
-const runStop = (owner: HostStopOwner) => {
-  if (shuttingDown) return;
+const runDrain = (owner: HostStopOwner): Promise<void> => {
+  if (shuttingDown) return Promise.resolve();
   const upgradeBridge = remoteEdgeHandoffAllowed(owner, { authClosed, authenticated: account.authenticated,
-    identityReady: remoteIdentityReady, boundaryPending: isAppSessionBoundaryPending(),
+    identityReady: hostDeviceIdentity.isRemoteIdentityReady(), boundaryPending: isAppSessionBoundaryPending(),
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
+  hostGuestAdoption.dispose();
+  hostCompanyTokenReporting.dispose();
   cloudGuestCommands.stop();
   linuxInstallWatch?.dispose();
   maintenanceLifecycle.onBoundary();
@@ -7301,11 +7733,8 @@ const runStop = (owner: HostStopOwner) => {
   hostAssemblyContext.accountRestoredNotice.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
-  const shutdown = async () => {
-    await plugins?.flushPluginCalls().catch(() => undefined);
-    return shutdownAfterUsage();
-  };
   const shutdownAfterUsage = () => finishHostShutdown(ownerBoundary, server, {
+    requestGraceMs: owner.source === 'windows-shutdown' ? WINDOWS_SHUTDOWN_REQUEST_GRACE_MS : undefined,
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
       if (upgradeBridge && remoteDaemonBridge === upgradeBridge && cutoverSignal?.aborted !== true &&
@@ -7320,7 +7749,11 @@ const runStop = (owner: HostStopOwner) => {
     dispose: async () => {
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
-      await disposeOwnerRuntime();
+      const errors: unknown[] = [];
+      for (const close of [disposeOwnerRuntime, providerGroupCutover.close]) {
+        try { await close(); } catch (error) { errors.push(error); }
+      }
+      if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Host runtime cleanup failed');
     },
     stopProxy: () => profileOccupancy.drainClients(stopHostSystemProxySettings),
     closeResources() {
@@ -7340,15 +7773,21 @@ const runStop = (owner: HostStopOwner) => {
     },
     releaseService: cutoverSignal ? () => {} : releaseService,
   });
-  void finishHostStop(owner, {
-    shutdown,
-    finishClean: () => profileOccupancy.finishCleanShutdown(removeEndpoint),
-    closeAfter: () => profileOccupancy.closeAfterShutdown(releaseService),
-    ownershipLost: () => cutoverSignal?.aborted === true,
-  }, { error: message => console.error(message), fail: () => { process.exitCode = 1; } })
-    .finally(() => { void linuxInstallWatch?.cleanupAutostartIfUninstalled(); });
+  return (async () => {
+    await plugins?.flushPluginCalls().catch(() => undefined);
+    return shutdownAfterUsage();
+  })();
 };
-const hostStop = assembleHostStop(runStop, process, cutoverSignal);
+const hostStop = wireHostWindowsShutdown({
+  target: process,
+  ownership: cutoverSignal,
+  directoryPinBinary: layout.directoryPinBinary,
+  profileOccupancy,
+  removeEndpoint: () => { removeEndpoint?.(); },
+  releaseService,
+  runDrain,
+  onAfterClose: () => { void linuxInstallWatch?.cleanupAutostartIfUninstalled(); },
+});
 const stop = hostStop.stop;
 if (!shuttingDown) {
   linuxInstallWatch = startLinuxInstallWatch({

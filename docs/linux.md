@@ -298,6 +298,30 @@ fixed forward release, or restore a matching data backup with maintainer help.
 Do not automatically launch `previous` after a successfully activated app has
 already opened its database.
 
+### Cloud desktops
+
+Nobody can reach a Cindy cloud desktop to open Cindy again, so on those machines
+the app installs a user service, `cindy-keepalive.service`, at every start
+(`cloudKeepalive.ts`, `resources/linux/cloud-keepalive.sh`). It runs from a copy
+at `PREFIX/keepalive`, outside the releases. Ordinary Linux computers and system
+packages never get it.
+
+- Once a minute it checks for Cindy's main process and starts it again in the
+  desktop session when it is gone, including after someone chose to quit. It
+  waits while an update is being installed, and waits longer after each further
+  failure, up to 30 minutes.
+- After three failed starts it returns to `previous`, but only when the current
+  release never stayed up for 10 minutes on that machine and no database file
+  changed since the release was activated, wherever Cindy keeps its data (also
+  after a background Host took it over). This keeps the rule above. A release
+  that opened its database is only started again; it needs a fixed release.
+- The release it left is recorded in `PREFIX/.keepalive/failed` and deleted. The
+  updater does not read that record: while the release is still published it is
+  installed again when idle, and then left after one failed start.
+- `journalctl --user -u cindy-keepalive` shows what it did.
+  `systemctl --user disable --now cindy-keepalive.service` turns it off, and
+  later releases keep it off.
+
 To uninstall, quit Cindy and run
 `bash PREFIX/current/resources/linux/install-user.sh --uninstall PREFIX`. It
 accepts only a managed prefix inside your home directory, takes the install
@@ -328,6 +352,9 @@ their disk usage and retain a suitable backup before cleaning them.
   activation, retry, stable desktop registration, and exact package ownership.
   They run on Linux with libarchive/binutils/desktop-file-utils/xdg-utils; all
   other platform-selection and UI tests also run on Windows.
+- `cloudKeepalive.test.ts` runs `cloud-keepalive.sh` on Linux with stand-ins for
+  Cindy, the desktop session and systemd. Check changes to it with ShellCheck,
+  and on a real systemd user session with an official package.
 - The bootstrap's standalone native smoke uses the real two helper scripts
   and small synthetic DEBs, with fake HTTP, distro identity and desktop MIME
   writes. It covers region routing, two upgrades, repeated installation, legacy

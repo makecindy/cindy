@@ -163,6 +163,7 @@ import {
   type HoldToTalkHybridDriver,
 } from '@/session/useComposerHoldToTalk';
 import { useComposerImageExpansion } from '@/session/useComposerImageExpansion';
+import { KeyboardSpacer } from '@/session/chatKeyboardFollow';
 import { DockKeyboardBottomSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { composerGeometry } from '@/session/composerGeometry';
@@ -530,6 +531,7 @@ import { getCachedProviderShareCatalogs } from '@/device-link/providerShareCatal
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  isHostModelGroupFallbackBlocked,
   bindHostModelGroupSession,
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
@@ -606,6 +608,7 @@ import { MobileModelIconMark } from '@/session/MobileProviderMark';
 import { draftModelMemoryFor } from '@/session/draftModelMemory';
 import { mergedModelMemory, rememberModelChoice, routeContainsModel, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
+import { codexEffortDescription } from '@/session/modelQuickConfig';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
 import { restoredRemoteAgentUnusable as restoredRemoteAgentUnusableCheck } from '@/session/remoteAgentCatalogs';
@@ -3535,6 +3538,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         efforts,
         effort: resolvedEffort,
         labelOf,
+        descriptionOf: (level) => codexEffortDescription(t, remoteAgentPick.agentKind, efforts, level, { topTiersOnly: true }),
         onEffortChange: (next) => updateRemotePick({ effort: next }),
         speed: canFast
           ? {
@@ -3564,6 +3568,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       efforts,
       effort: resolvedEffort,
       labelOf,
+      descriptionOf: (level) => codexEffortDescription(t, draft.agentKind, efforts, level, { topTiersOnly: true }),
       onEffortChange: changeSelectedEffort,
       speed: canFast
         ? {
@@ -5658,10 +5663,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               if (!isCurrentOwner() || !ensureDeviceAlive()) return 'cancelled';
               if (!modelGroupResult) return null;
               const routedDraft = applyHostModelGroupRoute(baseDraft, modelGroupResult);
-              const belowReserveBlocked = modelGroupResult.outcome === 'unavailable'
-                && modelGroupResult.skipped?.some((entry) =>
-                  entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined));
-              if (belowReserveBlocked || (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim())) {
+              if (isHostModelGroupFallbackBlocked(modelGroupResult, baseDraft, deviceProvidersRef.current.providers) || (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim())) {
                 throw new Error(
                   hostModelGroupUnavailableText(
                     modelGroupResult,
@@ -6321,10 +6323,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         return;
       }
       const goalModeRouted = goalModelGroupResult?.outcome === 'routed';
-      const goalBelowReserveBlocked = goalModelGroupResult?.outcome === 'unavailable'
-        && goalModelGroupResult.skipped?.some((entry) =>
-          entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined));
-      if (goalBelowReserveBlocked) {
+      const goalBaseDraft = applyPluginEnginePick(applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      if (goalModelGroupResult && isHostModelGroupFallbackBlocked(goalModelGroupResult, goalBaseDraft, deviceProvidersRef.current.providers)) {
         setGoalError(
           hostModelGroupUnavailableText(
             goalModelGroupResult,
@@ -6429,9 +6429,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
 
       sessionId = createNewSessionId();
-      let effectiveDraft = applyPluginEnginePick(
-        applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
-      effectiveDraft = applyHostModelGroupRoute(effectiveDraft, goalModelGroupResult);
+      let effectiveDraft = applyHostModelGroupRoute(goalBaseDraft, goalModelGroupResult);
       if (
         worktreeIntent.applicable
         && worktreeIntent.enabled
@@ -6995,7 +6993,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       <ComposerKeyboardAvoidingView
         keyboard={keyboardState}
         bottomInset={safeAreaInsets.bottom}
-        enabled={!composerDock.enabled}
+        enabled={!composerDock.enabled && Platform.OS !== 'android'}
         behavior={keyboardAvoidingBehaviorForPlatform(
           Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web',
         )}
@@ -7563,7 +7561,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             </View>
           {composerDock.enabled ? (
             <DockKeyboardBottomSpacer active={pluginScreenFocused} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap} />
-          ) : null}
+          ) : <KeyboardSpacer active={pluginScreenFocused} bottomInset={safeAreaInsets.bottom} />}
           {!nativeSelectionSheet && workspacePickerOpen && workspacePickerFrame ? (
             <View style={[styles.workspacePickerPanel, workspacePickerFrame]} testID="newSession.workspacePickerPanel">
               <ScrollView

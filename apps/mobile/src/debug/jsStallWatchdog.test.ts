@@ -18,7 +18,7 @@ vi.mock('react-native', () => ({
 }));
 
 const { createSevereJsStallMonitor, startSevereJsStallMonitor, SEVERE_JS_STALL_COOLDOWN_MS } = await import('./jsStallWatchdog');
-const { timedStallWork } = await import('./stallWork');
+const { startStallWork, timedStallWork } = await import('./stallWork');
 const foreground = await import('@/platform/appForegroundState');
 
 function setup(active = true) {
@@ -215,7 +215,9 @@ it('samples through one unregistered observer across foreground visits and resta
       stallThreeTimes();
       expect(reportHealth).toHaveBeenCalledTimes(visit);
       expect(reportHealth).toHaveBeenLastCalledWith({ code: 'JS_STALL_BURST', durationMs: 2300, stallCount: 3,
-        foregroundElapsedMs: 7600, longTaskMs: 2000, frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 });
+        foregroundElapsedMs: 7600, longTaskMs: 2000,
+        home_restore: 0, home_build: 0, store_notify: 0, code_lex: 0, history_fit: 0, history_json: 0, history_fs: 0,
+        frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 });
       frame();
       change('background');
       now += 120_000;
@@ -255,4 +257,35 @@ it('detects repeated foreground stalls below five seconds, isolating suspends an
   tick(2000);
   expect(report).toHaveBeenCalledExactlyOnceWith(5000);
   expect(reportHealth).toHaveBeenCalledTimes(1);
+});
+
+it('pairs each reported delay with its own phase totals and only reads severe tasks after cooldown checks', () => {
+  let now = 0;
+  const work = startStallWork(() => now);
+  const report = vi.fn();
+  const reportHealth = vi.fn();
+  const readLongTaskMs = vi.fn((from: number, to: number) => to - from - 10);
+  const monitor = createSevereJsStallMonitor({
+    now: () => now, isActive: () => true, report, reportHealth, readLongTaskMs, takeWork: work.take,
+  });
+  const tick = (ms: number, key: 'home_restore' | 'history_fs') => {
+    timedStallWork(key, () => { now += ms; })();
+    monitor.tick();
+  };
+  try {
+    tick(2200, 'home_restore');
+    tick(4200, 'history_fs');
+    tick(2300, 'home_restore');
+    expect(reportHealth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      durationMs: 3200, longTaskMs: 3190, history_fs: 4200, home_restore: 0,
+    }));
+    tick(8700, 'home_restore');
+    tick(9900, 'history_fs');
+    expect(report).toHaveBeenCalledExactlyOnceWith(7700, expect.objectContaining({
+      longTaskMs: 7690, home_restore: 8700, history_fs: 0,
+    }));
+    expect(readLongTaskMs).toHaveBeenCalledTimes(4);
+  } finally {
+    work.stop();
+  }
 });

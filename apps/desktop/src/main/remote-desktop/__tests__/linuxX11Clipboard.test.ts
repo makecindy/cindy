@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   html: '',
   rtf: '',
   write: vi.fn(),
+  writeText: vi.fn(),
   readImage: vi.fn(),
 }));
 vi.mock('electron', () => ({
@@ -21,6 +22,7 @@ vi.mock('electron', () => ({
     readRTF: () => h.rtf,
     readImage: h.readImage,
     write: h.write,
+    writeText: h.writeText,
   },
   nativeImage: { createFromBuffer: (bytes: Buffer) => bytes },
   powerMonitor: { getSystemIdleState: () => h.idleState },
@@ -62,6 +64,7 @@ beforeEach(() => {
   h.html = '';
   h.rtf = '';
   h.write.mockReset();
+  h.writeText.mockReset();
   h.readImage.mockReset().mockReturnValue({ isEmpty: () => true });
 });
 afterEach(() => {
@@ -207,4 +210,30 @@ it('writes alternatives together and rejects revocation at completion', async ()
     writeX11Clipboard({ text: 'hello', html: '<b>hello</b>' }, () => current),
   ).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
   expect(h.write).toHaveBeenCalledExactlyOnceWith({ text: 'hello', html: '<b>hello</b>' });
+  expect(h.writeText).not.toHaveBeenCalled();
+});
+
+it('writes PRIMARY selection alongside CLIPBOARD only when includeSelection is set', async () => {
+  await writeX11Clipboard({ text: '要粘贴的文字', html: '<b>要粘贴的文字</b>' }, () => true, {
+    includeSelection: true,
+  });
+  expect(h.write).toHaveBeenCalledExactlyOnceWith({
+    text: '要粘贴的文字',
+    html: '<b>要粘贴的文字</b>',
+  });
+  expect(h.writeText).toHaveBeenCalledExactlyOnceWith('要粘贴的文字', 'selection');
+
+  h.write.mockClear();
+  h.writeText.mockClear();
+  await writeX11Clipboard({ url: 'https://example.invalid/' }, () => true, {
+    includeSelection: true,
+  });
+  expect(h.writeText).toHaveBeenCalledExactlyOnceWith('https://example.invalid/', 'selection');
+
+  h.write.mockClear();
+  h.writeText.mockClear();
+  await writeX11Clipboard({ png: Buffer.from('png').toString('base64') }, () => true, {
+    includeSelection: true,
+  });
+  expect(h.writeText).not.toHaveBeenCalled();
 });

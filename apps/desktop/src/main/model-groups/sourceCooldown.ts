@@ -199,32 +199,40 @@ export function clearRouteScopeFailures(
   }
 }
 
+export function routeSourceCooldownDetails(
+  scope: string,
+  candidate: Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>,
+  now: number,
+): { untilMs: number; kind: ModelGroupFailureCooldownKind; scope: 'device' | 'provider' | 'account' | 'model' } | null {
+  const deviceId = candidate.agentDeviceId?.trim() || null;
+  const providerId = candidate.providerId?.trim() || null;
+  const accountId = candidate.accountId?.trim() || null;
+  const keys: { key: string; scope: 'device' | 'provider' | 'account' | 'model' }[] = [];
+  if (deviceId) keys.push({ key: deviceKey(scope, deviceId), scope: 'device' });
+  if (providerId) {
+    const owner = ownerProviderOf(deviceId, providerId);
+    for (const id of owner === providerId ? [providerId] : [providerId, owner]) {
+      keys.push({ key: providerKey(scope, deviceId, id), scope: 'provider' });
+      if (accountId) keys.push({ key: accountKey(scope, deviceId, id, accountId), scope: 'account' });
+    }
+    keys.push({ key: modelKey(scope, deviceId, providerId, candidate.agentKind, candidate.model, accountId), scope: 'model' });
+    if (accountId) keys.push({ key: modelKey(scope, deviceId, providerId, candidate.agentKind, candidate.model, null), scope: 'model' });
+  }
+  let best: { untilMs: number; kind: ModelGroupFailureCooldownKind; scope: 'device' | 'provider' | 'account' | 'model' } | null = null;
+  for (const item of keys) {
+    const untilMs = readCooldown(item.key, now);
+    const entry = entries.get(item.key);
+    if (untilMs !== null && entry && (best === null || untilMs > best.untilMs)) best = { untilMs, kind: entry.kind, scope: item.scope };
+  }
+  return best;
+}
+
 export function routeSourceCooldownUntil(
   scope: string,
   candidate: Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>,
   now: number,
 ): number | null {
-  const deviceId = candidate.agentDeviceId?.trim() || null;
-  const providerId = candidate.providerId?.trim() || null;
-  const accountId = candidate.accountId?.trim() || null;
-  let untilMs = 0;
-  if (deviceId) {
-    untilMs = Math.max(untilMs, readCooldown(deviceKey(scope, deviceId), now) ?? 0);
-  }
-  if (providerId) {
-    const owner = ownerProviderOf(deviceId, providerId);
-    for (const id of owner === providerId ? [providerId] : [providerId, owner]) {
-      untilMs = Math.max(untilMs, readCooldown(providerKey(scope, deviceId, id), now) ?? 0);
-      if (accountId) {
-        untilMs = Math.max(untilMs, readCooldown(accountKey(scope, deviceId, id, accountId), now) ?? 0);
-      }
-    }
-    untilMs = Math.max(untilMs, readCooldown(modelKey(scope, deviceId, providerId, candidate.agentKind, candidate.model, accountId), now) ?? 0);
-    if (accountId) {
-      untilMs = Math.max(untilMs, readCooldown(modelKey(scope, deviceId, providerId, candidate.agentKind, candidate.model, null), now) ?? 0);
-    }
-  }
-  return untilMs > now ? untilMs : null;
+  return routeSourceCooldownDetails(scope, candidate, now)?.untilMs ?? null;
 }
 
 export function resetRouteSourceCooldownsForTests(): void {

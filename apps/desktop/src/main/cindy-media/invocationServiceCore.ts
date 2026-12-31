@@ -1,5 +1,6 @@
 import { GatewayConnectionError, type resolveGatewayConnectionWith } from '../model-access/gatewayConnectionCore.js';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isByokProviderId, isProviderVideoApi, type AgentKind, type MediaCapability } from '@cindy/model-providers';
@@ -63,7 +64,10 @@ import { happyWanTokenPlanRoute, validateCustomVideoBody, videoRelayResultHosts 
 import type * as videoTaskContent from './videoTaskContent.js';
 import { sniffMediaMime, additionalMp3BytesNeeded } from './sniffMediaMime.js';
 import { isSvg, SVG_MIME } from './svgDocument.js';
+import { mimeOf } from '../device-link/mediaMime.js';
+import type { LocalMediaPathAuthInput } from './localPathAccessCore.js';
 import { generateSharedImage } from './sharedImageClient.js';
+import { SharedImageFailure } from './sharedImageFailure.js';
 import { invokeSharedImageSource, resolveSharedImageSource } from './sharedImageCatalog.js';
 import {
   countMediaInvocations,
@@ -105,6 +109,17 @@ export interface MediaInvocationRuntime {
   blobStore: Pick<ReturnType<typeof createBlobStore>, 'parseBlobUrl' | 'readFile' | 'resolveSafe' | 'supportedMime'>;
   imageCache: { resolveSafe: ResolveImageCacheRef };
   videoCache: { resolveSafe: ResolveImageCacheRef } | null;
+  localPathAccess: {
+    authorize(input: LocalMediaPathAuthInput, db: DbClient): Promise<boolean>;
+    resolveImageCache: ResolveImageCacheRef;
+    parseSessionImageUrl(url: string): { sessionId: string; filename: string } | null;
+    isReservedImageUrl(url: string): boolean;
+    verifyContainedFile(
+      absPath: string,
+      kind: 'blob' | 'image-cache' | 'video-cache',
+      url: string,
+    ): Promise<boolean>;
+  };
   ingestMedia: ReturnType<typeof createMediaIngest>['ingestMedia'];
   renderSvgPreview(absPath: string): Promise<Buffer | null>;
   downloadMediaResult(input: Parameters<typeof downloadMediaResultWith>[1]): ReturnType<typeof downloadMediaResultWith>;
@@ -1841,12 +1856,13 @@ async function submitProviderInvocation(
     if (dispatchDeferred) {
       return rollbackUnsubmittedInvocation(invocation, scope, db, dispatchDeferred);
     }
+    const sharedFailure = error instanceof SharedImageFailure ? error : undefined;
     await transitionMediaInvocation(
       {
         id: invocation.id,
         owner: invocation.owner,
         from: 'submitting',
-        to: dispatchBlocked ? 'failed' : 'unknown',
+        to: dispatchBlocked || sharedFailure?.notSent ? 'failed' : 'unknown',
       },
       db,
       ledgerFence(scope, invocation.owner),
@@ -1856,11 +1872,20 @@ async function submitProviderInvocation(
       providerId,
       modelId: providerModel.id,
       error: mediaErrorForLog(error),
+      ...(sharedFailure ? { reason: sharedFailure.reason, notSent: sharedFailure.notSent } : {}),
     });
+    if (sharedFailure?.notSent) {
+      return failure('SHARED_IMAGE_NOT_SENT', `${sharedFailure.description}，本次生成未发出`, false, {
+        outcomeKnown: true,
+        allowedActions: ['choose_another_model', 'use_another_tool'],
+      });
+    }
     return submissionOutcomeUnknown(
-      error instanceof Error
-        ? `第三方媒体请求未能确认结果：${mediaErrorForLog(error)}`
-        : '第三方媒体请求未能确认结果；不要自动重提',
+      sharedFailure && sharedFailure.reason !== 'unknown'
+        ? `第三方媒体请求未能确认结果：${sharedFailure.description}；不要自动重提`
+        : error instanceof Error
+          ? `第三方媒体请求未能确认结果：${mediaErrorForLog(error)}`
+          : '第三方媒体请求未能确认结果；不要自动重提',
     );
   }
   if ('url' in result) {
@@ -3178,24 +3203,69 @@ function strictInputIssue(guide: PreparedMediaInvocationGuide, body: Record<stri
   });
 }
 
+export interface ResolveLocalMediaPathOptions {
+  restrictedToSessionId?: string;
+}
+
 export async function callCindyMedia(
   request: CindyMediaToolRequest,
   context?: MediaDownloadContext,
   sessionId?: string,
   observeResponse?: (response: unknown) => void,
   settlementObserver?: VideoSettlementObserver,
+  resolveOptions?: ResolveLocalMediaPathOptions,
 ): Promise<Record<string, unknown>> {
   try {
     if (request.action === 'resolve_local_path') {
+      const scope = currentAuthScope(context);
+      const db = captureMediaDb(scope);
+      const restrictedToSessionId = resolveOptions?.restrictedToSessionId;
       let resolved: { absPath: string; mimeType: string };
+      let authInput: LocalMediaPathAuthInput;
+      let fileKind: 'blob' | 'image-cache' | 'video-cache';
       try {
         if (request.url.startsWith('cindy-media://')) {
-          if (!runtime().blobStore.parseBlobUrl(request.url)) throw new Error('invalid cindy-media url');
+          const parsedBlob = runtime().blobStore.parseBlobUrl(request.url);
+          if (!parsedBlob) throw new Error('invalid cindy-media url');
           resolved = runtime().blobStore.resolveSafe(request.url);
+          authInput = {
+            kind: 'blob',
+            url: request.url,
+            hash: parsedBlob.hash,
+            ext: parsedBlob.ext,
+            mimeType: resolved.mimeType,
+            ...(restrictedToSessionId ? { restrictedToSessionId } : {}),
+          };
+          fileKind = 'blob';
         } else if (request.url.startsWith('xdt-image://')) {
-          resolved = runtime().imageCache.resolveSafe(request.url);
+          resolved = runtime().localPathAccess.resolveImageCache(request.url);
+          if (runtime().localPathAccess.isReservedImageUrl(request.url)) {
+            authInput = {
+              kind: 'reserved-image',
+              url: request.url,
+              ...(sessionId ? { currentSessionId: sessionId } : {}),
+              ...(restrictedToSessionId ? { restrictedToSessionId } : {}),
+            };
+          } else {
+            const parsedSession = runtime().localPathAccess.parseSessionImageUrl(request.url);
+            if (!parsedSession) throw new Error('invalid xdt-image url');
+            authInput = {
+              kind: 'session-image',
+              url: request.url,
+              urlSessionId: parsedSession.sessionId,
+              ...(restrictedToSessionId ? { restrictedToSessionId } : {}),
+            };
+          }
+          fileKind = 'image-cache';
         } else if (request.url.startsWith('xdt-video://')) {
           resolved = videoRuntime().videoCache.resolveSafe(request.url);
+          authInput = {
+            kind: 'video',
+            url: request.url,
+            ...(sessionId ? { currentSessionId: sessionId } : {}),
+            ...(restrictedToSessionId ? { restrictedToSessionId } : {}),
+          };
+          fileKind = 'video-cache';
         } else {
           return failure(
             'INVALID_INPUT',
@@ -3208,17 +3278,30 @@ export async function callCindyMedia(
           '受管媒体地址不合法或无法解析',
         );
       }
-      try {
-        const stat = await fs.stat(resolved.absPath);
-        if (!stat.isFile()) throw new Error('not a file');
-      } catch {
+      const allowed = await runtime().localPathAccess.authorize(authInput, db);
+      assertAuthScope(scope);
+      if (!allowed) {
         return failure('MEDIA_FILE_NOT_FOUND', '该受管媒体文件在本机已不存在');
+      }
+      const contained = await runtime().localPathAccess.verifyContainedFile(
+        resolved.absPath,
+        fileKind,
+        request.url,
+      );
+      assertAuthScope(scope);
+      if (!contained) {
+        return failure('MEDIA_FILE_NOT_FOUND', '该受管媒体文件在本机已不存在');
+      }
+      let mimeType = resolved.mimeType;
+      if (fileKind === 'image-cache' && mimeType === 'application/octet-stream') {
+        const ext = path.extname(resolved.absPath).slice(1).toLowerCase();
+        if (ext) mimeType = mimeOf(ext);
       }
       return {
         ok: true,
         url: request.url,
         local_path: resolved.absPath,
-        mime_type: resolved.mimeType,
+        mime_type: mimeType,
       };
     }
     if (request.action === 'import_image') return failure('PERMISSION_DENIED', '图片导入必须通过当前任务的 Host 授权入口。');
