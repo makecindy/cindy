@@ -5,6 +5,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { motionDuration, navigationChrome } from '@/theme/tokens';
+import type { KeyboardHeight } from './chatKeyboardFollow';
 import { readableContentWidth } from './responsiveViewportLayout';
 
 const SETTLE_DISTANCE = 1;
@@ -373,20 +374,28 @@ function readableInset(width: number) {
   return (width - readableContentWidth(width)) / 2;
 }
 
-export function PaneHistoryClip({ motion, right, width, height, contentTop, contentHeight, style, children, ...props }: ViewProps & {
+export function PaneHistoryClip({ motion, right, width, height, contentTop, contentHeight, keyboardHeight, style, children, ...props }: ViewProps & {
   motion: SessionPaneMotion; right: number; width: number; height: number; contentTop: number; contentHeight: number;
+  keyboardHeight?: KeyboardHeight;
 }) {
   const { edge } = motion;
-  const clip = useAnimatedStyle(() => ({ transform: [{ translateX: edge.value }] }));
+  const clip = useAnimatedStyle(() => ({
+    transform: keyboardHeight ? [{ translateX: edge.value }, { translateY: -keyboardHeight.value }] : [{ translateX: edge.value }],
+  }));
   return <Animated.View collapsable={false} {...props} style={[style, { left: 0, width: right, height }, clip]}>
-    <PaneHistoryContent motion={motion} right={right} width={width} top={contentTop} height={contentHeight}>{children}</PaneHistoryContent>
+    <PaneHistoryContent motion={motion} right={right} width={width} top={contentTop} height={contentHeight}
+      keyboardHeight={keyboardHeight}>{children}</PaneHistoryContent>
   </Animated.View>;
 }
 
-export function PaneHistoryContent({ motion: { edge }, right, width, top = 0, height, children }: HistoryPane & {
-  top?: number; height: number; children: ReactNode;
+export function PaneHistoryContent({ motion: { edge }, right, width, top = 0, height, keyboardHeight, children }: HistoryPane & {
+  top?: number; height: number; keyboardHeight?: KeyboardHeight; children: ReactNode;
 }) {
-  const content = useAnimatedStyle(() => ({ transform: [{ translateX: readableInset(right - edge.value) }] }));
+  const content = useAnimatedStyle(() => ({
+    transform: keyboardHeight
+      ? [{ translateX: readableInset(right - edge.value) }, { translateY: keyboardHeight.value }]
+      : [{ translateX: readableInset(right - edge.value) }],
+  }));
   return <Animated.View collapsable={false}
     style={[styles.absolute, { left: -readableInset(width), top, width, height }, content]}>{children}</Animated.View>;
 }

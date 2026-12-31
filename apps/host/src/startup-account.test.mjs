@@ -110,7 +110,7 @@ function setup(overrides = {}) {
     isHostRuntimeLivenessOpen,
     getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
     inputQueue: { isHeldForDesktop: () => false, profileHoldGeneration: () => 0 },
-    adoptHostLocalProfileForCloudOwner: async () => ({ status: 'no-local-db' }),
+    hostGuestAdoption: { prepareCloudOwner: async () => ({ kind: 'proceed' }) },
     realpathSync: { native: (value) => value },
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
     profileOccupancy: { admission: null },
@@ -818,6 +818,82 @@ test('source serve keeps health responsive and refreshes an empty native profile
     if (runtime.detail?.startsWith('Sign-in expired')) break;
     await new Promise(resolve => setTimeout(resolve, 20));
   }
+});
+
+test('without proxy variables, no step of a takeover starts the proxy helper; a normal start does, after its checks', {
+  skip: !['darwin', 'win32'].includes(process.platform) && 'the proxy helper runs on macOS and Windows only',
+  timeout: 240_000,
+}, async t => {
+  t = lifoCleanup(t);
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-proxy-helper-order-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { host, electron } = createSourceElectronTree(root);
+  mkdirSync(path.join(electron, 'dist'));
+  writeFileSync(path.join(electron, 'dist', 'Electron.exe'), '');
+  writeFileSync(path.join(electron, 'path.txt'), 'Electron.exe');
+  const settings = path.join(root, 'system-proxy-settings');
+  writeFileSync(settings, '<dictionary> {\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : http://127.0.0.1:9/proxy.pac\n}\n');
+  writeFileSync(path.join(host, 'launches.mjs'), `
+    import cp from 'node:child_process';
+    import net from 'node:net';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { appendFileSync } from 'node:fs';
+    const connect = net.Socket.prototype.connect;
+    net.Socket.prototype.connect = function (...args) {
+      const target = Array.isArray(args[0]) ? args[0][0] : args[0];
+      if (target?.path || ['localhost', '127.0.0.1', '::1'].includes(target?.host ?? 'localhost')) return connect.apply(this, args);
+      process.nextTick(() => this.destroy(new Error('no outside connections in this test')));
+      return this;
+    };
+    const start = cp.ChildProcess.prototype.spawn;
+    function noted(command, args) {
+      const line = [command?.file ?? command, ...(command?.args ?? args ?? [])].join(' ') + '\\n';
+      appendFileSync(process.env.CINDY_HOST_TEST_LAUNCHES, line);
+      process.stderr.write(line);
+      if (command?.file?.endsWith('/scutil')) {
+        return start.call(this, { ...command, file: '/bin/cat', args: ['cat', ${JSON.stringify(settings)}] });
+      }
+      throw new Error('no child process in this test');
+    }
+    cp.ChildProcess.prototype.spawn = noted;
+    cp.spawnSync = cp.execSync = cp.execFileSync = noted;
+    syncBuiltinESMExports();
+  `);
+  const start = (name, args) => {
+    const launches = path.join(root, `${name}-launches`);
+    const profile = path.join(root, name);
+    writeFileSync(launches, '');
+    const env = isolatedServeEnv(root, path.join(root, 'bin'), {
+      CINDY_HOST_DATA_DIR: profile, CINDY_HOST_PORT: '0', XDT_DEVICE_ID_OVERRIDE: 'synthetic-host', CINDY_HOST_TEST_LAUNCHES: launches, TSX_DISABLE_CACHE: '1',
+    });
+    for (const key of Object.keys(env)) if (/_PROXY$/i.test(key)) delete env[key];
+    const child = spawn(process.execPath, ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', '--import', './launches.mjs',
+      'src/main.ts', 'serve', ...args], { cwd: host, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const exited = once(child, 'exit');
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exited;
+    });
+    let output = '';
+    const started = new Promise(resolve => {
+      for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', chunk => {
+        output += chunk;
+        if (output.includes('cindy-host listening on ') && output.includes('chromium-proxy-worker.cjs')) resolve();
+      });
+    });
+    return { exited, started, output: () => output, profile, launches: () => readFileSync(launches, 'utf8') };
+  };
+  const refused = Object.fromEntries([['handover', '--handover-to-host'], ...['preflight', 'check', 'coordinate'].map(phase => [phase, `--managed-handover=${phase}`])]
+    .map(([name, arg]) => [name, start(name, [arg])]));
+  for (const [name, run] of Object.entries(refused)) {
+    const [code] = await run.exited;
+    assert.notEqual(code, 0, name);
+    assert.doesNotMatch(run.launches(), /chromium-proxy-worker\.cjs|scutil/, `${name}: ${run.output()}`);
+    assert.equal(existsSync(path.join(run.profile, 'proxy-helper')), false, name);
+  }
+  const normal = start('normal', []);
+  await Promise.race([normal.started, normal.exited.then(() => assert.fail(normal.output()))]);
+  assert.match(normal.launches(), /chromium-proxy-worker\.cjs/);
 });
 
 test('the serve child environment carries no XDT_ or CINDY_ variable of the terminal and no real directory', async t => {

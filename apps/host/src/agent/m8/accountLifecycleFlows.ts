@@ -19,6 +19,7 @@ import {
 import { parseDesktopQrHandoffId } from '../../../../desktop/src/shared/authIpc.js';
 import { bindAccountLifecycleDocument } from '../../assembly/account-lifecycle-stage5.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../../assembly/domain-admission.js';
+import { clearUnreadableLoginBackups, type RecoverableAuthStore } from '../../auth/unreadable-login-recovery.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 
 type Owner = { id: string | null; epoch: number; realm: AuthRegion; passportId: string | null };
@@ -47,7 +48,7 @@ export interface LifecycleFlowPorts {
   deviceName(): string;
   accessToken(account: Account): string;
   reloadProfile(account: Account, check: Check): Promise<void>;
-  store: AuthVaultStore;
+  store: AuthVaultStore & Partial<Pick<RecoverableAuthStore, 'pruneRawBackups'>>;
   withVaultLock<T>(operation: () => Promise<T>): Promise<T>;
   commitSignOut(account: Account, clearCredentials: Check): void;
   consumeRestoredNotice(): boolean;
@@ -308,6 +309,7 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
         if (!cleared || !current(() => operation().deliver(true))) throw error;
       }
       if (!cleared) return false;
+      clearUnreadableLoginBackups(ports.store);
       operation().deliver(true);
       return true;
     });

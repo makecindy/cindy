@@ -3593,6 +3593,24 @@
           "wireProtocol": "openai-chat"
         }
       }
+    },
+    {
+      "id": "modelscope",
+      "name": "ModelScope",
+      "docsUrl": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+      "models": [],
+      "runtimes": {
+        "codex": {
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "modelsUrl": "https://api-inference.modelscope.cn/v1/models",
+          "wireProtocol": "openai-chat"
+        },
+        "pi": {
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "modelsUrl": "https://api-inference.modelscope.cn/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
     }
   ]
 }

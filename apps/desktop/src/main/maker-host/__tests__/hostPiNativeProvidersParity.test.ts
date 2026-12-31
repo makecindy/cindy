@@ -167,7 +167,7 @@ beforeAll(async () => {
   const graph = createHostAgentGraph({
     userDataDir: h.userDataDir, harnessRoot,
     gateway: { endpoint: 'https://gateway.test', get credential() { return h.gatewayKey; } },
-    binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: h.piBinary,
+    binaryPath: () => path.join(root, 'claude'), codexBinaryPath: () => path.join(root, 'codex'), piBinaryPath: h.piBinary,
     mcpRuntime: createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null }), mcpProviders: [], storage: {},
     claudeProxy: {
       endpoint: () => 'http://127.0.0.1:18765', isReady: () => h.proxyReady, inboundSecret: () => 'fixture-inbound',

@@ -235,17 +235,20 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     success: false as const,
     error: 'path was not granted by this renderer\'s latest SkillHub scan',
   });
-  const readScannedSkillRawContent = async (
+  const readScannedSkillUsageTarget = async (
     event: Electron.IpcMainInvokeEvent,
     filePath: string,
-  ): Promise<string | null> => {
+  ): Promise<{ content: string | null; builtIn: boolean }> => {
     const grant = await findScannedSkillGrant(event, filePath);
-    if (!grant) return null;
+    if (!grant) return { content: null, builtIn: false };
     const raw = await readSkillRawFile({
       filePath,
       ...(grant.builtIn ? { attestedRoot: grant.root } : {}),
     });
-    return raw.success ? raw.content ?? null : null;
+    return {
+      content: raw.success ? raw.content ?? null : null,
+      builtIn: grant.builtIn === true,
+    };
   };
   const normalizePathForCompare = (value: string): string => {
     const withoutWindowsNamespace = process.platform === 'win32'
@@ -861,15 +864,16 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     'skillhub:get-usage-summary',
     async (event, { name, mdPath }: { name: string; mdPath?: string }) => {
       try {
-        const currentSkillContent = mdPath
-          ? await readScannedSkillRawContent(event, mdPath)
-          : null;
+        const usageTarget = mdPath
+          ? await readScannedSkillUsageTarget(event, mdPath)
+          : { content: null, builtIn: false };
         const readSummary = async () => {
           const snapshot = captureUsageDbSnapshot();
           scheduleUsageAnalyticsRefresh(snapshot);
           const result = await getLocalSkillUsageSummary({
             skillName: name,
-            currentSkillContent,
+            currentSkillContent: usageTarget.content,
+            ...(usageTarget.builtIn ? { builtIn: true } : {}),
             client: snapshot.client,
           });
           assertUsageDbSnapshotCurrent(snapshot);
@@ -895,15 +899,16 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     'skillhub:get-usage-diagnosis-context',
     async (event, { name, mdPath }: { name: string; mdPath?: string }) => {
       try {
-        const currentSkillContent = mdPath
-          ? await readScannedSkillRawContent(event, mdPath)
-          : null;
+        const usageTarget = mdPath
+          ? await readScannedSkillUsageTarget(event, mdPath)
+          : { content: null, builtIn: false };
         const readDiagnosisContext = async () => {
           const snapshot = captureUsageDbSnapshot();
           const result = await getLocalSkillUsageDiagnosisContext({
             skillName: name,
-            currentSkillContent,
+            currentSkillContent: usageTarget.content,
             skillPath: mdPath ?? null,
+            ...(usageTarget.builtIn ? { builtIn: true } : {}),
             client: snapshot.client,
           });
           assertUsageDbSnapshotCurrent(snapshot);

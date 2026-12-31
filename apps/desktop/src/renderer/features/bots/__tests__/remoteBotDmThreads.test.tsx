@@ -2,6 +2,7 @@
 import { useLayoutEffect, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { formatRelative } from '@/hooks/useRelativeTime';
@@ -129,7 +130,10 @@ import { toast } from '@/lib/toast';
 import type { Session } from '@/lib/ccAgent.types';
 import '../BotDmThreadViews';
 import { useBotDmThreadForMessage, useBotDmThreads } from '../botDmThreadsContext';
+import { BotDmThreadIndexPanel, type BotDmThreadIndexRow } from '../BotDmThreadIndexPanel';
 import { RemoteBotSessionView } from '../RemoteBotSessionView';
+import { setRemoteBotsSnapshot } from '../remoteBotsSnapshot';
+import { markBotRead } from '../botReadState';
 
 function MessageTopicMenus({ sessionId }: { sessionId: string }) {
   const user = useBotDmThreadForMessage(sessionId, 'user-root');
@@ -270,6 +274,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setRemoteBotsSnapshot([]);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -1509,6 +1514,319 @@ describe('remote companion topic list', () => {
     await act(async () => answer.reject(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely')));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'topic-list' })).toBeNull());
     expect(document.querySelector('aside')).toBeNull();
+  });
+
+  describe('unread topic replies', () => {
+    const writer = (topicUnreadCount?: number, extra: Record<string, unknown> = {}) => ({
+      id: 'writer', deviceId: 'home', deviceName: 'Home', name: 'Writer', avatar: '', avatarColor: '', description: '',
+      preview: '', activityAt: 1, sessionId: 'canonical', online: true, topicUnreadCount, ...extra });
+    const setRoster = (...bots: Array<ReturnType<typeof writer>>) => act(() => setRemoteBotsSnapshot(bots));
+    const reply = (unreadCount: unknown, day: string) => ({ ...activity(`Reply ${day}`, day), unreadCount });
+    const rowUnread = () => [...document.querySelectorAll('[data-topic-session]')]
+      .map(row => [row.getAttribute('data-topic-session'), row.querySelector('[data-topic-unread]')?.textContent ?? null]);
+    const shownTopic = () => h.view.mock.calls.map(([props]) => props).filter(props => props.sessionIdProp === 'older').at(-1);
+    const openOlder = async () => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      const view = render(<RemoteBotSessionView />);
+      await openList();
+      fireEvent.click(await screen.findByText('Older topic'));
+      await waitFor(() => expect(document.querySelector('[data-thread-session="older"]')).not.toBeNull(), { timeout: 5000 });
+      return view;
+    };
+
+    it('shows the number of each topic, unread first, and caps long numbers', async () => {
+      setRoster(writer(101));
+      setTopics(projection('older', 'user-root', reply(100, '03')), projection('newer', 'assistant-root', reply(0, '04')),
+        projection('oldest', 'c', reply(1, '01')));
+      sessions.oldest = topicRow('oldest', { title: 'Oldest topic' });
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      expect(rowUnread()).toEqual([['older', '99+'], ['oldest', '1'], ['newer', null]]);
+    });
+
+    it.each([[-1], ['3'], [Number.NaN], [undefined]])('shows no number for a topic whose count is %j', async (unreadCount) => {
+      setRoster(writer(2));
+      setTopics(projection('older', 'user-root', reply(unreadCount, '03')), projection('newer', 'assistant-root', reply(2, '02')));
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      expect(rowUnread()).toEqual([['newer', '2'], ['older', null]]);
+    });
+
+    it('follows a topic read on the other computer while the list is open, reading only the counts again', async () => {
+      setRoster(writer(3));
+      setTopics(projection('older', 'user-root', reply(3, '03')), projection('newer', 'assistant-root', reply(0, '04')));
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      expect(rowUnread()).toEqual([['older', '3'], ['newer', null]]);
+      await withClock(async (settle) => {
+        const before = reads();
+        setRoster(writer(3, { activityAt: 2, online: true }), writer(9, { id: 'editor' }), writer(9, { deviceId: 'other' }));
+        await settle();
+        expect(reads()).toEqual(before);
+        setTopics(projection('older', 'user-root', reply(0, '03')), projection('newer', 'assistant-root', reply(0, '04')));
+        setRoster(writer(0));
+        await settle();
+        expect(rowUnread()).toEqual([['newer', null], ['older', null]]);
+        expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+        expect(reads()).toEqual([before[0]! + 1, before[1]!]);
+      });
+    });
+
+    it('reads the counts again when two topics change but their total does not, also in the middle of a read', async () => {
+      const changed = (kind: string, id = 'writer', deviceId = 'home') => push(REMOTE_RESOURCE_CHANGED_CHANNEL, {
+        collectionId: 'teammates', activity: { kind }, resourceRefs: [{ collectionId: 'teammates', kind: 'bot', id }],
+      }, deviceId);
+      const counts = (older: number, newer: number) => supportedProfile('home', { sessions: [
+        projection('older', 'user-root', reply(older, '03')), projection('newer', 'assistant-root', reply(newer, '04'))] });
+      setRoster(writer(1));
+      h.profilesByDevice.home = counts(1, 0);
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      expect(rowUnread()).toEqual([['older', '1'], ['newer', null]]);
+      await withClock(async (settle) => {
+        const before = reads();
+        await changed('read-position', 'editor');
+        await changed('read-position', 'writer', 'other');
+        await changed('message');
+        await settle();
+        expect(reads()).toEqual(before);
+
+        let finishFirst!: () => void;
+        const first = new Promise<unknown>((resolve) => { finishFirst = () => resolve(counts(1, 1)); });
+        h.profilesByDevice.home = () => first;
+        await changed('topic-message');
+        await settle();
+        expect(reads()).toEqual([before[0]! + 1, before[1]!]);
+        h.profilesByDevice.home = counts(0, 1);
+        await changed('read-position');
+        await act(async () => finishFirst());
+        await settle();
+        expect(rowUnread()).toEqual([['newer', '1'], ['older', null]]);
+        expect(reads()).toEqual([before[0]! + 2, before[1]!]);
+      });
+    });
+
+    it('shows the empty list once the last topic is gone', async () => {
+      setRoster(writer(1));
+      setTopics(projection('older', 'user-root', reply(1, '03')));
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      await withClock(async (settle) => {
+        setTopics();
+        setRoster(writer(0));
+        await settle();
+        expect(rowUnread()).toEqual([]);
+        expect(screen.getByText(emptyText)).toBeTruthy();
+      });
+    });
+
+    const placeRows = () => {
+      const rect = Element.prototype.getBoundingClientRect;
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        if (!this.hasAttribute('data-topic-session')) return rect.call(this);
+        const scroller = this.closest('.overflow-y-auto')!;
+        const top = [...scroller.querySelectorAll('[data-topic-session]')].indexOf(this) * 50 - scroller.scrollTop;
+        return new DOMRect(0, top, 100, 50);
+      });
+    };
+    const placeOf = (id: string) => document.querySelector(`[data-topic-session="${id}"]`)!.getBoundingClientRect().top;
+
+    it('keeps the other row in place when only two rows show and the first one moves to the end', async () => {
+      placeRows();
+      const ids = Array.from({ length: 12 }, (_, index) => `t${index}`);
+      ids.forEach((id) => { sessions[id] = topicRow(id, { title: `Topic ${id}` }); });
+      const topicsWith = (readTopic: string | null) => setTopics(...ids.map((id, index) => projection(id, id,
+        reply(index < 6 && id !== readTopic ? 1 : 0, String(index < 6 ? 10 - index : 30 - index).padStart(2, '0')))));
+      setRoster(writer(6));
+      topicsWith(null);
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Topic t11');
+      expect(rowUnread().map(([id]) => id)).toEqual(ids);
+      const list = document.querySelector('[data-topic-session]')!.closest<HTMLElement>('.overflow-y-auto')!;
+      vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(100);
+      list.scrollTop = 200;
+      const place = placeOf('t5');
+      const moved = vi.spyOn(list, 'scrollTop', 'set');
+      await withClock(async (settle) => {
+        topicsWith('t4');
+        setRoster(writer(5));
+        await settle();
+        expect(rowUnread().at(-1)).toEqual(['t4', null]);
+        expect(placeOf('t5')).toBe(place);
+        moved.mockClear();
+        setRoster(writer(5, { topicTimestamp: 2 }));
+        await settle();
+        expect(moved).not.toHaveBeenCalled();
+      });
+    });
+
+    it('keeps the rows being read in place when a topic above them is read or replied to', async () => {
+      placeRows();
+      const ids = Array.from({ length: 12 }, (_, index) => `t${index}`);
+      ids.forEach((id) => { sessions[id] = topicRow(id, { title: `Topic ${id}` }); });
+      const day = (index: number) => String(28 - index).padStart(2, '0');
+      const topicsWith = (unread: string | null, latest: string | null = null) => setTopics(...ids.map((id, index) =>
+        projection(id, id, reply(id === unread ? 1 : 0, id === latest ? '30' : day(index)))));
+      setRoster(writer(1));
+      topicsWith('t11');
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Topic t11');
+      const list = document.querySelector('[data-topic-session]')!.closest<HTMLElement>('.overflow-y-auto')!;
+      vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(200);
+      expect(rowUnread()[0]).toEqual(['t11', '1']);
+      list.scrollTop = 220;
+      const place = placeOf('t5');
+      await withClock(async (settle) => {
+        topicsWith(null);
+        setRoster(writer(0));
+        await settle();
+        expect(rowUnread().at(-1)).toEqual(['t11', null]);
+        expect(placeOf('t5')).toBe(place);
+        topicsWith('t4', 't4');
+        setRoster(writer(1));
+        await settle();
+        expect(rowUnread()[0]).toEqual(['t4', '1']);
+        expect(placeOf('t5')).toBe(place);
+        list.scrollTop = 0;
+        topicsWith('t9', 't9');
+        setRoster(writer(1, { topicTimestamp: 2 }));
+        await settle();
+        expect(rowUnread()[0]).toEqual(['t9', '1']);
+        expect(list.scrollTop).toBe(0);
+      });
+    });
+
+    describe('when rows come and go around the ones on screen', () => {
+      const ids = Array.from({ length: 20 }, (_, index) => `t${index}`);
+      const showRows = (scrollTop: number) => {
+        placeRows();
+        const panel = (ids: string[]) => (
+          <BotDmThreadIndexPanel status="ready" resize={undefined as never} onOpen={vi.fn()} onClose={vi.fn()}
+            rows={ids.map((id, index) => ({ sessionId: id, title: id, updatedAt: 1_000 - index, unreadCount: 0,
+              rootSessionId: 'root', rootClientId: id }) as BotDmThreadIndexRow)} />
+        );
+        const view = render(panel(ids));
+        const list = document.querySelector('[data-topic-session]')!.closest<HTMLElement>('.overflow-y-auto')!;
+        let offset = 0;
+        const withinEnd = (top: number) =>
+          Math.max(0, Math.min(top, list.querySelectorAll('[data-topic-session]').length * 50 - list.clientHeight));
+        vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(200);
+        Object.defineProperty(list, 'scrollTop', {
+          configurable: true,
+          get: () => (offset = withinEnd(offset)),
+          set: (top: number) => { offset = withinEnd(top); },
+        });
+        list.scrollTop = scrollTop;
+        return { list, show: (ids: string[]) => view.rerender(panel(ids)) };
+      };
+      const without = (ids: string[], ...gone: string[]) => ids.filter((id) => !gone.includes(id));
+
+      it.each([
+        { name: 'at the end, one row above goes', from: 800, to: without(ids, 't3'), stays: ['t16', 't19'] },
+        { name: 'at the end, rows above go and others trade places', from: 800,
+          to: ['t5', 't4', ...without(ids, 't1', 't2', 't3', 't4', 't5')], stays: ['t16', 't19'] },
+        { name: 'at the end, a row above goes and one in view moves to the top', from: 800,
+          to: ['t17', ...without(ids, 't3', 't17')], stays: ['t18', 't19'] },
+        { name: 'near the end, one row above goes', from: 770, to: without(ids, 't3'), stays: ['t16', 't19'] },
+        { name: 'in the middle, one row above goes', from: 420, to: without(ids, 't3'), stays: ['t9', 't12'] },
+        { name: 'in the middle, one row above arrives', from: 420, to: ['new', ...ids], stays: ['t9', 't12'] },
+      ])('keeps the rows on screen still: $name', ({ from, to, stays }) => {
+        const { show } = showRows(from);
+        const places = stays.map(placeOf);
+        show(to);
+        expect(stays.map(placeOf)).toEqual(places);
+      });
+
+      it('moves no further than the end when a row on screen there is the one that goes', () => {
+        const { list, show } = showRows(800);
+        show(without(ids, 't18'));
+        expect(list.scrollTop).toBe(750);
+        expect(placeOf('t19')).toBe(150);
+      });
+
+      it('keeps the rows still again when another row goes right after', () => {
+        const { show } = showRows(800);
+        const place = placeOf('t19');
+        show(without(ids, 't3'));
+        show(without(ids, 't3', 't4'));
+        expect(placeOf('t19')).toBe(place);
+      });
+
+      it('follows where the person has just scrolled to', () => {
+        const { list, show } = showRows(800);
+        list.scrollTop = 300;
+        const place = placeOf('t7');
+        show(without(ids, 't3'));
+        expect(placeOf('t7')).toBe(place);
+        list.scrollTop = 750;
+        const last = placeOf('t19');
+        show(without(ids, 't3', 't4'));
+        expect(placeOf('t19')).toBe(last);
+      });
+    });
+
+    it('reports a topic read to the end only while this window is in front, and nothing to this computer', async () => {
+      setRoster(writer(1));
+      await openOlder();
+      const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      act(() => shownTopic().onBotReadThrough(400, 300, 200));
+      expect(h.markRead).not.toHaveBeenCalled();
+      focused.mockReturnValue(true);
+      act(() => shownTopic().onBotReadThrough(400, 300, 200));
+      expect(h.markRead.mock.calls).toEqual([['home', 'writer', 300, 'older', 200]]);
+      await showWindow('hidden');
+      expect(shownTopic().onBotReadThrough).toBeUndefined();
+      expect(markBotRead).not.toHaveBeenCalled();
+      expect(h.localList).not.toHaveBeenCalled();
+    });
+
+    it('reports nothing while the home computer has not saved any reply on screen', async () => {
+      setRoster(writer(1));
+      await openOlder();
+      act(() => shownTopic().onBotReadThrough(400, 0, 0));
+      expect(h.markRead).not.toHaveBeenCalled();
+      act(() => shownTopic().onBotReadThrough(400, 400, 0));
+      expect(h.markRead.mock.calls).toEqual([['home', 'writer', 400, 'older', 0]]);
+    });
+
+    it('does not report after the topic was left or the account changed', async () => {
+      setRoster(writer(1));
+      await openOlder();
+      const seen = shownTopic().onBotReadThrough;
+      fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
+      act(() => seen(300, 300, 300));
+      expect(h.markRead).not.toHaveBeenCalled();
+      cleanup();
+      h.view.mockClear();
+      await openOlder();
+      const beforeSwitch = shownTopic().onBotReadThrough;
+      act(() => setDataOwnerGeneration('next-owner'));
+      act(() => beforeSwitch(300, 300, 300));
+      expect(h.markRead).not.toHaveBeenCalled();
+    });
+
+    it('asks the topic for its read position again when the other computer counts a finished reply', async () => {
+      setRoster(writer(0));
+      await openOlder();
+      const first = shownTopic().onBotReadThrough;
+      setRoster(writer(0, { activityAt: 2 }));
+      expect(shownTopic().onBotReadThrough).toBe(first);
+      setRoster(writer(1));
+      expect(shownTopic().onBotReadThrough).not.toBe(first);
+    });
+
+    it('never offers to report a topic to a computer that gives no topic counts', async () => {
+      setRoster(writer());
+      await openOlder();
+      expect(shownTopic().onBotReadThrough).toBeUndefined();
+    });
   });
 
   it('shows either the list or one topic, never both', async () => {

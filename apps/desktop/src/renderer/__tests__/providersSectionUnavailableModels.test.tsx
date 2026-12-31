@@ -246,7 +246,8 @@ vi.mock('@/components/settings/AddProviderWizard', () => ({
 
 import { resetModelVisibilities, setModelVisibilities } from '@/state/modelVisibilityPrefs';
 import { readCustomProviderKey, updateCustomProvider } from '@/lib/customProviders';
-import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
+import { fetchProviderModels as fetchModelsThroughMain } from '../../main/maker-host/provider-model-fetch';
+import { BUNDLED_CATALOG, bindProviderPresetRuntime, buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
 
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
@@ -571,6 +572,43 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(fallbackImage).not.toBeNull();
     expect(fallbackImage?.parentElement?.querySelector('svg path')).toBeNull();
     view.unmount();
+  });
+
+  it('refreshes all saved Vertex runtimes and explains denied catalog access without replacing models', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-vertex')!;
+    const baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const runtimes = Object.fromEntries(agents.map(agent => [agent, {
+      ...bindProviderPresetRuntime(preset.runtimes[agent]!, baseUrl), catalogPresetId: preset.id,
+    }]));
+    const provider = buildUserProvider({ id: 'saved-vertex', name: 'Vertex', runtimes }, { presets: [preset] });
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
+    for (let i = 0; i < agents.length * 2; i++) vi.mocked(readCustomProviderKey).mockResolvedValueOnce('test-key');
+    let denied = true;
+    const transport = vi.fn<typeof fetch>(async url => {
+      if (url !== baseUrl + '/v1beta1/publishers/google/models') return new Response('Missing /models', { status: 404 });
+      return denied ? new Response('Forbidden', { status: 403 })
+        : Response.json({ publisherModels: [{ name: 'publishers/google/models/gemini-new' }] });
+    });
+    window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
+    await act(async () => { fireEvent.click(refresh); });
+    expect(toast.error).toHaveBeenCalledWith('settings.providers.models.vertexCatalogUnavailable');
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(transport).toHaveBeenCalledTimes(3);
+    for (const [url, init] of transport.mock.calls) {
+      expect(url).toBe(baseUrl + '/v1beta1/publishers/google/models');
+      expect(new Headers(init?.headers).get('x-goog-api-key')).toBe('test-key');
+    }
+    denied = false;
+    await act(async () => { fireEvent.click(refresh); });
+    expect(updateCustomProvider).toHaveBeenCalledOnce();
+    for (const agent of agents) {
+      expect(vi.mocked(updateCustomProvider).mock.calls[0][0].runtimes[agent]!.models)
+        .toContainEqual(expect.objectContaining({ id: 'gemini-new' }));
+    }
   });
 
   it('batches a saved Hinoki refresh before waiting and preserves manual models', async () => {

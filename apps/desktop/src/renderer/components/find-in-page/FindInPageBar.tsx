@@ -813,6 +813,17 @@ export function FindInPageBar() {
   const bar = (
     <div
       ref={rootRef}
+      onKeyDown={(event) => {
+        if (
+          previewHost || event.key !== 'Escape' || event.defaultPrevented || event.repeat ||
+          isComposingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+          document.fullscreenElement || isLightboxCovered(event.currentTarget) ||
+          !(event.target instanceof Element) || !event.currentTarget.contains(event.target.closest('button'))
+        ) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
       className={cn(
         previewHost ? 'absolute right-3 top-16 z-raised' : 'fixed right-4 top-[54px] z-float',
         'flex items-center gap-1',

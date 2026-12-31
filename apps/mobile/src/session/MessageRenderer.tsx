@@ -104,6 +104,8 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
+import { imageMimeFromUrl } from './remoteMediaDiskCache';
+import { nativeFileSave } from './nativeFileSave';
 import { usePluginResultCard } from './usePluginResultCard';
 import { PluginCardImageGrid, pluginCardSections, pluginCardShowsUrl, urlsShownOutsideCard } from './PluginCardImageGrid';
 import { releaseYieldingHome, releaseYieldingHomeWhen, trackShownBody } from './homeYield';
@@ -372,6 +374,7 @@ import {
   classifyChatPathLinkTarget,
   classifyInlineCodePathCandidate,
 } from '@/session/chatPathCandidate';
+import { ChatContentMarker, ChatKeyboardContext, ChatKeyboardRise, useInlineEditingReport } from '@/session/chatKeyboardFollow';
 import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActivation } from '@/session/chatFilePathContext';
 import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
 import { AgentMessageView } from '@/session/AgentMessageView';
@@ -715,6 +718,18 @@ const SilentTurnsListContext = createContext<{
   focusTarget: { row: null, message: null },
 });
 
+type FocusedItemStore = { scope: string; key: string | null; runKey: string | null; subscribe(l: () => void): () => void; set(scope: string, key: string | null, runKey: string | null): void };
+const FocusedItemStoreContext = createContext<FocusedItemStore>({ scope: '', key: null, runKey: null, subscribe: () => () => undefined, set: () => undefined });
+function createFocusedItemStore(scope: string, key: string | null, runKey: string | null): FocusedItemStore {
+  const listeners = new Set<() => void>();
+  const store: FocusedItemStore = { scope, key, runKey, subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l); }; }, set(s, k, r) {
+    if (store.scope === s && store.key === k && store.runKey === r) return;
+    store.scope = s; store.key = k; store.runKey = r;
+    for (const l of [...listeners]) l();
+  } };
+  return store;
+}
+
 function hasUnfollowedFreshLocalSend(
   items: readonly MobileMessageRenderItem[],
   followedKeys: ReadonlySet<string>,
@@ -906,23 +921,20 @@ function usePositionBoundHandler<Event, Position>(
   return useMemo(() => bindReadingPosition(runForPosition, position), [runForPosition, position]);
 }
 
-function createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey, focusRunKey }: {
+function createMessageItemRenderer({ actions, companionContinuationKeys, focusScopeKey }: {
   actions: MessageActions;
   companionContinuationKeys: ReadonlySet<string>;
-  focusedItemKey: string | null | undefined;
-  focusRunKey: string | null;
+  focusScopeKey: string;
 }) {
   return ({ item }: { item: MobileMessageRenderItem }) => {
     if (__DEV__ || mobileDebugEnabled()) recordMobileMessageRenderItem();
-    const isFocused = item.key === focusedItemKey;
     return (
       <DisclosureRow rowKey={item.key}>
         <SidebarRowLayout />
         <RenderListItemView
           actions={actions}
           companionTurnContinuation={companionContinuationKeys.has(item.key)}
-          focused={isFocused}
-          focusExpandKey={isFocused ? focusRunKey : null}
+          focusScopeKey={focusScopeKey}
           item={item}
         />
       </DisclosureRow>
@@ -949,6 +961,7 @@ export function MessageRenderer(incomingProps: {
   isReadingPositionActive?: () => boolean;
   bottomOverlayHeight?: number;
   renderScrollComponent?: (props: ScrollViewProps) => ReactElement<ScrollViewProps>;
+  onInlineEditingChange?: (editing: boolean) => void;
   contentBottomInset?: number;
   topOverlayHeight?: number;
   focusedItemKey?: string | null;
@@ -1077,6 +1090,7 @@ export function MessageRenderer(incomingProps: {
   bottomOverlayHeight,
   contentBottomInset,
   renderScrollComponent,
+  onInlineEditingChange,
   isSessionStreaming,
   makerTurnRunning,
   continuationTurnClientId,
@@ -2640,6 +2654,22 @@ export function MessageRenderer(incomingProps: {
   const initialLightboxImage = attachmentPages?.[attachmentIndex] ?? (lightboxImages
     ? lightboxImages[galleryImageIndexForPayload(lightboxImages, payload)]
     : undefined);
+  const saveLightboxImage = useCallback(async (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
+  ) => {
+    const pages = attachmentPages ?? lightboxImages ?? [];
+    const image = pages.find((page): page is MobileMessageGalleryImage =>
+      'payload' in page && page.payload?.media === media)
+      ?? pages.find((page): page is MobileMessageGalleryImage =>
+        'payload' in page && page.payload?.media.url === media.url);
+    const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+    const { saveMediaUrlToPhone } = await import('./saveFileToPhone');
+    await saveMediaUrlToPhone(displayUri, mime, image?.title || media.title || 'image', signal);
+  }, [attachmentPages, lightboxImages]);
+  const saveLightboxAvailable = !!nativeFileSave();
   const bottomPadding = mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset);
   const topPadding = mobileMessageListTopPadding(topOverlayHeight);
   listBottomPaddingRef.current = bottomPadding;
@@ -2945,6 +2975,16 @@ export function MessageRenderer(incomingProps: {
       setInlineEditorCount(count => count - 1);
     };
   }, [setIsAwayFromBottom]);
+  const inlineEditing = inlineEditorCount > 0;
+  useInlineEditingReport(inlineEditing, onInlineEditingChange);
+  const chatKeyboard = useContext(ChatKeyboardContext);
+  const keyboardCoverRef = useRef(0);
+  const bottomAligned = !conversationHeader && processLeadingSpace === null;
+  useLayoutEffect(() => {
+    if (!chatKeyboard) return;
+    chatKeyboard.followsLatest.value = !isAwayFromBottom;
+    chatKeyboard.bottomAligned.value = bottomAligned;
+  }, [bottomAligned, chatKeyboard, isAwayFromBottom]);
   const [stickyShareClientId, setStickyShareClientId] = useState<string | null>(null);
   const stickyCheckSeqRef = useRef(0);
   const stickyCheckLastRunAtRef = useRef(0);
@@ -3157,9 +3197,11 @@ export function MessageRenderer(incomingProps: {
         ? Math.max(0, bottomOverlayHeightRef.current)
         : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0);
     const bottomOverlayInset = Math.max(listBottomPaddingValue, rawBottomOverlayValue);
+    const keyboardCover = typeof keyboardCoverRef !== 'undefined' ? keyboardCoverRef.current : 0;
+    const viewportHeight = scrollMetricsRef.current.viewportHeight + keyboardCover;
     const unobscuredViewportHeight = Math.max(
       0,
-      scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
+      viewportHeight - topOverlayInset - bottomOverlayInset,
     );
     const readBlockExpanded =
       typeof expandedBlockMemory !== 'undefined'
@@ -3175,20 +3217,28 @@ export function MessageRenderer(incomingProps: {
           ? (idx) => listState.positionAtIndex(idx)
           : undefined,
     });
+    const currentAnchoredTargetIndex =
+      anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
+        ? anchoredTurnTopTargetIndexRef.current
+        : null;
+    const questionFits = (readableViewportHeightPx: number, minVisibleReplyOpeningPx?: number) => questionLead !== null
+      && shouldAnchorTurnToQuestion({
+        leadHeightPx: questionLead.leadHeightPx, readableViewportHeightPx, minVisibleReplyOpeningPx,
+      });
+    const questionFitsScreen = questionFits(unobscuredViewportHeight);
     const useQuestionAnchor =
       questionLead !== null
-      && shouldAnchorTurnToQuestion({
-        leadHeightPx: questionLead.leadHeightPx,
-        readableViewportHeightPx: unobscuredViewportHeight,
-      });
+      && (questionFits(unobscuredViewportHeight - keyboardCover)
+        || (questionFitsScreen && currentAnchoredTargetIndex === questionLead.questionIndex
+          && questionFits(unobscuredViewportHeight - keyboardCover, lineHeight.bodyLarge)));
     const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
-    const anchorLeadHeightPx = useQuestionAnchor ? questionLead.leadHeightPx : 0;
+    const anchorLeadHeightPx = questionLead !== null && questionFitsScreen ? questionLead.leadHeightPx : 0;
     const measuredReplyHeightPx = measureMobileTurnReplySpanHeightPx(currentItems, reply.index, listState);
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
       imageCount: reply.imageCount,
-      viewportHeight: scrollMetricsRef.current.viewportHeight,
+      viewportHeight,
       contentHeight: effectiveContentHeight,
       replyGrowthDeltaPx,
       topInsetPx: topOverlayInset,
@@ -3196,17 +3246,13 @@ export function MessageRenderer(incomingProps: {
       measuredReplyHeightPx,
       leadHeightPx: anchorLeadHeightPx,
     });
-    const currentAnchoredTargetIndex =
-      anchoredTurnTopKeyRef.current === reply.key && typeof anchoredTurnTopTargetIndexRef !== 'undefined'
-        ? anchoredTurnTopTargetIndexRef.current
-        : null;
     const decision = evaluateMobileTurnTopAnchor({
       replyKey: reply.key,
       replyIndex: reply.index,
       anchorIndex: targetAnchorIndex,
       anchoredTargetIndex: currentAnchoredTargetIndex,
       contentHeight: effectiveContentHeight,
-      viewportHeight: scrollMetricsRef.current.viewportHeight,
+      viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
       explicitBottomOverrideKey: explicitBottomOverrideKeyRef.current,
       isOverflowingViewport,
@@ -3220,6 +3266,7 @@ export function MessageRenderer(incomingProps: {
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       tailFollowerRef.current?.reset();
+      if (chatKeyboard) chatKeyboard.questionStopTime.value = Date.now();
       if (decision.targetIndex !== null) {
         const desiredViewportOffset = topOverlayInset + DEFAULT_TURN_TOP_PADDING_PX;
         const targetItem = currentItems[decision.targetIndex];
@@ -4133,6 +4180,11 @@ export function MessageRenderer(incomingProps: {
     setIsAwayFromBottom,
   ]);
 
+  const handleMessageListLayout = useCallback((event: LayoutChangeEvent) => {
+    keyboardCoverRef.current = chatKeyboard?.coveredHeight.current ?? 0;
+    handleListLayout(event);
+  }, [chatKeyboard, handleListLayout]);
+
   const { restore: restoreSidebarPosition, settle: settleSidebarPosition, registry: sidebarReplies } = useSidebarReadingPosition({
     paneEdge: detachedReading ? undefined : paneEdge,
     replyKey: assistantReplyKey,
@@ -4891,9 +4943,12 @@ export function MessageRenderer(incomingProps: {
     };
   }, [silentTurns, queueSilentTurnRelease, listRevealed, payload, isAwayFromBottom, inlineEditorCount, focusedItemKey, historyActive]);
 
+  const focusScopeKey = sessionId ? `${historyViewportKey}:${sessionId}` : historyViewportKey;
+  const [focusedItemStore] = useState(() => createFocusedItemStore(focusScopeKey, focusedItemKey || null, focusRunKey));
+  useLayoutEffect(() => { focusedItemStore.set(focusScopeKey, focusedItemKey || null, focusRunKey); }, [focusedItemStore, focusScopeKey, focusedItemKey, focusRunKey]);
   const renderMessageItem = useMemo(
-    () => createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey, focusRunKey }),
-    [actions, focusedItemKey, focusRunKey, companionContinuationKeys],
+    () => createMessageItemRenderer({ actions, companionContinuationKeys, focusScopeKey }),
+    [actions, focusScopeKey, companionContinuationKeys],
   );
   const messageListExtraData = useMemo(
     () => ({
@@ -4918,6 +4973,7 @@ export function MessageRenderer(incomingProps: {
   const foldsSilentTurns = silentTurns !== undefined;
   const listHeaderElement = useMemo(() => (
     <>
+      <ChatContentMarker at="contentTop" />
       {foldsSilentTurns && <ListSizeHold holdRef={holdListSizeRef} />}
       {processLeadingSpace !== null && processLeadingSpace > 0 && <View style={{ height: processLeadingSpace }} />}
       {conversationHeader}
@@ -4945,11 +5001,13 @@ export function MessageRenderer(incomingProps: {
     styles.loadEarlierButton,
     styles.loadEarlierText,
   ]);
+  const marksContentEnd = chatKeyboard !== null && !bottomAligned;
   const listFooterElement = useMemo(() => (
-    (queueFooter || processViewport.footerHeight > 0
-      ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}</>
+    (queueFooter || processViewport.footerHeight > 0 || marksContentEnd
+      ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}
+        {marksContentEnd && <ChatContentMarker at="contentEnd" />}</>
       : null) ?? undefined
-  ), [processViewport.footerHeight, queueFooter]);
+  ), [marksContentEnd, processViewport.footerHeight, queueFooter]);
 
   return (
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
@@ -4967,6 +5025,7 @@ export function MessageRenderer(incomingProps: {
     <TurnModelProvidersContext.Provider value={modelDirectory}>
     <CompanionChatContext.Provider value={companionChatContext}>
     <SilentTurnsListContext.Provider value={silentTurnsListValue}>
+    <FocusedItemStoreContext.Provider value={focusedItemStore}>
     <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
       style={styles.messageFrame}
@@ -5000,14 +5059,14 @@ export function MessageRenderer(incomingProps: {
         viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
-        alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
+        alignItemsAtEnd={bottomAligned}
         maintainScrollAtEnd={false}
         maintainVisibleContentPosition={historyPrependNativeMvcpDisabled
           ? false
           : { data: anchorVisibleRowsOnDataChange, size: true }}
         contentContainerStyle={[
           styles.messages,
-          conversationHeader || processLeadingSpace !== null ? styles.messagesWithRoot : undefined,
+          bottomAligned ? styles.messagesNativelyAtEnd : styles.messagesWithRoot,
           { paddingBottom: bottomPadding, paddingTop: topPadding },
           viewportLayout.wideViewport && styles.messagesWide,
           viewportLayout.wideViewport && { maxWidth: viewportLayout.contentMaxWidth },
@@ -5020,9 +5079,9 @@ export function MessageRenderer(incomingProps: {
                       )
                     }
         ListHeaderComponent={listHeaderElement}
-        ListHeaderComponentStyle={conversationHeader || processLeadingSpace !== null ? undefined : styles.messagesAtEnd}
+        ListHeaderComponentStyle={bottomAligned ? styles.messagesAtEnd : undefined}
         ListFooterComponent={listFooterElement}
-        onLayout={handleListLayout}
+        onLayout={handleMessageListLayout}
         onMetricsChange={handleListMetricsChange}
         onContentSizeChange={handleContentSize}
         onScroll={handleListScroll}
@@ -5069,7 +5128,8 @@ export function MessageRenderer(incomingProps: {
           </View>
         </View>
       ) : null}
-      {inlineEditorCount === 0 && (detachedReading || hasNewMessages || showJumpToLatest) ? (
+      {!inlineEditing && (detachedReading || hasNewMessages || showJumpToLatest) ? (
+        <ChatKeyboardRise>
         <PaneRightAnchor style={styles.jumpAnchor} pointerEvents="box-none">
         <MessageScrollToBottomButton hasNewMessages={!detachedReading && hasNewMessages}
           onPress={detachedReading ? onExitDetachedReading ?? handleJumpToBottom : handleJumpToBottom}
@@ -5077,6 +5137,7 @@ export function MessageRenderer(incomingProps: {
           testID={!detachedReading && hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
         </PaneRightAnchor>
+        </ChatKeyboardRise>
       ) : null}
       {subagentDetailTarget ? <Suspense fallback={null}><PiSubagentControlSheet
         key={`${accountGeneration}:${subagentDetailTarget.deviceId}:${subagentDetailTarget.sessionId}:${subagentDetailTarget.provider}:${subagentDetailTarget.runIdOrAlias}`}
@@ -5097,6 +5158,7 @@ export function MessageRenderer(incomingProps: {
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
           onShareImage={onShareImage}
+          onSaveFile={saveLightboxAvailable ? saveLightboxImage : undefined}
         />
       ) : attachmentPages && initialLightboxImage ? (
         <ImageLightbox
@@ -5108,6 +5170,7 @@ export function MessageRenderer(incomingProps: {
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
           onShareImage={onShareImage}
+          onSaveFile={saveLightboxAvailable ? saveLightboxImage : undefined}
         />
       ) : (
         <MessagePayloadModal
@@ -5123,6 +5186,7 @@ export function MessageRenderer(incomingProps: {
                 </>
               </View>
     </ChatMediaTintColor.Provider>
+    </FocusedItemStoreContext.Provider>
     </SilentTurnsListContext.Provider>
     </CompanionChatContext.Provider>
     </TurnModelProvidersContext.Provider>
@@ -5468,16 +5532,18 @@ function SilentTurnsCard({ item, actions }: { item: MobileSilentTurnsItem; actio
 const RenderListItemView = memo(function RenderListItemView({
   item,
   actions,
-  focused,
-  focusExpandKey = null,
+  focusScopeKey,
   companionTurnContinuation,
 }: {
   item: MobileMessageRenderItem;
   actions: MessageActions & { firstUserMessageClientId?: string };
-  focused: boolean;
-  focusExpandKey?: string | null;
+  focusScopeKey: string;
   companionTurnContinuation: boolean;
 }) {
+  const focusedItemStore = useContext(FocusedItemStoreContext);
+  const readFocusExpandKey = () => (focusedItemStore.scope === focusScopeKey && focusedItemStore.key === item.key ? focusedItemStore.runKey : null);
+  const focusExpandKey = useSyncExternalStore(focusedItemStore.subscribe, readFocusExpandKey, readFocusExpandKey);
+  const focused = focusExpandKey !== null;
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
@@ -12148,6 +12214,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   jumpAnchor: { bottom: 0, position: 'absolute', top: 0, width: '100%' },
   messagesWithRoot: { justifyContent: 'flex-start' },
   messagesAtEnd: { marginTop: Platform.OS === 'android' ? 'auto' : undefined },
+  messagesNativelyAtEnd: { minHeight: Platform.OS === 'android' ? 0 : undefined },
   messages: {
     flexGrow: 1,
     justifyContent: Platform.OS === 'android' ? 'flex-start' : 'flex-end',

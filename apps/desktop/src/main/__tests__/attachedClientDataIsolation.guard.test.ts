@@ -9,23 +9,43 @@ describe('attached client data isolation source contracts', () => {
   const bootstrapSrc = readFileSync(path.join(mainDir, 'bootstrap-electron.ts'), 'utf8').replace(/\r\n/g, '\n');
   const lifecycleSrc = readFileSync(path.join(mainDir, 'lifecycle.ts'), 'utf8').replace(/\r\n/g, '\n');
 
-  it('exits window 1 on coordinate before preparing or applying attached client data isolation', () => {
-    const coordIdx = indexSrc.indexOf("if (route === 'coordinate') exit(0);");
+  it('binds pre-ready attached isolation before await, exits window 1 on coordinate, and guards post-ready relaunch before bootstrap', () => {
+    const preReadyBindIdx = indexSrc.indexOf('const earlyBound = bindPreReadyAttachedClient({');
+    const enterManagedIdx = indexSrc.indexOf('await enterManagedDesktop(');
+    const coordIdx = indexSrc.indexOf("if (route === 'coordinate') abort(0);");
     const attachIdx = indexSrc.indexOf('await attachAdoptedDesktop(');
-    const prepareIdx = indexSrc.indexOf('prepareAttachedClientDataDir(');
+    const verifyPrepareIdx = indexSrc.indexOf('const verifiedLayout = prepareAttachedClientDataDir(attachedInput);');
+    const relaunchGuardIdx = indexSrc.indexOf('if (preReadyRelaunch.relaunched)');
     const loggerIdx = indexSrc.indexOf('initLogger({');
-    const configureUserDataIdx = indexSrc.indexOf("configureUserDataDir(app.getPath('userData'));");
-    const applyIdx = indexSrc.indexOf('applyAttachedClientElectronPaths(app, attachedClientData)');
+    const configureUserDataIdx = indexSrc.indexOf('configureUserDataDir(businessUserDataDir);');
+    const applyFallbackIdx = indexSrc.lastIndexOf('applyAttachedClientElectronPaths(app, attachedClientData)');
     const compileIdx = indexSrc.indexOf('startMainCompileCache({');
 
-    expect(coordIdx).toBeGreaterThan(-1);
+    expect(preReadyBindIdx).toBeGreaterThan(-1);
+    expect(enterManagedIdx).toBeGreaterThan(preReadyBindIdx);
+    expect(coordIdx).toBeGreaterThan(enterManagedIdx);
     expect(attachIdx).toBeGreaterThan(coordIdx);
-    expect(prepareIdx).toBeGreaterThan(attachIdx);
-    expect(loggerIdx).toBeGreaterThan(prepareIdx);
+    expect(verifyPrepareIdx).toBeGreaterThan(attachIdx);
+    expect(relaunchGuardIdx).toBeGreaterThan(verifyPrepareIdx);
+    expect(loggerIdx).toBeGreaterThan(relaunchGuardIdx);
     expect(configureUserDataIdx).toBeGreaterThan(loggerIdx);
-    expect(applyIdx).toBeGreaterThan(configureUserDataIdx);
-    expect(compileIdx).toBeGreaterThan(applyIdx);
+    expect(applyFallbackIdx).toBeGreaterThan(configureUserDataIdx);
+    expect(compileIdx).toBeGreaterThan(applyFallbackIdx);
+    expect(indexSrc).toContain("const businessUserDataDir = attachedClientData ? businessProfileDir : app.getPath('userData');");
     expect(indexSrc).toContain('forbiddenProfileDir: attachedClientData.profileDir');
+  });
+
+  it('renames unattended window data only in the start-up gate, after the verified service lock is held', () => {
+    expect(indexSrc).not.toContain('renameClientDataAfterLock');
+    expect(bootstrapSrc).toContain('const serviceLockScopeDir = authenticatedClientSingleton(realUserDataDirForLock, process.env);\nconst lockScopeDirForLock = serviceLockScopeDir ?? (');
+    expect(bootstrapSrc).toContain([
+      '  restartAfterLock: () => {',
+      '    if (!renameClientDataAfterLock(getActiveAttachedClientData(), serviceLockScopeDir !== undefined)) return false;',
+      '    app.relaunch({ args: buildPreReadyRelaunchArgs(process.argv.slice(1)) });',
+      '    app.exit(0);',
+      '    return true;',
+      '  },',
+    ].join('\n'));
   });
 
   it('wires scoped single-instance lock, business profile reads, and hostClientMode subagent quit guards', () => {
