@@ -53,9 +53,13 @@ import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-age
 import { assertNoProviderGroupBinding, isDeviceAgentTask } from './send-preflight.js';
 import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 import { storedSessionOptions } from './input-queue.mjs';
-import { activeHostClaudeAccounts } from './claudeAccountsCore.js';
+import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import type { HostAgentLocation } from './agent-location.js';
+import {
+  isProvablyStaleLocalProviderGroupBinding,
+  type ProviderGroupBindingClear,
+} from './wave4/providerGroup/bindingClearCore.js';
 import {
   createCanApplyAutomaticRuntimeSelection,
   createReadSessionRuntimeProfiles,
@@ -178,7 +182,7 @@ import { applyScheduledRuntimeModelSelection } from '../../../desktop/src/main/m
 import { createScheduledBoundModel } from './scheduledBoundModelCore.js';
 import { readHostModelGroupTaskAccount } from './model-groups.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
-import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
+import { isLocalWorkerAcpExit, workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession, persistAppliedModelGroupBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
@@ -194,7 +198,9 @@ import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.j
 import { makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { modelGroupFailureCooldown } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
 import {
+  recoverScheduledGroupBeforeSend,
   runModelGroupBeforeSend,
+  type ScheduledGroupRecovery,
   type RunModelGroupBeforeSendPorts,
   type RunModelGroupBeforeSendSessionRow,
 } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
@@ -282,6 +288,7 @@ export interface HostRuntimeSelectionDeps {
   };
   readProviderGroupBinding: Parameters<typeof createSubscriptionFastPolicies>[0]['readProviderGroupBinding'];
   readProviderGroup: Parameters<typeof createSubscriptionFastPolicies>[0]['readProviderGroup'];
+  clearProviderGroupBinding?: ProviderGroupBindingClear;
   modelGroups?: {
     projectBinding(
       sessionId: string,
@@ -561,11 +568,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }), sessionId, boundaryClientId, ownerScope ?? null),
     log: deps.log,
   };
+  const assertMayLeaveGroup = (sessionId: string) => {
+    if (!deps.clearProviderGroupBinding) assertNoProviderGroupBinding(deps, sessionId);
+  };
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
     createBatchGuard: undefined,
     enableFailedSwitchWithdrawal: false,
     resolveProviderGroupTarget: undefined,
-    clearProviderGroupBinding: undefined,
+    clearProviderGroupBinding: deps.clearProviderGroupBinding,
     assertStoredLocalModelAvailable: undefined,
     assertAgentDeviceRouteUsable: (deviceId, agent, model, providerId) =>
       readAgentDeviceHandoffWindow(deviceId, agent, model, providerId, false),
@@ -801,7 +811,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
   }));
   const ports = (): SessionRuntimeSelectionPorts => explicitPorts<SessionRuntimeSelectionPorts>({
-    needsSubscriptionAccountHandoff: undefined,
+    needsSubscriptionAccountHandoff: async (sessionId, row) => await activeHostSubscriptionAccounts()?.needsNewSession(sessionId, row) ?? false,
     maker: maker(),
     updateRouteEffort: undefined,
     agentSwitchPending: pendingSwitches,
@@ -812,7 +822,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       const { agentDeviceId } = input.runtimeStatus;
       if (!agentDeviceId || !isDeviceAgentTask(input.runtimeStatus) || !deps.agentLocation)
         throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
-      assertNoProviderGroupBinding(deps, input.sessionId);
+      assertMayLeaveGroup(input.sessionId);
       const assertAccess = await deps.agentLocation.prepareAccess(agentDeviceId);
       input.assertRuntimeOwnerCurrent();
       const apply = isProviderShareAgentDeviceId(agentDeviceId) ? applyShareRuntimeSelection : applyAgentDeviceRuntimeSelection;
@@ -1414,13 +1424,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        usesLocalSubscriptionAccounts: providerId => activeHostClaudeAccounts()?.serves(providerId) ?? false,
+        usesLocalSubscriptionAccounts: providerId => activeHostSubscriptionAccounts()?.serves(providerId) ?? false,
         performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap,
           routeChangeAttribution, accountId, accountChanges, commitLocalRoute }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
           const localSubscriptionAccount = accountChanges
-            ? activeHostClaudeAccounts()?.routedChange(sid, providerId, accountId, commitLocalRoute) : undefined;
+            ? activeHostSubscriptionAccounts()?.routedChange(sid, providerId, accountId, commitLocalRoute) : undefined;
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -1542,6 +1552,27 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     await scheduledModel.restoreBeforeSend(sessionId, options, () => { signal.throwIfAborted(); options.assertRouteCurrent?.(); });
   }
 
+  async function reconcileStaleProviderGroupBinding(sessionId: string, check?: () => void): Promise<void> {
+    if (!deps.clearProviderGroupBinding || deps.inputQueue.isHeldForDesktop() || isAppSessionBoundaryPending()) return;
+    check?.();
+    const binding = deps.readProviderGroupBinding(sessionId);
+    if (!binding || binding.groupDeviceId) return;
+    const row = await getSessionRowSnapshot(sessionId);
+    check?.();
+    if (!row || row.remoteHostId) return;
+    const location = { agentDeviceId: row.agentDeviceId ?? null, providerId: row.providerId ?? null };
+    if (!isProvablyStaleLocalProviderGroupBinding(binding, location, deps.readProviderGroup)) return;
+    try {
+      await deps.clearProviderGroupBinding(sessionId, { expectedBinding: binding });
+    } catch (error) {
+      check?.();
+      deps.log.warn('runtime-selection: stale provider group binding reconcile failed', {
+        sessionId,
+        err: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   return {
     imSessionControl,
     restoreScheduledModel,
@@ -1554,9 +1585,19 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       return readSessionRuntimeProfiles(sessionId);
     },
     readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
-    setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
-      return writeTaskRuntime(input, captureRouteOwner(), check,
+    async setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
+      const sameOwner = captureRouteOwner();
+      const result = await writeTaskRuntime(input, sameOwner, check,
         id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid), pendingSwitches.get(id)));
+      if (result.ok && sameOwner()) {
+        const ownerCheck = () => {
+          if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+          check();
+        };
+        await withSendToSessionLock(input.targetSessionId, () =>
+          sameOwner() ? reconcileStaleProviderGroupBinding(input.targetSessionId, ownerCheck) : Promise.resolve());
+      }
+      return result;
     },
     commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
       commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
@@ -1590,7 +1631,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!result.ok) throw new Error(result.errorCode);
     },
     setOrcaWorkerRuntime(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
-      return writeTaskRuntime({ ...input, builtinSourceOnly: true }, captureRouteOwner(), check);
+      const sameOwner = captureRouteOwner();
+      if (!input.builtinSourceOnly && isLocalWorkerAcpExit(input.patch)) {
+        return writeTaskRuntime<EngineKind>(input, sameOwner, check,
+          id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid), pendingSwitches.get(id)));
+      }
+      return writeTaskRuntime({ ...input, builtinSourceOnly: true }, sameOwner, check);
     },
     pendingSwitches,
     agentSwitchDeps,
@@ -1693,7 +1739,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
         const agentDeviceId = params.agentDeviceId === undefined && sessionId
           ? await readSessionAgentDeviceId(sessionId) : params.agentDeviceId;
-        if (agentDeviceId) assertNoProviderGroupBinding(deps, sessionId);
+        if (agentDeviceId) assertMayLeaveGroup(sessionId);
         const batchGuard = typeof params.sessionId === 'string' && params.batchExpected
           ? batchPermissionGuard(params.sessionId, params.batchExpected, {
               operation: 'model',
@@ -1755,7 +1801,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       assertCurrent();
     },
-    async recoverBoundScheduleModelGroup(sessionId: string, modelGroupId: string, options: {
+    async recoverBoundScheduleModelGroup(sessionId: string, recovery: ScheduledGroupRecovery, options: {
       signal?: AbortSignal; assertCurrent(): void;
     }): Promise<boolean> {
       const profileSignal = deps.inputQueue.profileRouteStartupSignal();
@@ -1764,16 +1810,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         options.signal?.throwIfAborted();
         profileSignal.throwIfAborted();
       };
-      return withSendToSessionLock(sessionId, async () => {
+      return recoverScheduledGroupBeforeSend(sessionId, recovery, options.signal, routeOptions => {
         assertCurrent();
-        const result = await runHostModelGroupBeforeSend(sessionId, {
-          scheduled: true,
-          bootstrapAfterSwitch: false,
-          fallbackSelection: { type: 'route', id: modelGroupId },
-          forceCurrentUnavailable: true,
-          signal: options.signal,
-        }, assertCurrent);
-        return result.switched;
+        return runHostModelGroupBeforeSend(sessionId, routeOptions, assertCurrent);
       });
     },
     applyPendingAgentSwitchForControl: (sessionId: string, assertCurrent: () => void) =>
@@ -1820,6 +1859,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId, assertRoute);
       assertRoute?.();
       await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId, assertRoute);
+      assertRoute?.();
+      await reconcileStaleProviderGroupBinding(sessionId, assertRoute);
       assertRoute?.();
       if (!intent && !deps.inputQueue.isHeldForDesktop() && deps.modelGroups) {
         await runHostModelGroupBeforeSend(

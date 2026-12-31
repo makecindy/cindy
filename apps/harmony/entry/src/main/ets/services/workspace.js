@@ -41,6 +41,21 @@ import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdent
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
+const DEFINITIVE_CREATE_FAILURE_CODES = new Set([
+  'INVALID_PARAMS',
+  'PRECONDITION_FAILED',
+  'NOT_FOUND',
+  'PERMISSION_DENIED',
+  'FORBIDDEN',
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+  'NOT_SUPPORTED',
+  'MODEL_VISIBILITY_NOT_READY',
+  'MODEL_SELECTION_UNAVAILABLE',
+  'PAYLOAD_TOO_LARGE',
+]);
+
 const taskView = { focusContext:[], focusClientId:'', goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, taskItem: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const sortHomeDevices = rows => rows.slice().sort((a, b) =>
@@ -1120,10 +1135,12 @@ export class Workspace {
     const response = await client.invoke(host, { channel, args }, timeout, { beforeDispatch: guard });
     guard();
     if (!response.ok) {
-      const inner = /^\[(NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT|MODEL_VISIBILITY_NOT_READY)\]/.exec(response.error.message || '');
+      const inner = /^\[(INVALID_PARAMS|NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|NOT_SUPPORTED|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT|MODEL_VISIBILITY_NOT_READY|MODEL_SELECTION_UNAVAILABLE)\](?:\s+(.*))?/.exec(response.error.message || '');
       const code = response.error.code === 'IPC_ERROR' && inner ? inner[1] : response.error.code;
+      const detail = (response.error.code === 'IPC_ERROR' && inner ? inner[2] || '' : response.error.message || '').trim();
       const error = new Error('电脑请求失败（' + code + '）');
       error.code = code;
+      if (detail) error.remoteDetail = detail;
       if (channel === 'maker:input:move' && code === 'PRECONDITION_FAILED' && isQueueMoveAnchorStaleError(response.error.message)) {
         error.queueMoveAnchorStale = true;
       }
@@ -3147,14 +3164,29 @@ export class Workspace {
       intent = { id: util.generateRandomUUID(true), title, project, firstText, engine, attachments, options, draftOnly };
       await this.cache.write(key, intent);
     }
-    const sameInput = !!intent.draftOnly === draftOnly && (intent.firstText || '') === firstText && (intent.project || '') === project && (intent.title || '') === title && (intent.engine || '') === engine &&
+    let sameInput = !!intent.draftOnly === draftOnly && (intent.firstText || '') === firstText && (intent.project || '') === project && (intent.title || '') === title && (intent.engine || '') === engine &&
       JSON.stringify((intent.attachments || []).map(a => a.id)) === JSON.stringify(attachments.map(a => a.id)) &&
       JSON.stringify(intent.options || {}) === JSON.stringify(options);
     const existing = await this.invoke('local-db:sessions:get-many', [[intent.id]], version);
     const row = existing.find(r => r.id === intent.id);
+    if (!row && !sameInput && intent.failed && !intent.uncertain && !intent.treeRequest && !intent.treePath) {
+      intent = { id: intent.id, title, project, firstText, engine, attachments, options, draftOnly };
+      await this.cache.write(key, intent);
+      this.guard(version);
+      sameInput = true;
+    }
     if (!row) {
+      const markCreateFailed = async () => {
+        if (intent.uncertain || intent.treeRequest || intent.treePath) return;
+        intent.failed = true;
+        await this.cache.write(key, intent);
+        this.guard(version);
+      };
       const requested = intent.engine || intent.options?.agent || '';
-      if (requested && requested !== 'acp' && !intent.options?.modelGroupId && !(await this.engines()).includes(requested)) throw new Error('所选引擎在当前电脑上不可用');
+      if (requested && requested !== 'acp' && !intent.options?.modelGroupId && !(await this.engines()).includes(requested)) {
+        await markCreateFailed();
+        throw new Error('所选引擎在当前电脑上不可用');
+      }
       let defaults = await this.invoke('maker:get-new-maker-defaults', [requested && requested !== 'acp' ? requested : 'codex'], version);
       let agentKind = requested || defaults.selectedAgentKind;
       let model = intent.options?.model || defaults.model;
@@ -3179,12 +3211,18 @@ export class Workspace {
         if (!agentKind) {
           const available = await this.invoke('maker:list-available-agents', [], version);
           agentKind = available.find(agent => ['codex','claude-code','pi'].includes(agent));
-          if (!agentKind) throw new Error('电脑上没有可用于新任务的引擎');
+          if (!agentKind) {
+            await markCreateFailed();
+            throw new Error('电脑上没有可用于新任务的引擎');
+          }
         }
         if (!requested && agentKind !== 'codex') defaults = await this.invoke('maker:get-new-maker-defaults', [agentKind], version);
         model = intent.options?.model || defaults.model;
         providerId = (intent.options?.model ? intent.options.provider : defaults.providerId) || undefined;
-        if (!model) throw new Error('请先在这台电脑上选择新任务的默认模型');
+        if (!model) {
+          await markCreateFailed();
+          throw new Error('请先在这台电脑上选择新任务的默认模型');
+        }
         const defaultModel = model === defaults.model && (!intent.options?.model || (intent.options.provider || '') === (defaults.providerId || ''));
         if (intent.options?.provider && agentKind !== 'acp' && !agentDeviceId && !await this.canCreateWithModel(agentKind, intent.options.provider, model, defaultModel, version)) {
           await this.cache.write(key, null);
@@ -3228,7 +3266,24 @@ export class Workspace {
         fastMode: intent.options?.fastMode ?? (resolvedGroupRoute?.fastMode ?? (defaultModel ? defaults.fastMode : undefined)),
         permissionMode: permissionModeOrAsk(intent.options?.permission || defaults.permissionMode),
       };
-      const result = await this.invoke('maker:create-session', [createPayload], version);
+      const hadUncertain = !!intent.uncertain;
+      if (!intent.uncertain || intent.failed) {
+        intent.uncertain = true;
+        delete intent.failed;
+        await this.cache.write(key, intent);
+        this.guard(version);
+      }
+      let result;
+      try {
+        result = await this.invoke('maker:create-session', [createPayload], version);
+      } catch (error) {
+        if (this.version === version && DEFINITIVE_CREATE_FAILURE_CODES.has(error?.code) && !hadUncertain && !intent.treeRequest && !intent.treePath) {
+          delete intent.uncertain;
+          intent.failed = true;
+          await this.cache.write(key, intent).catch(() => {});
+        }
+        throw error;
+      }
       if (result?.sessionId !== intent.id) throw new Error('电脑返回的任务与创建请求不一致');
       if (intent.options?.modelGroupId && resolvedGroupRoute) {
         await this.optionalRead('model-groups:bind-session', [{

@@ -93,8 +93,6 @@ export interface SilentTurnFoldAdapter<T> {
 
 export const SILENT_TURNS_KEY_PREFIX = 'silent-turns-';
 
-const MARKDOWN_IMAGE = /!\[[^\]]*\]\([^)]*\)|<img\b/i;
-
 export function isInternalTurnOrigin(origin: unknown): boolean {
   if (!origin || typeof origin !== 'object') return false;
   const { kind, groupRequest, groupThread, pluginReply } = origin as Record<string, unknown>;
@@ -124,16 +122,43 @@ export function silentTurnTopicEntry(
   return { kind: 'topicEntry', opened: byCompanion ? 'by-companion' : 'later', tasks, ...(topicSessionId ? { topicSessionId } : {}) };
 }
 
+function nextReplyLink(text: string, from: number, opener: '[' | '![') {
+  while (from < text.length) {
+    const start = text.indexOf(opener, from);
+    if (start < 0) return null;
+    const labelStart = start + opener.length;
+    const labelEnd = text.indexOf(']', labelStart);
+    if (labelEnd < 0) return null;
+    from = labelEnd + 1;
+    if (text[from] !== '(' || (opener === '[' && labelEnd === labelStart)) continue;
+    const close = text.indexOf(')', from + 1);
+    if (close < 0) return null;
+    return { start, labelStart, labelEnd, end: close + 1 };
+  }
+  return null;
+}
+
+function unwrapReplyLinks(line: string): string {
+  let plain = '';
+  let from = 0;
+  for (;;) {
+    const link = nextReplyLink(line, from, '[');
+    if (!link) return plain + line.slice(from);
+    plain += line.slice(from, link.start) + line.slice(link.labelStart, link.labelEnd);
+    from = link.end;
+  }
+}
+
 export function isFoldableSilentReply(text: string): boolean {
-  return !hasRichAnswer(text) && !MARKDOWN_IMAGE.test(text);
+  return !hasRichAnswer(text) && !/<img\b/i.test(text) && !nextReplyLink(text, 0, '![');
 }
 
 export function silentReplyPreview(text: string): string {
   for (const line of text.split('\n')) {
-    const plain = line
+    const content = line
       .replace(/^\s*(?:`{3,}.*|~{3,}.*|[-*_]{3,}\s*)$/, '')
-      .replace(/^\s*(?:>\s*)*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)?/, '')
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/^\s*(?:>\s*)*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)?/, '');
+    const plain = unwrapReplyLinks(content)
       .replace(/\*\*|__|~~|`/g, '')
       .replace(/\s+/g, ' ')
       .trim();
@@ -204,7 +229,7 @@ export function foldSilentTurns<T extends { key: string }>(
       }
     } else {
       flushRun();
-      result.push(...turn.items);
+      for (const item of turn.items) result.push(item);
     }
     turn = null;
   };
@@ -232,7 +257,9 @@ export function foldSilentTurns<T extends { key: string }>(
     const current = turn as unknown as OpenTurn<T>;
     current.items.push(item);
     if (row.kind === 'visible' || (row.kind === 'process' && row.running)) current.foldable = false;
-    if (row.kind === 'handoff' || row.kind === 'reply' || row.kind === 'topicEntry') current.tasks.push(...row.tasks);
+    if (row.kind === 'handoff' || row.kind === 'reply' || row.kind === 'topicEntry') {
+      for (const task of row.tasks) current.tasks.push(task);
+    }
     if (row.kind === 'topicEntry') {
       if (current.fromUser && row.opened === 'later') current.foldable = false;
       if (row.topicSessionId) current.topics.add(row.topicSessionId);

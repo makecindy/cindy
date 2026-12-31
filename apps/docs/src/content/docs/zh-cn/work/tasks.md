@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionCard.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionPanel.tsx"
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
@@ -110,6 +112,9 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
 verified: 2026-12-27
 verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ---
@@ -158,6 +163,8 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。如果归档的任务曾把工作派给同一台电脑上的其他任务，对方交回结果时，Cindy 会自动恢复它，静默处理后重新归档；需要你处理时，任务会留在列表里。
+
+在桌面侧栏批量归档分组或多选任务后，提示会在 8 秒内提供 **撤销** 按钮，点击可恢复本次归档成功的任务；期间已被恢复、删除或重新归档的任务保持不变。
 
 任务绑定的自动化如果 10 分钟内还会再次运行，新结果会先留在收件箱的 **进行中**。到时间后没有开始运行，任务才会移到 **待处理**。运行失败或需要你回答时，任务会立即移到 **待处理**。
 
@@ -286,6 +293,10 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 
 在桌面端本地任务中，打开排队消息的菜单，选择**合并到上一条**。只有相邻消息可以一起发送时才会显示这个选项。对异步提问的补答会单独排队，连续合并也不会跨过补答。
 
+## 按上箭头编辑排队消息
+
+在桌面端任务中，当输入框为空、没有附件或引用、也没有在翻历史或编辑其他排队消息时，直接按 `↑` 可以编辑最新一条可编辑的排队消息，效果与打开该消息菜单选择**编辑**一致。如果没有可编辑的排队消息，按 `↑` 会继续照常翻看历史输入。编辑过程中按 `↑` 不会切换到其他排队消息，也不会覆盖正在修改的内容。
+
 ## 收起任务中的长段说明
 
 在桌面端，助手写完一段较长的说明并继续调用工具或回复时，可以点这段文字上方的「收起」，再点「展开全文」原处查看。说明默认展开，最终答复始终可见。如果任务停止时这段文字是唯一的答复，它会恢复显示。
@@ -354,6 +365,12 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
 
 如果伙伴把工作交给了另一个任务，点击 **交给任务** 后面的任务标题，或展开回信后点击 **打开任务**。任务会在新窗口打开，原来的话题仍留在侧栏。也可以按 Tab 选中标题，再按 Enter 打开。
+
+## 在主对话里处理等你决定的事
+
+在桌面端的伙伴主对话中，如果伙伴的话题或任务在等你回答或授权，输入框上方会显示「N 件等你定」；有任务出错时，同一处显示「N 件出错了」。点开后可以直接选择答案、补一句条件，或选择**允许这一次**、**不允许**。需要看图或内容较长时，点 **看图再选** 或 **看原话题** 去原处处理。
+
+如果任务所在电脑离线，仍可打开原话题查看已加载的内容。先让那台电脑重新连接 Cindy，再核对结果。如果显示「还没确认是否送到」，请等 Cindy 核对，或到原话题查看最新状态。确认原请求仍在等待后，才需要重新选择。
 
 ## 更换伙伴的主力电脑
 

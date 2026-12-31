@@ -3,6 +3,7 @@ import { createComposerClipboardBridge } from './composerClipboard';
 import { createAttachmentSelection } from './attachmentSelectionCore';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
+import { readNetworkFileKeyFromArgv } from '../shared/networkPath';
 import { invokeOpenPath } from './openPath';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
@@ -38,6 +39,7 @@ import { DEVICE_LINK_INVOKE, DEVICE_LINK_PUSH } from '../shared/deviceLinkIpc';
 import type { LocalThemesResult } from '../shared/local-themes';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type SupportedLocale } from '../shared/locale';
 import {
+  RSB_SHARE_BASE_URL_ARGUMENT,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_REFRESH_CONTEXT_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
@@ -138,9 +140,13 @@ if (process.platform === 'win32' && typeof window !== 'undefined') {
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  clientEndpoints: {
+    shareBaseUrl: process.argv.find(arg => arg.startsWith(RSB_SHARE_BASE_URL_ARGUMENT))?.slice(RSB_SHARE_BASE_URL_ARGUMENT.length) ?? '',
+  },
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
   platform: process.platform,
+  networkFileKey: readNetworkFileKeyFromArgv(process.argv),
   mainConfirmation: {
     onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
       onPayload(MAIN_CONFIRMATION_REQUEST_CHANNEL, listener),
@@ -392,6 +398,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   }): Promise<unknown> => ipcRenderer.invoke('media:cache-for-session', params),
   readImageBytes: (params: { url: string }): Promise<{ base64: string; mimeType: string }> =>
     ipcRenderer.invoke('media:read-image-bytes', params),
+  readImagePreviewSize: (params: { url: string }): Promise<{ width: number; height: number }> =>
+    ipcRenderer.invoke('image-cache:preview-size', params),
   readCachedImageAsBase64: (
     params: { url: string },
   ): Promise<{ base64: string; mimeType: string }> =>
@@ -592,12 +600,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     groupPluginShare: {
       query: ({ scope, query, cursor }: import('../shared/pluginMarket').PluginMarketQuery) =>
         ipcRenderer.invoke('plugin-market:query', { scope: scope === 'organization' ? scope : 'public', query, cursor, limit: 20 }),
-      organizationPreviews: (ids: string[]) =>
-        ipcRenderer.invoke('plugin-market:organization-previews', ids),
+      groupPreviews: (ids: string[], scope?: 'public' | 'organization') =>
+        scope === 'public' ? ipcRenderer.invoke('plugin-market:public-previews', ids) : ipcRenderer.invoke('plugin-market:organization-previews', ids),
       publicSharePreview: (url: string) =>
         ipcRenderer.invoke('plugin-market:public-share-preview', url),
-      prepareShare: (pluginId: string) =>
-        ipcRenderer.invoke('plugin-market:prepare-share', pluginId, { includeAttribution: false }),
     },
     getState: (): Promise<SidebarTabWindowsState> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
@@ -876,6 +882,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   maker: {
     mcpApps: (sessionId: string | null, input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:mcp-apps:v1', sessionId, input),
+    openSessionInNewWindow: (
+      sessionId: string, deviceId?: string | null, messageClientId?: string | null,
+    ): Promise<void> =>
+      ipcRenderer.invoke('maker:open-session-in-new-window', sessionId, deviceId, messageClientId),
     onPluginUiAction: (cb: (input: unknown) => void) => onPayload('plugin-ui:action', cb),
     onPluginUiState: (cb: (input: { epoch: string; updates: import('../shared/pluginUi').PluginUiStateChange[] }) => void) => onPayload('plugin-ui:state', cb),
     listProviders: () => ipcRenderer.invoke('maker:provider:list'),
@@ -893,6 +903,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onAgentsChanged: (cb: (payload: unknown) => void) => onPayload('maker:agents:changed', cb),
     onProvidersChanged: (cb: (payload: unknown, metadata?: unknown) => void) =>
       onPayloadWithMetadata('maker:provider:changed', cb),
+    codexRuntimeRouteGet: (): Promise<{
+      authInjection: 'oauth-bearer' | 'env-key' | 'provider-oauth';
+    }> => ipcRenderer.invoke('maker:codex-runtime-route:get'),
+    onCodexRuntimeRouteChanged: (
+      cb: (payload: { authInjection: 'oauth-bearer' | 'env-key' | 'provider-oauth' }) => void,
+    ): (() => void) => onPayload('maker:codex-runtime-route-changed', cb),
+    auth: {
+      getState: (agentKind: 'claude-code' | 'codex' | 'pi'): Promise<unknown> =>
+        ipcRenderer.invoke('maker:auth:get-state', agentKind),
+      triggerLogin: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { mode?: 'browser' | 'device-code' | 'local'; ownerId?: string },
+      ): Promise<unknown> => ipcRenderer.invoke('maker:auth:trigger-login', agentKind, options),
+      cancelLogin: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { releaseOwner?: boolean; ownerId?: string },
+      ): Promise<void> => ipcRenderer.invoke('maker:auth:cancel-login', agentKind, options),
+      onStateChanged: (cb: (payload: unknown) => void): (() => void) =>
+        onPayload('maker:auth:state-changed', cb),
+      onLoginProgress: (cb: (payload: unknown) => void): (() => void) =>
+        onPayload('maker:auth:login-progress', cb),
+    },
     getCapabilities: (agentKind: string) => ipcRenderer.invoke('maker:get-capabilities', agentKind),
     getModelContextLimit: (target: import('../shared/modelContextLimit').ModelContextLimitTarget) =>
       ipcRenderer.invoke('maker:model-context-limit:get', target),
@@ -964,7 +996,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:chat-server:thread', { ...input, markRead: false, cacheOnly: true }),
       listThreads: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:followThread', input),
-      reply: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reply', input),
+      reply: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['reply']>[0]): Promise<unknown> => input.pluginCard ? ipcRenderer.invoke('maker:chat-server:reply:v2', input) : ipcRenderer.invoke('maker:chat-server:reply', input),
       editMessage: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:editMessage', input),
       shareToMain: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:shareToMain', input),
       react: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:react', input),
@@ -1000,6 +1032,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:session-background-tasks:stop', sessionId),
     deleteMessage: (sessionId: string, clientId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:message:delete', sessionId, clientId),
+    listActive: (): Promise<
+      Array<{
+        sessionId: string;
+        agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+        workDir: string;
+        capabilities: unknown;
+        isTurnRunning: boolean;
+      }>
+    > => ipcRenderer.invoke('maker:list-active'),
     resolveInteraction: (requestId: string, decision: Record<string, unknown>): Promise<unknown> =>
       ipcRenderer.invoke('maker:resolve-interaction', requestId, decision),
     onTurnChangeSetUpdated: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>

@@ -141,9 +141,15 @@ export interface RemoteAgentWireImportFile {
   data: string;
 }
 
+export interface RemoteAgentWireCachedBundle {
+  key: string;
+  digest: string;
+}
+
 export interface RemoteAgentWirePersonal {
   memory?: string;
   files: RemoteAgentWireFile[];
+  cachedBundles?: RemoteAgentWireCachedBundle[];
   permissions?: { allow?: string[]; deny?: string[]; ask?: string[] };
   instructions?: string;
   managedSkills?: RemoteAgentWireManagedSkill[];
@@ -162,6 +168,7 @@ export const REMOTE_AGENT_SYNC_FILE_BYTES = 512 * 1024;
 export const REMOTE_AGENT_SYNC_TOTAL_BYTES = 4 * 1024 * 1024;
 export const MAX_MANAGED_SKILL_BYTES = 16 * 1024 * 1024;
 export const MAX_MANAGED_SKILLS = 512;
+export const MAX_PERSONAL_CACHE_BUNDLES = 256;
 
 const MANAGED_SKILL_PART = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -222,6 +229,7 @@ export interface RemoteAgentOpenPayload {
   acceptsGroupSwitch?: boolean;
   groupSwitchToken?: string;
   requireGroupSwitchToken?: true;
+  acceptsCacheMiss?: true;
   options: RemoteAgentWireStartOptions;
   workspace: RemoteAgentWireWorkspace;
   projectFiles: RemoteAgentWireFile[];
@@ -250,7 +258,12 @@ export const PROJECT_INSTRUCTION_DIRECTORIES = [
   '.pi/skills',
   '.pi/prompts',
 ] as const;
-const PERSONAL_PREFIXES = ['.claude/skills/', '.claude/agents/', '.claude/commands/', '.claude/rules/', '.agents/skills/', '.codex/skills/'];
+export const PERSONAL_PREFIXES = ['.claude/skills/', '.claude/agents/', '.claude/commands/', '.claude/rules/', '.agents/skills/', '.codex/skills/'] as const;
+
+export function isPersonalBundleKey(key: string): boolean {
+  if (!isSafeProjectFilePath(key) || !PERSONAL_PREFIXES.some((prefix) => key.startsWith(prefix))) return false;
+  return key.split('/').length === 3;
+}
 
 const START_STRING_FIELDS = [
   'effort', 'userPrompt', 'botProfilePrompt', 'botProfileContextPrompt', 'botUserProfilePrompt',
@@ -427,6 +440,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
       ? { groupSwitchToken: value.groupSwitchToken }
       : {}),
     ...(value.requireGroupSwitchToken === true ? { requireGroupSwitchToken: true as const } : {}),
+    ...(value.acceptsCacheMiss === true ? { acceptsCacheMiss: true as const } : {}),
     options: decodeStartOptions(value.options),
     workspace: decodeWorkspace(value.workspace),
     projectFiles,
@@ -491,6 +505,17 @@ function decodePersonal(value: unknown): RemoteAgentWirePersonal {
         : [];
     }),
   };
+  if (Array.isArray(value.cachedBundles)) {
+    if (value.cachedBundles.length > MAX_PERSONAL_CACHE_BUNDLES) throw new Error('REMOTE_AGENT_INVALID');
+    const seenKeys = new Set<string>();
+    const cachedBundles = value.cachedBundles.flatMap((item): RemoteAgentWireCachedBundle[] => {
+      if (!isRecord(item) || typeof item.key !== 'string' || typeof item.digest !== 'string') return [];
+      if (!isPersonalBundleKey(item.key) || !/^[0-9a-f]{64}$/.test(item.digest) || seenKeys.has(item.key)) return [];
+      seenKeys.add(item.key);
+      return [{ key: item.key, digest: item.digest }];
+    });
+    if (cachedBundles.length) personal.cachedBundles = cachedBundles;
+  }
   const memory = optString(value.memory);
   if (memory) personal.memory = memory;
   const instructions = optString(value.instructions);
@@ -657,6 +682,7 @@ export interface RemoteAgentWireSendOptions {
   retryTranscriptUserEntryId?: string;
   userName?: string;
   planMode?: boolean;
+  preservePlanMode?: boolean;
   throwOnStartFailure?: boolean;
   origin?: unknown;
   turnAttemptToken?: number;
@@ -708,6 +734,7 @@ export async function encodeSendOptions(
     retryTranscriptUserEntryId: opts.retryTranscriptUserEntryId,
     userName: opts.userName,
     planMode: opts.planMode,
+    preservePlanMode: opts.preservePlanMode,
     throwOnStartFailure: opts.throwOnStartFailure,
     origin: jsonSafe(opts.origin),
     turnAttemptToken: opts.turnAttemptToken,
@@ -830,6 +857,7 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     retryTranscriptUserEntryId: optString(value.retryTranscriptUserEntryId, 256),
     userName: optString(value.userName, 256),
     planMode: optBool(value.planMode),
+    preservePlanMode: optBool(value.preservePlanMode),
     throwOnStartFailure: optBool(value.throwOnStartFailure),
     origin: isRecord(value.origin) && ['user', 'scheduler', 'goal'].includes(value.origin.kind as string) ? value.origin : undefined,
     turnAttemptToken: optNumber(value.turnAttemptToken),

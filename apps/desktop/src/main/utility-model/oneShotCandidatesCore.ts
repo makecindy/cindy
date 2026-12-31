@@ -8,7 +8,7 @@ import { readUtilityTextStream, streamTextResult } from './streamText.js';
 import { isOpenAiSubscriptionProvider, providerCatalogId } from '@cindy/model-providers';
 import { randomUUID } from 'node:crypto';
 
-import { type AgentKind, type Maker } from '@cindy/maker-core';
+import type { AgentKind, Maker, OneShotPart } from '@cindy/maker-core';
 import { normalizeProviderRequest, type CompatibilityHarness } from '@cindy/model-compat';
 import {
   appendProviderRequestPath,
@@ -101,6 +101,7 @@ export type UtilityTextRequestOptions = {
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
   signal?: AbortSignal;
+  parts?: OneShotPart[];
   systemPrompt?: string;
   onText?: (text: string) => void;
   onUsage?: UtilityTextUsageObserver;
@@ -846,6 +847,10 @@ async function runDefaultProfileCandidates(
   opts?: UtilityTextRequestOptions,
 ): Promise<Extract<UtilityTextResult, { ok: true }> | null> {
   for (const candidate of candidates) {
+    if (opts?.parts && !profileAcceptsImages(candidate.profile)) {
+      attempts.push({ ...skippedAttempt(candidate.profile, 'model_unavailable'), incompatibleInput: true });
+      continue;
+    }
     if (isUtilityRouteDisabled(candidate.profile)) {
       attempts.push(skippedAttempt(candidate.profile, 'model_unavailable'));
       continue;
@@ -872,7 +877,7 @@ async function runDefaultProfileCandidates(
     const candidateOpts: UtilityTextRequestOptions = {
       ...(opts ?? {}),
       beforeDispatch: async (route) => {
-        if (isUtilityRouteDisabled(candidate.profile)) return false;
+        if (isUtilityRouteDisabled(candidate.profile) || (opts?.parts && !profileAcceptsImages(candidate.profile))) return false;
         if (opts?.beforeDispatch && !(await opts.beforeDispatch(route))) return false;
         return !isUtilityRouteDisabled(candidate.profile);
       },
@@ -978,6 +983,8 @@ async function requestDefaultUtilityText(
   const attempts: UtilityTextAttempt[] = [];
   const settle = (result: UtilityTextResult): UtilityTextResult => {
     if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
+    if (!result.ok && result.reason === 'no_candidate' && result.attempts.length > 0 &&
+      result.attempts.every(attempt => attempt.incompatibleInput)) return result;
     const predictionAnswered = opts?.source === 'prompt-prediction' && attempts.some(attempt => attempt.outputRejected);
     reportAuxiliaryChainOutcome?.(
       result.ok || predictionAnswered
@@ -1145,6 +1152,11 @@ async function requestExplicitProviderText(
       }],
     };
   }
+  if (opts.parts && !acceptsImages(catalogModel)) {
+    return { ok: false, reason: 'no_candidate', attempts: [{
+      providerId: provider.id, model, transport, status: 'skipped', reason: 'model_unavailable', incompatibleInput: true,
+    }] };
+  }
   if (requestedModel && !configuredModels.some((item) =>
     item.id === requestedModel
     && isModelSelectableForNewRoute(item, { userProvider: provider.source === 'user' }))) {
@@ -1177,7 +1189,7 @@ async function requestExplicitProviderText(
     if (!currentProvider || !currentProvider.agents.includes(agentKind)) return false;
     const currentModel = currentProvider.models[agentKind]?.find((item) => item.id === model);
     if (
-      !currentModel ||
+      !currentModel || (opts.parts && !acceptsImages(currentModel)) ||
       !isModelSelectableForNewRoute(currentModel, { userProvider: currentProvider.source === 'user' })
     ) return false;
     return stableSnapshot({
@@ -1207,6 +1219,7 @@ async function requestExplicitProviderText(
       reasoningEffort: opts.reasoningEffort,
       disableReasoning: opts.disableReasoning,
       signal: opts.signal,
+      ...(opts.parts ? { parts: opts.parts } : {}),
       systemPrompt: opts.systemPrompt,
       onText: opts.onText,
       responseInstructions: opts.responseInstructions,
@@ -1331,6 +1344,7 @@ async function requestExplicitProviderText(
         reasoningEffort: requestOpts?.reasoningEffort,
         disableReasoning: requestOpts?.disableReasoning,
         signal: requestOpts?.signal,
+        ...(requestOpts?.parts ? { parts: requestOpts.parts } : {}),
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
@@ -1402,6 +1416,7 @@ async function requestBuiltinProviderText(
     reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
     disableReasoning?: boolean;
     signal?: AbortSignal;
+    parts?: OneShotPart[];
     systemPrompt?: string;
     onText?: (text: string) => void;
     responseInstructions?: string;
@@ -1486,6 +1501,7 @@ async function requestBuiltinProviderText(
         maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
         signal: requestOpts?.signal ?? input.signal,
+        ...(requestOpts?.parts ? { parts: requestOpts.parts } : {}),
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
@@ -1595,6 +1611,7 @@ async function requestBuiltinProviderText(
             timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
             supportsMaxOutputTokens: false,
             signal,
+            ...(requestOpts?.parts ? { parts: requestOpts.parts } : {}),
             systemPrompt: requestOpts?.systemPrompt,
             onText: requestOpts?.onText,
             responseInstructions: requestOpts?.responseInstructions,
@@ -1658,6 +1675,7 @@ async function requestBuiltinProviderText(
         maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
         signal: requestOpts?.signal ?? input.signal,
+        ...(requestOpts?.parts ? { parts: requestOpts.parts } : {}),
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
@@ -1787,6 +1805,7 @@ async function resolveCodexCandidate(
           maxTokens: opts?.maxTokens,
           timeoutMs: opts?.timeoutMs,
           signal: opts?.signal,
+          ...(opts?.parts ? { parts: opts.parts } : {}),
           systemPrompt: opts?.systemPrompt,
           responseInstructions: opts?.responseInstructions,
           onUsage: observer
@@ -1833,6 +1852,7 @@ function resolveLiteLlmCandidate(profile: UtilityModelProfile): UtilityTextCandi
         reasoningEffort: opts?.reasoningEffort,
         disableReasoning: opts?.disableReasoning,
         signal: opts?.signal,
+        ...(opts?.parts ? { parts: opts.parts } : {}),
         systemPrompt: opts?.systemPrompt,
         onText: opts?.onText,
         responseInstructions: opts?.responseInstructions,
@@ -1859,6 +1879,7 @@ async function requestLiteLlmText(input: {
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
   signal?: AbortSignal;
+  parts?: OneShotPart[];
   systemPrompt?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
@@ -1900,7 +1921,7 @@ async function requestLiteLlmText(input: {
                   content: instructions,
                 }]
               : []),
-            { role: 'user', content: input.prompt },
+            { role: 'user', content: chatContent(input) },
           ],
         }),
       });
@@ -1957,6 +1978,34 @@ async function requestLiteLlmText(input: {
 }
 
 type ProviderWire = 'chat-completions' | 'anthropic-messages' | 'responses';
+
+function acceptsImages(model: CatalogModel | undefined, fallback = false): boolean {
+  return model?.supportsImageInput ?? model?.modalities?.input.includes('image') ?? fallback;
+}
+
+function profileAcceptsImages(profile: UtilityModelProfile): boolean {
+  const provider = getCatalog().providers.find(item => item.id === utilityProfileRouteProviderId(profile));
+  const declared = profile.transport === 'litellm-chat-completions'
+    ? [provider?.models.codex, ...Object.values(provider?.models ?? {})].flatMap(models => models ?? [])
+    : provider?.models.codex ?? [];
+  const model = declared.find(item => item.id === profile.model
+    && (item.supportsImageInput !== undefined || item.modalities !== undefined));
+  return acceptsImages(model, profile.supportsImageInput);
+}
+
+function chatContent(input: { parts?: OneShotPart[]; prompt: string }) {
+  return input.parts?.map(part => part.type === 'image'
+    ? { type: 'image_url', image_url: { url: part.url } } : part) ?? input.prompt;
+}
+
+function anthropicContent(input: { parts?: OneShotPart[]; prompt: string }) {
+  return input.parts?.map(part => {
+    if (part.type === 'text') return part;
+    const mediaType = part.url.startsWith('data:image/png;') ? 'image/png' : 'image/jpeg';
+    const data = part.url.slice(part.url.indexOf(',') + 1);
+    return { type: 'image', source: { type: 'base64', media_type: mediaType, data } };
+  }) ?? input.prompt;
+}
 
 function findProviderModel(
   provider: ReturnType<typeof getActiveCatalog>['providers'][number],
@@ -2052,6 +2101,7 @@ async function requestProviderHttpText(input: {
   isOllama?: boolean;
   supportsMaxOutputTokens?: boolean;
   signal?: AbortSignal;
+  parts?: OneShotPart[];
   systemPrompt?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
@@ -2108,7 +2158,7 @@ async function requestProviderHttpText(input: {
           ...(rung.kind === 'off' ? { thinking: { type: 'disabled' } } : {}),
           ...(effort ? { output_config: { effort } } : {}),
           ...(input.onText ? { stream: true } : {}),
-          messages: [{ role: 'user', content: input.prompt }],
+          messages: [{ role: 'user', content: anthropicContent(input) }],
         };
       }
       const chatOffViaCompat = step.wire === 'chat-completions'
@@ -2118,7 +2168,9 @@ async function requestProviderHttpText(input: {
       const body: Record<string, unknown> = step.wire === 'responses'
         ? {
           model,
-          input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: input.prompt }] }],
+          input: [{ type: 'message', role: 'user', content: input.parts?.map(part => part.type === 'image'
+            ? { type: 'input_image', image_url: part.url }
+            : { type: 'input_text', text: part.text }) ?? [{ type: 'input_text', text: input.prompt }] }],
           ...(instructions ? { instructions } : {}),
           ...(!minimal ? { store: false, stream: true } : {}),
           ...(maxTokens !== undefined && input.supportsMaxOutputTokens !== false
@@ -2138,7 +2190,7 @@ async function requestProviderHttpText(input: {
           ...(input.onText ? { stream: true, ...(!minimal ? { stream_options: { include_usage: true } } : {}) } : {}),
           messages: [
             ...(instructions ? [{ role: 'system', content: instructions }] : []),
-            { role: 'user', content: input.prompt },
+            { role: 'user', content: chatContent(input) },
           ],
         };
       if (minimal || !input.compat) return body;
@@ -2524,6 +2576,7 @@ async function requestCustomProviderText(input: {
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
   signal?: AbortSignal;
+  parts?: OneShotPart[];
   systemPrompt?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
@@ -2609,6 +2662,7 @@ async function requestCustomProviderText(input: {
     timeoutMs: input.timeoutMs,
     isOllama: input.isOllama,
     signal: input.signal,
+    ...(input.parts ? { parts: input.parts } : {}),
     systemPrompt: input.systemPrompt,
     onText: input.onText,
     responseInstructions: input.responseInstructions,
@@ -2738,7 +2792,7 @@ function requestWithDiagnostics(...args: Parameters<typeof requestUtilityText>) 
   const opts = args[2];
   const collect = opts?.source === 'auxiliary-model-connection-test'
     || (!!ports.captureAuxiliaryHealthObserver && !opts?.providerId && !opts?.agentKind && !opts?.bypassAuxiliaryModelHealth);
-  return auxiliaryRequestContext.run({ collect, connectRetry: false }, () => meteredUtilityText(...args));
+  return auxiliaryRequestContext.run({ collect: !opts?.parts && collect, connectRetry: false }, () => meteredUtilityText(...args));
 }
 
 return { captureAuxiliaryRoutes, isUtilityRoutePaymentRequired, agentSupportsOneShot, getUtilityTextCandidates, isUtilityRouteDisabled, requestUtilityText: requestWithDiagnostics, requestExplicitUtilityText: metered(requestExplicitUtilityText), createCustomAutoReviewFallback, requestDedicatedAutoReviewCandidateText: metered(requestDedicatedAutoReviewCandidateText, 'auto-review'), toAnthropicApiModelId };

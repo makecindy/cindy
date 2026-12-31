@@ -769,6 +769,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     let link = links.get(relayId);
     if (!link) {
       link = endpoint.createLink((datagram) => {
+        if (relay?.guest?.canSend(relayId) === false) return;
         if (webrtcOverlay?.send(relayId, datagram)) return;
         if (!relayUdp?.send(relayId, datagram)) relay!.uplink.send(relayId, datagram);
       }, 1);

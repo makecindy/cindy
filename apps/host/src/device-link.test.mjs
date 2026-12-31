@@ -299,6 +299,7 @@ test('a Host draft edit reaches every desktop window and linked controller only 
     await host.stop();
     await relay.close();
     resetHostComposerDraftsCacheForTest();
+    clearCurrentDbClient();
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(profile, { recursive: true, force: true });
   });
@@ -334,6 +335,129 @@ test('a Host draft edit reaches every desktop window and linked controller only 
   await waitFor(() => windows.every(window => window.sent.length === 2) && remote.length === 2);
   assert.deepEqual(windows.map(texts), [['typed in window A', 'current account'], ['typed in window A', 'current account']]);
   assert.deepEqual(remote.map(payload => payload.draft.text), ['typed in window A', 'current account']);
+
+  const comment = {
+    id: 'bc-host-1',
+    markerNumber: 1,
+    pageUrl: 'https://private.internal/host-secret',
+    target: {
+      kind: 'element',
+      point: { x: 10, y: 20 },
+      viewport: { width: 1280, height: 720 },
+      region: null,
+      selectedText: 'secret selection',
+      immediate: false,
+      targetTag: 'div',
+      targetLabel: 'Card',
+      targetRole: null,
+      targetSelector: '#card',
+      targetPath: 'html > body > div',
+      nearbyText: null,
+      themeVariant: 'light',
+      designBaseline: null,
+      markerNumber: 1,
+    },
+    comment: 'host local-only annotation',
+    screenshot: {
+      id: 'shot-host-1',
+      name: 'browser-comment-1.png',
+      mimeType: 'image/png',
+      size: 1024,
+      ext: '.png',
+      category: 'image',
+      addedAt: 1000,
+    },
+  };
+  const prevWinCount = windows[0].sent.length;
+  const prevRemoteCount = remote.length;
+  const withComment = await mutateHostComposerDraft(
+    { op: 'setBrowserComments', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, browserComments: [comment] },
+    { caller: 'local' },
+  );
+  assert.equal(withComment.applied, true);
+  await waitFor(() => windows.every(w => w.sent.length > prevWinCount) && remote.length > prevRemoteCount);
+  assert.deepEqual(windows[0].sent.at(-1)[1].draft?.browserComments, [comment]);
+  assert.deepEqual(windows[1].sent.at(-1)[1].draft?.browserComments, [comment]);
+  assert.equal(JSON.stringify(remote.at(-1)).includes('browserComments'), false);
+  assert.equal(JSON.stringify(remote.at(-1)).includes('host local-only annotation'), false);
+
+  const prevWinCount2 = windows[0].sent.length;
+  const prevRemoteCount2 = remote.length;
+  const commentsOnly = await mutateHostComposerDraft(
+    { op: 'setBrowserComments', sessionKey: 'sess-comments-only', browserComments: [comment] },
+    { caller: 'local' },
+  );
+  assert.equal(commentsOnly.applied, true);
+  await waitFor(() => windows.every(w => w.sent.length > prevWinCount2) && remote.length > prevRemoteCount2);
+  assert.deepEqual(windows[0].sent.at(-1)[1].draft?.browserComments, [comment]);
+  assert.equal(remote.at(-1).sessionKey, 'sess-comments-only');
+  assert.equal(remote.at(-1).draft, null);
+  assert.equal(JSON.stringify(remote.at(-1)).includes('browserComments'), false);
+
+  const draftSqlite = new Database(':memory:');
+  draftSqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  for (const table of [sessions, botSessionLinks, botProfiles, botProfileVersions, botDelegations]) {
+    const columns = Object.values(getTableColumns(table)).map(
+      column => `"${column.name}" ${column.getSQLType()}${column.notNull ? ' NOT NULL' : ''}`,
+    );
+    draftSqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(',')})`);
+  }
+  t.after(() => draftSqlite.close());
+  setCurrentDbClient(createDbClientForHandle({ db: draftSqlite, drizzle: drizzle(draftSqlite) }), 'test-draft-push-owner');
+  const remoteGetMain = await controller.invoke('host', {
+    channel: 'maker:composer-draft:get',
+    args: [COMPOSER_DRAFT_NEW_SESSION_KEY],
+  });
+  assert.equal(remoteGetMain.ok, true, JSON.stringify(remoteGetMain));
+  assert.equal(remoteGetMain.result.draft.text, 'typed in window A');
+  assert.equal(JSON.stringify(remoteGetMain.result).includes('browserComments'), false);
+
+  const remoteGetOnly = await controller.invoke('host', {
+    channel: 'maker:composer-draft:get',
+    args: ['sess-comments-only'],
+  });
+  assert.equal(remoteGetOnly.ok, true);
+  assert.equal(remoteGetOnly.result.draft, null);
+  assert.equal(JSON.stringify(remoteGetOnly.result).includes('browserComments'), false);
+
+  const remoteList = await controller.invoke('host', {
+    channel: 'maker:composer-draft:list',
+    args: [],
+  });
+  assert.equal(remoteList.ok, true);
+  assert.deepEqual(remoteList.result.drafts.map(d => d.sessionKey), [COMPOSER_DRAFT_NEW_SESSION_KEY]);
+  assert.equal(JSON.stringify(remoteList.result).includes('browserComments'), false);
+
+  const remoteMutate = await controller.invoke('host', {
+    channel: 'maker:composer-draft:mutate',
+    args: [{ op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'from remote controller', updatedAt: Date.now() + 100 }],
+  });
+  assert.equal(remoteMutate.ok, true);
+  assert.equal(remoteMutate.result.draft.text, 'from remote controller');
+  assert.equal(JSON.stringify(remoteMutate.result).includes('browserComments'), false);
+
+  const remoteConflict = await controller.invoke('host', {
+    channel: 'maker:composer-draft:mutate',
+    args: [{ op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'stale', baseRevision: 0, updatedAt: 1 }],
+  });
+  assert.equal(remoteConflict.ok, true);
+  assert.equal(remoteConflict.result.applied, false);
+  assert.equal(JSON.stringify(remoteConflict.result).includes('browserComments'), false);
+
+  const prevRemoteCount3 = remote.length;
+  const remoteClear = await controller.invoke('host', {
+    channel: 'maker:composer-draft:mutate',
+    args: [{ op: 'clear', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, reason: 'sent', updatedAt: Date.now() + 200 }],
+  });
+  assert.equal(remoteClear.ok, true);
+  assert.equal(remoteClear.result.draft, null);
+  assert.equal(remoteClear.result.clearedAt !== undefined, true);
+  assert.equal(JSON.stringify(remoteClear.result).includes('browserComments'), false);
+  await waitFor(() => remote.length > prevRemoteCount3);
+  assert.equal(remote.at(-1).op, 'clear');
+  assert.equal(remote.at(-1).draft, null);
+  assert.equal(JSON.stringify(remote.at(-1)).includes('browserComments'), false);
+  assert.deepEqual(windows[0].sent.at(-1)[1].draft?.browserComments, [comment]);
 });
 
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {
@@ -1977,7 +2101,26 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     args: ['task', { title: 'Draft title' }, { titleRepeatsInput: true }],
   });
   assert.deepEqual(titled, { ok: true, result: { id: 'task', title: 'Draft title' } });
-  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: undefined });
+  assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Draft title' }, options: { remoteTitle: { repeatsInput: true } } });
+  const rename = (client, ...options) => client.invoke('host', {
+    channel: 'local-db:sessions:patch-meta', args: ['task', { title: 'Renamed' }, ...options],
+  });
+  const [phone, , computer] = clients;
+  for (const [client, options, expected] of [
+    [computer, [{ titleRepeatsInput: false }], { remoteTitle: { repeatsInput: false } }],
+    [computer, [], { remoteTitle: { repeatsInput: undefined } }],
+    [phone, [], undefined],
+  ]) {
+    assert.equal((await rename(client, ...options)).ok, true);
+    assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { title: 'Renamed' }, options: expected });
+  }
+  const writesBeforeBadFlag = metaPatches.length;
+  for (const options of [{ titleRepeatsInput: 'yes' }, 'yes']) {
+    const refused = await rename(computer, options);
+    assert.equal(refused.ok, false);
+    assert.match(refused.error.message, /INVALID_PARAMS/);
+  }
+  assert.equal(metaPatches.length, writesBeforeBadFlag);
   const deleted = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'deleted', deleteTarget: 'task' }] });
   assert.deepEqual(deleted, { ok: true, result: { id: 'task', status: 'deleted' } });
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });
@@ -6236,6 +6379,14 @@ test('standalone Host forwards goal status and credential switch pushes only to 
   held = null;
   await f.settle();
   assert.deepEqual(f.frames(from, 'push'), []);
+
+  const reviewChannel = 'git-context:pr-refs-changed';
+  const reviewFrom = f.wire().sent.length;
+  f.hub.publish({ type: 'plugin_push', channel: reviewChannel, payload: { sessionId: 's1', pluginTaskPrOnly: true }, ownerStamp });
+  f.hub.publish({ type: 'plugin_push', channel: reviewChannel, payload: { sessionId: 's1' }, ownerStamp });
+  await waitFor(() => f.frames(reviewFrom, 'push', 'tablet').some(frame => frame.payload.channel === reviewChannel));
+  await f.settle();
+  assert.deepEqual(f.frames(reviewFrom, 'push', 'tablet').map(frame => frame.payload.payload), [{ sessionId: 's1' }]);
 
   const validFrom = f.wire().sent.length;
   let streamOwner = ownerStamp;

@@ -37,7 +37,7 @@ import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { hostProviderGroupInputs, type ProviderGroupInputServices } from './provider-group-inputs.js';
 import { createHostGroupStorage } from './provider-group-storage.js';
-import { wireProviderGroup, type ProviderGroupWiringServices, type ProviderGroupWiringSources } from './provider-group-wiring.js';
+import { wireProviderGroupServices, type ProviderGroupWiringServices, type ProviderGroupWiringSources } from './provider-group-wiring.js';
 
 const entry: HostIpcEntry = { ...PROVIDER_GROUP_COMMAND_IPC, nativeOnly: true, documentScope: 'connection' };
 const claude = (): ProviderView => ({
@@ -267,7 +267,7 @@ async function fixture(t: TestContext, options: Pick<ProviderGroupWiringSources,
     codexRuntime: () => hosts.codex,
     ...options,
   };
-  const wired = wireProviderGroup(services, group);
+  const wired = wireProviderGroupServices(services, group);
   cleanup.after(() => wired.close());
 
   const route = createHostIpcRoute({

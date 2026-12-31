@@ -100,6 +100,7 @@ import {
 import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-bridge';
 import { createResponsesCallIdLimitObserver, isResponsesReplayPath, responsesCallIdLengthRule, shortenCodexCallIds, shortenOpenAiReplayCallIds } from './codex-call-id-length.js';
 import { randomUUID } from 'node:crypto';
+import type { LocalRequestBodyLimit } from '@cindy/maker-shared/context-overflow-error';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -131,6 +132,8 @@ import {
   getUserProviderIdForSession,
   readProviderOAuthToken,
   providerRoutingServesWireModel,
+  routingServesWireModel,
+  sessionProviderRoutingForModel,
   resolveImplicitLocalBridgeRoute,
   resolveImplicitProviderOAuthRouteDecision,
   resolveProviderOAuthControlRouteDecision,
@@ -144,6 +147,7 @@ import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProv
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
 import { isProviderModelRouteDisabled } from './model-route-availability.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
+import { extractUsageLimitRecoveryHint } from '../../shared/usageLimitRecovery.js';
 import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, checkGuestProviderModel, checkGuestProviderOffersModel, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
 import {
   getSessionSubscriptionAccount,
@@ -403,6 +407,24 @@ const registry = createInstructionsRegistry();
 const sessionToThread = new Map<string, string>();
 const sessionToThreads = new Map<string, Set<string>>();
 const threadToSession = new Map<string, string>();
+const childThreadToParentThread = new Map<string, string>();
+const observedCatalogModelByThread = new Map<string, string>();
+interface ParentAlignedSubagentModel {
+  providerId: string;
+  requestedModel: string;
+  catalogModel: string;
+}
+
+const parentAlignedModelByThread = new Map<string, ParentAlignedSubagentModel>();
+const requestAlignedModel = Symbol('requestAlignedModel');
+type CodexAlignedRequestContext = RequestTransformCtx & { [requestAlignedModel]?: string | null };
+
+interface CollabChannels {
+  byAuthor: Map<string, string>;
+  byMessageId: Map<string, string>;
+}
+
+const collabChannelsBySession = new Map<string, CollabChannels>();
 const subagentRouteByParentThread = new Map<string, CodexSubagentRouteSnapshot>();
 const subagentRouteByThread = new Map<string, CodexSubagentRouteSnapshot>();
 const subagentCredentialRevisions = new WeakMap<CodexSubagentRouteSnapshot, number>();
@@ -417,7 +439,15 @@ const smartSubagentRoutesByThread = new Map<
 const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentIdentity>();
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
 type BudgetResponse = { requestId?: string | null; normalized?: true };
-type ResponsesAttempt = { sessionId: string; turnId: string | null; ambiguous: boolean; failedAt?: number; budgetResponse?: BudgetResponse };
+type ResponsesAttempt = {
+  sessionId: string;
+  turnId: string | null;
+  ambiguous: boolean;
+  precededBySameTurn: boolean;
+  failedAt?: number;
+  budgetResponse?: BudgetResponse;
+  bodyLimit?: { receipt: string; limit: LocalRequestBodyLimit };
+};
 const activeResponsesByThread = new Map<string, Set<ResponsesAttempt>>();
 const MAX_RECENT_RESPONSE_TURNS = 8;
 const responsesAttemptsByThread = new Map<string, Map<string, ResponsesAttempt>>();
@@ -445,7 +475,8 @@ function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['h
   if (!sessionId || sessionToThread.get(sessionId) !== threadId) return;
   const turnId = headerValue(headers, 'x-openai-subagent') ? null : codexRequestTurn(threadId, headers);
   const active = activeResponsesByThread.get(threadId) ?? new Set<ResponsesAttempt>();
-  const attempt: ResponsesAttempt = { sessionId, turnId, ambiguous: false };
+  const precededBySameTurn = !!turnId && responsesAttemptsByThread.get(threadId)?.has(turnId) === true;
+  const attempt: ResponsesAttempt = { sessionId, turnId, ambiguous: false, precededBySameTurn };
   for (const other of active) {
     if (other.sessionId === sessionId && (!turnId || !other.turnId || other.turnId === turnId)) {
       other.ambiguous = true;
@@ -483,13 +514,23 @@ function getCodexBudgetResponse(sessionId: string, threadId: string, turnId: str
   return getUnambiguousResponsesAttempt(sessionId, threadId, turnId)?.budgetResponse;
 }
 
+function getCodexLocalRequestBodyLimit(
+  sessionId: string, threadId: string, turnId: string, receipt: string,
+): LocalRequestBodyLimit | undefined {
+  const failure = getUnambiguousResponsesAttempt(sessionId, threadId, turnId)?.bodyLimit;
+  return failure?.receipt === receipt ? failure.limit : undefined;
+}
+
 function isExplicitGatewayBudgetError(error: Record<string, unknown> | null | undefined): boolean {
   if (error?.code === 'rate_limit_exceeded' || error?.type === 'rate_limit_exceeded' || error?.type === 'rate_limit_error') return false;
   return error?.type === 'budget_exceeded' || error?.code === 'budget_exceeded'
     || error?.type === 'insufficient_balance_error' || error?.code === 'insufficient_balance_error';
 }
 
-function rewriteCodexBudgetResponse(ctx: ResponseObserverCtx): ((body: Buffer) => Buffer | null) | null {
+function rewriteCodexErrorResponse(
+  ctx: ResponseObserverCtx,
+  localCustomResponse: boolean,
+): ((body: Buffer) => Buffer | null) | null {
   if (ctx.status !== 429 || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')
     || !headerValue(ctx.responseHeaders, 'content-type').toLowerCase().includes('application/json')) return null;
   const encoding = parseContentEncoding(headerValue(ctx.responseHeaders, 'content-encoding'));
@@ -500,11 +541,30 @@ function rewriteCodexBudgetResponse(ctx: ResponseObserverCtx): ((body: Buffer) =
     if (!isPlainObject(response)) return null;
     const nested = isPlainObject(response.error) ? response.error : null;
     const error = nested ?? response;
-    if (!isExplicitGatewayBudgetError(error)) return null;
-    const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
-    if (attempt) attempt.budgetResponse = { ...attempt.budgetResponse, normalized: true };
-    const rewritten = { ...error, code: 'insufficient_quota' };
-    return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
+    if (isExplicitGatewayBudgetError(error)) {
+      const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
+      if (attempt) attempt.budgetResponse = { ...attempt.budgetResponse, normalized: true };
+      const rewritten = { ...error, code: 'insufficient_quota' };
+      return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
+    }
+    if (localCustomResponse && error.type === 'usage_limit_reached'
+      && error.resets_at == null) {
+      const now = Date.now();
+      const hint = { ...error, errorStatus: 429 };
+      let resetAtMs = extractUsageLimitRecoveryHint(hint, now, { localTimeZoneTrusted: true })?.resetAtMs;
+      const minuteStart = Math.floor(now / 60_000) * 60_000;
+      const resetBeforeMinute = extractUsageLimitRecoveryHint(hint, minuteStart - 1, { localTimeZoneTrusted: true })?.resetAtMs;
+      if (resetBeforeMinute === minuteStart) {
+        const seconds = error.resets_in_seconds;
+        resetAtMs = typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0
+          && now + seconds * 1000 < minuteStart + 60_000 ? now + seconds * 1000 : null;
+      }
+      if (typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) && resetAtMs > now) {
+        const rewritten = { ...error, resets_at: Math.floor(resetAtMs / 1000) };
+        return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
+      }
+    }
+    return null;
   };
 }
 
@@ -1194,9 +1254,124 @@ function smartSubagentRouteFromHeaders(
   return route;
 }
 
+function isRegisteredCollabSubagentRequest(
+  headers: Readonly<Record<string, string>>,
+  sessionId: string | undefined,
+  threadId: string,
+): boolean {
+  if (!sessionId || threadId === 'unknown' || sessionToThread.get(sessionId) === threadId) {
+    return false;
+  }
+  const subagentKind = headerValue(headers, 'x-openai-subagent').toLowerCase();
+  if (subagentKind === CODEX_COLLAB_SPAWN_SUBAGENT) return true;
+  return !subagentKind && childThreadToParentThread.has(threadId);
+}
+
+function parentCatalogModelForCollabThread(
+  headers: Readonly<Record<string, string>>,
+  sessionId: string,
+  threadId: string,
+): string | null {
+  const directParentId =
+    headerValue(headers, 'x-codex-parent-thread-id') ||
+    childThreadToParentThread.get(threadId) ||
+    '';
+  const directModel = directParentId ? observedCatalogModelByThread.get(directParentId) : undefined;
+  if (directModel) return directModel;
+  const rootThreadId = sessionToThread.get(sessionId);
+  const rootModel = rootThreadId ? observedCatalogModelByThread.get(rootThreadId) : undefined;
+  if (rootModel) return rootModel;
+  return reviewerModelBySession.get(sessionId) ?? null;
+}
+
+function recordObservedThreadCatalogModel(
+  headers: Readonly<Record<string, string>>,
+  catalogModel: string,
+): void {
+  const trimmed = catalogModel.trim();
+  if (!trimmed || guardianParentThreadIdFromHeaders(headers)) return;
+  const sessionId = sessionIdFromHeaders(headers);
+  const threadId = selectedThreadIdFromHeaders(headers);
+  if (!sessionId || threadId === 'unknown' || threadToSession.get(threadId) !== sessionId) return;
+  observedCatalogModelByThread.set(threadId, trimmed);
+}
+
+function resolveParentAlignedSubagentModel(
+  headers: Readonly<Record<string, string>>,
+  requestedModel: string,
+  url?: string,
+): (ParentAlignedSubagentModel & { available: boolean }) | null {
+  const trimmedModel = requestedModel.trim();
+  if (!trimmedModel) return null;
+  if (url && isCodexCustomProviderNamespacePath(url)) return null;
+  const sessionId = sessionIdFromHeaders(headers);
+  const threadId = selectedThreadIdFromHeaders(headers);
+  if (!isRegisteredCollabSubagentRequest(headers, sessionId, threadId) || !sessionId) return null;
+  if (subagentRouteFromHeaders(headers)) return null;
+  if (smartSubagentRoutesByThread.get(threadId)?.has(trimmedModel)) return null;
+
+  const providerId =
+    readPoolExecutionRoute(sessionId)?.connectionId ?? getSessionProvider(sessionId);
+  if (!providerId) return null;
+  const previous = parentAlignedModelByThread.get(threadId);
+  const continued = previous?.providerId === providerId && previous.requestedModel === trimmedModel
+    ? previous : undefined;
+  const provider = getActiveCatalog().providers.find((entry) => entry.id === providerId);
+  if (!provider) return continued ? { ...continued, available: false } : null;
+  const codexRouting = provider.routing.codex;
+  if (
+    codexRouting?.authStrategy === 'oauth-passthrough' ||
+    (codexRouting?.upstream && isChatGptUpstreamBase(codexRouting.upstream))
+  ) {
+    return null;
+  }
+  const isAvailable = (modelId: string): boolean => {
+    const model = provider.models.codex?.find(entry => entry.id === modelId && !entry.disabled);
+    if (!model || isProviderRouteMutationInProgress(providerId)) return false;
+    try {
+      const routing = sessionProviderRoutingForModel(sessionId, provider, 'codex', modelId, { readOnly: true });
+      return routing !== null && routingServesWireModel(routing, modelId);
+    } catch (error) {
+      if (error instanceof Error && (
+        error.message === 'MODEL_INTERFACE_UNAVAILABLE' || error.message === 'MODEL_INTERFACE_RETIRED'
+      )) return false;
+      throw error;
+    }
+  };
+  if (continued) {
+    return { ...continued, available: isAvailable(continued.catalogModel) };
+  }
+  if (isAvailable(trimmedModel)) return null;
+
+  const parentModel = parentCatalogModelForCollabThread(headers, sessionId, threadId);
+  const candidates: string[] = [];
+  if (parentModel) {
+    const slashIndex = parentModel.lastIndexOf('/');
+    if (slashIndex >= 0) {
+      candidates.push(`${parentModel.slice(0, slashIndex + 1)}${trimmedModel}`);
+    }
+  }
+  const stripPrefix = codexRouting?.modelIdRewrite?.stripPrefix;
+  if (stripPrefix && !trimmedModel.startsWith(stripPrefix)) {
+    candidates.push(`${stripPrefix}${trimmedModel}`);
+  }
+  if (parentModel) {
+    candidates.push(parentModel);
+  }
+
+  for (const candidate of candidates) {
+    if (!hostedProviderOffersModel(sessionId, providerId, 'codex', candidate)) continue;
+    if (isAvailable(candidate)) {
+      return { providerId, requestedModel: trimmedModel, catalogModel: candidate, available: true };
+    }
+  }
+  return null;
+}
+
 function providerContextForRequest(
   headers: Readonly<Record<string, string>>,
   requestModel: string,
+  url?: string,
 ): ProviderRequestContext {
   const sessionId = sessionIdFromHeaders(headers);
   const subagentRoute = subagentRouteFromHeaders(headers);
@@ -1208,10 +1383,11 @@ function providerContextForRequest(
       subagentRoute,
     };
   }
+  const alignedModel = resolveParentAlignedSubagentModel(headers, requestModel, url);
   return {
     sessionId,
     providerId: readPoolExecutionRoute(sessionId)?.connectionId ?? (sessionId ? getSessionProvider(sessionId) : null),
-    catalogModel: requestModel,
+    catalogModel: alignedModel?.catalogModel ?? requestModel,
   };
 }
 
@@ -1335,12 +1511,37 @@ function createForcedSubagentRequestTransform(): RequestTransform {
     const requestedModel = typeof body.model === 'string' ? body.model : '';
     const route = subagentRouteFromHeaders(ctx.headers)
       ?? smartSubagentRouteFromHeaders(ctx.headers, requestedModel);
-    if (!route) return null;
-    const next: Record<string, unknown> = {
+    if (route) {
+      recordObservedThreadCatalogModel(ctx.headers, route.catalogModel);
+      const next: Record<string, unknown> = {
+        ...body,
+        model: route.catalogModel,
+      };
+      return applyReasoningEffortOverride(next, httpEffortForRoute(route, sessionId));
+    }
+    const decidedModel = (ctx as CodexAlignedRequestContext)[requestAlignedModel];
+    const alignedModel = decidedModel === undefined
+      ? resolveParentAlignedSubagentModel(ctx.headers, requestedModel, ctx.url)?.catalogModel
+      : decidedModel;
+    if (!alignedModel || alignedModel === requestedModel) {
+      recordObservedThreadCatalogModel(ctx.headers, requestedModel);
+      return null;
+    }
+    recordObservedThreadCatalogModel(ctx.headers, alignedModel);
+    log.info('aligned Codex subagent model to parent provider route', {
+      reqId: ctx.reqId,
+      sessionId: sessionId ?? null,
+      threadId: selectedThreadIdFromHeaders(ctx.headers),
+      fromModel: requestedModel,
+      toModel: alignedModel,
+      providerId: sessionId
+        ? (readPoolExecutionRoute(sessionId)?.connectionId ?? getSessionProvider(sessionId))
+        : null,
+    });
+    return {
       ...body,
-      model: route.catalogModel,
+      model: alignedModel,
     };
-    return applyReasoningEffortOverride(next, httpEffortForRoute(route, sessionId));
   };
 }
 
@@ -2560,7 +2761,7 @@ function responsesCompatibilityRoute(
   frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
 ) {
   const requestModel = typeof body.model === 'string' ? body.model : '';
-  const providerContext = providerContextForRequest(ctx.headers, requestModel);
+  const providerContext = providerContextForRequest(ctx.headers, requestModel, ctx.url);
   const customPath = parseCodexCustomProviderPath(ctx.url);
   if (customPath.kind === 'route' && customPath.pathKind === 'responses') {
     const route = customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes);
@@ -2798,16 +2999,159 @@ function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown
   return rewriteCrossProviderHistoryItemsWithStats(body)?.body ?? null;
 }
 
-function createCrossProviderCompactionCompatTransform(): RequestTransform {
+function resolveWireModelForCollabChannel(
+  providerId: string | null | undefined,
+  catalogModel: string,
+): string {
+  const trimmed = catalogModel.trim();
+  if (!trimmed) return '';
+  if (!providerId) return trimmed.toLowerCase();
+  const provider = getActiveCatalog().providers.find((entry) => entry.id === providerId);
+  const stripPrefix = provider?.routing.codex?.modelIdRewrite?.stripPrefix;
+  const wire =
+    stripPrefix && trimmed.startsWith(stripPrefix) ? trimmed.slice(stripPrefix.length) : trimmed;
+  return wire.toLowerCase();
+}
+
+function collabEncryptionChannelKey(
+  providerId: string | null | undefined,
+  upstreamBase: string,
+  wireModel: string,
+): string | null {
+  let origin: string;
+  try {
+    origin = new URL(upstreamBase).origin.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (isChatGptUpstreamBase(upstreamBase)) {
+    return `${(providerId ?? 'openai').trim().toLowerCase()}|${origin}`;
+  }
+  if (!wireModel) return null;
+  return `${(providerId ?? '').trim().toLowerCase()}|${origin}|${wireModel.trim().toLowerCase()}`;
+}
+
+function recordObservedCollabChannel(
+  headers: Readonly<Record<string, string>>,
+  body: unknown,
+  providerId: string | null | undefined,
+  upstreamBase: string,
+  wireModel: string,
+): { channels: CollabChannels; threadId: string; channelKey: string } | null {
+  if (guardianParentThreadIdFromHeaders(headers)) return null;
+  const sessionId = sessionIdFromHeaders(headers);
+  const threadId = selectedThreadIdFromHeaders(headers);
+  if (!sessionId || threadId === 'unknown' || threadToSession.get(threadId) !== sessionId) {
+    return null;
+  }
+  const channelKey = collabEncryptionChannelKey(providerId, upstreamBase, wireModel);
+  if (!channelKey) return null;
+  let channels = collabChannelsBySession.get(sessionId);
+  if (!channels) {
+    channels = { byAuthor: new Map(), byMessageId: new Map() };
+    collabChannelsBySession.set(sessionId, channels);
+  }
+  if (sessionToThread.get(sessionId) === threadId) {
+    channels.byAuthor.set('/root', channelKey);
+  } else if (isPlainObject(body) && Array.isArray(body.input)) {
+    for (let index = body.input.length - 1; index >= 0; index -= 1) {
+      const item = body.input[index];
+      if (!isPlainObject(item) || item.type !== 'agent_message') continue;
+      const recipient = typeof item.recipient === 'string' ? item.recipient.trim() : '';
+      if (!recipient || recipient === '/root') continue;
+      channels.byAuthor.set(recipient, channelKey);
+      break;
+    }
+  }
+  return { channels, threadId, channelKey };
+}
+
+interface CrossChannelAgentMessageStripResult {
+  body: Record<string, unknown>;
+  strippedAgentMessageEncryptedParts: number;
+  droppedAgentMessages: number;
+}
+
+function stripCrossChannelAgentMessageEncryptedParts(
+  body: unknown,
+  channels: CollabChannels,
+  channelKey: string,
+): CrossChannelAgentMessageStripResult | null {
+  if (!isPlainObject(body) || !Array.isArray(body.input)) return null;
+  let strippedAgentMessageEncryptedParts = 0;
+  let droppedAgentMessages = 0;
+  const input: unknown[] = [];
+  for (const item of body.input) {
+    if (isPlainObject(item) && item.type === 'agent_message' && Array.isArray(item.content)) {
+      const hasEncryptedPart = item.content.some(
+        (part) => isPlainObject(part) && part.type === 'encrypted_content',
+      );
+      if (hasEncryptedPart) {
+        const author = typeof item.author === 'string' ? item.author.trim() : '';
+        const messageId = typeof item.id === 'string' ? item.id.trim() : '';
+        let sourceChannel = messageId ? channels.byMessageId.get(messageId) : undefined;
+        if (!sourceChannel && author) {
+          sourceChannel = channels.byAuthor.get(author);
+          if (sourceChannel && messageId) channels.byMessageId.set(messageId, sourceChannel);
+        }
+        if (sourceChannel && sourceChannel !== channelKey) {
+          const content = item.content.filter(
+            (part) => !(isPlainObject(part) && part.type === 'encrypted_content'),
+          );
+          strippedAgentMessageEncryptedParts += item.content.length - content.length;
+          if (content.length > 0) input.push({ ...item, content });
+          else droppedAgentMessages += 1;
+          continue;
+        }
+      }
+    }
+    input.push(item);
+  }
+  return strippedAgentMessageEncryptedParts > 0
+    ? { body: { ...body, input }, strippedAgentMessageEncryptedParts, droppedAgentMessages }
+    : null;
+}
+
+function createCrossProviderCompactionCompatTransform(
+  frozenAuthInjection?: CodexProxyAuthInjection,
+  frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
+): RequestTransform {
   return (body, ctx) => {
     if (!ctx.upstreamBase) return null;
-    const requestModel = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
-    const providerContext = providerContextForRequest(ctx.headers, requestModel);
+    if (!isPlainObject(body)) return null;
+    const providerContext = responsesCompatibilityRoute(body, ctx, frozenAuthInjection, frozenCustomProviderRoutes);
+    recordObservedThreadCatalogModel(ctx.headers, providerContext.catalogModel);
+    const wireModel = providerContext.routing?.modelInterface?.wireModelId
+      ?? resolveWireModelForCollabChannel(providerContext.providerId, providerContext.catalogModel);
+    const isAutoModel = isCindyAutoModelId(providerContext.catalogModel);
+    const observedChannel = recordObservedCollabChannel(
+      ctx.headers,
+      body,
+      providerContext.providerId,
+      ctx.upstreamBase,
+      wireModel,
+    );
     if (isChatGptUpstreamBase(ctx.upstreamBase)
-      || isGptEncryptedHistoryModel(providerContext.catalogModel)) return null;
+      || (!isAutoModel && isGptEncryptedHistoryModel(wireModel))) {
+      if (!observedChannel) return null;
+      const stripped = stripCrossChannelAgentMessageEncryptedParts(
+        body,
+        observedChannel.channels,
+        observedChannel.channelKey,
+      );
+      if (!stripped) return null;
+      log.info('stripped cross-channel Codex agent_message encrypted content', {
+        reqId: ctx.reqId,
+        model: providerContext.catalogModel,
+        upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
+        threadId: observedChannel.threadId,
+        strippedAgentMessageEncryptedParts: stripped.strippedAgentMessageEncryptedParts,
+        droppedAgentMessages: stripped.droppedAgentMessages,
+      });
+      return stripped.body;
+    }
     const rewritten = rewriteCrossProviderHistoryItemsWithStats(body);
     if (!rewritten) return null;
-    const isAutoModel = isCindyAutoModelId(providerContext.catalogModel ?? '');
     log.info(
       isAutoModel
         ? 'rewrote incompatible Codex history for server-routed auto model'
@@ -2816,7 +3160,7 @@ function createCrossProviderCompactionCompatTransform(): RequestTransform {
         reqId: ctx.reqId,
         model: providerContext.catalogModel,
         reason: isAutoModel ? 'server-routed-auto' : 'non-gpt-model',
-        upstreamBase: ctx.upstreamBase,
+        upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
         threadId: selectedThreadIdFromHeaders(ctx.headers),
         rewroteCompactionItems: rewritten.compactionItems,
         strippedAgentMessageEncryptedParts: rewritten.strippedAgentMessageEncryptedParts,
@@ -2953,7 +3297,7 @@ function logProviderServiceTier(ctx: ResponseObserverCtx, body: Record<string, u
     reqId: ctx.reqId,
     threadId,
     sessionId,
-    upstreamBase: ctx.upstreamBase,
+    upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
     status: ctx.status,
     model: upstream.model ?? request.model,
     requestServiceTier: request.requestServiceTier,
@@ -3161,7 +3505,7 @@ function createCodexResponseObserver(): ResponseObserver {
         reqId: ctx.reqId,
         threadId: selectedThreadIdFromObserver(ctx),
         sessionId: sessionIdFromHeaders(ctx.requestHeaders) ?? null,
-        upstreamBase: ctx.upstreamBase,
+        upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
         status: ctx.status,
         model: request.model,
         bytes: total,
@@ -3904,13 +4248,29 @@ function resolveCodexCustomProviderRoutingDecision(
       return unresolvedCollabSpawnRouteDecision();
     }
     const subagentRoute = subagentRouteFromHeaders(ctx.headers);
-    const model = subagentRoute?.catalogModel ?? reportedModel;
+    const alignedSubagentModel = !subagentRoute
+      ? resolveParentAlignedSubagentModel(ctx.headers, reportedModel, ctx.url)
+      : null;
+    if (alignedSubagentModel && !alignedSubagentModel.available) {
+      return unresolvedCollabSpawnRouteDecision();
+    }
+    const alignedModel = alignedSubagentModel?.catalogModel ?? null;
+    (ctx as CodexAlignedRequestContext)[requestAlignedModel] = alignedModel;
+    const model = subagentRoute?.catalogModel ?? alignedModel ?? reportedModel;
+    const recordAlignment = () => {
+      if (!requestModel.trim() || ctx.method !== 'POST' || !isResponsesReplayPath(ctx.url)
+        || !isRegisteredCollabSubagentRequest(ctx.headers, sessionId, threadId)) return;
+      if (alignedSubagentModel) parentAlignedModelByThread.set(threadId, alignedSubagentModel);
+      else parentAlignedModelByThread.delete(threadId);
+    };
+    recordObservedThreadCatalogModel(ctx.headers, model);
     const poolRoute = readPoolExecutionRoute(sessionId);
     if (poolRoute && model) {
       const valid = () => readPoolExecutionRoute(sessionId) === poolRoute
         && poolAuthorizationProvider(sessionId, poolRoute.connectionId, model) !== null;
       if (!valid() || (subagentRoute && subagentRoute.providerId !== poolRoute.connectionId))
         return codexCustomProviderRouteFailure(403, 'pool_account_route_unavailable');
+      recordAlignment();
       return resolveProviderRouteDecision(poolRoute.connectionId, 'codex', _readGatewayKey(), model, sessionId)
         .then(resolved => resolved?.decision && valid()
           ? { ...resolved.decision, dispatchGenerationValid: valid }
@@ -3978,6 +4338,7 @@ function resolveCodexCustomProviderRoutingDecision(
       }
       return codexCustomProviderRouteFailure(403, 'remote_model_not_allowed');
     }
+    recordAlignment();
     if (model && explicitProviderId && isClaudeSubscriptionProviderId(explicitProviderId)) {
       return claudeSubscriptionCodexRefusalDecision();
     }
@@ -4230,7 +4591,7 @@ function createTransformRequestChain(
     createCodexTransform(),
     createLockedSubagentExecGuardTransform(),
     createGatewayNativeWebSearchTransform(frozenAuthInjection),
-    createCrossProviderCompactionCompatTransform(),
+    createCrossProviderCompactionCompatTransform(frozenAuthInjection, frozenCustomProviderRoutes),
     createActiveStripTransform({
       controller: xaiModelInputStripController,
       enabled: () => true,
@@ -4464,7 +4825,7 @@ async function createCodexProxyHandle(
         };
       };
       const finishForward = (decision: RoutingDecision | null): RoutingDecision | null => {
-        if (ports.diagnoseLocalResponsesLifecycle && decision?.upstreamOverride && !decision.localHandler && !guestProviderId
+        if (decision?.upstreamOverride && !decision.localHandler && !guestProviderId
           && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')
           && (customPath.kind === 'not-custom-provider-route' || (customPath.kind === 'route' && customPath.pathKind === 'responses'))
           && context.sessionId && !hasHostedSessionModelAccess(context.sessionId)
@@ -4495,7 +4856,7 @@ async function createCodexProxyHandle(
           return withDispatchStamp({ ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } });
         if (decision?.localHandler) plaintextCollaborationResponses.add(ctx.headers);
         if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return withDispatchStamp(decision);
-        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return withDispatchStamp(decision);
+        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !(ports.diagnoseLocalResponsesLifecycle && localCustomResponses.has(ctx.headers))) return withDispatchStamp(decision);
         return withDispatchStamp({ ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } });
       };
       const policy = ports.withRuntimeModelRequestPolicy;
@@ -4841,11 +5202,30 @@ async function createCodexProxyHandle(
         downshiftByThread.delete(wsThreadId);
         capacityRequestByThread.delete(wsThreadId);
         upstreamCapacityByThread.delete(wsThreadId);
-        const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
+        const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '', ctx.url);
         const fastSessionId = context.sessionId ?? guestSessionId;
         const fastProviderId = context.providerId ?? guestProviderId ?? 'openai';
-        const restricted = restrictSubscriptionRequest(body, fastSessionId, fastProviderId);
-        const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
+        const wsChannel = ctx.upstreamBase && isPlainObject(body) && !isWebSocketCancelFrame(body)
+          ? recordObservedCollabChannel(ctx.headers, body, fastProviderId, ctx.upstreamBase,
+              resolveWireModelForCollabChannel(fastProviderId, context.catalogModel))
+          : null;
+        const crossChannelStripped = wsChannel
+          ? stripCrossChannelAgentMessageEncryptedParts(body, wsChannel.channels, wsChannel.channelKey)
+          : null;
+        if (crossChannelStripped && wsChannel && ctx.upstreamBase) {
+          log.info('stripped cross-channel Codex agent_message encrypted content', {
+            model: context.catalogModel,
+            upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
+            threadId: wsChannel.threadId,
+            transport: 'websocket',
+            strippedAgentMessageEncryptedParts: crossChannelStripped.strippedAgentMessageEncryptedParts,
+            droppedAgentMessages: crossChannelStripped.droppedAgentMessages,
+          });
+        }
+        const collabCleanBody = crossChannelStripped?.body ?? body;
+        const restricted = restrictSubscriptionRequest(collabCleanBody, fastSessionId, fastProviderId);
+        const baseAfterRestricted = restricted ?? (crossChannelStripped ? collabCleanBody : null);
+        const sanitizedReasoning = stripUnverifiableWebSocketReasoning(baseAfterRestricted ?? body) ?? baseAfterRestricted;
         const replay = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
         const next = compactOversizedCodexExec(replay ?? body) ?? replay;
         const request = next ? Buffer.from(JSON.stringify(next)) : message;
@@ -5141,7 +5521,8 @@ async function createCodexProxyHandle(
         },
       };
     },
-    rewriteErrorResponse: guestProviderId ? undefined : rewriteCodexBudgetResponse,
+    rewriteErrorResponse: guestProviderId ? undefined
+      : ctx => rewriteCodexErrorResponse(ctx, localCustomResponses.has(ctx.requestHeaders)),
     transformResponse: (ctx) => {
       const response = {
         contentType: ctx.responseHeaders['content-type'] ?? '',
@@ -5150,7 +5531,7 @@ async function createCodexProxyHandle(
       return chainResponseTransforms(
         createResponsesNullArrayRepairTransform({
           ...response,
-          diagnoseOrphanText: ctx.status === 200 && localCustomResponses.has(ctx.requestHeaders),
+          diagnoseOrphanText: ports.diagnoseLocalResponsesLifecycle && ctx.status === 200 && localCustomResponses.has(ctx.requestHeaders),
         }),
         execAdapter.createResponseTransform(ctx.reqId, response),
       );
@@ -5198,6 +5579,19 @@ async function createCodexProxyHandle(
     ),
     localResponseObserver: composeResponseObservers(observeGuestUsage, observeUsagePricing),
     maxRequestBodyBytes: CODEX_PROXY_MAX_REQUEST_BODY_BYTES,
+    attestLocalRequestBodyLimit: ({ method, url, headers }, limit) => {
+      if (guestProviderId || method !== 'POST' || !url.split('?', 1)[0]?.endsWith('/responses')
+        || headerValue(headers, 'x-openai-subagent')) return;
+      const threadId = selectedThreadIdFromHeaders(headers);
+      if (!codexRequestTurn(threadId, headers)) return;
+      const settle = responsesAttemptByHeaders.has(headers) ? undefined : beginResponsesAttempt(threadId, headers);
+      const attempt = responsesAttemptByHeaders.get(headers);
+      settle?.();
+      if (!attempt?.turnId || attempt.ambiguous || attempt.precededBySameTurn) return;
+      const receipt = `cindy-body-limit-${randomUUID()}`;
+      attempt.bodyLimit = { receipt, limit };
+      return receipt;
+    },
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
     debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
@@ -5539,12 +5933,18 @@ function bindThreadToSession(sessionId: string, threadId: string): void {
     return false;
   }
 
-  if (previousSessionId === sessionId && registry.get(childThreadId) !== undefined) return true;
+  if (previousSessionId === sessionId && registry.get(childThreadId) !== undefined) {
+    if (!childThreadToParentThread.has(childThreadId)) {
+      childThreadToParentThread.set(childThreadId, parentThreadId);
+    }
+    return true;
+  }
 
   const threads = sessionToThreads.get(sessionId) ?? new Set<string>();
   threads.add(childThreadId);
   sessionToThreads.set(sessionId, threads);
   threadToSession.set(childThreadId, sessionId);
+  childThreadToParentThread.set(childThreadId, parentThreadId);
   registry.set(childThreadId, text);
   const inheritedSubagentRoute =
     subagentRouteByThread.get(parentThreadId)
@@ -5588,6 +5988,7 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThreads.delete(sessionId);
   sessionToThread.delete(sessionId);
   reviewerModelBySession.delete(sessionId);
+  collabChannelsBySession.delete(sessionId);
   hostedWebSocketSessionIds.delete(sessionId);
   wsAccessFallbackBySession.delete(sessionId);
   for (const threadId of threadIds) {
@@ -5596,6 +5997,9 @@ function clearSessionThreads(sessionId: string): string[] {
         handle.forgetWebSocketStateForThread?.(threadId);
       }
       threadToSession.delete(threadId);
+      childThreadToParentThread.delete(threadId);
+      observedCatalogModelByThread.delete(threadId);
+      parentAlignedModelByThread.delete(threadId);
       activeResponsesByThread.delete(threadId);
       responsesAttemptsByThread.delete(threadId);
       downshiftByThread.delete(threadId);
@@ -5636,6 +6040,10 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThread.clear();
   sessionToThreads.clear();
   threadToSession.clear();
+  childThreadToParentThread.clear();
+  observedCatalogModelByThread.clear();
+  parentAlignedModelByThread.clear();
+  collabChannelsBySession.clear();
   activeResponsesByThread.clear();
   responsesAttemptsByThread.clear();
   downshiftByThread.clear();
@@ -5711,5 +6119,5 @@ function clearSessionThreads(sessionId: string): string[] {
   }));
   clearCodexTextOnlyPolicies();
 }
-return { setCodexAppliedCustomProviderRoutes, getCodexBudgetResponse, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
+return { setCodexAppliedCustomProviderRoutes, getCodexBudgetResponse, getCodexLocalRequestBodyLimit, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
 }
