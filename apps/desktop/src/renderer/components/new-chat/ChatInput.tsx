@@ -716,6 +716,7 @@ interface ChatInputProps {
     files: AttachedFile[],
   ) => Promise<boolean>;
   onQueueEditCancel?: () => void;
+  onEditLatestQueuedMessage?: () => boolean;
   onQueueSteer?: (clientId: string) => Promise<boolean>;
   steeringQueueClientIds?: string[];
   messages?: Array<{ role: string; content: string; quotesEncoded?: boolean }>;
@@ -1047,6 +1048,7 @@ export function ChatInput({
   queueEditSaving = false,
   onQueueEditSubmit,
   onQueueEditCancel,
+  onEditLatestQueuedMessage,
   onQueueSteer,
   steeringQueueClientIds = [],
   messages,
@@ -1358,6 +1360,24 @@ export function ChatInput({
   queueEditingClientIdRef.current = queueEditingClientId;
   const onQueueEditCancelRef = useRef(onQueueEditCancel);
   onQueueEditCancelRef.current = onQueueEditCancel;
+  const onEditLatestQueuedMessageRef = useRef(onEditLatestQueuedMessage);
+  onEditLatestQueuedMessageRef.current = onEditLatestQueuedMessage;
+  const hasPendingFilesRef = useRef(hasPendingFiles);
+  hasPendingFilesRef.current = hasPendingFiles;
+  const queueEditArrowUpBlockedRef = useRef(disabled || sendBlocked);
+  const composerMenuOpenRef = useRef(false);
+  const composerEmptyForQueueEditRef = useRef<() => boolean>(() => false);
+  composerEmptyForQueueEditRef.current = () => {
+    const draftKeyForCheck = storageKeyForDraftRef.current;
+    return (
+      latestAttachmentsRef.current.length === 0 &&
+      !hasPendingFilesRef.current &&
+      browserCommentsRef.current.length === 0 &&
+      voiceDraftTextRef.current.length === 0 &&
+      !voiceBusyOnCurrentComposerRef.current &&
+      !(draftKeyForCheck && getComposerDraft(draftKeyForCheck)?.quotes?.length)
+    );
+  };
   const queueEditCancelAllowedRef = useRef(true);
   const mergedCardRef = useRef<HTMLDivElement | null>(null);
   const paletteAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -2489,15 +2509,40 @@ export function ChatInput({
         }
 
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          const history = userHistoryRef.current.entries;
-          if (history.length === 0) return false;
+          if (queueEditingClientIdRef.current) return false;
 
           const editorInstance = view.state.doc;
           const idx = historyIndexRef.current;
+          const isEmpty = composerDocIsEmpty(editorInstance);
+          if (
+            event.key === 'ArrowUp' &&
+            idx === -1 &&
+            isEmpty &&
+            view.editable &&
+            !event.shiftKey &&
+            !event.altKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.repeat &&
+            !event.isComposing &&
+            event.keyCode !== 229 &&
+            !view.composing &&
+            !imeCompositionTokenRef.current &&
+            !composerMenuOpenRef.current &&
+            !queueEditArrowUpBlockedRef.current &&
+            composerEmptyForQueueEditRef.current() &&
+            onEditLatestQueuedMessageRef.current?.()
+          ) {
+            event.preventDefault();
+            return true;
+          }
+
+          const history = userHistoryRef.current.entries;
+          if (history.length === 0) return false;
+
           const isUnmodifiedHydratedHistory =
             idx >= 0 && hydratedHistoryDocumentRef.current?.eq(editorInstance) === true;
-          if (!isUnmodifiedHydratedHistory && !composerDocIsEmpty(editorInstance)) return false;
-          const isEmpty = composerDocIsEmpty(editorInstance);
+          if (!isUnmodifiedHydratedHistory && !isEmpty) return false;
           const replaceWithHistoryEntry = (entry: ComposerHistoryEntry) => {
             const historyDocument = view.state.schema.nodeFromJSON(
               composerHistoryEntryToDocument(entry),
@@ -3085,6 +3130,7 @@ export function ChatInput({
   });
   voiceBusyOnCurrentComposerRef.current = voiceBusyOnCurrentComposer;
   const composerMutationLocked = composerEditorLocked || voiceBusyOnCurrentComposer;
+  queueEditArrowUpBlockedRef.current = composerMutationLocked || sendBlocked;
   const canReceiveComposerDrag = () => !!sessionId && storageKey === sessionId && !sharedGuest &&
     !composerMutationLocked && !remoteHostId && !deviceLinkDeviceId && !getSessionDeviceId(sessionId) &&
     typeof window.electronAPI?.maker?.redeemComposerAttachmentDrag === 'function';
@@ -4989,6 +5035,7 @@ export function ChatInput({
     effectiveAt?.activation === 'typed' && !isRemoteSession && suppressedAtAt !== effectiveAt.from;
   const syntheticAtOpen = effectiveAt?.activation === 'synthetic';
   const atOpen = typedAtOpen || syntheticAtOpen;
+  composerMenuOpenRef.current = paletteOpen || atOpen;
 
   const closeAtPanel = useCallback(() => {
     if (effectiveAt?.activation === 'typed') {
