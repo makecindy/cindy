@@ -14,6 +14,7 @@ export interface CustomMcpConfig {
   transport: McpTransport;
   url: string;
   headers: Record<string, string>;
+  headersUnreadable?: boolean;
 }
 
 export interface CustomMcpListContext {

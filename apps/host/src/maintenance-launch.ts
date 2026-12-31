@@ -27,7 +27,9 @@ export interface SuspendedMaintenanceChild {
 
 export type BoundReceipt = { target: MaintenanceTarget; stamp: MaintenanceGeneration };
 
-export type MaintenanceColdStartOwner = Pick<MaintenanceTarget['receipt'], 'profileIdentity' | 'ownerId'>;
+export type MaintenanceColdStartOwner = Pick<MaintenanceTarget['receipt'], 'profileIdentity' | 'ownerId'> & {
+  readonly legacyProfileIdentity?: string;
+};
 type PersistedReceipt = Parameters<WorkspaceMaintenanceCheck>[0];
 
 export interface ColdStartLeftoverReceipt {
@@ -84,13 +86,19 @@ export function classifyLeftoverReceipt(
     return { state: 'unknown' };
   }
   const registrar = { pid: receipt.pid, startedAtMs: identity.startedAtMs, executablePath: identity.executablePath };
+  const profileIdentities = resolved.legacyProfileIdentity && resolved.legacyProfileIdentity !== resolved.profileIdentity
+    ? [resolved.profileIdentity, resolved.legacyProfileIdentity]
+    : [resolved.profileIdentity];
+  const executables = [...new Set([identity.executablePath, ...hostExecutables])];
   return {
     state: 'live',
-    targets: [...new Set([identity.executablePath, ...hostExecutables])].map(executablePath => ({
-      receipt: { profileIdentity: resolved.profileIdentity, ownerId: resolved.ownerId, botId: receipt.botId, receiptId: receipt.id, registrar },
-      host: { pid: leftover.stamp.pid, startedAtMs: leftover.stamp.startedAtMs, executablePath, instanceId: leftover.stamp.hostInstance },
-      ownerGeneration: leftover.stamp.ownerGeneration,
-    })),
+    targets: profileIdentities.flatMap(profileIdentity =>
+      executables.map(executablePath => ({
+        receipt: { profileIdentity, ownerId: resolved.ownerId, botId: receipt.botId, receiptId: receipt.id, registrar },
+        host: { pid: leftover.stamp.pid, startedAtMs: leftover.stamp.startedAtMs, executablePath, instanceId: leftover.stamp.hostInstance },
+        ownerGeneration: leftover.stamp.ownerGeneration,
+      })),
+    ),
   };
 }
 

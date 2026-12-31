@@ -49,7 +49,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: text }) }));
 vi.mock('react-native-svg', () => ({ default: () => null, Circle: () => null }));
 vi.mock('@/platform/appForegroundState', () => ({ getEffectiveAppState: () => mocks.app }));
 vi.mock('lucide-react-native', () => ({
-  Share: () => null, ChevronDown: () => null, ChevronUp: () => null, RotateCw: () => null, Square: () => null,
+  Share: () => null, Download: () => null, ChevronDown: () => null, ChevronUp: () => null, RotateCw: () => null, Square: () => null,
 }));
 vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: ({ name }: { name: string }) => <i data-testid="icon">{name}</i> }));
 vi.mock('@/components/AppText', () => ({
@@ -68,6 +68,7 @@ vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: { border: '#cccccc', errorText: '#cc0000', surfaceElevated: '#ffffff', textPrimary: '#000000', textSecondary: '#555555' } }),
 }));
 vi.mock('@/session/nativeFileShare', () => ({ nativeFileShare: () => vi.fn() }));
+vi.mock('@/session/nativeFileSave', () => ({ nativeFileSave: () => undefined }));
 vi.mock('@/session/shareDeliveredFiles', () => ({ presentDeliveredFiles: mocks.present }));
 
 const files: PayloadToolFile[] = [

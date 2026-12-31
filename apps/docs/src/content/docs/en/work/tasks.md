@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionCard.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionPanel.tsx"
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
@@ -19,6 +21,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
+  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
@@ -88,6 +92,7 @@ sources:
   - "apps/host/src/agent/wave4/taskWaitingCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/PendingTaskMoveChip.tsx"
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
@@ -106,8 +111,15 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
+  - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
+  - "apps/desktop/src/main/sessionMarkdownSave.ts"
+  - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
+verified: 2026-12-31
+verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -154,6 +166,8 @@ The desktop and mobile apps each remember your choice for the project. For remot
 With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
 
 **Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry. If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
+
+After archiving a group or multiple selected sessions in the desktop sidebar, the notice offers an **Undo** button for 8 seconds to restore only the sessions archived in that batch; sessions already restored, deleted, or archived again stay unchanged.
 
 If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
 
@@ -256,6 +270,10 @@ In desktop branch review for a local worktree task, select a local target indepe
 
 If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
 
+## Hand off a failed commit to the Agent
+
+When a commit from the desktop Review tab is rejected by a pre-commit check or Git hook, the failure notice shows the reason and offers **Fix with Agent**. Selecting it adds the condensed, redacted output to the current task’s composer without sending it, keeping any existing draft and attachments so you can review before sending.
+
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
@@ -273,6 +291,10 @@ After the first reply finishes in your main one-to-one chat with a buddy, use **
 ## Merge queued messages
 
 In a local task on desktop, open a queued message’s menu and choose **Merge into previous message**. This option appears only when adjacent messages can be sent together. Replies to async questions stay queued separately, and consecutive merges do not cross them.
+
+## Edit the latest queued message with Up Arrow
+
+In a desktop task, press `↑` when the input box is completely empty (no text, chips, quotes or attachments) and you are not browsing history or editing another queued message. Cindy opens the latest editable queued message for editing with the caret at the end, matching **Edit** in the message menu. When no queued message is editable, `↑` browses input history as before. Pressing `↑` while editing a queued message leaves your edit in place.
 
 ## Collapse a long update
 
@@ -302,7 +324,7 @@ In the task menu (right-click the task in the sidebar, or **···** at the top 
 
 If a local folder appears in the desktop sidebar but is missing from the move list, open the folder group’s menu and choose **Add folder as project**. Select the folder and create the project to make it available in the move list. This works even when all the tasks in the group are individually pinned.
 
-If the task is running, Cindy asks how to move it first. **Move when this turn ends** moves it automatically once the current turn is over, and **Cancel move** in the notice takes the request back. **Stop now and move it** stops the turn, then moves the task.
+If the task is running, Cindy asks how to move it first. **Move when this turn ends** shows a pending-move chip in that conversation’s header where **Cancel move** (**×**) takes the request back, and moves the task automatically once the current turn is over. **Stop now and move it** stops the turn, then moves the task.
 
 ## Continue a task on another computer
 
@@ -333,6 +355,8 @@ On desktop, you can choose a different shortcut in **Settings > Voice Input**. O
 
 If a gray message in a desktop group chat says delivery hasn’t been confirmed yet, keep the message and avoid resending it. You can check the same group or topic on your phone to see whether the message has appeared. Its absence alone doesn’t mean delivery failed. If the message says an earlier message couldn’t be sent, check the earlier message for details.
 
+If the earlier message says “Not sent,” select **Retry**, or select **Delete** if you no longer want to send it. If Cindy couldn’t save the message locally before sending it, Cindy automatically resumes sending in order once it can write to local storage again.
+
 ## Start a thread from a message
 
 In a desktop chat with a buddy, hover over your message or your buddy’s reply and click **Start a thread**. If it already has replies, click **View thread** to continue the discussion. Start a thread on another message for a separate discussion.
@@ -342,6 +366,12 @@ To give a thread a clearer name, right-click it in the thread list and choose **
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
 
 If your buddy hands work to another session, click the title after **Handed to**, or expand the reply and click **Open session**. The session opens in a new window and your thread stays in the sidebar. You can also press Tab to focus the title, then press Enter to open it.
+
+## Handle decisions from the main chat
+
+In a buddy’s main chat on desktop, you’ll see **N waiting for you** above the message box when one of its topics or tasks needs an answer or permission. If a task fails, the same place shows **N failed**. Open it to pick an answer, add a condition, or choose **Allow once** or **Don't allow**. When you need to see images or read something long, choose **View images to choose** or **Open topic** to handle it there.
+
+If the computer running the task is offline, you can still open the original topic and see content that has already loaded. Reconnect that computer to Cindy before checking the result. If delivery is still unconfirmed, wait for Cindy to check or look for the latest status in the topic. Submit again only if the original request is still waiting for your decision.
 
 ## Change a buddy’s main computer
 
@@ -368,3 +398,7 @@ Select projects and choose **Review selection**. Check the folder paths and choo
 Open Settings → General → Collaboration → Buddy main chat rotation. Enter a current context token limit and save. Leave it blank to disable this condition. When the underlying session has no current reading, message count, size and age still apply. Rotation preserves the chat, history, schedules and bindings.
 
 Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.
+
+## Export a session
+
+Open a local session’s menu on desktop and choose **Export session…**. Keep **Session bundle** to save a `.cshare` package for another Cindy desktop, or switch to **Markdown text** to save your messages and AI replies as a `.md` file without tool logs, reasoning, or image files.

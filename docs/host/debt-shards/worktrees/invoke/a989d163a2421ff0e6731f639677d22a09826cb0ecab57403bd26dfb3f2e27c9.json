@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "worktree:repository-trust",
+  "row": "| `worktree:repository-trust` | invoke | B（信任其他系统账号的仓库须由本机窗口里的用户当面确认） | 两次快照都未注册（按需注册或未走到） | 0 | `worktree/index.ts` |",
+  "retiredDebt": false
+}

@@ -265,4 +265,19 @@ describe('version management main boundary', () => {
     await expect(actCindyVersion('switch', id)).rejects.toThrow('unavailable');
     expect(h.handoff).not.toHaveBeenCalled();
   });
+  it('marks personal versions incompatible and blocks switching to them in Host client mode', async () => {
+    await seedPersonal(id, 'a'.repeat(40));
+    setPersonal(id);
+    vi.stubEnv('CINDY_HOST_API', 'http://127.0.0.1:43210');
+    try {
+      const state = await getCindyVersions();
+      expect(state.versions.find((version) => version.id === 'personal')?.compatible).toBe(false);
+      await expect(actCindyVersion('switch', id)).rejects.toThrow('incompatible');
+      await expect(actCindyVersion('switch', 'personal')).rejects.toThrow('incompatible');
+      expect(h.handoff).not.toHaveBeenCalled();
+      expect(h.quit).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
