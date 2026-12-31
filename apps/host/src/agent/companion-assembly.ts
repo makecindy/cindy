@@ -309,8 +309,9 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     const profileAllowsInput = stored.profileHidden == null || (stored.role === 'canonical' && !forHandoff);
     const linkedWorker = !forHandoff && stored.role === 'collab' && task.source === 'desktop' &&
       task.orcaRole === 'worker' && !task.orcaRemoteLead;
-    const companionEligible = (linkedWorker || (task.source === 'bot' && permittedRole)) && !!botId && stored.archivedAt == null
-      && stored.profileStatus === 'active' && profileAllowsInput && task.hiddenAt == null && task.status === 'active';
+    const visibleLane = task.source === 'bot' && permittedRole && task.hiddenAt == null;
+    const companionEligible = (linkedWorker || visibleLane) && !!botId && stored.archivedAt == null
+      && stored.profileStatus === 'active' && profileAllowsInput && task.status === 'active';
     const companionReady = companionEligible && companionCanRun(botId);
     if (forHandoff && (task.source === 'bot' || botId) && !companionReady) return null;
     const storedKind = task.agentKind;

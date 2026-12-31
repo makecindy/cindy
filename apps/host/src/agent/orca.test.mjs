@@ -316,8 +316,10 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   let runtime;
   const companionHomes = new Set();
   const readCompanion = createHostSessionReader(id => companionHomes.has(id));
+  const reconciledCompanions = [];
   const companionStart = createHostCompanionStart({
-    authority: id => companionHomes.has(id), reconcile: async () => null,
+    authority: id => companionHomes.has(id),
+    async reconcile(id, check) { check(); reconciledCompanions.push(id); return null; },
   });
   const admitted = new Set();
   let handoffProviders = [provider];
@@ -534,6 +536,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     return { orca, mcp, input, maker, maintenance, compactions, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish, eventsSince: hub.getEventsSince,
       pendingRuntime: id => pendingSwitches.get(id),
       failNextRemoteBootstrap() { failRemoteBootstrap = true; },
+      inAgentScope: (session, action) => agentScopes.get(session).runInAsyncScope(action),
       beforeNextWorkerBootstrapFinishes: barrier => { workerBootstrapBarrier = barrier; },
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
   }
@@ -723,7 +726,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       assert.equal(denied.errorCode, 'PERMISSION_DENIED');
     }
   });
-  await t.test('only a locally hosted canonical companion can lead and attach a companion Worker', async () => {
+  await t.test('only a locally hosted canonical companion can lead and attach a companion Worker', async t => {
     const id = 'buddy-lead';
     const blocked = ['buddy-group', 'buddy-away', 'buddy-denied', 'buddy-hidden'];
     for (const key of [id, 'buddy-worker', ...blocked]) {
@@ -753,6 +756,9 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     assert.equal(link?.profileVersion, 1);
     const workerId = worker.worker_session_id;
     assert.equal(admitted.has(workerId), true);
+    await t.test('reconciles the invited profile during the first Worker start', () => {
+      assert.deepEqual(reconciledCompanions, ['buddy-worker']);
+    });
     assert.equal((await readCompanion(workerId)).companionReady, true);
     await until(() => !runtime.input.isTurnRunning(workerId));
     const assignment = await fromAgent(runtime.mcp, id, 'send_to_worker', {
@@ -769,7 +775,14 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const report = JSON.parse(response.content[0].text);
     assert.equal(report.ok, true, JSON.stringify(report));
     runtime.terminal(activeWorker, 'Review complete');
-    const resumed = await companionStart.prepare(workerId, { id: workerId, orcaRole: 'worker' });
+    const resume = () => companionStart.prepare(workerId, { id: workerId, orcaRole: 'worker' });
+    await t.test('an Agent callback can recover from the saved binding after creation', async () => {
+      const before = reconciledCompanions.length;
+      const guard = await runtime.inAgentScope(activeWorker, resume);
+      guard();
+      assert.deepEqual(reconciledCompanions.slice(before), ['buddy-worker']);
+    });
+    const resumed = await resume();
     resumed();
     assert.equal(await readCompanion(workerId, { forHandoff: true }), null);
     companionHomes.delete('buddy-worker');
@@ -786,6 +799,34 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     assert.equal(role, 'lead');
     const ended = await fromAgent(runtime.mcp, id, 'end_team', {}, undefined, { orcaRole: role });
     assert.equal(ended.ok, true, JSON.stringify(ended));
+    await t.test('a hidden Lead can run a visible companion without exposing hidden profiles', async () => {
+      const lead = 'hidden-companion-lead';
+      await insert(lead, { hiddenAt: Date.now() });
+      assert.equal((await teamFor(lead)).ok, true);
+      const invited = await fromAgent(runtime.mcp, lead, 'create_worker', { bot_id: 'buddy-worker', role: 'reviewer', label: 'visible-buddy' });
+      assert.equal(invited.ok, true, JSON.stringify(invited));
+      const child = invited.worker_session_id;
+      const record = sql.prepare('SELECT hidden_at FROM sessions WHERE id = ?').get(child);
+      assert.equal(typeof record.hidden_at, 'number');
+      assert.equal((await readCompanion(child)).companionReady, true);
+      assert.equal(await readCompanion(child, { forHandoff: true }), null);
+      await until(() => !runtime.input.isTurnRunning(child));
+      const sent = await fromAgent(runtime.mcp, lead, 'send_to_worker', {
+        target_session_id: child, message: 'Review the fixture',
+      });
+      assert.equal(sent.ok, true, JSON.stringify(sent));
+      const session = await until(() => {
+        const worker = runtime.maker.getSession(child);
+        return worker?.isTurnRunning() && worker;
+      });
+      runtime.terminal(session, 'Review complete');
+      await until(() => !runtime.input.isTurnRunning(child));
+      await db.drizzle.update(botProfiles).set({ hiddenAt: Date.now() }).where(eq(botProfiles.id, 'buddy-worker'));
+      assert.equal((await readCompanion(child)).companionReady, false);
+      await db.drizzle.update(botProfiles).set({ hiddenAt: null }).where(eq(botProfiles.id, 'buddy-worker'));
+      const closed = await fromAgent(runtime.mcp, lead, 'end_team', {}, undefined, { orcaRole: 'lead' });
+      assert.equal(closed.ok, true, JSON.stringify(closed));
+    });
   });
   await t.test('listAvailableModels and remote readModels wait for expired dynamic plugin models', async t => {
     await insert('plugin-catalog-lead', { source: 'desktop' });

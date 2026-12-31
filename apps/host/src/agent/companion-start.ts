@@ -110,6 +110,9 @@ export function createHostCompanionStart(ports: {
       if (row?.botId || row?.source === 'bot' || opts.vendorOptions?.orcaRole !== 'worker' || opts.vendorOptions?.collabBotId !== pending.botId)
         throwIpcError('PRECONDITION_FAILED', 'Invalid companion Worker creation');
       opts.id ??= id;
+      pending.check();
+      await ports.reconcile(pending.botId, pending.check);
+      pending.check();
       return pending.check;
     }
     if (!row || (!row.botId && row.source !== 'bot')) {

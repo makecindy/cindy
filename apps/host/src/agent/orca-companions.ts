@@ -17,10 +17,14 @@ export interface HostOrcaCompanions {
   primaryRoute(config: Record<string, unknown>): Promise<BotModelRoute | null>;
 }
 
-const starting = new AsyncLocalStorage<{ id: string; botId: string; check(): void }>();
+interface CompanionCreationScope {
+  pending?: { id: string; botId: string; check(): void };
+}
+
+const starting = new AsyncLocalStorage<CompanionCreationScope>();
 
 export function pendingOrcaCompanion(id: string) {
-  const pending = starting.getStore();
+  const pending = starting.getStore()?.pending;
   if (pending?.id !== id) return null;
   pending.check();
   return pending;
@@ -103,14 +107,16 @@ export function createOrcaCompanionAccess(ports: HostOrcaCompanions | undefined,
     if (botId === undefined) return create();
     const profile = typeof botId === 'string' && await companion(botId, check);
     if (!profile || typeof botId !== 'string') throwIpcError('PRECONDITION_FAILED', 'Companion unavailable');
-    let open = true;
-    try {
-      return await starting.run({ id, botId, check() {
-        if (!open) throwIpcError('PRECONDITION_FAILED', 'Companion Worker creation expired');
+    const scope: CompanionCreationScope = {
+      pending: { id, botId, check() {
+        if (!scope.pending) throwIpcError('PRECONDITION_FAILED', 'Companion Worker creation expired');
         profile.current();
-      } }, create);
+      } },
+    };
+    try {
+      return await starting.run(scope, create);
     } finally {
-      open = false;
+      delete scope.pending;
     }
   }
 
