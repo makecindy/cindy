@@ -18,7 +18,7 @@ import { activeHostSubscriptionAccounts, createHostSubscriptionAccountsCore, sub
 import { createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFacts } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
 import { createHostSubscriptionAccounts } from '../assembly/subscription-accounts.js';
-import { readHostBoundSubscriptionBelowReserve } from '../device-link-usage-plugins.js';
+import { readHostBoundSubscriptionBelowReserve, readHostBoundSubscriptionReserveHold } from '../device-link-usage-plugins.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -287,16 +287,16 @@ test('a connection that is just an API key starts the way it always did', async 
   assert.deepEqual(started.map(options => [options.sessionId, options.providerId, options[NATIVE_SUBSCRIPTION_ACCOUNT]]), [['task', 'work-key', undefined]]);
 });
 
-test('whether an account is below the reserve kept from others comes from its own current quota, and an unreadable Claude quota counts as below', async t => {
+test('whether an account is below the reserve kept from others comes from its own current quota, and an unreadable Claude quota is reported as unreadable', async t => {
   const f = await fixture(t, [{ facts: signedIn('a', 95) }, { facts: signedIn('b', 50) }, { facts: { ...signedIn('c'), usage: undefined } },
     { facts: { ...signedIn('d', 95), authenticated: false } }]);
-  const below = (id: string) => f.core.belowReserve('anthropic', id, MODEL, 10);
-  assert.deepEqual(await Promise.all(f.ids.map(below)), [true, false, true, undefined]);
+  const hold = (id: string) => f.core.boundReserveHold('anthropic', id, MODEL, 10);
+  assert.deepEqual(await Promise.all(f.ids.map(hold)), ['belowReserve', false, 'quotaUnreadable', undefined]);
 
   f.known.set(f.ids[1]!, signedIn('b', 91));
-  assert.equal(await below(f.ids[1]!), true);
+  assert.equal(await hold(f.ids[1]!), 'belowReserve');
   f.state.held = true;
-  await assert.rejects(below(f.ids[0]!), /owner changed/);
+  await assert.rejects(hold(f.ids[0]!), /owner changed/);
 });
 
 test('a main-account task opened before any account was listed holds the account only while it replies', async t => {
@@ -733,7 +733,7 @@ async function remoteChat(context: TestContext, f: Awaited<ReturnType<typeof lim
     getMaker: () => ({ listAvailableAgents: () => ['claude-code'] }) as never,
     readProviders: async () => [], isRemoteProviderInvocationAllowed: () => true, piAgentHome: () => f.profile,
     modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null, shareReservePercent: reserve }) }),
-    readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve, readBoundPluginEngineBelowReserve: async () => undefined,
+    readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: readHostBoundSubscriptionReserveHold, readBoundPluginEngineBelowReserve: async () => undefined,
   });
   const host = createRemoteAgentHost({ ...hosting, startHosted: async ({ hostSessionId }) => {
     await writeAccountBindings([`task:${hostSessionId}`], 'anthropic', f.id);
@@ -778,6 +778,22 @@ for (const [visitor, trust, held] of [['a guest', 'guest', SHARED_RESERVE], ['yo
       assert.equal(task.switches.includes('anthropic'), trust === 'guest');
     });
   }
+}
+
+for (const [visitor, trust, held] of [['a guest', 'guest', SHARED_RESERVE], ['your other computer', 'owner', QUOTA_UNREADABLE]] as const) {
+  test(`a message from ${visitor} that waits because usage was never read is not reported as below the reserve, and only a new message looks for another account`, async t => {
+    const f = await limitedFixture(t, 'anthropic', MODEL, { pooled: true });
+    f.signIn('owner@example.invalid', { main: 50 });
+    f.usageUnreadable();
+    const task = await remoteChat(t, f, trust, RESERVE);
+
+    await assert.rejects(task.call('steer'), held);
+    assert.equal(task.switches.length, 0);
+    await assert.rejects(task.call('send'), held);
+
+    assert.equal(task.switches.includes('anthropic'), trust === 'guest');
+    assert.deepEqual(task.reached, []);
+  });
 }
 
 test('a guest whose owner keeps no reserve is not stopped while account reads are refused', async t => {

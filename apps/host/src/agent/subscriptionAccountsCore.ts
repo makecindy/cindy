@@ -7,7 +7,7 @@ import { createSubscriptionAccountAgents, type SubscriptionAccountAgentPorts,
 import { apiKeyPoolMember, apiKeyPoolMembers, legacyApiKeyPoolBindingRemoved } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readCreatedSubscriptionProvidersIfReadable,
   resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import { poolBoundBelowReserve, poolReserveHold, type PoolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { poolBoundReserveHold, poolReserveHold, type PoolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { accountDirectory, accountOwnerPrefix, defaultPool, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, readPool,
   replaceTaskAccountBinding } from '../../../desktop/src/main/subscription-accounts/store.js';
 import type { SubscriptionAccountView, SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
@@ -415,11 +415,11 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       rejectCredential: facts.rejectCredential,
       onAccountChange: facts.onAccountChange,
     },
-    async belowReserve(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<boolean | undefined> {
+    async boundReserveHold(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<PoolReserveHold | false | undefined> {
       const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
-      if (info?.unavailable) return reservePercent > 0;
+      if (info?.unavailable) return reservePercent > 0 && 'quotaUnreadable';
       return info?.authenticated
-        ? poolBoundBelowReserve(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
+        ? poolBoundReserveHold(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
     },
     readStandaloneReserveHold: ports.readStandaloneReserveHold,
     captureCheck,

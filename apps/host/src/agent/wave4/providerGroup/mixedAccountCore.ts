@@ -818,7 +818,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return lease(request, selected, pinned, check);
   };
 
-  const canSwitchAccount = async (providerId: string, hostSessionId: string, model: string, check: Check): Promise<boolean> => {
+  const canSwitchAccount = async (providerId: string, hostSessionId: string, model: string, check: Check, reservePercent?: number): Promise<boolean> => {
     try {
       live();
       check();
@@ -839,6 +839,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         ownComputer: false,
         resuming: false,
         exclude: new Set([boundId]),
+        ...(reservePercent ? { reservePercent } : {}),
       });
       const admits = () => accountProviderId(kind, boundId) === destination
         && (kind !== 'openai' || !apiKeyPoolMembers(destination).length || apiKeyPoolAllowsAutoSwitch(destination))

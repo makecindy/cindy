@@ -18,7 +18,7 @@ import { createHostAgentGraph } from './runtime.ts';
 import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { createHostGroupStorage } from '../assembly/provider-group-storage.ts';
-import { readDefaultSubscriptionPoolView, readHostBoundSubscriptionBelowReserve } from '../device-link-usage-plugins.ts';
+import { readDefaultSubscriptionPoolView, readHostBoundSubscriptionBelowReserve, readHostBoundSubscriptionReserveHold } from '../device-link-usage-plugins.ts';
 import { makerSubscriptionAccountsIpcBindings } from '../ipc-bindings/maker-subscription-accounts.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -829,7 +829,7 @@ async function hostedFixture(t: TestContext, visitor: typeof visitors[number], [
   const hosting = createHostBuiltinRemoteHosting({
     getMaker: () => f.graph.maker, readProviders: async () => [], isRemoteProviderInvocationAllowed: () => true, piAgentHome: () => f.home,
     modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null, ...(guest ? { shareReservePercent: RESERVE } : {}) }) }),
-    readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve, readBoundPluginEngineBelowReserve: async () => undefined,
+    readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: readHostBoundSubscriptionReserveHold, readBoundPluginEngineBelowReserve: async () => undefined,
   });
   const input = {
     kind: 'codex', hostSessionId: 'hosted', shadowDir: f.project, mirrorRoot: f.project, mcpServers: [],
@@ -905,7 +905,7 @@ for (const used of accountsInUse) {
       accountFingerprint: codexAccountDisplayKey(`${account}@example.com`, `workspace-${account}`), updatedAt: Date.now() } as never);
 
     await assert.rejects(f.start(), QUOTA_UNREADABLE);
-    if (!separate) assert.equal(await f.beforeSend(), 'below-reserve');
+    if (!separate) assert.equal(await f.beforeSend(), 'quota-unreadable');
     assert.deepEqual(f.launchedAs(), []);
 
     await save(50);
@@ -1354,7 +1354,7 @@ async function ownLoginConnection(t: TestContext, usedPercent: FakeAccount['used
   const hosting = createHostBuiltinRemoteHosting({
     getMaker: () => f.graph.maker, readProviders: async () => [], isRemoteProviderInvocationAllowed: () => true, piAgentHome: () => f.home,
     modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null }) }),
-    readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve, readBoundPluginEngineBelowReserve: async () => undefined,
+    readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: readHostBoundSubscriptionReserveHold, readBoundPluginEngineBelowReserve: async () => undefined,
   });
   const beforeSend = (reserve = RESERVE, providerId = OLDER) => hosting.checkHostedReserve!({ controller: 'other', trust: 'owner', kind: 'codex', providerId,
     hostSessionId: 'hosted', model: MODEL, controllerReservePercent: reserve });
@@ -1377,14 +1377,14 @@ test('another computer is stopped on a separate ChatGPT login outside the accoun
 test('another computer is stopped on a separate ChatGPT login outside the account list while its quota cannot be read', unix, async t => {
   const f = await ownLoginConnection(t, 'unreadable');
 
-  assert.equal(await f.beforeSend(), 'below-reserve');
+  assert.equal(await f.beforeSend(), 'quota-unreadable');
 });
 
 test('another computer is stopped on a separate ChatGPT login outside the account list while its login file is damaged', unix, async t => {
   const f = await ownLoginConnection(t, 50);
   fs.writeFileSync(f.authFile, fs.readFileSync(f.authFile, 'utf8').slice(0, 20));
 
-  assert.equal(await f.beforeSend(), 'below-reserve');
+  assert.equal(await f.beforeSend(), 'quota-unreadable');
 });
 
 test('a separate ChatGPT login outside the account list is checked against the account signed in now', unix, async t => {
