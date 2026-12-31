@@ -2521,6 +2521,111 @@ describe('logical field plans', () => {
       }
     });
 
+    it('keeps second contact+OTP pair across inline 发送 while splitting non-OTP trailing email forms', () => {
+      const dualContactOtp = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXTextField', { title: '短信验证码', frame: [100, 150, 300, 30] }),
+        node('0.3', 'AXButton', { title: '发送', frame: [420, 150, 100, 30] }),
+        node('0.4', 'AXTextField', { title: '邮箱', frame: [100, 2000, 300, 30] }),
+        node('0.5', 'AXTextField', { title: '邮箱验证码', frame: [100, 2050, 300, 30] }),
+        node('0.6', 'AXButton', { title: 'Confirm', frame: [100, 2110, 140, 36] }),
+      ]));
+      expect(dualContactOtp.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '短信验证码', '邮箱', '邮箱验证码']);
+      expect(dualContactOtp.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
+      expect(applyFieldPlan(dualContactOtp, [
+        { label: '手机号', contentType: 'text', targets: [{ label: '手机号' }] },
+        { label: '短信验证码', contentType: 'one-time-code', targets: [{ label: '短信验证码' }] },
+        { label: '邮箱', contentType: 'text', targets: [{ label: '邮箱' }] },
+        { label: '邮箱验证码', contentType: 'one-time-code', targets: [{ label: '邮箱验证码' }] },
+      ])).toBe(true);
+      expect(dualContactOtp.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '短信验证码', '邮箱', '邮箱验证码']);
+      expect(dualContactOtp.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
+
+      const dualContactOtpWithSecondSend = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXTextField', { title: '短信验证码', frame: [100, 150, 300, 30] }),
+        node('0.3', 'AXButton', { title: '发送', frame: [420, 150, 100, 30] }),
+        node('0.4', 'AXTextField', { title: '邮箱', frame: [100, 2000, 300, 30] }),
+        node('0.5', 'AXButton', { title: '发送', frame: [420, 2000, 100, 30] }),
+        node('0.6', 'AXTextField', { title: '邮箱验证码', frame: [100, 2050, 300, 30] }),
+        node('0.7', 'AXButton', { title: 'Confirm', frame: [100, 2110, 140, 36] }),
+      ]));
+      expect(dualContactOtpWithSecondSend.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '短信验证码', '邮箱', '邮箱验证码']);
+      expect(dualContactOtpWithSecondSend.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
+
+      const trailingNewsletterSplit = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+        node('0.3', 'AXButton', { title: '发送', frame: [420, 150, 100, 30] }),
+        node('0.4', 'AXTextField', { title: '订阅邮箱', frame: [100, 2000, 300, 30] }),
+        node('0.5', 'AXButton', { title: '提交', frame: [100, 2060, 140, 36] }),
+      ]));
+      expect(trailingNewsletterSplit.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['手机号', '验证码']);
+    });
+
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'keeps OTP skipped-action replacements within the form or skipped-button web area (%s)',
+      (iframeUrl) => {
+        for (const foreignLabel of ['Next', 'Submit']) {
+          const sendWithForeignAction = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 100, 300, 30] }),
+            node('0.2', 'AXButton', { title: 'Send', frame: [100, 150, 140, 36] }),
+            node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 220, 600, 80] }),
+            node('0.3.1', 'AXButton', { title: foreignLabel, depth: 3, frame: [100, 240, 140, 36] }),
+          ]));
+          expect(sendWithForeignAction.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send']);
+        }
+
+        const sendCodeWithForeignNext = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: 'Send code', frame: [100, 150, 140, 36] }),
+          node('0.3', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 220, 600, 80] }),
+          node('0.3.1', 'AXButton', { title: 'Next', depth: 3, frame: [100, 240, 140, 36] }),
+        ]));
+        expect(sendCodeWithForeignNext.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+
+        const iframeSendWithTopLevelVerify = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 80] }),
+          node('0.2.1', 'AXButton', { title: 'Send', depth: 3, frame: [100, 180, 140, 36] }),
+          node('0.3', 'AXButton', { title: 'Verify', frame: [100, 260, 140, 36] }),
+        ]));
+        expect(iframeSendWithTopLevelVerify.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Verify']);
+      },
+    );
+
+    it('treats decorated Chinese 发送 buttons as send helpers on OTP forms while keeping phone-only 发送 →', () => {
+      for (const decorated of ['发送 →', '发送!']) {
+        const otpOnlyDecoratedSend = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '验证码', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXButton', { title: decorated, frame: [100, 150, 140, 36] }),
+        ]));
+        expect(otpOnlyDecoratedSend.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+      }
+
+      const otpDecoratedSendBeforeLogin = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '验证码', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送 →', frame: [100, 150, 140, 36] }),
+        node('0.3', 'AXButton', { title: '登录', frame: [100, 200, 140, 36] }),
+      ]));
+      expect(otpDecoratedSendBeforeLogin.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+
+      const phoneOnlyDecoratedSend = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送 →', frame: [100, 150, 140, 36] }),
+      ]));
+      expect(phoneOnlyDecoratedSend.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送 →']);
+    });
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);

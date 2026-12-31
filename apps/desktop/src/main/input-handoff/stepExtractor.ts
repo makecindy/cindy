@@ -63,7 +63,8 @@ const ALTERNATE_SIGN_IN_LABEL =
   /^(?:continue|sign ?in|log ?in|login) (?:with|using|via|without|as(?: a)? guest|(?:in )?another way)\b(?!.*\b(?:code|otp|pin)\b)/i;
 const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
 const PASSWORD_LABEL = /\bpassword\b|密码/i;
-const BARE_SEND_LABEL = /^(?:send|发送)$/i;
+const CJK_BARE_SEND_LABEL = /^发送\s*[!！>›→]*$/;
+const BARE_SEND_LABEL = /^(?:send|发送\s*[!！>›→]*)$/i;
 const SEND_CODE_HELPER_LABEL =
   /^(?:send\s+(?:(?:a|new|the|me)\s+)*(?:(?:verification|security|confirmation|auth(?:entication)?|login|sign-?in|one[- ]time|sms|text|email|\d+[- ]?digit)\s+)*(?:code|otp|pin)\b|发送.*(?:验证码|校验码|动态码|安全码|确认码|(?<![A-Za-z0-9_])otp\b))/i;
 const CJK_SUBMIT_LABEL =
@@ -529,7 +530,7 @@ function isBareSendAction(control: ScreenControl): boolean {
 
 function isSendCodeHelper(control: ScreenControl): boolean {
   return isSubmitAction(control) &&
-    (SEND_CODE_HELPER_LABEL.test(control.label) || control.label === '发送');
+    (SEND_CODE_HELPER_LABEL.test(control.label) || CJK_BARE_SEND_LABEL.test(control.label));
 }
 
 function areaOf(control: ScreenControl, controlAreas?: ReadonlyMap<string, string>): string {
@@ -569,17 +570,21 @@ function isInlineOtpSend(
     if (!isContactField(previous) && previous.contentType !== 'password') return false;
   }
   let sawField = false;
+  let sawContact = false;
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
     if (!sameWebArea(candidate, button, controlAreas)) continue;
     if (isOwnerField(candidate)) {
       if (isOtpCodeField(candidate, true, otpFieldIds)) return true;
-      if ((isContactField(candidate) && candidate.contentType !== 'username') || candidate.multiline) return false;
-      if (hasOtp && isPasswordField(candidate)) return true;
+      if (candidate.multiline) return false;
+      if (hasOtp && isContactField(candidate) && candidate.contentType !== 'username') sawContact = true;
+      else if (isContactField(candidate) && candidate.contentType !== 'username') return false;
+      if (hasOtp && !sawContact && isPasswordField(candidate)) return true;
       sawField = true;
       continue;
     }
-    if (hasOtp && sawField && isSubmitAction(candidate) && !isSendCodeHelper(candidate) && !isBareSendAction(candidate)) return true;
+    if ((!sawField || sawContact) && isBareSendAction(candidate)) continue;
+    if (hasOtp && sawField && !sawContact && isSubmitAction(candidate) && !isSendCodeHelper(candidate) && !isBareSendAction(candidate)) return true;
     if (isFormEndAction(candidate)) return false;
   }
   return false;
@@ -644,8 +649,17 @@ function primaryActionIndex(
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
   const activeFields = controls.filter((control) => isOwnerField(control) && !away.has(control.id));
   const choose = (allowed: (control: ScreenControl) => boolean): number => {
-    const find = (from: number, match: (control: ScreenControl) => boolean) =>
+    const search = (from: number, match: (control: ScreenControl) => boolean) =>
       controls.findIndex((control, i) => i > from && i < end && allowed(control) && match(control));
+    const isSkipped = (control: ScreenControl) => hasCodeFor(control) && control.kind === 'button' &&
+      (isSendCodeHelper(control) || isBareSendAction(control) || ALTERNATE_SIGN_IN_LABEL.test(control.label));
+    const isAscii = (control: ScreenControl) => isSubmitAction(control) && !isAddedSubmitAction(control);
+    const exactAscii = search(lastField, (control) => isAscii(control) && isExactFormEndAction(control));
+    const usual = exactAscii >= 0 ? exactAscii : search(lastField, isAscii);
+    const replaced = usual >= 0 && isSkipped(controls[usual]) ? controls[usual] : undefined;
+    const find = (from: number, match: (control: ScreenControl) => boolean) =>
+      search(from, (control) => match(control) && (!replaced || sameWebArea(control, replaced, controlAreas) ||
+        (lastField >= 0 && sameWebArea(control, controls[lastField], controlAreas))));
     if (lastField >= 0) {
       const canEnd = (control: ScreenControl) => !hasCodeFor(control) || !isBareSendAction(control);
       const exact = find(lastField, (control) => isExactFormEndAction(control) && canEnd(control));
@@ -654,8 +668,7 @@ function primaryActionIndex(
       if (submit >= 0) return submit;
     }
     const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
-      isSubmitAction(control) && (!hasCodeFor(control) ||
-        (!isSendCodeHelper(control) && !isBareSendAction(control) && !ALTERNATE_SIGN_IN_LABEL.test(control.label)));
+      isSubmitAction(control) && !isSkipped(control);
     const bareSend = find(lastField, (control) =>
       hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
     if (bareSend >= 0) {
