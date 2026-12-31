@@ -56,6 +56,7 @@ import { sidebarWindowExpansion } from './sidebarWindowExpansion.js';
 import { guardAppWindowNavigation, openExternalLink } from './security/appWindowNavigation.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installScreenLockedBroadcast } from './screenLockedBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { sendToLiveWindow } from './sendToLiveWindow.js';
 import {
@@ -268,6 +269,7 @@ function createSecondaryBrowserWindow(
   markAppContentWindow(win);
   bindForegroundInput?.(win);
   installWindowHiddenBroadcast(win);
+  installScreenLockedBroadcast(win);
   installWindowNavigationGestures(win, { role: 'main' });
   if (process.platform === 'win32' && ctx.windowTransparent) markWindowsTransparentWindow(win);
   if (process.platform === 'darwin' && ctx.windowTransparent) markMacTransparentWindow(win);
