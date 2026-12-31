@@ -597,39 +597,13 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
   });
 
   it('does not let a late accepted call from an older link clear a link-scoped refusal on the new link', async () => {
-    peerVersion = UPGRADED_VERSION;
-    let acceptOldLink!: (value: unknown) => void;
-    remoteInvoke.mockImplementationOnce(() => new Promise((resolve) => { acceptOldLink = resolve; }));
-    await startWithDirtyDrafts();
-    await emitPresence({ appVersion: UPGRADED_VERSION });
-
-    remoteInvoke.mockRejectedValueOnce(
-      new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required"),
-    );
-    reopenListener?.({ deviceId: LEGACY_PEER });
-    await settle();
-
-    acceptOldLink({
-      applied: true,
-      revision: 1,
-      draft: {
-        sessionKey: sessionKey(0),
-        text: draftText(0),
-        attachments: [],
-        revision: 1,
-        updatedAt: Date.now(),
-      },
-    });
-    await settle();
-
-    remoteInvoke.mockClear();
-    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('blocked on untrusted link'), attachments: [] });
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(remoteInvoke).not.toHaveBeenCalled();
-
-    reopenListener?.({ deviceId: LEGACY_PEER });
-    await settle();
-    expect(mutateCalls().length).toBeGreaterThan(0);
+    const peer = await startWithHeldDraftCalls();
+    await peer.send(0);
+    expect(await peer.reconnect()).toBeGreaterThan(0);
+    await peer.send(1);
+    await peer.settleCall(1, 'link-refused');
+    await peer.settleCall(0, 'accepted');
+    expect(await observeSyncState(peer.reconnect)).toBe('link-blocked');
   });
 
   it('keeps a new link link-scoped refusal when an older link accepted call settles before it', async () => {
@@ -791,62 +765,21 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
   });
 
   it('records a late capability refusal that arrives after a reconnect of the same legacy peer', async () => {
-    ownerSeq += 1;
-    const ownerId = `legacy-peer-owner-${ownerSeq}`;
-    writePersistedRemoteComposerDraft(`${ownerPrefix(ownerId)}${sessionKey(0)}`, {
-      v: 1,
-      deviceId: LEGACY_PEER,
-      sessionKey: sessionKey(0),
-      text: plainTextToComposerDocument(draftText(0)),
-      updatedAt: Date.now(),
-      revision: 0,
-      dirtyText: true,
-    });
-    let refuseOldLink!: (error: Error) => void;
-    remoteInvoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuseOldLink = reject; }));
-    setComposerDraftOwner(ownerId);
-    renderHook(() => useComposerDraftHost());
-    await settle();
-    await emitPresence();
-
-    remoteInvoke.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] peer did not answer in time'));
-    reopenListener?.({ deviceId: LEGACY_PEER });
-    await settle();
-
-    refuseOldLink(
-      new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${COMPOSER_DRAFT_MUTATE_CHANNEL}' not allowed remotely`),
-    );
-    await settle();
-
-    remoteInvoke.mockClear();
-    for (let reconnect = 0; reconnect < 3; reconnect += 1) {
-      reopenListener?.({ deviceId: LEGACY_PEER });
-      await settle();
-    }
-    expect(remoteInvoke).not.toHaveBeenCalled();
+    const peer = await startWithHeldDraftCalls(LEGACY_VERSION);
+    await peer.send(0);
+    expect(await peer.reconnect()).toBeGreaterThan(0);
+    const sentBeforeRefusal = remoteInvoke.mock.calls.length;
+    await peer.settleCall(0, 'unsupported');
+    for (let reconnect = 0; reconnect < 3; reconnect += 1) await peer.reconnect();
+    expect(remoteInvoke).toHaveBeenCalledTimes(sentBeforeRefusal);
   });
 
   it('does not let a late link-scoped refusal from an older link block the new link', async () => {
-    peerVersion = UPGRADED_VERSION;
-    let refuseOldLink!: (error: Error) => void;
-    remoteInvoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuseOldLink = reject; }));
-    await startWithDirtyDrafts();
-    await emitPresence({ appVersion: UPGRADED_VERSION });
-
-    transientFailure = true;
-    reopenListener?.({ deviceId: LEGACY_PEER });
-    await settle();
-    transientFailure = false;
-
-    refuseOldLink(
-      new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required"),
-    );
-    await settle();
-
-    remoteInvoke.mockClear();
-    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('allowed on new link'), attachments: [] });
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(mutateCalls().length).toBeGreaterThan(0);
+    const peer = await startWithHeldDraftCalls();
+    await peer.send(0);
+    expect(await peer.reconnect()).toBeGreaterThan(0);
+    await peer.settleCall(0, 'link-refused');
+    expect(await observeSyncState(peer.reconnect)).toBe('open');
   });
 
   type DraftCallResult = 'accepted' | 'unsupported' | 'link-refused';
@@ -856,7 +789,7 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
   const remoteRefusal = (reason: string) =>
     new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] ${reason}`);
 
-  async function startWithHeldDraftCalls() {
+  async function startWithHeldDraftCalls(appVersion = UPGRADED_VERSION) {
     const held = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
     const holding = new Set<string>();
     remoteInvoke.mockImplementation((_deviceId: string, channel: string, args: unknown[]) => {
@@ -866,10 +799,9 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
       }
       return new Promise((resolve, reject) => { held.set(mutation.sessionKey, { resolve, reject }); });
     });
-    const ownerId = await startWithDirtyDrafts();
-    await emitPresence({ appVersion: UPGRADED_VERSION });
+    await startWithDirtyDrafts();
+    await emitPresence({ appVersion });
     return {
-      ownerId,
       async send(index: number): Promise<void> {
         holding.add(sessionKey(index));
         saveDraft(sessionKey(index), { text: plainTextToComposerDocument(`edited #${index}`), attachments: [] });
@@ -891,20 +823,21 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
         }
         await settle();
       },
-      async reconnect(): Promise<void> {
+      async reconnect(): Promise<number> {
+        const sentBefore = remoteInvoke.mock.calls.length;
         reopenListener?.({ deviceId: LEGACY_PEER });
         await settle();
+        return remoteInvoke.mock.calls.length - sentBefore;
       },
     };
   }
 
-  async function observeSyncState(reconnect: () => Promise<void>): Promise<SyncState> {
+  async function observeSyncState(reconnect: () => Promise<number>): Promise<SyncState> {
     remoteInvoke.mockClear();
     saveDraft(sessionKey(9), { text: plainTextToComposerDocument('probe'), attachments: [] });
     await vi.advanceTimersByTimeAsync(1_000);
     if (remoteInvoke.mock.calls.length > 0) return 'open';
-    await reconnect();
-    return remoteInvoke.mock.calls.length > 0 ? 'link-blocked' : 'unsupported';
+    return (await reconnect()) > 0 ? 'link-blocked' : 'unsupported';
   }
 
   const matrixRow = (first: string, second: string, expected: SyncState): [DraftCall, DraftCall, SyncState] => {
@@ -956,7 +889,7 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     const peer = await startWithHeldDraftCalls();
     const calls = [first, second];
     for (const link of [0, 1]) {
-      if (link === 1) await peer.reconnect();
+      if (link === 1) expect(await peer.reconnect()).toBeGreaterThan(0);
       for (const [index, call] of calls.entries()) if (call.link === link) await peer.send(index);
     }
     for (const [index, call] of calls.entries()) await peer.settleCall(index, call.result);
@@ -977,9 +910,9 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
         const peer = await startWithHeldDraftCalls();
         const results = [olderResult, newerResult];
         await peer.send(0);
-        await peer.reconnect();
+        expect(await peer.reconnect()).toBeGreaterThan(0);
         await peer.send(1);
-        await peer.reconnect();
+        expect(await peer.reconnect()).toBeGreaterThan(0);
         for (const index of order) await peer.settleCall(index, results[index]);
         expect(await observeSyncState(peer.reconnect)).toBe(expected);
         cleanup();
@@ -1001,7 +934,7 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     async (result) => {
       const peer = await startWithHeldDraftCalls();
       await peer.send(0);
-      await peer.reconnect();
+      expect(await peer.reconnect()).toBeGreaterThan(0);
       clearDraft(sessionKey(3));
       await settle();
       await peer.settleCall(0, result);
