@@ -1085,12 +1085,13 @@ describe('installGhostGuestNavigationHandlers(Ghost settingsHtml / panel 共用�
     const gesture = vi.fn();
     const preview = vi.fn();
     const external = vi.fn();
+    const inApp = vi.fn();
     installGhostGuestNavigationHandlers(
       host,
       guest as unknown as WebContents,
       'xd-sites',
       () => ownerActive,
-      { gesture, preview, external },
+      { gesture, preview, external, inApp },
       instanceId,
       () => attachCurrent,
     );
@@ -1100,6 +1101,7 @@ describe('installGhostGuestNavigationHandlers(Ghost settingsHtml / panel 共用�
       gesture,
       preview,
       external,
+      inApp,
       setOwnerActive: (active: boolean) => {
         ownerActive = active;
       },
@@ -1182,6 +1184,26 @@ describe('installGhostGuestNavigationHandlers(Ghost settingsHtml / panel 共用�
     expect(event.preventDefault).toHaveBeenCalledOnce();
   });
 
+  it('Cindy 深链在 will-navigate 被拦下并交给应用内导航处理', () => {
+    const harness = makeHarness('_ns__acme__xd-sites');
+    const event = { preventDefault: vi.fn() };
+    const url = 'cindy://plugin/c123456789012345678901234';
+
+    harness.guest.emit('will-navigate', event, url);
+
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(harness.inApp).toHaveBeenCalledExactlyOnceWith(
+      'xd-sites',
+      url,
+      harness.host,
+      harness.guest,
+      expect.any(Function),
+      '_ns__acme__xd-sites',
+    );
+    expect(harness.external).not.toHaveBeenCalled();
+    expect(harness.preview).not.toHaveBeenCalled();
+  });
+
   it('HTTP/自定义协议被静默拦下，不进入外链处理', () => {
     const harness = makeHarness();
     for (const url of ['http://workers.xd.team/', 'custom://workers.xd.team/']) {
@@ -1190,6 +1212,7 @@ describe('installGhostGuestNavigationHandlers(Ghost settingsHtml / panel 共用�
       expect(event.preventDefault).toHaveBeenCalledOnce();
     }
     expect(harness.external).not.toHaveBeenCalled();
+    expect(harness.inApp).not.toHaveBeenCalled();
   });
 
   it('target=_blank / window.open 继续由 setWindowOpenHandler 一律 deny', () => {

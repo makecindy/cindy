@@ -10,13 +10,25 @@ import { hasPluginTaskApproval } from '../taskCapability.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart, resolveInstalledGhost } from '../../../shared/pluginIdentity.js';
 import { PluginDownloadSlot } from '../downloadSlot.js';
 import { GhostExternalLinkGate } from '../previewGate.js';
-import { runGhostExternalLinkNavigation } from '../ghostExternalLinkNavigation.js';
+import {
+  isAllowedGhostInAppDeepLinkType,
+  runGhostExternalLinkNavigation,
+  runGhostInAppLinkNavigation,
+} from '../ghostExternalLinkNavigation.js';
 
 const productionAssembly = createGhostProductionCallbacks<{
   pluginDownloads: PluginDownloadSlot;
   handleGhostExternalLinkNavigation: (...args: unknown[]) => void;
+  handleGhostInAppLinkNavigation: (...args: unknown[]) => void;
 }>({
-  functions: ['findAvailableGhost', 'findGhostForInstanceId', 'getGhostExternalLinkGate', 'handleGhostExternalLinkNavigation'],
+  functions: [
+    'findAvailableGhost',
+    'findGhostForInstanceId',
+    'isAllowedGhostInAppDeepLinkUrl',
+    'getGhostExternalLinkGate',
+    'handleGhostInAppLinkNavigation',
+    'handleGhostExternalLinkNavigation',
+  ],
   variables: ['pluginDownloads'],
   initialize: 'let externalLinkGateSingleton = null;',
 });
@@ -95,7 +107,12 @@ describe('production plugin instance assembly', () => {
       });
       const assembly = productionAssembly({
         availableGhosts: () => ghosts, resolveInstalledGhost, findInstalledGhostByInstanceId,
-        PluginDownloadSlot, GhostExternalLinkGate, ghostExternalLinkUrls, runGhostExternalLinkNavigation,
+        PluginDownloadSlot, GhostExternalLinkGate, ghostExternalLinkUrls,
+        isAllowedGhostInAppDeepLinkType, runGhostExternalLinkNavigation, runGhostInAppLinkNavigation,
+        parseDeepLink: () => null,
+        handleIncomingDeepLink: vi.fn(),
+        resolvePublicOrLocalPluginShareDeepLink: vi.fn(async () => null),
+        captureDataOwnerBroadcastScope: () => ({ mode: 'local', dataOwnerId: 'owner', generation: 1 }),
         ownerScopedUserDataPath: (...parts: string[]) => path.join(tmp, ...parts),
         activeOwnerScopeKey: () => 'owner', getActiveAppSession: () => ({ dataOwnerId: 'owner' }),
         anonymousDownloadRoots: new Map(), sendToGhostLogic: send, createDownloader: () => download,
