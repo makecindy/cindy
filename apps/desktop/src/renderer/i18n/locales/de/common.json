@@ -6849,6 +6849,54 @@
             "notReady": "Cindy war noch nicht bereit. Versuche es gleich noch einmal.",
             "noModel": "Kein Modell verfügbar. Prüfe die Modelleinstellungen und versuche es erneut.",
             "failed": "Die Bereinigung wurde nicht abgeschlossen. Versuche es später erneut."
+          },
+          "viewChanges": "Änderungen anzeigen ({{count}})",
+          "undo": "Rückgängig",
+          "undoing": "Wird rückgängig gemacht…",
+          "undoneBadge": "Rückgängig gemacht",
+          "loadingChanges": "Änderungsprotokoll wird geladen…",
+          "changesUnavailable": "Kein Änderungsprotokoll verfügbar",
+          "concurrentActivityReason": "Dieser Freund war während der Bereinigung aktiv; Änderungen lassen sich nicht trennen und nicht rückgängig machen",
+          "incompleteRecordReason": "Einige Änderungen wurden nicht vollständig aufgezeichnet, daher kann dieser Freund nicht rückgängig gemacht werden",
+          "fileTooLarge": "Zu groß zum Aufzeichnen; Rückgängigmachen nicht verfügbar",
+          "fileUnrecorded": "Inhalt wurde nicht aufgezeichnet (Binärdatei, kein UTF-8, versteckte Datei oder symbolischer Link); Rückgängigmachen nicht verfügbar",
+          "fileStatus": {
+            "added": "Hinzugefügt",
+            "modified": "Geändert",
+            "deleted": "Gelöscht"
+          },
+          "undoConfirm": {
+            "title": "Diese Bereinigung rückgängig machen?",
+            "description": "Die Erinnerungs- und Skill-Dateien jedes Freunds werden nur gemeinsam wiederhergestellt, wenn sich danach keine davon geändert hat; andernfalls wird dieser Freund übersprungen, damit verschobene Inhalte nicht verloren gehen.",
+            "confirm": "Bereinigung rückgängig machen",
+            "cancel": "Abbrechen"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} Datei(en) wiederhergestellt",
+            "partial": "{{restored}} Datei(en) wiederhergestellt, {{skipped}} übersprungen",
+            "noneRestored": "Keine Dateien wiederhergestellt, {{skipped}} übersprungen",
+            "alreadyUndone": "Dieser Lauf wurde bereits rückgängig gemacht",
+            "botMissing": "Freund wurde gelöscht; Rückgängigmachen gestoppt",
+            "workspaceMissing": "Projektordner des Freundes fehlt oder wurde verschoben; Rückgängigmachen gestoppt",
+            "tidyRunning": "Bereinigung läuft; warte bis zum Abschluss",
+            "undoRunning": "Ein anderes Rückgängigmachen läuft bereits",
+            "notUndoable": "Änderungen dieses Laufs können nicht rückgängig gemacht werden",
+            "notFound": "Änderungsprotokoll für diesen Lauf nicht gefunden",
+            "failed": "Rückgängigmachen fehlgeschlagen"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Nach der Bereinigung bearbeitet",
+            "missingAfterTidy": "Nach der Bereinigung entfernt",
+            "existsAfterDelete": "Nach dem Löschen neu erstellt",
+            "symlink": "Symbolischen Link übersprungen",
+            "invalidPath": "Pfad außerhalb der erlaubten Ordner",
+            "tooLarge": "Zu groß zum Aufzeichnen",
+            "unrecorded": "Ursprünglicher Inhalt wurde nicht aufgezeichnet",
+            "concurrentActivity": "Freund war während der Bereinigung aktiv",
+            "botMissing": "Freund wurde gelöscht",
+            "workspaceMissing": "Projektordner fehlt oder wurde verschoben",
+            "writeFailed": "Wiederherstellung fehlgeschlagen",
+            "rollbackPreserved": "Wiederhergestellte Datei nach fehlgeschlagenem Rollback behalten"
           }
         }
       }
@@ -10190,6 +10238,10 @@
         "right-tab-next": {
           "label": "Nächster Tab in der rechten Seitenleiste",
           "description": "Zum nächsten Tab in der rechten Seitenleiste wechseln"
+        },
+        "reopen-closed-tab": {
+          "label": "Geschlossenen Tab wieder öffnen",
+          "description": "Zuletzt geschlossenen Tab in der rechten Seitenleiste wieder öffnen"
         },
         "find-in-page": {
           "label": "Auf Seite suchen",
@@ -13756,8 +13808,7 @@
           "action": "Falls du zuletzt eine neuere Cindy-Version genutzt hast, aktualisiere Cindy auf diesem Computer, starte den Cindy-Hintergrunddienst neu und öffne Cindy erneut. Sonst zeigt cindy-host status den Grund."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Der Cindy-Hintergrunddienst konnte beim Start den Anmeldedienst nicht erreichen.",
-          "action": "Prüfe deine Netzwerkverbindung, starte dann den Cindy-Hintergrunddienst neu und öffne Cindy erneut."
+          "body": "Der Anmeldedienst ist nicht erreichbar. Prüfe deine Netzwerkverbindung."
         },
         "HOST_START_FAILED": {
           "body": "Beim Start des Cindy-Hintergrunddienstes ist ein Fehler aufgetreten.",
@@ -29329,6 +29380,9 @@
     "playVideo": "Video abspielen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",
+    "viewSource": "Quelltext dieses Blocks anzeigen",
+    "copySource": "Quelltext kopieren",
+    "copySourceFailed": "Bitte den Text auswählen und manuell kopieren.",
     "incomplete": "Einige Inhalte konnten nicht angezeigt werden.",
     "run": "Ausführen",
     "callDone": "Gesendet",

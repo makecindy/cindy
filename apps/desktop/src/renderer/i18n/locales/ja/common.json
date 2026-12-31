@@ -6787,6 +6787,54 @@
             "notReady": "Cindy の準備ができていませんでした。少し待ってから再試行してください。",
             "noModel": "利用できるモデルがありません。モデルの設定を確認して再試行してください。",
             "failed": "整理を完了できませんでした。しばらくしてから再試行してください。"
+          },
+          "viewChanges": "変更を表示（{{count}} 件）",
+          "undo": "元に戻す",
+          "undoing": "元に戻しています…",
+          "undoneBadge": "取り消し済み",
+          "loadingChanges": "変更記録を読み込んでいます…",
+          "changesUnavailable": "表示できる変更記録がありません",
+          "concurrentActivityReason": "整理中にこの仲間が別の動作をしていたため、変更元を区別できず元に戻せません",
+          "incompleteRecordReason": "一部の変更が完全に記録されていないため、この仲間の変更は元に戻せません",
+          "fileTooLarge": "ファイルが大きすぎるため記録されておらず、元に戻せません",
+          "fileUnrecorded": "内容は記録されていません（バイナリ、非UTF-8、隠しファイル、またはシンボリックリンク）。元に戻せません",
+          "fileStatus": {
+            "added": "追加",
+            "modified": "変更",
+            "deleted": "削除"
+          },
+          "undoConfirm": {
+            "title": "この整理を元に戻しますか？",
+            "description": "各仲間の記憶とスキルファイルは、整理後にいずれも変更されていない場合のみまとめて復元されます。1つでも変更がある仲間はスキップされ、移動した内容が失われないようにします。",
+            "confirm": "整理を元に戻す",
+            "cancel": "キャンセル"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} 件のファイルを元に戻しました",
+            "partial": "{{restored}} 件を元に戻し、{{skipped}} 件をスキップしました",
+            "noneRestored": "元に戻されたファイルはありません（{{skipped}} 件をスキップ）",
+            "alreadyUndone": "この整理はすでに元に戻されています",
+            "botMissing": "仲間が削除されているため元に戻せません",
+            "workspaceMissing": "仲間のプロジェクトフォルダが見つからないか移動されたため元に戻せません",
+            "tidyRunning": "整理の実行中です。完了してから元に戻してください",
+            "undoRunning": "別の取り消し処理が実行中です",
+            "notUndoable": "この整理の変更は元に戻せません",
+            "notFound": "この実行の変更記録が見つかりません",
+            "failed": "整理の取り消しに失敗しました"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "整理後に変更された",
+            "missingAfterTidy": "整理後に削除された",
+            "existsAfterDelete": "削除後に再作成された",
+            "symlink": "シンボリックリンクのためスキップ",
+            "invalidPath": "許可されたフォルダ外のパス",
+            "tooLarge": "ファイルが大きすぎるため未記録",
+            "unrecorded": "元の内容が記録されていません",
+            "concurrentActivity": "整理中に仲間が動作していた",
+            "botMissing": "仲間が削除された",
+            "workspaceMissing": "プロジェクトフォルダが見つからないか移動された",
+            "writeFailed": "書き戻しに失敗した",
+            "rollbackPreserved": "ロールバックに失敗したため復元済みファイルを保持しました"
           }
         }
       }
@@ -10127,6 +10175,10 @@
         "right-tab-next": {
           "label": "右サイドバーの次のタブ",
           "description": "右サイドバーの次のタブに切り替えます"
+        },
+        "reopen-closed-tab": {
+          "label": "閉じたタブを再度開く",
+          "description": "右サイドバーで最後に閉じたタブを再度開きます"
         },
         "find-in-page": {
           "label": "ページ内検索",
@@ -13660,8 +13712,7 @@
           "action": "最近より新しいバージョンの Cindy を使った場合は、まずこのコンピュータの Cindy を最新バージョンに更新し、Cindy バックグラウンドサービスを再起動してから、Cindy を開き直してください。そうでない場合は、cindy-host status を実行して原因を確認してください。"
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Cindy バックグラウンドサービスの起動時にログインサービスに接続できませんでした。",
-          "action": "ネットワークを確認し、Cindy バックグラウンドサービスを再起動してから、Cindy を開き直してください。"
+          "body": "ログインサービスに接続できません。ネットワークを確認してください。"
         },
         "HOST_START_FAILED": {
           "body": "Cindy バックグラウンドサービスの起動中にエラーが発生しました。",
@@ -29131,6 +29182,9 @@
     "playVideo": "動画を再生",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",
+    "viewSource": "このブロックの原文を表示",
+    "copySource": "原文をコピー",
+    "copySourceFailed": "コピーできませんでした。テキストを選択して手動でコピーしてください。",
     "incomplete": "一部の内容を表示できませんでした。",
     "run": "実行",
     "callDone": "送信済み",

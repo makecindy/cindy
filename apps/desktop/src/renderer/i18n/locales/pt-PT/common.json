@@ -6928,6 +6928,54 @@
             "notReady": "A Cindy ainda não estava pronta. Tente novamente dentro de momentos.",
             "noModel": "Não havia nenhum modelo disponível. Verifique as definições dos modelos e tente novamente.",
             "failed": "A organização não foi concluída. Tente mais tarde."
+          },
+          "viewChanges": "Ver alterações ({{count}})",
+          "undo": "Anular",
+          "undoing": "A anular…",
+          "undoneBadge": "Anulado",
+          "loadingChanges": "A carregar registo de alterações…",
+          "changesUnavailable": "Sem registo de alterações disponível",
+          "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem anular",
+          "incompleteRecordReason": "Algumas alterações não foram registadas por completo, pelo que este Amigo não pode ser anulado",
+          "fileTooLarge": "Demasiado grande para registar; não é possível anular",
+          "fileUnrecorded": "Conteúdo não registado (binário, não UTF-8, ficheiro oculto ou ligação simbólica); não é possível anular",
+          "fileStatus": {
+            "added": "Adicionado",
+            "modified": "Modificado",
+            "deleted": "Eliminado"
+          },
+          "undoConfirm": {
+            "title": "Anular esta organização?",
+            "description": "Os ficheiros de memória e Skill de cada Amigo são restaurados em conjunto apenas se nenhum tiver mudado depois; caso contrário, esse Amigo é ignorado para não perder conteúdo movido.",
+            "confirm": "Anular organização",
+            "cancel": "Cancelar"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} ficheiro(s) restaurado(s)",
+            "partial": "{{restored}} ficheiro(s) restaurado(s), {{skipped}} ignorado(s)",
+            "noneRestored": "Nenhum ficheiro restaurado; {{skipped}} ignorado(s)",
+            "alreadyUndone": "Esta execução já foi anulada",
+            "botMissing": "O amigo foi eliminado; operação interrompida",
+            "workspaceMissing": "A pasta do projeto do amigo falta ou foi movida; operação interrompida",
+            "tidyRunning": "A organização está a decorrer; aguarde que termine antes de anular",
+            "undoRunning": "Já está outra anulação em curso",
+            "notUndoable": "As alterações desta execução não podem ser anuladas",
+            "notFound": "Registo de alterações não encontrado para esta execução",
+            "failed": "Falha ao anular a organização"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Editado após a organização",
+            "missingAfterTidy": "Removido após a organização",
+            "existsAfterDelete": "Recriado após eliminação",
+            "symlink": "Ligação simbólica ignorada",
+            "invalidPath": "Caminho fora das pastas permitidas",
+            "tooLarge": "Demasiado grande para registar",
+            "unrecorded": "Conteúdo original não registado",
+            "concurrentActivity": "Amigo ativo durante a organização",
+            "botMissing": "Amigo eliminado",
+            "workspaceMissing": "Pasta do projeto em falta ou movida",
+            "writeFailed": "Falha ao restaurar o ficheiro",
+            "rollbackPreserved": "Ficheiro restaurado mantido após falha na reversão"
           }
         }
       }
@@ -10292,6 +10340,10 @@
         "right-tab-next": {
           "label": "Separador seguinte da barra lateral direita",
           "description": "Mudar para o separador seguinte da barra lateral direita"
+        },
+        "reopen-closed-tab": {
+          "label": "Reabrir separador fechado",
+          "description": "Reabrir o último separador fechado na barra lateral direita"
         },
         "find-in-page": {
           "label": "Localizar na página",
@@ -13897,8 +13949,7 @@
           "action": "Se usou recentemente uma versão mais recente da Cindy, atualize primeiro a Cindy neste computador para a versão mais recente, reinicie o serviço em segundo plano da Cindy e volte a abrir a Cindy. Caso contrário, execute cindy-host status para ver o motivo."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "O serviço em segundo plano da Cindy não conseguiu aceder ao serviço de início de sessão ao arrancar.",
-          "action": "Verifique a sua rede, reinicie o serviço em segundo plano da Cindy e volte a abrir a Cindy."
+          "body": "Não foi possível aceder ao serviço de início de sessão. Verifique a sua rede."
         },
         "HOST_START_FAILED": {
           "body": "O serviço em segundo plano da Cindy encontrou um erro ao arrancar.",
@@ -29682,6 +29733,9 @@
     "playVideo": "Reproduzir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
+    "viewSource": "Ver código deste bloco",
+    "copySource": "Copiar código",
+    "copySourceFailed": "Não foi possível copiar. Selecione o texto e copie-o manualmente.",
     "incomplete": "Não foi possível apresentar algum conteúdo.",
     "run": "Executar",
     "callDone": "Enviado",
