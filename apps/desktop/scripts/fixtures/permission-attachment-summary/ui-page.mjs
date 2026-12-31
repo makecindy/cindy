@@ -9,6 +9,7 @@ export default {
   cases: {
     default: { about: 'External group with 6 attachments (collapsed/expanded), main group, topic, 120-char filename, and no-attachment control' },
     narrow: { about: 'Narrow desktop split pane width overflow check for 120-char filename', viewport: { width: 410, height: 680 } },
+    short: { about: 'Ten attachments in a bottom-aligned short session', viewport: { width: 760, height: 420 } },
   },
   async check(page, ui) {
     const attachBox = page.getByTestId('perm-attach-box');
@@ -17,10 +18,42 @@ export default {
     const list = page.getByTestId('perm-file-list');
     assert.equal(await list.locator('li').count(), 5);
     assert.equal(await page.getByTestId('perm-external-badge').isVisible(), true);
-    await ui.capture('external-6-collapsed');
+    await ui.capture(ui.case === 'short' ? 'external-10-collapsed' : 'external-6-collapsed');
 
     const toggle = page.getByTestId('perm-files-toggle');
     await toggle.click();
+    if (ui.case === 'short') {
+      assert.equal(await list.locator('li').count(), 10);
+      const assertPinned = async () => {
+        const height = await page.evaluate(() => window.innerHeight);
+        const deny = page.getByRole('button', { name: await ui.t('agentIsland.native.deny') });
+        const allow = page.getByRole('button', { name: await ui.t('agentIsland.native.allowOnce') });
+        const banner = page.getByTestId('perm-target-banner');
+        for (const item of [banner, page.getByTestId('perm-target-group'), page.getByTestId('perm-target-topic'),
+          page.getByTestId('perm-external-badge'), deny, allow]) {
+          const rect = await item.boundingBox();
+          assert.ok(rect && rect.height > 0 && rect.y >= 0 && rect.y + rect.height <= height, JSON.stringify(rect));
+        }
+      };
+      await assertPinned();
+      const region = page.getByTestId('perm-files-scroll');
+      await toggle.focus();
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await region.evaluate((el) => el === document.activeElement && el.scrollHeight > el.clientHeight));
+      for (const [key, index] of [['End', 9], ['Home', 0]]) {
+        await page.keyboard.press(key);
+        await page.waitForFunction((i) => {
+          const scroll = document.querySelector('[data-testid="perm-files-scroll"]');
+          const area = scroll.getBoundingClientRect();
+          const row = document.querySelectorAll('[data-testid="perm-file-list"] li')[i].getBoundingClientRect();
+          const edge = i === 0 ? 0 : scroll.scrollHeight - scroll.clientHeight;
+          return Math.abs(scroll.scrollTop - edge) <= 1 && row.height > 0 && row.top >= area.top - 1 && row.bottom <= area.bottom + 1;
+        }, index);
+        await assertPinned();
+        await ui.capture(`ten-files-${index + 1}`);
+      }
+      return;
+    }
     assert.equal(await list.locator('li').count(), 6);
     assert.match((await list.textContent()) ?? '', /示例验收对照说明_06\.pdf/);
     await ui.capture('external-6-expanded');

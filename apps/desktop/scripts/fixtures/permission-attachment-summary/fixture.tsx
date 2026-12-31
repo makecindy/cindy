@@ -111,6 +111,23 @@ const SCENARIOS: Record<ScenarioKey, PendingPermission> = {
   },
 };
 
+function ShortSession() {
+  const base = SCENARIOS['external-six'];
+  const files = Array.from({ length: 10 }, (_, i) => ({ name: `项目走查记录_${i + 1}.pdf`, size: 5120 }));
+  const permission = {
+    ...base,
+    input: { ...base.input, text: '同步 10 份合成示例走查材料，请确认后发出。', attachment_refs: files.map((_, i) => `r${i + 1}`) },
+    attachmentSummary: { ...base.attachmentSummary!, files, totalBytes: 51200 },
+  };
+  return (
+    <section className="relative h-screen overflow-hidden bg-[var(--surface)] text-[var(--text-primary)]">
+      <div className="absolute inset-x-5 bottom-0 pb-5" data-chat-composer-stack>
+        <PermissionPrompt companion={{ id: 'starlight', name: '星澜' }} permission={permission} onRespond={() => {}} />
+      </div>
+    </section>
+  );
+}
+
 function Fixture() {
   const [scenario, setScenario] = useState<ScenarioKey>('external-six');
   return (
@@ -139,5 +156,5 @@ function Fixture() {
 
 void mountPage({
   route: '/chat/fixture-permission-attachment-summary',
-  render: () => <Fixture />,
+  render: (ctx) => ctx.case === 'short' ? <ShortSession /> : <Fixture />,
 });
