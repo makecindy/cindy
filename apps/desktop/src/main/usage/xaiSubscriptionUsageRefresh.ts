@@ -1,4 +1,5 @@
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage.js';
+import type { createGrokOAuthService } from '../maker-host/grok-oauth-login.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
   MANUAL_QUOTA_REFRESH_COOLDOWN_MS,
@@ -11,6 +12,27 @@ import {
 
 export interface XaiSubscriptionCredentialInfo {
   accessToken: string;
+  loginGeneration: number;
+  renewalPending: boolean;
+}
+
+export type XaiUsageLogin = Pick<
+  ReturnType<typeof createGrokOAuthService>,
+  'getGrokAccessToken' | 'getGrokOAuthCredentialGeneration' | 'isGrokRenewalPending'
+>;
+
+export async function readXaiUsageCredentials(
+  login: XaiUsageLogin,
+  providerId: string,
+  options: { trigger: 'user' | 'background' },
+): Promise<XaiSubscriptionCredentialInfo | null> {
+  const accessToken = await login.getGrokAccessToken(providerId, options);
+  if (!accessToken) return null;
+  return {
+    accessToken,
+    loginGeneration: login.getGrokOAuthCredentialGeneration(providerId),
+    renewalPending: login.isGrokRenewalPending(providerId, accessToken),
+  };
 }
 
 interface XaiSubscriptionUsageRefreshDeps {
@@ -89,6 +111,7 @@ export function createXaiSubscriptionUsageReader(
   let hadCredentials = false;
   let noCredentialsUntil = 0;
   let refreshGeneration = 0;
+  let snapshotLogin: number | null = null;
 
   async function readCredentialsSafe(userInitiated = false): Promise<XaiSubscriptionCredentialInfo | null> {
     try {
@@ -102,6 +125,7 @@ export function createXaiSubscriptionUsageReader(
   async function clearCachedSnapshot(opts: { resetThrottle: boolean }): Promise<void> {
     refreshGeneration += 1;
     queuedReplay = false;
+    snapshotLogin = null;
     if (opts.resetThrottle) {
       lastRefreshAt = 0;
       lastAttemptAt = 0;
@@ -139,6 +163,7 @@ export function createXaiSubscriptionUsageReader(
     generation: number,
     attemptSeq: number,
   ): Promise<void> {
+    snapshotLogin ??= credentials.loginGeneration;
     try {
       let recoverBilling: (() => void) | undefined;
       try {
@@ -171,6 +196,7 @@ export function createXaiSubscriptionUsageReader(
           try { recoverBilling(); } catch (err) { deps.onRefreshError(err); }
         }
       }
+      snapshotLogin = credentials.loginGeneration;
       await deps.recordSnapshot(result);
       markSuccessSettled();
       refreshedActivitySeq = Math.max(refreshedActivitySeq, attemptSeq);
@@ -178,14 +204,15 @@ export function createXaiSubscriptionUsageReader(
     } catch (err) {
       if (generation !== refreshGeneration) return;
       if (deps.isUnauthorizedError(err)) {
-        await clearCachedSnapshot({ resetThrottle: false });
+        const keepSnapshot = credentials.renewalPending && snapshotLogin === credentials.loginGeneration;
+        if (!keepSnapshot) await clearCachedSnapshot({ resetThrottle: false });
         const now = deps.now();
         lastRefreshAt = now;
         lastAttemptAt = now;
         backoffMs = 0;
         backoffUntil = 0;
         refreshedActivitySeq = Math.max(refreshedActivitySeq, attemptSeq);
-        lastKnownResetsAtMs = [];
+        if (!keepSnapshot) lastKnownResetsAtMs = [];
         return;
       }
       if (deps.isRateLimitedError(err)) {

@@ -159,7 +159,7 @@ function world(t: TestContext) {
     const reader = createXaiSubscriptionUsageReader({
       async readCredentials() {
         const accessToken = grok.service().peekGrokAccessToken(id);
-        return accessToken ? { accessToken } : null;
+        return accessToken ? { accessToken, loginGeneration: 0, renewalPending: false } : null;
       },
       async fetchSnapshot({ accessToken }) {
         xaiReads.push(accessToken);

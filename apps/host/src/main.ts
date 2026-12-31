@@ -243,7 +243,7 @@ import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usag
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
 import { hasClaudeNativeLogin } from '../../desktop/src/main/maker-host/claude-native-auth.js';
 import { peekClaudeCliLoginStatus } from '../../desktop/src/main/maker-host/claude-native-cli-status.js';
-import { createXaiSubscriptionUsageReader } from '../../desktop/src/main/usage/xaiSubscriptionUsageRefresh.js';
+import { createXaiSubscriptionUsageReader, readXaiUsageCredentials } from '../../desktop/src/main/usage/xaiSubscriptionUsageRefresh.js';
 import {
   fetchXaiSubscriptionUsageSnapshot,
   XaiSubscriptionUsageRateLimitedError,
@@ -6627,8 +6627,7 @@ function initHostUsageRuntime(ownerScope: string): void {
     readCredentials: async (options) => {
       if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
       try {
-        const accessToken = await providerConfig.grok.getGrokAccessToken('xai', options);
-        return accessToken ? { accessToken } : null;
+        return await readXaiUsageCredentials(providerConfig.grok, 'xai', options);
       } catch {
         return null;
       }
@@ -6702,8 +6701,8 @@ function initHostUsageRuntime(ownerScope: string): void {
           return null;
         }
         try {
-          const accessToken = await providerConfig.grok.getGrokAccessToken(providerId, options);
-          return isCurrentOwner() && accessToken ? { accessToken } : null;
+          const credentials = await readXaiUsageCredentials(providerConfig.grok, providerId, options);
+          return isCurrentOwner() ? credentials : null;
         } catch {
           return null;
         }

@@ -998,6 +998,12 @@ function createGrokAccount(providerId: string) {
     return readBlob()?.access_token ?? null;
   }
 
+  function isGrokRenewalPending(accessToken: string): boolean {
+    const blob = readBlob();
+    return blob !== null && blob.access_token === accessToken && isExpired(blob)
+      && Boolean(blob.refresh_token) && blob.refresh_token !== _rejectedRefreshToken;
+  }
+
   async function recoverGrokAuthAfterRejection(
     rejectedAccessToken: string,
   ): Promise<XaiBridgeAuthRecoveryOutcome> {
@@ -1043,6 +1049,7 @@ function createGrokAccount(providerId: string) {
     runGrokOAuthLogin,
     getGrokAccessToken,
     peekGrokAccessToken,
+    isGrokRenewalPending,
     recoverGrokAuthAfterRejection,
     readBlob,
   };
@@ -1085,8 +1092,10 @@ const getGrokAccessToken = (providerId = 'xai', options?: GrokAccessTokenOptions
   account(providerId).getGrokAccessToken(options);
 const peekGrokAccessToken = (providerId = 'xai') =>
   account(providerId).peekGrokAccessToken();
+const isGrokRenewalPending = (providerId: string, accessToken: string) =>
+  account(providerId).isGrokRenewalPending(accessToken);
 const recoverGrokAuthAfterRejection = (token: string, providerId = 'xai') =>
   account(providerId).recoverGrokAuthAfterRejection(token);
 const grokAccountIdentity = (providerId: string) => account(providerId).readBlob()?.identity;
-return { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginReadOnly, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, recoverGrokAuthAfterRejection, setGrokAuthInvalidatedHandler, grokAccountIdentity };
+return { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginReadOnly, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, isGrokRenewalPending, recoverGrokAuthAfterRejection, setGrokAuthInvalidatedHandler, grokAccountIdentity };
 }
