@@ -2695,6 +2695,44 @@ describe('cindy_helper groups progressive tools', () => {
     };
   }
 
+  it('tells agents that mention_all only reminds humans and to name partners with mention_actor_ids', async () => {
+    const server = createXdtHelperMcpServer(
+      { groupChat: makeGroupCallbacks(), resolveSurface: async () => 'default' },
+      { agentKind: 'codex', workingDir: '/workspace', sessionId: 'session-alpha' },
+    );
+    const client = new Client({ name: 'groups-broadcast-description', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const expected = '只提醒真人，不会唤醒伙伴；要叫伙伴就用 mention_actor_ids 点名';
+      const described = parsePayload(
+        await client.callTool({ name: 'list_tools', arguments: { name: 'send_group_message' } }),
+      ) as {
+        ok: boolean;
+        tool?: { description?: string; inputSchema?: { properties?: Record<string, { description?: string }> } };
+      };
+      expect(described.ok).toBe(true);
+      expect(described.tool?.description).toContain(expected);
+      expect(described.tool?.inputSchema?.properties?.mention_all?.description).toContain(expected);
+      expect(described.tool?.inputSchema?.properties?.mention_actor_ids?.description).toContain('伙伴');
+
+      const listed = parsePayload(
+        await client.callTool({ name: 'list_tools', arguments: { category: 'groups' } }),
+      ) as { ok: boolean; tools: Array<{ name: string; description?: string }> };
+      expect(listed.tools.find(tool => tool.name === 'send_group_message')?.description).toContain(expected);
+      expect(listed.tools.find(tool => tool.name === 'reply_group_thread')?.description).toContain('伙伴');
+
+      const overview = parsePayload(await client.callTool({ name: 'list_tools', arguments: {} })) as {
+        ok: boolean;
+        categories: Array<{ name: string; description?: string }>;
+      };
+      expect(overview.categories.find(category => category.name === 'groups')?.description).toContain(expected);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it('discovers groups tools lazily without inline schemas, preserves remote companion access, and routes all 9 operations', async () => {
     const groupChat = makeGroupCallbacks();
     const ctx: LiziMcpSessionContext = {

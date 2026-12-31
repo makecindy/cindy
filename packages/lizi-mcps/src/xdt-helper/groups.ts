@@ -276,6 +276,7 @@ export function registerGroupChatTools(
     category: 'groups',
     description:
       '在群主时间线发送消息，或引用回复某条消息（传 quote_message_id）。默认以登录用户身份发言。用户明确要求以当前伙伴身份发言时，传 as_teammate=true；从伙伴私聊或向其他群发言时指定 group_id。' +
+      'mention_all 只提醒真人，不会唤醒伙伴；要叫伙伴就用 mention_actor_ids 点名。' +
       '以伙伴身份主动 @ 其他伙伴时，teammate_execution_status=unconfirmed 表示消息已发出，无法确认对方是否开始处理。不要据此宣称对方已接手或重复发送。' +
       '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。' +
       '需要群成员回答后才能继续当前任务时，传 follow_replies=true：发出后宿主跟进这条消息，他人在它的话题里回复或引用它回复时，把回复送回当前任务并唤醒继续。' +
@@ -285,8 +286,8 @@ export function registerGroupChatTools(
       text: z.string().trim().min(1).max(8000).optional().describe('消息正文（支持 Markdown），仅在发送插件卡片时可省略。'),
       plugin_id: pluginId,
       quote_message_id: z.string().uuid().optional().describe('要引用回复的目标消息 ID（会自动附带原消息引用卡）。'),
-      mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表（可从 get_group 获取）。'),
-      mention_all: z.boolean().optional().describe('是否 @所有人（须具备群主/管理员权限或群已开启成员 @所有人；as_teammate=true 时不可用）。'),
+      mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表（真人、伙伴均可，可从 get_group 获取）。'),
+      mention_all: z.boolean().optional().describe('是否 @所有人（只提醒真人，不会唤醒伙伴；要叫伙伴就用 mention_actor_ids 点名；须具备群主/管理员权限或群已开启成员 @所有人；as_teammate=true 时不可用）。'),
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份发送（须已加入目标群且本机为其宿主）；默认 false（以登录人类用户身份发送）。'),
       idempotency_key: idempotencyKey,
       follow_replies: z.boolean().optional().describe('true=发出后跟进回复：他人在这条消息的话题里回复或引用它回复时，宿主把回复送回当前任务并唤醒（最多 3 天、5 次）。仅普通任务可用。'),
@@ -318,7 +319,7 @@ export function registerGroupChatTools(
       target_message_id: z.string().uuid().describe('要开启话题的主群消息 ID，或要回复的已有话题根消息 / 楼层消息 ID。'),
       text: z.string().trim().min(1).max(8000).optional().describe('话题回复正文（支持 Markdown），仅在发送插件卡片时可省略。'),
       plugin_id: pluginId,
-      mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表。'),
+      mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表（真人、伙伴均可，可从 get_group 获取）。'),
       also_share_to_main: z.boolean().optional().describe('是否同时将该话题回复转发到主群时间线，默认 false。'),
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份回复（须已加入目标群且本机为其宿主）；默认 false。'),
       idempotency_key: idempotencyKey,
