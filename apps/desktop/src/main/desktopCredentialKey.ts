@@ -38,7 +38,7 @@ export interface DesktopCredentialKey {
 export function desktopCredentialKey(appName: string, createItem: () => Promise<unknown>,
   open: () => KeychainPassword = openKeychain): DesktopCredentialKey {
   function find(): Buffer | number {
-    try { return open()(appName + ' Safe Storage', appName); }
+    try { return open()(appName + ' Safe Storage', appName + ' Key'); }
     catch { return 0; }
   }
   function derive(password: Buffer | number, diagnostic?: StartupDiagnostic) {

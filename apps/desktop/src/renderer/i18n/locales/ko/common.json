@@ -13666,6 +13666,11 @@
         "HOST_START_FAILED": {
           "body": "Cindy 백그라운드 서비스를 시작하는 중에 오류가 발생했습니다.",
           "action": "Cindy 백그라운드 서비스를 다시 시작한 후 Cindy를 다시 여세요. 다시 발생하면 cindy-host status를 실행해 원인을 확인하세요."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "다시 로그인해야 합니다",
+          "body": "이 컴퓨터에 저장된 로그인 정보를 읽을 수 없습니다. 로컬 데이터와 대화는 그대로 남아 있으며, 다시 로그인하면 계속 사용할 수 있습니다.",
+          "multipleAccounts": "다른 계정도 각각 다시 로그인해야 합니다."
         }
       }
     },

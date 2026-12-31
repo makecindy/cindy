@@ -13761,6 +13761,11 @@
         "HOST_START_FAILED": {
           "body": "The Cindy background service ran into an error while starting.",
           "action": "Restart the Cindy background service and reopen Cindy. If it happens again, run cindy-host status to see why."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Sign in again",
+          "body": "The sign-in saved on this computer could not be read. Your local data and conversations are still here, and you can continue after signing in again.",
+          "multipleAccounts": "Any other accounts will also need to sign in again individually."
         }
       }
     },
