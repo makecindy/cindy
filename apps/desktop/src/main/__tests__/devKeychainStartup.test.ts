@@ -271,6 +271,13 @@ describe('pre-ready GPU policy during managed-host startup', () => {
     });
   }, 15_000);
 
+  it('keeps the legacy desktop on its own profile when the profile check is refused before any switch started', () => {
+    const refused = runGpuScenario('gpu-managed-verify-failed', () => {});
+    expect(refused.setPathCalls).toEqual([]);
+    expect(refused.exitedVia).toBe('compile-cache');
+    expect(refused.userData).toBe(refused.configuredBusinessUserDataDir);
+  }, 15_000);
+
   it('preserves repairBackup=true single-dir behavior for non-managed packages', () => {
     const result = runGpuScenario('gpu-unmanaged', (_appData, profile) => {
       writeFileSync(
