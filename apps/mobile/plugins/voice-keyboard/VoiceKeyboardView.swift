@@ -25,14 +25,23 @@ private enum VoiceKeyboardMetrics {
   static let holdDragThreshold: CGFloat = 14
 }
 
+private enum ArcGestureMode {
+  case none
+  case armHost
+  case holdCapture
+  case finishTapMode
+}
+
 struct VoiceKeyboardView: View {
   @ObservedObject var bridge: VoiceKeyboardBridge
   @Environment(\.colorScheme) private var colorScheme
   @State private var cancelFrame: CGRect = .null
   @State private var secondaryFrame: CGRect = .null
+  @State private var arcFrame: CGRect = .null
   @State private var pressStartDate: Date?
-  @State private var dragStartedRecording = false
+  @State private var arcGestureMode: ArcGestureMode = .none
   @State private var repeatDeleteTimer: Timer?
+  @GestureState private var isArcDragging = false
 
   private var palette: VoiceKeyboardPalette {
     VoiceKeyboardPalette(dark: colorScheme == .dark)
@@ -41,19 +50,33 @@ struct VoiceKeyboardView: View {
   var body: some View {
     ZStack(alignment: .bottom) {
       palette.surface
-      if bridge.isExpanded {
-        activeRecordingBody
-          .transition(.opacity)
-      } else {
-        idleBody
-          .transition(.opacity)
+      VStack(spacing: 0) {
+        if bridge.isExpanded {
+          activeRecordingUpperBody
+            .transition(.opacity)
+        } else {
+          idleUpperBody
+            .transition(.opacity)
+        }
+        bottomArcControl
       }
     }
     .animation(.easeOut(duration: 0.14), value: bridge.isExpanded)
     .coordinateSpace(name: "voiceKeyboardRoot")
+    .onChange(of: isArcDragging) { _, active in
+      guard !active, arcGestureMode == .holdCapture else { return }
+      Task { @MainActor in
+        guard arcGestureMode == .holdCapture else { return }
+        arcGestureMode = .none
+        pressStartDate = nil
+        if bridge.isRecording && !bridge.tapMode {
+          bridge.enterTapMode()
+        }
+      }
+    }
   }
 
-  private var idleBody: some View {
+  private var idleUpperBody: some View {
     VStack(spacing: 0) {
       topToolbar
         .padding(.horizontal, 14)
@@ -78,8 +101,6 @@ struct VoiceKeyboardView: View {
       }
       .padding(.horizontal, 14)
       .padding(.bottom, 12)
-
-      idleArcControl
     }
   }
 
@@ -173,23 +194,48 @@ struct VoiceKeyboardView: View {
     .frame(minHeight: 34)
   }
 
-  private var idleArcControl: some View {
-    VStack(spacing: 6) {
-      Image(systemName: bridge.isHostArmed ? "mic.fill" : "waveform")
-        .font(.system(size: 20, weight: .semibold))
-        .foregroundStyle(palette.text)
-      Text(idleArcTitle)
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(palette.secondary)
-        .lineLimit(1)
+  private var bottomArcControl: some View {
+    Group {
+      if bridge.isExpanded {
+        if bridge.tapMode && !bridge.isProcessing {
+          VStack(spacing: 6) {
+            VoiceKeyboardWaveform(level: bridge.displayLevel, color: palette.text)
+            HStack(spacing: 5) {
+              Image(systemName: bridge.primaryDeliveryMode == .translate ? "translate" : "arrow.up")
+                .font(.system(size: 15, weight: .semibold))
+              Text(bridge.primaryDeliveryMode == .translate
+                ? VoiceKeyboardL10n.string("zone.translate")
+                : VoiceKeyboardL10n.string("zone.insert"))
+                .font(.system(size: 14, weight: .semibold))
+            }
+            .foregroundStyle(palette.text)
+          }
+        } else {
+          VoiceKeyboardWaveform(
+            level: bridge.displayLevel,
+            color: bridge.activeZone == .primary ? palette.text : palette.tertiary
+          )
+        }
+      } else {
+        VStack(spacing: 6) {
+          Image(systemName: bridge.isHostArmed ? "mic.fill" : "waveform")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(palette.text)
+          Text(idleArcTitle)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(palette.secondary)
+            .lineLimit(1)
+        }
+      }
     }
     .frame(maxWidth: .infinity)
     .frame(height: VoiceKeyboardMetrics.arcHeight)
     .background(alignment: .top) {
-      arcShape(active: true)
+      arcShape(active: !bridge.isExpanded || bridge.activeZone == .primary)
     }
+    .background(frameReader { arcFrame = $0 })
     .contentShape(Rectangle())
-    .gesture(holdOrTapGesture)
+    .gesture(arcGesture)
   }
 
   private var idleArcTitle: String {
@@ -201,48 +247,74 @@ struct VoiceKeyboardView: View {
       : VoiceKeyboardL10n.string("idle.holdOrTap")
   }
 
-  private var holdOrTapGesture: some Gesture {
-    DragGesture(minimumDistance: 0, coordinateSpace: .named("voiceKeyboardRoot"))
+  private func zoneAt(localPoint: CGPoint) -> VoiceKeyboardZone {
+    guard !arcFrame.isNull else { return .primary }
+    let pointInRoot = CGPoint(
+      x: arcFrame.minX + localPoint.x,
+      y: arcFrame.minY + localPoint.y
+    )
+    return VoiceKeyboardZone.at(pointInRoot, cancel: cancelFrame, secondary: secondaryFrame)
+  }
+
+  private var arcGesture: some Gesture {
+    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+      .updating($isArcDragging) { _, state, _ in
+        state = true
+      }
       .onChanged { value in
-        if pressStartDate == nil {
+        if arcGestureMode == .none {
           pressStartDate = Date()
-          if !bridge.hasFullAccess {
+          if bridge.isProcessing {
             return
           }
-          if !bridge.isHostArmed {
+          if bridge.isRecording {
+            arcGestureMode = .finishTapMode
             return
           }
-          dragStartedRecording = true
+          if !bridge.hasFullAccess || !bridge.isHostArmed {
+            arcGestureMode = .armHost
+            return
+          }
+          arcGestureMode = .holdCapture
           bridge.beginVoiceCapture(tapMode: false)
         }
-        guard dragStartedRecording, bridge.isRecording, !bridge.tapMode else { return }
-        let zone = VoiceKeyboardZone.at(value.location, cancel: cancelFrame, secondary: secondaryFrame)
+        guard arcGestureMode == .holdCapture, bridge.isRecording, !bridge.tapMode else { return }
+        let zone = zoneAt(localPoint: value.location)
         bridge.updateHoldZone(zone)
       }
       .onEnded { value in
+        let mode = arcGestureMode
         let elapsed = pressStartDate.map { Date().timeIntervalSince($0) } ?? 0
         let distance = hypot(value.translation.width, value.translation.height)
-        let startedHere = dragStartedRecording
+        arcGestureMode = .none
         pressStartDate = nil
-        dragStartedRecording = false
-        if !bridge.hasFullAccess {
-          bridge.beginVoiceCapture(tapMode: false)
+
+        switch mode {
+        case .none:
           return
-        }
-        if !startedHere {
-          bridge.requestHostArm()
-          return
-        }
-        if elapsed < VoiceKeyboardMetrics.holdTapThresholdSeconds && distance < VoiceKeyboardMetrics.holdDragThreshold {
-          bridge.enterTapMode()
-        } else {
-          let zone = VoiceKeyboardZone.at(value.location, cancel: cancelFrame, secondary: secondaryFrame)
-          bridge.finishVoiceCapture(zone: zone)
+        case .armHost:
+          if !bridge.hasFullAccess {
+            bridge.beginVoiceCapture(tapMode: false)
+          } else {
+            bridge.requestHostArm()
+          }
+        case .finishTapMode:
+          if bridge.isRecording && !bridge.isProcessing {
+            bridge.finishVoiceCapture(zone: .primary)
+          }
+        case .holdCapture:
+          guard bridge.isRecording, !bridge.tapMode else { return }
+          if elapsed < VoiceKeyboardMetrics.holdTapThresholdSeconds && distance < VoiceKeyboardMetrics.holdDragThreshold {
+            bridge.enterTapMode()
+          } else {
+            let zone = zoneAt(localPoint: value.location)
+            bridge.finishVoiceCapture(zone: zone)
+          }
         }
       }
   }
 
-  private var activeRecordingBody: some View {
+  private var activeRecordingUpperBody: some View {
     VStack(spacing: 0) {
       if !bridge.displaySettled.isEmpty || !bridge.displayPending.isEmpty || bridge.isProcessing {
         transcriptBubble
@@ -258,7 +330,7 @@ struct VoiceKeyboardView: View {
           title: VoiceKeyboardL10n.string("zone.cancel"),
           symbol: "xmark",
           active: bridge.activeZone == .cancel,
-          interactive: bridge.tapMode && !bridge.isProcessing
+          interactive: true
         ) {
           bridge.cancelVoiceCapture()
         }
@@ -285,7 +357,7 @@ struct VoiceKeyboardView: View {
             : VoiceKeyboardL10n.string("zone.original"),
           symbol: bridge.secondaryDeliveryMode == .translate ? "translate" : "text.quote",
           active: bridge.activeZone == .secondary,
-          interactive: bridge.tapMode && !bridge.isProcessing
+          interactive: bridge.isRecording && !bridge.isProcessing
         ) {
           bridge.finishVoiceCapture(zone: .secondary)
         }
@@ -293,8 +365,6 @@ struct VoiceKeyboardView: View {
       }
       .padding(.horizontal, 24)
       .padding(.bottom, 10)
-
-      activeArc
     }
   }
 
@@ -365,41 +435,6 @@ struct VoiceKeyboardView: View {
     .animation(.easeOut(duration: 0.12), value: cancelling)
   }
 
-  private var activeArc: some View {
-    Group {
-      if bridge.tapMode && !bridge.isProcessing {
-        VStack(spacing: 6) {
-          VoiceKeyboardWaveform(level: bridge.displayLevel, color: palette.text)
-          HStack(spacing: 5) {
-            Image(systemName: bridge.primaryDeliveryMode == .translate ? "translate" : "arrow.up")
-              .font(.system(size: 15, weight: .semibold))
-            Text(bridge.primaryDeliveryMode == .translate
-              ? VoiceKeyboardL10n.string("zone.translate")
-              : VoiceKeyboardL10n.string("zone.insert"))
-              .font(.system(size: 14, weight: .semibold))
-          }
-          .foregroundStyle(palette.text)
-        }
-      } else {
-        VoiceKeyboardWaveform(
-          level: bridge.displayLevel,
-          color: bridge.activeZone == .primary ? palette.text : palette.tertiary
-        )
-      }
-    }
-    .frame(maxWidth: .infinity)
-    .frame(height: VoiceKeyboardMetrics.arcHeight)
-    .background(alignment: .top) {
-      arcShape(active: bridge.activeZone == .primary)
-    }
-    .contentShape(Rectangle())
-    .onTapGesture {
-      if bridge.tapMode && !bridge.isProcessing {
-        bridge.finishVoiceCapture(zone: .primary)
-      }
-    }
-  }
-
   private func arcShape(active: Bool) -> some View {
     GeometryReader { proxy in
       let width = proxy.size.width
@@ -412,6 +447,7 @@ struct VoiceKeyboardView: View {
         .position(x: width / 2, y: height * 1.1)
         .opacity(active ? 1 : 0.6)
     }
+    .allowsHitTesting(false)
   }
 
   private func zoneCircleButton(
@@ -436,15 +472,15 @@ struct VoiceKeyboardView: View {
         .foregroundStyle(active ? palette.text : palette.secondary)
         .lineLimit(1)
     }
+    .contentShape(Rectangle())
     .animation(.easeOut(duration: 0.12), value: active)
 
-    return Group {
-      if interactive {
-        Button(action: action) { content }.buttonStyle(.plain)
-      } else {
-        content
-      }
+    return Button(action: action) {
+      content
     }
+    .buttonStyle(.plain)
+    .disabled(!interactive)
+    .opacity(interactive ? 1 : 0.45)
   }
 
   private func utilityButton(symbol: String, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
@@ -497,6 +533,7 @@ struct VoiceKeyboardView: View {
           onChange(rect)
         }
     }
+    .allowsHitTesting(false)
   }
 }
 
