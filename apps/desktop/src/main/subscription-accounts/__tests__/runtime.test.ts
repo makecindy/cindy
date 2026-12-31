@@ -524,8 +524,9 @@ import { registerStopSessionBackgroundTasksHandler } from '../../maker-ipc/stopS
 import { registerSharedAccountStopAll, sharedAccountHandoffProbe, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool, writeSharedAccountBoundary } from '../../remote-agent/__tests__/poolHarness.js';
 import type { MessageWriteBody, MessageWriteOptions } from '../../localDb/messageWrite.js';
 import { createContextOverflowRollover } from '../../maker-ipc/contextOverflowRollover.js';
-import { acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearAllSessionRuntimeControlStates } from '../../maker-ipc/sessionRuntimeControl.js';
+import { acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearAllSessionRuntimeControlStates, clearSessionRuntimeControlState, recordSessionRuntimeRouteChange } from '../../maker-ipc/sessionRuntimeControl.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
+import { runModelGroupBeforeSend } from '../../model-groups/applyTurnRouting.js';
 import { buildOrcaQueueDispatchNote } from '../../maker-ipc/orcaQueueNote.js';
 import { NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../shared/agentInputQueue.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
@@ -12452,6 +12453,7 @@ describe('unreachable account service', () => {
     prepareSendUserMessage?: Parameters<typeof sharedAccountSendTransaction>[0]['prepareSendUserMessage'],
     onNativeStart?: (opts: StartSessionOptions) => void,
     nativeSessionId?: (opts: StartSessionOptions) => string,
+    options: { beforeSend?: (id: string) => Promise<unknown>; newTask?: boolean } = {},
   ) {
     const sessions = new Map<string, Session>();
     const setModel = vi.fn<NonNullable<AgentSessionHandle['setModel']>>(async () => {});
@@ -12489,12 +12491,15 @@ describe('unreachable account service', () => {
     const persisted = vi.fn<NonNullable<Parameters<typeof sharedAccountSendTransaction>[0]['createDbMessage']>>(async () => {});
     const transaction = sharedAccountSendTransaction({
       ...(prepareSendUserMessage ? { prepareSendUserMessage } : {}),
-      applyPendingAgentSwitch: id => applyPendingAgentSwitchIfIdle(switchDeps as MakerSessionAgentSwitchHandlerDeps, id),
+      applyPendingAgentSwitch: async id => {
+        await applyPendingAgentSwitchIfIdle(switchDeps as MakerSessionAgentSwitchHandlerDeps, id);
+        await options.beforeSend?.(id);
+      },
       getSession: id => sessions.get(id),
       bootstrapSession: async opts => {
         const id = opts.id!;
         const handle = await agent.startSession({ ...opts, sessionId: id, providerId: 'openai',
-          resumeSessionId: 'native-' + id } as StartSessionOptions);
+          ...(options.newTask ? {} : { resumeSessionId: 'native-' + id }) } as StartSessionOptions);
         const session = new Session({ id, agentKind: 'codex', workDir: opts.workingDir,
           permissionMode: 'default', capabilities: { switchModel: { supported: true } } as never, handle, logger });
         sessions.set(id, session);
@@ -12547,6 +12552,148 @@ describe('unreachable account service', () => {
     h.rpc.mockRejectedValue(unreachable());
     return keys;
   }
+
+  it.each([
+    'reconnects', 'another entry evaluates routing', 'user switches', 'automatic switch after user switch',
+    'computer group moves after user switch', 'login expires', 'source disabled', 'already moved', 'new task',
+  ] as const)('keeps a waiting Codex input on its source while the account service is unreachable: %s', async scenario => {
+    vi.useFakeTimers();
+    const id = 'keep-waiting-source';
+    const clientId = 'waiting-input';
+    const codex = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6', agentDeviceId: null };
+    const claude = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'opus', agentDeviceId: null };
+    const other = { ...claude, providerId: 'anthropic-other' };
+    let route: typeof codex | typeof claude = codex;
+    let offline = false;
+    let knownUnavailable = scenario === 'new task';
+    let authenticated = true;
+    const claudeSent = vi.fn();
+    const moveToClaude = (by: 'user' | 'model-group' | 'provider-group', to = claude) => {
+      const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+      let finish!: () => void;
+      const closed = new Promise<void>(resolve => { finish = resolve; });
+      sessions.set(id, new Session({ id, agentKind: 'claude-code', workDir: '/work', permissionMode: 'default',
+        capabilities: {} as never, logger, handle: { id, agentKind: 'claude-code', model: 'opus', send: async (message: unknown) => { claudeSent(message); },
+          close: async () => finish(), abort: async () => {}, events: async function* () { await closed; }, setInteractionResolver() {},
+        } as unknown as AgentSessionHandle }));
+      recordSessionRuntimeRouteChange(id, { from: { ...route, agentKind: route === codex ? 'codex' : 'claude-code' },
+        to: { ...to, agentKind: 'claude-code' }, by, reason: 'explicit' });
+      route = to;
+    };
+    let leavesClaude = false;
+    const performCrossSwitch = vi.fn(async () => {
+      moveToClaude('model-group', leavesClaude ? other : claude);
+      leavesClaude = false;
+      return { switched: true };
+    });
+    const movesComputer = scenario === 'computer group moves after user switch';
+    const beforeSend = async (taskId: string) => {
+      const routed = await routeModelGroup(taskId);
+      if (movesComputer && leavesClaude && !coordinator.isAwaitingCodexAccount(taskId, route)) {
+        leavesClaude = false;
+        moveToClaude('provider-group', other);
+      }
+      return routed;
+    };
+    const routeModelGroup = (taskId: string) => runModelGroupBeforeSend({
+      commitRoutePick() {},
+      readSession: async () => route,
+      isAwaitingCodexAccount: (task, source) => coordinator.isAwaitingCodexAccount(task, source),
+      evaluateTurnRouting: async () => (route === codex ? knownUnavailable : leavesClaude && !movesComputer) ? {
+        action: 'switch', cause: scenario === 'source disabled' ? 'source-disabled' : 'preflight-unavailable', selection: { type: 'route', id: 'fixture' }, groupName: 'Fixture',
+        fromLabel: 'Codex', toLabel: 'Claude', target: leavesClaude ? other : claude, crossEngine: true, crossLocation: false,
+      } : { action: 'keep', reason: 'current-optimal' },
+      applySameEngineRoute: async () => ({}),
+      performCrossSwitch,
+    }, taskId);
+    const { coordinator, nativeStart, persisted, sent, sessions, sendToAgent } = createCodexAccountRetryHarness(
+      undefined, undefined, undefined, undefined, { beforeSend, newTask: scenario === 'new task' });
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return authenticated ? { authenticated: true, identity: 'first@example.test' } : { authenticated: false };
+    });
+    h.tokens.mockImplementation(async () => ({ identity: 'first@example.test', chatgptAccountId: 'first-account', canDispatch: () => true }));
+    const waiting = () => expect(coordinator.getProjection(id)).toMatchObject({
+      error: expect.stringContaining('CODEX_ACCOUNT_READ_RETRY'), pendingQueue: [expect.objectContaining({ clientId })],
+    });
+    const stopped = async (error = 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED') => {
+      expect(coordinator.getProjection(id).error).toContain(error);
+      expect(coordinator.isAwaitingCodexAccount(id, codex)).toBe(false);
+      const attempts = sendToAgent.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sendToAgent).toHaveBeenCalledTimes(attempts);
+      expect([...sent, ...claudeSent.mock.calls]).toEqual([]);
+      expect(persisted).not.toHaveBeenCalled();
+    };
+    try {
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      if (scenario !== 'new task') h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      offline = true;
+      enqueueCodexRetryInput(coordinator, id, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+      if (scenario === 'new task') {
+        expect(performCrossSwitch).toHaveBeenCalledOnce();
+        expect(claudeSent).toHaveBeenCalledOnce();
+        expect(persisted).toHaveBeenCalledOnce();
+        return;
+      }
+      waiting();
+      knownUnavailable = true;
+      if (scenario === 'reconnects') {
+        for (let elapsed = 0; elapsed < 600_000; elapsed += 10_000) {
+          await vi.advanceTimersByTimeAsync(10_000);
+          waiting();
+        }
+        offline = false;
+        await vi.advanceTimersByTimeAsync(180_000);
+      } else if (scenario === 'another entry evaluates routing') {
+        await expect(beforeSend(id)).resolves.toEqual({ switched: false });
+        offline = false;
+        await vi.advanceTimersByTimeAsync(3_001);
+      } else if (scenario === 'user switches' || scenario === 'automatic switch after user switch' || movesComputer) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        waiting();
+        moveToClaude('user');
+        leavesClaude = scenario !== 'user switches';
+        await coordinator.retryLastError(id, clientId);
+        await vi.advanceTimersByTimeAsync(180_000);
+        expect(claudeSent).toHaveBeenCalledOnce();
+        expect(route).toBe(scenario === 'user switches' ? claude : other);
+      } else if (scenario === 'source disabled') {
+        await vi.advanceTimersByTimeAsync(3_001);
+        await stopped('MODEL_SELECTION_UNAVAILABLE');
+        expect(route).toBe(codex);
+      } else if (scenario === 'login expires') {
+        await vi.advanceTimersByTimeAsync(10_000);
+        waiting();
+        offline = false;
+        authenticated = false;
+        await vi.advanceTimersByTimeAsync(60_000);
+        await stopped();
+      } else {
+        moveToClaude('model-group');
+        await vi.advanceTimersByTimeAsync(3_001);
+        await stopped();
+      }
+      expect(performCrossSwitch).toHaveBeenCalledTimes(scenario === 'automatic switch after user switch' ? 1 : 0);
+      if (scenario === 'reconnects' || scenario === 'another entry evaluates routing') {
+        expect(nativeStart).toHaveBeenCalledOnce();
+        expect(sent).toEqual([[id, { type: 'user', content: clientId }]]);
+      }
+      if (scenario !== 'login expires' && scenario !== 'already moved' && scenario !== 'source disabled') {
+        expect(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual([clientId]);
+        expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
+        expect(coordinator.isAwaitingCodexAccount(id, codex)).toBe(false);
+      }
+    } finally {
+      coordinator.clearSession(id);
+      clearSessionRuntimeControlState(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
 
   it.each([false, true])('sends once after stopping a resumed Codex turn during a catalog outage (pending selection=%s)', async pending => {
     vi.useFakeTimers();

@@ -21,6 +21,7 @@ import { ScheduledModelSelectionBusyError } from '../maker-ipc/modelSelectionBus
 import { createLogger } from '../logger.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
 import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, readModelGroupSessionBinding, targetMatchesPickedKey } from './sessionBindings.js';
+import { currentCodexAccountReadRetryIdentity, type IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
@@ -80,6 +81,7 @@ export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
   readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
+  isAwaitingCodexAccount?: IsAwaitingCodexAccount;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -750,6 +752,13 @@ export async function runModelGroupBeforeSend(
       if (currentDecision.currentBelowReserve) {
         mustBlockOnSwitchFailure = true;
         blockGroupName = currentDecision.groupName;
+      }
+      if (ports.isAwaitingCodexAccount?.(sessionId, row)) {
+        if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+        if (currentDecision.cause === 'source-disabled' && currentCodexAccountReadRetryIdentity()) {
+          throwReserveBlocked(currentDecision.groupName, ['off']);
+        }
+        return { switched: false };
       }
       if (currentDecision.alignment) {
         const alignment = currentDecision.alignment;

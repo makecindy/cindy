@@ -140,7 +140,8 @@ import { recordUnsentInputDiagnostic } from '../localDb/unsentInputDiagnostics.j
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
 import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
 import {
-  runCodexAccountReadRetry, codexAccountReadRetryIdentities, type CodexAccountReadRetryIdentity,
+  currentCodexAccountReadRetryIdentity, isLocalCodexSource, runCodexAccountReadRetry, codexAccountReadRetryIdentities,
+  type CodexAccountReadRetryIdentity, type CodexAccountSource,
 } from '../subscription-accounts/accountServiceError.js';
 import { peekSessionRouteChange, sessionRuntimeGenerationMatches, type SessionRuntimeRouteChange } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
@@ -6844,15 +6845,31 @@ export class AgentInputCoordinator {
     if (retry && !this.codexAccountReadRetries.has(item)) this.codexAccountReadRetries.set(item, retry);
   }
 
+  isAwaitingCodexAccount(sessionId: string, source: CodexAccountSource): boolean {
+    currentCodexAccountReadRetryIdentity();
+    const state = this.states.get(sessionId);
+    if (!state) return false;
+    const { activeTurn, recovery } = state;
+    const stopped = recovery !== null && !this.queueHeadWaits.has(recovery);
+    const item = activeTurn
+      ? activeTurn.dispatchLifecycle === 'dispatched' ? undefined : activeTurn.item
+      : stopped ? undefined : this.drainQueueHead(sessionId, state);
+    const retry = item && this.codexAccountReadRetries.get(item);
+    return !!retry && !this.userLeftCodexRetrySource(sessionId, item, retry)
+      && isLocalCodexSource(source, retry.identity.providerId);
+  }
+
   private releaseCodexRetryForUserSwitch(sessionId: string, item: AgentInputQueuedMessage, retry: QueuedCodexAccountRetry): boolean {
+    return this.userLeftCodexRetrySource(sessionId, item, retry) && this.codexAccountReadRetries.delete(item);
+  }
+
+  private userLeftCodexRetrySource(sessionId: string, item: AgentInputQueuedMessage, retry: QueuedCodexAccountRetry): boolean {
     if (!isDeviceInputSource(item) || this.codexAccountReadRetries.get(item) !== retry) return false;
     const change = peekSessionRouteChange(sessionId);
     if (!change || change === retry.routeAtDeferral || change.by !== 'user' || change.reason !== 'explicit') return false;
     const { from, to } = change;
     if (from.agentKind === to.agentKind && from.providerId === to.providerId && from.agentDeviceId === to.agentDeviceId) return false;
-    if (to.agentKind === 'codex' && (!to.agentDeviceId || to.agentDeviceId === 'local')
-      && (to.providerId ?? 'openai') === retry.identity.providerId) return false;
-    return this.codexAccountReadRetries.delete(item);
+    return !isLocalCodexSource(to, retry.identity.providerId);
   }
 
   private preserveCodexAccountReadRetry(current: AgentInputQueuedMessage | undefined, replacement: AgentInputQueuedMessage): void {

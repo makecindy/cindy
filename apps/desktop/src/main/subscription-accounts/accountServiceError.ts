@@ -16,6 +16,21 @@ export function currentCodexAccountReadRetryIdentity(): CodexAccountReadRetryIde
   return attempt?.identity;
 }
 
+export interface CodexAccountSource {
+  agentKind?: string | null;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
+}
+
+export type IsAwaitingCodexAccount = (sessionId: string, source: CodexAccountSource) => boolean;
+
+export function isLocalCodexSource(source: CodexAccountSource, providerId: string): boolean {
+  return source.agentKind === 'codex' && !source.remoteHostId
+    && (!source.agentDeviceId || source.agentDeviceId === 'local')
+    && (source.providerId ?? 'openai') === providerId;
+}
+
 export function runCodexAccountReadRetry<T>(
   identity: CodexAccountReadRetryIdentity | undefined,
   send: () => Promise<T>,
