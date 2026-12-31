@@ -211,6 +211,12 @@ export function KeyboardFollowScrollView({ bridge, ref, style, ...props }: Scrol
     },
   );
 
+  useAnimatedReaction(
+    () => bridge.event.value.active,
+    (active, before) => { if (before && !active) dragging.value = false; },
+    [bridge],
+  );
+
   const setRef = useCallback((node: ScrollViewInstance | null) => {
     scrollRef(node);
     if (typeof ref === 'function') ref(node);

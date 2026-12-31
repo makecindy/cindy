@@ -100,6 +100,7 @@ let height: { value: number };
 let settled: { value: boolean };
 let followsLatest: { value: boolean };
 let questionStopTime: { value: number };
+let pull: { value: { active: boolean } };
 let keyboard: ChatKeyboardFollow;
 let root: Root;
 let list: ScrollViewInstance | null;
@@ -163,16 +164,18 @@ beforeEach(() => {
   settled = { value: false };
   followsLatest = { value: true };
   questionStopTime = { value: 0 };
+  pull = { value: { active: false } };
   const marker = (kind: string) => Object.assign(() => undefined, { current: { kind } }) as never;
   keyboard = { height, settled, followsLatest: followsLatest as never, questionStopTime: questionStopTime as never, bottomAligned: shared(true), contentTop: marker('marker'), contentEnd: marker('end'),
     coveredHeight: { current: 0 } };
   layouts.mockReset();
   root = createRoot(document.createElement('div'));
-  act(() => root.render(<ChatKeyboardContext.Provider value={keyboard}><KeyboardFollowScrollView bridge={{} as never}
+  act(() => root.render(<ChatKeyboardContext.Provider value={keyboard}><KeyboardFollowScrollView bridge={{ event: pull } as never}
     ref={node => { list = node; }} contentContainerStyle={[{ paddingTop: 60 }, { paddingBottom: 24 }]} onLayout={layouts} onScroll={layouts} />
   </ChatKeyboardContext.Provider>));
   native.reactions[0]!.run();
   native.reactions[2]!.run();
+  native.reactions[3]!.run();
   draw();
 });
 afterEach(() => { act(() => root.unmount()); vi.unstubAllGlobals(); });
@@ -288,6 +291,20 @@ it('stays on the row being read when the keyboard turns around before the list i
   expect(readableRow()).toBe(rest);
 });
 
+it('takes over after a drag on the messages ended as a pull on the composer', () => {
+  native.offset = 1200;
+  touch('BeginDrag');
+  pull.value = { active: true };
+  native.reactions[3]!.run();
+  openKeyboard();
+  expect([native.margin, native.lift]).toEqual([0, 300]);
+  pull.value = { active: false };
+  native.reactions[3]!.run();
+  setKeyboard(300, true);
+  takeOver();
+  expect([native.margin, native.offset, native.lift, lastRow()]).toEqual([300, 1500, 0, 500]);
+});
+
 it('raises a short conversation by its own rows while another conversation stays behind it', () => {
   act(() => root.unmount());
   Object.assign(native, { rows: 400, reactions: [], styles: [] });
@@ -295,7 +312,7 @@ it('raises a short conversation by its own rows while another conversation stays
   const Conversation = ({ id }: { id: string }) => {
     native.screen = id;
     follows[id] = useContext(ChatKeyboardContext)!;
-    return <><KeyboardFollowScrollView bridge={{} as never} contentContainerStyle={{ paddingTop: 60 }} /><ChatContentMarker at="contentTop" /></>;
+    return <><KeyboardFollowScrollView bridge={{ event: pull } as never} contentContainerStyle={{ paddingTop: 60 }} /><ChatContentMarker at="contentTop" /></>;
   };
   const show = (...ids: string[]) => {
     for (const id of ids) {
