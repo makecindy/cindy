@@ -37,6 +37,7 @@ import {
 } from '../../../shared/waylandGlobalShortcuts';
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SettingsSidebar } from './SettingsSidebar';
 import { SettingsSidebarNav } from './SettingsSidebarNav';
 import { buildPluginSettingsPages, buildPluginSettingsSearchDocuments, type PluginSettingsPage } from './pluginSettingsNavigation';
@@ -307,11 +308,31 @@ function SettingsViewContent() {
   const memoryPanelEntry = useMemo(() => readMemoryEntriesEntry(searchParams), [searchParams]);
   const memoryBackRef = useRef<(() => Promise<boolean>) | null>(null);
   const memoryLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const afterMemoryPanelLeave = useCallback(async (run: () => void) => {
-    const leave = memoryLeaveRef.current;
-    if (leave && !(await leave())) return;
-    if (latestLocationKey.current === location.key) run();
-  }, [location.key]);
+  const promptGuardRef = useRef({ dirty: false, pending: false });
+  const { confirm } = useConfirmDialog();
+  const afterMemoryPanelLeave = useCallback(async (run: () => void, leavesPrompt = true) => {
+    if (promptGuardRef.current.pending) return;
+    promptGuardRef.current.pending = true;
+    try {
+      const leave = memoryLeaveRef.current;
+      if (leave && !(await leave())) return;
+      if (leavesPrompt && activeTab === 'personalization' && !memoryPanelOpen && promptGuardRef.current.dirty) {
+        const input = settingsRootRef.current?.querySelector('textarea');
+        const start = input?.selectionStart, end = input?.selectionEnd;
+        input?.focus({ preventScroll: true });
+        const discard = await confirm({
+          title: t('bots.memory.unsavedTitle'), description: t('bots.remoteSettings.leaveDescription'),
+          confirmText: t('bots.memory.discard'), cancelText: t('bots.memory.continueEditing'),
+        });
+        if (!discard) {
+          if (input?.isConnected && start != null && end != null) { input.focus({ preventScroll: true }); input.setSelectionRange(start, end); }
+          return;
+        }
+        promptGuardRef.current.dirty = false;
+      }
+      if (latestLocationKey.current === location.key) run();
+    } finally { promptGuardRef.current.pending = false; }
+  }, [activeTab, confirm, location.key, memoryPanelOpen, t]);
 
   useEffect(() => {
     if (rawTab !== 'billing' || canAccessBilling) return;
@@ -393,7 +414,7 @@ function SettingsViewContent() {
       }
       pendingTabRef.current = tab;
       startTransition(() => replaceSettingsSearch(next));
-    }),
+    }, tab !== 'personalization'),
     [activeTab, afterMemoryPanelLeave, isTabPending, memoryPanelOpen, piExtensionsPanelOpen, searchParams, replaceSettingsSearch],
   );
 
@@ -436,7 +457,7 @@ function SettingsViewContent() {
       else next.set('tab', tab);
       next.set('section', sectionId);
       startTransition(() => replaceSettingsSearch(next));
-    }),
+    }, tab !== 'personalization'),
     [afterMemoryPanelLeave, searchParams, replaceSettingsSearch, pluginSearchDocuments, selectPluginPage],
   );
 
@@ -455,14 +476,14 @@ function SettingsViewContent() {
     startTransition(() => replaceSettingsSearch(next));
   }, [searchParams, replaceSettingsSearch]);
 
-  const handleOpenMemoryPanel = useCallback(() => {
+  const handleOpenMemoryPanel = useCallback(() => afterMemoryPanelLeave(() => {
     const next = new URLSearchParams(searchParams);
     next.set('tab', 'personalization');
     next.set('openPanel', MEMORY_ENTRIES_PANEL);
     next.delete('section');
     for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
     startTransition(() => replaceSettingsSearch(next));
-  }, [searchParams, replaceSettingsSearch]);
+  }), [afterMemoryPanelLeave, searchParams, replaceSettingsSearch]);
 
   const handleMemoryPanelBack = useCallback(async () => {
     if (await memoryBackRef.current?.() || latestLocationKey.current !== location.key) return;
@@ -605,7 +626,7 @@ function SettingsViewContent() {
             pluginPages={pluginPages}
             pluginSearchDocuments={pluginSearchDocuments}
             selectedPluginPage={selectedPluginPage?.id}
-            onSelectPluginPage={selectPluginPage}
+            onSelectPluginPage={(page) => void afterMemoryPanelLeave(() => selectPluginPage(page))}
           />
         </SettingsSidebar>
 
@@ -813,7 +834,7 @@ function SettingsViewContent() {
                 ) : (
                 <SettingsSection variant="page" title={t('settings.personalization.title')}>
                   <section id={personalizationSettings.userPrompt.targetId} aria-label={t(personalizationSettings.userPrompt.titleKey)}>
-                    <UserPromptSection />
+                    <UserPromptSection onDirtyChange={(dirty) => { promptGuardRef.current.dirty = dirty; }} />
                   </section>
                   <section id={personalizationDetailsSettings.memoryMakerLabel.targetId} aria-label={t(personalizationSettings.memory.titleKey)}>
                     <MemorySection openEntries={handleOpenMemoryPanel} />
