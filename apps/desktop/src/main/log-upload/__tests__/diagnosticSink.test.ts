@@ -1,5 +1,5 @@
 import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-events';
-import type { InvokeResultPayload } from '@cindy/device-link';
+import { REMOTE_DESKTOP_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -170,6 +170,33 @@ describe('diagnosticSink', () => {
     if (code === 'CINDY_UPSTREAM_DISCONNECTED') return;
     recordSyncDiagnostic({ ...failure, channel: 'local-db:sessions:list' });
     expect(recorder.mock.calls[1]?.[0].meta).toMatchObject({ reason, code: 'OTHER' });
+  });
+
+  it.each([
+    ['[NOT_SUPPORTED] requestRemoteDesktop is not available on this Host', 'HOST_NOT_SUPPORTED'],
+    ['[IPC_ERROR] [NOT_SUPPORTED] requestRemoteDesktop is not available on this Host', 'HOST_NOT_SUPPORTED'],
+    ['DESKTOP_DELEGATED_TO_DAEMON', 'DESKTOP_DELEGATED_TO_DAEMON'],
+    ['[IPC_ERROR] DESKTOP_UNAVAILABLE', 'DESKTOP_UNAVAILABLE'],
+    ['DESKTOP_DISABLED', 'DESKTOP_DISABLED'],
+    ['DESKTOP_AUTHENTICATION_REQUIRED', 'DESKTOP_AUTHENTICATION_REQUIRED'],
+    ['DESKTOP_DISPLAY_MISSING', 'DESKTOP_DISPLAY_MISSING'],
+    ['INVALID_REQUEST', 'INVALID_REQUEST'],
+    ['Command failed: /home/PRIVATE_ALICE/bin/tool -j monitors', 'PEER_COMMAND_FAILED'],
+    ['spawn /home/PRIVATE_ALICE/bin/tool ENOENT', 'PEER_COMMAND_MISSING'],
+    ['[NOT_SUPPORTED] PRIVATE_ALICE', 'OTHER'],
+    ['DESKTOP_PRIVATE_ALICE', 'OTHER'],
+    ['DESKTOP_UNAVAILABLE PRIVATE_ALICE', 'OTHER'],
+    ['CINDY_UPSTREAM_DISCONNECTED', 'CINDY_UPSTREAM_DISCONNECTED'],
+  ])('projects remote desktop failure %s onto a closed-set cause', (rawError, code) => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    const failure = { operation: 'invoke', code: 'IPC_ERROR', rawError };
+    recordSyncDiagnostic({ ...failure, channel: REMOTE_DESKTOP_CHANNEL });
+    expect(recorder.mock.calls[0]?.[0]).toMatchObject({ code: 'SYNC_FAILED', meta: { reason: 'IPC_ERROR', code } });
+    expect(JSON.stringify(recorder.mock.calls)).not.toContain('PRIVATE_ALICE');
+    if (code === 'CINDY_UPSTREAM_DISCONNECTED') return;
+    recordSyncDiagnostic({ ...failure, channel: 'local-db:sessions:list' });
+    expect(recorder.mock.calls[1]?.[0].meta).toMatchObject({ code: 'OTHER' });
   });
 
   it('classifies the refusals the controlled catalog reader really sends', async () => {
