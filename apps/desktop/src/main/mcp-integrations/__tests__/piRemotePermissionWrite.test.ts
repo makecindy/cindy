@@ -61,6 +61,7 @@ function fixture(receipt: 'deliver' | 'drop' | 'post-commit-error' = 'deliver') 
         assertPermissionSettingsEditable: async () => {},
         broadcastSessionPatched: vi.fn(),
         syncBotLinkedLanePermissions: sync,
+        onBotPermissionChanged: vi.fn(),
         markRemoteSettingPersistedInsideHandler: vi.fn(),
         log: { warn: vi.fn() } as never,
       }, sessionId, mode, false, beforeMutation, reportUnsupportedPiPermissionMode),
