@@ -53,7 +53,7 @@ async function fetchManifest(url: string): Promise<Manifest | null> {
 }
 
 export function createHostHarnessVersionReader(ports: {
-  binaries: Pick<HostHarnessBinaries, 'selectedPath' | 'launchPath'>;
+  binaries: Pick<HostHarnessBinaries, 'selectedPath' | 'launchPath' | 'isDisabled'>;
   isRuntimeReady: () => boolean;
   profileDir: string;
   manifestBaseUrl: () => string | undefined;
@@ -80,6 +80,12 @@ export function createHostHarnessVersionReader(ports: {
   };
 
   return async (kind: AgentBinaryKind, checkLatest: boolean, signal: AbortSignal): Promise<AgentBinaryVersionResult> => {
+    if (ports.binaries.isDisabled(kind)) {
+      return {
+        kind, binaryPath: null, version: null, latestVersion: null,
+        updateAvailable: false, latestCheckFailed: false, error: 'engine_disabled',
+      };
+    }
     let binaryPath: string | null = null;
     if (ports.isRuntimeReady()) {
       if (kind === 'pi') {

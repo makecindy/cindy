@@ -41,23 +41,35 @@ export function disabledEnginesFilePath(userDataDir: string): string {
   return path.join(userDataDir, SETTINGS_FILE_NAME);
 }
 
-export function readDisabledEnginesFile(userDataDir: string): Set<ManagedCliKind> {
-  const result = new Set<ManagedCliKind>();
-  if (!userDataDir) return result;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(disabledEnginesFilePath(userDataDir), 'utf8')) as {
-      disabled?: unknown;
-    };
-    if (!Array.isArray(parsed?.disabled)) return result;
-    for (const item of parsed.disabled) {
-      if (isManagedCliKind(item)) result.add(item);
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      console.warn('Cannot read disabled managed CLI setting');
-    }
+function disabledEnginesFromSettings(raw: string): Set<ManagedCliKind> {
+  const parsed = JSON.parse(raw) as { disabled?: unknown } | null;
+  return new Set(Array.isArray(parsed?.disabled) ? parsed.disabled.filter(isManagedCliKind) : []);
+}
+
+function warnUnlessMissing(error: unknown): void {
+  if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+    console.warn('Cannot read disabled managed CLI setting');
   }
-  return result;
+}
+
+export function readDisabledEnginesFile(userDataDir: string): Set<ManagedCliKind> {
+  if (!userDataDir) return new Set();
+  try {
+    return disabledEnginesFromSettings(fs.readFileSync(disabledEnginesFilePath(userDataDir), 'utf8'));
+  } catch (error) {
+    warnUnlessMissing(error);
+    return new Set();
+  }
+}
+
+export async function readDisabledEnginesFileAsync(userDataDir: string): Promise<Set<ManagedCliKind>> {
+  if (!userDataDir) return new Set();
+  try {
+    return disabledEnginesFromSettings(await fs.promises.readFile(disabledEnginesFilePath(userDataDir), 'utf8'));
+  } catch (error) {
+    warnUnlessMissing(error);
+    return new Set();
+  }
 }
 
 export function writeDisabledEnginesFile(
