@@ -1064,3 +1064,13 @@ it('discards a late redeem after the executor policy changes revisions', async (
     vi.useRealTimers();
   }
 });
+
+it('classifies only usage-capable standalone ACP harnesses as direct', () => {
+  const reporting = companyExecutionReporting()!;
+  const antigravity = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  expect(reporting.direct(antigravity, 'acp')).toBe(true);
+  expect(reporting.direct(antigravity + '@byok-tenant', 'acp')).toBe(false);
+  expect(reporting.direct(antigravity + '@xd', 'acp')).toBe(false);
+  expect(reporting.direct(antigravity + '@openai', 'acp')).toBe(false);
+  expect(reporting.direct('acp-plugin:registered:without-usage', 'acp')).toBe(false);
+});

@@ -1,7 +1,11 @@
-import { mailTextParagraphs, safeMailDocument, type MailInlineImage } from '@cindy/maker-shared/mail-text-edit';
+import { mailTextParagraphs, safeMailDocument, validateMailBodyContent, type MailBodyValidationError, type MailInlineImage } from '@cindy/maker-shared/mail-text-edit';
 import { restoreMailPreviewPaint } from './mailPreviewAppearance';
 
-export function mailBodySerializer(doc: Document, source: string, images: () => readonly MailInlineImage[] = () => []) {
+export type MailBodySerializeResult =
+  | { ok: true; html: string; text: string }
+  | { ok: false; error: MailBodyValidationError };
+
+export function mailBodyResultSerializer(doc: Document, source: string, images: () => readonly MailInlineImage[] = () => []): () => MailBodySerializeResult {
   const head = safeMailDocument(source).match(/<head>([\s\S]*?)<\/head>/)?.[1] ?? '';
   return () => {
     const inert = doc.createElement('template').content.ownerDocument;
@@ -27,9 +31,20 @@ export function mailBodySerializer(doc: Document, source: string, images: () => 
       }
       span.replaceWith(...span.childNodes);
     }
-    const html = safeMailDocument(`<html><head>${head}</head>${body.outerHTML}</html>`)
+    const rawBodyHtml = body.outerHTML;
+    const hasNul = rawBodyHtml.includes('\0');
+    const html = safeMailDocument(`<html><head>${head}</head>${rawBodyHtml}</html>`)
       .replace(/ data-cindy-mail-cid="[^"]*"/g, '');
     const text = mailTextParagraphs(html).map(p => p.text).join('\n\n');
-    return html.length <= 64000 && text.length <= 16000 && !text.includes('\0') ? { html, text } : null;
+    const error = validateMailBodyContent(html, text) ?? (hasNul ? 'invalidCharacter' : null);
+    return error ? { ok: false, error } : { ok: true, html, text };
+  };
+}
+
+export function mailBodySerializer(doc: Document, source: string, images: () => readonly MailInlineImage[] = () => []) {
+  const serialize = mailBodyResultSerializer(doc, source, images);
+  return () => {
+    const result = serialize();
+    return result.ok ? { html: result.html, text: result.text } : null;
   };
 }

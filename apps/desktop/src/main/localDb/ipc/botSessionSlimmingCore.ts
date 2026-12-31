@@ -456,7 +456,10 @@ export async function rotateOversizedBotGroupMainLanes(
           if (activeLane === null) {
             pendingHandoff.clear(row.sessionId);
           } else {
-            if (!activeLane) return null;
+            if (!activeLane) {
+              pendingHandoff.clear(row.sessionId);
+              return null;
+            }
             pendingHandoff.set(row.sessionId, built.handoff, generation);
           }
         } else if (!handoffCurrent()) {

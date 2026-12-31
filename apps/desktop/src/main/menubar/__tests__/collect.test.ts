@@ -20,6 +20,7 @@ import {
   dayKeysEndingAt,
   distinctRemoteSubscriptions,
   paygSource,
+  pluginEnginePoolRoutingAccounts,
   pluginEnginePoolSources,
   pluginEngineSource,
   type MenubarCollectDeps,
@@ -2521,6 +2522,17 @@ describe('plugin engine quota collection', () => {
     );
     expect(providerLogo('byok-custom', 'Custom', undefined, 'mark-cindy')).toBe(MENUBAR_CINDY_LOGO);
     expect(logoForKind('openai-spectrum', 'OpenAI')).toBe(logoForKind('openai', 'OpenAI'));
+  });
+
+  it('shows a shortened plugin report but keeps its windows out of the routing accounts', () => {
+    const engine = { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' } as Parameters<typeof pluginEnginePoolRoutingAccounts>[0];
+    const plugin = {
+      updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 0, resetsAt: NOW + 3_600_000 }],
+      balances: [{ currency: 'USD', amount: '2' }], windowsTruncated: true as const,
+    };
+    const pool = { providerId: engine.providerId, accounts: [{ id: 'a', paused: false, status: 'ready', usage: { plugin } }] } as unknown as Parameters<typeof pluginEnginePoolRoutingAccounts>[1];
+    expect(pluginEngineSource(engine, plugin, NOW)).toMatchObject({ windowsTruncated: true, windows: [{ usedPercent: 100 }] });
+    expect(pluginEnginePoolRoutingAccounts(engine, pool, NOW)).toMatchObject([{ windows: [], balances: [{ currency: 'USD', amount: 2 }] }]);
   });
 
   it('#14509: classifies plugin windows by duration and label, preserving windowMinutes', () => {

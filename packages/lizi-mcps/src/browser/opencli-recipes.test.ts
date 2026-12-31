@@ -12,7 +12,7 @@ import { createBrowserMcpServer } from "./server.js";
 import { OpenCliPage, runOpenCliAdapter } from "./opencli-page.js";
 import { loadRecipes, RecipeSchema, type Recipe } from "./recipe-loader.js";
 import { runRecipe } from "./recipe-runner.js";
-import { executeAdapter, type IPage } from '@jackwener/opencli/cindy';
+import { collectOptionSources, executeAdapter, type IPage } from '@jackwener/opencli/cindy';
 import { saveBase64ToFile } from '@jackwener/opencli/utils';
 import { withRecipeHost, recipeDiagnosticPath, recipeOutputPath, recipeCopySource, readRecipeFileSync, readSecretJSON, writeSecretJSON } from '@jackwener/opencli/cindy/host';
 import { mkdtemp, mkdir, writeFile, rm, readFile, realpath, access, readdir, truncate } from 'node:fs/promises';
@@ -63,6 +63,7 @@ import { splitDoubanTitle } from '../../../opencli-vendor/clis/douban/utils.js';
 // @ts-expect-error Pinned upstream JavaScript helpers have no declarations.
 import { requirePackageName } from '../../../opencli-vendor/clis/packagist/utils.js';
 import { render } from '../../../opencli-vendor/src/pipeline/template.js';
+import { stepMap, stepSort } from '../../../opencli-vendor/src/pipeline/steps/transform.js';
 import { wrapForEval } from '../../../opencli-vendor/src/browser/utils.js';
 
 vi.mock('node:child_process', async importOriginal => ({
@@ -183,6 +184,1163 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
+  it.each([
+    ['apostrophe', "O'Brien"],
+    ['double quote', 'Ann "Annie" Lee'],
+    ['backslash', 'back\\slash\\'],
+    ['backtick', 'tick`name`'],
+    ['template marker', '${name}'],
+    ['closing tag', '</script>'],
+    ['line separators', 'a\u2028b\u2029c'],
+  ])('messages every X conversation and keeps names as plain text (%s)', async (_kind, name) => {
+    const names = ['First', name, 'Last'];
+    const text = 'Fixture message';
+    const delivered: string[] = [];
+    let current: string | undefined;
+    let draft = '';
+    const rows = names.map((user, index) => ({
+      innerText: `${user}\nLatest message`,
+      getAttribute: () => `dm-conversation-item-${index + 1}`,
+      querySelector: () => null,
+      closest: () => null,
+      scrollIntoView: () => {},
+    }));
+    const elements: Record<string, unknown> = {
+      '[data-testid="DmScrollerContainer"]': { innerText: '' },
+      '[data-testid="dmComposerTextInput"]': { focus: () => {} },
+      '[data-testid="dmComposerSendButton"]': { click: () => {
+        expect(draft).toBe(text);
+        delivered.push(current!);
+      } },
+    };
+    const document = {
+      querySelectorAll: () => current === undefined ? rows : [],
+      querySelector: (selector: string) => current === undefined ? null : elements[selector] ?? null,
+      execCommand: (_command: string, _ui: boolean, value: string) => { draft = value; },
+    };
+    const page = {
+      goto: async (url: string) => {
+        const id = url.match(/\/messages\/(\d+)$/)?.[1];
+        current = id && names[Number(id) - 1];
+        draft = '';
+      },
+      wait: async () => {},
+      evaluate: async (js: string) => runInNewContext(js, { document, setTimeout: (run: () => void) => run() }),
+    } as unknown as IPage;
+    const result = await executeAdapter('twitter/reply-dm', { text, max: 5 }, page);
+    expect(delivered).toEqual(names);
+    expect(result).toEqual(names.map((user, index) => ({
+      index: index + 1, status: 'sent', user, message: `Message sent: ${text}`,
+    })));
+  });
+
+  it('scopes twitter/reply fallback clicks to the target tweet article and fails when missing or disabled', async () => {
+    const createReplyFixture = (options: {
+      composerTimesOut: boolean;
+      articles: Array<{
+        id: string;
+        href: string;
+        hasReplyButton?: boolean;
+        replyDisabled?: boolean;
+        replyVisible?: boolean;
+      }>;
+    }) => {
+      const visited: string[] = [];
+      const clickedArticles: string[] = [];
+      let composerOpen = false;
+      let sent = false;
+      let draft = '';
+      const composerBox = {
+        offsetParent: {},
+        getClientRects: () => [{}],
+        focus: () => {},
+        get innerText() { return draft; },
+        get textContent() { return draft; },
+      };
+      const submitButton = {
+        offsetParent: {},
+        getClientRects: () => [{}],
+        disabled: false,
+        getAttribute: () => null,
+        click: () => { sent = true; },
+      };
+      const toastAttributes = new Set<string>();
+      const successToast = {
+        offsetParent: {},
+        getClientRects: () => [{}],
+        textContent: 'Your post was sent',
+        hasAttribute: (name: string) => toastAttributes.has(name),
+        setAttribute: (name: string) => { toastAttributes.add(name); },
+        querySelectorAll: (selector: string) => selector === 'a[href*="/status/"]'
+          ? [{ href: 'https://x.com/me/status/999', getAttribute: () => '/me/status/999' }]
+          : [],
+      };
+      const fakeArticles = options.articles.map((spec) => {
+        const article: {
+          querySelectorAll: (selector: string) => unknown[];
+          replyButton?: {
+            offsetParent: unknown;
+            getClientRects: () => unknown[];
+            disabled: boolean;
+            getAttribute: (name: string) => string | null;
+            closest: (selector: string) => unknown;
+            click: () => void;
+          };
+        } = {
+          querySelectorAll: (selector: string) => {
+            if (selector === 'a[href*="/status/"]') {
+              return [{ href: spec.href, getAttribute: () => spec.href }];
+            }
+            if (selector === '[data-testid="reply"]') {
+              return article.replyButton ? [article.replyButton] : [];
+            }
+            return [];
+          },
+        };
+        if (spec.hasReplyButton !== false) {
+          const isVisible = spec.replyVisible !== false;
+          article.replyButton = {
+            offsetParent: isVisible ? {} : null,
+            getClientRects: () => (isVisible ? [{}] : []),
+            disabled: Boolean(spec.replyDisabled),
+            getAttribute: (name: string) => name === 'aria-disabled' && spec.replyDisabled ? 'true' : null,
+            closest: (selector: string) => selector === 'article' ? article : null,
+            click: () => {
+              clickedArticles.push(spec.id);
+              composerOpen = true;
+            },
+          };
+        }
+        return article;
+      });
+      const document = {
+        querySelectorAll: (selector: string) => {
+          if (selector === 'article') return fakeArticles;
+          if (selector === '[data-testid="reply"]') {
+            return fakeArticles.flatMap((article) => article.replyButton ? [article.replyButton] : []);
+          }
+          if (selector === '[data-testid="tweetTextarea_0"]') return composerOpen ? [composerBox] : [];
+          if (selector === '[data-testid="tweetButton"], [data-testid="tweetButtonInline"]') {
+            return composerOpen ? [submitButton] : [];
+          }
+          if (selector === '[role="alert"], [data-testid="toast"]') return sent ? [successToast] : [];
+          return [];
+        },
+        execCommand: (_command: string, _ui: boolean, value: string) => {
+          draft = value;
+          return true;
+        },
+      };
+      let waitCalls = 0;
+      const page = {
+        goto: async (url: string) => {
+          visited.push(url);
+          if (url.startsWith('https://x.com/compose/post?in_reply_to=') && !options.composerTimesOut) {
+            composerOpen = true;
+          }
+        },
+        wait: async () => {
+          waitCalls += 1;
+          if (waitCalls === 1 && options.composerTimesOut) {
+            throw new Error('Timed out waiting for composer');
+          }
+          if (!composerOpen) {
+            throw new Error('Composer did not open');
+          }
+        },
+        evaluate: async (js: string) => runInNewContext(js, {
+          document,
+          window: { location: { origin: 'https://x.com' } },
+          URL,
+          setTimeout: (run: () => void) => run(),
+        }),
+      } as unknown as IPage;
+      return { page, visited, clickedArticles };
+    };
+
+    const threadFallback = createReplyFixture({
+      composerTimesOut: true,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '200', href: 'https://x.com/bob/status/200' },
+      ],
+    });
+    const fallbackResult = await executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Reply to bob' },
+      threadFallback.page,
+    );
+    expect(threadFallback.visited).toEqual([
+      'https://x.com/compose/post?in_reply_to=200',
+      'https://x.com/bob/status/200',
+    ]);
+    expect(threadFallback.clickedArticles).toEqual(['200']);
+    expect(fallbackResult).toEqual([{
+      status: 'success',
+      message: 'Reply posted successfully.',
+      text: 'Reply to bob',
+      url: 'https://x.com/me/status/999',
+    }]);
+
+    const missingTarget = createReplyFixture({
+      composerTimesOut: true,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '2001', href: 'https://x.com/bob/status/2001' },
+      ],
+    });
+    await expect(executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Should not post' },
+      missingTarget.page,
+    )).rejects.toThrow(CommandExecutionError);
+    expect(missingTarget.clickedArticles).toEqual([]);
+
+    const disabledTarget = createReplyFixture({
+      composerTimesOut: true,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '200', href: 'https://x.com/bob/status/200', replyDisabled: true },
+      ],
+    });
+    await expect(executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Should not fall back to parent' },
+      disabledTarget.page,
+    )).rejects.toThrow(CommandExecutionError);
+    expect(disabledTarget.clickedArticles).toEqual([]);
+
+    const directComposer = createReplyFixture({
+      composerTimesOut: false,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '200', href: 'https://x.com/bob/status/200' },
+      ],
+    });
+    const directResult = await executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Direct reply' },
+      directComposer.page,
+    );
+    expect(directComposer.visited).toEqual(['https://x.com/compose/post?in_reply_to=200']);
+    expect(directComposer.clickedArticles).toEqual([]);
+    expect(directResult).toEqual([{
+      status: 'success',
+      message: 'Reply posted successfully.',
+      text: 'Direct reply',
+      url: 'https://x.com/me/status/999',
+    }]);
+  });
+
+  it('interprets endoflife boolean eol flags without inverting lts or support fields', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T00:00:00.000Z'));
+    const cycles = [
+      {
+        cycle: '4.0',
+        releaseDate: '2026-01-10',
+        latest: '4.0.2',
+        latestReleaseDate: '2026-06-01',
+        lts: true,
+        support: true,
+        eol: false,
+        extendedSupport: false,
+      },
+      {
+        cycle: '3.0',
+        releaseDate: '2025-01-10',
+        latest: '3.0.5',
+        latestReleaseDate: '2026-05-01',
+        lts: '2025-10-01',
+        support: '2026-10-01',
+        eol: '2027-04-30',
+        extendedSupport: true,
+      },
+      {
+        cycle: '2.5',
+        releaseDate: '2024-06-15',
+        latest: '2.5.1',
+        latestReleaseDate: '2025-12-01',
+        lts: false,
+        support: false,
+        eol: '2026-06-15',
+        extendedSupport: false,
+      },
+      {
+        cycle: '2.0',
+        releaseDate: '2023-01-10',
+        latest: '2.0.9',
+        latestReleaseDate: '2025-04-01',
+        lts: false,
+        support: false,
+        eol: '2025-04-30',
+        extendedSupport: '2028-04-30',
+      },
+      {
+        cycle: '1.0',
+        releaseDate: '2021-01-10',
+        latest: '1.0.4',
+        latestReleaseDate: '2022-01-10',
+        lts: false,
+        support: false,
+        eol: true,
+        extendedSupport: false,
+      },
+      {
+        cycle: '0.9',
+        releaseDate: '2020-01-10',
+        latest: '0.9.1',
+        latestReleaseDate: '2020-06-01',
+        lts: false,
+        support: false,
+        eol: null,
+        extendedSupport: false,
+      },
+    ];
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(cycles), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await executeAdapter('endoflife/product', { product: 'fixture-app' }, {} as IPage);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://endoflife.date/api/fixture-app.json');
+    expect(result).toEqual([
+      {
+        product: 'fixture-app',
+        cycle: '4.0',
+        releaseDate: '2026-01-10',
+        latest: '4.0.2',
+        latestReleaseDate: '2026-06-01',
+        lts: 'ongoing',
+        support: 'ongoing',
+        eol: null,
+        extendedSupport: null,
+        eolStatus: 'ongoing',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '3.0',
+        releaseDate: '2025-01-10',
+        latest: '3.0.5',
+        latestReleaseDate: '2026-05-01',
+        lts: '2025-10-01',
+        support: '2026-10-01',
+        eol: '2027-04-30',
+        extendedSupport: 'ongoing',
+        eolStatus: 'active',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '2.5',
+        releaseDate: '2024-06-15',
+        latest: '2.5.1',
+        latestReleaseDate: '2025-12-01',
+        lts: null,
+        support: null,
+        eol: '2026-06-15',
+        extendedSupport: null,
+        eolStatus: 'active',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '2.0',
+        releaseDate: '2023-01-10',
+        latest: '2.0.9',
+        latestReleaseDate: '2025-04-01',
+        lts: null,
+        support: null,
+        eol: '2025-04-30',
+        extendedSupport: '2028-04-30',
+        eolStatus: 'eol',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '1.0',
+        releaseDate: '2021-01-10',
+        latest: '1.0.4',
+        latestReleaseDate: '2022-01-10',
+        lts: null,
+        support: null,
+        eol: 'ended',
+        extendedSupport: null,
+        eolStatus: 'eol',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '0.9',
+        releaseDate: '2020-01-10',
+        latest: '0.9.1',
+        latestReleaseDate: '2020-06-01',
+        lts: null,
+        support: null,
+        eol: null,
+        extendedSupport: null,
+        eolStatus: null,
+        url: 'https://endoflife.date/fixture-app',
+      },
+    ]);
+  });
+
+  function createFakeBilibiliPage(
+    searchResults: Array<{ mid: number | string; uname: string }>,
+    initialRelations: Record<string, number> = {},
+  ) {
+    const relations = new Map<string, number>(Object.entries(initialRelations));
+    const writes: Array<{ url: string; params: Record<string, string> }> = [];
+    let searchCalls = 0;
+    const fakeFetch = async (url: string, init?: { method?: string; body?: string }) => {
+      const parsed = new URL(url);
+      let payload: unknown;
+      if (parsed.pathname === '/x/web-interface/nav') {
+        payload = {
+          code: 0,
+          data: {
+            mid: 999,
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+            },
+          },
+        };
+      } else if (parsed.pathname === '/x/web-interface/wbi/search/type') {
+        searchCalls += 1;
+        payload = { code: 0, data: { result: searchResults } };
+      } else if (parsed.pathname === '/x/relation') {
+        const fid = parsed.searchParams.get('fid') ?? '';
+        payload = { code: 0, data: { attribute: relations.get(fid) ?? 0 } };
+      } else if (parsed.pathname === '/x/relation/modify' && init?.method === 'POST') {
+        const params = Object.fromEntries(new URLSearchParams(init.body ?? ''));
+        writes.push({ url: parsed.pathname, params });
+        relations.set(params.fid, params.act === '1' ? 2 : 0);
+        payload = { code: 0, data: {} };
+      } else if (parsed.pathname === '/x/web-interface/view') {
+        payload = { code: 0, data: { aid: 12345 } };
+      } else if (parsed.pathname === '/x/v2/reply/add' && init?.method === 'POST') {
+        const params = Object.fromEntries(new URLSearchParams(init.body ?? ''));
+        writes.push({ url: parsed.pathname, params });
+        payload = { code: 0, data: { rpid: 55555 } };
+      } else if (parsed.pathname === '/x/relation/followings') {
+        payload = { code: 0, data: { total: 0, list: [] } };
+      } else {
+        throw new Error(`Unexpected fake Bilibili URL: ${url}`);
+      }
+      const text = JSON.stringify(payload);
+      return { status: 200, json: async () => payload, text: async () => text };
+    };
+    const evaluateInFakeBilibili = async (js: string) => {
+      const fn = runInNewContext(`(${js})`, {
+        fetch: fakeFetch,
+        document: { cookie: 'bili_jct=testcsrf' },
+        URLSearchParams,
+      }) as () => Promise<unknown>;
+      return await fn();
+    };
+    const page = {
+      goto: async () => {},
+      wait: async () => {},
+      evaluate: evaluateInFakeBilibili,
+    } as unknown as IPage;
+    const runtimeCall = async (request: BrowserControlRequest) => {
+      if (request.action === 'open' || request.action === 'navigate') {
+        return { ok: true, action: request.action, data: { targetId: 'bili-tab' } };
+      }
+      if (request.action === 'act' && request.request?.kind === 'evaluate') {
+        const fn = request.request.fn ?? '';
+        if (fn.includes('MutationObserver')) {
+          return { ok: true, action: request.action, data: { result: true } };
+        }
+        const run = runInNewContext(fn, {
+          fetch: fakeFetch,
+          document: { cookie: 'bili_jct=testcsrf' },
+          URLSearchParams,
+        }) as () => Promise<unknown>;
+        return { ok: true, action: request.action, data: { result: await run() } };
+      }
+      return { ok: true, action: request.action, data: {} };
+    };
+    return { page, runtimeCall, writes, getSearchCalls: () => searchCalls };
+  }
+
+  it('requires exact Bilibili username match for follow, unfollow, and comment mentions', async () => {
+    const fixture = createFakeBilibiliPage([
+      { mid: 666, uname: '<em class="keyword">小明</em>的搬运号' },
+      { mid: 100, uname: '<em class="keyword">小明</em>' },
+    ]);
+
+    const followed = await executeAdapter('bilibili/follow', { target: '小明' }, fixture.page);
+    expect(followed).toEqual([
+      { mid: '100', name: '小明', status: 'followed', url: 'https://space.bilibili.com/100' },
+    ]);
+    expect(fixture.writes).toEqual([
+      { url: '/x/relation/modify', params: { fid: '100', act: '1', re_src: '11', csrf: 'testcsrf' } },
+    ]);
+
+    const alreadyFollowing = await executeAdapter('bilibili/follow', { target: '小明' }, fixture.page);
+    expect(alreadyFollowing).toEqual([
+      { mid: '100', name: '小明', status: 'already-following', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const unfollowed = await executeAdapter('bilibili/unfollow', { target: '小明' }, fixture.page);
+    expect(unfollowed).toEqual([
+      { mid: '100', name: '小明', status: 'unfollowed', url: 'https://space.bilibili.com/100' },
+    ]);
+    expect(fixture.writes.at(-1)).toEqual({
+      url: '/x/relation/modify',
+      params: { fid: '100', act: '2', re_src: '11', csrf: 'testcsrf' },
+    });
+
+    const notFollowing = await executeAdapter('bilibili/unfollow', { target: '小明' }, fixture.page);
+    expect(notFollowing).toEqual([
+      { mid: '100', name: '小明', status: 'not-following', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const commented = await executeAdapter(
+      'bilibili/comment',
+      { bvid: 'BV1xx411c7mD', message: '你好 @小明', execute: true },
+      fixture.page,
+    );
+    expect(commented).toEqual([
+      {
+        rpid: '55555',
+        bvid: 'BV1xx411c7mD',
+        oid: '12345',
+        message: '你好 @小明',
+        mentions: '小明 (100)',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+      },
+    ]);
+    expect(fixture.writes.at(-1)).toEqual({
+      url: '/x/v2/reply/add',
+      params: {
+        oid: '12345',
+        type: '1',
+        message: '你好 @小明',
+        plat: '1',
+        at_name_to_mid: JSON.stringify({ 小明: 100 }),
+        csrf: 'testcsrf',
+      },
+    });
+  });
+
+  it('rejects non-exact Bilibili username search matches and lists candidates', async () => {
+    const fixture = createFakeBilibiliPage(
+      [
+        { mid: 666, uname: '<em class="keyword">小明</em>的搬运号' },
+        { mid: 777, uname: '<em class="keyword">小明</em>官方' },
+      ],
+      { '666': 2 },
+    );
+
+    await expect(executeAdapter('bilibili/follow', { target: '小明' }, fixture.page))
+      .rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    await expect(executeAdapter('bilibili/unfollow', { target: '小明' }, fixture.page))
+      .rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    await expect(
+      executeAdapter('bilibili/comment', { bvid: 'BV1xx411c7mD', message: '你好 @小明', execute: true }, fixture.page),
+    ).rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    await expect(executeAdapter('bilibili/following', { uid: '小明' }, fixture.page))
+      .rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    expect(fixture.writes).toEqual([]);
+  });
+
+  it('keeps numeric UID and space URL paths bypassing Bilibili user search', async () => {
+    const fixture = createFakeBilibiliPage([]);
+
+    const followed = await executeAdapter('bilibili/follow', { target: '100' }, fixture.page);
+    expect(followed).toEqual([
+      { mid: '100', name: '', status: 'followed', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const unfollowed = await executeAdapter(
+      'bilibili/unfollow',
+      { target: 'https://space.bilibili.com/100' },
+      fixture.page,
+    );
+    expect(unfollowed).toEqual([
+      { mid: '100', name: '', status: 'unfollowed', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const commented = await executeAdapter(
+      'bilibili/comment',
+      { bvid: 'BV1xx411c7mD', message: '你好 @100', execute: true },
+      fixture.page,
+    );
+    expect(commented).toEqual([
+      {
+        rpid: '55555',
+        bvid: 'BV1xx411c7mD',
+        oid: '12345',
+        message: '你好 @100',
+        mentions: '100',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+      },
+    ]);
+    expect(fixture.getSearchCalls()).toBe(0);
+
+    const plainComment = await executeAdapter(
+      'bilibili/comment',
+      { bvid: 'BV1xx411c7mD', message: '你好 @不存在的人', execute: true },
+      fixture.page,
+    );
+    expect(plainComment).toEqual([
+      {
+        rpid: '55555',
+        bvid: 'BV1xx411c7mD',
+        oid: '12345',
+        message: '你好 @不存在的人',
+        mentions: '',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+      },
+    ]);
+    expect(fixture.writes.at(-1)?.params.at_name_to_mid).toBeUndefined();
+  });
+
+  it('does not suspend Bilibili recipes on username disambiguation errors and allows UID retry via MCP', async () => {
+    const fixture = createFakeBilibiliPage([
+      { mid: 666, uname: '<em class="keyword">小明</em>的搬运号' },
+      { mid: 777, uname: '<em class="keyword">小明</em>官方' },
+    ]);
+    const saved = new Map<string, Recipe>();
+    let version = 0;
+    const connect = async () => {
+      const server = createBrowserMcpServer({
+        getRuntime: () => ({ call: fixture.runtimeCall }),
+        getUserRecipes: async () => ({
+          version: `bilibili-disambiguation-${version}`,
+          recipes: saved,
+          siteGuides: new Map(),
+        }),
+        saveUserRecipe: async ({ recipe }) => {
+          const parsed = RecipeSchema.parse(recipe);
+          saved.set(parsed.id, parsed);
+          version += 1;
+          return { ok: true };
+        },
+      });
+      const client = new Client({ name: 'bilibili-disambiguation', version: '1' });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(a), client.connect(b)]);
+      return { server, client };
+    };
+    const run = async (client: Client, recipeId: string, inputs: Record<string, unknown>) => {
+      const response = await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'browser', args: { action: 'recipe', recipeId, inputs } },
+      });
+      return JSON.parse((response.content as Array<{ text: string }>)[0].text);
+    };
+
+    const first = await connect();
+    try {
+      const ambiguousFollow = await run(first.client, 'opencli:bilibili/follow', { target: '小明' });
+      expect(ambiguousFollow).toMatchObject({ ok: false, failureKind: 'input' });
+      expect(ambiguousFollow.message).toMatch(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+      expect(saved.size).toBe(0);
+      expect(fixture.writes).toEqual([]);
+
+      const retriedFollow = await run(first.client, 'opencli:bilibili/follow', { target: '666' });
+      expect(retriedFollow).toMatchObject({
+        ok: true,
+        output: [{ mid: '666', name: '', status: 'followed', url: 'https://space.bilibili.com/666' }],
+      });
+      expect(saved.size).toBe(0);
+
+      const ambiguousComment = await run(first.client, 'opencli:bilibili/comment', {
+        bvid: 'BV1xx411c7mD',
+        message: '你好 @小明',
+        execute: true,
+      });
+      expect(ambiguousComment).toMatchObject({ ok: false, failureKind: 'input' });
+      expect(ambiguousComment.message).toMatch(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+      expect(saved.size).toBe(0);
+
+      const retriedComment = await run(first.client, 'opencli:bilibili/comment', {
+        bvid: 'BV1xx411c7mD',
+        message: '你好 @666',
+        execute: true,
+      });
+      expect(retriedComment).toMatchObject({
+        ok: true,
+        output: [
+          {
+            rpid: '55555',
+            bvid: 'BV1xx411c7mD',
+            oid: '12345',
+            message: '你好 @666',
+            mentions: '666',
+            url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+          },
+        ],
+      });
+      expect(saved.size).toBe(0);
+    } finally {
+      await first.client.close();
+      await first.server.close();
+    }
+
+    const next = await connect();
+    try {
+      const nextSessionUnfollow = await run(next.client, 'opencli:bilibili/unfollow', { target: '666' });
+      expect(nextSessionUnfollow).toMatchObject({
+        ok: true,
+        output: [{ mid: '666', name: '', status: 'unfollowed', url: 'https://space.bilibili.com/666' }],
+      });
+      const nextSessionFollow = await run(next.client, 'opencli:bilibili/follow', { target: '666' });
+      expect(nextSessionFollow).toMatchObject({
+        ok: true,
+        output: [{ mid: '666', name: '', status: 'followed', url: 'https://space.bilibili.com/666' }],
+      });
+      expect(saved.size).toBe(0);
+    } finally {
+      await next.client.close();
+      await next.server.close();
+    }
+  });
+
+  it('sorts finite numbers numerically in pipeline sort while preserving string and mixed handling', async () => {
+    const losers = await stepSort(null, { by: 'sort_change' }, [
+      { symbol: 'A', sort_change: -0.01 },
+      { symbol: 'B', sort_change: -35.2 },
+      { symbol: 'C', sort_change: -9 },
+      { symbol: 'D', sort_change: -2.5 },
+      { symbol: 'E', sort_change: 4.2 },
+    ], {}) as Array<{ symbol: string; sort_change: number }>;
+    expect(losers.slice(0, 3).map(row => row.sort_change)).toEqual([-35.2, -9, -2.5]);
+
+    const gainers = await stepSort(null, { by: 'sort_change', order: 'desc' }, [
+      { symbol: 'A', sort_change: 12.15 },
+      { symbol: 'B', sort_change: 12.9 },
+      { symbol: 'C', sort_change: 12.3 },
+    ], {}) as Array<{ symbol: string; sort_change: number }>;
+    expect(gainers.map(row => row.sort_change)).toEqual([12.9, 12.3, 12.15]);
+
+    const strings = await stepSort(null, { by: 'label' }, [
+      { label: 'item10' },
+      { label: 'item2' },
+      { label: 'item1' },
+    ], {}) as Array<{ label: string }>;
+    expect(strings.map(row => row.label)).toEqual(['item1', 'item2', 'item10']);
+
+    const nodes = await stepSort(null, { by: 'topics', order: 'desc' }, [
+      { name: 'small', topics: 5 },
+      { name: 'large', topics: 120 },
+      { name: 'mid', topics: 42 },
+      { name: 'empty', topics: 0 },
+    ], {}) as Array<{ topics: number }>;
+    expect(nodes.map(row => row.topics)).toEqual([120, 42, 5, 0]);
+
+    const mixed = await stepSort(null, { by: 'value' }, [
+      { id: 'n1', value: -2.5 },
+      { id: 'null', value: null },
+      { id: 'undef', value: undefined },
+      { id: 'nan', value: Number.NaN },
+      { id: 'n2', value: -35.2 },
+    ], {}) as Array<{ id: string }>;
+    expect(mixed).toHaveLength(5);
+    expect(new Set(mixed.map(row => row.id))).toEqual(new Set(['n1', 'null', 'undef', 'nan', 'n2']));
+
+    const numbersWithEmpty = await stepSort(null, { by: 'value' }, [
+      { id: 'n1', value: -2.5 },
+      { id: 'null', value: null },
+      { id: 'n2', value: -35.2 },
+      { id: 'undef', value: undefined },
+    ], {}) as Array<{ id: string; value: number | null | undefined }>;
+    expect(numbersWithEmpty.slice(2).map(row => row.value)).toEqual([-35.2, -2.5]);
+
+    const mixedOrderA = await stepSort(null, { by: 'value' }, [
+      { value: 12.9 },
+      { value: '12.10' },
+      { value: 12.15 },
+    ], {}) as Array<{ value: number | string }>;
+    const mixedOrderB = await stepSort(null, { by: 'value' }, [
+      { value: 12.15 },
+      { value: 12.9 },
+      { value: '12.10' },
+    ], {}) as Array<{ value: number | string }>;
+    expect(mixedOrderA.map(row => row.value)).toEqual([12.9, '12.10', 12.15]);
+    expect(mixedOrderB.map(row => row.value)).toEqual(mixedOrderA.map(row => row.value));
+
+    const mixedDescA = await stepSort(null, { by: 'value', order: 'desc' }, [
+      { value: 12.9 },
+      { value: '12.10' },
+      { value: 12.15 },
+    ], {}) as Array<{ value: number | string }>;
+    const mixedDescB = await stepSort(null, { by: 'value', order: 'desc' }, [
+      { value: 12.15 },
+      { value: 12.9 },
+      { value: '12.10' },
+    ], {}) as Array<{ value: number | string }>;
+    expect(mixedDescA.map(row => row.value)).toEqual([12.15, '12.10', 12.9]);
+    expect(mixedDescB.map(row => row.value)).toEqual(mixedDescA.map(row => row.value));
+
+    const binanceFixture = [
+      { symbol: 'SMALLDROP', lastPrice: '1', priceChangePercent: '-0.01', quoteVolume: '100' },
+      { symbol: 'BIGDROP', lastPrice: '2', priceChangePercent: '-35.2', quoteVolume: '200' },
+      { symbol: 'MIDDROP', lastPrice: '3', priceChangePercent: '-9', quoteVolume: '300' },
+      { symbol: 'LOWDROP', lastPrice: '4', priceChangePercent: '-2.5', quoteVolume: '400' },
+      { symbol: 'GAIN15', lastPrice: '5', priceChangePercent: '12.15', quoteVolume: '500' },
+      { symbol: 'GAIN90', lastPrice: '6', priceChangePercent: '12.9', quoteVolume: '600' },
+      { symbol: 'GAIN30', lastPrice: '7', priceChangePercent: '12.3', quoteVolume: '700' },
+    ];
+    const v2exFixture = [
+      { name: 'small', title: 'Small', topics: 5, stars: 1 },
+      { name: 'large', title: 'Large', topics: 120, stars: 3 },
+      { name: 'mid', title: 'Mid', topics: 42, stars: 2 },
+      { name: 'empty', title: 'Empty', topics: 0, stars: 0 },
+    ];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      const body = url.includes('v2ex.com') ? v2exFixture : binanceFixture;
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const binanceLosers = await executeAdapter('binance/losers', { limit: 3 }, {} as IPage) as Array<{ symbol: string }>;
+    expect(binanceLosers.map(row => row.symbol)).toEqual(['BIGDROP', 'MIDDROP', 'LOWDROP']);
+
+    const binanceGainers = await executeAdapter('binance/gainers', { limit: 3 }, {} as IPage) as Array<{ symbol: string }>;
+    expect(binanceGainers.map(row => row.symbol)).toEqual(['GAIN90', 'GAIN30', 'GAIN15']);
+
+    const v2exNodes = await executeAdapter('v2ex/nodes', { limit: 3 }, {} as IPage) as Array<{ name: string; topics: number }>;
+    expect(v2exNodes.map(row => [row.name, row.topics])).toEqual([['large', 120], ['mid', 42], ['small', 5]]);
+  });
+
+  it.each([
+    ['single line', '你好，请问还在吗'],
+    ['multiline', '第一行\n第二行'],
+    ['consecutive spaces', '你好  请问还在吗'],
+  ])('sends xianyu chat message once and observes normalized postcondition (%s)', async (_kind, text) => {
+    const messages = ['旧消息'];
+    const sentPayloads: string[] = [];
+    const textarea = {
+      disabled: false,
+      value: '',
+      click: () => {},
+      focus: () => {},
+      dispatchEvent: () => true,
+    };
+    const proto = {};
+    Object.defineProperty(proto, 'value', {
+      configurable: true,
+      set(this: { value: string }, next: string) { this.value = next; },
+    });
+    const sendButton = {
+      textContent: '发送',
+      click: () => {
+        sentPayloads.push(textarea.value);
+        messages.push(textarea.value);
+      },
+    };
+    const messageRoot = {
+      querySelectorAll: (selector: string) => selector === '[class*="message-row"]'
+        ? messages.map(msg => ({
+          querySelector: (inner: string) => inner === '[class*="message-text"]' ? { textContent: msg } : null,
+        }))
+        : [],
+    };
+    const topbar = {
+      querySelector: (selector: string) => selector === '[class*="text1"]' ? { textContent: 'Fixture Buyer' } : null,
+    };
+    const document = {
+      title: '闲鱼消息',
+      body: { innerText: '' },
+      querySelector: (selector: string) => {
+        if (selector === 'textarea') return textarea;
+        if (selector === '#message-list-scrollable') return messageRoot;
+        if (selector === '[class*="message-topbar"]') return topbar;
+        return null;
+      },
+      querySelectorAll: (selector: string) => selector === 'button' ? [sendButton] : [],
+    };
+    const page = {
+      goto: async () => {},
+      wait: async () => {},
+      evaluate: async (js: string) => runInNewContext(js, {
+        document,
+        window: { HTMLTextAreaElement: { prototype: proto } },
+        Event,
+        setTimeout: (run: () => void) => run(),
+      }),
+    } as unknown as IPage;
+    const result = await executeAdapter('xianyu/chat', {
+      item_id: '1038951278192',
+      user_id: '3650092411',
+      text,
+    }, page);
+    expect(sentPayloads).toEqual([text]);
+    expect(result).toEqual([expect.objectContaining({
+      status: 'sent',
+      peer_name: 'Fixture Buyer',
+      message: text,
+      item_id: '1038951278192',
+      peer_user_id: '3650092411',
+    })]);
+  });
+
+  it('warns that xianyu chat message may already have been sent when postcondition times out', async () => {
+    const messages = ['旧消息'];
+    const sentPayloads: string[] = [];
+    const textarea = {
+      disabled: false,
+      value: '',
+      click: () => {},
+      focus: () => {},
+      dispatchEvent: () => true,
+    };
+    const proto = {};
+    Object.defineProperty(proto, 'value', {
+      configurable: true,
+      set(this: { value: string }, next: string) { this.value = next; },
+    });
+    const sendButton = {
+      textContent: '发送',
+      click: () => {
+        sentPayloads.push(textarea.value);
+      },
+    };
+    const messageRoot = {
+      querySelectorAll: (selector: string) => selector === '[class*="message-row"]'
+        ? messages.map(msg => ({
+          querySelector: (inner: string) => inner === '[class*="message-text"]' ? { textContent: msg } : null,
+        }))
+        : [],
+    };
+    const document = {
+      title: '闲鱼消息',
+      body: { innerText: '' },
+      querySelector: (selector: string) => {
+        if (selector === 'textarea') return textarea;
+        if (selector === '#message-list-scrollable') return messageRoot;
+        return null;
+      },
+      querySelectorAll: (selector: string) => selector === 'button' ? [sendButton] : [],
+    };
+    const page = {
+      goto: async () => {},
+      wait: async () => {},
+      evaluate: async (js: string) => runInNewContext(js, {
+        document,
+        window: { HTMLTextAreaElement: { prototype: proto } },
+        Event,
+        setTimeout: (run: () => void) => run(),
+      }),
+    } as unknown as IPage;
+    await expect(executeAdapter('xianyu/chat', {
+      item_id: '1038951278192',
+      user_id: '3650092411',
+      text: '第一行\n第二行',
+    }, page)).rejects.toThrow('消息可能已经发出，请先查看对话再决定是否重试');
+    expect(sentPayloads).toEqual(['第一行\n第二行']);
+  });
+
+  it('preserves mapped fields across the second map step in binance 24hr recipes', async () => {
+    const ticker24hrFixture = [
+      {
+        symbol: 'BTCUSDT',
+        lastPrice: '95000.50',
+        priceChangePercent: '4.25',
+        highPrice: '96200.00',
+        lowPrice: '91000.00',
+        volume: '12345.6',
+        quoteVolume: '1150000000.00',
+        count: 987654,
+      },
+      {
+        symbol: 'ETHUSDT',
+        lastPrice: '3400.20',
+        priceChangePercent: '-12.80',
+        highPrice: '3900.00',
+        lowPrice: '3350.00',
+        volume: '54321.0',
+        quoteVolume: '185000000.00',
+        count: 456789,
+      },
+      {
+        symbol: 'SOLUSDT',
+        lastPrice: '210.75',
+        priceChangePercent: '18.60',
+        highPrice: '215.00',
+        lowPrice: '175.50',
+        volume: '999999.0',
+        quoteVolume: '210000000.00',
+        count: 321000,
+      },
+      {
+        symbol: 'DOGEUSDT',
+        lastPrice: '0.32',
+        priceChangePercent: '-25.40',
+        highPrice: '0.43',
+        lowPrice: '0.31',
+        volume: '8888888.0',
+        quoteVolume: '2844444.00',
+        count: 112233,
+      },
+    ];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(ticker24hrFixture), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+
+    const losers = await executeAdapter('binance/losers', { limit: 2 }, {} as IPage);
+    expect(losers).toEqual([
+      { rank: 1, symbol: 'DOGEUSDT', price: '0.32', change_24h: '-25.40', volume: '2844444.00' },
+      { rank: 2, symbol: 'ETHUSDT', price: '3400.20', change_24h: '-12.80', volume: '185000000.00' },
+    ]);
+
+    const gainers = await executeAdapter('binance/gainers', { limit: 2 }, {} as IPage);
+    expect(gainers).toEqual([
+      { rank: 1, symbol: 'SOLUSDT', price: '210.75', change_24h: '18.60', volume: '210000000.00' },
+      { rank: 2, symbol: 'BTCUSDT', price: '95000.50', change_24h: '4.25', volume: '1150000000.00' },
+    ]);
+
+    const top = await executeAdapter('binance/top', { limit: 2 }, {} as IPage);
+    expect(top).toEqual([
+      { rank: 1, symbol: 'BTCUSDT', price: '95000.50', change_24h: '4.25', high: '96200.00', low: '91000.00', volume: '1150000000.00' },
+      { rank: 2, symbol: 'SOLUSDT', price: '210.75', change_24h: '18.60', high: '215.00', low: '175.50', volume: '210000000.00' },
+    ]);
+
+    const ticker = await executeAdapter('binance/ticker', { limit: 2 }, {} as IPage);
+    expect(ticker).toEqual([
+      {
+        symbol: 'BTCUSDT',
+        price: '95000.50',
+        change_pct: '4.25',
+        high: '96200.00',
+        low: '91000.00',
+        volume: '12345.6',
+        quote_vol: '1150000000.00',
+        trades: 987654,
+      },
+      {
+        symbol: 'SOLUSDT',
+        price: '210.75',
+        change_pct: '18.60',
+        high: '215.00',
+        low: '175.50',
+        volume: '999999.0',
+        quote_vol: '210000000.00',
+        trades: 321000,
+      },
+    ]);
+  });
+
+  it('rejects jimeng/generate when model is specified and generates normally when omitted', async () => {
+    const createFakeJimengPage = () => {
+      const gotos: string[] = [];
+      let clicks = 0;
+      let insertedPrompt = '';
+      const document = {
+        querySelectorAll: (selector: string) => {
+          if (selector === '[contenteditable="true"]') return [{ focus: () => {} }];
+          if (selector.includes('dreamina-sign')) {
+            return clicks > 0 ? [{ src: 'https://example.test/dreamina-sign/generated.png' }] : [];
+          }
+          return [];
+        },
+        querySelector: (selector: string) => selector === '.lv-btn.lv-btn-primary[class*="circle"]'
+          ? { click: () => { clicks += 1; } }
+          : null,
+        execCommand: (command: string, _ui: boolean, value?: string) => {
+          if (command === 'insertText' && typeof value === 'string') insertedPrompt = value;
+        },
+      };
+      const page = {
+        goto: async (url: string) => { gotos.push(url); },
+        wait: async () => {},
+        evaluate: async (js: string) => runInNewContext(js, { document, setTimeout: (run: () => void) => run() }),
+      } as unknown as IPage;
+      return { page, gotos, getClicks: () => clicks, getInsertedPrompt: () => insertedPrompt };
+    };
+
+    for (const model of ['high_aes_general_v40', 'high_aes_general_v50']) {
+      const fixture = createFakeJimengPage();
+      const onStart = vi.fn();
+      await expect(
+        executeAdapter('jimeng/generate', { prompt: '一只猫', model, wait: 1 }, fixture.page, undefined, onStart),
+      ).rejects.toThrow('即梦配方暂不支持指定模型');
+      expect(onStart).not.toHaveBeenCalled();
+      expect(fixture.gotos).toEqual([]);
+      expect(fixture.getClicks()).toBe(0);
+    }
+
+    const recipe = loadRecipes().get('opencli:jimeng/generate');
+    expect(recipe?.inputs?.model?.default).toBeUndefined();
+    expect(recipe?.inputs?.model?.description).toContain('暂不支持指定模型');
+
+    for (const extra of [{}, { model: '' }, { model: '   ' }]) {
+      const okFixture = createFakeJimengPage();
+      const onStart = vi.fn();
+      const result = await executeAdapter('jimeng/generate', { prompt: '一只猫', wait: 1, ...extra }, okFixture.page, undefined, onStart);
+      expect(onStart).toHaveBeenCalledTimes(1);
+      expect(okFixture.gotos).toEqual([
+        'https://jimeng.jianying.com',
+        'https://jimeng.jianying.com/ai-tool/generate?type=image&workspace=0',
+      ]);
+      expect(okFixture.getInsertedPrompt()).toBe('一只猫');
+      expect(okFixture.getClicks()).toBe(1);
+      expect(result).toEqual([{
+        status: 'success',
+        prompt: '一只猫',
+        image_count: 1,
+        image_urls: 'https://example.test/dreamina-sign/generated.png',
+      }]);
+    }
+  });
+
+  it('maps EastMoney northbound to s2n and southbound to n2s', async () => {
+    const payload = {
+      data: {
+        s2n: ['09:30,100000,130000,230000', '15:01,-,-,-'],
+        n2s: ['09:30,-500000,-610000,-1110000', '15:01,-,-,-'],
+      },
+    };
+    const fetch = vi.fn(async (_url: string | URL) => new Response(JSON.stringify(payload), {
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetch);
+
+    const expectedNorth = [{ time: '09:30', cumulativeNetYi: 10, minuteNetYi: 13, totalNetYi: 23 }];
+    const expectedSouth = [{ time: '09:30', cumulativeNetYi: -50, minuteNetYi: -61, totalNetYi: -111 }];
+
+    expect(await executeAdapter('eastmoney/northbound', {}, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'north' }, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'n' }, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'south' }, {} as IPage)).toEqual(expectedSouth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 's' }, {} as IPage)).toEqual(expectedSouth);
+    expect(String(fetch.mock.calls[0]?.[0])).toContain('push2.eastmoney.com/api/qt/kamtbs.rtmin/get');
+  });
+
+  it('reports the matched EastMoney direction key when data is empty', async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        s2n: [],
+        n2s: ['09:30,-500000,-610000,-1110000'],
+      },
+    }), { headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(executeAdapter('eastmoney/northbound', {}, {} as IPage))
+      .rejects.toThrow('No s2n data returned');
+
+    fetch.mockImplementation(async () => new Response(JSON.stringify({
+      data: {
+        s2n: ['09:30,100000,130000,230000'],
+        n2s: [],
+      },
+    }), { headers: { 'content-type': 'application/json' } }));
+
+    await expect(executeAdapter('eastmoney/northbound', { direction: 'south' }, {} as IPage))
+      .rejects.toThrow('No n2s data returned');
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');
@@ -299,6 +1457,69 @@ describe("bundled OpenCLI recipes", () => {
     expect(requirePackageName('vendor/foo-bar.123').full).toBe('vendor/foo-bar.123');
     expect(() => requirePackageName('vendor/foo..bar')).toThrow('not a valid Composer name');
   });
+
+  it('skips sanitizing unused data and root context in pipeline template expressions', async () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({
+      symbol: `SYM${i}`,
+      price: String(i + 1),
+    }));
+    const payload = { meta: 'top', rows, asks: [['101', '5'], ['102', '6']] };
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+
+    const mapped = await stepMap(null, {
+      select: 'rows',
+      rank: '${{ index + 1 }}',
+      doubled: '${{ Number(item.price) * 2 }}',
+      label: '${{ args.prefix + item.symbol }}',
+      missing: '${{ item.missing }}',
+    }, payload, { prefix: 'p-' }) as Array<Record<string, unknown>>;
+
+    expect(mapped).toHaveLength(200);
+    expect(mapped[0]).toEqual({ rank: 1, doubled: 2, label: 'p-SYM0', missing: undefined });
+    expect(mapped[199]).toEqual({ rank: 200, doubled: 400, label: 'p-SYM199', missing: undefined });
+    expect(stringifySpy.mock.calls.filter(([value]) => value === rows || value === payload)).toHaveLength(0);
+    expect(parseSpy.mock.calls.filter(([text]) => text.startsWith('[') || text.includes('"meta"'))).toHaveLength(0);
+
+    stringifySpy.mockClear();
+    parseSpy.mockClear();
+
+    const smallRows = [{ symbol: 'A', data: 10 }, { symbol: 'B', data: 20 }, { symbol: 'C', data: 30 }];
+    const smallPayload = { meta: 'depth', rows: smallRows, asks: [['101', '5'], ['102', '6']] };
+
+    const withRoot = await stepMap(null, {
+      select: 'rows',
+      ask_price: '${{ root.asks[index]?.[0] ?? "" }}',
+      tag: '${{ root.meta + ":" + (index + 1) }}',
+    }, smallPayload, {}) as Array<Record<string, unknown>>;
+
+    expect(withRoot).toEqual([
+      { ask_price: '101', tag: 'depth:1' },
+      { ask_price: '102', tag: 'depth:2' },
+      { ask_price: '', tag: 'depth:3' },
+    ]);
+    expect(parseSpy.mock.calls.filter(([text]) => text.startsWith('['))).toHaveLength(0);
+
+    parseSpy.mockClear();
+
+    const withData = await stepMap(null, {
+      select: 'rows',
+      total: '${{ data.length + index }}',
+      nested: '${{ item.data + 1 }}',
+    }, smallPayload, {}) as Array<Record<string, unknown>>;
+
+    expect(withData).toEqual([
+      { total: 3, nested: 11 },
+      { total: 4, nested: 21 },
+      { total: 5, nested: 31 },
+    ]);
+    expect(parseSpy.mock.calls.filter(([text]) => text.includes('"meta"'))).toHaveLength(0);
+
+    expect(render('${{ data.length + root.asks.length }}', { data: smallRows, root: smallPayload })).toBe(5);
+    expect(render('${{ this["da" + "ta"] }}', { data: smallRows })).toBeUndefined();
+    expect(render('${{ this["ro" + "ot"] }}', { root: smallPayload })).toBeUndefined();
+  });
   it.each([true, false, 'true'])('rejects Proton code mode %s before page effects', async value => {
     const effect = vi.fn(async () => { throw new Error('unexpected mailbox read'); });
     const start = vi.fn();
@@ -371,6 +1592,142 @@ describe("bundled OpenCLI recipes", () => {
     await gemini.ensureGeminiPage(page);
     expect(await page.evaluate('fixture-response')).toBe('ready');
     expect(page.getActivePage()).toBe('gemini-target');
+  });
+
+  describe('gemini deep research export tab matching', () => {
+    const geminiUrl = 'https://gemini.google.com/app/research-1';
+    const userDocUrl = 'https://docs.google.com/document/d/user-private-doc/edit';
+    const reportDocUrl = 'https://docs.google.com/document/d/new-research-report/edit';
+
+    const createGeminiExportPage = (options: {
+      tabsBefore: Array<Record<string, unknown>> | Error;
+      tabsAfter: Array<Record<string, unknown>> | Error;
+      exportResult?: Record<string, unknown> | null;
+    }) => {
+      let exported = false;
+      return {
+        tabs: async () => {
+          const snapshot = exported ? options.tabsAfter : options.tabsBefore;
+          if (snapshot instanceof Error) throw snapshot;
+          return snapshot;
+        },
+        evaluate: async (js: string) => {
+          if (js === 'window.location.href') return geminiUrl;
+          exported = true;
+          return options.exportResult ?? { ok: false, step: 'export-docs', currentUrl: geminiUrl, urls: [] };
+        },
+      } as unknown as IPage;
+    };
+
+    it('ignores pre-existing Google Docs tabs when export opens no new tab', async () => {
+      const existingTabs = [
+        { page: 'gemini-1', url: geminiUrl, active: true },
+        { page: 'user-doc', url: userDocUrl, active: false },
+      ];
+      const page = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+    });
+
+    it('falls through to currentUrl and captured urls instead of returning a pre-existing Docs tab', async () => {
+      const existingTabs = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const currentUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'same-tab-docs',
+          currentUrl: reportDocUrl,
+          urls: [],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(currentUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'window-open',
+      });
+
+      const networkUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'done',
+          currentUrl: geminiUrl,
+          urls: [`fetch-body-docs-id::${reportDocUrl}`],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(networkUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'network',
+      });
+    });
+
+    it('returns the newly opened report tab rather than an earlier user Docs tab', async () => {
+      const tabsBefore = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const tabsAfter = [
+        ...tabsBefore,
+        { page: 'report-doc', url: reportDocUrl, active: true },
+      ];
+      const page = createGeminiExportPage({ tabsBefore, tabsAfter });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('returns the newly opened report tab when no Docs tab existed before export', async () => {
+      const page = createGeminiExportPage({
+        tabsBefore: [{ page: 'gemini-1', url: geminiUrl, active: true }],
+        tabsAfter: [
+          { page: 'gemini-1', url: geminiUrl, active: false },
+          { page: 'report-doc', url: reportDocUrl, active: true },
+        ],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('ignores a pre-existing Docs tab whose fragment changed or when baseline tabs cannot be read', async () => {
+      const fragmentChangedPage = createGeminiExportPage({
+        tabsBefore: [{ page: 'user-doc', url: userDocUrl, active: false }],
+        tabsAfter: [{ page: 'user-doc', url: `${userDocUrl}#heading=h.1`, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(fragmentChangedPage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const failedBaselinePage = createGeminiExportPage({
+        tabsBefore: new Error('tabs unavailable'),
+        tabsAfter: [{ page: 'user-doc', url: userDocUrl, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(failedBaselinePage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const idlessTabsPage = createGeminiExportPage({
+        tabsBefore: [{ url: userDocUrl }],
+        tabsAfter: [{ url: userDocUrl }, { url: reportDocUrl }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(idlessTabsPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
   });
 
   it.each(['target-id', 1])('preserves tab binding if explicit selection %s cannot focus', async target => {
@@ -1422,5 +2779,256 @@ describe("bundled OpenCLI recipes", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it.each([
+    {
+      market: 'hk',
+      key: '09988',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=31&key=09988',
+      suggestBody: 'var suggestvalue="09988,31,09988,09988,Alibaba,,Alibaba,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=hk09988',
+      hqBody: 'var hq_str_hk09988="BABA-W,Alibaba,82.300,81.200,82.400,81.550,82.000,0.800,0.985,82.00000,82.05000,1434001449,17493014,0.000,0.000,172.671,79.500,2026/12/29,13:16";',
+      expected: {
+        Symbol: '09988',
+        Name: 'Alibaba',
+        Price: '82.000',
+        Change: '0.800',
+        ChangePercent: '0.985%',
+        Open: '82.300',
+        High: '82.400',
+        Low: '81.550',
+        Volume: '17493014',
+        MarketCap: '',
+      },
+    },
+    {
+      market: 'us',
+      key: 'AAPL',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=41&key=AAPL',
+      suggestBody: 'var suggestvalue="aapl,41,aapl,aapl,Apple,,Apple,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=gb_aapl',
+      hqBody: 'var hq_str_gb_aapl="Apple,343.7600,-0.55,2026-12-29 13:35:13,-1.9100,346.9200,347.9900,342.7000,360.8300,242.3500,22997826,50106782,4995609353840,9.01,38.150000,0.00,0.00,0.00,0.00,14532259000,63,343.6400,-0.03,-0.12,Dec 29 12:35AM EST,Dec 28 04:00PM EST,345.6700,0,1,2026,7916218284.7369,345.7400,342.9600,10788277.4741,343.9750,343.7600,31401,1798522513";',
+      expected: {
+        Symbol: 'AAPL',
+        Name: 'Apple',
+        Price: '343.7600',
+        Change: '-1.9100',
+        ChangePercent: '-0.55%',
+        Open: '346.9200',
+        High: '347.9900',
+        Low: '342.7000',
+        Volume: '22997826',
+        MarketCap: '5.00T',
+      },
+    },
+    {
+      market: 'cn',
+      key: '600519',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=11&key=600519',
+      suggestBody: 'var suggestvalue="600519,11,600519,sh600519,Moutai,,Moutai,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=sh600519',
+      hqBody: 'var hq_str_sh600519="Moutai,1528.000,1528.000,1535.010,1538.000,1523.000,1535.010,1535.570,1602264,2453636203.000,100,1535.010,220,1535.000,900,1534.600,700,1534.140,100,1534.110,200,1535.570,200,1535.600,100,1535.610,100,1535.680,400,1535.700,2026-12-29,13:36:46,00,";',
+      expected: {
+        Symbol: 'SH600519',
+        Name: 'Moutai',
+        Price: '1535.010',
+        Change: '7.01',
+        ChangePercent: '0.46%',
+        Open: '1528.000',
+        High: '1538.000',
+        Low: '1523.000',
+        Volume: '1602264',
+        MarketCap: '',
+      },
+    },
+  ])('maps Sinafinance $market quote fields to the right columns', async ({ market, key, suggestUrl, suggestBody, hqUrl, hqBody, expected }) => {
+    const responses = new Map<string, string>([
+      [suggestUrl, suggestBody],
+      [hqUrl, hqBody],
+    ]);
+    const fetch = vi.fn(async (url: string | URL) => {
+      const body = responses.get(String(url));
+      if (!body) throw new Error(`Unexpected Sina quote URL: ${String(url)}`);
+      return new Response(Buffer.from(body, 'ascii'));
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    expect(await executeAdapter('sinafinance/stock', { key, market }, {} as IPage)).toEqual([expected]);
+  });
+
+  it("propagates explicit non-positional option sources to deepseek/ask model selection", async () => {
+    const createDeepSeekPage = (url: string) => {
+      const clickedRadios: number[] = [];
+      let selectModelCalls = 0;
+      let sendMessageCalls = 0;
+      const radios = [0, 1, 2].map((index) => ({
+        getAttribute: (name: string) => (name === "aria-checked" && index === 0 ? "true" : "false"),
+        click: () => {
+          clickedRadios.push(index);
+        },
+      }));
+      const page = {
+        goto: vi.fn(async () => {}),
+        wait: vi.fn(async () => {}),
+        evaluate: vi.fn(async (js: string) => {
+          if (js === "window.location.href") return url;
+          if (js.includes('div[role="radio"]')) {
+            selectModelCalls++;
+            return runInNewContext(js, {
+              document: {
+                querySelectorAll: (selector: string) => (selector === 'div[role="radio"]' ? radios : []),
+              },
+            });
+          }
+          if (js.includes("insertText")) {
+            sendMessageCalls++;
+            return { ok: true };
+          }
+          if (js.includes("querySelectorAll('.ds-toggle-button')")) return { ok: true, toggled: false };
+          if (js.includes("document.querySelectorAll('.ds-message').length")) return 0;
+          if (js.includes("const bubbles = document.querySelectorAll")) {
+            return { count: 1, last: "fixture reply", thinkText: null, answerText: null, thinkTime: null };
+          }
+          throw new Error(`Unexpected evaluate script: ${js}`);
+        }),
+      } as unknown as IPage;
+      return {
+        page,
+        clickedRadios,
+        getSelectModelCalls: () => selectModelCalls,
+        getSendMessageCalls: () => sendMessageCalls,
+      };
+    };
+
+    const freshExpert = createDeepSeekPage("https://chat.deepseek.com/");
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello", model: "expert" }, freshExpert.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(freshExpert.getSelectModelCalls()).toBe(1);
+    expect(freshExpert.clickedRadios).toEqual([1]);
+    expect(freshExpert.getSendMessageCalls()).toBe(1);
+
+    const freshVision = createDeepSeekPage("https://chat.deepseek.com/");
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello", model: "vision" }, freshVision.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(freshVision.getSelectModelCalls()).toBe(1);
+    expect(freshVision.clickedRadios).toEqual([2]);
+
+    const conversationUrl = "https://chat.deepseek.com/a/chat/s/11111111-1111-1111-1111-111111111111";
+    const existingWithModel = createDeepSeekPage(conversationUrl);
+    await expect(
+      executeAdapter("deepseek/ask", { prompt: "hello", model: "expert" }, existingWithModel.page),
+    ).rejects.toThrow("Cannot switch to expert model inside an existing conversation.");
+    expect(existingWithModel.getSelectModelCalls()).toBe(0);
+    expect(existingWithModel.getSendMessageCalls()).toBe(0);
+
+    const freshDefault = createDeepSeekPage("https://chat.deepseek.com/");
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello" }, freshDefault.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(freshDefault.getSelectModelCalls()).toBe(0);
+    expect(freshDefault.clickedRadios).toEqual([]);
+
+    const existingDefault = createDeepSeekPage(conversationUrl);
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello" }, existingDefault.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(existingDefault.getSelectModelCalls()).toBe(0);
+
+    const existingUndefinedAndSpoofed = createDeepSeekPage(conversationUrl);
+    expect(
+      await executeAdapter(
+        "deepseek/ask",
+        { prompt: "hello", model: undefined, __opencliOptionSources: { model: "cli" } },
+        existingUndefinedAndSpoofed.page,
+      ),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(existingUndefinedAndSpoofed.getSelectModelCalls()).toBe(0);
+
+    const existingNullModel = createDeepSeekPage(conversationUrl);
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello", model: null }, existingNullModel.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(existingNullModel.getSelectModelCalls()).toBe(0);
+
+    const runnerClickedRadios: number[] = [];
+    const runnerRadios = [0, 1, 2].map((index) => ({
+      getAttribute: (name: string) => (name === "aria-checked" && index === 0 ? "true" : "false"),
+      click: () => {
+        runnerClickedRadios.push(index);
+      },
+    }));
+    const runnerResult = await runRecipe(
+      loadRecipes().get("opencli:deepseek/ask")!,
+      { prompt: "hello", model: "expert" },
+      {
+        targetId: "deepseek-target",
+        call: async (request: BrowserControlRequest) => {
+          if (request.action === "act" && request.request?.kind === "evaluate") {
+            const fn = request.request.fn ?? "";
+            if (fn.includes("MutationObserver")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: true } };
+            }
+            if (fn.includes("window.location.href")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: "https://chat.deepseek.com/" } };
+            }
+            if (fn.includes("aria-checked")) {
+              const result = runInNewContext(`(${fn})()`, {
+                document: {
+                  querySelectorAll: (selector: string) => (selector === 'div[role="radio"]' ? runnerRadios : []),
+                },
+              });
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result } };
+            }
+            if (fn.includes("insertText")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: { ok: true } } };
+            }
+            if (fn.includes("querySelectorAll('.ds-toggle-button')")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: { ok: true, toggled: false } } };
+            }
+            if (fn.includes("document.querySelectorAll('.ds-message').length")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: 0 } };
+            }
+            if (fn.includes("const bubbles = document.querySelectorAll")) {
+              return {
+                ok: true,
+                action: request.action,
+                data: {
+                  targetId: "deepseek-target",
+                  result: { count: 1, last: "fixture reply", thinkText: null, answerText: null, thinkTime: null },
+                },
+              };
+            }
+          }
+          throw new Error(`Unexpected browser request: ${JSON.stringify(request)}`);
+        },
+      },
+    );
+    expect(runnerResult.ok).toBe(true);
+    expect(runnerResult.output).toEqual([{ response: "fixture reply" }]);
+    expect(runnerClickedRadios).toEqual([1]);
+
+    expect(
+      collectOptionSources(
+        [
+          { name: "prompt", positional: true, required: true },
+          { name: "model" },
+          { name: "think", type: "boolean", default: false },
+          { name: "timeout", type: "int", default: 120 },
+          { name: "file" },
+          { name: "search", type: "boolean", default: false },
+        ],
+        {
+          prompt: "hello",
+          model: "expert",
+          think: false,
+          timeout: undefined,
+          file: null,
+          extra: "ignored",
+        },
+      ),
+    ).toEqual({ model: "cli", think: "cli" });
   });
 });

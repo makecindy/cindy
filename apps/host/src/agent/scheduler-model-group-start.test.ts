@@ -217,7 +217,7 @@ async function setupHarness(t: test.TestContext, options: {
   const rows = new Map<string, Record<string, unknown>>();
   const queue = createInputQueue({
     getMaker: () => maker,
-    supportsScheduledDeviceAgent: true,
+    supportsDeviceAgent: true,
     statDirectory: async () => ({ isDirectory: () => true }),
     readSession: async (sessionId: string) => {
       const existing = rows.get(sessionId);

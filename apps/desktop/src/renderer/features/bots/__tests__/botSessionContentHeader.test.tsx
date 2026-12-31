@@ -202,6 +202,73 @@ describe('BotSessionContentHeader', () => {
     expect(navigate).toHaveBeenCalledWith('/bots/bot-1/session/sess-1?settings=1');
   });
 
+  it.each([
+    [[2, 1], '3', 'bots.groupChat.server.thread.openIndex · sidebar.teammateUnreadMessageCount'],
+    [[100, 60], '99+', 'bots.groupChat.server.thread.openIndex · sidebar.teammateUnreadMessageCount'],
+    [[0, undefined], null, 'bots.groupChat.server.thread.openIndex'],
+  ] as const)('adds up unread topic replies %j on the topic button only', (counts, badge, label) => {
+    deviceData.local = [{ ...localCindy, id: bot.id, sessions: counts.map((unreadCount, index) => (
+      { id: `topic-${index}`, role: 'thread', status: 'active', unreadCount })) } as unknown as import('../botStore').BotProfile];
+    const view = render(<BotSessionContentHeader bot={bot} toggleIndex={vi.fn()} />);
+    const button = screen.getByRole('button', { name: label });
+    expect(button.textContent).toBe(badge ?? '');
+    view.rerender(<BotSessionContentHeader bot={bot} />);
+    expect(screen.queryByRole('button', { name: label })).toBeNull();
+    view.rerender(<BotSessionContentHeader bot={{ ...bot, deviceId: 'desk' }} toggleIndex={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'bots.groupChat.server.thread.openIndex' }).textContent).toBe('');
+  });
+
+  it.each([
+    [4, '4', 'bots.groupChat.server.thread.openIndex · sidebar.teammateUnreadMessageCount'],
+    [160, '99+', 'bots.groupChat.server.thread.openIndex · sidebar.teammateUnreadMessageCount'],
+    [0, '', 'bots.groupChat.server.thread.openIndex'],
+    [undefined, '', 'bots.groupChat.server.thread.openIndex'],
+  ] as const)('shows %s unread topic replies of a companion on another computer', (topicUnreadCount, badge, label) => {
+    setRemote([{ ...remoteCindy, deviceId: 'elsewhere', topicUnreadCount: 7 },
+      { ...remoteCindy, lastReplyAt: 2, readAt: 1, unreadCount: 2, topicUnreadCount }]);
+    render(<BotSessionContentHeader bot={remoteCindy} toggleIndex={vi.fn()} />);
+    expect(screen.getByRole('button', { name: label }).textContent).toBe(badge);
+  });
+
+  it('follows topic replies on the live avatar of a companion on another computer', () => {
+    const cat = { ...remoteCindy, avatar: LIVE_BLACK_CAT_AVATAR, lastReplyAt: 1, readAt: 1, hostReadAt: 1, unreadCount: 0 };
+    const shown = (topicUnreadCount: number) => {
+      setRemote([{ ...cat, topicUnreadCount }]);
+      const view = render(<BotSessionContentHeader bot={cat} />);
+      const state = screen.getByTestId('bot-avatar').getAttribute('data-state');
+      view.unmount();
+      return state;
+    };
+    expect([shown(1), shown(0)]).toEqual(['unread', 'idle']);
+  });
+
+  it('shows no topic count where topics cannot be opened', () => {
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, hostClientMode: true });
+    deviceData.local = [{ ...localCindy, id: bot.id, sessions: [{ id: 'topic', role: 'thread', status: 'active', unreadCount: 2 }] } as unknown as import('../botStore').BotProfile];
+    render(<BotSessionContentHeader bot={bot} toggleIndex={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'bots.groupChat.server.thread.openIndex' }).textContent).toBe('');
+  });
+
+  it.each([true, false])('puts pinned topics between the name and the actions (actions in the header: %s)', (showActions) => {
+    const open = vi.fn();
+    const chatBot = { ...bot, sessionId: 'sess-1' };
+    const topic = { sessionId: 'topic-1', rootSessionId: chatBot.sessionId, rootClientId: 'root-1', title: '全局进度', unread: true };
+    const { rerender } = render(<BotSessionContentHeader bot={chatBot} showActions={showActions} pinned={{ topics: [topic], open }} />);
+    const pill = screen.getByTestId('bot-pinned-topic');
+    const follows = (before: Element, after: Element) =>
+      Boolean(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(screen.getByText(chatBot.name), pill)).toBe(true);
+    if (showActions) expect(follows(pill, screen.getByText('bots.glance.open'))).toBe(true);
+    expect(appRegionOf(pill)).toBe('no-drag');
+    expect(appRegionOf(screen.getByTestId('bot-pinned-topics'))).toBe('');
+    fireEvent.click(pill);
+    expect(open).toHaveBeenCalledExactlyOnceWith(topic);
+    expect(navigate).not.toHaveBeenCalled();
+
+    rerender(<BotSessionContentHeader bot={chatBot} showActions={showActions} pinned={{ topics: [], open }} />);
+    expect(screen.queryByTestId('bot-pinned-topics')).toBeNull();
+  });
+
   it('keeps voice startup in the composer and configuration behind settings', () => {
     render(<BotSessionContentHeader bot={bot} />);
     expect(screen.queryByRole('button', { name: 'bots.voiceMode.title' })).toBeNull();

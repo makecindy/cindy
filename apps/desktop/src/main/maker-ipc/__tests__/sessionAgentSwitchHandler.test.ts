@@ -117,6 +117,47 @@ describe('persistent local manual model choices', () => {
     error: unavailable,
   };
 
+  it.each(['replacement', 'applied choice', 'other account'] as const)(
+    'rejects a restored desktop withdrawal token after %s', async change => {
+      let owner = 'initial-owner';
+      const store = testModelChoiceStore(() => owner);
+      const open = () => {
+        const pendingSwitches = createPendingAgentSwitchRegistry(store);
+        const { deps } = makeDeps({ pendingSwitches, enableFailedSwitchWithdrawal: true });
+        const ipc = new IpcHarness();
+        registerMakerSessionAgentSwitchHandler(ipc, deps, vi.fn());
+        const channel = MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT;
+        return { pendingSwitches, read: () => ipc.invoke(channel, 's1') };
+      };
+      const original = open();
+      await original.pendingSwitches.set('s1', { ...local, sameAgentSelection: false });
+      expect(await original.read()).not.toHaveProperty('withdrawalToken');
+
+      const restored = open();
+      const intent = await restored.read() as { withdrawalToken: string };
+      expect(intent.withdrawalToken).toEqual(expect.any(String));
+      expect(await restored.read()).toEqual(intent);
+      const remote = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT }, restored.read);
+      expect(remote).toMatchObject({ model: local.model });
+      expect(remote).not.toHaveProperty('withdrawalToken');
+
+      if (change === 'replacement') {
+        await restored.pendingSwitches.set('s1', { ...local, model: 'replacement' });
+      } else if (change === 'applied choice') {
+        const saved = (await store.read('s1'))!;
+        store.land('s1', { expected: saved.raw, binding: null });
+      } else {
+        owner = 'another-owner';
+        await restored.pendingSwitches.set('s1', { ...local });
+      }
+      const current = await store.read('s1');
+      const publish = vi.fn();
+      expect(await withdrawFailedAgentSwitch(restored.pendingSwitches, 's1', intent.withdrawalToken, publish)).toBe(false);
+      expect(await store.read('s1')).toEqual(current);
+      expect(publish).not.toHaveBeenCalled();
+    },
+  );
+
   it('removes the failed local choice when withdrawing the only blocked message', async () => {
     const store = testModelChoiceStore(() => 'owner');
     const registry = createPendingAgentSwitchRegistry(store);
@@ -364,6 +405,43 @@ it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(
     }
   },
 );
+
+it('finishes a deferred Pi to Codex switch with 655 messages and a failed 1 MiB exec result', async () => {
+  const row = makeRow({ agentKind: 'pi', model: 'pi-model', agentDeviceId: null, source: 'desktop' });
+  const store = testModelChoiceStore(() => 'owner');
+  const output = `\n${'x'.repeat(709_781)}\nexit code 1`.padStart(1024 * 1024, 'log ');
+  const { deps } = makeDeps({
+    pendingSwitches: createPendingAgentSwitchRegistry(store),
+    getSessionRow: async () => row,
+    assertStoredLocalModelAvailable: async () => {},
+    listMessagesForHandoff: async () => [
+      ...Array.from({ length: 652 }, (_, i) => ({
+        role: i % 2 ? 'assistant' : 'user', content: `step ${i}`, createdAt: i,
+      })),
+      { role: 'tool_use', toolUseId: 'exec', content: { toolName: 'exec', input: { command: 'check' } }, createdAt: 652 },
+      { role: 'tool_result', toolUseId: 'exec', content: output, createdAt: 653 },
+      { role: 'assistant', content: 'The check failed.', createdAt: 654 },
+    ],
+    applyAgentSwitchToDb: async (id, patch, commit) => {
+      if (commit) store.land(id, commit);
+      Object.assign(row, patch);
+    },
+  });
+  const ipc = new IpcHarness();
+  registerMakerSessionAgentSwitchHandler(ipc, deps, vi.fn());
+  await expect(ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, row.id, 'codex', 'gpt-6.3-astra', 'openai'))
+    .resolves.toMatchObject({ deferred: true });
+  expect(row.agentKind).toBe('pi');
+
+  const start = performance.now();
+  await applyPendingAgentSwitchIfIdle(deps, row.id, { inputClientId: 'queued-text', nextInputChars: '继续'.length });
+  expect(performance.now() - start).toBeLessThan(5_000);
+  expect(row).toMatchObject({ agentKind: 'codex', model: 'gpt-6.3-astra' });
+  const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]?.[1];
+  expect(handoff).toContain('check → exit 1');
+  expect(handoff).toContain('The check failed.');
+  expect(await ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, row.id)).toBeNull();
+});
 
 describe('manual SWITCH_SESSION_AGENT takeover', () => {
   it.each([
@@ -1420,12 +1498,24 @@ describe('same-harness native relocation', () => {
     );
   });
 
+  it.each([['acp', false], ['cc', undefined]] as const)('does not hand a %s speed to the built-in engine that takes over', async (agentKind, expected) => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind, model: 'm', providerId: agentKind === 'acp' ? 'acp-plugin:example:engine' : 'anthropic', fastMode: true, source: 'desktop',
+      })),
+    });
+    await performSessionAgentSwitch(deps, { sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', applyNow: true });
+    const patch = vi.mocked(deps.applyAgentSwitchToDb).mock.calls[0]![1] as { fastMode?: unknown };
+    expect(patch.fastMode).toBe(expected);
+  });
+
   it('preserves the selected plugin effort during prepareCleanSafetyRebuildForSession', async () => {
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; permissionMode?: string | null }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; carriedFastMode?: boolean; permissionMode?: string | null }) => ({
       providerId: target.providerId,
       engineName: 'Antigravity',
       model: target.model,
       effort: target.effort ?? '',
+      fastMode: target.carriedFastMode ?? false,
       permissionMode: target.permissionMode ?? 'ask',
     }));
     const { deps } = makeDeps({
@@ -1434,6 +1524,7 @@ describe('same-harness native relocation', () => {
         model: 'gemini-3-pro',
         providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
         effort: 'max',
+        fastMode: true,
         sdkSessionId: 'acp-thread-1',
         source: 'desktop',
       })),
@@ -1460,6 +1551,7 @@ describe('same-harness native relocation', () => {
       agentKind: 'acp',
       model: 'gemini-3-pro',
       effort: 'max',
+      fastMode: true,
       sdkSessionId: null,
     }));
   });
@@ -4711,7 +4803,7 @@ it.each(['cancel', 'owner'] as const)('does not mutate a local session after plu
       await Promise.resolve();
       if (cause === 'cancel') controller.abort(new Error('switch cancelled'));
       else owner++;
-      return { model: 'test', effort: 'high', permissionMode: 'default', engineName: 'Example' };
+      return { model: 'test', effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'Example' };
     },
   });
   await expect(performSessionAgentSwitch(deps, {
@@ -4738,7 +4830,7 @@ it.each(['available', 'missing', 'disabled'])('rechecks scheduled ACP on the cur
     admitRemotePluginEngineTarget: admitRemote,
     admitPluginEngineTarget: vi.fn(() => {
       if (state === 'available') throw new Error('Plugin missing locally');
-      return { model: 'test', effort: '', permissionMode: 'default', engineName: 'Example' };
+      return { model: 'test', effort: '', permissionMode: 'default', fastMode: false, engineName: 'Example' };
     }),
     applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
   });
@@ -4780,7 +4872,7 @@ it.each([true, false])('switches a plugin engine to another computer with an exp
       agentDeviceId: null, sdkSessionId: 'native-local',
     })),
     admitRemotePluginEngineTarget: vi.fn(async () => ({
-      model: 'test', effort: '', permissionMode: 'default', engineName: 'Example',
+      model: 'test', effort: '', permissionMode: 'default', fastMode: false, engineName: 'Example',
     })),
     listMessagesForHandoff: vi.fn(async () => [
       { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },

@@ -1,5 +1,6 @@
 import { historyLoadedItems, historyViewLeaves, renderHistoryView, resolveHistoryReadingTail, type HistoryEarlierWindow, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
+import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction';
 import { timedStallWork } from '@/debug/stallWork';
 import { insertMobileForkOriginItem, type MobileForkOrigin, type MobileMessageRenderItem, type MobileWorkChildItem } from './messageRenderModel';
 import type { RemoteMessage, RemoteSession } from './types';
@@ -168,8 +169,29 @@ function buildLoadedHistoryItems(
   return items;
 }
 
+const answeredQuestionIdSets = new WeakMap<ReadonlySet<string>, { key: string; ids: ReadonlySet<string> }>();
+
+function withAnsweredReplyQuestionIds(
+  pending: ReadonlySet<string> | undefined,
+  rows: readonly RemoteMessage[],
+): ReadonlySet<string> | undefined {
+  if (!pending) return pending;
+  const answered = new Set<string>();
+  for (const row of rows) {
+    const requestId = row.role === 'user' ? answeredAsyncQuestionRequestId(row.clientId) : null;
+    if (requestId && !pending.has(requestId)) answered.add(requestId);
+  }
+  if (answered.size === 0) return pending;
+  const key = [...answered].sort().join('\n');
+  const cached = answeredQuestionIdSets.get(pending);
+  if (cached?.key === key) return cached.ids;
+  const ids = new Set([...pending, ...answered]);
+  answeredQuestionIdSets.set(pending, { key, ids });
+  return ids;
+}
+
 export const buildMobileSessionRenderWindow = timedStallWork('messageBuildMs', ({
-  history, raw, previousRenderState, forkOrigin, errorTailClientId, activeError,
+  history: sourceHistory, raw: sourceRaw, previousRenderState, forkOrigin, errorTailClientId, activeError,
 }: {
   history: Parameters<typeof buildMobileHistoryRenderItems>[0];
   raw: Parameters<typeof buildMobileStreamingRenderWindow>[0];
@@ -187,6 +209,10 @@ export const buildMobileSessionRenderWindow = timedStallWork('messageBuildMs', (
     reason?: string | null;
   } | null;
 }) => {
+  const rows = [...sourceHistory.messages, ...sourceRaw.messages];
+  const history = { ...sourceHistory, pendingQuestionIds: withAnsweredReplyQuestionIds(sourceHistory.pendingQuestionIds, rows) };
+  const raw = { ...sourceRaw, options: { ...sourceRaw.options,
+    pendingQuestionIds: withAnsweredReplyQuestionIds(sourceRaw.options.pendingQuestionIds, rows) } };
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const { snapshot } = history;
   const builtWindow = snapshot.ready ? null : buildMobileStreamingRenderWindow({

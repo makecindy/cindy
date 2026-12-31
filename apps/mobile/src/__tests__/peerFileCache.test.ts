@@ -8,6 +8,8 @@ const disk = vi.hoisted(() => ({
   gate: undefined as Promise<void> | undefined,
   seq: 0,
   available: 10 * 1024 ** 3,
+  ranges: undefined as string[] | undefined,
+  offline: false,
 }));
 vi.mock("expo-crypto", () => ({
   CryptoDigestAlgorithm: { SHA256: "sha256" },
@@ -69,6 +71,7 @@ vi.mock("expo-file-system", () => ({
       return disk.files.has(this.uri);
     }
     get name() { return this.uri.split('/').at(-1)!; }
+    async bytes() { return disk.files.get(this.uri)!.slice(); }
     moveSync(target: { uri: string }) {
       const bytes = disk.files.get(this.uri);
       if (!bytes) throw new Error('missing');
@@ -100,8 +103,19 @@ vi.mock('expo-file-system/legacy', () => ({
   EncodingType: { Base64: 'base64' },
   readAsStringAsync: async (uri: string, options: { position: number; length: number }) =>
     Buffer.from(disk.files.get(uri)!).subarray(options.position, options.position + options.length).toString('base64'),
-  createDownloadResumable: (url: string, uri: string) => ({
-    downloadAsync: async () => { disk.files.set(uri, disk.files.get(url)!.slice()); return { uri, status: 200 }; },
+  FileSystemSessionType: { FOREGROUND: 1 },
+  createDownloadResumable: (url: string, uri: string, options?: { headers?: { Range?: string } }) => ({
+    downloadAsync: async () => {
+      const range = /^bytes=(\d+)-(\d+)$/.exec(options?.headers?.Range ?? '');
+      if (range && disk.ranges) {
+        disk.ranges.push(range[0]);
+        if (disk.offline) throw new Error('offline');
+        disk.files.set(uri, disk.files.get(url)!.slice(Number(range[1]), Number(range[2]) + 1));
+        return { uri, status: 206 };
+      }
+      disk.files.set(uri, disk.files.get(url)!.slice());
+      return { uri, status: 200 };
+    },
     cancelAsync: async () => {},
   }),
   deleteAsync: async (uri: string) => { disk.files.delete(uri); },
@@ -113,6 +127,7 @@ import { createMobileHtmlPreviewCache } from '@/session/mobileHtmlPreviewCache';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { File } from 'expo-file-system';
 import { peerDownloadResumes } from '@/device-link/peerFileResume';
+import { adoptDownloadPrefix } from '@/device-link/videoRangeCache';
 import { createPlaybackReader } from '@/device-link/peerMediaRead';
 import { FILE_PEER_MAX_BYTES, FILE_PEER_START_BYTES as HEAD, FILE_PEER_WRITE_BATCH_BYTES as BLOCK,
   type FilePeerRange, sharedTaskHostPeer } from '@cindy/device-link';
@@ -130,6 +145,8 @@ afterEach(() => {
   disk.gate = undefined;
   disk.copying = false;
   disk.available = 10 * 1024 ** 3;
+  disk.ranges = undefined;
+  disk.offline = false;
 });
 
 it('restores preview bytes offline, isolates account/device/SSH, and rejects a copy crossing an account switch', async () => {
@@ -424,10 +441,10 @@ it('fills just the missing video bytes when a file card saves a previously playe
   ranges.close();
   const fetch = vi.fn(async (_range: FilePeerRange) => Uint8Array.of(3, 4));
   const changed = { ...video, version: 'b'.repeat(64) };
-  expect(await cache.resumeVideo('mac', save, changed, () => true, fetch)).toBeNull();
-  expect(await cache.resumeVideo('mac', save, video, () => false, fetch)).toBeNull();
+  expect(await cache.resumeDownload('mac', save, changed, () => true, fetch)).toBeUndefined();
+  expect(await cache.resumeDownload('mac', save, video, () => false, fetch)).toBeUndefined();
   expect(fetch).not.toHaveBeenCalled();
-  const result = await cache.resumeVideo('mac', save, video, () => true, fetch);
+  const result = await cache.resumeDownload('mac', save, video, () => true, fetch);
   expect(fetch.mock.calls).toEqual([[{ start: 2, end: 3, version: video.version }]]);
   const uri = peerMediaUri(result!)!;
   expect(disk.files.get(uri)).toEqual(Uint8Array.of(1, 2, 3, 4, 5));
@@ -577,4 +594,92 @@ it('reconstructs covered spans and the local playback start from the manifest af
   expect(restored.read(HEAD, HEAD + 19)).toBeUndefined();
   expect(await restored.read(HEAD + 19, HEAD + 19)).toEqual(new Uint8Array([82]));
   restored.close();
+});
+
+const MB = 1024 * 1024;
+const pattern = (size: number) => {
+  const bytes = new Uint8Array(size);
+  for (let index = 0; index < size; index++) bytes[index] = index % 251;
+  return bytes;
+};
+const sameBytes = (uri: string, expected: Uint8Array) => Buffer.compare(disk.files.get(uri)!, expected) === 0;
+
+it.each(['application/zip', 'video/mp4'])('continues an interrupted %s download from the bytes already received', async mimeType => {
+  const cache = await createPeerFileCache('adopt-' + mimeType);
+  const body = pattern(3 * MB + 10);
+  const file = { ...metadata, mimeType, size: body.length };
+  const key = (await cache.partialKey('mac', 'archive', file))!;
+  disk.files.set('file:///staged', body.slice(0, 2 * MB));
+  expect(cache.hasPartial(key)).toBe(false);
+  expect(adoptDownloadPrefix(key, 'file:///staged')).toBe(true);
+  expect(cache.hasPartial(key)).toBe(true);
+  disk.files.set('file:///shorter', body.slice(0, MB));
+  expect(adoptDownloadPrefix(key, 'file:///shorter')).toBe(false);
+
+  const asked: number[] = [];
+  const progress: number[] = [];
+  let online = false;
+  const resume = () => cache.resumeDownload('mac', 'archive', file, () => true, async ({ start, end }) => {
+    asked.push(start);
+    return start === 2 * MB || online ? body.slice(start, end + 1) : null;
+  }, loaded => progress.push(loaded));
+  expect(await resume()).toBeNull();
+  online = true;
+  const complete = await resume();
+  expect(asked).toEqual([2 * MB, 3 * MB, 3 * MB]);
+  expect(progress).toEqual([2 * MB, 3 * MB, 3 * MB, body.length]);
+  expect(sameBytes(peerMediaUri(complete!)!, body)).toBe(true);
+});
+
+it('keeps the older partial when a newer prefix cannot be adopted', async () => {
+  const cache = await createPeerFileCache('adopt-no-room');
+  const body = pattern(4 * MB);
+  const file = { ...metadata, mimeType: 'application/zip', size: body.length };
+  const key = (await cache.partialKey('mac', 'archive', file))!;
+  disk.files.set('file:///staged-first', body.slice(0, 2 * MB));
+  expect(adoptDownloadPrefix(key, 'file:///staged-first')).toBe(true);
+  disk.files.set('file:///staged-longer', body.slice(0, 3 * MB));
+  disk.available = 0;
+  expect(adoptDownloadPrefix(key, 'file:///staged-longer')).toBe(false);
+  disk.available = 10 * 1024 ** 3;
+  expect(cache.hasPartial(key)).toBe(true);
+  const asked: number[] = [];
+  await cache.resumeDownload('mac', 'archive', file, () => true, async ({ start, end }) => {
+    asked.push(start);
+    return body.slice(start, end + 1);
+  });
+  expect(asked[0]).toBe(2 * MB);
+});
+
+it('keeps nothing of a file that has since changed on the computer', async () => {
+  const cache = await createPeerFileCache('adopt-changed');
+  const file = { ...metadata, mimeType: 'application/zip', size: 3 * MB };
+  disk.files.set('file:///staged-old', pattern(2 * MB));
+  expect(adoptDownloadPrefix((await cache.partialKey('mac', 'archive', file))!, 'file:///staged-old')).toBe(true);
+  const changed = { ...file, version: 'd'.repeat(64) };
+  expect(cache.hasPartial((await cache.partialKey('mac', 'archive', changed))!)).toBe(false);
+  expect(await cache.resumeDownload('mac', 'archive', changed, () => true, vi.fn())).toBeUndefined();
+});
+
+it('downloads large cloud files in pieces and asks only for the missing ones after a dropped connection', async () => {
+  vi.useFakeTimers();
+  try {
+    const cache = await createPeerFileCache('cloud-pieces');
+    const body = pattern(17 * MB);
+    const file = { ...metadata, mimeType: 'application/zip', size: body.length };
+    disk.files.set('https://oss/large', body);
+    disk.ranges = [];
+    const progress = vi.fn((loaded: number) => { if (loaded >= 8 * MB) disk.offline = true; });
+    const outcome = vi.fn();
+    void cache.download('mac', 'large', file, 'https://oss/large', () => true, undefined, progress)
+      .then(outcome, (error: Error) => outcome(error.message));
+    await vi.waitFor(() => expect(outcome).toHaveBeenCalledExactlyOnceWith('DOWNLOAD_INTERRUPTED'), { interval: 500, timeout: 4_000 });
+    vi.useRealTimers();
+    expect(new Set(disk.ranges)).toEqual(new Set([`bytes=0-${8 * MB - 1}`, `bytes=${8 * MB}-${16 * MB - 1}`]));
+    disk.offline = false;
+    disk.ranges = [];
+    const complete = await cache.download('mac', 'large', file, 'https://oss/large', () => true);
+    expect(disk.ranges).toEqual([`bytes=${8 * MB}-${16 * MB - 1}`, `bytes=${16 * MB}-${17 * MB - 1}`]);
+    expect(sameBytes(peerMediaUri(complete!)!, body)).toBe(true);
+  } finally { vi.useRealTimers(); }
 });

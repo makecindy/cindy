@@ -112,6 +112,10 @@ function readThreadRows(dbPath: string): SqlRow[] {
   }
 }
 
+function isConversationResponse(obj: Record<string, unknown>): boolean {
+  return obj.type === 'response_item' && !(isRecord(obj.metadata) && obj.metadata.compaction_output === true);
+}
+
 async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
   threadId: string; cwd: string; createdAt: number; title: string; internal: boolean; conversation: boolean; cindy: boolean;
 } | null> {
@@ -138,7 +142,7 @@ async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
         source: JSON.stringify(payload.source ?? ''),
         originator: str(payload.originator),
       })) internal = true;
-    } else if (obj.type === 'response_item') {
+    } else if (isConversationResponse(obj)) {
       if (parseCodexRolloutLine(obj, String(n), threadId).length > 0) conversation = true;
       if (payload.type === 'message' && payload.role === 'user') {
         const raw = blocksText(payload.content);
@@ -350,7 +354,7 @@ async function ancestorChain(home: string, file: string): Promise<Array<{ file: 
 }
 
 export function parseCodexRolloutLine(obj: Record<string, unknown>, key: string, threadId: string): NormalizedMessage[] {
-  if (obj.type !== 'response_item' || !isRecord(obj.payload)) return [];
+  if (!isConversationResponse(obj) || !isRecord(obj.payload)) return [];
   const p = obj.payload;
   const createdAt = toMs(obj.timestamp) || Date.now();
   const agentMeta = { sdkSessionId: threadId };

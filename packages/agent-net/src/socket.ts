@@ -1,11 +1,10 @@
 import { sealNotification, AgentNetClient, AgentNetUplink } from '@cindy/agent-net-relay/client';
 import { verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetSocket as PortableSocket } from './portableSocket.js';
-import type { PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
+import type { PortableSocketOptions, SocketClient, SocketUplink, UplinkOptions } from './socketPorts.js';
 import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
 import { LanDiscovery } from './lan.js';
-import { BonjourDiscovery } from './bonjour.js';
 import os from 'node:os';
 import type { KeyObject } from 'node:crypto';
 import { NativeTransport } from './nativeTransport.js';
@@ -51,11 +50,11 @@ export class AgentNetSocket extends PortableSocket {
     }
   }
 
-  protected override connectUplink(client: SocketClient): Promise<SocketUplink> {
-    if (!this.executorClosed) return client.connect();
+  protected override connectUplink(client: SocketClient, options: UplinkOptions): Promise<SocketUplink> {
+    if (!this.executorClosed) return client.connect(options);
     if (!(client instanceof AgentNetClient) || client.connect !== AgentNetClient.prototype.connect) {
       this.rejectClose!(new Error('AGENT_NET_CLOSE_UNVERIFIED'));
-      return client.connect();
+      return client.connect(options);
     }
     let connected!: (opening: Promise<AgentNetUplink>) => void;
     const attempt = new Promise<AgentNetUplink>(resolve => { connected = resolve; });
@@ -68,7 +67,7 @@ export class AgentNetSocket extends PortableSocket {
       this.relayCloses.delete(receipt);
       this.rejectClose!(error);
     });
-    const opening = client.connect();
+    const opening = client.connect(options);
     connected(opening);
     return opening;
   }
@@ -126,15 +125,8 @@ export class AgentNetSocket extends PortableSocket {
           webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
         });
       },
-      createDiscovery: request => {
-        const lan = new LanDiscovery({ ...request, identity: options.client.identity, interfaceAddress: options.bindAddress });
-        const bonjour = new BonjourDiscovery(lan, request.port);
-        return {
-          start() { lan.start(); bonjour.start(); },
-          updatePort(port: number) { lan.updatePort(port); bonjour.updatePort(port); },
-          close() { lan.close(); bonjour.close(); },
-        };
-      },
+      createDiscovery: request => new LanDiscovery({ ...request, identity: options.client.identity,
+        interfaceAddress: options.bindAddress, bonjour: true }),
     };
     if (options.scoped === true && options.udp === false && options.lanDiscovery === false && !options.native && !options.webrtcRuntime) {
       relayOnlyBindings.add(bindings);

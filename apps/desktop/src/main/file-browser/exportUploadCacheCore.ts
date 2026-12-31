@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { statEntry } from '@cindy/file-browser-core';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 
 export interface ReusableUploadRecord {
   key: string;
@@ -237,15 +238,17 @@ export function createFileExports<TScope extends FileExportScope>(onError: (tran
     async start(workdir: string, args: FileExportRequest, scopeOf: () => TScope) {
       try {
         const scope = scopeOf();
+        scope.assertCurrent();
         const st = await statEntry(workdir, args.relPath ?? '');
         if (args.maxBytes !== undefined && st.size > args.maxBytes) {
           return bad('REMOTE_FILE_TOO_LARGE');
         }
         const realAbs = await realpath(path.join(workdir, st.relPath));
         const realRoot = await realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+        if (!isSameOrInside(realRoot, realAbs)) {
           return bad(`path escapes workdir: ${st.relPath}`);
         }
+        scope.assertCurrent();
         const videoCompat = args.videoCompat === 'mp4' ? 'mp4' : undefined;
         const dedupKey = JSON.stringify([
           scope.ownerScope, ...scope.dedupScope, realAbs, st.size, st.mtimeMs, args.maxBytes ?? null, videoCompat ?? null,

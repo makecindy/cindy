@@ -294,6 +294,8 @@ async function getPiExtraSpawnConfig(
     workingDir: sessionCtx?.workingDir ?? '',
     ...(sessionCtx?.remoteHostId ? { remoteHostId: sessionCtx.remoteHostId } : {}),
     ...(sessionCtx?.memoryScopeKey ? { memoryScopeKey: sessionCtx.memoryScopeKey } : {}),
+    ...(sessionCtx?.memoryProjectOnly ? { memoryProjectOnly: true } : {}),
+    ...(sessionCtx?.isMemoryAccessAllowed ? { isMemoryAccessAllowed: sessionCtx.isMemoryAccessAllowed } : {}),
     vendorOptions,
     mcpCallerKind: sessionCtx?.mcpCallerKind ?? 'unknown',
     mcpCallerAttested: sessionCtx?.mcpCallerAttested === true,
@@ -341,6 +343,7 @@ async function getPiExtraSpawnConfig(
   }
   let receiptRecorder: {
     take: NonNullable<PiExtraSpawnConfig['takeMcpToolResult']>;
+    readCatalogFootprint?: PiExtraSpawnConfig['readMcpCatalogFootprint'];
     clear: () => void;
     dispose: () => void;
   } | undefined;
@@ -392,7 +395,7 @@ async function getPiExtraSpawnConfig(
             },
           }
         : {}),
-      ...(receiptRecorder ? { takeMcpToolResult: receiptRecorder.take } : {}),
+      ...(receiptRecorder ? { takeMcpToolResult: receiptRecorder.take, readMcpCatalogFootprint: receiptRecorder.readCatalogFootprint } : {}),
     };
   } catch (err) {
     receiptRecorder?.dispose();
@@ -537,6 +540,8 @@ async function doStart(
         agentKind: active.agentKind,
         workingDir: active.workingDir,
         ...(active.memoryScopeKey ? { memoryScopeKey: active.memoryScopeKey } : {}),
+        ...(active.memoryProjectOnly ? { memoryProjectOnly: true } : {}),
+        ...(active.isMemoryAccessAllowed ? { isMemoryAccessAllowed: active.isMemoryAccessAllowed } : {}),
         ...(active.remoteHostId ? { remoteHostId: active.remoteHostId } : {}),
         vendorOptions: active.vendorOptions,
         sessionId: active.sessionId,

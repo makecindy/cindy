@@ -5,7 +5,7 @@ import { isCanonicalBase64 } from '@cindy/maker-shared';
 import { ComposerDragTickets, DRAG_TICKET_METHOD, DRAG_TICKETS_INVALIDATED, invalidDragTicket } from './composerDrag.js';
 import { VIEW_STATE_KEY, VIEW_STATE_METHOD, VIEW_STATE_CAPABILITY, ViewStateWriter, viewStateError, viewStateSnapshot, type ViewStateStorage } from './viewState.js';
 import { createLogger } from '../logger.js';
-import { hostAppSdkAsset } from './hostSdk.js';
+import { loadHostAppSdkAsset } from './hostSdk.js';
 import { GHOST_PIPE_CALL_MAX_TOTAL_MS } from '../../shared/ghost.js';
 import { pagePermissionGrants } from './pagePermissions.js';
 import { createPluginAssets } from './pluginAssets.js';
@@ -56,6 +56,9 @@ export const MCP_APP_COMPOSER_ATTACHMENT_METHOD = 'cindy/composer-attachment/add
 export const MCP_APP_COMPOSER_ATTACHMENT_MAX_BYTES = 64 * 1024 * 1024;
 const MCP_APP_COMPOSER_ATTACHMENT_RATE_LIMIT = 10;
 const MCP_APP_COMPOSER_ATTACHMENT_WINDOW_MS = 60_000;
+const MCP_APP_MESSAGE_WINDOW_MS = 60_000;
+const MCP_APP_MESSAGE_RATE_LIMIT_PER_VIEW = 6;
+const MCP_APP_MESSAGE_RATE_LIMIT_PER_SESSION = 12;
 const MAX_COMPOSER_DUPLICATE_RECEIPTS = 512;
 const MCP_APP_COMPOSER_ATTACHMENTS_PER_VIEW = 32;
 const MCP_APP_COMPOSER_ATTACHMENT_BYTES_PER_VIEW = 512 * 1024 * 1024;
@@ -148,6 +151,7 @@ export interface LocalPluginEnvironment {
 }
 
 export interface McpAppsHostDeps {
+  onPluginInteraction?(id: string): void;
   retentionV2?: boolean;
   paused?(): boolean;
   localPluginEnvironment(caller: string): LocalPluginEnvironment | undefined;
@@ -174,7 +178,7 @@ export interface McpAppsHostDeps {
     files?: AgentInputSerializedFile[],
   ): Promise<void>;
   downloadFile?(input: Omit<Parameters<typeof saveAppDownload>[0], 'showSaveDialog'> & { caller: string }): Promise<{ isError?: boolean }>;
-  composerDrag?: (sessionId: string) => boolean | Promise<boolean>;
+  composerDrag?: (sessionId: string, caller: string) => boolean | Promise<boolean>;
   composerCaller?: (caller: string) => boolean;
   hasComposerAttachment?(input: { caller: string; sessionId: string; viewId: string; resourceKey: string;
     signal: AbortSignal; assertCurrent(): Promise<void> }): Promise<boolean>;
@@ -365,9 +369,11 @@ interface View extends McpAppViewSession {
   composerAttachmentTotal: { count: number; bytes: number };
   composerAttachmentReceipts: Set<string>;
   composerDuplicateReceipts: Set<string>;
+  messageInFlightGeneration?: number;
+  messageTimes: number[];
 }
 
-const DESKTOP_RETENTION_LIMIT = 2;
+const DESKTOP_RETENTION_LIMIT = 4;
 const transientRevisionKey = randomBytes(32).toString('hex');
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
   return createHmac('sha256', key)
@@ -379,6 +385,7 @@ export function appServerRevision(config: AppServerConfig, key = transientRevisi
 export class McpAppsHost {
   private readonly messageAdmission = new AsyncLocalStorage<() => void>();
   private readonly suspendedAdmission = new WeakMap<JSONRPCMessage, () => void>();
+  private readonly sessionMessageTimes = new Map<string, { owner: object; times: number[] }>();
   private readonly views = new Map<string, View>();
   private readonly retainedViews = new Map<View, McpAppRetentionOrder & { expiresAt: number; timer: ReturnType<typeof setTimeout>; finish(evict: boolean): void; entry?: McpAppRetentionEntry<object> }>();
   private readonly waitingForRetention = new Set<{ owner: object; caller: string }>();
@@ -426,7 +433,8 @@ export class McpAppsHost {
   }
 
   async callPluginAction(_caller: string, sessionId: string | null, source: {
-    config: AppServerConfig; id: string; title: string; deviceId?: string; attachmentBytes?: Uint8Array; assertCurrent(): void | Promise<void>;
+    config: AppServerConfig; id: string; title: string; deviceId?: string; attachmentBytes?: Uint8Array;
+    usageSource?: 'user' | 'automatic'; assertCurrent(): void | Promise<void>;
   }, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
     const owner = this.captureOwner();
     const assertCurrent = async () => {
@@ -445,6 +453,7 @@ export class McpAppsHost {
     const client = await connection.getClient(signal);
     return withPluginPageTicket({ instance: config.plugin.instance, revision: config.plugin.revision,
       sessionId, ...(source.deviceId ? { deviceId: source.deviceId } : {}), clientId: source.id, tool: name, assertCurrent,
+      usageSource: source.usageSource ?? 'user',
       ...(source.attachmentBytes ? { attachmentBytes: source.attachmentBytes } : {}) }, async ticket => {
       const result = await client.callTool({ name, arguments: args, _meta: { [PLUGIN_PAGE_TICKET]: ticket } },
         CallToolResultSchema, { signal, timeout: GHOST_PIPE_CALL_MAX_TOTAL_MS });
@@ -650,6 +659,8 @@ export class McpAppsHost {
         resource = { ...parsed, policy: appCsp(parsed.meta) };
         if (config.plugin) this.resourceCache.set(owner, resourceKey, resource);
       }
+      const hostAppSdkAsset = await loadHostAppSdkAsset();
+      assertOpeningSource();
       const policy = resource.policy;
       if (config.plugin) {
         const allowed = new Set(config.plugin.domains);
@@ -662,9 +673,9 @@ export class McpAppsHost {
         config.plugin.assertCurrent(sessionId ?? undefined);
       }
       const canWriteToConversation = sessionId !== null && !resourceBinding?.messageDisplay && !resourceBinding?.remoteDeviceId;
-      const composerAttachment = caller.startsWith('renderer:') && canWriteToConversation &&
+      const composerAttachment = isLocalCaller(caller) && canWriteToConversation &&
         !!this.deps.sendComposerAttachment && (this.deps.composerCaller?.(caller) ?? true);
-      const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId);
+      const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId, caller);
       await resourceBinding?.assertCurrent();
       assertOpeningSource();
       if (this.callerAtViewLimit(caller))
@@ -796,6 +807,7 @@ export class McpAppsHost {
         composerAttachmentTotal: { count: 0, bytes: 0 },
         composerAttachmentReceipts: new Set(),
         composerDuplicateReceipts: new Set(),
+        messageTimes: [],
       };
       this.views.set(viewId, view);
       liveView = view;
@@ -1233,29 +1245,51 @@ export class McpAppsHost {
           const content = Array.isArray(params.content) ? params.content : [params.content];
           if (content.some((block) => block.type !== 'text' && block.type !== 'resource_link'))
             throw new Error('MCP_APP_MESSAGE_CONTENT_UNSUPPORTED');
-          const files: AgentInputSerializedFile[] = [];
-          if (view.files) {
-            for (const block of content) {
-              if (block.type !== 'resource_link' || !block.uri.startsWith('cindy-media:')) continue;
-              const info = await view.files.describeGranted(block.uri);
-              if (!info.mimeType.startsWith('image/')) continue;
-              files.push({ id: randomUUID(), name: block.name, originalName: block.name,
-                category: 'image', ext: block.uri.split('.').pop() ?? '', mimeType: info.mimeType,
-                size: info.size, url: block.uri, path: block.uri });
+          if (view.messageInFlightGeneration === generation)
+            throw new Error('MCP_APP_MESSAGE_RATE_LIMITED');
+          const now = Date.now();
+          view.messageTimes = view.messageTimes.filter(at => now - at < MCP_APP_MESSAGE_WINDOW_MS);
+          if (view.messageTimes.length >= MCP_APP_MESSAGE_RATE_LIMIT_PER_VIEW)
+            throw new Error('MCP_APP_MESSAGE_RATE_LIMITED');
+          const sessionBucket = this.sessionMessageBucket(owner, sessionId, now);
+          if (sessionBucket.times.length >= MCP_APP_MESSAGE_RATE_LIMIT_PER_SESSION)
+            throw new Error('MCP_APP_MESSAGE_RATE_LIMITED');
+          view.messageInFlightGeneration = generation;
+          try {
+            const files: AgentInputSerializedFile[] = [];
+            if (view.files) {
+              for (const block of content) {
+                if (block.type !== 'resource_link' || !block.uri.startsWith('cindy-media:')) continue;
+                const info = await view.files.describeGranted(block.uri);
+                if (!info.mimeType.startsWith('image/')) continue;
+                files.push({ id: randomUUID(), name: block.name, originalName: block.name,
+                  category: 'image', ext: block.uri.split('.').pop() ?? '', mimeType: info.mimeType,
+                  size: info.size, url: block.uri, path: block.uri });
+              }
             }
+            await assertCurrent();
+            const sentAt = Date.now();
+            view.messageTimes = view.messageTimes.filter(at => sentAt - at < MCP_APP_MESSAGE_WINDOW_MS);
+            const currentSessionBucket = this.sessionMessageBucket(owner, sessionId, sentAt);
+            if (view.messageTimes.length >= MCP_APP_MESSAGE_RATE_LIMIT_PER_VIEW ||
+                currentSessionBucket.times.length >= MCP_APP_MESSAGE_RATE_LIMIT_PER_SESSION)
+              throw new Error('MCP_APP_MESSAGE_RATE_LIMITED');
+            view.messageTimes.push(sentAt);
+            currentSessionBucket.times.push(sentAt);
+            let accepted = false;
+            const assertMessageCurrent = async () => {
+              for (const file of files) await view.files!.describeGranted(file.url!);
+              await (accepted ? assertView() : assertCurrent());
+            };
+            const source = record ?? { serverId, title: resourceBinding!.title };
+            check?.();
+            if (files.length) await this.deps.sendMessage(sessionId, source, content, assertMessageCurrent, files);
+            else await this.deps.sendMessage(sessionId, source, content, assertMessageCurrent);
+            accepted = true;
+            return {};
+          } finally {
+            if (view.messageInFlightGeneration === generation) view.messageInFlightGeneration = undefined;
           }
-          await assertCurrent();
-          let accepted = false;
-          const assertMessageCurrent = async () => {
-            for (const file of files) await view.files!.describeGranted(file.url!);
-            await (accepted ? assertView() : assertCurrent());
-          };
-          const source = record ?? { serverId, title: resourceBinding!.title };
-          check?.();
-          if (files.length) await this.deps.sendMessage(sessionId, source, content, assertMessageCurrent, files);
-          else await this.deps.sendMessage(sessionId, source, content, assertMessageCurrent);
-          accepted = true;
-          return {};
         };
         if (!remote && config.plugin && this.deps.downloadFile) bridge.ondownloadfile = async (params, extra) => {
           await assertCurrent();
@@ -1413,6 +1447,9 @@ export class McpAppsHost {
           await resourceBinding.assertOperation?.();
           signal.throwIfAborted();
           this.view(caller, sessionId, viewId);
+          if (config.plugin) {
+            try { this.deps.onPluginInteraction?.(config.plugin.instance); } catch { }
+          }
           return document;
         }
         const latest = await this.deps.readCard(sessionId!, clientId);
@@ -1462,7 +1499,7 @@ export class McpAppsHost {
   }
 
   async redeemComposerAttachmentDrag(caller: string, sessionId: string, ticket: string): Promise<void> {
-    if (!this.deps.composerDrag || !caller.startsWith('renderer:') || !/^[a-f0-9]{48}$/.test(ticket)) throw invalidDragTicket();
+    if (!this.deps.composerDrag || !isLocalCaller(caller) || !/^[a-f0-9]{48}$/.test(ticket)) throw invalidDragTicket();
     for (const view of this.views.values()) {
       const add = view.composerDrag?.take(ticket);
       if (!add) continue;
@@ -1794,16 +1831,25 @@ export class McpAppsHost {
     await this.sendResult(id, view);
   }
 
-  async dispatch(caller: string, sessionId: string | null, id: string, input: unknown): Promise<void> {
+  async dispatch(caller: string, sessionId: string | null, id: string, input: unknown): Promise<void>;
+  async dispatch(
+    caller: string, sessionId: string | null, id: string, input: unknown, retainedTeardownId: string | number | null,
+  ): Promise<{ retainedSaveDeferred: true } | void>;
+  async dispatch(
+    caller: string, sessionId: string | null, id: string, input: unknown, retainedTeardownId?: string | number | null,
+  ): Promise<{ retainedSaveDeferred: true } | void> {
     if (JSON.stringify(input).length > MCP_APPS_MAX_BYTES)
       throw new Error('MCP_APP_MESSAGE_TOO_LARGE');
     const view = this.ownedView(caller, sessionId, id);
     const message = JSONRPCMessageSchema.parse(input);
     const closing = view.retainedClose;
     if (closing) {
-      if (closing.teardownId === undefined || !('id' in message)) return;
+      if (!('id' in message)) return;
       if ('method' in message) {
         if (!isViewStateSave(message) || closing.saveId !== undefined) return;
+        if (retainedTeardownId === null) return { retainedSaveDeferred: true };
+        if (closing.teardownId === undefined ||
+            retainedTeardownId !== undefined && closing.teardownId !== retainedTeardownId) return;
         closing.saveId = message.id;
       } else {
         if (message.id !== closing.teardownId) return;
@@ -1815,7 +1861,7 @@ export class McpAppsHost {
     const check = 'method' in message && message.method === 'ui/message' ? this.deps.captureNewInput?.() : undefined;
     if (view.closing && 'method' in message && !isViewStateSave(message)) return;
     if ((view.suspended || view.resuming) && 'method' in message) {
-      if (view.hiddenSuspended) {
+      if (view.hiddenSuspended || message.method === 'ui/message') {
         if ('id' in message) await view.transport.send({
           jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'MCP_APP_VIEW_UNAVAILABLE' },
         });
@@ -2220,6 +2266,7 @@ export class McpAppsHost {
     pagePermissionGrants.clearServers();
     this.cancelledOpens.clear();
     this.waitingForRetention.clear();
+    this.sessionMessageTimes.clear();
     for (const pending of this.opening.values())
       pending.abort.abort(new Error('MCP_APP_OWNER_CHANGED'));
     clearInterval(this.sweepTimer);
@@ -2268,5 +2315,21 @@ export class McpAppsHost {
       if (entry.owner !== this.deps.owner() || entry.connection.isClosed) {
         await entry.connection.close().then(() => { this.connections.delete(id); }).catch(() => {});
       }
+    const now = Date.now();
+    for (const [key, bucket] of this.sessionMessageTimes) {
+      bucket.times = bucket.times.filter(at => now - at < MCP_APP_MESSAGE_WINDOW_MS);
+      if (bucket.owner !== this.deps.owner() || !bucket.times.length) this.sessionMessageTimes.delete(key);
+    }
+  }
+
+  private sessionMessageBucket(owner: object, sessionId: string, now: number): { owner: object; times: number[] } {
+    const existing = this.sessionMessageTimes.get(sessionId);
+    if (existing && existing.owner === owner) {
+      existing.times = existing.times.filter(at => now - at < MCP_APP_MESSAGE_WINDOW_MS);
+      return existing;
+    }
+    const created = { owner, times: [] };
+    this.sessionMessageTimes.set(sessionId, created);
+    return created;
   }
 }

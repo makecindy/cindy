@@ -309,6 +309,8 @@ describe('SSH baseline restoration through production profile application', () =
       isPluginEngineKind,
       readDesktopModelGroupTaskAccount: () => undefined,
       switchScheduledTaskAccount: () => undefined,
+      assertScheduledTaskAccountAvailable: () => {},
+      recordScheduledTaskAccountBeforeMove: async () => {},
       dbToMakerEngineKind: (kind: string) => kind,
       isSessionInTurn: () => false, maker: { getSession: () => undefined },
       readUsableAgentDeviceProviders: vi.fn(() => { throw new Error('must not query another computer'); }),
@@ -406,6 +408,8 @@ describe('SSH baseline restoration through production profile application', () =
         isPluginEngineKind,
         readDesktopModelGroupTaskAccount: () => undefined,
         switchScheduledTaskAccount: () => undefined,
+        assertScheduledTaskAccountAvailable: () => {},
+        recordScheduledTaskAccountBeforeMove: async () => {},
         isSessionInTurn: () => false,
         maker: { getSession: () => live },
         readUsableAgentDeviceProviders: vi.fn(),
@@ -460,6 +464,7 @@ describe('SSH baseline restoration through production profile application', () =
     'records and restores scheduled local accountId pins via production helpers (%s)',
     async (_label, scenario) => {
       const boundAccounts = new Map<string, string>(Object.entries(scenario.initialAccounts));
+      const removedAccounts = new Set<string>();
       let currentAgentKind = makerToDbEngineKind(scenario.initialAgent);
       let currentProviderId: string = scenario.initialProvider;
       let baseline: string | null = null;
@@ -471,7 +476,9 @@ describe('SSH baseline restoration through production profile application', () =
       };
       const readDesktopModelGroupTaskAccount = (_sid: string, providerId: string) => boundAccounts.get(providerId);
       const pinRoutedLocalAccount = vi.fn(async (_sid: string, providerId: string, accountId?: string) => {
-        if (accountId) boundAccounts.set(providerId, accountId);
+        if (!accountId || removedAccounts.has(accountId)) return false;
+        boundAccounts.set(providerId, accountId);
+        return true;
       });
       const unpinRoutedLocalAccount = vi.fn(async (_sid: string, providerId: string) => {
         boundAccounts.delete(providerId);
@@ -509,7 +516,13 @@ describe('SSH baseline restoration through production profile application', () =
         resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
         restore: restoreScheduledPriorTaskAccounts,
         switchTo: switchScheduledTaskAccount,
+        assertAvailable: assertScheduledTaskAccountAvailable,
+        recordBeforeMove: recordScheduledTaskAccountBeforeMove,
+        removedAccount: removedScheduledTaskAccount,
       } = createScheduledTaskAccounts({
+        offers: (_providerId, accountId) => !removedAccounts.has(accountId),
+        boundThrough: (_sessionId, providerId) => providerId,
+        isGrouped: () => false,
         getDb: getDbClient as never,
         readTaskAccount: readDesktopModelGroupTaskAccount,
         slotOf: slotFor,
@@ -519,8 +532,10 @@ describe('SSH baseline restoration through production profile application', () =
       const performSessionAgentSwitch = vi.fn(async (_deps: unknown, params: {
         targetAgentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
         providerId?: string | null;
-        localSubscriptionAccount?: { changes: boolean; commit: () => Promise<void> };
+        localSubscriptionAccount?: NonNullable<ReturnType<typeof switchScheduledTaskAccount>>;
       }) => {
+        params.localSubscriptionAccount?.validate();
+        await params.localSubscriptionAccount?.prepare();
         currentAgentKind = makerToDbEngineKind(params.targetAgentKind);
         if (params.providerId) currentProviderId = params.providerId;
         await params.localSubscriptionAccount?.commit();
@@ -550,6 +565,8 @@ describe('SSH baseline restoration through production profile application', () =
         isPluginEngineKind,
         readDesktopModelGroupTaskAccount,
         switchScheduledTaskAccount,
+        assertScheduledTaskAccountAvailable,
+        recordScheduledTaskAccountBeforeMove,
         isSessionInTurn: () => false,
         maker: { getSession: () => undefined },
         readUsableAgentDeviceProviders: vi.fn(),
@@ -585,6 +602,7 @@ describe('SSH baseline restoration through production profile application', () =
         write: async (_id, nextBaseline) => {
           baseline = nextBaseline ? JSON.stringify(nextBaseline) : null;
         },
+        removedAccount: removedScheduledTaskAccount,
         resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
         apply: async (id, route) => apply(id, route, undefined, undefined, { restoring: true }),
         restorePriorTaskAccounts: restoreScheduledPriorTaskAccounts,
@@ -609,9 +627,26 @@ describe('SSH baseline restoration through production profile application', () =
       const expectedPrior = Object.hasOwn(scenario.initialAccounts, scenario.scheduledProvider)
         ? (scenario.initialAccounts as Record<string, string>)[scenario.scheduledProvider]
         : null;
+      const ownPrior = (scenario.initialAccounts as Record<string, string>)[scenario.initialProvider];
       expect(parseScheduledModelBaseline(baseline)?.priorTaskAccounts).toEqual({
+        ...(ownPrior ? { [scenario.initialProvider]: ownPrior } : {}),
         [scenario.scheduledProvider]: expectedPrior,
       });
+
+      const swapped = [baseline, currentProviderId, Object.fromEntries(boundAccounts)];
+      const lastAccount = scenario.scheduledAccounts.at(-1)!;
+      removedAccounts.add(lastAccount);
+      await expect(apply('task-acc', {
+        agentKind: scenario.scheduledAgent, agentDeviceId: null, model: 'gpt-6.2-sol',
+        providerId: scenario.scheduledProvider, accountId: lastAccount, effort: 'medium', fastMode: false,
+      })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+      const ownAccount = (scenario.initialAccounts as Record<string, string>)[scenario.initialProvider];
+      if (ownAccount) {
+        removedAccounts.add(ownAccount);
+        await expect(scope.restoreBeforeSend('task-acc')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+      }
+      expect([baseline, currentProviderId, Object.fromEntries(boundAccounts)]).toEqual(swapped);
+      removedAccounts.clear();
 
       await scope.restore('task-acc');
       expect(baseline).toBeNull();

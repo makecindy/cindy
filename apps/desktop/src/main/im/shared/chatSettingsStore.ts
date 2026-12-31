@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_TRANSPORT_MEMBER_CHANNELS,
   isImChatId,
   isImChatMemberLimit,
   isImChatSettingsKey,
   parseImChatRoute,
   type ImChatMemberLimit,
+  type ImChatMemberPermission,
   type ImChatRoute,
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
@@ -33,6 +33,7 @@ export interface StoredImChatSettings {
   route: ImChatRoute | null;
   permissionMode: ImDefaultPermissionMode | null;
   members: boolean | null;
+  memberPermission?: 'all';
   membersPaused: boolean;
   memberLimit: ImChatMemberLimit | null;
   receiveTopicVideos?: true;
@@ -53,6 +54,7 @@ export interface ImChatSettingsUpdate {
   route?: ImChatRoute | null;
   permissionMode?: ImDefaultPermissionMode | null;
   members?: boolean | null;
+  memberPermission?: ImChatMemberPermission | null;
   membersPaused?: boolean;
   memberLimit?: ImChatMemberLimit | null;
   receiveTopicVideos?: boolean;
@@ -75,7 +77,16 @@ function emptyDocument(): StoredDocument {
 }
 
 function hasContent(entry: StoredImChatSettings): boolean {
-  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused || entry.memberLimit !== null || entry.receiveTopicVideos);
+  return Boolean(
+    entry.projectDir
+    || entry.route
+    || entry.permissionMode
+    || entry.members !== null
+    || entry.memberPermission
+    || entry.membersPaused
+    || entry.memberLimit !== null
+    || entry.receiveTopicVideos,
+  );
 }
 
 function normalizeEntry(raw: unknown): StoredImChatSettings | null {
@@ -89,6 +100,7 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
     ...(r.receiveTopicVideos === true ? { receiveTopicVideos: true } : {}),
     members: typeof r.members === 'boolean' ? r.members : null,
+    ...(r.memberPermission === 'all' && r.members !== false ? { memberPermission: 'all' as const } : {}),
     membersPaused: r.membersPaused === true && r.members !== false,
     memberLimit: isImChatMemberLimit(r.memberLimit) ? r.memberLimit : null,
   };
@@ -196,8 +208,8 @@ export function imChatMembersAllowed(
 ): boolean {
   const explicit = readImChatSettings(channel, botId, chatId, rootPath)?.members;
   if (typeof explicit === 'boolean') return explicit;
-  if (IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(channel)) return true;
-  return IM_CHAT_LEGACY_MEMBER_CHANNELS.includes(channel) && !isImChatMembersSeeded(channel, botId, rootPath);
+  if (botId.startsWith('companion.')) return false;
+  return IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(channel);
 }
 
 function writeDocument(channel: ImChatSettingsChannel, doc: StoredDocument, rootPath?: string): void {
@@ -221,6 +233,13 @@ export function writeImChatSettings(
   const previous = groups[chatId] ?? null;
   if (!previous && Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) throw new Error('IM_CHAT_SETTINGS_LIMIT');
   const members = update.members === undefined ? previous?.members ?? null : update.members;
+  const nextMemberPermission = members === false
+    ? undefined
+    : update.memberPermission === undefined
+      ? previous?.memberPermission
+      : update.memberPermission === 'all'
+        ? 'all' as const
+        : undefined;
   const next: StoredImChatSettings = {
     name: (name?.trim() || previous?.name || null)?.slice(0, MAX_NAME_LENGTH) ?? null,
     projectDir: update.projectDir === undefined
@@ -229,6 +248,7 @@ export function writeImChatSettings(
     route: update.route === undefined ? previous?.route ?? null : update.route,
     permissionMode: update.permissionMode === undefined ? previous?.permissionMode ?? null : update.permissionMode,
     members,
+    ...(nextMemberPermission ? { memberPermission: nextMemberPermission } : {}),
     ...((update.receiveTopicVideos ?? previous?.receiveTopicVideos) ? { receiveTopicVideos: true } : {}),
     membersPaused: update.members !== undefined
       ? false

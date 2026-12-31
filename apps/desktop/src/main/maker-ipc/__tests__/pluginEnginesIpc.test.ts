@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GOOGLE_GEMINI_MARK_DATA_URL, GOOGLE_GEMINI_PROVIDER_NAME } from '@cindy/maker-shared/branding';
+import type { ProviderView } from '@cindy/model-providers';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
@@ -19,6 +20,7 @@ const host = vi.hoisted(() => ({
     description?: string;
     group?: string;
     efforts?: string[];
+    speeds?: string[];
     defaultEffort?: string;
   }>>(),
   modelListeners: new Set<() => void>(),
@@ -385,6 +387,34 @@ describe('plugin engines with the settings from Settings → Model providers', (
     ]);
   });
 
+  it('lists the custom provider route alongside the same engine’s subscription catalog', () => {
+    const key = 'antigravity:agy';
+    register([dsh({
+      key, ghostId: 'antigravity', harnessId: 'agy', name: 'Google Gemini',
+      hostModelRouting: { protocols: ['google-generative-ai'] },
+    })]);
+    const provider: ProviderView = {
+      id: 'custom-gemini', name: 'Custom Gemini', source: 'user', connected: true, agents: ['pi'],
+      auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'https://fixture.invalid', wireProtocol: 'google-generative-ai', authStrategy: 'api-key-header' } },
+      models: { pi: ['neon', 'hidden'].map(id => ({
+        id, name: id, piApi: 'google-generative-ai', contextWindow: 128000, efforts: [], defaultEffort: null,
+      })) },
+    };
+    const engines = pluginEngineDescriptors();
+    expect(engines.map(engine => engine.providerId)).toEqual([`acp-plugin:${key}`]);
+    expect(pluginEngineDescriptors(undefined, {
+      providers: [provider],
+      visibilityOverride: (_agent, _providerId, modelId) => modelId === 'hidden' ? false : undefined,
+    })).toEqual([
+      ...engines,
+      expect.objectContaining({
+        providerId: `acp-plugin:${key}@custom-gemini`,
+        models: [expect.objectContaining({ id: 'neon' })],
+      }),
+    ]);
+  });
+
   it('keeps the default unavailable when all listed models are turned off', async () => {
     const ipc = register([dsh({ hostModelRouting: { protocols: ['openai-responses'] }, hostModelRoutingDeclared: true })]);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: true } });
@@ -546,6 +576,31 @@ describe('plugin engines with the settings from Settings → Model providers', (
       defaultEffort: 'high',
     });
     expect(reset?.models[0]).not.toHaveProperty('declaredDefaultEffort');
+  });
+
+  it('publishes declared speeds, fills undeclared ones from the last session and checks them at start', () => {
+    host.cachedModels.set(KEY, [
+      { id: 'declared', displayName: 'Declared', speeds: ['standard', 'fast'] },
+      { id: 'learned', displayName: 'Learned', speeds: ['standard', 'fast'] },
+      { id: 'withdrawn', displayName: 'Withdrawn', speeds: ['standard', 'fast'] },
+    ]);
+    const harness = dsh({
+      models: [
+        { id: 'declared', name: 'Declared', speeds: ['standard', 'ultrafast'] },
+        { id: 'learned', name: 'Learned' },
+        { id: 'plain', name: 'Plain' },
+        { id: 'withdrawn', name: 'Withdrawn', speeds: ['standard'] },
+      ],
+    });
+    const ipc = register([harness]);
+    const expected = [
+      { id: 'declared', displayName: 'Declared', speeds: ['standard', 'ultrafast'] },
+      { id: 'learned', displayName: 'Learned', speeds: ['standard', 'fast'] },
+      { id: 'plain', displayName: 'Plain' },
+      { id: 'withdrawn', displayName: 'Withdrawn' },
+    ];
+    expect(ipc.list()[0]?.models).toEqual(expected);
+    expect(ipc.listFromAnotherDevice()[0]?.models).toEqual(expected);
   });
 
   it('merges live-discovered cached efforts and defaultEffort onto published models that omit efforts without overriding published declarations', async () => {
@@ -811,6 +866,7 @@ describe('plugin engines with accounts', () => {
     await usage({}, KEY);
     expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
       reportWorkerFailure: false,
+      onWorkerFailure: expect.any(Function),
     });
     readUsageSpy.mockRestore();
   });

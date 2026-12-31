@@ -13,6 +13,7 @@ import { readPersonalChannelChoice } from './personalChannelStore.js';
 import { imChatSource, locallyUsedImChats, type ImChatEntry } from './chatSources.js';
 import {
   imChatMembersAllowed,
+  imChatSettingsFile,
   isImChatMembersSeeded,
   readImChatSettings,
   seedImChatMembers,
@@ -23,6 +24,7 @@ const log = createLogger('im/guest-gate');
 
 const streaks = new Map<string, number>();
 const seeding = new Map<string, Promise<void>>();
+const unsavedSeeds = new Map<string, ImChatEntry[]>();
 
 function streakKey(channel: ImChatSettingsChannel, botId: string, chatId: string): string {
   return `${channel}\n${botId}\n${chatId}`;
@@ -32,20 +34,28 @@ export function resetImChatMemberStreak(channel: ImChatSettingsChannel, botId: s
   streaks.delete(streakKey(channel, botId, chatId));
 }
 
+async function findLegacyChats(channel: ImChatSettingsChannel, botId: string): Promise<ImChatEntry[]> {
+  const chats = new Map<string, ImChatEntry>();
+  const add = (list: ImChatEntry[]) => { for (const chat of list) if (!chats.has(chat.chatId)) chats.set(chat.chatId, chat); };
+  add(await locallyUsedImChats(channel, botId));
+  const known = imChatSource(channel)?.known;
+  if (known) add(await known(botId));
+  return [...chats.values()];
+}
+
 export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId: string): Promise<void> {
-  if (!IM_CHAT_LEGACY_MEMBER_CHANNELS.includes(channel) || !botId) return Promise.resolve();
+  if (!IM_CHAT_LEGACY_MEMBER_CHANNELS.includes(channel) || !botId || botId.startsWith('companion.')) return Promise.resolve();
   const key = `${channel}\n${botId}`;
   const inflight = seeding.get(key);
   if (inflight) return inflight;
   if (isImChatMembersSeeded(channel, botId)) return Promise.resolve();
   const run = (async () => {
-    const chats = new Map<string, ImChatEntry>();
-    const add = (list: ImChatEntry[]) => { for (const chat of list) if (!chats.has(chat.chatId)) chats.set(chat.chatId, chat); };
-    add(await locallyUsedImChats(channel, botId));
-    const known = imChatSource(channel)?.known;
-    if (known) add(await known(botId));
-    seedImChatMembers(channel, botId, [...chats.values()].map(({ chatId, name }) => ({ chatId, name })));
-    log.info(`${channel} legacy member access recorded for ${chats.size} group(s)`);
+    const seedKey = `${imChatSettingsFile(channel)}\n${botId}`;
+    const chats = unsavedSeeds.get(seedKey) ?? await findLegacyChats(channel, botId);
+    unsavedSeeds.set(seedKey, chats);
+    seedImChatMembers(channel, botId, chats.map(({ chatId, name }) => ({ chatId, name })));
+    unsavedSeeds.delete(seedKey);
+    log.info(`${channel} legacy member access recorded for ${chats.length} group(s)`);
   })().catch((err: unknown) => {
     log.warn(`${channel} legacy member access not recorded: ${err instanceof Error ? err.message : String(err)}`);
   }).finally(() => {
@@ -55,31 +65,71 @@ export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId:
   return run;
 }
 
-export function imCompanionChatSettingsBotId(channel: ImChatSettingsChannel, botId: string, rootPath?: string): string {
-  if (!botId) return botId;
-  const companionId = readPersonalChannelChoice(channel, rootPath).companionBotId;
-  if (!companionId) return botId;
+export function imCompanionSettingsKey(botId: string, companionId: string | null | undefined): string {
+  if (!botId || !companionId) return botId;
   return 'companion.' + createHash('sha256').update(JSON.stringify([botId, companionId])).digest('hex');
 }
 
-export function imChatMemberSettingsBotId(channel: ImChatSettingsChannel, botId: string, rootPath?: string): string {
-  return channel === 'telegram' || channel === 'dingtalk' ? botId : imCompanionChatSettingsBotId(channel, botId, rootPath);
+export function imCompanionChatSettingsBotId(
+  channel: ImChatSettingsChannel,
+  botId: string,
+  rootPath?: string,
+  explicitCompanionId?: string | null,
+): string {
+  if (!botId) return botId;
+  if (explicitCompanionId !== undefined) return imCompanionSettingsKey(botId, explicitCompanionId);
+  if (channel === 'imessage') return botId;
+  const companionId = readPersonalChannelChoice(channel, rootPath).companionBotId;
+  return imCompanionSettingsKey(botId, companionId);
+}
+
+export function imChatMemberSettingsBotId(
+  channel: ImChatSettingsChannel,
+  botId: string,
+  rootPath?: string,
+  explicitCompanionId?: string | null,
+): string {
+  return imCompanionChatSettingsBotId(channel, botId, rootPath, explicitCompanionId);
 }
 
 export interface PersonalGuestGate {
   admit(event: IMMessageEvent, notify: (text: string) => Promise<void>): Promise<boolean>;
-  ownerSpoke(event: IMMessageEvent): void;
+  ownerSpoke(event: IMMessageEvent): Promise<void>;
 }
 
-export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNotice: () => string): PersonalGuestGate {
+export interface PersonalGuestGateOptions {
+  companionBotId?: string | ((chatId?: string) => string | null);
+  fallbackAllowed?: (botContextId: string, chatId: string) => boolean;
+}
+
+export function createPersonalGuestGate(
+  channel: ImChatSettingsChannel,
+  pausedNotice: () => string,
+  options?: PersonalGuestGateOptions,
+): PersonalGuestGate {
+  const settingsBotIdFor = (contextId: string, chatId: string): string => {
+    if (options?.companionBotId !== undefined) {
+      const resolved = typeof options.companionBotId === 'function'
+        ? options.companionBotId(chatId)
+        : options.companionBotId;
+      return imCompanionSettingsKey(contextId, resolved);
+    }
+    return imChatMemberSettingsBotId(channel, contextId);
+  };
   return {
     async admit(event, notify) {
-      const botId = imChatMemberSettingsBotId(channel, event.contextId);
       const chatId = imChatIdOfLane(channel, event.senderId);
-      if (!chatId || !botId) return false;
-      void ensureImChatMembersSeeded(channel, botId);
-      if (!imChatMembersAllowed(channel, botId, chatId)) return false;
+      if (!chatId) return channel === 'imessage';
+      const botId = settingsBotIdFor(event.contextId, chatId);
+      if (!botId) return false;
+      await ensureImChatMembersSeeded(channel, botId);
       const settings = readImChatSettings(channel, botId, chatId);
+      const allowed = typeof settings?.members === 'boolean'
+        ? settings.members
+        : options?.fallbackAllowed
+          ? options.fallbackAllowed(event.contextId, chatId)
+          : imChatMembersAllowed(channel, botId, chatId);
+      if (!allowed) return false;
       if (settings?.membersPaused) return false;
       const limit = settings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
       if (limit === IM_CHAT_MEMBER_UNLIMITED) return true;
@@ -101,11 +151,12 @@ export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNo
       }
       return true;
     },
-    ownerSpoke(event) {
-      const botId = imChatMemberSettingsBotId(channel, event.contextId);
+    async ownerSpoke(event) {
       const chatId = imChatIdOfLane(channel, event.senderId);
-      if (!chatId || !botId) return;
-      void ensureImChatMembersSeeded(channel, botId);
+      if (!chatId) return;
+      const botId = settingsBotIdFor(event.contextId, chatId);
+      if (!botId) return;
+      await ensureImChatMembersSeeded(channel, botId);
       streaks.delete(streakKey(channel, botId, chatId));
       if (!readImChatSettings(channel, botId, chatId)?.membersPaused) return;
       try {
@@ -121,5 +172,6 @@ export const __testing = {
   reset(): void {
     streaks.clear();
     seeding.clear();
+    unsavedSeeds.clear();
   },
 };

@@ -1,5 +1,14 @@
+export interface ChatHistoryReaction {
+  emoji: string;
+  count: number;
+  me: boolean;
+}
+export interface ChatHistorySnapshotReaction extends ChatHistoryReaction {
+  message_id: string;
+}
 export interface ChatHistoryMessage {
   id: string; seq: string; revision?: number; deleted?: boolean; threadRootId?: string | null; origin?: string; replyCount?: number;
+  reactions?: ChatHistoryReaction[];
 }
 export interface ChatHistoryRead {
   thread_key: string; read_seq: string; following?: boolean; muted?: boolean; marked_unread?: boolean;
@@ -8,6 +17,7 @@ export interface ChatHistoryRead {
 export interface ChatHistorySnapshot {
   room: { id: string; kind?: string }; cursor: string; messages: ChatHistoryMessage[]; reads?: ChatHistoryRead[];
   members?: Array<{ id: string; state: string }>;
+  reactions?: ChatHistorySnapshotReaction[];
   historicalMutationCursor?: string;
   historicalTailCursor?: string;
   deletedRootIds?: string[];
@@ -21,6 +31,7 @@ export interface ChatHistoryState {
   mainPageVersion?: number;
   stalePages?: string[];
   staleAggregates?: string[];
+  staleReactions?: string[];
   lookups?: string[];
   staleLookups?: string[];
   historicalMutationCursor?: string;
@@ -42,14 +53,36 @@ export interface ChatHistoryChange {
 }
 export interface ChatHistoryBatch { cursor: string; changes: ChatHistoryChange[]; hasMore?: boolean }
 type Api = <T>(route: string) => Promise<T>;
+type ReadAdvanceResult = 'advanced' | 'inserted' | 'unchanged' | false;
 const isCursor = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
 
 const MAIN_PAGE_VERSION = 1;
 export const DEFAULT_CHAT_HISTORY_MAX_PAGES = 20;
+const MAX_SINGLE_REACTION_REFRESHES = 2;
 
 const ROOM_LOST = ['FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER', 'CONVERSATION_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'];
 const errorCode = (error: unknown) => error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
   ? error.code : error instanceof Error ? error.message : '';
+
+function hydrateSnapshotReactions<S extends ChatHistorySnapshot>(snapshot: S): S {
+  if (!Array.isArray(snapshot.reactions) || !Array.isArray(snapshot.messages)) return snapshot;
+  const byMessage = new Map<string, ChatHistoryReaction[]>();
+  for (const row of snapshot.reactions) {
+    if (!row || typeof row.message_id !== 'string' || typeof row.emoji !== 'string'
+      || typeof row.count !== 'number' || !Number.isFinite(row.count) || row.count <= 0) continue;
+    const entry: ChatHistoryReaction = { emoji: row.emoji, count: row.count, me: Boolean(row.me) };
+    const existing = byMessage.get(row.message_id);
+    if (existing) existing.push(entry);
+    else byMessage.set(row.message_id, [entry]);
+  }
+  return {
+    ...snapshot,
+    messages: snapshot.messages.map(message => ({
+      ...message,
+      reactions: byMessage.get(message.id) ?? [],
+    })),
+  };
+}
 
 export function createChatHistory(input: {
   api: Api; store: ChatHistoryStore; current: () => boolean; newGeneration: () => string;
@@ -192,6 +225,7 @@ export function createChatHistory(input: {
     pendingDeltas.delete(room);
     if (state) {
       if (state.stalePages?.length || state.staleLookups?.length) delete state.staleAggregates;
+      if (state.staleReactions?.length && !state.staleAggregates) state.metadataDirty = true;
       let needsSave = false;
       if (state.mainPageVersion !== MAIN_PAGE_VERSION) {
         state.mainPageVersion = MAIN_PAGE_VERSION;
@@ -213,6 +247,25 @@ export function createChatHistory(input: {
         const ordered = [...ids].sort((a, b) => seq(a)! < seq(b)! ? -1 : seq(a)! > seq(b)! ? 1 : 0);
         if (ordered.some((id, index) => id !== ids[index])) { state.pages[key] = ordered; needsSave = true; }
       }
+      if (Array.isArray(state.snapshot.reactions) && Array.isArray(state.snapshot.messages)) {
+        const hydrated = hydrateSnapshotReactions(state.snapshot);
+        let backfilled = false;
+        for (const message of hydrated.messages) {
+          const existing = state.messages[message.id];
+          if (existing && existing.reactions === undefined && message.reactions !== undefined) {
+            state.messages[message.id] = { ...existing, reactions: message.reactions };
+            markUpserted(room, message.id);
+            backfilled = true;
+          }
+        }
+        if (backfilled) {
+          state.snapshot = {
+            ...state.snapshot,
+            messages: state.snapshot.messages.map(m => state.messages[m.id] ?? m),
+          };
+          needsSave = true;
+        }
+      }
       if (Object.keys(state.pages).length > maxPages) needsSave = true;
       if (needsSave) await save(room, state);
     }
@@ -227,10 +280,17 @@ export function createChatHistory(input: {
       for (const page of oldest.slice(0, excess)) delete state.pages[page.key];
     }
     assertCurrent();
+    if (state.snapshot.messages.some(m => state.messages[m.id] && state.messages[m.id] !== m)) {
+      state.snapshot = { ...state.snapshot, messages: state.snapshot.messages.map(m => state.messages[m.id] ?? m) };
+    }
     state.stalePages = state.stalePages?.filter(key => state.pages[key]);
     const retained = new Set([...state.snapshot.messages.map(m => m.id), ...Object.values(state.pages).flat(), ...(state.lookups ?? [])]);
     state.staleLookups = state.staleLookups?.filter(id => state.lookups?.includes(id));
     state.staleAggregates = state.staleAggregates?.filter(id => retained.has(id));
+    if (state.staleReactions?.length) {
+      const shown = new Set(state.snapshot.messages.map(m => m.id));
+      state.staleReactions = state.staleReactions.filter(id => shown.has(id));
+    }
     for (const id of Object.keys(state.messages)) {
       if (!retained.has(id)) {
         delete state.messages[id];
@@ -253,8 +313,9 @@ export function createChatHistory(input: {
     dirty.delete(room);
     const invalidation = metadataDirty.get(room);
     const epoch = connection;
-    const snapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
-    if (!isCursor(snapshot.cursor) || snapshot.room.id !== room || !Array.isArray(snapshot.messages)) throw new Error('CHAT_RESPONSE_INVALID');
+    const rawSnapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
+    if (!isCursor(rawSnapshot.cursor) || rawSnapshot.room.id !== room || !Array.isArray(rawSnapshot.messages)) throw new Error('CHAT_RESPONSE_INVALID');
+    const snapshot = hydrateSnapshotReactions(rawSnapshot);
     const state: ChatHistoryState = { generation: input.newGeneration(), snapshot, cursor: snapshot.cursor, messages: {}, pages: {}, mainPageVersion: MAIN_PAGE_VERSION, staleAggregates: [], metadataDirty: false };
     for (const message of snapshot.messages) state.messages[message.id] = message;
     markFullReplace(room);
@@ -292,9 +353,9 @@ export function createChatHistory(input: {
         assertCurrent();
         return false;
       }
-      if (fresh.room.id !== state.snapshot.room.id || !isCursor(fresh.cursor) || BigInt(fresh.cursor) < BigInt(batch.cursor)
+      if (fresh.room.id !== state.snapshot.room.id || !isCursor(fresh.cursor) || !Array.isArray(fresh.messages) || BigInt(fresh.cursor) < BigInt(batch.cursor)
         || JSON.stringify(fresh.members?.find(member => member.id === input.readerId)) !== JSON.stringify(reader)) return false;
-      if (fresh.cursor === batch.cursor) joinedSnapshot = fresh;
+      if (fresh.cursor === batch.cursor) joinedSnapshot = hydrateSnapshotReactions(fresh);
     }
     if (!state.stalePages?.length && !state.staleLookups?.length) state.staleAggregates ??= [];
     for (const change of batch.changes) {
@@ -304,7 +365,7 @@ export function createChatHistory(input: {
         const isCreated = change.type === 'message.created' || change.type === 'message.system.created';
         if (change.type === 'reaction.changed') {
           markAggregate(state, message.id);
-          if (state.snapshot.messages.some(m => m.id === message.id)) state.metadataDirty = true;
+          if (state.snapshot.messages.some(m => m.id === message.id)) markReaction(state, message.id);
           for (const [key, ids] of Object.entries(state.pages)) if (ids.includes(message.id)) stale(state, key);
           staleLookup(state, message.id);
         }
@@ -377,6 +438,7 @@ export function createChatHistory(input: {
       for (const message of joinedSnapshot.messages) merge(room, state, message);
       state.snapshot = joinedSnapshot;
       state.metadataDirty = false;
+      state.staleReactions = undefined;
       dropMissingSystemPages(state);
     }
     state.snapshot.messages = state.snapshot.messages.map(m => state.messages[m.id] ?? m);
@@ -395,9 +457,14 @@ export function createChatHistory(input: {
   function markAggregate(state: ChatHistoryState, id: string) {
     if (state.staleAggregates && !state.staleAggregates.includes(id)) state.staleAggregates.push(id);
   }
+  function markReaction(state: ChatHistoryState, id: string) {
+    if (!state.staleAggregates) { state.metadataDirty = true; return; }
+    if (!state.staleReactions?.includes(id)) state.staleReactions = [...(state.staleReactions ?? []), id];
+  }
   function clearAggregates(state: ChatHistoryState, ids: string[]) {
     if (!state.staleAggregates) return;
     const refreshed = new Set(ids);
+    state.staleReactions = state.staleReactions?.filter(id => !refreshed.has(id));
     state.staleAggregates = state.staleAggregates.filter(id => !refreshed.has(id));
     const outstanding = new Set(state.staleAggregates);
     state.stalePages = state.stalePages?.filter(key => state.pages[key]?.some(id => outstanding.has(id)));
@@ -418,6 +485,7 @@ export function createChatHistory(input: {
       if (!targets.has(id) || !state.staleAggregates?.includes(id)) continue;
       const known = state.messages[id];
       if (!known) continue;
+      if (!isCursor(known.seq)) return bootstrap(room);
       const query = new URLSearchParams({ limit: '1', before: String(BigInt(known.seq) + 1n) });
       if (known.threadRootId) query.set('threadRootId', known.threadRootId);
       const rows = await input.api<ChatHistoryMessage[]>(`/conversations/${room}/messages?${query}`);
@@ -443,7 +511,7 @@ export function createChatHistory(input: {
     await save(room, state, key);
     return ids;
   }
-  async function ensure(room: string, force = false): Promise<ChatHistoryState> {
+  async function ensure(room: string, force = false, knownHead?: string): Promise<ChatHistoryState> {
     let state = states.get(room) ?? await restore(room);
     assertCurrent();
     if (!state) return bootstrap(room);
@@ -451,10 +519,27 @@ export function createChatHistory(input: {
     if (connection > 0 && metadataConnection.get(room) !== connection) state.metadataDirty = true;
     const invalidation = metadataDirty.get(room);
     if (invalidation !== undefined) state.metadataDirty = true;
-    if (!force && !state.metadataDirty && !dirty.has(room) && Date.now() - (checked.get(room) ?? 0) < 30_000) return state;
+    if (!force && !state.metadataDirty && !dirty.has(room)
+      && (knownHead === state.cursor || Date.now() - (checked.get(room) ?? 0) < 30_000)) return state;
     const epoch = connection;
     dirty.delete(room);
     try {
+      if (state.metadataDirty && knownHead !== undefined && isCursor(knownHead) && BigInt(knownHead) <= BigInt(state.cursor)) {
+        const rawSnapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
+        if (!isCursor(rawSnapshot.cursor) || rawSnapshot.room.id !== room || !Array.isArray(rawSnapshot.messages)) throw new Error('CHAT_RESPONSE_INVALID');
+        if (BigInt(rawSnapshot.cursor) < BigInt(state.cursor)) return bootstrap(room);
+        if (BigInt(rawSnapshot.cursor) === BigInt(state.cursor)) {
+          const snapshot = hydrateSnapshotReactions(rawSnapshot);
+          for (const message of snapshot.messages) merge(room, state, message);
+          state.snapshot = { ...snapshot, cursor: state.cursor, messages: snapshot.messages.map(m => state!.messages[m.id]!) };
+          state.metadataDirty = false;
+          state.staleReactions = undefined;
+          await save(room, state);
+          committed(room, () => { if (metadataDirty.get(room) === invalidation) metadataDirty.delete(room); });
+          if (epoch === connection) { checked.set(room, Date.now()); metadataConnection.set(room, epoch); }
+          return state;
+        }
+      }
       const catchUpLimit = Math.max(1, input.maxCatchUpPages ?? 20);
       for (let page = 0; page < catchUpLimit; page++) {
         const batch = await input.api<ChatHistoryBatch>(`/changes?scope=conversation:${room}&after=${state.cursor}&limit=100`);
@@ -464,10 +549,13 @@ export function createChatHistory(input: {
         if (moved || !input.coalesceWrites) await save(room, state);
         if (!batch.hasMore) {
           if (state.metadataDirty) {
-            const snapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
+            const rawSnapshot = await input.api<ChatHistorySnapshot>(`/conversations/${room}/snapshot`);
+            if (!Array.isArray(rawSnapshot.messages)) throw new Error('CHAT_RESPONSE_INVALID');
+            const snapshot = hydrateSnapshotReactions(rawSnapshot);
             for (const message of snapshot.messages) merge(room, state, message);
             state.snapshot = { ...snapshot, cursor: state.cursor, messages: snapshot.messages.map(m => state!.messages[m.id]!) };
             state.metadataDirty = false;
+            state.staleReactions = undefined;
             await save(room, state);
             committed(room, () => { if (metadataDirty.get(room) === invalidation) metadataDirty.delete(room); });
           }
@@ -554,6 +642,43 @@ export function createChatHistory(input: {
       candidates.splice(candidates.indexOf(covering), 1);
     }
     return undefined;
+  }
+  function readState(room: string, value: unknown, sequenceOnly?: boolean, advanceOnly?: false): Promise<boolean>;
+  function readState(room: string, value: unknown, sequenceOnly: boolean, advanceOnly: true): Promise<ReadAdvanceResult>;
+  function readState(room: string, value: unknown, sequenceOnly = false, advanceOnly = false): Promise<true | ReadAdvanceResult> {
+    return serial(room, async () => {
+      const values = Array.isArray(value) ? value : [value];
+      if (!values.length || values.some(item => !item || typeof item !== 'object')) return false;
+      const reads = values as Record<string, unknown>[];
+      if (reads.some(read =>
+        !isCursor(read.readSeq) || !Object.hasOwn(read, 'threadRootId')
+        || (read.threadRootId !== null && (typeof read.threadRootId !== 'string' || !read.threadRootId))
+        || typeof read.following !== 'boolean' || typeof read.muted !== 'boolean'
+        || (read.markedUnread !== undefined && typeof read.markedUnread !== 'boolean'))) return false;
+      const state = states.get(room) ?? (advanceOnly ? await restore(room) : undefined);
+      if (!state?.snapshot.reads) return false;
+      if (advanceOnly && !states.has(room)) states.set(room, state);
+      let changed = false;
+      let inserted = false;
+      for (const read of reads as Array<{ threadRootId?: string | null; readSeq: string; following: boolean; muted: boolean; markedUnread?: boolean; notificationScope?: ChatHistoryRead['notification_scope'] }>) {
+        const key = typeof read.threadRootId === 'string' ? read.threadRootId : 'main';
+        const previous: ChatHistoryRead | undefined = state.snapshot.reads.find(item => item.thread_key === key);
+        if (advanceOnly && previous && BigInt(previous.read_seq) >= BigInt(read.readSeq)) continue;
+        const next: ChatHistoryRead = { thread_key: key,
+          read_seq: previous && BigInt(previous.read_seq) > BigInt(read.readSeq) ? previous.read_seq : read.readSeq,
+          ...(sequenceOnly && previous ? { following: previous.following, muted: previous.muted, notification_scope: previous.notification_scope, marked_unread: previous.marked_unread }
+            : { following: read.following, muted: read.muted, notification_scope: read.notificationScope, ...(typeof read.markedUnread === 'boolean' ? { marked_unread: read.markedUnread } : {}) }) };
+        if (previous && (Object.keys(next) as Array<keyof ChatHistoryRead>).every(field => previous[field] === next[field])
+          && Object.keys(previous).length === Object.keys(next).length) continue;
+        changed = true;
+        if (!previous) inserted = true;
+        state.snapshot.reads = previous ? state.snapshot.reads.map(item => item.thread_key === key ? next : item) : [...state.snapshot.reads, next];
+      }
+      if (changed) await save(room, state);
+      if (!advanceOnly) return true;
+      if (!changed) return 'unchanged';
+      return inserted ? 'inserted' : 'advanced';
+    });
   }
   return {
     async waitForIdle(room: string, timeoutMs: number): Promise<boolean> {
@@ -645,10 +770,17 @@ export function createChatHistory(input: {
       return new Map(wanted.map(id => [id, found.has(id)
         ? { message: found.get(id)! } : { error: failed.get(id) ?? new Error('CHAT_RESPONSE_INVALID') }]));
     }),
-    snapshot: <S extends ChatHistorySnapshot>(room: string): Promise<S & { cacheGeneration: string }> => serial(room, async () => {
-      const state = await ensure(room);
+    snapshot: <S extends ChatHistorySnapshot>(room: string, knownHead?: string): Promise<S & { cacheGeneration: string }> => serial(room, async () => {
+      let state = await ensure(room, false, knownHead);
+      const reactions = state.staleReactions ?? [];
+      if (reactions.length > MAX_SINGLE_REACTION_REFRESHES) {
+        state.metadataDirty = true;
+        state = await ensure(room, false, knownHead ?? state.cursor);
+      } else if (reactions.length) state = await refreshAggregates(room, state, reactions);
       return snapshotView<S>(state);
     }),
+    metadataSnapshot: <S extends ChatHistorySnapshot>(room: string, knownHead?: string): Promise<S & { cacheGeneration: string }> => serial(room, async () =>
+      snapshotView<S>(await ensure(room, false, knownHead))),
     thread: <S extends ChatHistorySnapshot, M extends ChatHistoryMessage>(
       room: string,
       rootId: string,
@@ -663,19 +795,22 @@ export function createChatHistory(input: {
       if (state.stalePages?.includes(key)) {
         for (const id of state.pages[key] ?? []) aggregateTargets.add(id);
       }
-      const needRoot = needsMessageFetch(state, rootId);
       const staleAggregateIds = (state.staleAggregates ?? []).filter(id => aggregateTargets.has(id));
-      const nonRootStaleAggregates = needRoot ? staleAggregateIds.filter(id => id !== rootId) : staleAggregateIds;
       const rootInSnapshot = state.snapshot.messages.some(message => message.id === rootId);
-      const rootOnlyStaleAggregate = !needRoot
+      const cachedPageIds = (state.stalePages?.includes(key) ? undefined : state.pages[key]) ?? coveredPage(state, query);
+      const rootOnlyStaleAggregate = cachedPageIds === undefined
         && !rootInSnapshot
-        && nonRootStaleAggregates.length === 1
-        && nonRootStaleAggregates[0] === rootId
-        && Boolean(state.messages[rootId]);
-      if (nonRootStaleAggregates.length && !rootOnlyStaleAggregate) {
-        state = await refreshAggregates(room, state, nonRootStaleAggregates);
+        && staleAggregateIds.length === 1
+        && staleAggregateIds[0] === rootId
+        && Boolean(state.messages[rootId])
+        && isCursor(state.messages[rootId]!.seq);
+      if (staleAggregateIds.length && !rootOnlyStaleAggregate) {
+        state = await refreshAggregates(room, state, staleAggregateIds);
       }
-      let pageIds = (state.stalePages?.includes(key) ? undefined : state.pages[key]) ?? coveredPage(state, query);
+      const needRoot = !rootOnlyStaleAggregate && needsMessageFetch(state, rootId);
+      let pageIds = rootOnlyStaleAggregate
+        ? undefined
+        : ((state.stalePages?.includes(key) ? undefined : state.pages[key]) ?? coveredPage(state, query));
       const needPage = pageIds === undefined;
       let dirtyState = false;
       if (needRoot || needPage || rootOnlyStaleAggregate) {
@@ -713,7 +848,6 @@ export function createChatHistory(input: {
         if (needRoot) {
           if (fetchedRoot?.id !== rootId || !isCursor(fetchedRoot.seq)) throw new Error('CHAT_RESPONSE_INVALID');
           merge(room, state, fetchedRoot);
-          clearAggregates(state, [rootId]);
           state.lookups = [...(state.lookups ?? []).filter(value => value !== rootId), rootId].slice(-100);
           state.staleLookups = state.staleLookups?.filter(value => value !== rootId);
           dirtyState = true;
@@ -766,33 +900,7 @@ export function createChatHistory(input: {
         ?? coveredPage(state, query) ?? await fetchPage<M>(room, state, key);
       return ids.map(id => state.messages[id] as M);
     }),
-    readState: (room: string, value: unknown, sequenceOnly = false): Promise<boolean> => serial(room, async () => {
-      const values = Array.isArray(value) ? value : [value];
-      if (!values.length || values.some(item => !item || typeof item !== 'object')) return false;
-      const reads = values as Record<string, unknown>[];
-      if (reads.some(read =>
-        !isCursor(read.readSeq) || !Object.hasOwn(read, 'threadRootId')
-        || (read.threadRootId !== null && (typeof read.threadRootId !== 'string' || !read.threadRootId))
-        || typeof read.following !== 'boolean' || typeof read.muted !== 'boolean'
-        || (read.markedUnread !== undefined && typeof read.markedUnread !== 'boolean'))) return false;
-      const state = states.get(room);
-      if (!state?.snapshot.reads) return false;
-      let changed = false;
-      for (const read of reads as Array<{ threadRootId?: string | null; readSeq: string; following: boolean; muted: boolean; markedUnread?: boolean; notificationScope?: ChatHistoryRead['notification_scope'] }>) {
-        const key = typeof read.threadRootId === 'string' ? read.threadRootId : 'main';
-        const previous: ChatHistoryRead | undefined = state.snapshot.reads.find(item => item.thread_key === key);
-        const next: ChatHistoryRead = { thread_key: key,
-          read_seq: previous && BigInt(previous.read_seq) > BigInt(read.readSeq) ? previous.read_seq : read.readSeq,
-          ...(sequenceOnly && previous ? { following: previous.following, muted: previous.muted, notification_scope: previous.notification_scope, marked_unread: previous.marked_unread }
-            : { following: read.following, muted: read.muted, notification_scope: read.notificationScope, ...(typeof read.markedUnread === 'boolean' ? { marked_unread: read.markedUnread } : {}) }) };
-        if (previous && (Object.keys(next) as Array<keyof ChatHistoryRead>).every(field => previous[field] === next[field])
-          && Object.keys(previous).length === Object.keys(next).length) continue;
-        changed = true;
-        state.snapshot.reads = previous ? state.snapshot.reads.map(item => item.thread_key === key ? next : item) : [...state.snapshot.reads, next];
-      }
-      if (changed) await save(room, state);
-      return true;
-    }),
+    readState,
     reconnect() { connection++; checked.clear(); },
     invalidate(room: string, metadata = false) {
       dirty.add(room); checked.delete(room);

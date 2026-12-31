@@ -1507,6 +1507,26 @@
           }
         },
         {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek-V4.1-Flash-1214",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["high", "max"],
+              "defaultEffort": "high"
+            },
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "defaultEnabled": false
+        },
+        {
           "id": "deepseek-v4-pro",
           "name": "DeepSeek-V4-Pro",
           "contextWindow": 1000000,
@@ -1639,6 +1659,26 @@
               "supportsImageInput": false
             }
           }
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek-V4.1-Flash-1214",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["high", "max"],
+              "defaultEffort": "high"
+            },
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "defaultEnabled": false
         },
         {
           "id": "deepseek-v4-pro",
@@ -3481,6 +3521,116 @@
         "pi": {
           "baseUrl": "https://api.ainestracloud.com/v1",
           "modelsUrl": "https://api.ainestracloud.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "trustedrouter",
+      "name": "TrustedRouter",
+      "docsUrl": "https://trustedrouter.com/docs/agent-setup",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.trustedrouter.com/v1",
+          "modelsUrl": "https://api.trustedrouter.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "codex": {
+          "baseUrl": "https://api.trustedrouter.com/v1",
+          "modelsUrl": "https://api.trustedrouter.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.trustedrouter.com/v1",
+          "modelsUrl": "https://api.trustedrouter.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "voight",
+      "name": "Voight",
+      "docsUrl": "https://docs.voight.xyz/gateway/quickstart",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://gateway.voight.xyz",
+          "modelsUrl": "https://gateway.voight.xyz/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://gateway.voight.xyz/v1",
+          "modelsUrl": "https://gateway.voight.xyz/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://gateway.voight.xyz/v1",
+          "modelsUrl": "https://gateway.voight.xyz/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "martllm",
+      "name": "MartLLM",
+      "docsUrl": "https://martllm.com/docs/quickstart",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.martllm.com",
+          "modelsUrl": "https://api.martllm.com/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.martllm.com/v1",
+          "modelsUrl": "https://api.martllm.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.martllm.com/v1",
+          "modelsUrl": "https://api.martllm.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "modelscope",
+      "name": "ModelScope",
+      "docsUrl": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+      "models": [],
+      "runtimes": {
+        "codex": {
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "modelsUrl": "https://api-inference.modelscope.cn/v1/models",
+          "wireProtocol": "openai-chat"
+        },
+        "pi": {
+          "baseUrl": "https://api-inference.modelscope.cn/v1",
+          "modelsUrl": "https://api-inference.modelscope.cn/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "quicksilverpro",
+      "name": "QuickSilver Pro",
+      "docsUrl": "https://quicksilverpro.io/docs/quickstart/",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.quicksilverpro.io",
+          "modelsUrl": "https://api.quicksilverpro.io/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.quicksilverpro.io/v1",
+          "modelsUrl": "https://api.quicksilverpro.io/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.quicksilverpro.io/v1",
+          "modelsUrl": "https://api.quicksilverpro.io/v1/models",
           "wireProtocol": "openai-chat"
         }
       }
