@@ -14955,6 +14955,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertModelCurrent?: () => void,
     applyOptions?: { restoring?: boolean },
   ) => applyScheduledModelSelection(await resolveScheduledExecutionSelection(sessionId, selection), {
+    restoring: applyOptions?.restoring,
     getTarget: async () => {
       const row = await agentSwitchDeps.getSessionRow(sessionId);
       const permanentBaseline = parseScheduledModelBaseline(row?.scheduledModelBaseline);
