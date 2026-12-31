@@ -10126,6 +10126,10 @@
           "label": "다음 오른쪽 사이드바 탭",
           "description": "오른쪽 사이드바의 다음 탭으로 전환합니다"
         },
+        "reopen-closed-tab": {
+          "label": "닫은 탭 다시 열기",
+          "description": "오른쪽 사이드바에서 마지막으로 닫은 탭을 다시 엽니다"
+        },
         "find-in-page": {
           "label": "페이지 내 찾기",
           "description": "현재 페이지나 열려 있는 문서에서 텍스트를 검색합니다"

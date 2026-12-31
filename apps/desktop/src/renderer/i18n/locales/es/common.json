@@ -10291,6 +10291,10 @@
           "label": "Pestaña siguiente de la barra lateral derecha",
           "description": "Cambiar a la pestaña siguiente de la barra lateral derecha"
         },
+        "reopen-closed-tab": {
+          "label": "Volver a abrir pestaña cerrada",
+          "description": "Volver a abrir la última pestaña cerrada de la barra lateral derecha"
+        },
         "find-in-page": {
           "label": "Buscar en la página",
           "description": "Buscar texto en la página actual o en el documento abierto"

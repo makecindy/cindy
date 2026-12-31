@@ -4335,6 +4335,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | 'close-tab'
         | 'right-tab-prev'
         | 'right-tab-next'
+        | 'reopen-closed-tab'
         | 'app-shortcut';
       shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
@@ -4348,7 +4349,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         command === 'reload' ||
         command === 'close-tab' ||
         command === 'right-tab-prev' ||
-        command === 'right-tab-next'
+        command === 'right-tab-next' ||
+        command === 'reopen-closed-tab'
       ) {
         callback({ command });
       } else if (command === 'app-shortcut' && typeof record?.shortcutId === 'string') {

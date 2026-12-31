@@ -10291,6 +10291,10 @@
           "label": "Próxima aba da barra lateral direita",
           "description": "Alternar para a próxima aba na barra lateral direita"
         },
+        "reopen-closed-tab": {
+          "label": "Reabrir aba fechada",
+          "description": "Reabrir a última aba fechada na barra lateral direita"
+        },
         "find-in-page": {
           "label": "Localizar na página",
           "description": "Buscar texto na página atual ou no documento aberto"

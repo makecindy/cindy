@@ -377,3 +377,8 @@ Select projects and choose **Review selection**. Check the folder paths and choo
 Open Settings → General → Collaboration → Buddy main chat rotation. Enter a current context token limit and save. Leave it blank to disable this condition. When the underlying session has no current reading, message count, size and age still apply. Rotation preserves the chat, history, schedules and bindings.
 
 Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.
+
+## Reopen a closed right sidebar tab
+
+On desktop, press **Cmd+Shift+T** on macOS or **Ctrl+Shift+T** on Windows and Linux to reopen the most recently closed browser, file, media preview, or review tab in the current task. Press it repeatedly to restore up to 10 recently closed tabs in reverse order. If the right sidebar is collapsed and a closed tab is available, Cindy expands the sidebar and restores it. You can change the shortcut in **Settings > Keyboard Shortcuts**.
+

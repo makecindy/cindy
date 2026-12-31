@@ -10291,6 +10291,10 @@
           "label": "Onglet suivant de la barre latérale droite",
           "description": "Passer à l'onglet suivant de la barre latérale droite"
         },
+        "reopen-closed-tab": {
+          "label": "Rouvrir l’onglet fermé",
+          "description": "Rouvrir le dernier onglet fermé de la barre latérale droite"
+        },
         "find-in-page": {
           "label": "Rechercher dans la page",
           "description": "Rechercher du texte dans la page actuelle ou dans le document ouvert"

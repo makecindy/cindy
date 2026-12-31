@@ -10126,6 +10126,10 @@
           "label": "右側欄下一個分頁",
           "description": "切換到右側欄中的下一個分頁"
         },
+        "reopen-closed-tab": {
+          "label": "重新開啟已關閉的分頁",
+          "description": "重新開啟右側欄中剛關閉的分頁"
+        },
         "find-in-page": {
           "label": "在頁面中尋找",
           "description": "在目前頁面或開啟的文件中尋找文字"

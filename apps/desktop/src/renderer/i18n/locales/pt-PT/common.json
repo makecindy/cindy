@@ -10291,6 +10291,10 @@
           "label": "Separador seguinte da barra lateral direita",
           "description": "Mudar para o separador seguinte da barra lateral direita"
         },
+        "reopen-closed-tab": {
+          "label": "Reabrir separador fechado",
+          "description": "Reabrir o último separador fechado na barra lateral direita"
+        },
         "find-in-page": {
           "label": "Localizar na página",
           "description": "Pesquisar texto na página atual ou no documento aberto"

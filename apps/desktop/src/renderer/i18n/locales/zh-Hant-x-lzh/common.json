@@ -10126,6 +10126,10 @@
           "label": "右欄後一分頁",
           "description": "切至右側欄之後一分頁"
         },
+        "reopen-closed-tab": {
+          "label": "復啟已閉分頁",
+          "description": "復啟右側欄中甫閉之分頁"
+        },
         "find-in-page": {
           "label": "頁內尋",
           "description": "於當前頁面或所啟文件中尋字"
