@@ -145,14 +145,18 @@ export function createXaiSubscriptionUsageReader(
     }
   }
 
-  async function dropIfLoginReplaced(): Promise<void> {
-    if (keptLogin === null) return;
+  function isLoginReplaced(since: number): boolean {
     try {
       const login = deps.loginGeneration();
-      if (login !== null && login !== keptLogin) await clearCachedSnapshot({ resetThrottle: true });
+      return login !== null && login !== since;
     } catch (err) {
       deps.onRefreshError(err);
+      return false;
     }
+  }
+
+  async function dropIfLoginReplaced(): Promise<void> {
+    if (keptLogin !== null && isLoginReplaced(keptLogin)) await clearCachedSnapshot({ resetThrottle: true });
   }
 
   function markSuccessSettled(): void {
@@ -218,6 +222,10 @@ export function createXaiSubscriptionUsageReader(
     } catch (err) {
       if (generation !== refreshGeneration) return;
       if (deps.isUnauthorizedError(err)) {
+        if (isLoginReplaced(credentials.loginGeneration)) {
+          await clearCachedSnapshot({ resetThrottle: true });
+          return;
+        }
         const keepSnapshot = credentials.renewalPending && snapshotLogin === credentials.loginGeneration;
         if (keepSnapshot) keptLogin = credentials.loginGeneration;
         else await clearCachedSnapshot({ resetThrottle: false });

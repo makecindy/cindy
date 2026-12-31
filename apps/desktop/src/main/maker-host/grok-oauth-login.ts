@@ -522,6 +522,11 @@ function setGrokAuthInvalidatedHandler(cb: (providerId: string) => void): void {
   onCredentialInvalidated = cb;
 }
 
+let onLoginReplaced: (providerId: string) => void = () => {};
+function setGrokLoginReplacedHandler(cb: (providerId: string) => void): void {
+  onLoginReplaced = cb;
+}
+
 let credentialSequence = 0;
 function createGrokAccount(providerId: string) {
   const scope = activeOwnerScopeKey();
@@ -790,6 +795,14 @@ function createGrokAccount(providerId: string) {
     return code === 'invalid_grant' || code === 'invalid_token';
   }
 
+  function notifyLoginReplaced(): void {
+    try {
+      onLoginReplaced(providerId);
+    } catch (err) {
+      log.warn('xai 登录替换通知失败', { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   function keepStoredLogin(attempted: GrokTokenBlob): 'superseded' | 'unconfirmed' | null {
     if (!readStoredLogin) return null;
     try {
@@ -801,6 +814,7 @@ function createGrokAccount(providerId: string) {
       advanceGrokOAuthCredentialGeneration();
       _blobCache = stored;
       log.info('xai 落盘凭证已被替换,改用新的', { extraAccount: providerId !== 'xai' });
+      notifyLoginReplaced();
       return 'superseded';
     } catch (err) {
       log.warn('xai 落盘凭证读不出,暂不清空', {
@@ -1097,5 +1111,5 @@ const isGrokRenewalPending = (providerId: string, accessToken: string) =>
 const recoverGrokAuthAfterRejection = (token: string, providerId = 'xai') =>
   account(providerId).recoverGrokAuthAfterRejection(token);
 const grokAccountIdentity = (providerId: string) => account(providerId).readBlob()?.identity;
-return { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginReadOnly, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, isGrokRenewalPending, recoverGrokAuthAfterRejection, setGrokAuthInvalidatedHandler, grokAccountIdentity };
+return { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginReadOnly, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, isGrokRenewalPending, recoverGrokAuthAfterRejection, setGrokAuthInvalidatedHandler, setGrokLoginReplacedHandler, grokAccountIdentity };
 }

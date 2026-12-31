@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   usedPercent: 40,
   acceptedToken: '',
   quotaTokens: [] as string[],
+  whenRefused: async () => {},
 }));
 
 vi.mock('../../appSessionState.js', () => ({
@@ -30,11 +31,13 @@ vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
     const token = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '') ?? '';
     if (url.endsWith('/settings')) {
       state.quotaTokens.push(token);
+      if (token !== state.acceptedToken) await state.whenRefused();
       return token === state.acceptedToken
         ? Response.json({ subscription_tier_display: 'SuperGrok' })
         : new Response('rejected', { status: state.quotaStatus });
     }
     if (url.includes('/billing')) {
+      if (token !== state.acceptedToken) await state.whenRefused();
       return token === state.acceptedToken
         ? Response.json({ config: { creditUsagePercent: state.usedPercent } })
         : new Response('rejected', { status: state.quotaStatus });
@@ -62,7 +65,13 @@ vi.mock('../../maker-host/grok-oauth-login.desktop.js', async () => {
   });
 });
 
-import { logoutGrok, resetGrokOAuthMemoryCache } from '../../maker-host/grok-oauth-login.desktop.js';
+import {
+  getGrokAccessToken,
+  logoutGrok,
+  resetGrokOAuthMemoryCache,
+  setGrokLoginReplacedHandler,
+} from '../../maker-host/grok-oauth-login.desktop.js';
+import { clearXaiAccountCapacity } from '../subscriptionCapacityQuota.js';
 import {
   readSubscriptionAccountUsage,
   setSubscriptionAccountUsageBroadcaster,
@@ -107,11 +116,15 @@ beforeEach(() => {
   state.quotaTokens = [];
   state.quotaStatus = 401;
   state.usedPercent = 40;
+  state.whenRefused = async () => {};
   state.renewal = () => new Response('busy', { status: 503 });
   shown.mockReset();
   setSubscriptionAccountUsageBroadcaster(shown);
 });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => {
+  setGrokLoginReplacedHandler(() => {});
+  vi.useRealTimers();
+});
 
 describe('xAI quota while the sign-in service is temporarily down', () => {
   it.each([401, 403])('keeps the last quota when the expired token is refused with %s', async (status) => {
@@ -221,5 +234,37 @@ describe('xAI quota while the sign-in service is temporarily down', () => {
     await settle();
     expect(renewal).not.toHaveBeenCalled();
     expect(state.quotaTokens).toEqual([]);
+  });
+
+  it('drops the kept quota for account picking as soon as a model turn finds a replaced login', async () => {
+    setGrokLoginReplacedHandler((id) => triggerSubscriptionAccountUsage(id, { source: 'poll' }));
+    await showQuotaThenExpire('refresh-1');
+    expect(await readQuota()).toBe(40);
+    vi.mocked(clearXaiAccountCapacity).mockClear();
+    await vi.advanceTimersByTimeAsync(HOUR);
+    signIn('other-access', 'other-refresh');
+    state.quotaStatus = 503;
+    state.renewal = () => Response.json({ error: 'invalid_grant' }, { status: 400 });
+    expect(await getGrokAccessToken(ID)).toBe('other-access');
+    expect(shown).toHaveBeenLastCalledWith(ID, null);
+    expect(clearXaiAccountCapacity).toHaveBeenCalledWith(ID);
+  });
+
+  it('does not keep the quota when the login is replaced while the refused request is still open', async () => {
+    setGrokLoginReplacedHandler((id) => triggerSubscriptionAccountUsage(id, { source: 'poll' }));
+    await showQuotaThenExpire('refresh-1');
+    const refusal = Promise.withResolvers<void>();
+    state.whenRefused = () => refusal.promise;
+    vi.mocked(clearXaiAccountCapacity).mockClear();
+    await readSubscriptionAccountUsage(ID);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    signIn('other-access', 'other-refresh');
+    state.renewal = () => Response.json({ error: 'invalid_grant' }, { status: 400 });
+    expect(await getGrokAccessToken(ID)).toBe('other-access');
+    refusal.resolve();
+    await settle();
+    expect(state.quotaTokens).toEqual(['access-1', 'access-1']);
+    expect(shown).toHaveBeenCalledWith(ID, null);
+    expect(clearXaiAccountCapacity).toHaveBeenCalledWith(ID);
   });
 });
