@@ -22,13 +22,18 @@ import {
   getHomeDeviceDirectoryScopeKey,
   removeMissingHomeSession,
 } from '@/session/mobileHomeListCache';
+import { notifyCacheWriteFailure } from '@/session/cacheWriteNotice';
 import {
+  beginOnlineInboxWrite,
+  captureSentReminders,
   getMobileOfflineInboxIntent,
   isInboxActivityConflict,
   isOfflineInboxTransientError,
+  hydrateMobileOfflineInboxIntents,
   queueMobileOfflineInboxComplete,
   queueMobileOfflineInboxSnooze,
   removeMobileOfflineInboxIntent,
+  warnOfflineInboxSaveFailed,
 } from '@/session/offlineInboxIntents';
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow, isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
@@ -71,6 +76,26 @@ import type {
 } from '@/session/sessionRemovalNavigation';
 
 const SWIPE_HAPTIC_FRESH_MS = 4_000;
+const pendingReminders = new Set<{
+  owner: ReturnType<typeof getMobileAuthOwner>;
+  deviceId: string;
+  sessionId: string;
+  snoozedAt: string | null;
+  snoozedUntil: string | null;
+  sentUntil?: string | null;
+  outcome?: 'confirmed' | 'denied';
+  isLatest: () => boolean;
+}>();
+
+const remindersInFlight = (sessionId: string, deviceId: string) => [...pendingReminders].filter(entry =>
+  entry.sessionId === sessionId && entry.deviceId === deviceId && isMobileAuthOwnerCurrent(entry.owner));
+
+function getSessionForWrite(sessionId: string, { rpcDeviceId, shardId }: { rpcDeviceId: string; shardId: string }) {
+  const target = remoteSessionStore.getDeviceSessions(rpcDeviceId).find(row => row.id === sessionId);
+  if (target || shardId === rpcDeviceId) return target;
+  return remoteSessionStore.getDeviceSessions(shardId)
+    .find(row => row.id === sessionId && row.canonicalDeviceId === rpcDeviceId);
+}
 
 export function canMarkSessionUnread(
   session: RemoteSession | null | undefined,
@@ -137,6 +162,10 @@ export function useSessionListActions(options?: {
   isInboxModeRef.current = options?.isInboxMode ?? (() => inboxMode);
   const userIdRef = useRef(options?.userId ?? '');
   userIdRef.current = options?.userId ?? '';
+  const queueToLoad = options?.userId ? '' : getMobileAuthOwner().accountId;
+  useEffect(() => {
+    if (queueToLoad) void hydrateMobileOfflineInboxIntents(queueToLoad);
+  }, [queueToLoad]);
   const isDeviceOfflineRef = useRef(options?.isDeviceOffline);
   isDeviceOfflineRef.current = options?.isDeviceOffline;
   const prepareSessionRemovalAdvanceRef = useRef(options?.prepareSessionRemovalAdvance);
@@ -229,7 +258,7 @@ export function useSessionListActions(options?: {
     const removing = patch.status === 'deleted' || patch.status === 'archived';
     const deletionCurrent = removing ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
     if (!deletionCurrent()) return false;
-    const localPatch = patch.status !== undefined
+    const localPatch: SessionMetaPatch & { snoozedAt?: string | null; archivedAt?: string | null } = patch.status !== undefined
       ? {
           ...patch,
           snoozedUntil: null,
@@ -259,14 +288,32 @@ export function useSessionListActions(options?: {
       if (animateListChange) animateListChange(commit);
       else commit();
     });
+    const unrecordedChange = sessionPendingWrites.pendingFields(session.id)
+      .some(field => field === 'snoozedAt' || field === 'snoozedUntil');
+    const [sending] = remindersInFlight(session.id, rpcDeviceId);
+    let reminder: Parameters<typeof pendingReminders.add>[0] | undefined;
     const applyOptimistic = () => {
       if (!write.isLatest()) return;
-      rollbackSession = remoteSessionStore.getSessions().find((s) => s.id === session.id) ?? session;
+      const current = getSessionForWrite(session.id, devices);
+      rollbackSession = current ?? session;
+      const [earlier = sending] = remindersInFlight(session.id, rpcDeviceId);
+      if (localPatch.snoozedAt !== undefined && (earlier || !unrecordedChange)) {
+        const { snoozedAt, snoozedUntil } = earlier ?? rollbackSession;
+        reminder = {
+          owner: cacheOwner, deviceId: rpcDeviceId, sessionId: session.id,
+          snoozedAt: snoozedAt ?? null, snoozedUntil: snoozedUntil ?? null, sentUntil: localPatch.snoozedUntil ?? null, isLatest: write.isLatest,
+        };
+        pendingReminders.add(reminder);
+      }
       remoteSessionStore.applySessionPatch(shardId, session.id, localPatch);
       onApplied?.();
       applied = true;
     };
     const releasePending = sessionPendingWrites.track(session.id, fields);
+    const finishInboxWrite = localPatch.snoozedUntil !== undefined
+      ? beginOnlineInboxWrite(userIdRef.current || cacheUserId, rpcDeviceId, session.id, localPatch.snoozedUntil)
+      : undefined;
+    let inboxConfirmed = false;
     const restoreSession = (reseed: boolean) => {
       const shardName = remoteSessionStore.getSessions()
         .find((s) => s.deviceLinkDeviceId === shardId)?.deviceLinkDeviceName
@@ -329,6 +376,14 @@ export function useSessionListActions(options?: {
       if (patch.snoozedUntil !== undefined && write.isLatest() && updated?.snoozedUntil !== patch.snoozedUntil) {
         throw new Error('UNSUPPORTED_CAPABILITY');
       }
+      if (updated ? localPatch.snoozedAt !== undefined : localPatch.snoozedAt) {
+        const { snoozedAt = null, snoozedUntil = null } = updated ?? { ...localPatch, snoozedAt: new Date().toISOString() };
+        for (const entry of remindersInFlight(session.id, rpcDeviceId)) {
+          if (updated || snoozedAt! > (entry.snoozedAt ?? '')) Object.assign(entry, { snoozedAt, snoozedUntil, ...(updated ? { outcome: 'confirmed' as const } : {}) });
+        }
+      }
+      inboxConfirmed = !!updated && deletionCurrent()
+        && (patch.snoozedUntil === undefined || updated.snoozedUntil === patch.snoozedUntil);
       if (updated && write.isLatest() && deletionCurrent()) {
         const currentUpdatedAt = remoteSessionStore.getSessions()
           .find((s) => s.id === session.id)?.updatedAt ?? null;
@@ -346,12 +401,16 @@ export function useSessionListActions(options?: {
         }
       }
     } catch (err) {
+      if (reminder && !isOfflineInboxTransientError(err)) reminder.outcome = 'denied';
       if (!deletionCurrent()) return false;
       const reseed = patch.status !== 'deleted' || !isRemoteSessionDeletionUnknown(err);
       if (!applied) {
         releasePending();
         if (reseed) remoteSessionStore.requestReseed(shardId);
       } else if (write.isLatest()) {
+        for (const key of ['snoozedAt', 'snoozedUntil'] as const) {
+          if (reminder && reminder[key] !== (rollbackSession[key] ?? null)) rollbackSession = { ...rollbackSession, [key]: reminder[key] };
+        }
         if (fields.includes('status')) {
           if (missingTargetError && err === missingTargetError) {
             remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
@@ -385,6 +444,13 @@ export function useSessionListActions(options?: {
       throw err;
     } finally {
       releasePending();
+      if (reminder) pendingReminders.delete(reminder);
+      if (finishInboxWrite) {
+        await finishInboxWrite(inboxConfirmed && isMobileAuthOwnerCurrent(cacheOwner)).catch(() => {
+          warnOfflineInboxSaveFailed('clear-superseded-intent');
+          notifyCacheWriteFailure();
+        });
+      }
       if (finishPreview) await updateList(finishPreview);
     }
     return write.isLatest() && deletionCurrent();
@@ -411,36 +477,51 @@ export function useSessionListActions(options?: {
     session: RemoteSession,
     kind: 'complete' | 'snooze' | 'undo-complete',
     snoozedUntil?: string | null,
+    alreadySent?: boolean,
   ): Promise<boolean> | null => {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) return null;
-    const rawHostSession =
-      remoteSessionStore.getSessions().find((row) => row.id === session.id) ?? session;
+    const current = getSessionForWrite(session.id, devices);
+    const source = session.canonicalDeviceId || session.deviceLinkDeviceId;
+    if (!current && source && source !== devices.rpcDeviceId && kind !== 'undo-complete') return null;
+    const rawHostSession = current ?? session;
+    const pending = remindersInFlight(session.id, devices.rpcDeviceId).find(entry => entry.isLatest());
     const activityAtComplete =
       kind === 'complete'
         ? remoteSessionStore.getSessionLiveActivity(session.id, devices.rpcDeviceId)
         : null;
     const expectedCompletionToken =
       activityAtComplete?.phase === 'completed' ? activityAtComplete.completionToken : undefined;
+    const owner = getMobileAuthOwner();
+    const userId = userIdRef.current || owner.accountId;
+    const sent = captureSentReminders(userId, devices.rpcDeviceId, session.id);
     return new Promise<boolean>((resolve) => {
       const run = () => {
+        if (!isMobileAuthOwnerCurrent(owner)) return resolve(false);
+        const baseline = pending ? { ...rawHostSession, snoozedAt: pending.snoozedAt } : rawHostSession;
+        const sentValues = pending?.outcome && pending.sentUntil != null
+          ? sent.filter((until, i, all) => pending.outcome === 'confirmed' ? until !== pending.sentUntil : until !== pending.sentUntil || all.indexOf(until) !== i)
+          : sent;
         const promise =
           kind === 'undo-complete'
-            ? removeMobileOfflineInboxIntent(userIdRef.current, devices.rpcDeviceId, session.id)
+            ? removeMobileOfflineInboxIntent(userId, devices.rpcDeviceId, session.id, { keepSent: true })
             : kind === 'complete'
               ? queueMobileOfflineInboxComplete(
-                  userIdRef.current,
+                  userId,
                   devices.rpcDeviceId,
                   session.id,
-                  rawHostSession,
+                  baseline,
                   expectedCompletionToken ? { expectedCompletionToken } : undefined,
+                  sentValues,
                 )
               : queueMobileOfflineInboxSnooze(
-                  userIdRef.current,
+                  userId,
                   devices.rpcDeviceId,
                   session.id,
-                  rawHostSession,
+                  baseline,
                   snoozedUntil ?? null,
+                  alreadySent,
+                  sentValues,
                 );
         void promise.then(
           () => resolve(true),
@@ -703,7 +784,7 @@ export function useSessionListActions(options?: {
         }
         void patchSession(session, { snoozedUntil: until }).catch((err: unknown) => {
           if (isInboxModeRef.current() && isOfflineInboxTransientError(err)) {
-            void applyOfflineInboxAction(session, 'snooze', until);
+            void applyOfflineInboxAction(session, 'snooze', until, true);
             return;
           }
           Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.menu.inbox.snoozeFailed'));
@@ -871,7 +952,7 @@ export function useSessionListActions(options?: {
         () => {},
         (err: unknown) => {
           if (isInboxModeRef.current() && isOfflineInboxTransientError(err)) {
-            if (applyOfflineInboxAction(session, 'snooze', until)) {
+            if (applyOfflineInboxAction(session, 'snooze', until, true)) {
               return;
             }
           }

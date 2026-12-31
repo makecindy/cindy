@@ -11,6 +11,8 @@ export interface OfflineInboxIntent {
   createdAt: string;
   basedOnActivityAt: string | null;
   basedOnUserSendAt: string | null;
+  basedOnSnoozedAt?: string | null;
+  sentSnoozedUntil?: string[];
   sessionTitle?: string;
   deviceName?: string;
   expectedCompletionToken?: string;
@@ -114,6 +116,12 @@ export function normalizeOfflineInboxIntent(raw: unknown): OfflineInboxIntent | 
   if (!createdAt) return null;
   const basedOnActivityAt = normalizeOptionalIso(record.basedOnActivityAt);
   const basedOnUserSendAt = normalizeOptionalIso(record.basedOnUserSendAt);
+  const basedOnSnoozedAt = normalizeOptionalIso(record.basedOnSnoozedAt);
+  const sent = Array.isArray(record.sentSnoozedUntil) ? record.sentSnoozedUntil.flatMap((value) => normalizeOptionalIso(value) ?? []) : [];
+  const reminder = {
+    ...(basedOnSnoozedAt || record.basedOnSnoozedAt === null ? { basedOnSnoozedAt } : {}),
+    ...(sent.length ? { sentSnoozedUntil: sent } : {}),
+  };
   const sessionTitle = normalizeOptionalLabel(record.sessionTitle);
   const deviceName = normalizeOptionalLabel(record.deviceName);
   const expectedCompletionToken = normalizeOptionalCompletionToken(record.expectedCompletionToken);
@@ -139,6 +147,7 @@ export function normalizeOfflineInboxIntent(raw: unknown): OfflineInboxIntent | 
       basedOnUserSendAt,
       ...(sessionTitle ? { sessionTitle } : {}),
       ...(deviceName ? { deviceName } : {}),
+      ...reminder,
     };
   }
   return {
@@ -151,6 +160,7 @@ export function normalizeOfflineInboxIntent(raw: unknown): OfflineInboxIntent | 
     ...(sessionTitle ? { sessionTitle } : {}),
     ...(deviceName ? { deviceName } : {}),
     ...(expectedCompletionToken ? { expectedCompletionToken } : {}),
+    ...reminder,
   };
 }
 

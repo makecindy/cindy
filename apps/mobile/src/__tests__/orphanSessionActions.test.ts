@@ -10,6 +10,10 @@ import { createLatestWriteGuard, createSessionWriteQueue, pickWriteFields, retry
 import { createDisclosureController, commitRegisteredLevel, detachDisclosureScope, runDisclosure } from '@/session/listDisclosureController';
 import { cacheConfirmedHomeSessionStatus, cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
+import {
+  beginOnlineInboxWrite, getMobileOfflineInboxIntent, hydrateMobileOfflineInboxIntents, isOfflineInboxTransientError,
+  queueMobileOfflineInboxComplete,
+} from '@/session/offlineInboxIntents';
 import type { RemoteSession } from '@/session/types';
 import { callbackExpression } from './fixtures/callbackExpression';
 
@@ -36,7 +40,9 @@ function callback(file: string, name: string, bindings: Record<string, unknown>)
   }
   visit(source);
   if (!expression) throw new Error(`Missing production callback ${name}`);
-  const compiled = ts.transpileModule(`const fn = ${expression.getText(source)};`, {
+  const lookup = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'getSessionForWrite');
+  const compiled = ts.transpileModule(`${lookup?.getText(source) ?? ''}
+    const fn = ${expression.getText(source)};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   return new Function(...Object.keys(bindings), `${compiled}; return fn;`)(...Object.values(bindings));
@@ -51,6 +57,9 @@ function fixture() {
     applySessionPatch: vi.fn(), upsertDeviceSession: vi.fn(), requestReseed: vi.fn(),
     beginSessionListRemovalPreview: vi.fn(() => vi.fn()),
     getSessions: () => [session],
+    getDeviceSessions(deviceId: string) {
+      return this.getSessions().filter(row => row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId);
+    },
   };
   const release = vi.fn();
   const isLatest = vi.fn(() => true);
@@ -62,11 +71,13 @@ function fixture() {
     invoke: () => pending, retryPatchWhileLatest, patchSessionWithDeleteTarget,
     getMobileAuthOwner: () => ({ accountId: 'owner' }), removeMissingHomeSession: vi.fn(),
     cacheConfirmedHomeSessionStatus: vi.fn(), isMobileAuthOwnerCurrent: () => true,
-    sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false },
+    sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false, pendingFields: () => [] },
+    pendingReminders: new Set(), remindersInFlight: () => [], isOfflineInboxTransientError,
     remoteSessionStore: store, isExplicitRemoteNotFoundError, isMissingRemoteSessionRow, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
     goBackToHome: vi.fn(), prepareSessionRemovalAdvance: undefined as undefined | ((target: unknown, options?: unknown) => { commit: () => boolean; cancel: () => void }),
     Alert: { alert: vi.fn() }, humanizeRemoteError: String,
+    userIdRef: { current: 'owner' }, beginOnlineInboxWrite: vi.fn(() => undefined),
     animateListChange: undefined, t: (key: string) => key,
     withNewSessionCreationRemoval: (_sid: string, _device: string, _status: string, remove: () => Promise<unknown>) => remove(),
   };
@@ -372,6 +383,27 @@ describe('orphan task status actions', () => {
       expect((await getCachedHomeListSnapshot('another'))[0].sessions.map(s => s.id)).toEqual([row.id]);
     }
   });
+
+  it.each(['confirmed', 'failed', 'account-switched'] as const)(
+    'detail restore %s settles the queued offline change', async (outcome) => {
+      await hydrateMobileOfflineInboxIntents('owner');
+      await queueMobileOfflineInboxComplete('owner', 'rpc', session.id, session as RemoteSession);
+      const f = fixture();
+      let current = true;
+      const restore = callback('app/sessions/[sessionId].tsx', 'patchSessionMeta', {
+        ...f.bindings, beginOnlineInboxWrite, isMobileAuthOwnerCurrent: () => current,
+      });
+      restore({ status: 'active' });
+      await tick();
+      if (outcome === 'account-switched') current = false;
+      if (outcome === 'failed') f.reject(new Error('offline'));
+      else f.resolve({ ...session, status: 'active' });
+      await tick();
+      await tick();
+      if (outcome === 'confirmed') expect(getMobileOfflineInboxIntent('rpc', session.id)).toBeUndefined();
+      else expect(getMobileOfflineInboxIntent('rpc', session.id)).toBeDefined();
+    },
+  );
 
   it('persists a detail restore after the pending write masks the host push', async () => {
     const f = fixture();

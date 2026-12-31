@@ -26,7 +26,13 @@ import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGenerati
 import { getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
-import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
+import {
+  getMobileOfflineInboxIntent, getMobileOfflineInboxIntentsForDevice, hydrateMobileOfflineInboxIntents,
+  queueMobileOfflineInboxComplete, queueMobileOfflineInboxSnooze, removeMobileOfflineInboxIntent, clearAllMobileOfflineInboxIntents,
+  replayMobileOfflineInboxIntentsForDevice, __testing as inboxTesting,
+} from '@/session/offlineInboxIntents';
+import { notifyCacheWriteFailure } from '@/session/cacheWriteNotice';
+import { projectSessionWithOfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
 import { HomePopupsDismissedContext } from '@/session/homePopupState';
 import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
@@ -2724,4 +2730,966 @@ it('does not keep earlier renders of the list alive through the actions it retur
   }
   await collectGarbage();
   expect(countAlive(renders)).toBeLessThanOrEqual(3);
+});
+
+describe('online actions after an offline inbox decision', () => {
+  const row = { ...task, deviceLinkDeviceId: 'host', status: 'active', imAttached: false } as RemoteSession;
+  const scope = ['user-1', 'host', row.id] as const;
+  const pending = () => getMobileOfflineInboxIntent('host', row.id);
+  const tomorrow = () => new Date(Date.now() + 86_400_000).toISOString();
+  const patchMeta = vi.fn(async () => row);
+  const applyPatchedSession = vi.fn();
+  function replay(fresh: RemoteSession, cached = false, preflight = async () => 'clean' as const) {
+    return replayMobileOfflineInboxIntentsForDevice({
+      userId: scope[0], deviceId: scope[1],
+      getIntents: getMobileOfflineInboxIntentsForDevice, getCurrentIntent: getMobileOfflineInboxIntent,
+      removeIntent: removeMobileOfflineInboxIntent, isStillCurrent: () => true,
+      getCachedFreshSession: () => cached ? fresh : undefined, fetchFreshSession: async () => ({ ...fresh }),
+      isRunning: () => false, checkActiveBoundAutomation: async () => 'none',
+      checkActiveOwnedSharedTask: async () => 'inactive', preflightWorktree: preflight,
+      patchMeta, applyPatchedSession, markAutomationTaskRead: vi.fn(),
+      notifyRejected: vi.fn(), notifySnoozeFailed: vi.fn(),
+    });
+  }
+
+  beforeEach(async () => {
+    inboxTesting.reset();
+    await AsyncStorage.multiRemove(await AsyncStorage.getAllKeys());
+    setMobileAuthOwner(scope[0]);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    remoteSessionStore.upsertDeviceSession('host', 'Computer', row);
+    mount('host', undefined, scope[0]);
+  });
+  afterEach(() => inboxTesting.reset());
+
+  it('records a reminder that was already sent when a timed-out change is queued', async () => {
+    function Probe() {
+      actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    const until = tomorrow();
+    mocks.invoke.mockRejectedValue(Object.assign(new Error('[INVOKE_TIMEOUT]'), { code: 'INVOKE_TIMEOUT' }));
+    act(() => actions.sessionSwipeControls.onSnooze?.(row));
+    act(() => actions.confirmSnooze(until));
+    vi.useFakeTimers();
+    try {
+      await act(async () => actions.handleSnoozeClosed());
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(pending()?.sentSnoozedUntil).toEqual([until]));
+  });
+
+  it.each(['signed out', 'switched'] as const)('drops an offline choice whose list animation runs after the account is %s', async how => {
+    const held: (() => void)[] = [];
+    function Probe() {
+      actions = useSessionListActions({
+        preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true, isDeviceOffline: () => true,
+        animateListChange: apply => { held.push(apply); },
+      });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    act(() => actions.sessionSwipeControls.onSnooze?.(row));
+    act(() => actions.confirmSnooze(tomorrow()));
+    await act(async () => actions.handleSnoozeClosed());
+    expect(held).toHaveLength(1);
+    await clearAllMobileOfflineInboxIntents();
+    setMobileAuthOwner(how === 'switched' ? 'user-2' : null);
+    if (how === 'switched') await hydrateMobileOfflineInboxIntents('user-2');
+    await act(async () => held[0]!());
+    expect(pending()).toBeUndefined();
+    expect(await AsyncStorage.getAllKeys()).toEqual([]);
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  describe('changes made offline while an online reminder is still waiting for a reply', () => {
+    const id = 'task-awaiting-reply';
+    const queuedHere = () => getMobileOfflineInboxIntent('host', id);
+    async function inFlight(change: 'cancel' | 'complete' | 'reschedule' | 'none', { lostFirst = false, head = false, fromComputerPage = false, heldChange = false, online = false } = {}) {
+      const first = tomorrow();
+      const later = new Date(Date.now() + 172_800_000).toISOString();
+      const listed = { ...row, id, title: 'Task', pinnedAt: null, snoozedUntil: null, snoozedAt: null,
+        lastActivityAt: '2026-11-26T10:00:00.000Z', userSendAt: '2026-11-26T09:55:00.000Z', updatedAt: '2026-11-26T10:00:00.000Z' };
+      remoteSessionStore.upsertDeviceSession('host', 'Computer', listed);
+      let host: RemoteSession = { ...listed };
+      let offline = false;
+      let calls = 0;
+      let answer!: () => void;
+      let deny!: () => void; let lose!: () => void;
+      let holding = false;
+      const held: (() => void)[] = [];
+      const animateListChange = (apply: () => void) => { if (holding) held.push(apply); else apply(); };
+      const apply = (patch: Partial<RemoteSession>) => {
+        host = patch.status
+          ? { ...host, status: patch.status, snoozedUntil: null, snoozedAt: null }
+          : { ...host, ...patch, snoozedAt: patch.snoozedUntil ? new Date(Date.now() + 5_000).toISOString() : null };
+        return { ...host };
+      };
+      mocks.invoke.mockImplementation((_device: string, channel: string, args: unknown[]) => {
+        if (channel !== 'local-db:sessions:patch-meta') return Promise.resolve(undefined);
+        const patch = (args as [string, Partial<RemoteSession>])[1];
+        calls += 1;
+        const reply = apply(patch);
+        const timeout = () => Object.assign(new Error('[INVOKE_TIMEOUT]'), { code: 'INVOKE_TIMEOUT' });
+        if (lostFirst && calls === 1) return Promise.reject(timeout());
+        if (calls > (lostFirst ? 2 : 1)) return Promise.resolve(reply);
+        return new Promise((resolve, reject) => {
+          answer = () => resolve(reply);
+          deny = () => reject(new Error('UNSUPPORTED_CAPABILITY')); lose = () => reject(timeout());
+        });
+      });
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      function Probe({ userId }: { userId?: string }) {
+        actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId, inboxMode: true, isDeviceOffline: () => offline, animateListChange });
+        return null;
+      }
+      const page = (userId?: string) => act(() => root.render(createElement(Probe, { key: userId ?? 'computer', userId })));
+      page(fromComputerPage ? undefined : scope[0]);
+      const current = () => remoteSessionStore.getSessions().find(item => item.id === id)!;
+      const view = () => projectSessionWithOfflineInboxIntent(current(), queuedHere());
+      const snooze = async (until: string) => {
+        act(() => actions.sessionSwipeControls.onSnooze?.(view()));
+        act(() => actions.confirmSnooze(until));
+        await act(async () => actions.handleSnoozeClosed());
+      };
+      vi.useFakeTimers();
+      await snooze(first);
+      await act(async () => { await vi.advanceTimersByTimeAsync(lostFirst ? 10_000 : 1_000); });
+      expect(calls).toBe(lostFirst ? 2 : 1);
+      if (fromComputerPage) page(scope[0]);
+      offline = !online;
+      holding = heldChange;
+      const ahead = { ...listed, id: 'head' };
+      if (head) await queueMobileOfflineInboxComplete(scope[0], scope[1], 'head', ahead);
+      if (change === 'complete') await act(async () => { actions.sessionSwipeControls.onComplete?.(view()); });
+      else if (change === 'reschedule' && heldChange) {
+        act(() => actions.showSessionOptions(view()));
+        act(() => actions.handleSessionSheetAction('snooze'));
+        act(() => actions.handleSessionSheetClosed());
+        act(() => actions.confirmSnooze(later));
+        await act(async () => actions.handleSnoozeClosed());
+      } else if (change !== 'none') {
+        await act(async () => { actions.sessionSwipeControls.onSnooze?.(view()); });
+        if (change === 'reschedule') await snooze(later);
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      let headDone!: () => void;
+      const headRead = new Promise<null>(resolve => { headDone = () => resolve(null); });
+      const reads = vi.fn(async () => ({ ...host }));
+      const sent = vi.fn(async (_device: string, _id: string, patch: Record<string, unknown>) => apply(patch as Partial<RemoteSession>));
+      const replay = () => replayMobileOfflineInboxIntentsForDevice({
+        userId: scope[0], deviceId: scope[1],
+        getIntents: getMobileOfflineInboxIntentsForDevice, getCurrentIntent: getMobileOfflineInboxIntent,
+        removeIntent: removeMobileOfflineInboxIntent, isStillCurrent: () => true,
+        getCachedFreshSession: (_device, sessionId) => sessionId === id ? current() : undefined,
+        fetchFreshSession: async (_device, sessionId) => sessionId === 'head' ? headRead : reads(),
+        isRunning: () => false, checkActiveBoundAutomation: async () => 'none',
+        checkActiveOwnedSharedTask: async () => 'inactive', preflightWorktree: async () => 'clean',
+        patchMeta: sent, applyPatchedSession, markAutomationTaskRead: vi.fn(),
+        notifyRejected: vi.fn(), notifySnoozeFailed: vi.fn(),
+      });
+      const reply = async (how: 'late' | 'retry' | 'denied' = 'late') => {
+        await act(async () => { if (how === 'late') answer(); else if (how === 'denied') deny(); else lose(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+        vi.useRealTimers();
+        offline = false;
+      };
+      return {
+        first, later, host: () => host, current, reads, sent, replay, reply, headDone,
+        wake: async () => { await act(async () => { actions.sessionSwipeControls.onSnooze?.(view()); }); },
+        goOffline: () => { offline = true; },
+        holdListChanges: () => { holding = true; },
+        releaseListChanges: async () => {
+          holding = false;
+          await act(async () => { held.splice(0).forEach(run => run()); });
+        },
+        syncFromComputer: (patch: Partial<RemoteSession>, via: 'list' | 'push') => {
+          host = { ...host, ...patch };
+          if (via === 'list') remoteSessionStore.setDeviceSessions('host', 'Computer', [host]);
+          else remoteSessionStore.applyRemotePushPayload('host', 'local-db:sessions:patched', { sessionId: id, patch });
+        },
+        changeOnComputer: (until: string, via: 'patch' | 'list' | 'push' = 'patch') => {
+          const changed = { snoozedUntil: until, snoozedAt: new Date(Date.now() + 60_000).toISOString() };
+          host = { ...host, ...changed };
+          if (via === 'patch') remoteSessionStore.applySessionPatch('host', id, changed);
+          else if (via === 'list') remoteSessionStore.setDeviceSessions('host', 'Computer', [host]);
+          else remoteSessionStore.applyRemotePushPayload('host', 'local-db:sessions:patched', { sessionId: id, patch: changed });
+          if (via !== 'patch') expect(current().snoozedUntil).toBe(first);
+        },
+        settle: async (how: 'late' | 'retry', between?: () => void) => {
+          await reply(how);
+          between?.();
+          await replay();
+        },
+      };
+    }
+    afterEach(() => vi.useRealTimers());
+
+    it.each(([
+      ['cancel', 'late'], ['cancel', 'retry'], ['complete', 'late'],
+      ['complete', 'retry'], ['reschedule', 'late'], ['reschedule', 'retry'],
+    ] as const))('applies the queued %s after a %s success', async (change, how) => {
+      const flow = await inFlight(change);
+      await flow.settle(how);
+      if (change === 'complete') expect(flow.host().status).toBe('archived');
+      else expect(flow.host().snoozedUntil).toBe(change === 'cancel' ? null : flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it.each(([
+      ['cancel', 'late'], ['cancel', 'retry'], ['complete', 'late'],
+      ['complete', 'retry'], ['reschedule', 'late'], ['reschedule', 'retry'],
+    ] as const))('applies the queued %s after a %s reply to a reminder set on the computer page', async (change, how) => {
+      const flow = await inFlight(change, { fromComputerPage: true });
+      await flow.settle(how);
+      if (change === 'complete') expect(flow.host().status).toBe('archived');
+      else expect(flow.host().snoozedUntil).toBe(change === 'cancel' ? null : flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('keeps another reminder set on the computer after the earlier reschedule was accepted', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      const other = new Date(Date.now() + 259_200_000).toISOString();
+      await flow.reply();
+      flow.goOffline();
+      await flow.releaseListChanges();
+      flow.changeOnComputer(other);
+      await flow.replay();
+      expect(flow.sent).not.toHaveBeenCalled();
+      expect(flow.host().snoozedUntil).toBe(other);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('keeps the same reminder time set again on the computer after the earlier reschedule was accepted', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      await flow.reply();
+      flow.goOffline();
+      await flow.releaseListChanges();
+      flow.changeOnComputer(flow.first);
+      await flow.replay();
+      expect(flow.sent).not.toHaveBeenCalled();
+      expect(flow.host().snoozedUntil).toBe(flow.first);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('keeps the same reminder time set on the computer after the earlier reschedule was rejected', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      flow.syncFromComputer({ snoozedUntil: null, snoozedAt: null }, 'list');
+      await flow.reply('denied');
+      flow.goOffline();
+      await flow.releaseListChanges();
+      flow.changeOnComputer(flow.first);
+      await flow.replay();
+      expect(flow.sent).not.toHaveBeenCalled();
+      expect(flow.host().snoozedUntil).toBe(flow.first);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('applies the queued reschedule after the earlier one was rejected', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      flow.syncFromComputer({ snoozedUntil: null, snoozedAt: null }, 'list');
+      await flow.reply('denied');
+      flow.goOffline();
+      await flow.releaseListChanges();
+      await flow.replay();
+      expect(flow.sent).toHaveBeenCalledOnce();
+      expect(flow.host().snoozedUntil).toBe(flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('applies the latest offline reschedule after the earlier one was accepted', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      const third = new Date(Date.now() + 345_600_000).toISOString();
+      await flow.reply();
+      flow.goOffline();
+      await flow.releaseListChanges();
+      act(() => actions.showSessionOptions(projectSessionWithOfflineInboxIntent(flow.current(), queuedHere())));
+      act(() => actions.handleSessionSheetAction('snooze'));
+      act(() => actions.handleSessionSheetClosed());
+      act(() => actions.confirmSnooze(third));
+      await act(async () => actions.handleSnoozeClosed());
+      expect(queuedHere()?.snoozedUntil).toBe(third);
+      await flow.replay();
+      expect(flow.host().snoozedUntil).toBe(third);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('applies the queued reschedule when the earlier accepted reply arrives after it was queued', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      await flow.releaseListChanges();
+      await flow.reply();
+      await flow.replay();
+      expect(flow.sent).toHaveBeenCalledOnce();
+      expect(flow.host().snoozedUntil).toBe(flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+    it.each(['cancel', 'complete', 'reschedule'] as const)('keeps the queued %s when the reply lands before the list animation runs it', async change => {
+      const flow = await inFlight(change, { heldChange: true });
+      expect(queuedHere()).toBeUndefined();
+      await flow.reply();
+      await flow.releaseListChanges();
+      await flow.replay();
+      if (change === 'complete') expect(flow.host().status).toBe('archived');
+      else expect(flow.host().snoozedUntil).toBe(change === 'cancel' ? null : flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('keeps the cancel when the reply lands before the list shows it and that request never arrives', async () => {
+      const flow = await inFlight('none', { online: true });
+      mocks.invoke.mockImplementation((_device: string, channel: string) => channel === 'local-db:sessions:patch-meta'
+        ? Promise.reject(Object.assign(new Error('[INVOKE_TIMEOUT]'), { code: 'INVOKE_TIMEOUT' }))
+        : Promise.resolve(undefined));
+      flow.holdListChanges();
+      await flow.wake();
+      await flow.reply();
+      flow.goOffline();
+      vi.useFakeTimers();
+      await flow.releaseListChanges();
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(queuedHere()?.snoozedUntil).toBeNull());
+      flow.syncFromComputer({}, 'list');
+      await flow.replay();
+      expect(flow.host().snoozedUntil).toBeNull();
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it.each(['cancel', 'complete', 'reschedule'] as const)('keeps a newer computer reminder over the queued %s', async change => {
+      const flow = await inFlight(change);
+      const theirs = new Date(Date.now() + 259_200_000).toISOString();
+      await flow.settle('late', () => flow.changeOnComputer(theirs));
+      expect(flow.host()).toMatchObject({ status: 'active', snoozedUntil: theirs });
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it.each((['cancel', 'complete', 'reschedule'] as const).flatMap(change =>
+      (['list', 'push', 'queued', 'retry'] as const).map(timing => [change, timing] as const)))(
+      'keeps the computer reminder over the queued %s when the old reply comes after it (%s)', async (change, timing) => {
+        const flow = await inFlight(change, { lostFirst: timing === 'retry', head: timing === 'queued' });
+        const theirs = new Date(Date.now() + 259_200_000).toISOString();
+        flow.changeOnComputer(theirs, timing === 'list' || timing === 'queued' ? 'list' : 'push');
+        const waiting = timing === 'queued' ? flow.replay() : undefined;
+        await flow.reply();
+        flow.headDone();
+        await (waiting ?? flow.replay());
+        expect(flow.sent).not.toHaveBeenCalled();
+        expect(flow.host()).toMatchObject({ status: 'active', snoozedUntil: theirs });
+        expect(queuedHere()).toBeUndefined();
+      });
+
+    it.each([
+      ['cancel', 'list'], ['cancel', 'push'], ['message', 'list'], ['message', 'push'],
+      ['archive', 'list'], ['archive', 'push'], ['reschedule', 'push'],
+    ] as const)('respects a computer %s during a reminder read via %s', async (change, via) => {
+      const flow = await inFlight('reschedule', { head: true });
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      flow.reads.mockImplementationOnce(async () => {
+        const snapshot = { ...flow.host() };
+        started.resolve();
+        await release.promise;
+        return snapshot;
+      });
+      const running = flow.replay();
+      await flow.reply();
+      flow.headDone();
+      await Promise.race([started.promise, running]);
+      const updatedAt = new Date(Date.now() + 60_000).toISOString();
+      const snoozedUntil = change === 'reschedule' ? new Date(Date.now() + 259_200_000).toISOString() : null;
+      flow.syncFromComputer({
+        snoozedUntil, snoozedAt: snoozedUntil ? updatedAt : null, updatedAt,
+        ...(change === 'message' ? { userSendAt: updatedAt, lastActivityAt: updatedAt } : {}),
+        ...(change === 'archive' ? { status: 'archived' as const } : {}),
+      }, via);
+      const current = flow.current();
+      release.resolve();
+      await running;
+      expect(flow.sent).not.toHaveBeenCalled();
+      expect(flow.host().snoozedUntil).toBe(snoozedUntil);
+      if (change === 'archive' && via === 'push') {
+        expect(current).toBeUndefined();
+        if (flow.reads.mock.calls.length) expect(queuedHere()?.snoozedUntil).toBe(flow.later);
+        await flow.replay();
+        expect(flow.sent).not.toHaveBeenCalled();
+      } else {
+        expect(current.snoozedUntil).toBe(snoozedUntil);
+        if (change === 'message') expect(current.userSendAt).toBe(updatedAt);
+        if (change === 'archive') expect(current.status).toBe('archived');
+      }
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it.each(['cancel', 'reschedule'] as const)('sends the queued %s when only the old reply arrived while it waited its turn', async change => {
+      const flow = await inFlight(change, { head: true });
+      const waiting = flow.replay();
+      await flow.reply();
+      flow.headDone();
+      await waiting;
+      expect(flow.host().snoozedUntil).toBe(change === 'cancel' ? null : flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it.each((['cancel', 'reschedule'] as const).flatMap(change =>
+      ['[INVOKE_TIMEOUT]', 'read failed'].map(failure => [change, failure] as const)))(
+      'holds the queued %s while the computer cannot be read (%s)', async (change, failure) => {
+        const flow = await inFlight(change);
+        await flow.reply();
+        flow.reads.mockRejectedValueOnce(new Error(failure));
+        await flow.replay();
+        expect(flow.sent).not.toHaveBeenCalled();
+        expect(queuedHere()).toBeDefined();
+        await flow.replay();
+        expect(flow.host().snoozedUntil).toBe(change === 'cancel' ? null : flow.later);
+        expect(queuedHere()).toBeUndefined();
+      });
+
+    it.each(['the account signs out', 'the user picks another time'] as const)('does not send the old choice when %s during the read', async what => {
+      const flow = await inFlight('reschedule');
+      await flow.reply();
+      let answerRead!: () => void;
+      const read = new Promise<void>(resolve => { answerRead = resolve; });
+      flow.reads.mockImplementationOnce(async () => { await read; return { ...flow.host() }; });
+      const run = flow.replay();
+      await vi.waitFor(() => expect(flow.reads).toHaveBeenCalled());
+      if (what === 'the account signs out') await clearAllMobileOfflineInboxIntents();
+      else await queueMobileOfflineInboxSnooze(scope[0], scope[1], id, flow.host(), new Date(Date.now() + 345_600_000).toISOString());
+      answerRead();
+      await run;
+      expect(flow.sent).not.toHaveBeenCalled();
+    });
+
+    it('does not read the computer for a reminder this phone never sent', async () => {
+      const flow = await inFlight('reschedule');
+      await flow.reply();
+      await removeMobileOfflineInboxIntent(scope[0], scope[1], id);
+      const plain = remoteSessionStore.getSessions().find(item => item.id === id)!;
+      await queueMobileOfflineInboxSnooze(scope[0], scope[1], id, plain, flow.later);
+      await flow.replay();
+      expect(flow.reads).not.toHaveBeenCalled();
+      expect(flow.host().snoozedUntil).toBe(flow.later);
+    });
+  });
+
+  it('cancels a pending archive even when its preflight is still running', async () => {
+    await queueMobileOfflineInboxComplete(...scope, row);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const check = vi.fn(async () => { await gate; return 'clean' as const; });
+    const running = replay(row, false, check);
+    await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+    mocks.invoke.mockResolvedValueOnce(row);
+    await actions.patchSession(row, { status: 'active' });
+    release();
+    await running;
+    expect(patchMeta).not.toHaveBeenCalled();
+    inboxTesting.reset();
+    await hydrateMobileOfflineInboxIntents(scope[0]);
+    expect(pending()).toBeUndefined();
+  });
+
+  it.each(['wake', 'reschedule'])('ignores a late replay reply after %s', async action => {
+    const until = tomorrow();
+    await queueMobileOfflineInboxSnooze(...scope, row, until);
+    let release!: () => void;
+    patchMeta.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ...row, snoozedUntil: until });
+    }));
+    const running = replay(row, true);
+    await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+    const snoozedUntil = action === 'wake' ? null : new Date(Date.now() + 172_800_000).toISOString();
+    mocks.invoke.mockResolvedValueOnce({ ...row, snoozedUntil });
+    await actions.patchSession(row, { snoozedUntil });
+    release();
+    await running;
+    expect(applyPatchedSession).not.toHaveBeenCalled();
+    expect(pending()).toBeUndefined();
+  });
+
+  it('pauses replay during a wake and preserves a replacement queued before the reply', async () => {
+    await queueMobileOfflineInboxSnooze(...scope, row, tomorrow());
+    let release!: () => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ...row, snoozedUntil: null });
+    }));
+    const wake = actions.patchSession(row, { snoozedUntil: null });
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledOnce());
+    await replay(row, true);
+    await queueMobileOfflineInboxComplete(...scope, row);
+    release();
+    await wake;
+    expect(patchMeta).not.toHaveBeenCalled();
+    expect(pending()?.kind).toBe('complete');
+  });
+
+  it('keeps the queued reminder when the online wake fails', async () => {
+    const until = tomorrow();
+    await queueMobileOfflineInboxSnooze(...scope, row, until);
+    mocks.invoke.mockRejectedValueOnce(new Error('PERMISSION_DENIED'));
+    await expect(actions.patchSession(row, { snoozedUntil: null })).rejects.toThrow('PERMISSION_DENIED');
+    expect(pending()?.snoozedUntil).toBe(until);
+    patchMeta.mockResolvedValueOnce({ ...row, snoozedUntil: until });
+    await replay(row);
+    expect(patchMeta).toHaveBeenCalledOnce();
+    expect(pending()).toBeUndefined();
+  });
+
+  const wakeCases = [
+    { outcome: 'accepted', reload: false },
+    { outcome: 'rejected', reload: false },
+    { outcome: 'accepted', reload: true },
+    { outcome: 'rejected', reload: true },
+  ];
+
+  function mountWakeList() {
+    let offline = false;
+    function Probe() {
+      actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true, isDeviceOffline: () => offline });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    return async (target: RemoteSession) => {
+      offline = true;
+      await act(async () => { actions.sessionSwipeControls.onComplete?.(target); });
+      expect(getMobileOfflineInboxIntent('host', target.id)?.kind).toBe('complete');
+      offline = false;
+    };
+  }
+
+  async function checkLaterReminder(changed: RemoteSession, reload: boolean) {
+    if (reload) {
+      inboxTesting.reset();
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+    }
+    expect(getMobileOfflineInboxIntent('host', changed.id)?.kind).toBe('complete');
+    remoteSessionStore.setDeviceSessions('host', 'Computer', [changed]);
+    await replay(changed, true);
+    expect(patchMeta).not.toHaveBeenCalled();
+    expect(getMobileOfflineInboxIntent('host', changed.id)).toBeUndefined();
+  }
+
+  it.each(wakeCases)('ignores the phone clock when waking during a pending reminder change ($outcome, reload=$reload)', async ({ outcome, reload }) => {
+    const id = 'pending-reminder-change';
+    const now = Date.now();
+    const at = (offset: number) => new Date(now + offset).toISOString();
+    const original = { ...row, id, pinnedAt: null, snoozedAt: null, snoozedUntil: null };
+    remoteSessionStore.setDeviceSessions('host', 'Computer', [original]);
+    const read = () => remoteSessionStore.getDeviceSessions('host').find(item => item.id === id)!;
+    const change = Promise.withResolvers<RemoteSession>();
+    const wake = Promise.withResolvers<RemoteSession>();
+    const completeOffline = mountWakeList();
+    mocks.invoke.mockImplementationOnce(() => change.promise).mockImplementationOnce(() => wake.promise);
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      act(() => actions.sessionSwipeControls.onSnooze?.(read()));
+      act(() => actions.confirmSnooze(at(86_400_000)));
+      await act(async () => actions.handleSnoozeClosed());
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(read().snoozedAt).toBe(at(0));
+      await act(async () => { actions.sessionSwipeControls.onSnooze?.(read()); });
+      expect(read().snoozedAt).toBeNull();
+      await completeOffline(read());
+      await act(async () => {
+        if (outcome === 'accepted') change.resolve({ ...original, snoozedAt: at(-30_000), snoozedUntil: at(86_400_000) });
+        else change.reject(new Error('UNSUPPORTED_CAPABILITY'));
+      });
+      expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', [id, { snoozedUntil: null }], expect.anything());
+      await act(async () => { wake.reject(new Error('UNSUPPORTED_CAPABILITY')); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      await checkLaterReminder({ ...original, snoozedAt: at(-27_000), snoozedUntil: at(172_800_000) }, reload);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(wakeCases)('isolates a wake from another computer with the same task ID ($outcome, reload=$reload)', async ({ outcome, reload }) => {
+    const id = 'same-task';
+    const now = Date.now();
+    const host = { ...row, id, pinnedAt: null, snoozedAt: new Date(now - 60_000).toISOString(), snoozedUntil: tomorrow() };
+    const other = { ...host, canonicalDeviceId: 'other', deviceLinkDeviceId: 'other', snoozedAt: new Date(now + 60_000).toISOString() };
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('other', 'Other', [other]);
+    remoteSessionStore.setDeviceSessions('host', 'Computer', [host]);
+    const read = () => remoteSessionStore.getDeviceSessions('host').find(item => item.id === id)!;
+    expect(remoteSessionStore.getSessions().find(item => item.id === id)?.deviceLinkDeviceId).toBe('other');
+    const wake = Promise.withResolvers<RemoteSession>();
+    const completeOffline = mountWakeList();
+    mocks.invoke.mockImplementationOnce(() => wake.promise);
+    await act(async () => { actions.sessionSwipeControls.onSnooze?.(read()); });
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', [id, { snoozedUntil: null }], expect.anything());
+    remoteSessionStore.setDeviceSessions('other', 'Other', []);
+    expect(read().snoozedAt).toBeNull();
+    await completeOffline(read());
+    await act(async () => {
+      if (outcome === 'accepted') wake.resolve({ ...host, snoozedAt: null, snoozedUntil: null });
+      else wake.reject(new Error('UNSUPPORTED_CAPABILITY'));
+    });
+    await checkLaterReminder({
+      ...host, snoozedAt: new Date(now + 10_000).toISOString(), snoozedUntil: new Date(now + 172_800_000).toISOString(),
+    }, reload);
+  });
+
+  it('uses the selected computer for offline completion even if the other row remains first', async () => {
+    const host = { ...row, id: 'same-visible', pinnedAt: null, snoozedAt: null, snoozedUntil: null };
+    const other = { ...host, deviceLinkDeviceId: 'other', canonicalDeviceId: 'other', snoozedAt: tomorrow(), snoozedUntil: tomorrow() };
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('other', 'Other', [other]);
+    remoteSessionStore.setDeviceSessions('host', 'Computer', [host]);
+    expect(remoteSessionStore.getSessions().find(item => item.id === host.id)?.deviceLinkDeviceId).toBe('other');
+    const completeOffline = mountWakeList();
+    await completeOffline(host);
+    expect(getMobileOfflineInboxIntent('host', host.id)?.basedOnSnoozedAt).toBeNull();
+  });
+
+  it.each(['unchanged', 'replaced'])('checks the computer reminder after a failed online wake (%s)', async mode => {
+    const id = 'wake-before-complete-' + mode;
+    const original = { ...row, id, title: 'Wake', pinnedAt: null, snoozedAt: new Date(Date.now() - 60_000).toISOString(), snoozedUntil: tomorrow() };
+    remoteSessionStore.upsertDeviceSession('host', 'Computer', original);
+    const read = () => remoteSessionStore.getSessions().find(item => item.id === id)!;
+    const wake = Promise.withResolvers<RemoteSession>();
+    let offline = false;
+    function Probe() {
+      actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true, isDeviceOffline: () => offline });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    mocks.invoke.mockImplementationOnce(() => wake.promise);
+    await act(async () => { actions.sessionSwipeControls.onSnooze?.(read()); });
+    expect(read().snoozedAt).toBeNull();
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', [id, { snoozedUntil: null }], expect.anything());
+    offline = true;
+    await act(async () => { actions.sessionSwipeControls.onComplete?.(read()); });
+    expect(getMobileOfflineInboxIntent('host', id)?.kind).toBe('complete');
+    await act(async () => { wake.reject(new Error('UNSUPPORTED_CAPABILITY')); });
+    expect(read().snoozedAt).toBe(original.snoozedAt);
+    offline = false;
+    await replay(mode === 'unchanged' ? original : {
+      ...original, snoozedAt: new Date().toISOString(), snoozedUntil: new Date(Date.now() + 172_800_000).toISOString(),
+    });
+    if (mode === 'unchanged') expect(patchMeta).toHaveBeenCalledExactlyOnceWith('host', id, { status: 'archived' });
+    else expect(patchMeta).not.toHaveBeenCalled();
+    expect(getMobileOfflineInboxIntent('host', id)).toBeUndefined();
+  });
+
+  describe('reminder baseline while an online change awaits its reply', () => {
+    const id = 'baseline-task';
+    const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+    const read = () => remoteSessionStore.getSessions().find(item => item.id === id)!;
+    const queued = () => getMobileOfflineInboxIntent('host', id);
+    const lost = () => Object.assign(new Error('[INVOKE_TIMEOUT]'), { code: 'INVOKE_TIMEOUT' });
+    const rejected = () => new Error('UNSUPPORTED_CAPABILITY');
+
+    function setup(snoozedAt = at(-60_000)) {
+      const original = { ...row, id, title: 'Baseline', pinnedAt: null, snoozedAt, snoozedUntil: at(86_400_000) };
+      remoteSessionStore.upsertDeviceSession('host', 'Computer', original);
+      const net = { offline: false };
+      function Probe() {
+        actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true, isDeviceOffline: () => net.offline });
+        return null;
+      }
+      act(() => root.render(createElement(Probe)));
+      return { original, net };
+    }
+    function reply() {
+      const pendingReply = Promise.withResolvers<RemoteSession>();
+      mocks.invoke.mockImplementationOnce(() => pendingReply.promise);
+      return pendingReply;
+    }
+    const wake = () => act(async () => { actions.sessionSwipeControls.onSnooze?.(read()); });
+    async function reschedule(until: string) {
+      act(() => actions.sessionSwipeControls.onSnooze?.({ ...read(), snoozedUntil: null, snoozedAt: null }));
+      act(() => actions.confirmSnooze(until));
+      await act(async () => actions.handleSnoozeClosed());
+    }
+    async function loseReply(pendingReply: ReturnType<typeof reply>) {
+      await act(async () => { pendingReply.reject(lost()); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    }
+    const expectSent = (snoozedUntil: string) => expect(patchMeta).toHaveBeenCalledExactlyOnceWith('host', id, { snoozedUntil });
+
+    it('keeps an offline reschedule made while a wake that is then rejected was pending', async () => {
+      const { original, net } = setup();
+      const waking = reply();
+      await wake();
+      net.offline = true;
+      const until = at(172_800_000);
+      await reschedule(until);
+      await act(async () => { waking.reject(rejected()); });
+      await replay(original);
+      expectSent(until);
+    });
+
+    it('keeps a reschedule queued after both the wake and the reschedule lost their replies', async () => {
+      const { original } = setup();
+      const waking = reply();
+      const changing = reply();
+      await wake();
+      const until = at(172_800_000);
+      await reschedule(until);
+      vi.useFakeTimers();
+      try {
+        mocks.invoke.mockRejectedValue(lost());
+        await loseReply(waking);
+        await loseReply(changing);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(queued()?.basedOnSnoozedAt).toBe(original.snoozedAt);
+      expect(read().snoozedAt).toBe(original.snoozedAt);
+      await replay(original);
+      expectSent(until);
+    });
+
+    it('does not use the phone clock as the baseline when the computer clock is two minutes ahead', async () => {
+      const { original, net } = setup(at(60_000));
+      const changing = reply();
+      await reschedule(at(172_800_000));
+      net.offline = true;
+      const until = at(259_200_000);
+      await reschedule(until);
+      await act(async () => { changing.reject(rejected()); });
+      await replay(original);
+      expectSent(until);
+    });
+
+    it('moves the baseline forward when an earlier reschedule is accepted', async () => {
+      const { original, net } = setup(at(60_000));
+      const first = reply();
+      const second = reply();
+      const firstUntil = at(172_800_000);
+      await reschedule(firstUntil);
+      await reschedule(at(200_000_000));
+      const accepted = { ...original, snoozedAt: at(120_000), snoozedUntil: firstUntil };
+      await act(async () => { first.resolve(accepted); });
+      net.offline = true;
+      const until = at(259_200_000);
+      await reschedule(until);
+      await act(async () => { second.reject(rejected()); });
+      await replay(accepted);
+      expectSent(until);
+    });
+
+    it.each(['reschedule', 'complete'] as const)(
+      'keeps an offline %s when the computer stamped a lost reschedule 200 ms after the phone did', async (kind) => {
+        const { original, net } = setup();
+        const first = reply();
+        const second = reply();
+        const firstUntil = at(172_800_000);
+        vi.useFakeTimers();
+        try {
+          await reschedule(firstUntil);
+          const applied = { ...original, snoozedAt: at(200), snoozedUntil: firstUntil };
+          await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+          await reschedule(at(200_000_000));
+          await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+          await loseReply(first);
+          net.offline = true;
+          const until = at(259_200_000);
+          if (kind === 'reschedule') await reschedule(until);
+          else await act(async () => { actions.sessionSwipeControls.onComplete?.(read()); });
+          expect(queued()?.kind).toBe(kind === 'reschedule' ? 'snooze' : 'complete');
+          await replay(applied);
+          if (kind === 'reschedule') expectSent(until);
+          else expect(patchMeta).toHaveBeenCalledExactlyOnceWith('host', id, { status: 'archived' });
+          expect(queued()).toBeUndefined();
+        } finally {
+          await act(async () => { second.reject(rejected()); });
+          vi.useRealTimers();
+        }
+      });
+
+    it.each([
+      ['had reached the computer', true, -60_000],
+      ['never arrived at a computer whose clock is ahead', false, 60_000],
+    ] as const)('keeps the offline reschedule when an earlier one that lost its reply %s', async (_case, arrived, offset) => {
+      const { original, net } = setup(at(offset));
+      const first = reply();
+      const second = reply();
+      const firstUntil = at(172_800_000);
+      vi.useFakeTimers();
+      try {
+        await reschedule(firstUntil);
+        const applied = { ...original, snoozedAt: read().snoozedAt, snoozedUntil: firstUntil };
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        await reschedule(at(200_000_000));
+        await loseReply(first);
+        net.offline = true;
+        const until = at(259_200_000);
+        await reschedule(until);
+        await replay(arrived ? applied : original);
+        expectSent(until);
+      } finally {
+        await act(async () => { second.reject(rejected()); });
+        vi.useRealTimers();
+      }
+    });
+
+    it('still drops the phone change when the computer set a newer reminder', async () => {
+      const { original, net } = setup();
+      const changing = reply();
+      await reschedule(at(172_800_000));
+      net.offline = true;
+      await reschedule(at(259_200_000));
+      await act(async () => { changing.reject(rejected()); });
+      await replay({ ...original, snoozedAt: at(1_000), snoozedUntil: at(300_000_000) });
+      expect(patchMeta).not.toHaveBeenCalled();
+      expect(queued()).toBeUndefined();
+    });
+
+    it('sends one offline reschedule unchanged when nothing is awaiting a reply', async () => {
+      const { original, net } = setup();
+      net.offline = true;
+      const until = at(172_800_000);
+      await reschedule(until);
+      expect(mocks.invoke).not.toHaveBeenCalled();
+      expect(queued()?.basedOnSnoozedAt).toBe(original.snoozedAt);
+      await replay(original);
+      expectSent(until);
+    });
+
+    it('logs a failed cleanup of the offline record once, without the storage error', async () => {
+      const { net } = setup();
+      net.offline = true;
+      await reschedule(at(172_800_000));
+      net.offline = false;
+      mocks.invoke.mockImplementation(async (_device, _channel, args) => ({ ...read(), ...(args as [string, object])[1] }));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const write = vi.spyOn(AsyncStorage, 'setItem').mockRejectedValue(new Error('private-storage-detail'));
+      const erase = vi.spyOn(AsyncStorage, 'removeItem').mockRejectedValue(new Error('private-storage-detail'));
+      try {
+        await reschedule(at(200_000_000));
+        net.offline = true;
+        write.mockResolvedValueOnce(undefined);
+        await reschedule(at(210_000_000));
+        net.offline = false;
+        await reschedule(at(220_000_000));
+        expect(notifyCacheWriteFailure).toHaveBeenCalledTimes(2);
+        expect(warn.mock.calls).toEqual([['[offline-inbox] replay', { phase: 'clear-superseded-intent', code: 'STORAGE_WRITE_FAILED' }]]);
+      } finally {
+        warn.mockRestore();
+        write.mockRestore();
+        erase.mockRestore();
+      }
+    });
+  });
+
+  describe('the computer page, which does not pass an account', () => {
+    const storageKey = (userId: string) => `cindy.offlineInboxIntents.v1.${userId}`;
+    const stored = async (userId: string) =>
+      (JSON.parse(await AsyncStorage.getItem(storageKey(userId)) ?? '{"intents":[]}') as { intents: { sessionId: string }[] })
+        .intents.map(intent => intent.sessionId).sort();
+    function ComputerPage({ offline }: { offline: boolean }) {
+      actions = useSessionListActions({ preferredRpcDeviceId: 'host', isDeviceOffline: () => offline });
+      return null;
+    }
+
+    it('saves an offline change for the signed-in account without dropping the saved queue', async () => {
+      await queueMobileOfflineInboxComplete(...scope.slice(0, 2) as [string, string], 'saved-earlier', row);
+      inboxTesting.reset();
+      await act(async () => root.render(createElement(ComputerPage, { offline: true })));
+      await act(async () => { actions.sessionSwipeControls.onComplete?.(row); });
+      await vi.waitFor(async () => expect(await stored(scope[0])).toEqual(['saved-earlier', row.id].sort()));
+    });
+
+    it('clears the superseded offline record once an online change is confirmed', async () => {
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      await queueMobileOfflineInboxComplete(...scope, row);
+      inboxTesting.reset();
+      const until = tomorrow();
+      mocks.invoke.mockImplementation(async (_device: string, channel: string) =>
+        channel === 'local-db:sessions:patch-meta' ? { ...row, snoozedUntil: until } : undefined);
+      await act(async () => root.render(createElement(ComputerPage, { offline: false })));
+      act(() => actions.sessionSwipeControls.onSnooze?.(row));
+      act(() => actions.confirmSnooze(until));
+      await act(async () => actions.handleSnoozeClosed());
+      await vi.waitFor(() => expect(pending()).toBeUndefined());
+      expect(await stored(scope[0])).toEqual([]);
+    });
+
+    it.each([
+      ['snooze', 'wake', { snoozedUntil: null }],
+      ['snooze', 'archive', { status: 'archived' }],
+      ['snooze', 'delete', { status: 'deleted' }],
+      ['complete', 'restore', { status: 'active' }],
+      ['complete', 'reminder', { snoozedUntil: new Date(Date.now() + 172_800_000).toISOString() }],
+    ] as const)('does not replay a queued %s over a later confirmed %s', async (queuedKind, _name, patch) => {
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      if (queuedKind === 'complete') await queueMobileOfflineInboxComplete(...scope, row);
+      else await queueMobileOfflineInboxSnooze(...scope, row, tomorrow());
+      let host: RemoteSession = { ...row };
+      mocks.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+        if (channel !== 'local-db:sessions:patch-meta') return undefined;
+        host = { ...host, ...(args as [string, Partial<RemoteSession>])[1] };
+        return { ...host };
+      });
+      remoteSessionStore.upsertDeviceSession('host', 'Computer', row);
+      act(() => root.render(createElement(ComputerPage, { offline: false })));
+      await act(async () => { await actions.patchSession(row, patch); });
+      await replay(host);
+      expect(patchMeta).not.toHaveBeenCalled();
+      expect(pending()).toBeUndefined();
+      expect(await stored(scope[0])).toEqual([]);
+    });
+
+    it('does not queue an offline change for an account that signed in meanwhile', async () => {
+      inboxTesting.reset();
+      act(() => root.render(createElement(ComputerPage, { offline: true })));
+      await act(async () => {
+        actions.sessionSwipeControls.onComplete?.(row);
+        setMobileAuthOwner('user-2');
+        await hydrateMobileOfflineInboxIntents('user-2');
+      });
+      await act(async () => {});
+      expect(pending()).toBeUndefined();
+      expect(await stored('user-2')).toEqual([]);
+    });
+
+    it('does not record a reminder still being sent against an account that signed in meanwhile', async () => {
+      act(() => root.render(createElement(ComputerPage, { offline: false })));
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      let answer!: (value: unknown) => void;
+      mocks.invoke.mockImplementation((_device: string, channel: string) => channel === 'local-db:sessions:patch-meta'
+        ? new Promise(resolve => { answer = resolve; }) : Promise.resolve(undefined));
+      const until = tomorrow();
+      act(() => actions.sessionSwipeControls.onSnooze?.(row));
+      act(() => actions.confirmSnooze(until));
+      await act(async () => actions.handleSnoozeClosed());
+      setMobileAuthOwner('user-2');
+      await hydrateMobileOfflineInboxIntents('user-2');
+      await queueMobileOfflineInboxComplete('user-2', scope[1], row.id, row);
+      expect(pending()?.sentSnoozedUntil).toBeUndefined();
+      await act(async () => { answer({ ...row, snoozedUntil: until }); });
+      expect(pending()?.sentSnoozedUntil).toBeUndefined();
+      expect(await stored('user-2')).toEqual([row.id]);
+    });
+  });
+
+  it('checks for a computer reminder received during archive preflight', async () => {
+    const cached = { ...row };
+    await queueMobileOfflineInboxComplete(...scope, row);
+    await replay(cached, true, async () => {
+      cached.snoozedAt = new Date(Date.now() + 1000).toISOString();
+      cached.snoozedUntil = tomorrow();
+      return 'clean';
+    });
+    expect(patchMeta).not.toHaveBeenCalled();
+    expect(pending()).toBeUndefined();
+  });
+
+  it.each(['cached', 'fetched', 'archive', 'wake'])('respects a later computer reminder (%s)', async source => {
+    if (source === 'archive') await queueMobileOfflineInboxComplete(...scope, row);
+    else if (source === 'wake') await queueMobileOfflineInboxSnooze(...scope, { ...row, snoozedUntil: tomorrow() }, null);
+    else await queueMobileOfflineInboxSnooze(...scope, row, tomorrow());
+    expect(pending()).toBeDefined();
+    await replay({
+      ...row, snoozedUntil: new Date(Date.now() + 172_800_000).toISOString(),
+      snoozedAt: new Date(Date.now() + 1000).toISOString(),
+    }, source === 'cached');
+    expect(patchMeta).not.toHaveBeenCalled();
+    expect(pending()).toBeUndefined();
+  });
 });
