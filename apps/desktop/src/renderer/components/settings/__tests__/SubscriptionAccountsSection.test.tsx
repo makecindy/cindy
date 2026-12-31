@@ -670,8 +670,7 @@ describe('SubscriptionAccountsSection usage', () => {
     Element.prototype.scrollIntoView ??= () => undefined;
     fireEvent.click(control.getByRole('combobox', { name: 'modelGroups.settings.pick' }));
     expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual([
-      'modelGroups.strategy.expiring.title', 'modelGroups.strategy.order.title', 'modelGroups.strategy.rotate.title',
-      'modelGroups.strategy.headroom.title', 'modelGroups.strategy.drain.title', 'modelGroups.strategy.weighted.title',
+      'modelGroups.strategy.expiring.title', 'modelGroups.strategy.order.title', 'modelGroups.strategy.weighted.title',
     ]);
     fireEvent.click(screen.getByRole('option', { name: 'modelGroups.strategy.order.title' }));
     await waitFor(() => expect(window.electronAPI.subscriptionAccounts.command)

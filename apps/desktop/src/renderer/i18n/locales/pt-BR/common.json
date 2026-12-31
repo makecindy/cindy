@@ -709,7 +709,6 @@
     "accountPick": {
       "title": "Conta para uso remoto e compartilhado",
       "description": "Novas tarefas vindas de compartilhamentos ou dos seus outros computadores escolhem a conta desta forma. As tarefas no computador do provedor que não usam roteamento inteligente também.",
-      "weightedHint": "Defina a proporção de cada conta na lista de contas do computador do provedor.",
       "saveFailed": "Não foi possível salvar esta opção. Tente novamente.",
       "unsupported": "O computador do provedor ainda não permite alterar isto aqui."
     },

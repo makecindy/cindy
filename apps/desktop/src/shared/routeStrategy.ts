@@ -13,7 +13,6 @@ export function splitRouteStrategies(available: readonly RouteStrategy[]): { pri
 }
 
 export const SAME_SOURCE_ROUTE_STRATEGIES: readonly RouteStrategy[] = ['expiring', 'order'];
-export const ACCOUNT_POOL_ROUTE_STRATEGIES: readonly RouteStrategy[] = ['expiring', 'order', 'rotate', 'headroom', 'drain', 'weighted'];
 
 const FROM_LEGACY: Record<string, RouteStrategy> = {
   least: 'expiring', usage: 'expiring', round: 'rotate', order: 'order', weight: 'weighted',

@@ -73,7 +73,6 @@ import { isClassicalLocale, modernLocaleOf } from '../../../shared/locale';
 import { providersSettings } from './ProvidersSection.settings-search';
 import { useAccountsRoute } from '@/features/model-groups/modelGroupsClient';
 import { RouteStrategyControl } from './RouteStrategyControl';
-import { ACCOUNT_POOL_ROUTE_STRATEGIES } from '../../../shared/routeStrategy';
 import { SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingDefinition } from './useSettingDefinition';
 import { codexAccountErrorKeys, codexResetScope } from '../../../shared/subscriptionAccounts';
@@ -598,7 +597,7 @@ export function SubscriptionAccountsSection({
       )}
       {view && accounts.length > 0 && (
         <>
-          {balancing && <RouteStrategyControl strategy={view.strategy} strategies={ACCOUNT_POOL_ROUTE_STRATEGIES} providerId={providerId} disabled={busy} routedBy={accountsRoute?.name}
+          {balancing && <RouteStrategyControl strategy={view.strategy} providerId={providerId} disabled={busy} routedBy={accountsRoute?.name}
             onChange={(strategy) => void run({ action: 'configure', providerId, strategy })} />}
           <PoolQuotaSummaryBanner pool={sectionPool} nowMs={summaryNow} />
           <QuotaWindowSubgridContext.Provider value={true}>

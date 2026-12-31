@@ -703,7 +703,6 @@
     "accountPick": {
       "title": "Account choice for remote & sharing",
       "description": "New sessions from people you share with or from your other computers pick an account this way. Sessions on the provider’s computer that don’t use smart routing do too.",
-      "weightedHint": "Set each account’s ratio in the account list on the provider’s computer.",
       "saveFailed": "Could not save this choice. Try again.",
       "unsupported": "The provider’s computer doesn’t support changing this here yet."
     },

@@ -40,18 +40,18 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('ShareAccountStrategySection', () => {
-  it('offers every way an account pool can choose and saves the picked one on this computer', async () => {
+  it('offers automatic and in-order, and saves the picked one on this computer', async () => {
     render(<ShareAccountStrategySection providerId="anthropic" />);
     fireEvent.keyDown(await screen.findByRole('combobox', { name: pick }), { key: 'ArrowDown' });
     expect((await screen.findAllByRole('option')).map(option => option.textContent))
-      .toEqual(['expiring', 'order', 'rotate', 'headroom', 'drain', 'weighted'].map(title));
-    fireEvent.click(screen.getByRole('option', { name: title('rotate') }));
-    await waitFor(() => expect(local).toHaveBeenCalledWith({ action: 'configure', providerId: 'anthropic', strategy: 'rotate' }));
-    expect(await screen.findByText('modelGroups.strategy.rotate.hint')).toBeTruthy();
+      .toEqual(['expiring', 'order'].map(title));
+    fireEvent.click(screen.getByRole('option', { name: title('order') }));
+    await waitFor(() => expect(local).toHaveBeenCalledWith({ action: 'configure', providerId: 'anthropic', strategy: 'order' }));
+    expect(await screen.findByText('modelGroups.strategy.order.hint')).toBeTruthy();
     expect(remote).not.toHaveBeenCalled();
   });
 
-  it('reads and saves the setting of the computer being managed', async () => {
+  it('shows a retired choice of the managed computer and changes it back to automatic there', async () => {
     strategy = 'rotate';
     render(<ShareAccountStrategySection providerId="anthropic" deviceId="studio" />);
     expect(await screen.findByText('modelGroups.strategy.rotate.hint')).toBeTruthy();
@@ -69,7 +69,7 @@ describe('ShareAccountStrategySection', () => {
     render(<ShareAccountStrategySection providerId="anthropic" deviceId="studio" />);
     await screen.findByRole('combobox', { name: pick });
     remote.mockRejectedValueOnce(new Error(message));
-    await choose('rotate');
+    await choose('order');
     expect((await screen.findByRole('alert')).textContent).toContain(notice);
     expect(screen.getByText('modelGroups.strategy.expiring.hint')).toBeTruthy();
   });
@@ -81,7 +81,7 @@ describe('ShareAccountStrategySection', () => {
     expect(local).toHaveBeenCalledTimes(1);
     strategy = 'weighted';
     act(() => edited({ providerId: 'anthropic' }));
-    expect(await screen.findByText('providerShare.accountPick.weightedHint')).toBeTruthy();
+    expect(await screen.findByText('modelGroups.strategy.weighted.hint')).toBeTruthy();
   });
 
   it.each([

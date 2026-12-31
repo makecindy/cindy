@@ -703,7 +703,6 @@
     "accountPick": {
       "title": "Pilihan akun untuk jarak jauh & berbagi",
       "description": "Tugas baru dari berbagi atau dari komputer Anda yang lain memilih akun dengan cara ini. Tugas di komputer penyedia yang tidak memakai perutean pintar juga begitu.",
-      "weightedHint": "Atur rasio tiap akun di daftar akun pada komputer penyedia.",
       "saveFailed": "Pilihan ini tidak bisa disimpan. Coba lagi.",
       "unsupported": "Komputer penyedia belum mendukung perubahan ini dari sini."
     },

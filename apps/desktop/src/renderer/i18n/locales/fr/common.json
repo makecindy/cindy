@@ -709,7 +709,6 @@
     "accountPick": {
       "title": "Choix du compte pour le partage et le distant",
       "description": "Les nouvelles tâches issues d’un partage ou de vos autres ordinateurs choisissent un compte de cette façon. C’est aussi le cas des tâches de l’ordinateur du fournisseur qui n’utilisent pas le routage intelligent.",
-      "weightedHint": "Définissez la part de chaque compte dans la liste des comptes, sur l’ordinateur du fournisseur.",
       "saveFailed": "Impossible d’enregistrer ce choix. Réessayez.",
       "unsupported": "L’ordinateur du fournisseur ne permet pas encore de modifier ce choix ici."
     },

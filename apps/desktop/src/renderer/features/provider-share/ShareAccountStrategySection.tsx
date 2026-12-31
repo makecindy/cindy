@@ -6,11 +6,11 @@ import { Select } from '@/components/ui/select';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
+import { sameSourceStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { extractIpcError } from '@/utils/ipcError';
 
-import { ACCOUNT_POOL_ROUTE_STRATEGIES, routeStrategyOf, type RouteStrategy } from '../../../shared/routeStrategy';
+import { routeStrategyOf, type RouteStrategy } from '../../../shared/routeStrategy';
 import {
   SUBSCRIPTION_ACCOUNTS_CHANGED,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
@@ -91,17 +91,14 @@ export function ShareAccountStrategySection({ providerId, poolKind, deviceId }: 
         <SettingsRow
           wrap
           title={t('modelGroups.settings.pick')}
-          hint={<>
-            {t(`modelGroups.strategy.${strategy}.hint`)}
-            {strategy === 'weighted' && <span className="block">{t('providerShare.accountPick.weightedHint')}</span>}
-          </>}
+          hint={t(`modelGroups.strategy.${strategy}.hint`)}
           trailing={
             <Select
               label={t('modelGroups.settings.pick')}
               value={strategy}
               disabled={saving}
               width="sm"
-              groups={routeStrategySelectGroups(ACCOUNT_POOL_ROUTE_STRATEGIES, t, strategy)}
+              groups={sameSourceStrategySelectGroups(strategy, t)}
               onValueChange={(value) => { if (value !== strategy) void save(value as RouteStrategy); }}
             />
           }

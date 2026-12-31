@@ -709,7 +709,6 @@
     "accountPick": {
       "title": "Cuenta para uso remoto y compartido",
       "description": "Las tareas nuevas que llegan por un recurso compartido o desde tus otras computadoras eligen la cuenta de esta forma. También las tareas de la computadora del proveedor que no usan enrutamiento inteligente.",
-      "weightedHint": "Define la proporción de cada cuenta en la lista de cuentas de la computadora del proveedor.",
       "saveFailed": "No se pudo guardar esta opción. Inténtalo de nuevo.",
       "unsupported": "La computadora del proveedor aún no permite cambiar esto desde aquí."
     },
