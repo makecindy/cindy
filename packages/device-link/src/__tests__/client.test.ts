@@ -5,7 +5,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, isPeerOfflineUnconfirmedError, LINK_OPEN_LOST, PEER_NOT_REACHED_MESSAGE, PEER_NOT_REACHED_UNSENT_MESSAGE, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
+import { DeviceLinkClient, isPeerOfflineUnconfirmedError, LINK_OPEN_LOST, PEER_NOT_REACHED_MESSAGE, PEER_NOT_REACHED_UNSENT_MESSAGE, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, SYSTEM_SUSPEND_WAKE_CHECK_MS, SYSTEM_SUSPEND_WATCH_MAX_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
   SERVER_CAPABILITY_NOTIFY,
@@ -9608,6 +9608,84 @@ describe('DeviceLinkClient', () => {
       expect(h.sockets.length).toBe(held + 1);
       expect(onSystemSuspendHoldExpired).toHaveBeenCalledOnce();
     } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  describe('休眠期间的短暂唤醒', () => {
+    const sleepFor = (ms: number) => vi.setSystemTime(Date.now() + ms);
+    const suspended = async () => {
+      vi.useFakeTimers();
+      const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10, pingIntervalMs: 24 * 60 * 60_000 } });
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      h.client.suspendConnectionsForSystemSleep();
+      return h;
+    };
+
+    it('每次只醒几十秒时一直保持离线，真正唤醒后立即重连', async () => {
+      const h = await suspended();
+      try {
+        const held = h.sockets.length;
+        await vi.advanceTimersByTimeAsync(30_000);
+        for (let i = 0; i < 6; i++) {
+          sleepFor(16 * 60_000);
+          await vi.advanceTimersByTimeAsync(45_000);
+        }
+        expect(h.sockets.length).toBe(held);
+        h.client.restartConnections('system-resume');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sockets.length).toBe(held + 1);
+        h.current().ack();
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
+        expect(h.client.getStatus()).toBe('online');
+        expect(h.sockets.length).toBe(held + 1);
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
+
+    it('漏掉唤醒事件时清醒满保持期会重连，再次睡去后先下线再重新等待', async () => {
+      const h = await suspended();
+      try {
+        const held = h.sockets.length;
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WAKE_CHECK_MS + SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
+        expect(h.sockets.length).toBe(held + 1);
+        const fallback = h.current();
+        fallback.ack();
+        expect(h.client.getStatus()).toBe('online');
+
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WAKE_CHECK_MS);
+        expect(fallback.closed).toEqual({ code: 1001, reason: 'system-suspend' });
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+        expect(h.sockets.length).toBe(held + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(h.sockets.length).toBe(held + 2);
+        const recovered = h.current();
+        recovered.ack();
+
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WATCH_MAX_MS);
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WAKE_CHECK_MS);
+        expect(recovered.closed).toBeNull();
+        expect(h.client.getStatus()).toBe('online');
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
+
+    it('事件循环短暂卡顿不会重新计时，停止后不再重连', async () => {
+      const h = await suspended();
+      try {
+        const held = h.sockets.length;
+        await vi.advanceTimersByTimeAsync(30_000);
+        sleepFor(8_000);
+        await vi.advanceTimersByTimeAsync(25_000);
+        expect(h.sockets.length).toBe(held + 1);
+        h.current().ack();
+        h.client.stop();
+        sleepFor(16 * 60_000);
+        await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WATCH_MAX_MS);
+        expect(h.sockets.length).toBe(held + 1);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { h.client.stop(); vi.useRealTimers(); }
+    });
   });
 
   it('stop 后不再重连', async () => {
