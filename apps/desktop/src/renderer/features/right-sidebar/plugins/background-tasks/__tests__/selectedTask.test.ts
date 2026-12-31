@@ -86,7 +86,7 @@ describe('resolveSelectedTaskItem', () => {
       provider: 'claude-code',
       orderIndex: -1,
     };
-    const messages = [
+    const messages: ChatMessage[] = [
       {
         clientId: 'c1',
         role: 'tool_use',
@@ -101,7 +101,7 @@ describe('resolveSelectedTaskItem', () => {
         toolUseId: 'tu-1',
         content: 'Command running in background with ID: job-1. Output is being written to: /tmp/job-1.output',
       },
-    ] as unknown as ChatMessage[];
+    ];
 
     expect(
       resolveSelectedTaskItem({
@@ -135,7 +135,7 @@ describe('resolveSelectedTaskItem', () => {
       toolUseId: 'tu-b',
       orderIndex: 1,
     };
-    const messages = [
+    const messages: ChatMessage[] = [
       {
         clientId: 'ca',
         role: 'tool_use',
@@ -164,7 +164,7 @@ describe('resolveSelectedTaskItem', () => {
         toolUseId: 'tu-b',
         content: 'Command running in background with ID: dup-1. Output is being written to: /tmp/dup-1.output',
       },
-    ] as unknown as ChatMessage[];
+    ];
 
     expect(findUniqueReceiptBashItem('dup-1', messages, [itemA, itemB])).toBeNull();
   });
@@ -174,24 +174,22 @@ describe('canLocateBashTaskInSession', () => {
   const bashCall = (
     toolUseId: string,
     extra: Partial<ChatMessage> = {},
-  ): ChatMessage =>
-    ({
-      clientId: `c-${toolUseId}`,
-      role: 'tool_use',
-      content: '',
-      toolUseId,
-      toolName: 'Bash',
-      toolInput: { command: 'pnpm test', run_in_background: true },
-      ...extra,
-    }) as unknown as ChatMessage;
+  ): ChatMessage => ({
+    clientId: `c-${toolUseId}`,
+    role: 'tool_use',
+    content: '',
+    toolUseId,
+    toolName: 'Bash',
+    toolInput: { command: 'pnpm test', run_in_background: true },
+    ...extra,
+  });
 
-  const receipt = (toolUseId: string, taskId: string): ChatMessage =>
-    ({
-      clientId: `r-${toolUseId}-${taskId}`,
-      role: 'tool_result',
-      toolUseId,
-      content: `Command running in background with ID: ${taskId}. Output is being written to: /tmp/${taskId}.output`,
-    }) as unknown as ChatMessage;
+  const receipt = (toolUseId: string, taskId: string): ChatMessage => ({
+    clientId: `r-${toolUseId}-${taskId}`,
+    role: 'tool_result',
+    toolUseId,
+    content: `Command running in background with ID: ${taskId}. Output is being written to: /tmp/${taskId}.output`,
+  });
 
   it.each(['running', 'completed', 'failed', 'stopped'] as const)(
     'returns true when taskUpdates contains a %s local_bash record',
@@ -274,7 +272,7 @@ describe('canLocateBashTaskInSession', () => {
             role: 'tool_result',
             toolUseId: 'tu-1',
             content: '<tool_use_error>Command rejected</tool_use_error>',
-          } as unknown as ChatMessage,
+          },
         ],
         taskUpdates: new Map(),
         isSessionStreaming: false,

@@ -3,11 +3,14 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import zh from '@/i18n/locales/zh-CN/common.json';
+import type { BackgroundTaskOutputTailResult } from '../../../../../../shared/backgroundTaskOutput';
 
 const h = vi.hoisted(() => ({
   rows: [] as unknown[],
   alive: [] as unknown[],
-  readTail: vi.fn(async () => ({ ok: false, reason: 'unavailable' })),
+  readTail: vi.fn<
+    (sessionId: string, taskId: string) => Promise<BackgroundTaskOutputTailResult>
+  >(async () => ({ ok: false, reason: 'unavailable' })),
   listTasks: vi.fn(),
   text: (_key: string, _options?: Record<string, unknown>): string => '',
 }));
