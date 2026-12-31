@@ -2,10 +2,11 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { marketSourceKey, pluginMarketFetchAddress, pluginMarketRepositoryFromUrl } from '../../../shared/pluginMarket';
+import { marketSourceKey, pluginMarketFetchAddress, pluginMarketRepositoryFromUrl, type MarketSource } from '../../../shared/pluginMarket';
 import { MarketSourceManager, marketCloneSlug } from '../sources/index';
 import { cloneMarketplace, hasBranchConditionalConfig, resolveFetchUrl, type GitExecutor } from '../sources/git';
 import { MarketSourceStore } from '../sources/store';
@@ -185,12 +186,20 @@ describe('fetch address context and refresh target with real git', () => {
     await git(['update-ref', 'refs/heads/main', first], path.join(root, 'b.git'));
 
     const configured = 'https://origin.example.test/acme/plugins.git';
-    const rewriteTo = (bare: string) => setConfig(`[url "file://${path.join(root, bare)}"]\n\tinsteadOf = ${configured}\n`);
+    const source: MarketSource = { type: 'git', url: configured, sparsePaths: [] };
+    const slug = marketCloneSlug('hub', source);
+    const baseCloneRoot = path.join(root, 'sources');
+    const legacyClonePath = path.join(baseCloneRoot, slug, 'incoming', `${'x'.repeat(36)}.staging-${'x'.repeat(36)}`);
+    const padding = 218 - legacyClonePath.length;
+    const cloneRoot = process.platform === 'win32' && padding > 1
+      ? path.join(baseCloneRoot, 'x'.repeat(padding - 1))
+      : baseCloneRoot;
+    const rewriteTo = (bare: string) => setConfig(`[url "${pathToFileURL(path.join(root, bare)).href}"]\n\tinsteadOf = ${configured}\n`);
     rewriteTo('a.git');
     const store = new MarketSourceStore(path.join(root, 'sources.v1.json'));
-    const manager = new MarketSourceManager({ store, cloneRoot: path.join(root, 'sources'), homeDir: root, gitExecutor: executor });
+    const manager = new MarketSourceManager({ store, cloneRoot, homeDir: root, gitExecutor: executor });
     await manager.addSource({ source: configured });
-    const slot = path.join(root, 'sources', marketCloneSlug('hub', { type: 'git', url: configured, sparsePaths: [] }));
+    const slot = path.join(cloneRoot, slug);
     const currentHead = async () => {
       const version = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
       return (await git(['rev-parse', 'HEAD'], path.join(slot, 'versions', version))).stdout.trim();
