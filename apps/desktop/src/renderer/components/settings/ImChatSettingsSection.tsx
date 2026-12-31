@@ -123,11 +123,6 @@ function initialOf(name: string): string {
   return Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '#';
 }
 
-function settingIdFor(channel: ImChatSettingsChannel): string | undefined {
-  if (channel === 'imessage') return undefined;
-  return channel === 'feishu' ? imBotSettings.feishuGroups.id : imBotSettings[channel].id;
-}
-
 function resolveChatDefaults(
   channel: ImChatSettingsChannel,
   chat: ImChatSettingsView,
@@ -183,7 +178,6 @@ export function ImChatSettingsCard({
   const isCompanion = Boolean(companionId || connectionId);
   const embedded = variant === 'embedded';
   const channels = channel === 'discord';
-  const settingId = settingIdFor(channel);
   const [list, setList] = useState<ImChatSettingsList | null>(null);
   const [defaults, setDefaults] = useState<ImDefaultSettingsState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -197,13 +191,13 @@ export function ImChatSettingsCard({
   const lastScopeKey = useRef<string | null>(null);
 
   const load = useCallback((refresh = false) => {
-    const read = window.electronAPI.maker?.imChatSettingsList;
+    const read = window.electronAPI?.maker?.imChatSettingsList;
     if (typeof read !== 'function') return;
     const version = ++requestVersion.current;
     setLoading(true);
     setLoadFailed(false);
     const readDefaults =
-      channel !== 'imessage' && typeof window.electronAPI.maker?.imDefaultSettingsGet === 'function'
+      channel !== 'imessage' && typeof window.electronAPI?.maker?.imDefaultSettingsGet === 'function'
         ? window.electronAPI.maker.imDefaultSettingsGet(channel).catch(() => null)
         : Promise.resolve(null);
     void Promise.all([
@@ -296,7 +290,7 @@ export function ImChatSettingsCard({
     const opening = expanded !== chatId;
     setExpanded(opening ? chatId : null);
     if (list) setGrouped(overriddenIds(list.chats));
-    if (opening && !isCompanion && channel !== 'imessage' && typeof window.electronAPI.maker?.imDefaultSettingsGet === 'function') {
+    if (opening && !isCompanion && channel !== 'imessage' && typeof window.electronAPI?.maker?.imDefaultSettingsGet === 'function') {
       const version = requestVersion.current;
       void window.electronAPI.maker
         .imDefaultSettingsGet(channel)
@@ -379,7 +373,6 @@ export function ImChatSettingsCard({
           isCompanion={isCompanion}
           defaults={defaults}
           disabled={pending !== null}
-          settingId={settingId}
           confirmLayer={confirmLayer}
           onToggle={() => toggleChat(chat.chatId)}
           onSave={(patch) => save(chat, patch)}
@@ -535,7 +528,6 @@ function ChatRow({
   isCompanion,
   defaults,
   disabled,
-  settingId,
   confirmLayer,
   onToggle,
   onSave,
@@ -549,13 +541,13 @@ function ChatRow({
   isCompanion: boolean;
   defaults: ImDefaultSettingsState | null;
   disabled: boolean;
-  settingId?: string;
   confirmLayer?: ConfirmOptions['layer'];
   onToggle: () => void;
   onSave: (patch: ImChatSettingsPatch) => Promise<boolean>;
   onResume: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  const setting = channel === 'feishu' ? imBotSettings.feishuGroups : channel === 'imessage' ? imBotSettings.imBot : imBotSettings[channel];
   const resolved = resolveChatDefaults(channel, chat, list, defaults, isCompanion);
   const route = chat.route ?? resolved.inheritedRoute;
   const permissionLabel = (mode: string) => {
@@ -606,6 +598,7 @@ function ChatRow({
                 : '[@container(min-width:504px)]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]',
             )}>
               <ChatEditor
+                channel={channel}
                 chat={chat}
                 name={name}
                 list={list}
@@ -614,7 +607,6 @@ function ChatRow({
                 route={route}
                 permissionLabel={permissionLabel}
                 disabled={disabled}
-                settingId={settingId}
                 confirmLayer={confirmLayer}
                 onSave={onSave}
               />
@@ -625,7 +617,7 @@ function ChatRow({
                     <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.groupActivation.hint`)}</span>
                   </div>
                   <SegmentedControl
-                    data-setting-id={settingId}
+                    data-setting-id={setting.id}
                     aria-label={t(`${K}.groupActivation.label`)}
                     value={chat.groupActivation}
                     disabled={disabled}
@@ -644,10 +636,10 @@ function ChatRow({
               )}
               {chat.kind !== 'dm' && (
                 <ChatMembersField
+                  channel={channel}
                   chat={chat}
                   name={name}
                   disabled={disabled}
-                  settingId={settingId}
                   confirmLayer={confirmLayer}
                   effectivePermission={resolved.effectivePermission}
                   effectivePermissionLabel={permissionLabel(resolved.effectivePermission)}
@@ -687,6 +679,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function ChatEditor({
+  channel,
   chat,
   name,
   list,
@@ -695,10 +688,10 @@ function ChatEditor({
   route,
   permissionLabel,
   disabled,
-  settingId,
   confirmLayer,
   onSave,
 }: {
+  channel: ImChatSettingsChannel;
   chat: ImChatSettingsView;
   name: string;
   list: ImChatSettingsList;
@@ -707,12 +700,12 @@ function ChatEditor({
   route: ImChatRoute;
   permissionLabel: (mode: string) => string;
   disabled: boolean;
-  settingId?: string;
   confirmLayer?: ConfirmOptions['layer'];
   onSave: (patch: ImChatSettingsPatch) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
+  const setting = channel === 'feishu' ? imBotSettings.feishuGroups : channel === 'imessage' ? imBotSettings.imBot : imBotSettings[channel];
   const projects = list.projects;
   const { showProject, channelProject, followedProject, fallbackPermission, inheritedPermission, effectivePermission } = resolved;
   const customizedRoute = chat.route !== null;
@@ -831,14 +824,14 @@ function ChatEditor({
     <>
       {showProject && (
         <Field label={t(`${K}.project.label`)}>
-          <Select data-setting-id={settingId} label={t(`${K}.project.label`)} value={projectValue} options={projectOptions} width="full"
+          <Select data-setting-id={setting.id} label={t(`${K}.project.label`)} value={projectValue} options={projectOptions} width="full"
             disabled={disabled} onValueChange={(value) => void changeProject(value)} />
         </Field>
       )}
       <Field label={t(`${K}.model.label`)}>
         <ModelSelector
           purpose="im-config"
-          data-setting-id={settingId}
+          data-setting-id={setting.id}
           remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: builtinAgentDeviceId }}
           deviceId={builtinAgentDeviceId ?? undefined}
           agentDevice={
@@ -929,7 +922,7 @@ function ChatEditor({
         />
       </Field>
       <Field label={t(`${K}.permission.label`)}>
-        <Select data-setting-id={settingId} label={t(`${K}.permission.label`)} value={chat.permissionMode ?? FOLLOW} options={permissionOptions}
+        <Select data-setting-id={setting.id} label={t(`${K}.permission.label`)} value={chat.permissionMode ?? FOLLOW} options={permissionOptions}
           width="full" disabled={disabled} onValueChange={(value) => void changePermission(value)} />
       </Field>
     </>
@@ -952,20 +945,20 @@ function moveRadioSelection(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 function ChatMembersField({
+  channel,
   chat,
   name,
   disabled,
-  settingId,
   confirmLayer,
   effectivePermission,
   effectivePermissionLabel,
   onSave,
   onResume,
 }: {
+  channel: ImChatSettingsChannel;
   chat: ImChatSettingsView;
   name: string;
   disabled: boolean;
-  settingId?: string;
   confirmLayer?: ConfirmOptions['layer'];
   effectivePermission: ImDefaultPermissionMode;
   effectivePermissionLabel: string;
@@ -974,6 +967,7 @@ function ChatMembersField({
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
+  const setting = channel === 'feishu' ? imBotSettings.feishuGroups : channel === 'imessage' ? imBotSettings.imBot : imBotSettings[channel];
   const limit = chat.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
   const unlimited = limit === IM_CHAT_MEMBER_UNLIMITED;
   const vars = { limit };
@@ -1020,7 +1014,7 @@ function ChatMembersField({
   return (
     <>
       <label className="col-span-full grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-0.5">
-        <Checkbox data-setting-id={settingId} className="mt-0.5" checked={chat.members} disabled={disabled}
+        <Checkbox data-setting-id={setting.id} className="mt-0.5" checked={chat.members} disabled={disabled}
           onChange={(event) => void onSave({ members: event.currentTarget.checked })} />
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.members.label`)}</span>
@@ -1051,7 +1045,7 @@ function ChatMembersField({
                     aria-checked={selected}
                     tabIndex={selected ? 0 : -1}
                     disabled={disabled}
-                    data-setting-id={settingId}
+                    data-setting-id={setting.id}
                     onClick={() => void changeMemberPermission(option)}
                     className={cn(
                       'flex w-full items-start gap-2.5 rounded-lg border px-3 py-2 text-left outline-none transition-colors duration-[var(--motion-fast)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-60',
@@ -1090,7 +1084,7 @@ function ChatMembersField({
           <div className="flex flex-col gap-1.5">
             <div className="max-w-[280px]">
               <Field label={t(`${K}.members.limit.label`)}>
-                <Select data-setting-id={settingId} label={t(`${K}.members.limit.label`)} value={String(limit)} options={limitOptions}
+                <Select data-setting-id={setting.id} label={t(`${K}.members.limit.label`)} value={String(limit)} options={limitOptions}
                   width="full" disabled={disabled} onValueChange={(value) => void changeLimit(value)} />
               </Field>
             </div>

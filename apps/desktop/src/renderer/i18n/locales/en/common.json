@@ -9689,7 +9689,7 @@
               "confirm": "Allow",
               "cancel": "Cancel"
             },
-            "allBypassWarning": "Full access is active: anyone in the group who @mentions the bot can read or write files and run commands without confirmation."
+            "allBypassWarning": "Full access is enabled: anyone in the group who @mentions the bot can read or write files and run commands without confirmation."
           }
         },
         "statusCustom": "Own settings",
