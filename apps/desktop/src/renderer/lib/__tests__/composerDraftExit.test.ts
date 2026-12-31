@@ -49,6 +49,7 @@ describe('drafts before an automatic restart', () => {
   let root: string;
   let disk: ReturnType<typeof createComposerDraftStore>;
   let mutate: (mutation: ComposerDraftMutation) => Promise<unknown>;
+  let remoteInvoke: ((deviceId: string, channel: string, args: unknown[]) => Promise<unknown>) | undefined;
   let stagedFile: string;
 
   beforeEach(async () => {
@@ -56,6 +57,7 @@ describe('drafts before an automatic restart', () => {
     await fs.mkdir(path.join(root, 'owner-a'));
     stagedFile = path.join(root, 'notes.txt');
     await fs.writeFile(stagedFile, 'sample');
+    remoteInvoke = undefined;
     vi.stubGlobal('localStorage', memoryStorage());
     openDisk();
   });
@@ -85,6 +87,12 @@ describe('drafts before an automatic restart', () => {
           list: () => disk.listSnapshot(),
           onChanged: () => () => {},
         },
+        ...(remoteInvoke ? {
+          deviceLink: {
+            invoke: (deviceId: string, channel: string, args: unknown[]) => remoteInvoke!(deviceId, channel, args),
+            onRemotePush: () => () => {},
+          },
+        } : {}),
       },
     });
     const store = await import('@/lib/composerDraftStore');
@@ -262,5 +270,99 @@ describe('drafts before an automatic restart', () => {
     const { store, collectUnsentWork } = await openWindow();
     store.saveDraft(TASK, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
     expect(await collectUnsentWork()).toEqual([]);
+  });
+
+  it('waits for a fully cleared text-only draft before allowing handover', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    store.saveDraft(TASK, { text: store.plainTextToTiptapDoc('typed words'), attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const write = mutate;
+    let releaseClear!: () => void;
+    mutate = (mutation) => new Promise((resolve, reject) => {
+      releaseClear = () => { void write(mutation).then(resolve, reject); };
+    });
+    store.saveDraft(TASK, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
+    expect(await store.saveComposerDrafts(100)).toBe(false);
+
+    mutate = write;
+    releaseClear();
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await disk.listSnapshot()).drafts).toEqual([]);
+  });
+
+  it('waits for removing the last attachment from an attachment-only draft before allowing handover', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    store.saveDraft(TASK, { text: null, attachments: [image('shot')] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const write = mutate;
+    let releaseRemoval!: () => void;
+    mutate = (mutation) => {
+      if (mutation.op !== 'removeAttachment') return write(mutation);
+      return new Promise((resolve, reject) => {
+        releaseRemoval = () => { void write(mutation).then(resolve, reject); };
+      });
+    };
+    store.saveDraft(TASK, { text: null, attachments: [] });
+    expect(await store.saveComposerDrafts(100)).toBe(false);
+
+    mutate = write;
+    releaseRemoval();
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await disk.listSnapshot()).drafts).toEqual([]);
+  });
+
+  it('waits for a fully cleared remote task draft before allowing handover', async () => {
+    const remoteDisk = createComposerDraftStore({
+      resolveOwnerScope: () => 'owner-a',
+      resolveProfileRoot: () => root,
+      resolveFilePath: () => path.join(root, 'owner-a', 'remote-composer-drafts.json'),
+      isLocalStagedPathAllowed: () => true,
+    });
+    let holdClear = false;
+    let releaseClear!: () => void;
+    remoteInvoke = (_deviceId, _channel, [mutation]) => {
+      const run = () => remoteDisk.mutate(mutation as ComposerDraftMutation, { caller: 'remote', sourceDeviceId: 'desktop' });
+      if (!holdClear) return run();
+      return new Promise((resolve, reject) => {
+        releaseClear = () => { void run().then(resolve, reject); };
+      });
+    };
+    const { store, collectUnsentWork } = await openWindow();
+    const key = remoteNewMakerDraftKey('other-computer');
+    store.saveDraft(key, { text: store.plainTextToTiptapDoc('remote words'), attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    holdClear = true;
+    store.saveDraft(key, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
+    expect(await store.saveComposerDrafts(100)).toBe(false);
+
+    holdClear = false;
+    releaseClear();
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await remoteDisk.listSnapshot()).drafts).toEqual([]);
+  });
+
+  it('waits for clearDraft pushClear before allowing handover', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    store.saveDraft(TASK, { text: store.plainTextToTiptapDoc('sent words'), attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const write = mutate;
+    let releaseClear!: () => void;
+    mutate = (mutation) => {
+      if (mutation.op !== 'clear') return write(mutation);
+      return new Promise((resolve, reject) => {
+        releaseClear = () => { void write(mutation).then(resolve, reject); };
+      });
+    };
+    store.clearDraft(TASK, { reason: 'sent' });
+    expect(await store.saveComposerDrafts(100)).toBe(false);
+
+    mutate = write;
+    releaseClear();
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await disk.listSnapshot()).drafts).toEqual([]);
   });
 });
