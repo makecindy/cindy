@@ -8,6 +8,7 @@ const exitReturns = process.env.STARTUP_EXIT_RETURNS === '1';
 const realApp = process.versions.electron ? require('electron').app : null;
 const markOnly = exitReturns || !!realApp;
 const [entry, defaultDir, receipt, scenario] = process.argv.slice(2);
+const computer = process.platform;
 process.argv = scenario ? [process.execPath, entry] : [process.execPath, entry, '--isolated'];
 if (scenario && !realApp) Object.defineProperty(process, 'platform', {
   value: typeof scenario === 'string' && scenario.startsWith('gpu-linux-') ? 'linux' : 'darwin',
@@ -395,12 +396,8 @@ if (scenario) {
       };
     }
     if (scenario !== 'gpu-unmanaged') {
-      globalThis.__CINDY_MANAGED_RELEASE__ = { commit: 'a'.repeat(40) };
-      if (scenario === 'gpu-switch-off') {
-        globalThis.__CINDY_PACKAGED_HANDOVER__ = 'off';
-      } else if (scenario === 'gpu-switch-on-not-cutover' || scenario === 'gpu-managed-none' || scenario === 'gpu-managed-corrupt' || scenario === 'gpu-managed-verify-failed') {
-        globalThis.__CINDY_PACKAGED_HANDOVER__ = 'on';
-      }
+      globalThis.__CINDY_PACKAGED_HANDOVER__ = scenario === 'gpu-switch-on-not-cutover' || scenario === 'gpu-managed-none' ||
+        scenario === 'gpu-managed-corrupt' || scenario === 'gpu-managed-verify-failed' ? 'on' : 'off';
       boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
         if (scenario === 'gpu-managed-verify-failed') throw new Error('profile check refused');
         await new Promise(resolve => setImmediate(resolve));
@@ -586,7 +583,7 @@ if (scenario === 'handover-switch') {
   };
   boundaries['./profileHandoverLauncher.js'] = {
     managedHandoverStarted: launcher.managedHandoverStarted,
-    switchedByPackagedHost: launcher.switchedByPackagedHost,
+    switchedByPackagedHost: input => launcher.switchedByPackagedHost({ ...input, platform: computer }),
     async enterManagedDesktop(_input, _resources, verify, result) {
       await verify();
       if (broken) {

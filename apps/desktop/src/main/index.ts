@@ -284,10 +284,10 @@ async function startDesktop(): Promise<void> {
   const findService = (diagnostic: StartupDiagnostic) => defaultDesktop
     ? installedService(process.platform, CURRENT_CINDY_REGION, undefined, diagnostic) : null;
   let service: ReturnType<typeof installedService> = null;
-  const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
+  const packagedHandover = typeof __CINDY_PACKAGED_HANDOVER__ === 'undefined' ? null : __CINDY_PACKAGED_HANDOVER__;
   const explain = (error: AdmissionError) => {
     const region = CURRENT_CINDY_REGION;
-    if (!app.isPackaged || instanceConfig || service || pin || region === 'dev') return error;
+    if (!app.isPackaged || instanceConfig || service || packagedHandover || region === 'dev') return error;
     return explainMissingHost(error, () => switchedByPackagedHost({
       source, appData: app.getPath('appData'), region, version: app.getVersion(), platform: process.platform,
     }));
@@ -303,10 +303,11 @@ async function startDesktop(): Promise<void> {
     }
     const appData = app.getPath('appData');
     const handoverSwitch = installHandoverSwitch({
-      packaged: typeof __CINDY_PACKAGED_HANDOVER__ === 'undefined' ? null : __CINDY_PACKAGED_HANDOVER__,
+      packaged: packagedHandover,
       appData, region: CURRENT_CINDY_REGION, argv: process.argv,
       started: () => managedHandoverStarted({ source, appData, region: CURRENT_CINDY_REGION, platform: process.platform }),
     });
+    const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
     const verify = coldStartVerifier(originalFs, pin, {
       platform: process.platform, arch: process.arch, region: CURRENT_CINDY_REGION, version: app.getVersion(),
       resources: process.resourcesPath, executable: process.execPath, packaged: app.isPackaged, custom: !!instanceConfig,

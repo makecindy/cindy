@@ -1,35 +1,54 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { cutoverScope, retirementFileIdentity } from '../host-cutover-launch';
-import { linuxCutoverPaths } from '../linuxCutoverBinding';
+import { publishWindowsTransportClose, recordedCutoverScope, recordedFileIdentity } from '../host-cutover-launch';
+import { linuxCutoverPaths, publishLinuxRetirement, readLinuxCutover } from '../linuxCutoverBinding';
 
 const ARGUMENT = '--handover-to-host';
 const mainDir = path.resolve(__dirname, '..');
 const localRequire = createRequire(__filename);
 let root: string;
-beforeAll(() => { root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-switch-start-'))); });
-afterAll(() => { rmSync(root, { recursive: true, force: true }); });
+beforeAll(() => { root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'cindy-switch-start-'))); });
+const sealed: string[] = [];
+afterAll(() => {
+  for (const directory of sealed) chmodSync(directory, 0o700);
+  rmSync(root, { recursive: true, force: true });
+});
 
 type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; broken?: 'VERIFY' | 'REBOOT' | 'OFFLINE' | 'BUSY'; switching?: boolean; adopted?: boolean; switchedBy?: 'app' | 'user'; service?: boolean };
 
-function recordSwitch(appData: string, profile: string, byApp: boolean) {
+function retire(appData: string, profile: string): string {
+  const boot = `${process.platform}:${randomUUID()}`;
+  if (process.platform === 'linux') {
+    const paths = linuxCutoverPaths(appData, 'global');
+    const registry = path.join(profile, '.dev-instances');
+    mkdirSync(registry, { mode: 0o700 });
+    sealed.push(registry);
+    publishLinuxRetirement(paths, profile, boot, 'fixture', 1);
+    return readLinuxCutover(paths).id;
+  }
   const file = path.join(profile, 'handover-reboot.sqlite');
-  writeFileSync(file, '', { mode: 0o600 });
-  const id = 'b'.repeat(48);
+  if (process.platform === 'win32') publishWindowsTransportClose(profile, boot, 'fixture', 1, () => {});
+  else writeFileSync(file, '', { mode: 0o600 });
   const db = new DatabaseSync(file);
   try {
-    db.exec('CREATE TABLE transport_close(id,boot,scope,identity,owner,generation)');
-    db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)')
-      .run(id, 'darwin:fixture', cutoverScope(profile), retirementFileIdentity(file, 1n, false), 'fixture', 1);
+    if (process.platform !== 'win32') {
+      db.exec('CREATE TABLE transport_close(id,boot,scope,identity,owner,generation)');
+      db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)')
+        .run('b'.repeat(48), boot, recordedCutoverScope(profile), recordedFileIdentity(file), 'fixture', 1);
+    }
+    return String(db.prepare('SELECT id FROM transport_close').get()?.id);
   } finally { db.close(); }
-  const key = createHash('sha256').update(JSON.stringify([id])).digest('hex');
+}
+
+function recordSwitch(appData: string, profile: string, byApp: boolean) {
+  const key = createHash('sha256').update(JSON.stringify([retire(appData, profile)])).digest('hex');
   if (byApp) writeFileSync(path.join(appData, `.cindy-handover-global-${key}.json`), '{}');
 }
 
