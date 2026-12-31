@@ -1634,3 +1634,30 @@ test('device restore publishes a managed alias through the authenticated Host ro
   await denied(await page.call(devices, [restore]));
   assert.deepEqual(calls, ['status', 'enroll']);
 });
+
+test('device restore names the managed host after the peer in the Host SSH list', async t => {
+  const f = await fixture(t);
+  const page = await f.openWindow();
+  const link = f.connect();
+  const file = ownerScopedUserDataPath('ssh-device-access.json');
+  const { emptySshDeviceTarget } = await import('../../../desktop/src/main/ssh-access/sshDeviceAccessRecord.js');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, keyDeviceId: null,
+    targets: { desktop: { ...emptySshDeviceTarget(1), userDeleted: true } } }));
+  t.mock.method(link.sshController, 'self', () => 'local');
+  t.mock.method(link.sshController, 'peer', (id: string) => id === 'desktop' ? { desktop: true, name: 'Studio' } : null);
+  t.mock.method(link.sshController, 'guard', () => () => {});
+  t.mock.method(link, 'invokeRemoteWorker', async (id: string, _channel: string, args: Array<{ action: string }>, check: () => void) => {
+    check();
+    assert.equal(id, 'desktop');
+    return { ok: true, result: { enabled: true, authorized: true, revision: 7, transports: ['tunnel'],
+      endpoint: { user: 'fixture', port: 22, addresses: [], hostKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + 'A'.repeat(43)] } } };
+  });
+  await read(await page.call(devices, [{ operation: 'restore', deviceId: 'desktop' }]));
+  const config = await readSshConfigDetailed(path.join(f.root, 'device-home', '.ssh', 'config'),
+    { managedConfigPath: path.join(f.root, 'device-home', '.ssh', 'cindy.conf') });
+  assert.equal(config.diagnostic, null);
+  f.hostSsh.pool.directory.hydrate(config.hosts, f.admission.assertCurrent);
+  const listed = await f.hostSsh.management!.list();
+  const host = listed.hosts.find(entry => entry.config.id === 'cindy-studio');
+  assert.equal(host?.config.displayName, 'Studio', JSON.stringify(listed));
+});

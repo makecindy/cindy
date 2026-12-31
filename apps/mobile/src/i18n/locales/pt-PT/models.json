@@ -52,6 +52,15 @@
       "max": "Máximo",
       "ultra": "Ultra",
       "persistent": "Persistente"
+    },
+    "codexEffortDescriptions": {
+      "low": "Respostas rápidas com raciocínio ligeiro",
+      "medium": "Equilíbrio entre velocidade e profundidade",
+      "high": "Raciocínio mais profundo para tarefas difíceis",
+      "xhigh": "Raciocínio alargado para problemas complexos",
+      "max": "Raciocínio máximo num único Agent; não cria Subagents automaticamente",
+      "ultra": "Cria Subagents em paralelo automaticamente para tarefas complexas",
+      "persistent": "Trabalho autónomo prolongado; não cria Subagents automaticamente"
     }
   },
   "contextWindowSwitch": {
@@ -184,6 +193,7 @@
       "limitedUntil": "Sem quota até {{reset}}",
       "belowReserve": "Atingiu a reserva mínima de quota",
       "belowReservePercent": "Atingiu a reserva mínima de quota de {{percent}}%",
+      "quotaUnreadable": "Não é possível ler a quota deste modelo agora; nada foi enviado para proteger a reserva mínima de quota. Tente mais tarde",
       "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",
       "noVision": "A mensagem tem imagens e esta fonte não as consegue ver",
       "expiringQuota": "Restam {{left}}% da quota, reposta a {{reset}}, por isso vai primeiro",

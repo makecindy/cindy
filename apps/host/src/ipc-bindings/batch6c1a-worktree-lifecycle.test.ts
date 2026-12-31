@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import readline from 'node:readline';
 import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -38,6 +39,8 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { gitWorktreeIpcBindings } from './git-worktree.ts';
+import { removeWorktreeDependencyPrep } from '../../../desktop/src/main/worktree/dependencyPrepCore.ts';
+import type { WorktreeDependencyStatus } from '../../../desktop/src/shared/worktreeDependencies.ts';
 import { parseReleasedRemoteWorktreeCreateResult } from '../../../desktop/src/renderer/features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser.ts';
 import { parseReleasedMobileWorktreeCreateResult } from '../../../mobile/src/__tests__/releasedMobileWorktreeCreateParser.ts';
 
@@ -226,9 +229,10 @@ function creation(repo: string, name = 'new-tree') {
     recoveryKey: 'fixture-recovery-key-0001' };
 }
 
-test('the three write channels are registered once, with the worktree-lifecycle reply scope', () => {
+test('the lifecycle channels are registered once, with the worktree-lifecycle reply scope', () => {
   const channels = HOST_IPC_FAMILIES['worktree-lifecycle'].map(entry => entry.channel).sort();
-  assert.deepEqual(channels, ['worktree:cancel-precreated', 'worktree:create', 'worktree:discard-precreated']);
+  assert.deepEqual(channels, ['worktree:cancel-precreated', 'worktree:create',
+    'worktree:dependencies:control', 'worktree:dependencies:status', 'worktree:discard-precreated']);
   const family = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'worktree-lifecycle')!;
   assert.deepEqual([...family.replyChannels ?? []].sort(), channels);
   const claims = [...HOST_FAMILY_ASSEMBLY, ...HOST_INLINE_REPLY_SCOPES].flatMap(claim => claim.replyChannels ?? []);
@@ -248,6 +252,42 @@ test('Host creates a checkout for a registered project before its first task', {
   const receipt = await f.read('create', request);
   assert.equal(receipt.ok, true, f.explain(receipt));
   assert.equal(receipt.meta.baseRepo, f.otherRepo);
+});
+
+test('Host asks before installing dependencies in a new checkout and refuses an approval for other input', { timeout: 60_000 }, async t => {
+  const f = await fixture(t);
+  await drizzle(f.db).insert(recentWorkdirs).values({ path: f.otherRepo, lastUsedAt: 1 });
+  fs.writeFileSync(path.join(f.otherRepo, '.gitignore'), 'node_modules/\n');
+  fs.writeFileSync(path.join(f.otherRepo, 'package.json'), JSON.stringify({ scripts: { postinstall: 'node setup.js' } }));
+  fs.writeFileSync(path.join(f.otherRepo, 'package-lock.json'), '{}');
+  execFileSync('git', ['-C', f.otherRepo, 'add', '.']);
+  execFileSync('git', ['-C', f.otherRepo, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'manifest']);
+  const request = creation(f.otherRepo);
+  const receipt = await f.read('create', request);
+  assert.equal(receipt.ok, true, f.explain(receipt));
+  t.after(() => removeWorktreeDependencyPrep(receipt.meta.path));
+  assert.deepEqual(await f.read('dependencies:status', request.sessionId), { state: 'checking' });
+
+  f.db.prepare("INSERT INTO sessions (id, status, workspace_kind, working_dir, project_dir, worktree_path) VALUES (?, 'active', 'project', ?, ?, ?)")
+    .run(request.sessionId, receipt.meta.path, f.otherRepo, receipt.meta.path);
+  let status = { state: 'checking' } as WorktreeDependencyStatus;
+  for (const deadline = Date.now() + 30_000; status.state === 'checking' && Date.now() < deadline;) {
+    // real-wait: 真实 Host 在后台读取 Git 工作区，状态只能经真实 IPC 查询
+    await delay(100);
+    status = await f.read('dependencies:status', request.sessionId);
+  }
+  assert.equal(status.state, 'needs-approval');
+  assert.equal(status.command, 'npm ci');
+  assert.deepEqual(status.scripts, ['package.json · postinstall: node setup.js']);
+
+  const invalid = await f.invoke('worktree:dependencies:control', [{ sessionId: request.sessionId, action: 'approve' }]);
+  assert.notEqual(invalid.status, 200);
+  const unchanged = await f.read('dependencies:control', {
+    sessionId: request.sessionId, action: 'approve', fingerprint: '0'.repeat(64),
+  });
+  assert.equal(unchanged.state, 'needs-approval');
+  assert.equal(fs.existsSync(path.join(receipt.meta.path, 'node_modules')), false);
+  assert.deepEqual(await f.read('dependencies:control', { sessionId: request.sessionId, action: 'skip' }), { state: 'none' });
 });
 
 const HOLD_REGISTRY_LOCK = `
@@ -299,22 +339,23 @@ test('a create waits for the registry lock another process holds under the same 
   assert.equal((await f.read('get-for-session', request.sessionId)).generation, receipt.meta.generation);
 });
 
-function addLocalLongPathRecovery(profile: string, sessionId: string) {
+function addLocalRecoveryMetadata(profile: string, sessionId: string) {
   const registry = path.join(profile, 'worktrees.json');
   const stored = JSON.parse(fs.readFileSync(registry, 'utf8'));
   const meta = stored.worktrees[sessionId];
   meta.longPathRecovery = { generation: meta.generation, head: 'a'.repeat(40) };
+  meta.checkoutTimeoutRecovery = { generation: meta.generation, head: 'b'.repeat(40), checkoutFlag: '1', retryBlocked: true };
   fs.writeFileSync(registry, JSON.stringify(stored));
 }
 
-test('Host keeps local long path recovery out of replayed receipts and registry reads', { timeout: 30_000 }, async t => {
+test('Host keeps local recovery metadata out of replayed receipts and registry reads', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   const request = creation(f.repo);
   const created = await f.read('create', request);
   assert.equal(created.ok, true, f.explain(created));
   const visible = await f.read('get-for-session', request.sessionId);
   const listed = await f.read('list-all');
-  addLocalLongPathRecovery(f.profile, request.sessionId);
+  addLocalRecoveryMetadata(f.profile, request.sessionId);
   assert.deepEqual(await f.read('get-for-session', request.sessionId), visible);
   assert.deepEqual(await f.read('list-all'), listed);
   assert.deepEqual(await f.read('create', request), created);
@@ -1035,7 +1076,7 @@ test('an unchanged replay of a kept receipt reads as unknown to released clients
   broken.fail({ strayFile: true });
   const first = await f.read('create', request);
   broken.fix();
-  addLocalLongPathRecovery(f.profile, request.sessionId);
+  addLocalRecoveryMetadata(f.profile, request.sessionId);
   const second = await f.read('create', request);
   const receipt = await f.read('get-for-session', request.sessionId);
   for (const wire of [first, second]) assertReservationKept(wire, request, receipt, f.explain);

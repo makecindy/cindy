@@ -22,6 +22,8 @@ import {
 } from '../../shared/modelGroups.js';
 import {
   candidateReservePercent,
+  isBelowReserveInTrace,
+  isLimitedInTrace,
   modelGroupCandidateHasQuota,
   modelGroupHeadroom,
   pickModelGroupCandidate,
@@ -66,7 +68,16 @@ export interface ModelGroupTurnCurrentRoute {
   contextWindow?: number | null;
 }
 
+export interface ScheduledOfflineRecovery {
+  failedDeviceId: string;
+  unavailableDeviceIds: ReadonlySet<string>;
+  expectedGroupId?: string;
+  assertCurrent(): void;
+  recordCandidates(groupId: string, skipped: readonly string[]): void;
+}
+
 export interface ModelGroupTurnContext {
+  scheduledOffline?: ScheduledOfflineRecovery;
   hasImages?: boolean;
   autoResume?: boolean;
   scheduled?: boolean;
@@ -153,15 +164,6 @@ export interface ModelGroupTurnRoutingDeps {
   now(): number;
 }
 
-function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined): boolean {
-  if (!traceEntry) return false;
-  return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
-}
-
-function isBelowReserveInTrace(traceEntry: { state: string; why: string } | undefined): boolean {
-  return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
-}
-
 export async function evaluateModelGroupBeforeSend(
   deps: ModelGroupTurnRoutingDeps,
   sessionId: string,
@@ -201,6 +203,10 @@ export async function evaluateModelGroupBeforeSend(
     return { action: 'keep', reason: 'unbound' };
   }
 
+  const offline = turn.scheduledOffline;
+  if (offline && (selection.deviceId || (offline.expectedGroupId && selection.id !== offline.expectedGroupId))) {
+    return { action: 'keep', reason: 'excluded-source' };
+  }
   const now = deps.now();
   const config = await deps.config(bindingActive && !current.remoteHostId && !current.readOnlyLocal ? current : undefined);
   const target = modelGroupRouteFor(config, selection, now);
@@ -210,6 +216,7 @@ export async function evaluateModelGroupBeforeSend(
   }
 
   const autoSwitchOn = modelGroupAutoSwitchFor(config, selection);
+  if (offline && !autoSwitchOn) return { action: 'keep', reason: 'auto-switch-off' };
   const sshHostId = current.remoteHostId || undefined;
   const sourceStatus = sshHostId || current.readOnlyLocal ? undefined : deps.sourceStatus;
   const currentStatus = bindingActive ? sourceStatus?.(current) : undefined;
@@ -218,10 +225,14 @@ export async function evaluateModelGroupBeforeSend(
   const augmented = !sshHostId && !current.readOnlyLocal && deps.augmentFailoverRoute
     ? deps.augmentFailoverRoute(target.route, config)
     : { route: target.route, failoverCovers: undefined };
-  const route: ModelGroupRoute = sshHostId || current.readOnlyLocal
+  const route: ModelGroupRoute = sshHostId || current.readOnlyLocal || offline
     ? {
         ...augmented.route,
-        candidates: augmented.route.candidates.map((c) => (c.agentDeviceId || c.agentKind === 'acp' ? { ...c, off: true } : c)),
+        candidates: augmented.route.candidates.map(candidate => {
+          const excludedDevice = candidate.agentDeviceId && (sshHostId || current.readOnlyLocal
+            || offline?.unavailableDeviceIds.has(candidate.agentDeviceId));
+          return excludedDevice || candidate.agentKind === 'acp' ? { ...candidate, off: true } : candidate;
+        }),
       }
     : augmented.route;
 
@@ -275,6 +286,11 @@ export async function evaluateModelGroupBeforeSend(
     context,
   });
 
+  if (offline) {
+    const reasons = fullPick.trace.filter(entry => entry.state === 'skipped').map(entry =>
+      entry.agentDeviceId && offline.unavailableDeviceIds.has(entry.agentDeviceId) ? 'device-offline' : entry.why);
+    offline.recordCandidates(selection.id, [...new Set(reasons)]);
+  }
   const currentCandidate = currentIdx >= 0 ? route.candidates[currentIdx] : undefined;
   const currentTrace = currentIdx >= 0 ? fullPick.trace[currentIdx] : undefined;
 

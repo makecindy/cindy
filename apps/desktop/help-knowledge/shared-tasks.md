@@ -8,7 +8,7 @@ summary: Share a session with other Cindy accounts through an invitation link (S
 **Starting to share (host):**
 
 - Open the session's menu (the **⋯** next to the session title, or right-click it in the sidebar) and choose **Share Session**, then **Start Sharing**. You must be signed in, and the session must be active (not archived). Sessions running on your other computers can be shared too.
-- **Copy invitation** copies a message with the invitation link. Send it to your teammate. Anyone holding the link can join after signing in, with the same Agent access as you, and without needing your approval.
+- **Copy invitation** copies a message with the invitation link. Send it to your teammate. Anyone holding the link can join after signing in without needing your approval. Guest messages cannot trigger Worker assignments, even if you allow guests to send work to other sessions. Send the request yourself as the host.
 - There's a limit on how many guests can join a session, and on how many sessions you can host or join at once.
 - Sharing ends automatically if the host computer stays offline. To resume, start sharing again and send a new invitation link.
 
@@ -43,5 +43,5 @@ summary: Share a session with other Cindy accounts through an invitation link (S
 
 **Notes:**
 
-- Only invite people you trust: guests use the Agent with the session's existing permissions, tools, and plugins, and can read and change files in the session's working folder.
+- Only invite people you trust. Guests use the permission mode you selected for the task, including **Full access**. They can ask the Agent to read and change files in the session's working folder. Some tools require additional approval for guest messages.
 - Ending sharing doesn't take back anything guests already saw or downloaded.

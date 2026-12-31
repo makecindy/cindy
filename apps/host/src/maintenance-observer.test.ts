@@ -11,6 +11,8 @@ import { syncPublishedMaintenanceLedger } from './maintenanceLedgerSyncCore.js';
 import { createMaintenanceEvidenceStore } from './maintenance-exit-proof.ts';
 import { createFixedMaintenanceControl } from './maintenance-control.ts';
 import { createMaintenanceSpawn, createMaintenanceWriterCheck, type BoundReceipt } from './maintenance-launch.ts';
+import { hasLaunchClaimExited } from './maintenance-launch-claim.ts';
+import { confirmMaintenanceGate } from './maintenance-release.ts';
 import { createObservedRegistration, prepareTreeObservation, proveColdStartExit, publishObservedExit, reconcileMaintenanceExit, registerObservedReceipt } from './maintenance-observer.ts';
 import { createRebootRecoveryEvidence, readOsBootIdentity, readOsMachineIdentity } from './agent/wave4/maintenanceBootIdentityCore.ts';
 import type { MaintenanceTarget } from './maintenance-restart.ts';
@@ -592,37 +594,189 @@ test('creator killed after a durable claim loses only its parked child and two r
       exit.then(() => { throw new Error('Launcher exited before its reply'); })]);
     return { child, result, exit };
   };
-  const parkedConnection = once(server, 'connection');
-  const creator = start('crash');
-  const original = await creator.result;
-  const claim = JSON.parse(await fs.readFile(join(profile, 'host-maintenance-launch.json'), 'utf8'));
-  assert.deepEqual(claim, { instanceId: original.instanceId, startedAtMs: original.startedAtMs, pid: original.pid });
-  assert.equal(await fs.readFile(join(profile, 'probe-events'), 'utf8'), 'arm\n');
-  const [parkedSocket] = await parkedConnection as [Socket];
-  parkedSocket.once('error', (error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ECONNRESET') throw error;
-  });
-  creator.child.kill('SIGKILL');
-  await creator.exit;
-  while (true) {
-    try {
-      process.kill(original.pid, 0);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ESRCH') break;
-      throw error;
+  const readDiagnostic = async (name: string) => {
+    try { return await fs.readFile(join(profile, name), 'utf8'); }
+    catch (error) { return `<${(error as NodeJS.ErrnoException).code ?? 'ERR'}>`; }
+  };
+  let originalPid: number | undefined;
+  let creatorPid: number | undefined;
+  let successorPid: number | undefined;
+  try {
+    const parkedConnection = once(server, 'connection');
+    const creator = start('crash');
+    creatorPid = creator.child.pid;
+    const original = await creator.result;
+    originalPid = original.pid;
+    const claim = JSON.parse(await fs.readFile(join(profile, 'host-maintenance-launch.json'), 'utf8'));
+    assert.deepEqual(claim, { instanceId: original.instanceId, startedAtMs: original.startedAtMs, pid: original.pid });
+    assert.equal(await fs.readFile(join(profile, 'probe-events'), 'utf8'), 'arm\n');
+    const [parkedSocket] = await parkedConnection as [Socket];
+    parkedSocket.once('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ECONNRESET') throw error;
+    });
+    creator.child.kill('SIGKILL');
+    await creator.exit;
+    while (true) {
+      try {
+        process.kill(original.pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') break;
+        throw error;
+      }
+      // real-wait: The detached Host is a grandchild whose exit event the test cannot observe.
+      await delay(20, undefined, { signal: t.signal });
     }
-    // real-wait: The detached Host is a grandchild whose exit event the test cannot observe.
-    await delay(20, undefined, { signal: t.signal });
+    const successor = start('open');
+    successorPid = successor.child.pid;
+    const ready = await successor.result;
+    assert.ok(ready.started && ready.instanceId !== original.instanceId);
+    await successor.exit;
+    const joiner = start('open');
+    const joined = await joiner.result;
+    await joiner.exit;
+    assert.deepEqual([joined.started, joined.instanceId, joined.pid], [false, ready.instanceId, ready.pid]);
+    assert.equal(await fs.readFile(join(profile, 'probe-events'), 'utf8'), 'arm\narm\nresume\n');
+  } catch (error) {
+    t.diagnostic(JSON.stringify({
+      creatorPid,
+      originalPid,
+      successorPid,
+      probeEvents: await readDiagnostic('probe-events'),
+      claim: await readDiagnostic('host-maintenance-launch.json'),
+      ready: await readDiagnostic('probe-ready'),
+    }));
+    throw error;
   }
-  const successor = start('open');
-  const ready = await successor.result;
-  assert.ok(ready.started && ready.instanceId !== original.instanceId);
-  await successor.exit;
-  const joiner = start('open');
-  const joined = await joiner.result;
-  await joiner.exit;
-  assert.deepEqual([joined.started, joined.instanceId, joined.pid], [false, ready.instanceId, ready.pid]);
-  assert.equal(await fs.readFile(join(profile, 'probe-events'), 'utf8'), 'arm\narm\nresume\n');
+});
+
+test('a live unrelated process reusing a dead claim pid does not block the successor launcher', { timeout: 25_000 }, async t => {
+  const profile = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'maintenance-pid-reuse-')));
+  const sockets = new Set<Socket>();
+  const server = createServer(socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as AddressInfo).port.toString();
+  const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' });
+  const launchers: ChildProcess[] = [];
+  t.after(async () => {
+    if (unrelated.exitCode === null && !unrelated.signalCode) unrelated.kill('SIGKILL');
+    for (const child of launchers) if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  assert.ok(unrelated.pid);
+  await fs.writeFile(
+    join(profile, 'host-maintenance-launch.json'),
+    JSON.stringify({ instanceId: 'dead-prior-instance', pid: unrelated.pid, startedAtMs: Date.now() - 60_000 }),
+    { mode: 0o600 },
+  );
+  const child = fork(fileURLToPath(new URL('../scripts/maintenance-launch-probe.ts', import.meta.url)), ['open', profile, port], {
+    execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  launchers.push(child);
+  const exit = once(child, 'exit');
+  const ready = await Promise.race([
+    once(child, 'message').then(([message]) => message as { started: boolean; instanceId: string; pid: number }),
+    exit.then(() => { throw new Error('Launcher exited before its reply'); }),
+  ]);
+  await exit;
+  assert.equal(ready.started, true);
+  assert.notEqual(ready.instanceId, 'dead-prior-instance');
+  assert.notEqual(ready.pid, unrelated.pid);
+  assert.doesNotThrow(() => process.kill(unrelated.pid!, 0));
+  assert.equal(await fs.readFile(join(profile, 'probe-events'), 'utf8'), 'arm\nresume\n');
+});
+
+test('hasLaunchClaimExited distinguishes pid reuse from live and unreadable processes', async () => {
+  const claimed = { instanceId: 'prior-instance', pid: 4242, startedAtMs: 1_700_000_000_000 };
+  assert.equal(await hasLaunchClaimExited(claimed, {
+    currentPid: 9999,
+    platform: 'win32',
+    isAlive: () => true,
+    readIdentity: async () => ({ startedAtMs: claimed.startedAtMs + 150, executablePath: 'C:\\Windows\\System32\\cmd.exe' }),
+  }), true);
+  assert.equal(await hasLaunchClaimExited(claimed, {
+    currentPid: 9999,
+    platform: 'darwin',
+    isAlive: () => true,
+    readIdentity: async () => ({ startedAtMs: claimed.startedAtMs + 5_000, executablePath: '/usr/bin/true' }),
+  }), true);
+  assert.equal(await hasLaunchClaimExited(claimed, {
+    currentPid: 9999,
+    platform: 'win32',
+    isAlive: () => true,
+    readIdentity: async () => ({ startedAtMs: claimed.startedAtMs, executablePath: 'C:\\Cindy\\node.exe' }),
+  }), false);
+  assert.equal(await hasLaunchClaimExited(claimed, {
+    currentPid: 9999,
+    platform: 'darwin',
+    isAlive: () => true,
+    readIdentity: async () => null,
+    isAbsent: () => false,
+  }), false);
+  assert.equal(await hasLaunchClaimExited(claimed, {
+    currentPid: claimed.pid,
+    isAlive: () => true,
+    readIdentity: async () => { throw new Error('must not probe self'); },
+  }), true);
+  assert.equal(await hasLaunchClaimExited(claimed, {
+    currentPid: 9999,
+    isAlive: () => false,
+    readIdentity: async () => { throw new Error('must not probe absent pid'); },
+  }), true);
+  assert.equal(await hasLaunchClaimExited(claimed, {
+    currentPid: 9999,
+    platform: 'win32',
+    isAlive: () => true,
+    readIdentity: async () => null,
+    isAbsent: () => true,
+  }), true);
+});
+
+test('confirmMaintenanceGate rejects immediately when the child exits or disconnects before replying', { timeout: 10_000 }, async () => {
+  const startedAt = Date.now();
+  const crashing = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(42), 20)'], {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  await assert.rejects(
+    confirmMaintenanceGate(crashing, 'obs-early-exit', 15_000),
+    /exited \(code 42\) before confirming maintenance release gate|disconnected before confirming maintenance release gate/,
+  );
+  assert.ok(Date.now() - startedAt < 5_000);
+
+  const disconnectingHandle = Object.assign(new EventEmitter(), {
+    pid: 12345,
+    connected: true,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    send(_message: string, done: () => void) {
+      done();
+      queueMicrotask(() => {
+        disconnectingHandle.connected = false;
+        disconnectingHandle.emit('disconnect');
+      });
+    },
+  });
+  await assert.rejects(
+    confirmMaintenanceGate(disconnectingHandle as unknown as ChildProcess, 'obs-disconnect', 15_000),
+    /disconnected before confirming maintenance release gate/,
+  );
+
+  const alreadyExited = Object.assign(new EventEmitter(), {
+    pid: 12346,
+    connected: false,
+    exitCode: 7,
+    signalCode: null,
+    send() { assert.fail('must not send to exited child'); },
+  }) as unknown as ChildProcess;
+  await assert.rejects(
+    confirmMaintenanceGate(alreadyExited, 'obs-exited', 15_000),
+    /exited \(code 7\) before confirming maintenance release gate/,
+  );
 });
 
 test('the ledger sync follows the published file and rejects a same-size replacement', async t => {

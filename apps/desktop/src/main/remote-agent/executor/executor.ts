@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 
 import {
@@ -55,6 +56,7 @@ export type ExecutorTaskMediaReader = (url: string, signal?: AbortSignal) => Pro
 
 export interface RemoteExecutorOptions {
   workspace: ExecutorWorkspace;
+  onLocalProcess?(child: ChildProcess): void;
   gate: ExecutorGate;
   rgPath: string;
   compactToolCatalog?: boolean;
@@ -151,8 +153,9 @@ export class RemoteExecutor {
     this.unwatchCredentialGrant = opts.credentialGrant?.watch?.(() => this.revokeCredentialGrant());
     this.workspace = opts.workspace;
     this.gate = opts.gate;
-    this.rg = createRipgrepRunner(opts.rgPath);
+    this.rg = createRipgrepRunner(opts.rgPath, opts.onLocalProcess);
     this.shell = new ShellSession({
+      onLocalProcess: opts.onLocalProcess,
       env: () => this.forwardedBashEnv(),
       workingDir: opts.workspace.workingDir,
       isAllowedCwd: (cwd) => opts.workspace.contains(cwd),
@@ -211,6 +214,10 @@ export class RemoteExecutor {
 
   syncBackgroundWork(): void {
     this.shell.syncBackgroundWork();
+  }
+
+  transferBackgroundJobsTo(target: RemoteExecutor): void {
+    this.shell.transferBackgroundJobsTo(target.shell);
   }
 
   listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {
@@ -376,7 +383,7 @@ export class RemoteExecutor {
       const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties)
         .map(([key, { description: _help, ...constraints }]) => [key, constraints]));
       const description = tool.name === 'Bash' && this.opts.onBackgroundJobExit !== undefined
-        ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify on exit.`
+        ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify once no other background command is running.`
         : tool.name === 'Write' && mediaWrite
           ? ANTIGRAVITY_MEDIA_WRITE_HELP
           : (ANTIGRAVITY_HELP as Record<string, string>)[tool.name] ?? tool.description;
@@ -495,7 +502,7 @@ export class RemoteExecutor {
             : this.opts.confirm && !this.gate.needsCredentialConsent({ kind: 'read', path: root })
               ? (file: string) => this.gate.needsCredentialConsent({ kind: 'read', path: file })
               : undefined;
-          const result = await piGrep(this.opts.rgPath, root, params, signal, skipFile);
+          const result = await piGrep(this.opts.rgPath, root, params, signal, skipFile, this.opts.onLocalProcess);
           return { ...result, text: await this.mapText(result.text) };
         }
         case 'exec.run': {
@@ -616,7 +623,7 @@ export class RemoteExecutor {
             new_source: args.new_source,
             cell_type: cellType,
             edit_mode: editMode,
-          }, this.readState, this.writeHooks, (source, original) => this.workspace.mapContentFromAgent(source, original)));
+          }, this.readState, this.writeHooks, (source, original) => this.workspace.mapContentFromAgent(source, original), this.workspace.toAgentPath(target)));
         }
         case 'WebFetch':
           if (!this.opts.webFetch) return textResult(`Unknown tool: ${name}`, true);
@@ -664,7 +671,7 @@ export class RemoteExecutor {
         literal: args.literal === true,
         ...(optionalNumber(args, 'context') !== undefined ? { context: optionalNumber(args, 'context') } : {}),
         ...(optionalNumber(args, 'limit') !== undefined ? { limit: optionalNumber(args, 'limit') } : {}),
-      }, signal, skipFile);
+      }, signal, skipFile, this.opts.onLocalProcess);
       return textResult(await this.mapText(result.text));
     }
     if (name === 'ReadDir') {
@@ -877,7 +884,7 @@ export function executorCcToolDefinitions(
         'The working directory persists between calls; environment variables do not. Prefer absolute paths.',
         'Default foreground timeout is 120000 ms (max 600000). Finite background work commands default to 60 minutes (pass a higher timeout up to 7200000 ms to extend; long-running services do not time out). Output longer than 30000 characters is shortened in the middle.',
         options.backgroundExitNotification
-          ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers.'
+          ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers; while any other background command (such as a dev server) is still running, that notification waits, so run a command in the foreground if you need its result.'
           : 'Set run_in_background to true for long-running processes such as dev servers, then read their output with BashOutput and stop them with KillShell.',
         'Use the dedicated Read, Edit and Write tools for file contents instead of cat, sed or echo redirection.',
       ].join(' '),

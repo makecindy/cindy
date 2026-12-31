@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { i18n } from '@/i18n';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
 import { useBotGroupComposerAttachments } from '@/session/useBotGroupComposerAttachments';
@@ -570,6 +571,33 @@ it('cleans a shared file only after staging takes ownership, retaining failed or
   await act(async () => { await flush(); });
   await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
   expect(cleanup).toHaveBeenCalledExactlyOnceWith(['file:///share/report.pdf']);
+});
+
+it('links document picker time to the ready card and starts a separate trace on retry', async () => {
+  const harness = mount('session-a');
+  const sink = vi.fn();
+  setMobileDebugSink(sink);
+  vi.useFakeTimers();
+  try {
+    runtime.pickDocument.mockImplementation(async () => {
+      vi.advanceTimersByTime(17);
+      return { canceled: false, assets: [{ uri: 'file:///cache/DocumentPicker/test.mp4', name: 'test.mp4', size: 1000 }] };
+    });
+    runtime.retain.mockImplementationOnce(async () => { vi.advanceTimersByTime(5); throw new Error('copy'); });
+    await act(async () => { await harness.first.addDocument(); });
+    await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+    await act(async () => { harness.latest().retryPendingUpload(harness.latest().pendingUploads[0].localId); });
+    await act(async () => { runtime.uploads[1].resolve(); await harness.latest().waitForPendingUploads(); });
+    expect(sink).toHaveBeenCalledWith('debug', 'files', ['attachment picker', { trace: expect.any(Number), ms: 17 }]);
+    const events = sink.mock.calls.map(([, , args]) => args);
+    const trace = events.find(([name]) => name === 'attachment picker')[1].trace;
+    expect(events).toContainEqual(['attachment failed', expect.objectContaining({ trace, totalMs: 5 })]);
+    expect(events).toContainEqual(['attachment ready', expect.objectContaining({ trace: expect.any(Number), totalMs: 0 })]);
+    expect(events.find(([name]) => name === 'attachment ready')[1].trace).not.toBe(trace);
+  } finally {
+    vi.useRealTimers();
+    setMobileDebugSink(undefined);
+  }
 });
 
 it.each(['retry', 'remove'])('keeps a failed document recoverable after a native copy error (%s)', async action => {

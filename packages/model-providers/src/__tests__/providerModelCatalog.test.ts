@@ -44,6 +44,29 @@ describe("standard provider catalog", () => {
       .toContain('deepseek-v4.1-flash');
   });
 
+  it('excludes OpenRouter batch-only models from route and bundled preset candidates while preserving metadata lookup', () => {
+    const upstream = 'https://openrouter.ai/api/v1';
+    const sampleBatchIds = [
+      'google/gemini-4-neon:batch',
+      'anthropic/claude-fable-5.2:batch',
+      'openai/gpt-6.1-terra-pro:batch',
+    ];
+    for (const protocol of [undefined, 'openai-chat', 'openai-responses'] as const) {
+      const candidates = providerModelsForRoute(upstream, protocol);
+      expect(candidates.some(row => /:batch$/i.test(row.id))).toBe(false);
+    }
+    const openRouterPreset = BUNDLED_CATALOG.presets!.find(preset => preset.id === 'openrouter')!;
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const ids = openRouterPreset.runtimes[agent]!.models.map(model => model.id);
+      expect(ids.some(id => /:batch$/i.test(id))).toBe(false);
+      expect(ids).toContain('google/gemini-helium');
+    }
+    for (const id of sampleBatchIds) {
+      expect(providerModelRecord(id, upstream, 'openai-chat')).toMatchObject({ id, upstream });
+      expect(providerCatalogForPi().providers.openrouter.some(row => row.id === id)).toBe(true);
+    }
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('routes newly discovered Copilot Responses models in %s', agent => {
     const baseUrl = 'https://api.individual.githubcopilot.com';
     const ids = ['gpt-6.2-sol', 'future-with-override', 'undeclared', 'claude-fable-5'];
@@ -74,6 +97,70 @@ describe("standard provider catalog", () => {
     } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
     expect(provider.models[agent]?.map(model => model.route?.wireProtocol))
       .toEqual(['openai-chat', 'anthropic-messages']);
+  });
+
+  it.each(['claude-code', 'codex', 'pi'] as const)('routes Copilot Azure OpenAI chat models without endpoint lists in %s', agent => {
+    const baseUrl = 'https://api.individual.githubcopilot.com';
+    const data = ['gpt-4o', 'gpt-4.1-2025-04-14', 'gpt-3.5-turbo-0613'].map(id => ({
+      id, vendor: 'Azure OpenAI', capabilities: { type: 'chat' },
+    }));
+    const existing = [{ id: 'gpt-4o', name: 'GPT-4o' },
+      { id: 'gpt-3.5-turbo-0613', name: 'Manual', api: 'anthropic-messages' as const }];
+    const models = mergeDiscoveredRuntimeModels(existing, parseModelsListResponse({ data }, baseUrl + '/models')!);
+    const provider = buildUserProvider({ id: 'copilot-test', name: 'Copilot', runtimes: {
+      [agent]: { baseUrl, wireProtocol: 'anthropic-messages', catalogPresetId: 'github-copilot', models },
+    } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const routes = Object.fromEntries(provider.models[agent]!.map(model =>
+      [model.id, model.route?.wireProtocol ?? 'anthropic-messages']));
+    expect(routes).toEqual({
+      'gpt-4o': 'openai-chat', 'gpt-4.1-2025-04-14': 'openai-chat', 'gpt-3.5-turbo-0613': 'anthropic-messages',
+    });
+  });
+
+  it('limits the Copilot chat fallback to missing endpoints and respects declared protocols', () => {
+    const url = 'https://api.business.githubcopilot.com/models';
+    const api = (fields: object, source = url) => parseModelsListResponse({ data: [{
+      id: 'gpt-4o', vendor: 'Azure OpenAI', capabilities: { type: 'chat' }, ...fields,
+    }] }, source)?.[0].discoveredMetadata?.nativeApi;
+    expect(api({})).toBe('openai-completions');
+    expect(api({ supported_endpoints: ['/responses'] })).toBe('openai-responses');
+    expect(api({ supported_endpoints: ['/v1/messages'] })).toBe('anthropic-messages');
+    expect(api({ supported_endpoints: [] })).toBeNull();
+    expect(api({ supported_endpoints: null })).toBeUndefined();
+    expect(api({ native_api: 'openai-responses' })).toBe('openai-responses');
+    expect(api({ capabilities: { type: 'embeddings' } })).toBeUndefined();
+    expect(api({ vendor: 'Anthropic' })).toBeUndefined();
+    expect(api({}, 'https://relay.example/models')).toBeUndefined();
+  });
+
+  it.each(['claude-code', 'codex', 'pi'] as const)('preserves a declared Copilot protocol across sparse refreshes in %s', agent => {
+    const baseUrl = 'https://api.business.githubcopilot.com';
+    const discover = (fields: object) => parseModelsListResponse({ data: [{
+      id: 'future-chat', vendor: 'Azure OpenAI', capabilities: { type: 'chat' }, ...fields,
+    }] }, baseUrl + '/models')!;
+    const saved = mergeDiscoveredRuntimeModels([], discover({ supported_endpoints: ['/responses'] }));
+    const models = mergeDiscoveredRuntimeModels(saved, structuredClone(discover({ context_window: 64000 })));
+    expect(models[0].discoveredMetadata).toMatchObject({ nativeApi: 'openai-responses', contextWindow: 64000 });
+    const provider = buildUserProvider({ id: 'copilot-test', name: 'Copilot', runtimes: {
+      [agent]: { baseUrl, wireProtocol: 'anthropic-messages', catalogPresetId: 'github-copilot', models },
+    } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    expect(provider.models[agent]?.[0].route?.wireProtocol).toBe('openai-responses');
+  });
+
+  it('keeps explicit Copilot updates and withdrawals authoritative over chat inference', () => {
+    const discover = (fields: object) => parseModelsListResponse({ data: [{
+      id: 'future-chat', vendor: 'Azure OpenAI', capabilities: { type: 'chat' }, ...fields,
+    }] }, 'https://api.githubcopilot.com/models')!;
+    const saved = mergeDiscoveredRuntimeModels([], discover({ supported_endpoints: ['/v1/messages'] }));
+    const sparse = mergeDiscoveredRuntimeModels(saved, discover({}));
+    expect(sparse[0].discoveredMetadata?.nativeApi).toBe('anthropic-messages');
+    for (const fields of [{ supported_endpoints: ['/chat/completions'] },
+      { native_api: 'openai-completions' }, { nativeApi: 'openai-completions' }]) {
+      expect(mergeDiscoveredRuntimeModels(sparse, discover(fields))[0].discoveredMetadata?.nativeApi)
+        .toBe('openai-completions');
+    }
+    const withdrawn = mergeDiscoveredRuntimeModels(sparse, discover({ supported_endpoints: [] }));
+    expect(mergeDiscoveredRuntimeModels(withdrawn, discover({}))[0].discoveredMetadata?.nativeApi).toBeNull();
   });
 
   it('clears a withdrawn Copilot Responses declaration on refresh', () => {

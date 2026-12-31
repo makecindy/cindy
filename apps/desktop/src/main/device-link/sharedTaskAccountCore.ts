@@ -20,8 +20,17 @@ export async function executeSharedTaskSettingsCommand(raw: unknown, store: {
   return { guestDelegation: store.readGuestDelegation() };
 }
 
+function readSavedGuestDelegation(
+  inspect: () => SettingsFileInspection<{ sharedTaskGuestDelegation?: boolean }>,
+): SharedTaskSettings {
+  const saved = inspect();
+  if (saved.status !== 'ready') throwIpcError('PRECONDITION_FAILED', 'SharedTask settings unavailable');
+  return { guestDelegation: saved.value.sharedTaskGuestDelegation === true };
+}
+
 export async function dispatchSharedTaskAccountCommand(raw: unknown, ports: {
   isStandby(): boolean;
+  hasWriter?(): boolean;
   inspect(): SettingsFileInspection<{ sharedTaskGuestDelegation?: boolean }>;
   run<T>(work: () => Promise<T>): Promise<T>;
   settings: Parameters<typeof executeSharedTaskSettingsCommand>[1];
@@ -30,16 +39,19 @@ export async function dispatchSharedTaskAccountCommand(raw: unknown, ports: {
   forgetList(): void;
   execute(): Promise<unknown>;
 }): Promise<unknown> {
+  const isReadOnlySettings = () => isSharedTaskSettingsCommand(raw) && parseSharedTaskCommand(raw).guestDelegation === undefined;
   if (ports.isStandby()) {
-    if (!isSharedTaskSettingsCommand(raw) || parseSharedTaskCommand(raw).guestDelegation !== undefined) {
+    if (!isReadOnlySettings()) {
       rejectSharedTaskStandby();
     }
-    const saved = ports.inspect();
-    if (saved.status !== 'ready') throwIpcError('PRECONDITION_FAILED', 'SharedTask settings unavailable');
-    return { guestDelegation: saved.value.sharedTaskGuestDelegation === true };
+    return readSavedGuestDelegation(ports.inspect);
+  }
+  if (ports.hasWriter && !ports.hasWriter() && isReadOnlySettings()) {
+    return readSavedGuestDelegation(ports.inspect);
   }
   return ports.run(async () => {
     if (isSharedTaskSettingsCommand(raw)) return executeSharedTaskSettingsCommand(raw, ports.settings);
+    if ((raw as { action?: unknown } | null | undefined)?.action === 'retry') return ports.execute();
     await ports.waitForRelay();
     if (ports.isStandby()) rejectSharedTaskStandby();
     if (!ports.available()) throwIpcError('UNSUPPORTED_CAPABILITY', 'SharedTask mode requires updated clients and server');
@@ -52,8 +64,13 @@ export async function executeSharedTaskAccountCommand(raw: unknown, api: SharedT
   hostedIds?(): string[];
   currentDeviceId?(): string | undefined;
   closeHosted?(sharedTaskId: string): Promise<void>;
+  retryGuest?(sharedTaskId?: string): Promise<boolean>;
 }): Promise<unknown> {
   const input = parseSharedTaskCommand(raw);
+  if (input.action === 'retry') {
+    const requested = input.sharedTaskId === undefined ? undefined : sharedTaskIdentifier(input.sharedTaskId);
+    return { retried: await deps?.retryGuest?.(requested) ?? false };
+  }
   if (input.action === 'list') {
     const listing = await api.list();
     const sharedTasks = listing.filter((item) => item.ownerAccountId !== accountId);

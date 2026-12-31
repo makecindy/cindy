@@ -39,6 +39,12 @@ describe('alert toasts for raw IPC errors', () => {
         translate,
       ),
     ).toBe('Save failed: [NOT_FOUND] file missing');
+    expect(
+      formatIpcErrorToastText(
+        "Run failed: Error invoking remote method 'x:y': Error: [INVALID_PARAMS] [SCHEDULE_UNSUPPORTED:event-trigger] 暂不支持",
+        translate,
+      ),
+    ).toBe('Run failed: 暂不支持');
     expect(formatIpcErrorToastText('Plain message', translate)).toBe('Plain message');
   });
 });

@@ -11,8 +11,12 @@ export interface NativeBackgroundWork {
   end(id: number): Promise<void>;
   waitUntilEnded?(id: number): Promise<void>;
   getForegroundState?(): Promise<NativeForegroundState>;
+  supportsContinued?(): boolean;
+  beginContinued?(title: string, subtitle: string): Promise<number>;
+  updateContinued?(id: number, title: string, subtitle: string, completed: number, total: number): Promise<void>;
+  endContinued?(id: number, success: boolean): Promise<void>;
   addListener?(
-    eventName: 'onTaskExpiring',
+    eventName: 'onTaskExpiring' | 'onContinuedExpired',
     listener: (event: { id: number }) => void,
   ): { remove(): void };
 }
@@ -21,6 +25,11 @@ export interface ExpiringBackgroundWorkHandle {
   granted: boolean;
   budgetMs: number;
   end(): void;
+}
+
+export interface ContinuedWorkHandle {
+  update(title: string, subtitle: string, completed: number, total: number): void;
+  end(success: boolean): void;
 }
 
 const UNGRANTED_BUDGET_MS = 8_000;
@@ -147,6 +156,47 @@ export function createBackgroundWorkAdapter(deps: {
     return { granted: true, budgetMs, end };
   }
 
+  function supportsContinuedWork(): boolean {
+    try {
+      return deps.platform === 'ios' && typeof native?.addListener === 'function'
+        && typeof native?.beginContinued === 'function' && native.supportsContinued?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function beginContinuedWork(
+    title: string, subtitle: string, onExpired: () => void,
+  ): Promise<ContinuedWorkHandle | null> {
+    if (!supportsContinuedWork()) return null;
+    const expiredIds = new Set<number>();
+    let id = 0;
+    let ended = false;
+    const subscription = native!.addListener!('onContinuedExpired', event => {
+      if (id === 0) { expiredIds.add(event.id); return; }
+      if (event.id !== id || ended) return;
+      ended = true;
+      subscription.remove();
+      onExpired();
+    });
+    id = await native!.beginContinued!(title, subtitle).catch(() => 0);
+    if (!id || expiredIds.has(id)) {
+      subscription.remove();
+      return null;
+    }
+    return {
+      update(nextTitle, nextSubtitle, completed, total) {
+        if (!ended) void native!.updateContinued?.(id, nextTitle, nextSubtitle, completed, total).catch(() => undefined);
+      },
+      end(success) {
+        if (ended) return;
+        ended = true;
+        subscription.remove();
+        void native!.endContinued?.(id, success).catch(() => undefined);
+      },
+    };
+  }
+
   async function getNativeForegroundState(): Promise<NativeForegroundState | null> {
     if (deps.platform !== 'ios' || typeof native?.getForegroundState !== 'function') {
       return null;
@@ -168,6 +218,8 @@ export function createBackgroundWorkAdapter(deps: {
     beginBackgroundWork,
     beginExpiringBackgroundWork,
     supportsExpiringBackgroundWork,
+    supportsContinuedWork,
+    beginContinuedWork,
     getNativeForegroundState,
   };
 }

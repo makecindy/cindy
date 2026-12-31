@@ -398,6 +398,29 @@ describe('uploadLocalFile — bounded snapshots', () => {
   });
 });
 
+describe('uploadLocalFile — 流式上传失败', () => {
+  it.each([
+    [200, /文件在上传期间发生变化/],
+    [403, /OSS PUT 失败 \(403\)/],
+  ] as const)('PUT 提前返回 %i 时，等源文件关闭再报告失败', async (status, reason) => {
+    const size = __testing.STREAM_THRESHOLD + 1;
+    statMock.mockResolvedValue({ isFile: () => true, size });
+    const source = new Readable({
+      read() {},
+      destroy(error, callback) { setImmediate(() => callback(error)); },
+    });
+    createReadStreamMock.mockReturnValueOnce(source);
+    undiciFetchMock.mockResolvedValueOnce(new Response(null, { status }));
+    try {
+      await expect(uploadLocalFile('/fixture/early-response.bin')).rejects.toThrow(reason);
+      expect(source.closed).toBe(true);
+      expect(apiFetch).toHaveBeenCalledWith(DEL_PATH, expect.objectContaining({ method: 'DELETE' }));
+    } finally {
+      source.destroy();
+    }
+  });
+});
+
 describe('uploadLocalFile — 流式上传取消', () => {
   it('取消时等源文件流真正关闭后才返回(Windows 删除暂存目录前文件必须已关闭)', async () => {
     const size = __testing.STREAM_THRESHOLD + 1;

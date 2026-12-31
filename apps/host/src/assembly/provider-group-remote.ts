@@ -38,6 +38,7 @@ export interface HostProviderGroupRemoteSources {
   readGroup(providerId: string): ProviderGroupConfig | null;
   acceptReportedUsage?: ProviderGroupInboundSources['acceptReportedUsage'];
   readBoundSubscriptionBelowReserve?: HostReadBoundSubscriptionBelowReserve;
+  readLocalReservePercent: (providerId: string) => number;
   readonly continuity?: Pick<ProviderGroupInboundSources, 'prepareContinuity' | 'continuity' | 'runningTurns'>;
 }
 
@@ -125,6 +126,7 @@ export function createHostProviderGroupRemoteSource(sources: HostProviderGroupRe
           markCommitted(sources.acceptReportedUsage!(controller, report, admit), applied => applied === true),
       } : {}),
       ...(sources.readBoundSubscriptionBelowReserve ? { readBoundReserve: readBoundReserve(sources.readBoundSubscriptionBelowReserve) } : {}),
+      readLocalReservePercent: providerId => sources.readLocalReservePercent(providerId),
       ...(sources.continuity ?? {}),
       sessionGroup: async sessionId => await commands.read(null, { action: 'session-group', sessionId }) as ProviderGroupSessionGroup,
       rebalanceSuggestion: async sessionId =>

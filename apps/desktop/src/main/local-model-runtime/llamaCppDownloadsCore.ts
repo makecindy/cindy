@@ -25,10 +25,10 @@ export async function resolveHfRepositoryCore(
   repo: string,
   signal: AbortSignal,
   ports: { fetch: typeof fetch },
+  onInvalidJson: () => void,
 ): Promise<HfRepository> {
   if (!validLlamaCppRepo(repo)) throw new Error('INVALID_MODEL');
   let url = `https://huggingface.co/api/models/${repo}?blobs=true`;
-  let response: Response | undefined;
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   for (let hop = 0; hop < 5; hop++) {
     const parsed = new URL(url);
@@ -40,16 +40,21 @@ export async function resolveHfRepositoryCore(
       !parsed.pathname.startsWith('/api/models/')
     )
       throw new Error('DOWNLOAD_BLOCKED');
-    let next: Response;
+    let next: Response | undefined;
     try {
       next = await ports.fetch(url, { signal: timeout, redirect: 'manual' });
+      if (next.ok) return parseHfRepository(await next.json());
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted && signal.reason?.name !== 'TimeoutError') throw error;
       if (
         timeout.aborted ||
         (error instanceof Error && error.name === 'TimeoutError')
       )
         throw new Error('DOWNLOAD_TIMEOUT');
+      if (next?.ok && error instanceof SyntaxError) {
+        onInvalidJson();
+        throw new Error('MODEL_NOT_FOUND');
+      }
       if (error instanceof TypeError)
         throw new Error('DOWNLOAD_NETWORK');
       throw error;
@@ -64,10 +69,8 @@ export async function resolveHfRepositoryCore(
       if (!location) throw new Error('MODEL_NOT_FOUND');
       url = new URL(location, url).href;
     } else {
-      response = next;
       break;
     }
   }
-  if (!response?.ok) throw new Error('MODEL_NOT_FOUND');
-  return parseHfRepository(await response.json());
+  throw new Error('MODEL_NOT_FOUND');
 }

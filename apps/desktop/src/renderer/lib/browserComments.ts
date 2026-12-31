@@ -16,12 +16,22 @@ export interface BrowserCommentDraftItem {
   styleChanges?: BrowserCommentStyleChange[];
 }
 
+export function hasBrowserCommentScreenshot(item: BrowserCommentDraftItem): boolean {
+  const { screenshot } = item;
+  return Boolean(
+    screenshot.url ||
+    screenshot.base64 ||
+    (screenshot.path && !screenshot.path.startsWith('clipboard://')),
+  );
+}
+
 export function buildBrowserCommentBlock(input: {
   markerNumber: number;
   pageUrl: string;
   target: BrowserCommentTargetInfo;
   comment: string;
   styleChanges?: BrowserCommentStyleChange[];
+  hasScreenshot?: boolean;
 }): string {
   const { markerNumber: n, pageUrl, target, comment } = input;
   const styleChanges = input.styleChanges ?? [];
@@ -88,7 +98,9 @@ export function buildBrowserCommentBlock(input: {
     lines.push('Comment:');
     lines.push(trimmed);
   }
-  lines.push(screenshotCaption(target.kind, n));
+  if (input.hasScreenshot !== false) {
+    lines.push(screenshotCaption(target.kind, n));
+  }
   return lines.join('\n');
 }
 
@@ -123,6 +135,7 @@ export function formatBrowserCommentsForSend(
         target: item.target,
         comment: item.comment,
         styleChanges: item.styleChanges,
+        hasScreenshot: hasBrowserCommentScreenshot(item),
       }),
     )
     .join('\n\n');

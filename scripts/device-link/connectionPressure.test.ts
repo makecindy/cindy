@@ -12,6 +12,7 @@ const latest = 'local-db:messages:view';
 const detail = 'local-db:sessions:get';
 const send = 'maker:send';
 const file = 'device-link:file-peer';
+const OPEN_OBSERVATION_MS = 250;
 type Receive = Parameters<SessionWire['onData']>[0];
 
 function connection(source: 'mobile' | 'renderer', route: 'direct' | 'relay' = 'direct', acceptDelay = 0) {
@@ -284,7 +285,7 @@ it.each([
       : mode === 'live-share' ? { channel: 'maker:provider:list', args: [{ liveShareCatalog: true }] }
       : mode === 'slow-directory' || mode === 'deadline-after-accept' ? { channel: 'maker:provider:list', args: ['previous'] } : queries[0]!;
     const written = vi.fn();
-    const readBudget = mode === 'expires-while-opening' ? 40 : mode === 'deadline-after-accept' ? 300 : 10_000;
+    const readBudget = mode === 'expires-while-opening' ? 40 : mode === 'deadline-after-accept' ? 300 + OPEN_OBSERVATION_MS : 10_000;
     const readOnce = () => old.invoke(host, active, readBudget, {
       diagnosticSource: 'mobile',
       preSend: () => { if (!allowed) throw new Error('request no longer current'); },
@@ -300,7 +301,7 @@ it.each([
     if (later) lab.attach();
     if (mode === 'withdrawn' || mode === 'partial-withdrawal') allowed = false;
     if (mode === 'lost-session') {
-      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(50 + OPEN_OBSERVATION_MS);
       expect(lab.offers).toHaveBeenCalledTimes(1);
       lab.disconnect();
       await vi.advanceTimersByTimeAsync(15_000);
@@ -312,7 +313,7 @@ it.each([
       return;
     }
     if (mode === 'close-during-handoff') {
-      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(50 + OPEN_OBSERVATION_MS);
       expect(lab.offers).toHaveBeenCalledTimes(1);
       routes.closeLink(host, 'user');
       await vi.advanceTimersByTimeAsync(15_000);
@@ -347,7 +348,7 @@ it.each([
       expect(isDeviceLinkDrainedForHandoff(old, host)).toBe(true);
     }
     const page = later ? previous : openOnce();
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(100 + (later ? OPEN_OBSERVATION_MS : 0));
     expect(display).not.toHaveBeenCalled();
     expect(lab.requests).toEqual([]);
     await vi.advanceTimersByTimeAsync(50);

@@ -1,4 +1,5 @@
 import type { PluginMarketDetail, PluginMarketItem } from '../../../../shared/pluginMarket';
+import { mergePublicMarketPreview, type GroupPluginPreview, type PublicMarketPreview } from '@cindy/maker-shared/botGroupChat';
 import { extractIpcError } from '@/utils/ipcError';
 
 const PREFETCH_TTL_MS = 30_000;
@@ -33,15 +34,52 @@ export function marketDetailAccessRejected(error: unknown): boolean {
 }
 
 type DetailFields = { includeUpdates?: boolean; includeReadme?: boolean };
+type DetailEntry = {
+  value?: PluginMarketDetail;
+  updatedAt: number;
+  preview?: PublicMarketPreview;
+  accept: () => boolean;
+  pending?: Promise<PluginMarketDetail>;
+  pendingFields?: DetailFields;
+};
 
 class MarketDetailCache {
-  private entries = new Map<string, { value?: PluginMarketDetail; updatedAt: number; accept: () => boolean; pending?: Promise<PluginMarketDetail>; pendingFields?: DetailFields }>();
+  private entries = new Map<string, DetailEntry>();
   private prefetchPending: Promise<unknown> | null = null;
+
+  private touch(id: string, entry: DetailEntry) {
+    this.entries.delete(id);
+    this.entries.set(id, entry);
+    while (this.entries.size > MAX_ENTRIES) this.entries.delete(this.entries.keys().next().value!);
+  }
 
   peek(id: string): PluginMarketDetail | undefined {
     const entry = this.entries.get(id);
-    if (entry) { this.entries.delete(id); this.entries.set(id, entry); }
+    if (entry) this.touch(id, entry);
     return entry?.value;
+  }
+
+  rememberPreview(plugin: GroupPluginPreview, at: number, url?: string) {
+    const entry: DetailEntry = this.entries.get(plugin.pluginId) ?? { updatedAt: 0, accept: () => true };
+    entry.preview = mergePublicMarketPreview(entry.preview, plugin, at, MAX_ENTRIES, url);
+    this.touch(plugin.pluginId, entry);
+  }
+
+  publicItem(id: string) {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    const { value, updatedAt, preview } = entry;
+    const since = Date.now() - PREFETCH_TTL_MS;
+    if (value && value.scope === 'public' && value.sourceType === 'server' && value.pluginId === id &&
+      updatedAt > since && updatedAt >= (preview?.at ?? 0)) return { item: value, at: updatedAt };
+    if (preview && preview.at > since) return { item: preview.plugin, at: preview.at };
+  }
+
+  publicShare(url: string) {
+    const since = Date.now() - PREFETCH_TTL_MS;
+    for (const { preview } of this.entries.values()) {
+      if (preview?.shares.some(link => link.url === url && link.at > since)) return preview.plugin;
+    }
   }
 
   isFresh(id: string): boolean {
@@ -78,12 +116,15 @@ class MarketDetailCache {
     }
     const entry = existing ?? { updatedAt: 0, accept };
     entry.accept = accept;
-    this.entries.delete(id);
-    this.entries.set(id, entry);
-    while (this.entries.size > MAX_ENTRIES) this.entries.delete(this.entries.keys().next().value!);
+    this.touch(id, entry);
     const pending = load().then(value => {
       if (!entry.accept()) {
-        if (this.entries.get(id) === entry) this.entries.delete(id);
+        if (this.entries.get(id) === entry) {
+          if (entry.preview) {
+            entry.value = undefined;
+            entry.updatedAt = 0;
+          } else this.entries.delete(id);
+        }
         return value;
       }
       const previous = entry.value;
@@ -96,7 +137,7 @@ class MarketDetailCache {
       entry.updatedAt = Date.now();
       return entry.value!;
     }).catch(error => {
-      if ((!entry.value || marketDetailAccessRejected(error)) && this.entries.get(id) === entry) this.entries.delete(id);
+      if (((!entry.value && !entry.preview) || marketDetailAccessRejected(error)) && this.entries.get(id) === entry) this.entries.delete(id);
       throw error;
     }).finally(() => { entry.pending = undefined; entry.pendingFields = undefined; });
     entry.pending = pending;
@@ -106,6 +147,10 @@ class MarketDetailCache {
 }
 
 let active: { scope: string; cache: MarketDetailCache } | undefined;
+
+export function peekMarketDetailCache(scope: string) {
+  return active?.scope === scope ? active.cache : undefined;
+}
 
 export function marketDetailCacheFor(scope: string): MarketDetailCache {
   if (active?.scope !== scope) active = { scope, cache: new MarketDetailCache() };

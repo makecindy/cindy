@@ -1,7 +1,11 @@
+import { formatCommandArguments, normalizeDisplayCommand } from '@cindy/maker-shared/command-display';
 import { DEFAULT_TOOL_ROW_WORDING, formatToolRowText, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
 import { describeToolUse, truncateToolText, type ToolUseDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 
 const ISLAND_DETAIL_MAX_CHARS = 80;
+const COMMAND_TOOL_NAMES = new Set([
+  'bash', 'powershell', 'exec', 'exec_command', 'shell', 'local_shell', 'run_command', 'commandexecution',
+]);
 
 export interface IslandToolDetailOptions {
   wording: ToolRowWording;
@@ -21,12 +25,17 @@ export function formatIslandToolDetail(
     return truncateToolText(description ?? toolCallLabel(options.wording), ISLAND_DETAIL_MAX_CHARS);
   }
 
-  const question = permissionQuestionDetail(toolInput);
-  if (question) return question;
+  if (options.requireCommandVisible && COMMAND_TOOL_NAMES.has(toolName.toLowerCase())) {
+    const command = permissionCommand(toolName, toolInput);
+    if (command) return formatPermissionCommandDetail(toolName, command, toolInput, options.wording);
+  } else {
+    const question = permissionQuestionDetail(toolInput);
+    if (question) return question;
+  }
 
   const descriptor = describeToolUse(toolName, toolInput);
   if (descriptor.kind === 'command') {
-    return formatCommandDetail(descriptor, options);
+    return formatCommandDetail(descriptor, options.wording);
   }
   const label = formatToolRowText(descriptor, options.wording).label;
   if (!label) return null;
@@ -60,9 +69,27 @@ function toolCallLabel(wording: ToolRowWording): string {
   return (wording.toolCallLabel ?? DEFAULT_TOOL_ROW_WORDING.toolCallLabel)();
 }
 
+function permissionCommand(toolName: string, input: Record<string, unknown>): string | null {
+  const command = formatCommandArguments(input.command ?? input.cmd)?.trim();
+  if (!command) return null;
+  return toolName.toLowerCase() === 'exec' ? normalizeDisplayCommand(command)?.trim() || command : command;
+}
+
+function formatPermissionCommandDetail(
+  toolName: string,
+  command: string,
+  input: Record<string, unknown>,
+  wording: ToolRowWording,
+): string {
+  const descriptor = describeToolUse(toolName, { ...input, command, displayCommand: undefined });
+  const note = firstNonEmptyString(input.description)
+    ?? (descriptor.kind === 'command' && descriptor.intent ? formatToolRowText(descriptor, wording).label : null);
+  return note && note !== command ? `$ ${command} · ${note}` : `$ ${command}`;
+}
+
 function formatCommandDetail(
   descriptor: Extract<ToolUseDescriptor, { kind: 'command' }>,
-  options: IslandToolDetailOptions,
+  wording: ToolRowWording,
 ): string | null {
   const command = descriptor.command.trim();
   const description = descriptor.description?.trim() ?? '';
@@ -71,9 +98,7 @@ function formatCommandDetail(
     return `${description} · $ ${command}`;
   }
   if (descriptor.intent) {
-    const label = formatToolRowText(descriptor, options.wording).label;
-    if (options.requireCommandVisible && command) return `${label} · $ ${command}`;
-    return label;
+    return formatToolRowText(descriptor, wording).label;
   }
   if (command) return `$ ${command}`;
   return null;

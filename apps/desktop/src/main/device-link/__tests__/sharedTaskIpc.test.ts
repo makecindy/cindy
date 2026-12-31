@@ -230,3 +230,26 @@ it('keeps a relay rejection when the local writer also goes into standby', async
   registerSharedTaskIpc(() => true, () => true, async () => { standby = true; throw denied; });
   await expect(invoke(SHARED_TASK_HOST_CHANNEL, { action: 'state', sessionId: 'task' })).rejects.toBe(denied);
 });
+
+it('reads the saved guest delegation setting without calling the writer when neither owner nor standby', async () => {
+  const run = vi.fn(async () => {
+    throw Object.assign(new Error('SharedTask writer unavailable'), { code: 'PRECONDITION_FAILED' });
+  });
+  bindSharedTaskCommands(run, () => false, () => false);
+  registerSharedTaskIpc(() => true, () => true, h.waitForRelay);
+  h.inspect
+    .mockReturnValueOnce({ status: 'ready', value: { sharedTaskGuestDelegation: true } })
+    .mockReturnValueOnce({ status: 'ready', value: {} })
+    .mockReturnValueOnce({ status: 'unreadable' });
+  const read = () => invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings' });
+  await expect(read()).resolves.toEqual({ guestDelegation: true });
+  await expect(read()).resolves.toEqual({ guestDelegation: false });
+  await expect(read()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  expect(run).not.toHaveBeenCalled();
+  await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings', guestDelegation: true }))
+    .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'owned' }))
+    .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(h.writeSetting).not.toHaveBeenCalled();
+});

@@ -7,6 +7,7 @@ export interface NewMakerDialogueTargetRequest {
   deviceId: string | null;
   deviceName: string | null;
   preserveWorkspaceIfSameDevice?: boolean;
+  keepSelectedModel?: boolean;
   workingDir?: string | null;
   explicitNoProject?: boolean;
 }
@@ -160,13 +161,14 @@ export function readNewMakerDialogueTargetRequest(
     ...(record.preserveWorkspaceIfSameDevice === true
       ? { preserveWorkspaceIfSameDevice: true }
       : {}),
+    ...(record.keepSelectedModel === true ? { keepSelectedModel: true } : {}),
     ...(workingDir ? { workingDir } : {}),
     ...(record.explicitNoProject === true ? { explicitNoProject: true } : {}),
   };
 }
 
-export function newTaskTargetWorkingDir(workingDir: string, remoteHostId: string | null): string {
-  return remoteHostId && workingDir.startsWith('/') ? workingDir : workingDir.trim();
+export function newTaskTargetWorkingDir(workingDir: string, remoteTargetId: string | null): string {
+  return remoteTargetId && workingDir.startsWith('/') ? workingDir : workingDir.trim();
 }
 
 export function makeProjectNewMakerRouteState(target: {
@@ -191,7 +193,7 @@ export function makeProjectNewMakerRouteState(target: {
     deviceId === null && typeof target.remoteHostId === 'string' && target.remoteHostId.trim().length > 0
       ? target.remoteHostId.trim()
       : null;
-  const workingDir = newTaskTargetWorkingDir(target.workingDir, remoteHostId);
+  const workingDir = newTaskTargetWorkingDir(target.workingDir, remoteHostId ?? deviceId);
   return {
     workspacePrompt: 'project',
     workspaceTargetRequest: {
@@ -268,7 +270,7 @@ export function readNewMakerWorkspaceTargetRequest(
     }
   }
   const remoteHostId = typeof rawRemoteHostId === 'string' ? rawRemoteHostId.trim() : null;
-  const workingDir = rawWorkingDir === null ? null : newTaskTargetWorkingDir(rawWorkingDir, remoteHostId);
+  const workingDir = rawWorkingDir === null ? null : newTaskTargetWorkingDir(rawWorkingDir, remoteHostId ?? deviceId);
   return {
     requestId: record.requestId,
     deviceId: deviceId === null ? null : deviceId.trim(),

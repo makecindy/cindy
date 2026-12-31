@@ -88,11 +88,12 @@
         flex-wrap: nowrap;
         justify-content: flex-start;
         overflow-x: auto;
-
-        & > * {
-          flex-shrink: 0;
-        }
       }
+    }
+
+    [data-bot-group-message-id] > .chat-bubble-layout
+      .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) > [data-chat-copy-exclude] > * {
+      flex-shrink: 0;
     }
 
     .chat-bubble-layout:is([data-narrow-toolbar="author"], :not([data-narrow-toolbar]):has(> .chat-bubble-author))
@@ -167,6 +168,7 @@
 }
 
 .bot-group-thread-in-bubble {
+  position: relative;
   margin-left: -8px;
   margin-top: -2px;
   padding: 3px 8px;

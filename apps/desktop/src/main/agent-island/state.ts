@@ -66,6 +66,7 @@ import {
 export type AgentIslandInteractionRequest =
   | InteractionRequest
   | { kind: 'plugin_setup'; requestId: string; detail: string }
+  | { kind: 'issue_confirm'; requestId: string; detail: string }
   | { kind: 'input_handoff'; requestId: string; detail: string };
 
 export const AGENT_ISLAND_COMPLETION_DWELL_MS = 5_000;
@@ -183,6 +184,7 @@ interface AgentIslandSessionState {
   pendingInteractionKinds: Map<string, AgentIslandInteractionKind>;
   pendingInteractionDetails: Map<string, string>;
   pendingPermissionCanAllowForSession: Map<string, boolean>;
+  pendingPermissionSessionScopes: Map<string, string>;
   permissionRequestId: string | null;
   permissionCanAllowForSession: boolean;
   running: boolean;
@@ -270,6 +272,7 @@ export interface AgentIslandState {
   strings: AgentIslandStrings;
   retryStrings: AgentIslandRetryStrings;
   toolWording: ToolRowWording;
+  describeSessionScope: (suggestions: readonly unknown[]) => string | null;
   remoteUnreadTerminals: Map<string, AgentIslandRemoteUnreadTerminal>;
   turnInboxPolicies: Map<string, { policy: 'silent' | 'notify'; at: number }>;
   displaySuppressedSessionIds: Set<string>;
@@ -341,6 +344,7 @@ export function createAgentIslandState(): AgentIslandState {
     strings: { ...DEFAULT_AGENT_ISLAND_STRINGS },
     retryStrings: DEFAULT_RETRY_STRINGS,
     toolWording: DEFAULT_TOOL_ROW_WORDING,
+    describeSessionScope: () => null,
     remoteUnreadTerminals: new Map(),
     turnInboxPolicies: new Map(),
     displaySuppressedSessionIds: new Set(),
@@ -391,6 +395,13 @@ export function setAgentIslandStrings(state: AgentIslandState, strings: AgentIsl
 
 export function setAgentIslandToolWording(state: AgentIslandState, wording: ToolRowWording): void {
   state.toolWording = wording;
+}
+
+export function setAgentIslandSessionScopeDescriber(
+  state: AgentIslandState,
+  describe: AgentIslandState['describeSessionScope'],
+): void {
+  state.describeSessionScope = describe;
 }
 
 export function setAgentIslandAppFocused(state: AgentIslandState, focused: boolean, now = Date.now()): boolean {
@@ -838,7 +849,7 @@ export function applyAgentIslandEvent(
     session.currentToolUseId = null;
     session.toolDetailUntil = null;
     for (const [requestId, kind] of [...session.pendingInteractionKinds.entries()]) {
-      if (kind === 'ask_user_question' || kind === 'plan_review' || kind === 'input_handoff') continue;
+      if (kind === 'ask_user_question' || kind === 'plan_review' || kind === 'input_handoff' || kind === 'issue_confirm') continue;
       dismissPendingInteraction(state, session, requestId, now, {
         requirePending: true,
         pruneIfIdle: false,
@@ -915,6 +926,10 @@ export function applyAgentIslandEvent(
   return true;
 }
 
+export function canResolveOnAgentIsland(request: Extract<InteractionRequest, { kind: 'permission' }>): boolean {
+  return request.toolName !== 'cindy.group.avatar';
+}
+
 export function applyAgentIslandInteractionRequest(
   state: AgentIslandState,
   meta: AgentIslandSessionMeta,
@@ -922,7 +937,7 @@ export function applyAgentIslandInteractionRequest(
   now: number,
 ): void {
   const opensOutsideTurn = state.sessions.has(meta.sessionId)
-    || request.kind === 'plugin_setup' || request.kind === 'input_handoff';
+    || request.kind === 'plugin_setup' || request.kind === 'input_handoff' || request.kind === 'issue_confirm';
   const session = getOrCreateSession(state, meta, now);
   applyMeta(session, meta);
   session.reconnectStatus = null;
@@ -938,7 +953,12 @@ export function applyAgentIslandInteractionRequest(
   const activateRequest = request.kind !== 'permission' || session.permissionRequestId === null;
   if (request.kind === 'permission') {
     const canAllowForSession = hasSessionScopedPermissionSuggestion(request.suggestions);
-    session.pendingPermissionCanAllowForSession.set(request.requestId, canAllowForSession);
+    if (canResolveOnAgentIsland(request)) session.pendingPermissionCanAllowForSession.set(request.requestId, canAllowForSession);
+    else session.pendingPermissionCanAllowForSession.delete(request.requestId);
+    const sessionScope = canAllowForSession
+      ? state.describeSessionScope(request.suggestions?.filter(isSessionScopedPermissionSuggestion) ?? []) : null;
+    if (sessionScope) session.pendingPermissionSessionScopes.set(request.requestId, sessionScope);
+    else session.pendingPermissionSessionScopes.delete(request.requestId);
     if (activateRequest) {
       session.permissionRequestId = request.requestId;
       session.permissionCanAllowForSession = canAllowForSession;
@@ -947,6 +967,7 @@ export function applyAgentIslandInteractionRequest(
     session.permissionRequestId = null;
     session.permissionCanAllowForSession = false;
     session.pendingPermissionCanAllowForSession.delete(request.requestId);
+    session.pendingPermissionSessionScopes.delete(request.requestId);
   }
   if (!activateRequest) {
     touchSessionActivity(session, now);
@@ -993,6 +1014,7 @@ function dismissPendingInteraction(
   session.pendingInteractionKinds.delete(requestId);
   session.pendingInteractionDetails.delete(requestId);
   session.pendingPermissionCanAllowForSession.delete(requestId);
+  session.pendingPermissionSessionScopes.delete(requestId);
   if (session.permissionRequestId === requestId) {
     restorePendingPermissionAction(session);
   }
@@ -3012,6 +3034,7 @@ function createSession(meta: AgentIslandSessionMeta, now: number): AgentIslandSe
     pendingInteractionKinds: new Map(),
     pendingInteractionDetails: new Map(),
     pendingPermissionCanAllowForSession: new Map(),
+    pendingPermissionSessionScopes: new Map(),
     permissionRequestId: null,
     permissionCanAllowForSession: false,
     running: false,
@@ -3050,6 +3073,7 @@ function cloneSession(session: AgentIslandSessionState): AgentIslandSessionState
     pendingInteractionKinds: new Map(session.pendingInteractionKinds),
     pendingInteractionDetails: new Map(session.pendingInteractionDetails),
     pendingPermissionCanAllowForSession: new Map(session.pendingPermissionCanAllowForSession),
+    pendingPermissionSessionScopes: new Map(session.pendingPermissionSessionScopes),
     activityLines: session.activityLines.map((line) => ({ ...line })),
     assistantStream: cloneActivityTextStreamState(session.assistantStream),
     messagePreview: session.messagePreview
@@ -3066,6 +3090,7 @@ function clearPendingInteractionMetadata(session: AgentIslandSessionState): void
   session.pendingInteractionKinds.clear();
   session.pendingInteractionDetails.clear();
   session.pendingPermissionCanAllowForSession.clear();
+  session.pendingPermissionSessionScopes.clear();
 }
 
 function restorePendingPermissionAction(session: AgentIslandSessionState): void {
@@ -3113,6 +3138,8 @@ function applyMeta(session: AgentIslandSessionState, meta: AgentIslandSessionMet
 function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapshot {
   const reconnectStatus = session.phase === 'running' ? session.reconnectStatus : null;
   const completionToken = agentIslandCompletionToken(session);
+  const sessionScope = session.permissionRequestId
+    ? session.pendingPermissionSessionScopes.get(session.permissionRequestId) : undefined;
   return {
     ...(session.phase === 'completed' && session.completionNotification ? { completionNotification: session.completionNotification } : {}),
     ...(session.groupChat ? { groupChat: { avatars: session.groupChat.avatars, mentionLabel: session.groupChat.mentionLabel } } : {}),
@@ -3128,10 +3155,11 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     workingPhase: session.running && session.phase === 'running' ? session.workingPhase : undefined,
     agentKind: session.agentKind,
     interactionKind: session.interactionKind,
-    permissionAction: session.permissionRequestId
+    permissionAction: session.permissionRequestId && isPermissionApprovalSession(session)
       ? {
           requestId: session.permissionRequestId,
           canAllowForSession: session.permissionCanAllowForSession,
+          ...(sessionScope ? { sessionScope } : {}),
         }
       : null,
     attention: isAttentionSession(session),
@@ -3365,7 +3393,8 @@ function isVisibleInteractionSuppressed(
 }
 
 function isPermissionApprovalSession(session: AgentIslandSessionState): boolean {
-  return session.interactionKind === 'permission' && session.permissionRequestId !== null;
+  return session.interactionKind === 'permission' && session.permissionRequestId !== null
+    && session.pendingPermissionCanAllowForSession.has(session.permissionRequestId);
 }
 
 function compareSessionsForDisplay(
@@ -3427,7 +3456,7 @@ function detailForInteraction(
   request: AgentIslandInteractionRequest,
   wording: ToolRowWording,
 ): string {
-  if (request.kind === 'plugin_setup' || request.kind === 'input_handoff') return request.detail;
+  if (request.kind === 'plugin_setup' || request.kind === 'input_handoff' || request.kind === 'issue_confirm') return request.detail;
   if (request.kind === 'permission') {
     return formatIslandToolDetail(request.toolName, request.input, { wording, requireCommandVisible: true }, {
       description: request.description,
@@ -3651,10 +3680,12 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function hasSessionScopedPermissionSuggestion(suggestions?: readonly unknown[]): boolean {
   if (!Array.isArray(suggestions)) return false;
-  return suggestions.some((suggestion) =>
-    !!suggestion
+  return suggestions.some(isSessionScopedPermissionSuggestion);
+}
+
+function isSessionScopedPermissionSuggestion(suggestion: unknown): boolean {
+  return !!suggestion
     && typeof suggestion === 'object'
     && !Array.isArray(suggestion)
-    && (suggestion as Record<string, unknown>).destination === 'session'
-  );
+    && (suggestion as Record<string, unknown>).destination === 'session';
 }

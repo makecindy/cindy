@@ -2,7 +2,7 @@ import type { DiffChangeKind, DiffLine, FileDiff, Hunk } from './types.js';
 
 export const IGNORE_WHITESPACE_PATCH_ARGS = ['-w', '--src-prefix=a/', '--dst-prefix=b/'] as const;
 
-const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/s;
 
 interface RawMeta {
   oldMode: string | null;
@@ -79,7 +79,7 @@ function stripGitPathPrefix(p: string): string {
   return p.replace(/^[ab]\//, '').replace(/\t$/, '');
 }
 
-function unquoteGitPathToken(token: string): string {
+export function unquoteGitPathToken(token: string): string {
   if (!token.startsWith('"')) return token;
   const end = token.endsWith('"') ? token.length - 1 : token.length;
   let out = '';
@@ -152,7 +152,7 @@ function unquoteGitPathToken(token: string): string {
   return out;
 }
 
-function readQuotedGitPathToken(body: string, start: number): { token: string; end: number } | null {
+export function readQuotedGitPathToken(body: string, start: number): { token: string; end: number } | null {
   if (body[start] !== '"') return null;
   for (let i = start + 1; i < body.length; i += 1) {
     if (body[i] === '\\') {
@@ -166,7 +166,7 @@ function readQuotedGitPathToken(body: string, start: number): { token: string; e
   return null;
 }
 
-function parseDiffGit(line: string): { oldPath: string | null; path: string | null } {
+export function parseDiffGit(line: string): { oldPath: string | null; path: string | null } {
   const body = line.slice('diff --git '.length);
   if (body.startsWith('"')) {
     const oldToken = readQuotedGitPathToken(body, 0);

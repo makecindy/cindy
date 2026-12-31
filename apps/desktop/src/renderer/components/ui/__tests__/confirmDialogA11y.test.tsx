@@ -309,3 +309,97 @@ describe('archive target identity', () => {
     await vi.waitFor(() => expect(lastResult).toBe(true));
   });
 });
+
+describe('ConfirmDialog IME composition guards', () => {
+  it('ignores Enter during IME composition and key repeat in typed confirmation, then confirms on plain Enter', () => {
+    const onConfirm = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={() => {}}
+        title="删除项目"
+        confirmText="确认删除"
+        confirmVariant="destructive"
+        requireTypedConfirmation={{ expected: '测试项目', label: '输入测试项目以确认' }}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: '输入测试项目以确认' });
+    fireEvent.change(input, { target: { value: '测试项目' } });
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Enter', repeat: true });
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the dialog open on Escape during IME composition and closes on plain Escape afterward', () => {
+    const onOpenChange = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={onOpenChange}
+        title="删除项目"
+        confirmText="确认删除"
+        requireTypedConfirmation={{ expected: '测试项目', label: '输入测试项目以确认' }}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: '输入测试项目以确认' });
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('allows Escape to close after the typed confirmation input blurs mid-composition', () => {
+    const onOpenChange = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={onOpenChange}
+        title="删除项目"
+        confirmText="确认删除"
+        requireTypedConfirmation={{ expected: '测试项目', label: '输入测试项目以确认' }}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: '输入测试项目以确认' });
+    fireEvent.compositionStart(input);
+    fireEvent.blur(input);
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('keeps the dialog open on composing Escape inside custom content inputs', () => {
+    const onOpenChange = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={onOpenChange}
+        title="补充说明"
+        content={<input aria-label="备注" />}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: '备注' });
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});

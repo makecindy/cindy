@@ -452,7 +452,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         const current = generation;
         const owner = gpu;
         void owner
-          .resume(120)
+          .resume()
           .then((kept) => {
             if (current !== generation || owner !== gpu) return false;
             if (kept) {

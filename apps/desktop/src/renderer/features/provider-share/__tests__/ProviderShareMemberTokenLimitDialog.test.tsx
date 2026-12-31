@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ProviderShareMemberTokenLimitDialog } from '../ProviderShareMemberTokenLimitDialog';
@@ -49,6 +49,34 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('ProviderShareMemberTokenLimitDialog', () => {
+  it.each([true, false])('repairs an unreadable owner limit with enabled=%s', async (enabled) => {
+    command.mockResolvedValueOnce(limits(false))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] Owner token limit could not be read'))
+      .mockResolvedValueOnce(tokenLimit);
+    const onSaved = vi.fn();
+    render(<ProviderShareMemberTokenLimitDialog providerId="p" deviceId="d" memberName="User" owner onClose={() => {}} onSaved={onSaved} />);
+    await screen.findByText('providerShare.memberTokenLimit.repairOwner');
+    if (enabled) {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: '2' } });
+    } else {
+      fireEvent.click(screen.getByRole('checkbox'));
+    }
+    fireEvent.click(screen.getByText('settings.providers.custom.save'));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(tokenLimit));
+    expect(command).toHaveBeenLastCalledWith({
+      action: 'set-owner-token-limit', providerId: 'p',
+      tokenLimit: enabled ? { basis: 'member-input-output-30d', enabled: true, maxTokens: 2_000_000 } : null,
+    }, 'd');
+  });
+
+  it('keeps saving disabled for other owner read failures', async () => {
+    command.mockResolvedValueOnce(limits(false))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] Owner token limit status is unavailable'));
+    render(<ProviderShareMemberTokenLimitDialog providerId="p" memberName="User" owner onClose={() => {}} />);
+    await screen.findByText('providerShare.memberTokenLimit.loadFailed');
+    expect(screen.getByRole('button', { name: 'settings.providers.custom.save' }).hasAttribute('disabled')).toBe(true);
+  });
+
   it('explains separate limits for the owner’s own devices once they are set', async () => {
     answer(false);
     render(<ProviderShareMemberTokenLimitDialog providerId="p" memberName="User" owner onClose={() => {}} />);

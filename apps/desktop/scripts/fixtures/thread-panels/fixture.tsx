@@ -26,6 +26,11 @@ const root = { id: 'root', sequence: 1, kind: 'message' as const, authorKind: 'b
 
 const actionRoot = { ...root, authorKind: 'user' as const, isSelf: true,
   content: '请核对这条消息。', readByOthers: true };
+const lockedRoot = { ...actionRoot, locked: true, content: '请确认周五的评审安排。' };
+const lockedCard = { ...root, id: 'reply-card', sequence: 2,
+  content: '周五下午三点可以吗？\n\n```cindy-ui\n' + JSON.stringify({
+    seq: 1, version: 1, op: 'create', id: 'confirm', kind: 'button', props: { label: '确认安排', send: '确认安排' },
+  }) + '\n```' };
 const actionReplies = [
   { ...root, id: 'reply-bot', sequence: 2, content: '已核对，说明完整。' },
   { ...actionRoot, id: 'reply-self', sequence: 3, content: '好的。' },
@@ -110,7 +115,7 @@ function Scenario({ kind }: { kind: string }) {
         supportsTopicRename: kind === 'group-topic-rename',
         members: kind === 'group-member-mention' || kind === 'group-topic-rename' || kind.startsWith('group-quote') ? mentionMembers : [],
         supportsMessageReaders: kind === 'group-narrow',
-        messages: [kind === 'group-topic-rename' ? activeRenameRoot : kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionRoot : root],
+        messages: [kind === 'group-locked-card' ? lockedRoot : kind === 'group-topic-rename' ? activeRenameRoot : kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionRoot : root],
       } as unknown as BotGroupDetail}
       rootId="root"
       onRenameTopic={kind === 'group-topic-rename' ? async (_message, nextTitle) => {
@@ -161,10 +166,10 @@ void mountPage({
           readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],
         } }),
         thread: async () => ({ ok: true,
-          root: ctx.case === 'group-topic-rename'
+          root: ctx.case === 'group-locked-card' ? lockedRoot : ctx.case === 'group-topic-rename'
             ? { ...renameTopicRoot, title: (window as unknown as { __renamedTopicTitle?: string }).__renamedTopicTitle ?? renameTopicRoot.title }
             : ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' || ctx.case.startsWith('group-quote') ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
-          replies: ctx.case === 'group-topic-rename' ? renameTopicReplies : ctx.case.startsWith('group-quote') ? quoteReplies : ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
+          replies: ctx.case === 'group-locked-card' ? [lockedCard] : ctx.case === 'group-topic-rename' ? renameTopicReplies : ctx.case.startsWith('group-quote') ? quoteReplies : ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
         reply: async (input: unknown) => { sends.push(input); return { ok: true, messageId: 'fixture-image-reply' }; },
         followThread: async (input: { following: boolean }) => {
           following = input.following;

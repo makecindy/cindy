@@ -78,6 +78,10 @@ const DIAGNOSTIC_CODES = new Set([
   'REMOTE_DISABLED',
 ]);
 
+export function isHostWithoutRemoteDesktop(message: string): boolean {
+  return message.startsWith('[NOT_SUPPORTED] requestRemoteDesktop ');
+}
+
 export function desktopDiagnosticCode(value: unknown): string {
   const code = value instanceof Error ? value.message : value;
   return typeof code === 'string' && DIAGNOSTIC_CODES.has(code) ? code : 'UNKNOWN_ERROR';
