@@ -18047,7 +18047,7 @@
     },
     "projects": {
       "title": "Projetos associados",
-      "description": "Ler os materiais do projeto quando necessário. Quando um projeto associado é usado como referência só de leitura, a revisão automática bloqueia a escrita no projeto, mesmo que o diretório ascendente permita escrita. Associar um projeto não atribui as suas tarefas nem inicia trabalho em segundo plano.",
+      "description": "Ler os materiais do projeto quando necessário. A revisão automática pode bloquear a escrita num projeto associado usado como referência só de leitura, mesmo que o diretório ascendente permita escrita. O acesso de escrita depende da ferramenta e das permissões da tarefa. Associar um projeto não atribui as suas tarefas nem inicia trabalho em segundo plano.",
       "empty": "Ainda não existem projetos associados.",
       "choose": "Escolher um projeto",
       "add": "Adicionar",

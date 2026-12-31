@@ -17863,7 +17863,7 @@
     },
     "projects": {
       "title": "Linked Projects",
-      "description": "Read project materials when needed. When a linked project is used as a read-only reference, Auto-review blocks writes inside it even if its parent directory is writable. Linking a project does not assign its sessions or start background work.",
+      "description": "Read project materials when needed. Auto-review may block writes to a linked project used as a read-only reference even if its parent directory is writable. Write access depends on the tool and session permissions. Linking a project does not assign its sessions or start background work.",
       "empty": "No linked projects yet.",
       "choose": "Choose a project",
       "add": "Add",
