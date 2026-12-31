@@ -784,6 +784,7 @@ export class Workspace {
     }).catch(e => { if (client === this.client) this.report(e); });
     client.onStatusChange(status => {
       if (this.client !== client) return;
+      this.connectionEpoch = (this.connectionEpoch || 0) + 1;
       this.version++;
       this.callController?.handleHostDisconnected();
       this.directoryReady = false;
@@ -1025,6 +1026,7 @@ export class Workspace {
   }
   async devices(syncHome = true) {
     const client = this.client;
+    this.directoryReads = (this.directoryReads || 0) + 1;
     if (syncHome) this.suppressedPeers?.clear();
     let flight = this.directoryFlight;
     if (!flight || flight.client !== client) {
@@ -1150,25 +1152,60 @@ export class Workspace {
   }
   async recover() {
     const version = this.version;
-    if (this.notification && !this.notification.chatActorId) return this.openNotification();
+    const client = this.client;
+    const connectionEpoch = this.connectionEpoch;
+    const invitationRevision = this.state.invitationRevision || 0;
+    const openedGuest = () => (this.state.invitationRevision || 0) !== invitationRevision || !!this.guestTarget;
+    let routeError;
+    if (this.notification && !this.notification.chatActorId) {
+      const directoryReads = this.directoryReads || 0;
+      const wasDirectoryReady = this.directoryReady;
+      try {
+        await this.openNotification();
+      } catch (error) {
+        routeError = error;
+      }
+      if (this.client !== client || this.connectionEpoch !== connectionEpoch) return;
+      if ((this.directoryReads || 0) !== directoryReads || (!wasDirectoryReady && this.directoryReady)) {
+        if (routeError) throw routeError;
+        return;
+      }
+    }
     if (await this.devices(false) === false) return;
     const { device, task } = this.state;
     const retryIds = [...this.homeAccess.revoked.keys()].filter(id => this.homeAccess.computers.get(id)?.online);
     const syncing = this.home?.sync(true);
     if (this.home && retryIds.length) this.checkHomeAccess(retryIds).catch(() => {});
-    if (version !== this.version) return syncing;
+    const throwRouteError = () => {
+      if (routeError && this.client === client && this.connectionEpoch === connectionEpoch) throw routeError;
+    };
+    if (version !== this.version || openedGuest()) {
+      await syncing;
+      throwRouteError();
+      return;
+    }
     if (this.taskHome && !device) {
       const preferred = await this.cache.read(this.key('home-device', '', ''));
-      if (version !== this.version || this.state.device) return;
+      if (version !== this.version || this.state.device || openedGuest()) {
+        await syncing;
+        throwRouteError();
+        return;
+      }
       const next = this.homeHost(this.state.devices, preferred);
       if (next) await this.openDevice(next.id, { automatic: true });
       await syncing;
+      throwRouteError();
       return;
     }
-    if (!device || !this.available(device)) return syncing;
+    if (!device || !this.available(device)) {
+      await syncing;
+      throwRouteError();
+      return;
+    }
     await this.connectDevice(device, version);
     if (version === this.version && task) await this.attachTask(version);
     else if (version === this.version && this.newDraft && !this.state.agent) await this.configureNew();
+    throwRouteError();
   }
   homeHost(devices, preferred) {
     return devices.find(host => host.id === preferred) || (devices.length === 1 ? devices[0] : undefined);
@@ -3700,7 +3737,7 @@ export class Workspace {
     return buddy;
   }
   async routeNotification(target) {
-    if (this.settings.relays.route) return;
+    if (this.settings.relays.route && !target.fromLink) return;
     const current = this.notificationGuard(), version = this.version;
     const openShared = guest => {
       if (!current() || version !== this.version) return;

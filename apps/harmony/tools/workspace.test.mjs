@@ -12714,3 +12714,276 @@ test('Harmony callTranscript preserves multiple handoffs per turn and merges upd
     ],
   );
 });
+
+let relayRecoveryModule;
+let relayRecoveryPorts;
+
+async function relayRecoveryFixture(t, { customRelay = false, startOnline = true, sharedTasks = [], linkTargetError } = {}) {
+  const directory = [
+    { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
+  ];
+  const sessionsA = [
+    { id: 'task-a', title: 'Task A', status: 'active', updatedAt: '2026-12-21T10:04:00.000Z' },
+    { id: 'local-worker', title: 'Local Active Worker', status: 'active', updatedAt: '2026-12-21T10:02:00.000Z', orcaRole: 'worker', orcaLeadSessionId: 'task-a' },
+  ];
+  const messagesA = [
+    { id: 'msg-1', clientId: 'example-message', sessionId: 'local-worker', role: 'assistant', content: 'Worker output', createdAt: '2026-12-21T10:02:30.000Z' },
+  ];
+  let directoryCalls = 0;
+  const openDeviceCalls = [];
+  const enterTaskCalls = [];
+  const reported = [];
+  const pendingSockets = [];
+  let onlineReleased = startOnline;
+  const flushSockets = () => {
+    while (pendingSockets.length) {
+      const sock = pendingSockets.shift();
+      sock.emit('open');
+    }
+  };
+  relayRecoveryPorts = {
+    request: async url => {
+      if (url === '/devices') {
+        directoryCalls++;
+        return { devices: directory.map(row => ({ ...row })) };
+      }
+      if (url.endsWith('/api/device-link/shared-tasks')) return { sharedTasks };
+      return [];
+    },
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      const socket = new EventEmitter();
+      const receive = (kind, payload, src, id) => {
+        socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+      };
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner', capabilities: ['shared-task-v2'] });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel, args } = frame.payload;
+          let result = [];
+          if (channel === 'local-db:sessions:list') result = sessionsA;
+          else if (channel === 'local-db:sessions:get') result = sessionsA.find(row => row.id === args[0]) || null;
+          else if (channel === 'local-db:messages:list-paginated') result = { messages: args[0] === 'local-worker' ? messagesA : [], hasMore: false };
+          else if (channel === 'local-db:messages:list') result = args[0] === 'local-worker' ? messagesA : [];
+          else if (channel === 'maker:get-pending-interactions') result = [];
+          else if (channel === 'maker:list-active') result = [];
+          else if (channel === 'maker:subscribe' || channel === 'device-link:subscribe') result = { ok: true };
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      if (onlineReleased) setImmediate(() => socket.emit('open'));
+      else pendingSockets.push(socket);
+      return socket;
+    },
+  };
+  if (!relayRecoveryModule) {
+    globalThis.harmonyPorts = {
+      directoryUrl: '/devices',
+      relayUrl: 'ws://fixture.invalid',
+      request: (...args) => relayRecoveryPorts.request(...args),
+      homeDisplayPreferences: (...args) => relayRecoveryPorts.homeDisplayPreferences(...args),
+      createSocket: (...args) => relayRecoveryPorts.createSocket(...args),
+    };
+    relayRecoveryModule = await import(
+      'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#relay-recovery'
+    );
+  }
+  const { Workspace } = relayRecoveryModule;
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = {
+    read: async key => saved.get(JSON.stringify(key)),
+    write: async (key, value) => saved.set(JSON.stringify(key), value),
+    draftTasks: async () => new Set(),
+    forget: async () => {},
+  };
+  app.session = { id: 'owner' };
+  app.token = async () => 'test-access-token';
+  app.id = 'phone';
+  if (customRelay) {
+    app.settings.relays.route = {
+      name: 'Studio',
+      owner: 'owner',
+      deviceId: 'phone',
+      relayId: 'relay-1',
+      ownerPublicKey: 'owner-pub',
+      baseUrl: 'http://relay.invalid',
+      credential: 'test-relay-credential',
+    };
+    app.settings.relays.directory = async () => {
+      directoryCalls++;
+      return { devices: directory.map(row => ({ ...row })) };
+    };
+    app.settings.relays.connection = () => ({
+      getWsUrl: () => 'ws://relay.invalid/api/device-link/ws',
+      getToken: async () => 'test-relay-credential',
+    });
+  }
+  app.guestTasks.api.list = async () => {
+    if (linkTargetError) throw linkTargetError;
+    return sharedTasks;
+  };
+  const originalReport = app.report.bind(app);
+  app.report = error => {
+    reported.push(error);
+    return originalReport(error);
+  };
+  const originalOpenDevice = app.openDevice.bind(app);
+  app.openDevice = (...args) => {
+    openDeviceCalls.push(args);
+    return originalOpenDevice(...args);
+  };
+  const originalEnterTask = app.enterTask.bind(app);
+  app.enterTask = (...args) => {
+    enterTaskCalls.push(args);
+    return originalEnterTask(...args);
+  };
+  let recoverSettled = Promise.withResolvers();
+  const originalRecover = app.recover.bind(app);
+  app.recover = () => originalRecover().finally(() => recoverSettled.resolve());
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const sharedPeer = JSON.stringify([shared.sharedTaskId, 'host', null, shared.hostDeviceId]).padEnd(129, '~');
+  app.start();
+  t.after(() => {
+    app.client.stop();
+    delete globalThis.harmonyPorts;
+  });
+  const goOnline = async () => {
+    onlineReleased = true;
+    flushSockets();
+    await recoverSettled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  if (startOnline) {
+    await recoverSettled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return {
+    app,
+    shared,
+    sharedPeer,
+    goOnline,
+    getDirectoryCalls: () => directoryCalls,
+    openDeviceCalls,
+    enterTaskCalls,
+    reported,
+  };
+}
+
+test('Harmony custom relay online opens own task link with message focus and shared task link', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const { app, sharedPeer } = await relayRecoveryFixture(t, { customRelay: true, startOnline: true, sharedTasks: [shared] });
+  const beforeRevision = app.state.invitationRevision || 0;
+
+  app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await app.openNotification();
+  assert.equal(app.state.device, 'a');
+  assert.equal(app.state.task, 'local-worker');
+  assert.equal(app.state.focusClientId, 'example-message');
+
+  await app.back();
+  app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+  await app.openNotification();
+  assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(app.state.invitationRevision, beforeRevision + 1);
+});
+
+test('Harmony custom relay pending task link and shared link before online open target without stalling directoryStatus', async t => {
+  const own = await relayRecoveryFixture(t, { customRelay: true, startOnline: false });
+  own.app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await own.goOnline();
+  assert.equal(own.app.state.device, 'a');
+  assert.equal(own.app.state.task, 'local-worker');
+  assert.equal(own.app.state.focusClientId, 'example-message');
+  assert.equal(own.app.state.directoryStatus, 'ready');
+  assert.equal(own.getDirectoryCalls(), 1);
+  assert.equal(own.openDeviceCalls.length, 1);
+  assert.equal(own.enterTaskCalls.length, 1);
+
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const guest = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, sharedTasks: [shared] });
+  guest.app.external({ taskLink: { host: guest.sharedPeer, task: 'task-b', message: 'target' } });
+  await guest.goOnline();
+  assert.deepEqual(guest.app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(guest.app.state.invitationRevision, 1);
+  assert.equal(guest.app.state.directoryStatus, 'ready');
+  assert.equal(guest.getDirectoryCalls(), 1);
+  assert.equal(guest.app.state.device, '');
+  assert.equal(guest.openDeviceCalls.length, 0);
+  assert.equal((guest.app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+});
+
+test('Harmony custom relay ignores pending legacy task push before online and still syncs directory and home', async t => {
+  const { app, goOnline, getDirectoryCalls } = await relayRecoveryFixture(t, { customRelay: true, startOnline: false });
+  app.external({ target: { owner: 'owner', host: 'a', task: 'local-worker' } });
+  await goOnline();
+  assert.equal(app.state.task, '');
+  assert.equal(app.state.directoryStatus, 'ready');
+  assert.equal(getDirectoryCalls(), 1);
+  assert.equal(app.state.device, 'a');
+  assert.equal((app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+
+  app.external({ target: { owner: 'owner', host: 'a', task: 'local-worker' } });
+  await app.openNotification();
+  assert.equal(app.state.task, '');
+  assert.equal(getDirectoryCalls(), 1);
+});
+
+test('Harmony official relay pending shared task link before online finishes directory recovery on success and linkTarget error', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const ok = await relayRecoveryFixture(t, { customRelay: false, startOnline: false, sharedTasks: [shared] });
+  ok.app.external({ taskLink: { host: ok.sharedPeer, task: 'task-b', message: 'target' } });
+  await ok.goOnline();
+  assert.deepEqual(ok.app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(ok.app.state.invitationRevision, 1);
+  assert.equal(ok.app.state.directoryStatus, 'ready');
+  assert.equal(ok.getDirectoryCalls(), 1);
+  assert.equal(ok.app.state.device, '');
+  assert.equal(ok.openDeviceCalls.length, 0);
+  assert.equal(ok.reported.length, 0);
+  assert.equal((ok.app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+
+  const failed = await relayRecoveryFixture(t, { customRelay: false, startOnline: false, sharedTasks: [] });
+  failed.app.external({ taskLink: { host: failed.sharedPeer, task: 'missing-task', message: 'target' } });
+  await failed.goOnline();
+  assert.equal(failed.app.guestTarget, undefined);
+  assert.equal(failed.app.state.directoryStatus, 'ready');
+  assert.equal(failed.getDirectoryCalls(), 1);
+  assert.equal(failed.app.state.device, 'a');
+  assert.equal((failed.app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+  assert.equal(failed.reported.length, 1);
+  assert.equal(failed.reported[0]?.feedbackKey, 'guest_closed');
+  assert.ok(failed.app.state.error);
+});
+
+test('Harmony official relay task push and chat notification keep single directory read and existing routing', async t => {
+  const push = await relayRecoveryFixture(t, { customRelay: false, startOnline: false });
+  push.app.external({ target: { owner: 'owner', host: 'a', task: 'local-worker' } });
+  await push.goOnline();
+  assert.equal(push.app.state.device, 'a');
+  assert.equal(push.app.state.task, 'local-worker');
+  assert.equal(push.app.state.directoryStatus, 'ready');
+  assert.equal(push.getDirectoryCalls(), 1);
+  assert.equal(push.openDeviceCalls.length, 1);
+  assert.equal(push.enterTaskCalls.length, 1);
+
+  const chat = await relayRecoveryFixture(t, { customRelay: false, startOnline: false });
+  const chatTargets = [];
+  chat.app.routeChatNotification = async target => {
+    chatTargets.push(target);
+  };
+  chat.app.notification = { owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' };
+  await chat.goOnline();
+  assert.deepEqual(chat.app.notification, { owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' });
+  assert.equal(chat.app.state.directoryStatus, 'ready');
+  assert.equal(chat.getDirectoryCalls(), 1);
+  assert.equal(chat.app.state.device, 'a');
+  await chat.app.openNotification();
+  assert.deepEqual(chatTargets, [{ owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' }]);
+  assert.equal(chat.getDirectoryCalls(), 1);
+});
