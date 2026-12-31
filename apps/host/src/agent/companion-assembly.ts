@@ -307,7 +307,9 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     const permittedRole = stored.role === 'canonical' || (!!privateTopic && privateTopic.botId === botId) ||
       (forFeishuCard || !forHandoff && !forUserInput) && isHostRunnableCompanionLane(stored);
     const profileAllowsInput = stored.profileHidden == null || (stored.role === 'canonical' && !forHandoff);
-    const companionEligible = task.source === 'bot' && !!botId && permittedRole && stored.archivedAt == null
+    const linkedWorker = !forHandoff && stored.role === 'collab' && task.source === 'desktop' &&
+      task.orcaRole === 'worker' && !task.orcaRemoteLead;
+    const companionEligible = (linkedWorker || (task.source === 'bot' && permittedRole)) && !!botId && stored.archivedAt == null
       && stored.profileStatus === 'active' && profileAllowsInput && task.hiddenAt == null && task.status === 'active';
     const companionReady = companionEligible && companionCanRun(botId);
     if (forHandoff && (task.source === 'bot' || botId) && !companionReady) return null;

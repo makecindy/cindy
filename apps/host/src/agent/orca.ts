@@ -1,3 +1,4 @@
+import { createOrcaCompanionAccess, type HostOrcaCompanions } from './orca-companions.js';
 import type { OrcaOkResult } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
 import type { MemberTarget } from '../assembly/orca-profile-operations.js';
 import type { SavedTeamBatchApproval, SavedTeamStart, SavedTeamWorkerCreation } from '@cindy/mcps';
@@ -111,6 +112,7 @@ type Row = NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>;
 type CreatePorts = Parameters<typeof createOrcaWorkerCreationService>[0];
 
 interface HostOrcaPorts {
+  companions?: HostOrcaCompanions;
   captureNewWork?: (deferUntilNewInput?: boolean) => () => void;
   profileDir: string;
   ownerDir: string;
@@ -203,8 +205,9 @@ export function createHostOrca(ports: HostOrcaPorts) {
     if (row.orcaRole === 'worker' && await store.getRemoteWorkerByProxySession(id))
       throwIpcError('UNSUPPORTED_CAPABILITY', 'This Worker runs on another computer');
   }
+  const companions = createOrcaCompanionAccess(ports.companions, captureAuthority);
   async function assertOrcaTaskExecution(id: string, row: Row) {
-    assertHostTaskExecutionSupported(row, true);
+    assertHostTaskExecutionSupported(row, true, row.source === 'bot' && await companions.canLead(id));
     await assertLocalExecution(id, row);
   }
   async function admitLead(id: string, assertCurrent = captureAuthority()) {
@@ -757,6 +760,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
 
   const creation = createOrcaWorkerCreationService({
+    ...companions.workers,
     withLeadSendLock: withSessionRouteLock,
     getActiveTeamByLead: id => store.getActiveTeamByLead(id, controllerAuthority.getStore()),
     listWorkersByLead: store.listWorkersByLead,
@@ -812,9 +816,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
       const taskMaker = maker();
       let created: Awaited<ReturnType<typeof taskMaker.createSession>> | undefined;
       try {
-        const session = await controllerAuthority.exit(() => taskMaker.createSession(
-          opts, ports.input.profileRouteStartupSignal(), { assertStartCurrent: assertCurrent },
-        ));
+        const session = await companions.bootstrap(id, opts.vendorOptions?.collabBotId, assertCurrent,
+          () => controllerAuthority.exit(() => taskMaker.createSession(
+            opts, ports.input.profileRouteStartupSignal(), { assertStartCurrent: assertCurrent },
+          )));
         created = session;
         assertCurrent();
         const worktree = getWorkerOwnedWorktree(id);
