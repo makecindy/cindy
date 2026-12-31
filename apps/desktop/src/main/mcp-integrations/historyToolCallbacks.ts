@@ -29,6 +29,7 @@ export interface HistoryTaskInboxCallbacksDeps {
 export function createHistoryToolCallbacks(deps: {
   authorizeCall: ToolCallAuthorizer;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  available?: ChatHistoryReaderDeps['available'];
   taskInbox?: HistoryTaskInboxCallbacksDeps;
   companionCloud?: Omit<CompanionCloudHistoryDeps, 'readLocalMessages'>;
 }): Pick<NonNullable<XdtHelperMcpDeps['history']>,
@@ -38,7 +39,7 @@ export function createHistoryToolCallbacks(deps: {
     errorCode: isDbClientNotReadyError(error) ? 'HOST_NOT_READY' as const : 'INTERNAL' as const,
     message: error instanceof Error ? error.message : String(error) });
   const getMessages = (args: Parameters<NonNullable<XdtHelperMcpDeps['history']>['getMessages']>[0]) =>
-    readChatHistoryMessages(args, { readLocal: getMessagesForHistory, invokeRemote: deps.invokeRemote });
+    readChatHistoryMessages(args, { readLocal: getMessagesForHistory, invokeRemote: deps.invokeRemote, available: deps.available });
   const cloudHistory = deps.companionCloud && createCompanionCloudHistoryCallbacks({
     ...deps.companionCloud, readLocalMessages: getMessagesForHistory,
   });

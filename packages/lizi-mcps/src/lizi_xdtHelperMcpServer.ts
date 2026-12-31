@@ -216,7 +216,7 @@ const defaultEntryTools = (listToolsText: string): readonly Tool[] => [
 
 const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage', 'groups'] as const;
 
-const describeHistoryCategory = (supportsRemote: boolean) => [
+const describeHistoryCategory = (supportsRemote: boolean, historyOnly = false) => [
   '按话题查找跨渠道聊天，支持伙伴归属（teammate_id）、最近活动时间与真实来源；',
   '不要默认限制当前工作目录或创建日期。',
   'list_tasks 查看收件箱待处理 / 进行中 / 需关注 / 稍后处理视图及实时状态（可按 teammate_id 查指定伙伴' + (supportsRemote ? '，可跨电脑 device=all' : '') + '）；',
@@ -224,7 +224,9 @@ const describeHistoryCategory = (supportsRemote: boolean) => [
   '查询任务、工作目录、聊天记录、任务摘要与输入队列；',
   '任务结果附带可直接引用的 sessionUrl，已知 id 要链接用 get_task_digest。',
   '分析或跟进同事共享给你的任务，用 get_shared_task_progress 传入复制的完整任务链接，每次查询最新进展。',
-  ...(supportsRemote ? ['伙伴目录、任务列表、搜索、读取聊天记录、任务摘要（get_task_digest）与输入队列（list_session_queue）可跨电脑（device 参数 / deviceId::sessionId）；'] : []),
+  ...(supportsRemote ? [historyOnly
+    ? '用 list_history_devices 查看电脑和可用状态；list_sessions、list_tasks 和 search_chat_history 可传 device=all 或指定 device；用 get_chat_history 读取 deviceId::sessionId 对应的聊天记录；省略设备时默认查询本机，输入队列仅支持本机。'
+    : '伙伴目录、任务列表、搜索、读取聊天记录、任务摘要（get_task_digest）与输入队列（list_session_queue）可跨电脑（device 参数 / deviceId::sessionId）；'] : []),
   '任务附件（read_session_attachment）仅支持已有宿主授权的本机媒体和交接引用，历史文件路径与跨电脑附件返回 UNSUPPORTED_CAPABILITY，只返回分块字节和引用，不返回宿主路径。',
   '原生任务包导出（export_session）仅本机；插件按安装授权调用，Agent 运行时遵循自身权限流程；Agent 导出存到用户在设置 → 存储空间中设定的导出位置（不覆盖同名文件），未设定时由用户在原生保存对话框中选择位置，再返回最终路径，不接受 output_path。插件只收到本实例 attachment_ref。',
   '搜索还能查到主力电脑离线的伙伴的云端对话；',
@@ -352,6 +354,7 @@ function registerListToolsEntry(
   sessionCtx: XdtHelperMcpSessionCtx,
   sendToSessionScope: string,
   localOnlyNotes: Partial<Record<string, string>>,
+  historyOnly: boolean,
 ): void {
   const { registry, discoverySurface: allowedSurface, taskOptions } = shared.core;
   server.registerTool(
@@ -426,7 +429,8 @@ function registerListToolsEntry(
                 name: c,
                 tool_count: counts[c] ?? 0,
                 description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + (localOnlyNotes[c] ?? '') +
-                  (c === 'history' && localOnlyNotes.history ? describeHistoryCategory(false)
+                  (c === 'history' && historyOnly ? describeHistoryCategory(true, true)
+                    : c === 'history' && localOnlyNotes.history ? describeHistoryCategory(false)
                     : c === 'auth' && !registry.get(INPUT_HANDOFF_TOOL_NAME) ? HELPER_CATEGORY_DESCRIPTIONS.auth.replace(AUTH_HANDOFF_SENTENCE, '')
                     : HELPER_CATEGORY_DESCRIPTIONS[c]),
               })),
@@ -1295,7 +1299,9 @@ export function createXdtHelperMcpServer(
     });
   const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
   const sendToSession = shared.sendToSession;
-  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope, helperLocalOnlyNotes(deps));
+  const historyOnly = !!deps.history?.remote && !deps.history.taskDigest &&
+    (!deps.sessionQueue || deps.sessionQueue.crossDeviceAvailable === false);
+  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope, helperLocalOnlyNotes(deps), historyOnly);
   registerCallToolEntry(server, scopedCall);
 
   const pi = sessionCtx.agentKind === 'pi';

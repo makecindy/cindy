@@ -2145,6 +2145,7 @@ async function ensureRuntime(
     assertNewWork: maintenance.assertAccepting,
     hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
     sessionControl: hostSessionControl,
+    historyDeviceLink: () => deviceLink,
     isSessionCallerBlocked: id => !inputQueue.isActiveInputAccountScoped(id) || isSessionSharedTaskActive(id),
     botDmThreads: createBotDmThreadToolCallbacks({
       capture(context) {

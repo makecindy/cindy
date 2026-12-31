@@ -16,6 +16,7 @@ import type { RemoteHistoryMessagesRequest } from '../localDb/ipc/history.js';
 export interface ChatHistoryReaderDeps {
   readLocal(args: GetMessagesArgs): Promise<HistoryPage<HistoryMessage>>;
   invokeRemote?: (deviceId: string, channel: string, args: unknown[]) => Promise<InvokeResultPayload>;
+  available?: () => boolean;
 }
 
 type ChatHistoryReadResult = ControlResult<
@@ -152,7 +153,7 @@ export async function readChatHistoryMessages(
       return errorResult(/localDb not ready/i.test(message) ? 'HOST_NOT_READY' : 'INTERNAL', message);
     }
     if (localOnly) return { ok: true, page };
-    const canUseRemote = !!deps.invokeRemote;
+    const canUseRemote = !!deps.invokeRemote && deps.available?.() !== false;
     return {
       ok: true,
       page,
@@ -179,7 +180,7 @@ export async function readChatHistoryMessages(
     );
   }
   const invokeRemote = deps.invokeRemote;
-  if (!invokeRemote) {
+  if (!invokeRemote || deps.available?.() === false) {
     return errorResult('REMOTE_UNSUPPORTED', '当前宿主尚不支持作为发起端跨设备读取聊天记录（目标电脑在线也一样）；重连或升级目标电脑均无效。');
   }
   const target = qualified[0];
