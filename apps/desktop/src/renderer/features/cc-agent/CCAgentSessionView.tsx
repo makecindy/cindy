@@ -6122,6 +6122,12 @@ function CCAgentSessionContent({
       });
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
 
+  const reroutedFailedTurn = Boolean(sessionId && storedAgentSwitchIntent && !storedAgentSwitchIntent.preparation
+    && makerChatStore.getSnapshot(sessionId).inputRecovery?.kind === 'active-turn'
+    && (storedAgentSwitchIntent.target !== realAgentKind
+      || (storedAgentSwitchIntent.agentDeviceId !== undefined
+        && storedAgentSwitchIntent.agentDeviceId !== (session?.agentDeviceId ?? null))));
+
   const handleModelPickerSelectionApplied = useCallback(async (options?: { expectedSwitchRevision?: number }) => {
     const capturedRecoveryClientId = failedModelPickerRecoveryClientIdRef.current;
     failedModelPickerRecoveryClientIdRef.current = null;
@@ -7318,6 +7324,7 @@ function CCAgentSessionContent({
                 onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleLiveSwitchModelAndRetry : undefined}
                 modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                 onChooseComputer={sharedTaskRecovery.askAgain}
+                onResendAfterReroute={reroutedFailedTurn ? handleRetry : undefined}
                 error={error}
                 failureId={toolFailureId}
                 pendingModelSwitch={pendingToolModel}

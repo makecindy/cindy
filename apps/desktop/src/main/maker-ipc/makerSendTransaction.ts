@@ -538,6 +538,7 @@ export interface MakerSendTransactionDeps {
     nextInputChars?: number;
     hasImages?: boolean;
     autoResume?: boolean;
+    retryClientId?: string;
     cleanSafetyRebuild?: {
       retryClientId?: string;
       refusedTurnClientId?: string;
@@ -1540,6 +1541,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ...(nextInputChars > 0 ? { nextInputChars } : {}),
             ...(hasImages ? { hasImages: true } : {}),
             ...(isAutoResume ? { autoResume: true } : {}),
+            ...(requestedSendOpts.retryUserClientId ? { retryClientId: requestedSendOpts.retryUserClientId } : {}),
             ...(cleanSafetyRebuildRequest ? { cleanSafetyRebuild: cleanSafetyRebuildRequest } : {}),
           } : undefined,
         );
