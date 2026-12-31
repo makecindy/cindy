@@ -71,6 +71,11 @@ export function assertOpenToOtherUsers(root: string) {
   if (blocked.length) throw new Error(`Other users cannot open ${blocked.length} entries in ${root}: ${blocked.sort().slice(0, 20).join(', ')}`);
 }
 
+export function runBehindHostUntilItStops(app: string) {
+  for (const key of ['LSUIElement', 'LSExcludeFromLogoutTermination'])
+    execFileSync('/usr/bin/plutil', ['-replace', key, '-bool', 'YES', path.join(app, 'Contents/Info.plist')]);
+}
+
 export async function stageSqliteVec(source: string, target: string, override?: string) {
   if (!override) return copyFile(source, target);
   const original = await readFile(source);

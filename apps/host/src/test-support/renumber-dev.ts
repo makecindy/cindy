@@ -4,7 +4,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import type { TestContext } from 'node:test';
 
 export async function installDevRenumbering(t: TestContext, root: string) {
-  const realDev = fs.lstatSync(root, { bigint: true }).dev;
+  const rootStat = fs.lstatSync(root, { bigint: true });
+  const realDev = rootStat.dev;
+  const origStatSync = fs.statSync;
   let shift = 0n;
 
   const translatePath = (value: unknown): unknown => {
@@ -96,10 +98,23 @@ export async function installDevRenumbering(t: TestContext, root: string) {
     syncBuiltinESMExports();
   });
 
+  const kernelVolResolves = (candidateDev: bigint) => {
+    if (process.platform !== 'darwin') return false;
+    try {
+      return origStatSync(`/.vol/${candidateDev}/${rootStat.ino}`, { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      return false;
+    }
+  };
+
   return {
     bump(files: readonly string[] = []) {
       const before = files.map(file => fs.lstatSync(file, { bigint: true }));
-      shift += 3n;
+      for (let attempt = 0; attempt < 64; attempt++) {
+        shift += 1024n;
+        if (!kernelVolResolves(realDev + shift)) break;
+      }
+      assert.equal(kernelVolResolves(realDev + shift), false, 'simulated st_dev must not resolve in kernel /.vol');
       for (const [index, file] of files.entries()) {
         const after = fs.lstatSync(file, { bigint: true });
         assert.notEqual(after.dev, before[index]!.dev);
