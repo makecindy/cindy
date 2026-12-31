@@ -70,25 +70,36 @@ test('macOS real Electron startup notice passes cutover with real /bin/ps, has n
     const noticeBundle = path.join(root, 'startup-notice.cjs');
     bundleElectronScript('apps/host/scripts/startup-notice.cts', noticeBundle);
 
-    const profile = path.join(root, 'profile');
     const drizzle = path.join(root, 'drizzle');
     const chainRoot = path.join(root, 'chain');
-    fs.mkdirSync(profile);
     fs.mkdirSync(drizzle);
     fs.mkdirSync(chainRoot, { mode: 0o700 });
     fs.writeFileSync(path.join(drizzle, '0000_fixture.sql'), 'SELECT 1');
 
-    await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
-    const snapshot = await captureCutoverStartup(profile, true);
-    assert.ok(snapshot && !('linux' in snapshot) && !('windows' in snapshot));
+    const prepareRebootedProfile = async (name: string) => {
+      const dir = path.join(root, name);
+      fs.mkdirSync(dir);
+      await retireDesktopTransports(dir, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+      const snap = await captureCutoverStartup(dir, true);
+      assert.ok(snap && !('linux' in snap) && !('windows' in snap));
+      const prior = (await openProductionCutover(dir, snap, barrier))!;
+      try {
+        await assert.rejects(admitHostProfile(dir, drizzle, prior.cutover), { code: 'WRITER_RESTART_REQUIRED' });
+      } finally {
+        await prior.release();
+      }
+      const nextBoot = {
+        ...snap,
+        boot: { ...snap.boot, boot: bootNamed(`${name}-second`) },
+        quietSinceBoot: true,
+        revision: String(fs.lstatSync(dir, { bigint: true }).ctimeNs),
+      };
+      return { dir, nextBoot };
+    };
 
     const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
-    const prior = (await openProductionCutover(profile, snapshot, barrier))!;
-    try {
-      await assert.rejects(admitHostProfile(profile, drizzle, prior.cutover), { code: 'WRITER_RESTART_REQUIRED' });
-    } finally {
-      await prior.release();
-    }
+    const first = await prepareRebootedProfile('profile');
+    const second = await prepareRebootedProfile('profile-mid-close');
 
     const env: ChainEnvironment = { root: chainRoot, uid: process.getuid?.(), now: () => Date.now(), alive: processAlive, updating: () => false };
     markStartupNoticeStart({ region: 'global', platform: 'darwin', text: 'Starting Cindy…', startedAt: Date.now() - 5000, environment: env });
@@ -102,34 +113,27 @@ test('macOS real Electron startup notice passes cutover with real /bin/ps, has n
     const noticePid = notice.pid();
     assert.ok(noticePid && processAlive(noticePid));
 
-    const secondBoot = {
-      ...snapshot,
-      boot: { ...snapshot.boot, boot: bootNamed('second') },
-      quietSinceBoot: true,
-      revision: String(fs.lstatSync(profile, { bigint: true }).ctimeNs),
-    };
-
     const blockedAt = performance.now();
-    const blocked = (await openProductionCutover(profile, secondBoot, barrier))!;
+    const blocked = (await openProductionCutover(first.dir, first.nextBoot, barrier))!;
     try {
-      await assert.rejects(admitHostProfile(profile, drizzle, blocked.cutover), { code: 'WRITER_RESTART_REQUIRED' });
+      await assert.rejects(admitHostProfile(first.dir, drizzle, blocked.cutover), { code: 'WRITER_RESTART_REQUIRED' });
     } finally {
       await blocked.release();
     }
     assert.ok(performance.now() - blockedAt >= 4500, 'unowned notice must fail inside awaitQuiet');
 
-    const allowed = (await openProductionCutover(profile, secondBoot, barrier, undefined, notice))!;
+    const allowed = (await openProductionCutover(first.dir, first.nextBoot, barrier, undefined, notice))!;
     try {
-      const occupancy = await admitHostProfile(profile, drizzle, allowed.cutover);
+      const occupancy = await admitHostProfile(first.dir, drizzle, allowed.cutover);
       occupancy.release();
     } finally {
       await allowed.release();
     }
 
     noticeChild.send('close');
-    const afterMidClose = (await openProductionCutover(profile, secondBoot, barrier, undefined, notice))!;
+    const afterMidClose = (await openProductionCutover(second.dir, second.nextBoot, barrier, undefined, notice))!;
     try {
-      const occupancy = await admitHostProfile(profile, drizzle, afterMidClose.cutover);
+      const occupancy = await admitHostProfile(second.dir, drizzle, afterMidClose.cutover);
       occupancy.release();
     } finally {
       await afterMidClose.release();
