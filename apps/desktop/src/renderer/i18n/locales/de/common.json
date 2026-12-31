@@ -10191,6 +10191,10 @@
           "label": "Nächster Tab in der rechten Seitenleiste",
           "description": "Zum nächsten Tab in der rechten Seitenleiste wechseln"
         },
+        "reopen-closed-tab": {
+          "label": "Geschlossenen Tab wieder öffnen",
+          "description": "Zuletzt geschlossenen Tab in der rechten Seitenleiste wieder öffnen"
+        },
         "find-in-page": {
           "label": "Auf Seite suchen",
           "description": "Text auf der aktuellen Seite oder im geöffneten Dokument suchen"

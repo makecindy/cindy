@@ -21,6 +21,10 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/reopenClosedSidebarTab.ts"
+  - "apps/desktop/src/shared/appShortcuts.ts"
   - "apps/desktop/src/main/git-review/commitOpsCore.ts"
   - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
@@ -206,6 +210,10 @@ verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
 在可发送消息的桌面任务中，打开右侧的**审查**，展开文件，点击行号添加批注。要引用片段，先在同一变更块的同一侧选中代码，再点击选区内的行号。删除行用旧文件行号，新增行用新文件行号。
 
 可以连续给多个文件添加批注，在差异下方编辑或删除。点击**发送批注**会把所有批注合成一条消息发给当前任务，原有输入草稿会保留。取消勾选**发送后清空**可保留已发批注。发送失败时，检查任务状态后重试。批注仅保存在当前窗口中，重新加载窗口后会消失。
+
+## 恢复右侧栏刚关闭的标签页
+
+在桌面端任务中，按 **⌘⇧T**（macOS）或 **Ctrl+Shift+T**（Windows / Linux），可按关闭先后倒序恢复当前任务右侧栏里刚关掉的网页、文件、媒体预览或代码审查标签页，每个任务最多记住最近 10 条。右侧栏处于收起状态且有可恢复记录时，会自动展开并恢复。在群聊中，这组快捷键仍用于开关话题列表。可在**设置 → 快捷键**中自定义该快捷键。
 
 ## 在飞书等聊天中继续项目任务
 
