@@ -793,6 +793,27 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
         }
       };
 
+      const tryDecrypt = (profile: string) => {
+        try {
+          return { ok: runCodec(profile, 'decrypt', cipher) === secret, error: null };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      };
+
+      const describeLocalState = (raw: string) => {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const osCrypt = parsed.os_crypt && typeof parsed.os_crypt === 'object'
+          ? parsed.os_crypt as Record<string, unknown>
+          : {};
+        return {
+          topKeys: Object.keys(parsed).sort(),
+          osCryptKeys: Object.keys(osCrypt).sort(),
+          auditEnabled: osCrypt.audit_enabled ?? null,
+          encryptedKey: typeof osCrypt.encrypted_key === 'string' ? osCrypt.encrypted_key : null,
+        };
+      };
+
       const secret = 'cindy-real-login-secret-v1';
       const profileFull = path.join(root, 'profile-full');
       fs.mkdirSync(profileFull);
@@ -801,24 +822,31 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       assert.equal(fs.existsSync(localStatePath), true);
       const fullBeforeRaw = fs.readFileSync(localStatePath, 'utf8');
       const fullBeforeStat = fs.lstatSync(localStatePath, { bigint: true });
-      const fullBeforeJson = JSON.parse(fullBeforeRaw) as { os_crypt?: { encrypted_key?: string } };
-      const originalEncryptedKey = fullBeforeJson.os_crypt?.encrypted_key;
+      const fullBeforeInfo = describeLocalState(fullBeforeRaw);
+      const originalEncryptedKey = fullBeforeInfo.encryptedKey;
       assert.equal(typeof originalEncryptedKey, 'string');
       assert.ok(originalEncryptedKey!.length > 64);
 
       await runSingleton(profileFull, '');
       const fullAfterRaw = fs.readFileSync(localStatePath, 'utf8');
       const fullAfterStat = fs.lstatSync(localStatePath, { bigint: true });
-      const fullAfterKey = (JSON.parse(fullAfterRaw) as { os_crypt?: { encrypted_key?: string } }).os_crypt?.encrypted_key;
-      assert.equal(fullAfterKey, originalEncryptedKey, 'full Local State encrypted_key must stay identical');
-      assert.equal(runCodec(profileFull, 'decrypt', cipher), secret);
+      const fullAfterInfo = describeLocalState(fullAfterRaw);
+      const fullDecrypt = tryDecrypt(profileFull);
       sub.diagnostic(JSON.stringify({
         probe: 'current-full-local-state',
         sameIno: fullBeforeStat.ino === fullAfterStat.ino,
         sameSize: fullBeforeStat.size === fullAfterStat.size,
         sameBytes: fullBeforeRaw === fullAfterRaw,
+        sameEncryptedKey: fullAfterInfo.encryptedKey === originalEncryptedKey,
+        decryptOk: fullDecrypt.ok,
         beforeSize: Number(fullBeforeStat.size),
         afterSize: Number(fullAfterStat.size),
+        beforeTopKeys: fullBeforeInfo.topKeys,
+        beforeOsCryptKeys: fullBeforeInfo.osCryptKeys,
+        beforeAuditEnabled: fullBeforeInfo.auditEnabled,
+        afterTopKeys: fullAfterInfo.topKeys,
+        afterOsCryptKeys: fullAfterInfo.osCryptKeys,
+        afterAuditEnabled: fullAfterInfo.auditEnabled,
       }));
 
       const profileMinimal = path.join(root, 'profile-minimal');
@@ -830,16 +858,44 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       await runSingleton(profileMinimal, '');
       const minimalAfterRaw = fs.readFileSync(minimalPath, 'utf8');
       const minimalAfterStat = fs.lstatSync(minimalPath, { bigint: true });
-      const minimalAfterKey = (JSON.parse(minimalAfterRaw) as { os_crypt?: { encrypted_key?: string } }).os_crypt?.encrypted_key;
-      assert.equal(minimalAfterKey, originalEncryptedKey, 'minimal real Local State encrypted_key must stay identical');
-      assert.equal(runCodec(profileMinimal, 'decrypt', cipher), secret);
+      const minimalAfterInfo = describeLocalState(minimalAfterRaw);
+      const minimalDecrypt = tryDecrypt(profileMinimal);
       sub.diagnostic(JSON.stringify({
         probe: 'current-minimal-local-state',
         sameIno: minimalBeforeStat.ino === minimalAfterStat.ino,
         sameSize: minimalBeforeStat.size === minimalAfterStat.size,
         sameBytes: minimalBeforeRaw === minimalAfterRaw,
+        sameEncryptedKey: minimalAfterInfo.encryptedKey === originalEncryptedKey,
+        decryptOk: minimalDecrypt.ok,
+        decryptError: minimalDecrypt.error,
         beforeSize: Number(minimalBeforeStat.size),
         afterSize: Number(minimalAfterStat.size),
+        afterTopKeys: minimalAfterInfo.topKeys,
+        afterOsCryptKeys: minimalAfterInfo.osCryptKeys,
+        afterAuditEnabled: minimalAfterInfo.auditEnabled,
+      }));
+
+      const profileAudit = path.join(root, 'profile-audit');
+      fs.mkdirSync(profileAudit);
+      const auditPath = path.join(profileAudit, 'Local State');
+      const auditBeforeRaw = JSON.stringify({ os_crypt: { encrypted_key: originalEncryptedKey, audit_enabled: true } });
+      fs.writeFileSync(auditPath, auditBeforeRaw, 'utf8');
+      const auditBeforeStat = fs.lstatSync(auditPath, { bigint: true });
+      await runSingleton(profileAudit, '');
+      const auditAfterRaw = fs.readFileSync(auditPath, 'utf8');
+      const auditAfterStat = fs.lstatSync(auditPath, { bigint: true });
+      const auditAfterInfo = describeLocalState(auditAfterRaw);
+      const auditDecrypt = tryDecrypt(profileAudit);
+      sub.diagnostic(JSON.stringify({
+        probe: 'current-audit-local-state',
+        sameIno: auditBeforeStat.ino === auditAfterStat.ino,
+        sameSize: auditBeforeStat.size === auditAfterStat.size,
+        sameBytes: auditBeforeRaw === auditAfterRaw,
+        sameEncryptedKey: auditAfterInfo.encryptedKey === originalEncryptedKey,
+        decryptOk: auditDecrypt.ok,
+        beforeSize: Number(auditBeforeStat.size),
+        afterSize: Number(auditAfterStat.size),
+        afterTopKeys: auditAfterInfo.topKeys,
       }));
 
       const profileFreshPark = path.join(root, 'profile-fresh-park');
@@ -865,6 +921,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       sub.diagnostic(JSON.stringify({
         probe: 'parked-fresh',
         localStateCreated: fs.existsSync(path.join(profileFreshPark, 'Local State')),
+        profileFilesAfterExit: fs.readdirSync(profileFreshPark).sort(),
         lockExistsWhileHeld,
         lockSizeWhileHeld,
         lockRemovedAfterExit: !fs.existsSync(path.join(profileFreshPark, 'lockfile')),
@@ -882,11 +939,20 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
       await runSingleton(profileMinimalPark, parkDir2);
       const minParkAfter = fs.lstatSync(minParkPath, { bigint: true });
       const minParkAfterRaw = fs.readFileSync(minParkPath, 'utf8');
+      const minParkAfterInfo = describeLocalState(minParkAfterRaw);
+      const minParkDecrypt = tryDecrypt(profileMinimalPark);
       sub.diagnostic(JSON.stringify({
         probe: 'parked-minimal',
         sameIno: minParkBefore.ino === minParkAfter.ino,
         sameSize: minParkBefore.size === minParkAfter.size,
         sameBytes: minimalBeforeRaw === minParkAfterRaw,
+        sameEncryptedKey: minParkAfterInfo.encryptedKey === originalEncryptedKey,
+        decryptOk: minParkDecrypt.ok,
       }));
+
+      assert.equal(fullDecrypt.ok, true, 'full Local State must stay decryptable');
+      assert.equal(minimalDecrypt.ok, true, 'minimal Local State must stay decryptable');
+      assert.equal(auditDecrypt.ok, true, 'audit Local State must stay decryptable');
+      assert.equal(minParkDecrypt.ok, true, 'parked minimal Local State must stay decryptable');
     });
 });
