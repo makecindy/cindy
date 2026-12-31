@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
 import { TEST_CDN_BASE_URL as CDN_EXTERNAL_BASE_URL } from '../../test/vitest/clientEndpointsFixture';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
 import { ENDPOINT_MANIFEST_BASE_URL } from '../../shared/endpoints';
+import type { DownloadOptions } from '../downloader/index';
 
 const originalPlatform = process.platform;
 const originalArch = process.arch;
@@ -43,6 +46,7 @@ vi.mock('../downloader/http', () => ({ requestResponse }));
 vi.mock('../betaReleaseMetadata', () => ({ readBetaReleaseSchema }));
 const packageHasManagedHost = vi.fn(async (..._args: unknown[]) => true);
 vi.mock('../updateHostPackage', () => ({ packageHasManagedHost }));
+const runMacTool = vi.fn<(command: string, args: string[]) => void>();
 const hotUpdateAgentBinary = vi.fn(async () => ({ ready: true, applied: true, changed: true }));
 vi.mock('../agent-binaries/index.js', () => ({
   hotUpdate: hotUpdateAgentBinary,
@@ -212,9 +216,17 @@ vi.mock('../agent-island/completedUnreadHandoff.js', () => ({ handOffCompletedUn
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
+  const run = promisify(actual.execFile);
   return {
     ...actual,
     spawn: spawnProcess,
+    execFile: Object.assign((...args: Parameters<typeof actual.execFile>) => actual.execFile(...args), {
+      [promisify.custom]: async (command: string, args: string[], options: object) => {
+        if (!['/usr/bin/ditto', '/usr/bin/codesign'].includes(command)) return run(command, args, options);
+        runMacTool(command, args);
+        return { stdout: '', stderr: '' };
+      },
+    }),
   };
 });
 
@@ -2524,6 +2536,168 @@ describe('personal version app update policy', () => {
   });
 });
 
+
+describe('small Mac updates', () => {
+  const version = '0.0.65';
+  const partsBase = `cindy-${version}-arm64-parts`;
+  const fullName = `cindy-${version}-arm64-hotfix.zip`;
+  const engine = 'Contents/Resources/engine';
+  const digest = (content: string | Buffer) => createHash('sha256').update(content).digest('hex');
+  const published = (file: string, content: string | Buffer) => ({ file, sha256: digest(content), size: content.length });
+  const engineArchive = gzipSync('new engine');
+  const edges = 'signed again';
+  const small = JSON.stringify({ 'Contents/Info.plist': 'new plist' });
+  const index = JSON.stringify({
+    schemaVersion: 1, version, arch: 'arm64', app: 'Cindy.app', package: published(`${partsBase}.zip`, small),
+    files: [{
+      path: engine, mode: 0o644, size: `new engine${edges}`.length, sha256: digest(`new engine${edges}`),
+      head: 0, tail: edges.length, bodySha256: digest('new engine'), part: published('cindy-part-engine.gz', engineArchive),
+    }],
+  });
+  const full = 'full package '.repeat(200);
+  const served: Record<string, string | Buffer> = {
+    [`${partsBase}.json`]: index, [`${partsBase}.zip`]: small, 'cindy-part-engine.gz': engineArchive, [fullName]: full,
+  };
+  const updates = (...names: string[]) => path.join(TEST_USER_DATA, 'updates', ...names);
+  const patchInfo = () => JSON.parse(fs.readFileSync(updates('patch-info.json'), 'utf8'));
+  const requested = () => download.mock.calls.map(([{ url }]) => path.basename(url));
+  let currentManifest: ReturnType<typeof manifest>;
+
+  function manifest() {
+    return { app: { version, hotfix: {
+      ...published(`hotfix/darwin-arm64/${fullName}`, full),
+      parts: published(`hotfix/darwin-arm64/parts/${partsBase}.json`, index),
+    } } };
+  }
+
+  async function installScript(service: Awaited<ReturnType<typeof freshUpdateService>>) {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+      return fs.readFileSync(macJobFile(spawnProcess.mock.calls[0]![1], 'update.sh'), 'utf8');
+    } finally {
+      exit.mockRestore();
+      service.stopUpdateService();
+    }
+  }
+
+  beforeEach(() => {
+    acquirePiSubagentLaunchFenceSpy.mockResolvedValue(async () => {});
+    stopAllPiSubagentRunsForExitSpy.mockResolvedValue(true);
+    hasActivePiSubagentRunsSyncSpy.mockReturnValue(false);
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    fetchManifest.mockResolvedValue(manifest());
+    const installed = path.join(TEST_ROOT, 'Cindy.app', engine);
+    fs.mkdirSync(path.dirname(installed), { recursive: true });
+    fs.writeFileSync(installed, 'old engine');
+    runMacTool.mockReset().mockImplementation((command, [, , archive, directory]) => {
+      if (command !== '/usr/bin/ditto') return;
+      fs.mkdirSync(path.join(directory, 'Cindy.app/Contents/Resources'), { recursive: true });
+      for (const [name, content] of Object.entries(JSON.parse(fs.readFileSync(archive, 'utf8')) as Record<string, string>)) {
+        fs.writeFileSync(path.join(directory, 'Cindy.app', name), content);
+      }
+      fs.writeFileSync(path.join(directory, 'update-edges.bin'), edges);
+    });
+    download.mockImplementation(async ({ url, targetPath, onProgress }: DownloadOptions) => {
+      const content = served[path.basename(url)]!;
+      fs.writeFileSync(targetPath, content);
+      onProgress?.({ loaded: content.length, total: content.length, percent: 100, speedBps: 0 });
+      return { path: targetPath, size: content.length, sha256: digest(content) };
+    });
+  });
+
+  it('downloads the changed parts, reports them as one download and installs the prepared app', async () => {
+    const send = vi.fn();
+    browserWindowGetAllWindows.mockReturnValue([{ isDestroyed: () => false, destroy: vi.fn(), webContents: { send } }] as never);
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    await expect(service.checkForUpdate()).resolves.toBe('ready');
+
+    expect(requested()).toEqual([`${partsBase}.json`, `${partsBase}.zip`, 'cindy-part-engine.gz']);
+    expect(download.mock.calls[2]![0].url).toBe(`${CDN_EXTERNAL_BASE_URL}/hotfix/darwin-arm64/parts/cindy-part-engine.gz`);
+    const total = index.length + small.length + engineArchive.length;
+    const progress = send.mock.calls.filter(([channel]) => channel === 'app-update-progress').map(([, payload]) => payload);
+    const percents = progress.map((payload) => payload.progress);
+    expect(percents).toEqual([...percents].sort((a, b) => a - b));
+    expect(progress.filter((payload) => payload.received > 0).every((payload) => payload.total === total)).toBe(true);
+    expect(progress.at(-1)).toMatchObject({ progress: 100, received: total });
+    expect(patchInfo()).toMatchObject({ version, fileName: `${partsBase}.zip`, sha256: digest(small) });
+    expect(fs.readFileSync(updates(partsBase, 'Cindy.app', engine), 'utf8')).toBe(`new engine${edges}`);
+    expect(fs.readFileSync(path.join(TEST_ROOT, 'Cindy.app', engine), 'utf8')).toBe('old engine');
+
+    const script = await installScript(service);
+    expect(script).toContain(`for candidate in "${updates(partsBase)}"/*.app; do`);
+    expect(script).not.toContain('ditto');
+  });
+
+  it('downloads the full package in the same check when the small update cannot be used', async () => {
+    const unpack = runMacTool.getMockImplementation()!;
+    runMacTool.mockImplementation((command, args) => {
+      if (args[0] === '--verify') throw new Error('signature rejected');
+      unpack(command, args);
+    });
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    await expect(service.checkForUpdate()).resolves.toBe('ready');
+
+    expect(requested().slice(-2)).toEqual(['cindy-part-engine.gz', fullName]);
+    expect(patchInfo()).toMatchObject({ fileName: fullName, sha256: digest(full) });
+    expect(fs.existsSync(updates(partsBase))).toBe(false);
+    expect(fs.existsSync(updates(`${partsBase}.zip`))).toBe(false);
+    expect(await installScript(service)).toContain(`ditto -x -k "${updates(fullName)}"`);
+  });
+
+  it('waits for the next check when the network fails, without starting the full download', async () => {
+    const serve = download.getMockImplementation()!;
+    const service = await freshUpdateService('darwin', 'arm64');
+    const { DownloadError } = await import('../downloader/index');
+    download.mockImplementationOnce(serve).mockRejectedValueOnce(new DownloadError('NETWORK', 'offline'));
+    await expect(service.checkForUpdate()).resolves.toBe('download_failed');
+    expect(requested()).not.toContain(fullName);
+    await expect(service.checkForUpdate()).resolves.toBe('ready');
+    expect(requested()).not.toContain(fullName);
+  });
+
+  it('keeps a prepared app across restarts and checks again when it is gone', async () => {
+    let service = await freshUpdateService('darwin', 'arm64');
+    await service.checkForUpdate();
+    download.mockClear();
+    service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    await expect(ipcHandlers.get('update-check-startup')?.()).resolves.toMatchObject({ hasUpdate: true, version });
+    expect(download).not.toHaveBeenCalled();
+    service.stopUpdateService();
+
+    fs.rmSync(updates(partsBase, 'Cindy.app'), { recursive: true });
+    service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    await ipcHandlers.get('update-check-startup')?.();
+    await vi.waitFor(() => expect(requested()).toContain(`${partsBase}.json`));
+    service.stopUpdateService();
+  });
+
+  it.each([
+    ['an earlier installation of this version did not finish', () => {
+      fs.mkdirSync(updates(), { recursive: true });
+      fs.writeFileSync(updates('patch-info.json'), JSON.stringify({ version, fileName: `${partsBase}.zip`, enableBeta: false, applyAttempts: 1 }));
+    }, 'darwin'],
+    ['the update changes the chip version', () => { nativeArmManifests.add(currentManifest); }, 'darwin'],
+    ['this is Windows', () => {}, 'win32'],
+  ] as const)('uses the full package when %s', async (_name, prepare, platform) => {
+    currentManifest = manifest();
+    fetchManifest.mockResolvedValue(currentManifest);
+    prepare();
+    const service = await freshUpdateService(platform, 'arm64');
+    service.initUpdateService();
+    try {
+      await expect(service.checkForUpdate()).resolves.toBe('ready');
+      expect(requested()).toEqual([fullName]);
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+});
 
 describe('native architecture switch for Rosetta-translated macOS builds', () => {
   function armManifest(version = '0.0.64') {

@@ -46,6 +46,11 @@ export class ProgressNormalizer {
     this.onIpc(this.lastEmittedProgress);
   }
 
+  reset(): void {
+    this.lastEmittedProgress = 0;
+    this.lastEmitAt = 0;
+  }
+
   getCurrent(): number {
     return this.lastEmittedProgress;
   }
