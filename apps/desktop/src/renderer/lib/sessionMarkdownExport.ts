@@ -13,10 +13,18 @@ import { sessionMessageDisplayText } from '@/lib/sessionMessageText';
 import { get as getSession } from '@/lib/sessionService';
 import { forEachTaskMessagePageNewestFirst } from '@/lib/workLouderCodexTaskActions';
 import {
+  answeredAsyncQuestionRequestId,
+  askQuestionOptions,
   asyncQuestionReplyDisplayText,
+  classifyAskUserCard,
   codexImportUserContentForDisplay,
   isAnsweredAsyncQuestionClientId,
   isAsyncQuestionReplyClientId,
+  normalizeAskQuestions,
+  normalizeAskSkippedKeys,
+  placeAnsweredAsyncQuestionsAtReplies,
+  presentAskAnswerItem,
+  type AsyncQuestionPlacementRole,
 } from '@cindy/maker-shared/interaction';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
@@ -53,6 +61,20 @@ const LEADING_IM_REPLY_CONTEXT_RE =
   /^<reply_context>\r?\n[\s\S]*?\r?\n<\/reply_context>(?:\r?\n(?:以上 reply_context 标签块内是[^\r\n]*(?:\r?\n|$))?)?/;
 const LEADING_IM_THREAD_CONTEXT_RE =
   /^<thread_context>[\s\S]*?<\/thread_context>(?:\r?\n?(?:\(thread 历史中的[^\r\n)]*\))?)?/;
+const DEFAULT_EXPORT_LABELS: Record<string, string> = {
+  'chat.askUserQuestion.unanswered': 'Unanswered',
+  'chat.askUserQuestion.skippedAnswer': 'Skipped',
+  'chat.askUserQuestion.withdrawn': 'No longer needs an answer',
+  'chat.planReviewBubble.title': 'Plan review',
+  'chat.planReviewBubble.approved': 'Approved',
+  'chat.planReviewBubble.revisionRequested': 'Revision requested',
+  'chat.planReviewBubble.expired': 'Expired',
+  'chat.planReviewBubble.cancelled': 'Cancelled',
+  'chat.planReviewBubble.feedbackLabel': 'Feedback:',
+  'chat.planReviewBubble.noFeedback': '(no feedback provided)',
+};
+
+const defaultTranslate = (key: string): string => DEFAULT_EXPORT_LABELS[key] ?? key;
 
 export type SessionMarkdownExportResult = 'ok' | 'canceled' | 'empty' | 'aborted';
 
@@ -149,9 +171,218 @@ function isHiddenAssistantMessage(message: Message): boolean {
   return false;
 }
 
-function formatUserMarkdownBody(message: Message): string | null {
+function parseCardRecord(content: unknown): Record<string, unknown> | null {
+  if (content && typeof content === 'object' && !Array.isArray(content)) {
+    return content as Record<string, unknown>;
+  }
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    if (!trimmed.startsWith('{')) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function readAskUserImageNames(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const names: string[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const mimeType = typeof item.mimeType === 'string' ? item.mimeType : '';
+    const hasMedia =
+      (typeof item.url === 'string' && item.url.length > 0) ||
+      (typeof item.base64 === 'string' && item.base64.length > 0);
+    if (!mimeType || !hasMedia) continue;
+    const name =
+      typeof item.originalName === 'string' && item.originalName.trim()
+        ? item.originalName.trim()
+        : typeof item.name === 'string' && item.name.trim()
+          ? item.name.trim()
+          : `image-${names.length + 1}`;
+    names.push(name);
+  }
+  return names;
+}
+
+function parseAskUserCard(message: Message) {
+  const card = parseCardRecord(message.content);
+  if (!card) return null;
+
+  const rawStatus = typeof card.status === 'string' ? card.status : undefined;
+  const requestId =
+    typeof card.requestId === 'string' && card.requestId.trim() ? card.requestId.trim() : null;
+  const questions = normalizeAskQuestions(card.questions);
+  const rawAnswers = parseCardRecord(card.answers);
+  const answers: Record<string, string> = {};
+  if (rawAnswers) {
+    for (const [key, value] of Object.entries(rawAnswers)) {
+      if (typeof value === 'string') answers[key] = value;
+    }
+  }
+  const skippedKeys = normalizeAskSkippedKeys(card.skippedKeys);
+  const imageNames = rawStatus === 'answered' ? readAskUserImageNames(card.images) : [];
+  const legacyQuestion =
+    questions.length === 0 && typeof card.question === 'string' ? card.question : undefined;
+  const legacyReply = typeof card.reply === 'string' ? card.reply : null;
+  const withdrawalReason =
+    typeof card.withdrawalReason === 'string' ? card.withdrawalReason : undefined;
+
+  const hasLegacyReply = typeof card.reply === 'string' && card.reply.trim().length > 0;
+  const hasAnswerOrSkip = Boolean(
+    Object.keys(answers).length > 0 ||
+      (skippedKeys && skippedKeys.length > 0) ||
+      imageNames.length > 0 ||
+      hasLegacyReply,
+  );
+  const resolvedStatus: 'answered' | 'expired' =
+    rawStatus === 'answered' && hasAnswerOrSkip ? 'answered' : 'expired';
+
+  const classification = classifyAskUserCard({
+    status: resolvedStatus,
+    questions: questions.length > 0 ? questions : undefined,
+    legacyQuestion,
+    legacyReply,
+    answers,
+    skippedKeys,
+    withdrawalReason,
+  });
+
+  return { requestId, resolvedStatus, classification, imageNames };
+}
+
+function quoteMarkdownBlock(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => (line ? `> ${line}` : '>'))
+    .join('\n');
+}
+
+function formatAskUserMarkdownSection(
+  message: Message,
+  t: (key: string) => string,
+): string | null {
+  const parsed = parseAskUserCard(message);
+  if (!parsed || parsed.classification.items.length === 0) return null;
+
+  const { resolvedStatus, classification, imageNames } = parsed;
+  const itemBlocks: string[] = [];
+
+  for (let index = 0; index < classification.items.length; index += 1) {
+    const item = classification.items[index];
+    const options = askQuestionOptions(item.question);
+    const showImages =
+      resolvedStatus === 'answered' &&
+      imageNames.length > 0 &&
+      index === classification.items.length - 1;
+    const effectiveStatus = showImages && item.status !== 'withdrawn' ? 'answered' : item.status;
+    const parts: string[] = [];
+    const questionText = item.question.question.trim();
+    if (questionText) {
+      parts.push(quoteMarkdownBlock(questionText));
+    }
+
+    if (effectiveStatus === 'withdrawn') {
+      parts.push(
+        classification.withdrawalReason
+          ? `${t('chat.askUserQuestion.withdrawn')} · ${classification.withdrawalReason}`
+          : t('chat.askUserQuestion.withdrawn'),
+      );
+    } else if (effectiveStatus === 'unanswered') {
+      parts.push(t('chat.askUserQuestion.unanswered'));
+    } else if (effectiveStatus === 'skipped') {
+      parts.push(t('chat.askUserQuestion.skippedAnswer'));
+    } else {
+      const displayAnswers = item.answerItems
+        .map((answer) => presentAskAnswerItem(answer, options).displayLabel.trim())
+        .filter(Boolean);
+      if (displayAnswers.length === 1) {
+        parts.push(displayAnswers[0]);
+      } else if (displayAnswers.length > 1) {
+        parts.push(
+          displayAnswers.map((entry) => `- ${entry.replace(/\r?\n/g, '\n  ')}`).join('\n'),
+        );
+      }
+      if (showImages) {
+        parts.push(imageNames.join(' · '));
+      }
+    }
+
+    if (parts.length > 0) {
+      itemBlocks.push(parts.join('\n\n'));
+    }
+  }
+
+  if (itemBlocks.length === 0) return null;
+  const hasUserResponse =
+    classification.answeredCount > 0 ||
+    classification.skippedCount > 0 ||
+    (resolvedStatus === 'answered' && imageNames.length > 0);
+  const heading = hasUserResponse ? '## User' : '## Cindy';
+  return `${heading}\n\n${closeUnclosedCodeFences(itemBlocks.join('\n\n'))}`;
+}
+
+function formatPlanReviewMarkdownSection(
+  message: Message,
+  t: (key: string) => string,
+): string | null {
+  const card = parseCardRecord(message.content);
+  if (!card) return null;
+
+  const rawStatus = typeof card.status === 'string' ? card.status : undefined;
+  const resolvedStatus: 'approved' | 'revised' | 'expired' | 'cancelled' =
+    rawStatus === 'approved'
+      ? 'approved'
+      : rawStatus === 'revised'
+        ? 'revised'
+        : rawStatus === 'cancelled'
+          ? 'cancelled'
+          : 'expired';
+  const plan =
+    typeof card.plan === 'string' ? card.plan.trimEnd().replace(/^\s*[\r\n]/u, '') : '';
+  const feedback = typeof card.feedback === 'string' ? card.feedback.trim() : '';
+  const title = t('chat.planReviewBubble.title');
+
+  if (resolvedStatus === 'revised') {
+    const header = `**${title} — ${t('chat.planReviewBubble.revisionRequested')}**`;
+    const body = feedback
+      ? `${header}\n\n${t('chat.planReviewBubble.feedbackLabel')}\n\n${feedback}`
+      : `${header}\n\n${t('chat.planReviewBubble.noFeedback')}`;
+    return `## User\n\n${closeUnclosedCodeFences(body)}`;
+  }
+
+  if (resolvedStatus === 'approved') {
+    const header = `**${title} — ${t('chat.planReviewBubble.approved')}**`;
+    const body = plan ? `${header}\n\n${plan}` : header;
+    return `## Cindy\n\n${closeUnclosedCodeFences(body)}`;
+  }
+
+  if (plan) {
+    const statusLabel =
+      resolvedStatus === 'cancelled'
+        ? t('chat.planReviewBubble.cancelled')
+        : t('chat.planReviewBubble.expired');
+    const header = `**${title} — ${statusLabel}**`;
+    return `## Cindy\n\n${closeUnclosedCodeFences(`${header}\n\n${plan}`)}`;
+  }
+
+  return null;
+}
+
+function formatUserMarkdownBody(
+  message: Message,
+  allowAnsweredAsyncReply = false,
+): string | null {
   if (
-    isAnsweredAsyncQuestionClientId(message.clientId) ||
+    (!allowAnsweredAsyncReply && isAnsweredAsyncQuestionClientId(message.clientId)) ||
     isSyntheticTriggerContent(message.content) ||
     message.agentMeta?.autoResume === true ||
     isContinuationMessage(message)
@@ -228,7 +459,10 @@ function formatAssistantMarkdownBody(message: Message): string | null {
   return cleaned || null;
 }
 
-export function formatExportableMarkdownSection(message: Message): string | null {
+export function formatExportableMarkdownSection(
+  message: Message,
+  t: (key: string) => string = defaultTranslate,
+): string | null {
   if (isRewoundMessage(message) || isSubagentInternalMessage(message)) return null;
   if (message.role === 'user') {
     const body = formatUserMarkdownBody(message);
@@ -238,7 +472,71 @@ export function formatExportableMarkdownSection(message: Message): string | null
     const body = formatAssistantMarkdownBody(message);
     return body ? `## Cindy\n\n${closeUnclosedCodeFences(body)}` : null;
   }
+  if (message.role === 'ask_user') {
+    return formatAskUserMarkdownSection(message, t);
+  }
+  if (message.role === 'plan_review') {
+    return formatPlanReviewMarkdownSection(message, t);
+  }
   return null;
+}
+
+function classifyMessageForAsyncPlacement(message: Message): AsyncQuestionPlacementRole {
+  if (message.role === 'ask_user') {
+    const parsed = parseAskUserCard(message);
+    if (
+      parsed?.requestId &&
+      parsed.resolvedStatus === 'answered' &&
+      parsed.classification.items.length > 0
+    ) {
+      return { kind: 'answered-ask', requestId: parsed.requestId };
+    }
+    return null;
+  }
+  if (message.role === 'user') {
+    const requestId = answeredAsyncQuestionRequestId(message.clientId);
+    return requestId ? { kind: 'answer-reply', requestId } : null;
+  }
+  return null;
+}
+
+export function buildExportableMarkdownSections(
+  messagesOldestFirst: readonly Message[],
+  t: (key: string) => string = defaultTranslate,
+): string[] {
+  const visibleMessages = messagesOldestFirst.filter(
+    (message) => !isRewoundMessage(message) && !isSubagentInternalMessage(message),
+  );
+  const coveredAskRequestIds = new Set<string>();
+  for (const message of visibleMessages) {
+    if (message.role !== 'ask_user') continue;
+    const parsed = parseAskUserCard(message);
+    if (
+      parsed?.requestId &&
+      parsed.resolvedStatus === 'answered' &&
+      parsed.classification.items.length > 0
+    ) {
+      coveredAskRequestIds.add(parsed.requestId);
+    }
+  }
+
+  const orderedMessages = placeAnsweredAsyncQuestionsAtReplies(
+    visibleMessages,
+    classifyMessageForAsyncPlacement,
+  );
+  const sections: string[] = [];
+  for (const message of orderedMessages) {
+    if (message.role === 'user' && isAnsweredAsyncQuestionClientId(message.clientId)) {
+      const requestId = answeredAsyncQuestionRequestId(message.clientId);
+      if (requestId && coveredAskRequestIds.has(requestId)) continue;
+      const body = formatUserMarkdownBody(message, true);
+      if (body) sections.push(`## User\n\n${closeUnclosedCodeFences(body)}`);
+      continue;
+    }
+    const section = formatExportableMarkdownSection(message, t);
+    if (section) sections.push(section);
+  }
+  return sections;
 }
 
 export function buildSessionMarkdownDocument(
@@ -277,12 +575,13 @@ export async function exportSessionMarkdown(
   const initialSession = await fetchActiveSession(sessionId, owner, isStillCurrent);
   if (!initialSession) return 'aborted';
 
-  const sectionsNewestFirst: string[] = [];
+  const messagesNewestFirst: Message[] = [];
   const completed = await forEachTaskMessagePageNewestFirst(sessionId, (page) => {
     if (!isDataOwnerGenerationCurrent(owner) || !isStillCurrent()) return false;
     for (const message of page) {
-      const section = formatExportableMarkdownSection(message);
-      if (section) sectionsNewestFirst.push(section);
+      if (!isRewoundMessage(message) && !isSubagentInternalMessage(message)) {
+        messagesNewestFirst.push(message);
+      }
     }
     return true;
   });
@@ -291,13 +590,17 @@ export async function exportSessionMarkdown(
   const latestSession = await fetchActiveSession(sessionId, owner, isStillCurrent);
   if (!latestSession) return 'aborted';
 
-  if (sectionsNewestFirst.length === 0) return 'empty';
+  const sectionsOldestFirst = buildExportableMarkdownSections(
+    messagesNewestFirst.reverse(),
+    t,
+  );
+  if (sectionsOldestFirst.length === 0) return 'empty';
 
   const unnamedLabel = t('ccAgent.common.unnamedSession');
   const displayTitle =
     getSessionDisplayTitle(latestSession, unnamedLabel, t).trim() || unnamedLabel;
   const defaultFileName = sanitizeMarkdownExportFileName(displayTitle, unnamedLabel);
-  const content = buildSessionMarkdownDocument(displayTitle, sectionsNewestFirst.reverse());
+  const content = buildSessionMarkdownDocument(displayTitle, sectionsOldestFirst);
 
   if (!isDataOwnerGenerationCurrent(owner) || !isStillCurrent()) return 'aborted';
   const result = await window.electronAPI.dialog.saveMarkdownFile({

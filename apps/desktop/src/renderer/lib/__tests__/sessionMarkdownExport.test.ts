@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  listMessagesFor: vi.fn(),
-  getSession: vi.fn(),
+  listMessagesFor: vi.fn<typeof import('@/lib/makerTransport').listMessagesFor>(),
+  getSession: vi.fn<typeof import('@/lib/sessionService').get>(),
   saveMarkdownFile: vi.fn<
     (params: {
       sessionId: string;
@@ -26,8 +26,12 @@ import {
   __testing as dataOwnerTesting,
 } from '@/contexts/dataOwnerGeneration';
 import type { Message, Session } from '@/lib/ccAgent.types';
-import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import {
+  ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
+  formatAsyncQuestionSupplement,
+} from '@cindy/maker-shared/interaction';
+import {
+  buildExportableMarkdownSections,
   closeUnclosedCodeFences,
   exportSessionMarkdown,
   formatExportableMarkdownSection,
@@ -76,8 +80,20 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
 }
 
 const t = (key: string): string => {
-  if (key === 'ccAgent.common.unnamedSession') return '未命名任务';
-  return key;
+  const labels: Record<string, string> = {
+    'ccAgent.common.unnamedSession': '未命名任务',
+    'chat.askUserQuestion.unanswered': 'Unanswered',
+    'chat.askUserQuestion.skippedAnswer': 'Skipped',
+    'chat.askUserQuestion.withdrawn': 'No longer needs an answer',
+    'chat.planReviewBubble.title': 'Plan review',
+    'chat.planReviewBubble.approved': 'Approved',
+    'chat.planReviewBubble.revisionRequested': 'Revision requested',
+    'chat.planReviewBubble.expired': 'Expired',
+    'chat.planReviewBubble.cancelled': 'Cancelled',
+    'chat.planReviewBubble.feedbackLabel': 'Feedback:',
+    'chat.planReviewBubble.noFeedback': '(no feedback provided)',
+  };
+  return labels[key] ?? key;
 };
 
 describe('closeUnclosedCodeFences', () => {
@@ -277,6 +293,223 @@ describe('formatExportableMarkdownSection', () => {
       '## Cindy\n\n```json\n{"version":1,"seq":1,"op":"create","id":"t1"}\n```',
     );
   });
+
+  it('exports ask_user cards with multi-question, multi-select, custom text, statuses, and no internal fields', () => {
+    const syncCard = makeMessage({
+      role: 'ask_user',
+      content: {
+        requestId: 'internal-req-42',
+        delivery: 'sync',
+        pageIndicator: '1 / 3',
+        status: 'answered',
+        answeredBy: { kind: 'shared_member', memberId: 'secret-member-id', displayName: 'Alex' },
+        questions: [
+          {
+            id: 'q-features',
+            header: 'InternalHeader',
+            question: 'Which features should we ship?',
+            multiSelect: true,
+            options: [
+              { label: 'Auth (Recommended)', description: 'Hidden option description', recommended: true },
+              { label: 'Billing', description: 'Hidden billing desc' },
+            ],
+            answerConstraints: { required: true },
+          },
+          {
+            id: 'q-region',
+            question: 'Target region?',
+            options: [{ label: 'US' }, { label: 'EU' }],
+          },
+          {
+            id: 'q-note',
+            question: 'Extra notes?',
+          },
+        ],
+        answers: {
+          'q-features': JSON.stringify(['Auth (Recommended)', 'Billing', 'Custom SSO note']),
+        },
+        skippedKeys: ['q-region'],
+        images: [
+          {
+            url: 'cindy-media://internal/img-secret-99',
+            mimeType: 'image/png',
+            originalName: 'wireframe.png',
+            annotationSourceUrl: 'cindy-media://internal/source-99',
+            annotationStrokes: [{ x: 1, y: 2 }],
+          },
+        ],
+      },
+    });
+
+    const rendered = formatExportableMarkdownSection(syncCard, t);
+    expect(rendered).toBe(
+      [
+        '## User',
+        '',
+        '> Which features should we ship?',
+        '',
+        '- Auth',
+        '- Billing',
+        '- Custom SSO note',
+        '',
+        '> Target region?',
+        '',
+        'Skipped',
+        '',
+        '> Extra notes?',
+        '',
+        'wireframe.png',
+      ].join('\n'),
+    );
+    expect(rendered).not.toContain('internal-req-42');
+    expect(rendered).not.toContain('secret-member-id');
+    expect(rendered).not.toContain('InternalHeader');
+    expect(rendered).not.toContain('Hidden option description');
+    expect(rendered).not.toContain('cindy-media://');
+    expect(rendered).not.toContain('1 / 3');
+
+    const unansweredCard = makeMessage({
+      role: 'ask_user',
+      content: {
+        requestId: 'req-expired',
+        status: 'pending',
+        questions: [{ id: 'q1', question: 'Confirm deployment?' }],
+      },
+    });
+    expect(formatExportableMarkdownSection(unansweredCard, t)).toBe(
+      '## Cindy\n\n> Confirm deployment?\n\nUnanswered',
+    );
+
+    const withdrawnCard = makeMessage({
+      role: 'ask_user',
+      content: {
+        requestId: 'req-withdrawn',
+        status: 'cancelled',
+        withdrawalReason: 'Resolved automatically',
+        questions: [{ id: 'q1', question: 'Still need input?' }],
+      },
+    });
+    expect(formatExportableMarkdownSection(withdrawnCard, t)).toBe(
+      '## Cindy\n\n> Still need input?\n\nNo longer needs an answer · Resolved automatically',
+    );
+
+    const legacyCard = makeMessage({
+      role: 'ask_user',
+      content: {
+        status: 'answered',
+        question: 'Proceed with migration?',
+        reply: 'Yes, go ahead',
+      },
+    });
+    expect(formatExportableMarkdownSection(legacyCard, t)).toBe(
+      '## User\n\n> Proceed with migration?\n\nYes, go ahead',
+    );
+  });
+
+  it('exports plan_review user revision feedback and approved plans without internal paths', () => {
+    const revisedPlan = makeMessage({
+      role: 'plan_review',
+      content: {
+        requestId: 'plan-req-1',
+        planFilePath: '/Users/alice/secret/.cindy/plan.md',
+        plan: '# Step 1\nDo work',
+        status: 'revised',
+        feedback: 'Please keep existing API backwards-compatible.',
+      },
+    });
+    const revisedSection = formatExportableMarkdownSection(revisedPlan, t);
+    expect(revisedSection).toBe(
+      '## User\n\n**Plan review — Revision requested**\n\nFeedback:\n\nPlease keep existing API backwards-compatible.',
+    );
+    expect(revisedSection).not.toContain('plan-req-1');
+    expect(revisedSection).not.toContain('/Users/alice/secret');
+
+    const revisedEmpty = makeMessage({
+      role: 'plan_review',
+      content: { status: 'revised', plan: 'draft', feedback: '' },
+    });
+    expect(formatExportableMarkdownSection(revisedEmpty, t)).toBe(
+      '## User\n\n**Plan review — Revision requested**\n\n(no feedback provided)',
+    );
+
+    const approvedPlan = makeMessage({
+      role: 'plan_review',
+      content: {
+        requestId: 'plan-req-2',
+        planFilePath: '/Users/alice/secret/plan2.md',
+        plan: '1. Add tests\n2. Ship change',
+        status: 'approved',
+        feedback: null,
+      },
+    });
+    const approvedSection = formatExportableMarkdownSection(approvedPlan, t);
+    expect(approvedSection).toBe(
+      '## Cindy\n\n**Plan review — Approved**\n\n1. Add tests\n2. Ship change',
+    );
+    expect(approvedSection).not.toContain('plan-req-2');
+    expect(approvedSection).not.toContain('/Users/alice/secret');
+
+    const cancelledPlan = makeMessage({
+      role: 'plan_review',
+      content: { status: 'cancelled', plan: 'Draft plan' },
+    });
+    expect(formatExportableMarkdownSection(cancelledPlan, t)).toBe(
+      '## Cindy\n\n**Plan review — Cancelled**\n\nDraft plan',
+    );
+
+    const emptyExpiredPlan = makeMessage({
+      role: 'plan_review',
+      content: { status: 'expired', plan: '' },
+    });
+    expect(formatExportableMarkdownSection(emptyExpiredPlan, t)).toBeNull();
+  });
+
+  it('keeps answered async row when matching ask_user card is rewound or still unanswered', () => {
+    const rewoundAsk: Message & { rewindAt: number } = {
+      ...makeMessage({
+        id: 'ask-rewound',
+        role: 'ask_user',
+        content: {
+          requestId: 'req-rewound',
+          status: 'answered',
+          questions: [{ id: 'q1', question: 'Old Q?' }],
+          answers: { q1: 'Old A' },
+        },
+      }),
+      rewindAt: 1700000000000,
+    };
+    const orphanAfterRewind = makeMessage({
+      id: 'ans-after-rewind',
+      clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}req-rewound:abc`,
+      role: 'user',
+      content: '> Old Q?\n\nRecovered answer',
+    });
+    const pendingAsk = makeMessage({
+      id: 'ask-pending',
+      role: 'ask_user',
+      content: {
+        requestId: 'req-stale',
+        status: 'pending',
+        questions: [{ id: 'q2', question: 'Stale Q?' }],
+      },
+    });
+    const answeredForPending = makeMessage({
+      id: 'ans-stale',
+      clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}req-stale:def`,
+      role: 'user',
+      content: '> Stale Q?\n\nSubmitted answer',
+    });
+
+    const sections = buildExportableMarkdownSections(
+      [rewoundAsk, orphanAfterRewind, pendingAsk, answeredForPending],
+      t,
+    );
+    expect(sections).toEqual([
+      '## User\n\n> Old Q?\n\nRecovered answer',
+      '## Cindy\n\n> Stale Q?\n\nUnanswered',
+      '## User\n\n> Stale Q?\n\nSubmitted answer',
+    ]);
+  });
 });
 
 describe('exportSessionMarkdown', () => {
@@ -434,5 +667,85 @@ describe('exportSessionMarkdown', () => {
     expect(status).toBe('aborted');
     expect(mocks.listMessagesFor).toHaveBeenCalledTimes(1);
     expect(mocks.saveMarkdownFile).not.toHaveBeenCalled();
+  });
+
+  it('exports async ask_user Q&A once at reply position and preserves orphaned answered rows', async () => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      makeMessage({
+        id: 'm5',
+        clientId: 'c5',
+        role: 'assistant',
+        content: 'Got it, proceeding with both.',
+        createdAt: '2026-12-31T00:05:00.000Z',
+      }),
+      makeMessage({
+        id: 'm4',
+        clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}req-orphan:digest2`,
+        role: 'user',
+        content: formatAsyncQuestionSupplement(
+          [{ id: '["request_user_input_async","req-orphan",0]', question: 'Need dark mode?' }],
+          { '["request_user_input_async","req-orphan",0]': 'Yes, both themes' },
+          { late: true },
+        ),
+        createdAt: '2026-12-31T00:04:00.000Z',
+      }),
+      makeMessage({
+        id: 'm3',
+        clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}req-async-1:digest1`,
+        role: 'user',
+        content: '> Which DB?\n\nPostgreSQL',
+        createdAt: '2026-12-31T00:03:00.000Z',
+      }),
+      makeMessage({
+        id: 'm2',
+        clientId: 'c2',
+        role: 'assistant',
+        content: 'Working on background task while waiting.',
+        createdAt: '2026-12-31T00:02:00.000Z',
+      }),
+      makeMessage({
+        id: 'm1',
+        clientId: 'c1',
+        role: 'ask_user',
+        content: {
+          requestId: 'req-async-1',
+          delivery: 'async',
+          status: 'answered',
+          questions: [{ id: 'q-db', question: 'Which DB?', options: [{ label: 'PostgreSQL' }] }],
+          answers: { 'q-db': 'PostgreSQL' },
+        },
+        createdAt: '2026-12-31T00:01:00.000Z',
+      }),
+    ]);
+
+    const status = await exportSessionMarkdown('session-1', t);
+    expect(status).toBe('ok');
+    const saved = mocks.saveMarkdownFile.mock.calls[0][0].content;
+    expect(saved).toBe(
+      [
+        '# Design Review',
+        '',
+        '## Cindy',
+        '',
+        'Working on background task while waiting.',
+        '',
+        '## User',
+        '',
+        '> Which DB?',
+        '',
+        'PostgreSQL',
+        '',
+        '## User',
+        '',
+        '> Need dark mode?',
+        '',
+        'Yes, both themes',
+        '',
+        '## Cindy',
+        '',
+        'Got it, proceeding with both.',
+        '',
+      ].join('\n'),
+    );
   });
 });
