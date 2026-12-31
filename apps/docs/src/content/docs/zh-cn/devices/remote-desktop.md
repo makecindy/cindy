@@ -28,6 +28,10 @@ sources:
   - "apps/desktop/native/remote-desktop/macos-input.swift"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/FoldTouchpad.tsx"
+  - "apps/mobile/src/remote-desktop/PortraitTouchpad.tsx"
+  - "apps/mobile/src/remote-desktop/portraitTouchpadLayout.ts"
+  - "apps/mobile/src/remote-desktop/useStandaloneTouchpadPreference.ts"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
   - "apps/desktop/src/main/device-link/keepAwakePowerMonitor.ts"
   - "apps/desktop/src/main/device-link/power-blocker.ts"
@@ -113,6 +117,16 @@ Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了
 ## 在手机上展开需要悬停的子菜单
 
 如果轻点菜单项无法展开子菜单，打开 **操作 → 操作方式**，选择 **触控板**。滑动手指，把指针移到菜单项上停一停，无需点击。子菜单展开后，再把指针移到想选的选项上，轻点一下。
+
+## 在手机竖屏下方显示独立触控板
+
+在普通手机竖屏远程控制电脑时，如果不想手指挡住画面，打开 **操作**，开启 **独立触控板**（默认关闭）。电脑画面会移到上方，下方会显示一块固定触控板：
+
+- 单指滑动移动指针，轻点左键；双指轻点右键，双指滑动滚动。
+- 触控板下沿提供 **左键** 和 **右键** 按钮，可点击或按住配合拖动。
+- 直接触摸上方画面时，仍按你在 **操作方式** 中选择的模式工作。
+
+打开键盘、旋转到横屏、切换为仅查看、进入画中画或查看单个共享窗口与设备画面时，独立触控板会暂时隐藏，回到竖屏可控制状态后自动恢复。屏幕高度不足时保持原有布局。
 
 ## Windows 更新后询问网络权限
 

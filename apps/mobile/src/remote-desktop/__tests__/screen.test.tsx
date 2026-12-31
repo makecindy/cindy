@@ -10184,6 +10184,202 @@ describe("remote desktop controls", () => {
       );
     }
   });
+
+  it("defaults standalone touchpad off, remembers the switch, and shows it on ordinary phone portrait on iOS and Android", async () => {
+    await connect();
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.portraitTouchpad"]'),
+    ).toBeNull();
+    expect(
+      sent()
+        .filter((m) => m.type === "mouseButtons")
+        .at(-1),
+    ).toMatchObject({ fitToInsets: false, touchpad: false });
+
+    act(() => button("operations").click());
+    expect(button("standaloneTouchpad").getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    await act(async () => button("standaloneTouchpad").click());
+    expect(button("standaloneTouchpad").getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(
+      await AsyncStorage.getItem(
+        "cindy.mobile.remote-desktop.standalone-touchpad.v1",
+      ),
+    ).toBe("true");
+    act(() => button("close").click());
+
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.portraitTouchpad"]'),
+    ).not.toBeNull();
+    expect(
+      sent()
+        .filter((m) => m.type === "mouseButtons")
+        .at(-1),
+    ).toMatchObject({ fitToInsets: true, touchpad: true });
+
+    const surface = fixture.views["remoteDesktop.portraitTouchpadSurface"];
+    const right = fixture.views["remoteDesktop.portraitTouchpadRight"];
+    fixture.post.mockClear();
+    act(() => surface.onResponderGrant({ nativeEvent: { pageX: 40, pageY: 600 } }));
+    act(() => surface.onResponderMove({ nativeEvent: { pageX: 60, pageY: 615 } }));
+    act(() => surface.onResponderRelease());
+    act(() => right.onTouchStart({ nativeEvent: { identifier: "r1" } }));
+    act(() => right.onTouchEnd({ nativeEvent: { identifier: "r1" } }));
+    expect(sent().filter((m) => m.type === "nativeTouchpad")).toEqual([
+      { type: "nativeTouchpad", phase: "start" },
+      { type: "nativeTouchpad", dx: 20, dy: 15 },
+      { type: "nativeTouchpad", phase: "end" },
+      { type: "nativeTouchpad", button: 2, down: true },
+      { type: "nativeTouchpad", button: 2, down: false },
+    ]);
+
+    fixture.platform = "android";
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.portraitTouchpad"]'),
+    ).not.toBeNull();
+    expect(
+      sent()
+        .filter((m) => m.type === "mouseButtons")
+        .at(-1),
+    ).toMatchObject({ native: false, touchpad: true, fitToInsets: true });
+  });
+
+  it("hides standalone touchpad in landscape, tablet, view-only, keyboard, PiP, and shared window, and restores on return", async () => {
+    await AsyncStorage.setItem(
+      "cindy.mobile.remote-desktop.standalone-touchpad.v1",
+      "true",
+    );
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const hasPad = () =>
+      host.querySelector('[data-testid="remoteDesktop.portraitTouchpad"]') !==
+      null;
+    expect(hasPad()).toBe(true);
+
+    fixture.size = { width: 844, height: 390 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(hasPad()).toBe(false);
+    fixture.size = { width: 390, height: 844 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(hasPad()).toBe(true);
+
+    fixture.size = { width: 768, height: 1024 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(hasPad()).toBe(false);
+    fixture.size = { width: 390, height: 844 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(hasPad()).toBe(true);
+
+    act(() => button("keyboard").click());
+    expect(hasPad()).toBe(false);
+    act(() => button("close").click());
+    expect(hasPad()).toBe(true);
+
+    act(() => button("operations").click());
+    await act(async () => button("viewOnly").click());
+    act(() => button("close").click());
+    expect(hasPad()).toBe(false);
+    act(() => button("operations").click());
+    await act(async () => button("viewOnly").click());
+    act(() => button("close").click());
+    expect(hasPad()).toBe(true);
+
+    await viewerMessage({ type: "presentation", active: true });
+    expect(hasPad()).toBe(false);
+    await viewerMessage({ type: "presentation", active: false });
+    expect(hasPad()).toBe(true);
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <RemoteDesktopSession
+          deviceId="computer"
+          deviceName="Mac"
+          handoff="req1"
+          focused
+          onBack={vi.fn()}
+        />,
+      );
+    });
+    await act(async () =>
+      fixture.message!({ nativeEvent: { data: JSON.stringify({ type: "ready" }) } }),
+    );
+    await act(async () =>
+      fixture.message!({
+        nativeEvent: { data: JSON.stringify({ type: "framePresented" }) },
+      }),
+    );
+    expect(hasPad()).toBe(false);
+  });
+
+  it("releases held buttons on rotation, disconnect, control loss, background, switch off, and opening operations", async () => {
+    const startHeldPad = async () => {
+      await AsyncStorage.setItem(
+        "cindy.mobile.remote-desktop.standalone-touchpad.v1",
+        "true",
+      );
+      act(() => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(<RemoteDesktopScreen />));
+      await connect();
+      const left = fixture.views["remoteDesktop.portraitTouchpadLeft"];
+      fixture.post.mockClear();
+      act(() => left.onTouchStart({ nativeEvent: { identifier: "l1" } }));
+      expect(sent()).toContainEqual({
+        type: "nativeTouchpad",
+        button: 0,
+        down: true,
+      });
+      fixture.post.mockClear();
+    };
+
+    await startHeldPad();
+    fixture.size = { width: 844, height: 390 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(sent()).toContainEqual({ type: "releaseInput" });
+    fixture.size = { width: 390, height: 844 };
+
+    await startHeldPad();
+    act(() => button("operations").click());
+    expect(sent()).toContainEqual({ type: "releaseInput" });
+
+    fixture.post.mockClear();
+    await act(async () => button("standaloneTouchpad").click());
+    expect(sent()).toContainEqual({ type: "releaseInput" });
+
+    await startHeldPad();
+    act(() => fixture.appState!("background"));
+    expect(sent()).toContainEqual({ type: "releaseInput" });
+
+    await startHeldPad();
+    fixture.status = "offline";
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(sent()).toContainEqual({ type: "releaseInput" });
+    fixture.status = "online";
+
+    await startHeldPad();
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation((...args) =>
+      args[2][0].op === "heartbeat" || args[2][0].op === "control"
+        ? Promise.resolve({ controlling: false })
+        : original(...args),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(sent()).toContainEqual({ type: "releaseInput" });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.portraitTouchpad"]'),
+    ).toBeNull();
+  });
 });
 
 describe("live screen controls", () => {
@@ -10685,5 +10881,16 @@ describe("live screen controls", () => {
     act(() => root.unmount());
     mounted = false;
     expect(fixture.backPress).toBeNull();
+  });
+
+  it("never shows the standalone portrait touchpad for a task live screen", async () => {
+    await AsyncStorage.setItem(
+      "cindy.mobile.remote-desktop.standalone-touchpad.v1",
+      "true",
+    );
+    await open();
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.portraitTouchpad"]'),
+    ).toBeNull();
   });
 });

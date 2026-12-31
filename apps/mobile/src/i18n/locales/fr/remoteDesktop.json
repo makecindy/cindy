@@ -61,6 +61,8 @@
   "computerKeyboard": "Clavier ordinateur",
   "switchInputSource": "Changer la méthode de saisie distante",
   "showMouseButtons": "Afficher les boutons de la souris",
+  "standaloneTouchpad": "Trackpad séparé",
+  "standaloneTouchpadHint": "Glissez à un doigt pour déplacer et touchez pour un clic gauche. Touchez à deux doigts pour un clic droit ou glissez à deux doigts pour faire défiler.",
   "leftClick": "Clic gauche",
   "middleClick": "Clic central",
   "mouseWheel": "Clic central ; maintenez et faites glisser pour défiler",

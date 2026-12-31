@@ -61,6 +61,8 @@
   "computerKeyboard": "Computer keyboard",
   "switchInputSource": "Switch remote input method",
   "showMouseButtons": "Show mouse buttons",
+  "standaloneTouchpad": "Standalone trackpad",
+  "standaloneTouchpadHint": "Slide with one finger to move and tap to left-click. Tap with two fingers to right-click, or slide with two fingers to scroll.",
   "leftClick": "Left click",
   "middleClick": "Middle click",
   "mouseWheel": "Middle click; hold and drag to scroll",

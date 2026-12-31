@@ -3249,4 +3249,168 @@ describe("remote desktop three-segment backdrop", () => {
     expectDest(drawsOf(v)[1], side, 0, centerW, 400);
     expect(side + centerW + side).toBeCloseTo(800, 2);
   });
+
+  it("handles Android standalone touchpad move, tap, right-click, scroll, buttons, and release without hiding web mouse buttons", () => {
+    const v = viewer();
+    v.elements.stage.clientWidth = 390;
+    v.elements.stage.clientHeight = 844;
+    v.send({ type: "init", epoch: "pad", width: 1600, height: 900 });
+    v.send({ type: "control", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      native: false,
+      touchpad: true,
+      enabled: true,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+    });
+    expect(v.elements["mouse-buttons"].style.display).toBe("block");
+
+    v.send({ type: "nativeTouchpad", phase: "start" });
+    v.send({ type: "nativeTouchpad", dx: 39, dy: 0 });
+    v.flush();
+    v.ack();
+    expect(v.messages.flatMap((m) => m.events ?? [])).toContainEqual({
+      kind: "move",
+      x: 0.6,
+      y: 0.5,
+    });
+
+    const beforeRightTap = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "nativeTouchpad", tap: true, button: 2 });
+    v.flush();
+    v.ack();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(beforeRightTap),
+    ).toEqual([
+      { kind: "button", button: 2, down: true, x: 0.6, y: 0.5 },
+      { kind: "button", button: 2, down: false, x: 0.6, y: 0.5 },
+    ]);
+
+    const beforeScroll = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "nativeTouchpad", scrollDx: 0, scrollDy: 40 });
+    v.flush();
+    v.ack();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(beforeScroll),
+    ).toEqual([{ kind: "scroll", dx: 0, dy: 40 }]);
+
+    const beforeHold = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", tap: true });
+    v.flush();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(beforeHold),
+    ).toEqual([{ kind: "button", button: 0, down: true, x: 0.6, y: 0.5 }]);
+
+    const beforeDisable = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "mouseButtons", native: false, touchpad: false, enabled: false });
+    v.ack();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(beforeDisable),
+    ).toEqual([{ kind: "button", button: 0, down: false, x: 0.6, y: 0.5 }]);
+
+    const afterDisable = v.messages.flatMap((m) => m.events ?? []).length;
+    v.send({ type: "nativeTouchpad", dx: 20, dy: 10 });
+    v.flush();
+    expect(v.messages.flatMap((m) => m.events ?? [])).toHaveLength(afterDisable);
+  });
+
+  it("keeps screen touch and standalone touchpad gestures independent when used together", () => {
+    const v = viewer();
+    v.elements.stage.clientWidth = 390;
+    v.elements.stage.clientHeight = 844;
+    v.send({ type: "init", epoch: "mix", width: 1600, height: 900 });
+    v.send({ type: "mode", mode: "touch" });
+    v.send({ type: "control", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      native: false,
+      touchpad: true,
+      enabled: false,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+    });
+
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    const afterPadDown = v.messages.flatMap((m) => m.events ?? []).length;
+    v.pointer("pointerdown", 1, 195, 250);
+    v.pointer("pointerup", 1, 195, 250);
+    v.flush();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(afterPadDown),
+    ).toEqual([]);
+
+    v.send({ type: "nativeTouchpad", button: 0, down: false });
+    v.ack();
+    const afterPadUp = v.messages.flatMap((m) => m.events ?? []).length;
+    v.pointer("pointerdown", 2, 195, 250);
+    v.pointer("pointerup", 2, 195, 250);
+    v.flush();
+    expect(
+      v.messages.flatMap((m) => m.events ?? []).slice(afterPadUp),
+    ).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.5, y: expect.any(Number) },
+      { kind: "button", button: 0, down: false, x: 0.5, y: expect.any(Number) },
+    ]);
+  });
+
+  it("keeps the desktop view stable when opening and closing the portrait keyboard from standalone touchpad layout", () => {
+    const v = viewer();
+    v.elements.stage.clientWidth = 390;
+    v.elements.stage.clientHeight = 844;
+    v.send({ type: "init", epoch: "kb", width: 1600, height: 900 });
+    v.send({ type: "control", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      native: true,
+      touchpad: true,
+      enabled: false,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+      keyboardActive: false,
+    });
+    const beforeTop = parseFloat(v.elements.image.style.top);
+    const beforeHeight = parseFloat(v.elements.image.style.height);
+
+    v.send({
+      type: "mouseButtons",
+      native: true,
+      touchpad: false,
+      enabled: false,
+      fitToInsets: false,
+      topInset: 119,
+      bottomInset: 16,
+      portraitKeyboardTopInset: 111,
+      keyboardActive: true,
+      keyboardMotionMs: 0,
+    });
+    expect(parseFloat(v.elements.image.style.top)).toBeCloseTo(beforeTop, 1);
+
+    v.elements.stage.clientHeight = 520;
+    v.resize();
+    const duringTop = parseFloat(v.elements.image.style.top);
+    expect(duringTop + beforeHeight).toBeLessThanOrEqual(520 - 16 + 1);
+
+    v.elements.stage.clientHeight = 844;
+    v.resize();
+    v.send({
+      type: "mouseButtons",
+      native: true,
+      touchpad: true,
+      enabled: false,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+      portraitKeyboardTopInset: 0,
+      keyboardActive: false,
+      keyboardMotionMs: 0,
+    });
+    expect(parseFloat(v.elements.image.style.top)).toBeCloseTo(beforeTop, 1);
+  });
 });

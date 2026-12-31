@@ -362,6 +362,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     wheel = find("mouse-wheel"),
     wheelGrip = find("mouse-wheel-grip");
   let nativeMouseControls = false;
+  let nativeTouchpadEnabled = false;
+  const heldTouchpadButtons = new Set();
   const mouseControlHandlers = new Map();
   function listenMouse(el, type, handler) {
     listen(el, type, handler);
@@ -1518,6 +1520,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       flush();
     }
     heldMouse.clear();
+    heldTouchpadButtons.clear();
     clearFileDrag();
     wheelRestX = wheelRestY = 0;
     resetWheel();
@@ -1548,7 +1551,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     let pressPoint = null;
     listenMouse(el, "pointerdown", (e) => {
       e.preventDefault();
-      if (!control || !showMouseButtons || heldMouse.has(button)) return;
+      if (!control || !showMouseButtons || heldMouse.has(button) || heldTouchpadButtons.has(button)) return;
       clearTimeout(hold);
       if (start) start.usedMouseButton = true;
       if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
@@ -1967,7 +1970,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const SECOND_FINGER_GRACE_MS = 50;
   function beginMobileDrag() {
-    if (!start || start.usedMouseButton || drag || !control || mode === "pan" || pointers.size !== 1 || heldMouse.size)
+    if (!start || start.usedMouseButton || drag || !control || mode === "pan" || pointers.size !== 1 || heldMouse.size || heldTouchpadButtons.size)
       return false;
     if (mode === "touch") {
       if (!insideDesktop(start)) return false;
@@ -2018,10 +2021,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     stage.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
+      if (mode === "touch" && nativeTouchpad && !nativeTouchpad.down)
+        nativeTouchpad = null;
       cursorNeedsEntry = true;
       start = {
         x: e.clientX, y: e.clientY, time: performance.now(),
-        usedMouseButton: heldMouse.size > 0,
+        usedMouseButton: heldMouse.size > 0 || heldTouchpadButtons.size > 0,
       };
       last = start;
       panned = false;
@@ -2103,7 +2108,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!moved && Math.hypot(now.x - start.x, now.y - start.y) > 6) {
       moved = true;
       clearTimeout(hold);
-      if (control && touchAtFit() && !drag && !heldMouse.size && insideDesktop(start)) {
+      if (control && touchAtFit() && !drag && !heldMouse.size && !heldTouchpadButtons.size && insideDesktop(start)) {
         const wait = SECOND_FINGER_GRACE_MS - (performance.now() - start.time);
         if (wait > 0) {
           start.pendingDrag = true;
@@ -2114,7 +2119,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (
       !control ||
       mode === "pan" ||
-      (mode === "touch" && !drag && !heldMouse.size)
+      (mode === "touch" && !drag && !heldMouse.size && !heldTouchpadButtons.size)
     ) {
       pan(dx, dy);
       return;
@@ -2183,6 +2188,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       control &&
       mode !== "pan" &&
       !heldMouse.size &&
+      !heldTouchpadButtons.size &&
       e.type === "pointerup" &&
       (mode !== "touch" || insideDesktop({ x: e.clientX, y: e.clientY }))
     ) {
@@ -3661,9 +3667,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "nativeTouchpad": {
-        if (!nativeMouseControls || !control) break;
+        if ((!nativeMouseControls && !nativeTouchpadEnabled) || !control) break;
         if (message.phase === "start") {
-          nativeTouchpad = { down: true, usedMouseButton: heldMouse.size > 0 };
+          nativeTouchpad = {
+            down: true,
+            usedMouseButton: heldMouse.size > 0 || heldTouchpadButtons.size > 0,
+          };
           break;
         }
         if (message.phase === "end") {
@@ -3673,9 +3682,69 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           }
           break;
         }
+        if (
+          (message.button === 0 || message.button === 2) &&
+          typeof message.down === "boolean"
+        ) {
+          if (message.down) {
+            if (
+              heldTouchpadButtons.has(message.button) ||
+              heldMouse.has(message.button) ||
+              (message.button === 0 && drag)
+            )
+              break;
+            if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
+            heldTouchpadButtons.add(message.button);
+            queue({
+              kind: "button",
+              button: message.button,
+              down: true,
+              x: cx,
+              y: cy,
+            });
+            flush();
+          } else {
+            if (!heldTouchpadButtons.delete(message.button)) break;
+            queue({
+              kind: "button",
+              button: message.button,
+              down: false,
+              x: cx,
+              y: cy,
+            });
+            flush();
+          }
+          break;
+        }
         if (message.tap === true) {
-          if (!heldMouse.size && !(nativeTouchpad?.down && nativeTouchpad.usedMouseButton)) {
-            click();
+          const button = message.button === 2 ? 2 : 0;
+          if (
+            !drag &&
+            !heldMouse.size &&
+            !heldTouchpadButtons.size &&
+            !(nativeTouchpad?.down && nativeTouchpad.usedMouseButton)
+          ) {
+            click(button);
+            flush();
+          }
+          break;
+        }
+        if (
+          Number.isFinite(message.scrollDx) &&
+          Number.isFinite(message.scrollDy)
+        ) {
+          const dx = Math.max(
+            -2000,
+            Math.min(2000, Math.trunc(message.scrollDx)),
+          );
+          const dy = Math.max(
+            -2000,
+            Math.min(2000, Math.trunc(message.scrollDy)),
+          );
+          if (dx || dy) {
+            lastTap = null;
+            nativeTouchpad ??= { down: false };
+            queue({ kind: "scroll", dx, dy });
             flush();
           }
           break;
@@ -3725,6 +3794,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       case "mouseButtons": {
         nativeMouseControls = message.native === true;
+        nativeTouchpadEnabled = message.touchpad === true;
         const before = layout(),
           previousTopInset = viewportTopInset,
           previousBottomInset = viewportBottomInset,
@@ -3791,6 +3861,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             queue({ kind: "button", button, down: false, x: cx, y: cy });
           heldMouse.clear();
           resetWheel();
+          flush();
+        }
+        if (!nativeMouseControls && !nativeTouchpadEnabled && heldTouchpadButtons.size) {
+          for (const button of heldTouchpadButtons)
+            queue({ kind: "button", button, down: false, x: cx, y: cy });
+          heldTouchpadButtons.clear();
           flush();
         }
         for (const [edge, value] of [

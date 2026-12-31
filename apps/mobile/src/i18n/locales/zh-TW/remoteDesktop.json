@@ -61,6 +61,8 @@
   "computerKeyboard": "電腦鍵盤",
   "switchInputSource": "切換遠端輸入法",
   "showMouseButtons": "顯示滑鼠按鍵",
+  "standaloneTouchpad": "獨立觸控板",
+  "standaloneTouchpadHint": "單指滑動移動游標、輕點左鍵；雙指輕點右鍵，雙指滑動捲動。",
   "leftClick": "左鍵",
   "middleClick": "中鍵",
   "mouseWheel": "中鍵；長按拖動捲動",

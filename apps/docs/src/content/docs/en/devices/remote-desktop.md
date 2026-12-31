@@ -28,6 +28,10 @@ sources:
   - "apps/desktop/native/remote-desktop/macos-input.swift"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/FoldTouchpad.tsx"
+  - "apps/mobile/src/remote-desktop/PortraitTouchpad.tsx"
+  - "apps/mobile/src/remote-desktop/portraitTouchpadLayout.ts"
+  - "apps/mobile/src/remote-desktop/useStandaloneTouchpadPreference.ts"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
   - "apps/desktop/src/main/device-link/keepAwakePowerMonitor.ts"
   - "apps/desktop/src/main/device-link/power-blocker.ts"
@@ -113,6 +117,16 @@ For parallel transfers, the receiving drive needs space for the files plus 32 Mi
 ## Open a submenu that requires hovering on a phone
 
 If tapping a menu item doesn’t open its submenu, go to **Controls → Input mode → Trackpad**. Slide your finger to move the pointer onto the item and pause without tapping. When the submenu opens, slide the pointer to the option you want and tap once.
+
+## Show a standalone trackpad below the screen in portrait
+
+When controlling a computer in portrait on a phone, open **Controls** and turn on **Standalone trackpad** (off by default) to keep your fingers off the desktop view. The computer screen moves to the upper area with a dedicated trackpad below it:
+
+- Slide with one finger to move the pointer and tap to left-click. Tap with two fingers to right-click, or slide with two fingers to scroll.
+- Use the **Left click** and **Right click** buttons along the bottom edge of the trackpad to click or hold while dragging.
+- Touching the screen area directly continues to follow your selected **Input mode**.
+
+The standalone trackpad hides automatically when you open the keyboard, rotate to landscape, switch to view-only, enter Picture in Picture, or view a shared window or device screen, and returns when portrait control resumes. Short screens keep the standard layout.
 
 ## If Windows asks for network access after an update
 
