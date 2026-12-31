@@ -102,7 +102,7 @@ async function expectPostponed(
   expect(mocks.app.quit).not.toHaveBeenCalled();
 }
 
-it.each(['draft', 'message-edit', 'question', 'attachment'])('stays open and explains why when a window reports %s', async kind => {
+it.each(['draft', 'message-edit', 'question', 'attachment', 'file-edit', 'dictation'])('stays open and explains why when a window reports %s', async kind => {
   mocks.unsent.mockResolvedValue([kind]);
   await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'unsent');
 });

@@ -82,6 +82,7 @@ import {
   normalizeBaseline,
   type MarkdownAutosaveHandle,
 } from './lib/markdownAutosave';
+import { registerUnsentWork } from '@/lib/unsentWork';
 
 const LazyPdfPreview = lazy(() =>
   import('./PdfPreview').then((module) => ({ default: module.PdfPreview })),
@@ -232,6 +233,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     const value = editorRef.current?.getValue();
     return value != null && normalizeBaseline(value) !== initialContentNormalizedRef.current;
   }, []);
+  useEffect(() => registerUnsentWork('file-edit', () => savingRef.current || hasUnsavedEdits()), [hasUnsavedEdits]);
 
   const writeToDiskRef = useRef<((opts?: { silent?: boolean; guardExternalChange?: boolean }) => Promise<boolean>) | null>(null);
   const autosaveRef = useRef<MarkdownAutosaveHandle | null>(null);
