@@ -42,20 +42,83 @@ export async function readLinuxClipboardSnapshot(
     afterRead: () => assertUnlocked(checkLock),
   });
 }
+const RELEASE_SIGTERM_TIMEOUT_MS = 1000;
+const RELEASE_SIGKILL_TIMEOUT_MS = 500;
+
+function hasProcessExited(child: ChildProcessWithoutNullStreams): boolean {
+  return typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
+}
+
+function signalProcess(child: ChildProcessWithoutNullStreams, signal?: NodeJS.Signals): boolean {
+  try {
+    return signal ? child.kill(signal) : child.kill();
+  } catch {
+    return false;
+  }
+}
+
 let writer: ChildProcessWithoutNullStreams | null = null;
-export function stopLinuxClipboardWriter(): void {
-  writer?.kill();
+let writerExitListener: (() => void) | null = null;
+
+function clearTrackedWriter(target?: ChildProcessWithoutNullStreams): void {
+  if (!writer || (target && writer !== target)) return;
+  if (writerExitListener) {
+    writer.off('exit', writerExitListener);
+    writerExitListener = null;
+  }
   writer = null;
+}
+
+export function stopLinuxClipboardWriter(): void {
+  const owner = writer;
+  clearTrackedWriter();
+  owner?.kill();
   stopGnomeClipboard();
 }
 export async function releaseLinuxClipboard(): Promise<boolean> {
   const owner = writer;
   if (!owner || isX11Clipboard()) return false;
-  await new Promise<void>((resolve) => {
-    owner.once('exit', () => resolve());
-    owner.kill();
+  if (hasProcessExited(owner)) {
+    clearTrackedWriter(owner);
+    return false;
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (exited: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (giveUpTimer) clearTimeout(giveUpTimer);
+      owner.off('exit', onExit);
+      clearTrackedWriter(owner);
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    owner.once('exit', onExit);
+    killTimer = setTimeout(() => {
+      killTimer = null;
+      if (hasProcessExited(owner)) {
+        finish(true);
+        return;
+      }
+      signalProcess(owner, 'SIGKILL');
+      if (settled) return;
+      if (hasProcessExited(owner)) {
+        finish(true);
+        return;
+      }
+      giveUpTimer = setTimeout(() => {
+        giveUpTimer = null;
+        finish(hasProcessExited(owner));
+      }, RELEASE_SIGKILL_TIMEOUT_MS);
+    }, RELEASE_SIGTERM_TIMEOUT_MS);
+    signalProcess(owner);
+    if (!settled && hasProcessExited(owner)) {
+      finish(true);
+    }
   });
-  return true;
 }
 interface WriteLockOptions extends LockOptions {
   includeSelection?: boolean;
@@ -71,15 +134,29 @@ export async function writeLinuxClipboard(
   await assertUnlocked(checkLock);
   if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
   const child = await spawnWaylandDataControlWriter(executable, content);
+  let childExited = hasProcessExited(child);
+  const onEarlyExit = () => {
+    childExited = true;
+  };
+  if (!childExited) child.once('exit', onEarlyExit);
   try {
     await assertUnlocked(checkLock);
     if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
-    writer?.kill();
+    const previous = writer;
+    clearTrackedWriter();
+    previous?.kill();
+    child.off('exit', onEarlyExit);
+    if (childExited || hasProcessExited(child)) {
+      return;
+    }
+    const onExit = () => {
+      clearTrackedWriter(child);
+    };
     writer = child;
-    child.once('exit', () => {
-      if (writer === child) writer = null;
-    });
+    writerExitListener = onExit;
+    child.once('exit', onExit);
   } catch (error) {
+    child.off('exit', onEarlyExit);
     child.kill();
     throw error;
   }
