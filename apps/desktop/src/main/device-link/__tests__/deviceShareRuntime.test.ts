@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { CreateSessionOptions, Session } from '@cindy/maker-core';
 import { DeviceShareHost } from '../deviceShareCore.js';
-import { prepareDeviceShareBinding, readDeviceShareBinding } from '../deviceShareBindingCore.js';
+import { releaseDeviceShareBinding, prepareDeviceShareBinding, readDeviceShareBinding } from '../deviceShareBindingCore.js';
 import { createDeviceShareSessionPorts, closeDeviceShareSession, prepareDeviceShareSession } from '../deviceShareSessionCore.js';
 
 vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-client') }));
@@ -42,6 +42,12 @@ describe('native shared workspace', () => {
     await expect(ports.invoke('share', {})).rejects.toThrow('DEVICE_SHARE_UNAVAILABLE');
     await expect(ports.invoke('share', {})).rejects.toThrow('DEVICE_SHARE_UNAVAILABLE');
     expect(invoke).toHaveBeenCalledOnce();
+  });
+  it('removes an empty local placeholder on deletion without making the path locally executable', async () => {
+    const { ports, binding, id } = await fixture();
+    await releaseDeviceShareBinding(ports.profile, id, ports.invoke);
+    expect(() => readDeviceShareBinding(ports.profile, id, binding.localDir)).toThrow();
+    expect(ports.invoke).not.toHaveBeenCalled();
   });
   it('hydrates a native task after restart and rejects mismatched directories and session identities', async () => {
     const { ports, binding, input, id, remote } = await fixture();

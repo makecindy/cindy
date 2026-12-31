@@ -2540,6 +2540,8 @@ export async function joinAgentNetDeviceShare(input: string): Promise<JoinedDevi
   if (row.shareId !== route.resourceId || row.hostDeviceId !== route.hostDeviceId || !row.memberId || !row.memberVersion
     || !row.guestSubject || row.guestSubject !== deviceShareSubject(state, route)) throw new Error('INVALID_DEVICE_SHARE_ADMISSION');
   rememberAgentNetSharingGuest(route, row.memberId, { clearLocalPark: true });
+  if (route.v === 2) await syncOrigins(state);
+  state.guard();
   return { ...row, memberId: row.memberId, memberVersion: row.memberVersion, guestSubject: row.guestSubject };
 }
 
@@ -2575,6 +2577,15 @@ export async function listAgentNetDeviceShares(received: boolean): Promise<Agent
   const known = state.vault.routes.filter(r => r.kind === 'device-share' && !r.retired && !!r.memberId === received);
   const sources = new Map<string, AgentNetSharingRoute>();
   for (const route of known) sources.set(listIdentityKey(route), route);
+  if (received) {
+    await syncOrigins(state);
+    state.guard();
+    for (const service of state.vault.services ?? []) {
+      if (service.v !== 2 || service.retired || isRemovedPrivateHostRoute(service) || !service.networkId.startsWith('account:')) continue;
+      const route = { ...service, kind: 'device-share' as const };
+      if (!sources.has(listIdentityKey(route))) sources.set(listIdentityKey(route), route);
+    }
+  }
   const result: AgentNetDeviceShare[] = [];
   const origins = [...sources.values()];
   let available = 0;

@@ -104,6 +104,7 @@ import type { ConfiguredHttpServer } from './execServerDiscovery';
 import { httpServersForTask } from './execServerHttpServers';
 import { ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
+import { sharedModelRouter } from '../host/deviceShareTunnelCore.js';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import type { RemoteSendHop } from '../sendDiagnostics';
@@ -623,7 +624,12 @@ async function prepareAndStartRemoteAgentSession(
   const applicationClient = opts[LOCAL_AGENT_CLIENT];
   const startupHandoff = reconnectHandoff.getStore();
   const assertQuotaReopenOffer = startupHandoff?.sessionId === opts.sessionId ? startupHandoff?.assertQuotaReopenOffer : undefined;
-  const hostToolsOnly = applicationClient?.hostToolsOnly === true;
+  const shared = opts.deviceHosted;
+  if (shared && (applicationClient || deps.groupAssigned || deps.commandShareId || kind !== 'pi' && kind !== 'claude-code')) {
+    throw Error('DEVICE_SHARE_CONFLICTING_EXECUTOR');
+  }
+  const forward = shared ? sharedModelRouter(shared, deps.runtimeSelectionDeviceId) : undefined;
+  const hostToolsOnly = !!shared || applicationClient?.hostToolsOnly === true;
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
   if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
@@ -800,7 +806,7 @@ async function prepareAndStartRemoteAgentSession(
     assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
-    mcp = await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
+    mcp = shared ? { servers: new Map(), dispose() {} } : await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
     preparedMcp = mcp;
     httpServers = await readingHttpServers;
     assertQuotaProbeCurrent();
@@ -813,7 +819,11 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({
+  const router: ReturnType<typeof createReverseHttpRouter> = forward ? async (request, stop) => {
+    const response = await forward.route({ ...request, body: request.body ? Buffer.from(request.body, 'base64') : undefined },
+      stop ?? signal);
+    return { type: 'http', status: response.status, headers: response.headers, body: response.body?.toString('base64') };
+  } : createReverseHttpRouter({
     executor,
     mcpTarget: (name) => mcp.servers.get(name),
     ...(mcp.customMcpServerNames ? { customMcpServerNames: mcp.customMcpServerNames } : {}),
@@ -1102,6 +1112,7 @@ async function prepareAndStartRemoteAgentSession(
       reportingTimer.unref();
     };
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
+      forward?.setShadow(projection.shadowDir);
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
       const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
       const managed = new Set([projection.shadowDir, ...(twin ? [twin] : [])]
@@ -1591,7 +1602,7 @@ async function prepareAndStartRemoteAgentSession(
       : { personal, hitCount: 0 };
     const finalPersonal = cachedPersonal.personal;
     const acceptsCacheMiss = cachedPersonal.hitCount > 0;
-    const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
+    const gitRepo = shared?.isGitRepo ?? await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
     const homeDir = os.homedir();
     const homePath = process.platform === 'win32' ? path.win32 : path.posix;
@@ -1608,7 +1619,10 @@ async function prepareAndStartRemoteAgentSession(
       ...(acceptsCacheMiss ? { acceptsCacheMiss: true as const } : {}),
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions, kind),
-      workspace: {
+      workspace: shared ? {
+        workingDir: shared.workingDir, extraDirs: [], writableDirs: [], platform: shared.platform,
+        shell: shared.shell, isGitRepo: shared.isGitRepo, projectContext: shared.projectContext,
+      } : {
         workingDir: opts.workingDir,
         ...openedDirs,
         platform: process.platform,

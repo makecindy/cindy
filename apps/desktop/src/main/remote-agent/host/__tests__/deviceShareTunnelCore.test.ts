@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL_AGENT_CLIENT, type StartSessionOptions } from '@cindy/maker-core';
-import { attachDeviceShareTools, createDeviceShareTunnel } from '../deviceShareTunnelCore.js';
+import { attachDeviceShareTools, createDeviceShareTunnel, sharedModelRouter } from '../deviceShareTunnelCore.js';
 
 vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-client') }));
 
@@ -27,6 +27,30 @@ async function setup(agentKind: string, permissionMode: 'ask' | 'plan' | 'bypass
 }
 
 describe('shared workspace native tool tunnel', () => {
+  it('routes the selected model device through the existing execution grant without a local fallback', async () => {
+    const invoke = vi.fn(async () => ({ text: 'remote only' }));
+    const controller = new AbortController();
+    const tunnel = await createDeviceShareTunnel({
+      binding: { workspaceId: 'work', shareId: 'team', workingDir: '/remote', platform: 'linux', localDir: '/shadow',
+        permissionMode: 'plan', canRequestWrite: true },
+      currentMode: () => 'ask', authorize: async () => true,
+      signal: controller.signal, agentKind: 'pi', modelDeviceId: 'mine', invoke,
+    });
+    cleanup.push(tunnel.close);
+    expect(() => sharedModelRouter(tunnel.deviceHosted, 'another')).toThrow();
+    const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
+    setShadow('/model/shadow');
+    const request = { method: 'POST', path: '/exec/exec.run', headers: [],
+      body: Buffer.from(JSON.stringify({ command: 'pwd', cwd: '/model/shadow' })) };
+    expect((await route(request, controller.signal)).status).toBe(200);
+    expect(invoke).toHaveBeenCalledWith('team', expect.objectContaining({ requestedMode: 'ask', approved: true,
+      action: { kind: 'shell', command: 'pwd' } }));
+    expect((await route({ ...request, path: '/mcp/cindy' }, controller.signal)).status).toBe(404);
+    tunnel.close();
+    expect((await route(request, controller.signal)).status).toBe(403);
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+
   it('binds Codex only to the isolated tool catalog and refuses a competing execution route', async () => {
     const { tunnel, call, invoke } = await setup('codex');
     const options = { workingDir: '/shadow' } as StartSessionOptions;

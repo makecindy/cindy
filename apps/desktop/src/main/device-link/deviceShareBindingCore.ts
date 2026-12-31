@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { rmdirSync, unlinkSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { z } from 'zod';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { deviceSharePrepareSchema, deviceSharePreparedSchema, type DeviceSharePrepare } from '../../shared/deviceShare.js';
@@ -14,6 +14,23 @@ function fail(): never { throw new Error('DEVICE_SHARE_BINDING_UNAVAILABLE'); }
 function location(profile: string, id: string) {
   const root = path.resolve(profile, folder);
   return { root, localDir: path.join(root, id), file: path.join(root, id + '.json') };
+}
+
+export async function releaseDeviceShareBinding(profile: string, id: string, invoke: (share: string, request: unknown) => Promise<unknown>) {
+  if (!deviceSharePrepareSchema.shape.clientId.safeParse(id).success) return;
+  const { localDir, file } = location(profile, id);
+  if (!existsSync(file)) return;
+  const binding = readDeviceShareBinding(profile, id, localDir);
+  if (!binding) return;
+  if (binding.projectRoot) {
+    const result = await invoke(binding.shareId, { op: 'release', workspaceId: binding.workspaceId });
+    if (!z.object({ released: z.literal(true) }).safeParse(result).success) return;
+    readDeviceShareBinding(profile, id, localDir);
+  }
+  try {
+    rmdirSync(localDir);
+    unlinkSync(file);
+  } catch { return; }
 }
 
 export function prepareDeviceShareBinding(profile: string, raw: DeviceSharePrepare, remote: unknown) {

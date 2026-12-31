@@ -84,7 +84,9 @@ import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.
 
 import { toolNotFoundMessage } from '../cindy-brain/pipeDispatcher.js';
 
+import { readDeviceShareBinding } from '../device-link/deviceShareBindingCore.js';
 import {
+  ownerScopedUserDataPath,
   activeOwnerScopeKey,
   getActiveAppSession,
   isAppSessionBoundaryPending,
@@ -791,6 +793,15 @@ async function buildGhostSessionContext(
       ? Promise.resolve(sessionGoalActiveProvider(sessionId)).catch(() => false)
       : Promise.resolve(false),
   ]);
+  if (sessionId && snapshot?.workingDir && /[\\/]device-share-workspaces[\\/]/i.test(snapshot.workingDir)) {
+    const binding = readDeviceShareBinding(ownerScopedUserDataPath(), sessionId, snapshot.workingDir);
+    if (binding?.projectRoot) {
+      return deriveGhostSessionContext(sessionId, null, {
+        workingDir: null, remoteHostId: null, workdirIsReadOnly: true,
+        sharedWorkspace: { projectRoot: binding.projectRoot, workingDir: binding.workingDir, platform: binding.platform },
+      });
+    }
+  }
   return deriveGhostSessionContext(
     sessionId,
     alsWorkdir,

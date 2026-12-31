@@ -1,3 +1,4 @@
+import { createDeviceShareTunnel } from '../host/deviceShareTunnelCore.js';
 import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume.js';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import type { RemoteRunEndedClaim, RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
@@ -399,6 +400,42 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  it.each(['pi', 'claude-code'] as const)('routes same-account %s model calls from its shadow to the shared workspace', async kind => {
+    const host = createHost();
+    const invoke = vi.fn(async () => ({ text: 'shared-only' }));
+    const controller = new AbortController();
+    const shared = await createDeviceShareTunnel({
+      agentKind: kind, signal: controller.signal, modelDeviceId: 'mine', invoke, authorize: async () => false,
+      binding: { workspaceId: 'w', shareId: 's', permissionMode: 'plan', localDir: project,
+        platform: 'linux', workingDir: '/shared/repo', projectContext: '{"documents":[]}' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const deps = makeDeps(host);
+      const prepareMcp = vi.fn(deps.prepareMcp);
+      handle = await startRemoteAgentSession(kind, {
+        sessionId: 'device-share', workingDir: project, deviceHosted: shared.deviceHosted, model: 'm',
+      }, { ...deps, runtimeSelectionDeviceId: 'mine', prepareMcp });
+      expect(prepareMcp).not.toHaveBeenCalled();
+      const { tunnel, shadowDir, workspace } = hostInputs[0];
+      expect(workspace.projectContext).toBe('{"documents":[]}');
+      const file = path.join(shadowDir, 'hello.txt');
+      const response = await fetch(tunnel.url + (kind === 'pi' ? '/exec/fs.read' : '/mcp/cindy_exec'), {
+        method: 'POST', headers: { authorization: 'Bearer ' + tunnel.token, 'content-type': 'application/json' },
+        body: JSON.stringify(kind === 'pi' ? { path: file } : {
+          jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'Read', arguments: { file_path: file } },
+        }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(kind === 'pi' ? Buffer.from('shared-only').toString('base64') : 'shared-only');
+      expect(invoke).toHaveBeenCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/repo/hello.txt' } }));
+    } finally {
+      shared.close();
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
   it('reports Google AI Ultra as unsupported remotely when Pi filters the resolved local sign-in', async () => {
     const native = buildPiGoogleAiUltraProvider({ file: path.join(root, 'auth.json'), assertCurrent: vi.fn() });
     const agent = new PiAgent({

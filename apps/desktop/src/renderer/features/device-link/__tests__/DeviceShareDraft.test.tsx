@@ -12,6 +12,14 @@ const clientId = '5dae147a-fd24-468d-b9ab-e38ad5169064';
 const request = { shareId: 'grant', workingDir: '/alternate', useWorktree: true, permissionMode: 'ask' } as const;
 
 describe('shared workspace preparation for native sessions', () => {
+  it('keeps the selected root for nested plan tasks only after capability negotiation', () => {
+    const current = { ...draft, projectRoot: '/repo', workingDir: '/repo/sub' };
+    const server = { ...share, policy: { ...share.policy!, directories: ['/repo', '/other'] } };
+    expect(sharedRequest(current, server, 'plan', true)).toBeNull();
+    expect(sharedRequest(current, { ...server, projectContext: true }, 'plan', true))
+      .toMatchObject({ projectRoot: '/repo', workingDir: '/repo/sub', permissionMode: 'plan' });
+  });
+
   it('checks the guest grant, caps permissions and leaves remote directory validation to the host', () => {
     expect(sharedRequest(draft, share, 'bypassPermissions', false)).toEqual(request);
     expect(sharedRequest(draft, { ...share, platform: 'linux' }, 'ask', false)).toBeNull();

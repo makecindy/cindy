@@ -269,6 +269,7 @@ import { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from '../shar
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   DEVICE_HOSTED_PI_ENV,
+  deviceHostedEnvironmentNote,
   deviceHostedGhostRoster,
   deviceHostedGuestSessionRoot,
   deviceHostedPiEnvValue,
@@ -3769,6 +3770,7 @@ export class PiAgent extends BaseAgent {
       ['user', reviewMode ? undefined : opts.botUserProfilePrompt?.trim()],
       ['user', reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt?.trim()],
       ['directories', PI_PROTECTED_RUNTIME_PROMPT],
+      ['directories', hosted?.projectContext ? deviceHostedEnvironmentNote(hosted, opts.workingDir) : undefined],
       ['directories', directorySnapshot.declaration
         ? 'Initial file access. Later permission and directory updates supersede this section.\n' + directorySnapshot.declaration
         : undefined],

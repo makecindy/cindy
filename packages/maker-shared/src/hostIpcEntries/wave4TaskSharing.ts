@@ -30,7 +30,7 @@ const deviceSharePolicy = object({
 const deviceShareManagement = either(
   object({ op: choice('list', 'received') }),
   object({ op: choice('join'), invitation: { ...text, maxLength: 16384, nonBlank: true } }),
-  object({ op: choice('prepare'), shareId: id, workingDir: { ...text, nonBlank: true, maxLength: 4096 }, useWorktree: flag,
+  object({ op: choice('prepare'), shareId: id, projectRoot: optional({ ...text, nonBlank: true, maxLength: 4096 }), workingDir: { ...text, nonBlank: true, maxLength: 4096 }, useWorktree: flag,
     permissionMode: choice('plan', 'ask', 'bypassPermissions'), clientId: id }),
   object({ op: choice('create'), policy: deviceSharePolicy }),
   object({ op: choice('update'), shareId: id, policy: deviceSharePolicy }),
