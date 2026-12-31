@@ -79,7 +79,7 @@ async function until(read, failure = async () => '') {
   assert.fail('Timed out waiting for the fixture operation\n' + await failure());
 }
 
-test('local Telegram management validates, receives, resumes and removes the encrypted connection', { timeout: slowFsScaledTimeout(20_000, 'Telegram, Lark, Discord and Feishu run as one stateful scenario whose slowed file writes add up past the plain budget') }, async t => {
+test('local Telegram management validates, receives, resumes and removes the encrypted connection', { timeout: slowFsScaledTimeout(180_000, 'Telegram, Lark, Discord and Feishu run seven stateful scenarios in one shared fixture whose slowed file writes add up past the plain budget') }, async t => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-telegram-test-'));
   const logDir = path.join(profile, 'logs');
   initLogger({ logDir, level: 'debug', isPackaged: true, version: 'telegram-fixture' });
@@ -183,8 +183,9 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const orgBinding = feishuBinding(orgApp, 'fixture-feishu-org', 'ou_org_test');
   const feishuRelay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   const feishuFrames = [];
+  let activeSignal = t.signal;
   const nextRelayFrame = async (relay, type, matches = () => true) => {
-    for await (const [frame] of on(relay, 'fixture-frame', { signal: t.signal })) {
+    for await (const [frame] of on(relay, 'fixture-frame', { signal: activeSignal })) {
       if (frame.type === type && matches(frame.payload)) return frame;
     }
   };
@@ -653,16 +654,28 @@ test('local Telegram management validates, receives, resumes and removes the enc
     return secretsCanary.reduce((value, secret) => value.replaceAll(secret, '[redacted]'), lines).slice(-5000);
   };
 
-  await boot(new TypeError(rejected));
-  assert.equal(telegram, null);
-  assert.deepEqual(initializationWarnings, [
-    { message: 'Telegram runtime initialization failed', fields: { type: 'TypeError' } },
-  ]);
-  assert.equal((await fetch(addr + '/health')).status, 200);
-  await shutdownRuntime();
-  await boot();
   const auth = { authorization: 'Bearer synthetic-local-bearer' };
-  for (const [headers, expected] of [
+  const scenarioTimeout = slowFsScaledTimeout(30_000, 'each Host IM channel scenario performs local database, log and credential writes whose slowed I/O adds up past the plain budget');
+  const runScenario = (name, fn) => t.test(name, { timeout: scenarioTimeout }, async subtest => {
+    const previous = activeSignal;
+    activeSignal = subtest.signal;
+    try {
+      await fn(subtest);
+    } finally {
+      activeSignal = previous;
+    }
+  });
+
+  await runScenario('personal Telegram validates, receives, resumes and removes the encrypted connection', async () => {
+    await boot(new TypeError(rejected));
+    assert.equal(telegram, null);
+    assert.deepEqual(initializationWarnings, [
+      { message: 'Telegram runtime initialization failed', fields: { type: 'TypeError' } },
+    ]);
+    assert.equal((await fetch(addr + '/health')).status, 200);
+    await shutdownRuntime();
+    await boot();
+    for (const [headers, expected] of [
     [{}, 401],
     [auth, 428],
     [{ ...auth, 'x-cindy-host-instance': 'old-instance' }, 409],
@@ -761,8 +774,9 @@ test('local Telegram management validates, receives, resumes and removes the enc
   }
   await shutdownRuntime();
   await boot();
+  });
 
-  await t.test('official Telegram dispatches a Host turn and revokes only the test binding', async () => {
+  await runScenario('official Telegram dispatches a Host turn and revokes only the test binding', async () => {
     await assert.rejects(runTelegramCommand(profile, ['official', 'connect'], Readable.from([]), { isTTY: false }),
       /interactive terminal/);
     assert.equal(hookFrames.length, 0);
@@ -876,7 +890,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  await t.test('personal Lark dispatches a Host turn and resumes without another CLI connect', async () => {
+  await runScenario('personal Lark dispatches a Host turn and resumes without another CLI connect', async () => {
     const secret = 'synthetic_feishu_dispatch_canary';
     const cliFeishu = (args, input = '') => runFeishuCommand(profile, args, Readable.from(input ? [input + '\n'] : []));
     const linked = await cliFeishu(['connect', 'lark', 'cli_0000000000000003'], secret);
@@ -955,7 +969,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  await t.test('personal Discord switches receivers and restores only saved credentials', async t => {
+  await runScenario('personal Discord switches receivers and restores only saved credentials', async t => {
     const platform = discordPlatform;
     const desktopValues = new Map([
       ['discord-bot-token', platform.token], ['discord-owner-user-id', platform.ownerUserId],
@@ -1124,7 +1138,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  await t.test('official Discord only dispatches the current app and user and unlinks the exact binding', async () => {
+  await runScenario('official Discord only dispatches the current app and user and unlinks the exact binding', async () => {
     let terminal = '';
     const cli = (...args) => runDiscordCommand(profile, ['official', ...args], Readable.from([]),
       { write() {} }, { isTTY: true, write(line) { terminal += line; } });
@@ -1302,7 +1316,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  await t.test('official Feishu authorizes the chosen application and preserves the other binding on unlink', async t => {
+  await runScenario('official Feishu authorizes the chosen application and preserves the other binding on unlink', async t => {
     let terminal = '';
     const cli = (...args) => runFeishuCommand(profile, ['official', ...args], Readable.from([]), {
       isTTY: true, write(line) { terminal += line; },
@@ -1590,7 +1604,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal((await cli('list')).status, 'disabled');
   });
 
-  await t.test('official Feishu honors legacy scope and stops after unused attempts or rejected admission', async () => {
+  await runScenario('official Feishu honors legacy scope and stops after unused attempts or rejected admission', async subtest => {
     const cli = (...args) => runFeishuCommand(profile, ['official', ...args], Readable.from([]), {
       isTTY: true, write() {},
     });
@@ -1617,7 +1631,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(feishuConnections, connects + 1);
     assert.equal((await cli('list')).authoritative, true);
     await Promise.all([
-      once(feishuSocket, 'close', { signal: t.signal }),
+      once(feishuSocket, 'close', { signal: subtest.signal }),
       cli('cancel').then(result => assert.deepEqual(result, { cancelled: true })),
     ]);
     assert.equal(cancels(), cancelled + 1);
