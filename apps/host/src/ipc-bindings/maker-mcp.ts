@@ -611,11 +611,7 @@ export function makerMcpIpcBindings(
       } catch (error) {
         forgetError = error;
       }
-      try {
-        await afterChange(ctx.owner);
-      } finally {
-        tokenState.result?.release();
-      }
+      await afterChange(ctx.owner);
       if (forgetError) throw forgetError;
       return { ok: true as const };
     });

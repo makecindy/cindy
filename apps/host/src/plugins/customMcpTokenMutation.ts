@@ -119,6 +119,7 @@ export function removeCustomMcpToken(
     deps.onFailure('remove', 'store', 'remove_failed');
     return null;
   }
+  if (!snapshot.restorable) return null;
   try {
     deps.assertCurrent();
     deps.assertWritable?.();
@@ -127,7 +128,6 @@ export function removeCustomMcpToken(
     deps.onFailure('remove', 'store', 'remove_failed');
     return null;
   }
-  if (!snapshot.restorable) return () => {};
   return () => {
     try {
       deps.assertCurrent();

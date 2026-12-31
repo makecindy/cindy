@@ -90,3 +90,24 @@ test('clears an unreadable token without decrypting and gates rollback restorati
   assert.equal(files.has('key'), false);
   assert.deepEqual(failures, ['remove:store:remove_failed', 'remove:rollback:rollback_failed']);
 });
+
+test('does not remove a token when its raw snapshot cannot be read', () => {
+  const failures: string[] = [];
+  let removed = false;
+  const credentials = {
+    read: () => { throw new Error('decrypt failed'); },
+    readCiphertext: () => { throw new Error('read failed'); },
+    remove: () => { removed = true; return true; },
+  };
+  const deps = {
+    credentials,
+    assertCurrent() {},
+    assertWritable() {},
+    onFailure: (operation: 'write' | 'remove', stage: string, reason: string) => {
+      failures.push(`${operation}:${stage}:${reason}`);
+    },
+  };
+  assert.equal(removeCustomMcpToken(deps, 'key'), null);
+  assert.equal(removed, false);
+  assert.deepEqual(failures, ['remove:snapshot:read_failed']);
+});

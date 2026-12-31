@@ -278,11 +278,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       }
       tokenState.result?.commit();
       deps.forgetMcpOAuth?.(config.id, updated);
-      try {
-        await afterChange();
-      } finally {
-        tokenState.result?.release();
-      }
+      await afterChange();
       return { ok: true };
     });
   });

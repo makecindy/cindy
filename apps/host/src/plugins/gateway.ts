@@ -284,6 +284,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     },
     oauth: customOAuth.oauthFor,
     readCustomMcpToken,
+    onProvidersRefreshed: releaseCommittedCustomMcpTokenOverrides,
     createAppServerProxy: createAppServerProxyFactory({
       ...apps,
       reportInitialize(owner, registration, id, revision, issue) {
@@ -536,10 +537,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
         options.maintenance?.assertAccepting();
         return trackGatewayOp(() => customStore.deleteCustomMcpServer(id));
       },
-      refreshCustomMcpProviders: () => trackGatewayOp(async () => {
-        await custom.refreshCustomMcpProviders();
-        releaseCommittedCustomMcpTokenOverrides();
-      }),
+      refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
       writeCustomMcpToken: (id: string, token: string) => {
         const key = customMcpTokenKey(id);

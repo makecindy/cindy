@@ -32,6 +32,7 @@ vi.mock('../custom-provider-header-secrets.js', () => ({
   ],
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
+  releaseCommittedCustomMcpTokenOverrides: () => {},
   migrateInstalledGhostSecretAliases: vi.fn(() => true),
   readCustomProviderKey: (id: string) => (id === 'my-vllm' ? 'BYOM-KEY' : null),
 }));
