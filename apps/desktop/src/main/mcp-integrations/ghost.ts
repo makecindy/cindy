@@ -126,6 +126,7 @@ import { fitGhostModelImages } from '../cindy-brain/ghostModelImages.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 
 import { drainGhostCallMedia } from '../cindy-brain/ghostMediaLedger.js';
+import { withBlobIngestShared } from '../cindy-media/blobIngestGate.js';
 
 import { GhostInstallTargetRequiredError } from '../cindy-brain/ghostInstallTarget.js';
 
@@ -1652,7 +1653,7 @@ async function grantAttachmentUrls(params: {
   });
   if (!managedToolGrant.ok) return managedToolGrant;
   const isCurrent = () => params.target.isCurrent() && localGrant.isCurrent?.() !== false && managedToolGrant.isCurrent?.() !== false;
-  const result = await grantAttachmentsToGhost(
+  const result = await withBlobIngestShared(() => grantAttachmentsToGhost(
     {
       isCurrent,
       resolveImageUrl: async (url) => {
@@ -1700,7 +1701,7 @@ async function grantAttachmentUrls(params: {
       log,
     },
     { ghostId, urls: params.urls, maxCount: params.maxCount },
-  );
+  ));
   if (!isCurrent()) return { ok: false, message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
   return result.ok ? { ...result, isCurrent } : result;
 }

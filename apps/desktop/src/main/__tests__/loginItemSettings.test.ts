@@ -240,4 +240,40 @@ describe('native login startup preference', () => {
     });
     expect(() => service.set(true)).toThrow('[INTERNAL] Unable to update login startup settings');
   });
+
+  it('reclaims a Windows login item registered by a disabled custom version without enabling when previously off', async () => {
+    const { service, app, execPath, changeNative } = fixture('win32', true);
+    const customExec = path.win32.join(
+      'C:',
+      'Users',
+      'Test',
+      'AppData',
+      'Roaming',
+      'Cindy',
+      'cindy-versions',
+      'versions',
+      'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+      'runtime',
+      'Cindy',
+      'Cindy.exe',
+    );
+    expect('reclaimDisabledCustomVersion' in service && service.reclaimDisabledCustomVersion([customExec])).toBe(false);
+    expect(app.setLoginItemSettings).not.toHaveBeenCalled();
+
+    changeNative({
+      executableWillLaunchAtLogin: true,
+      launchItems: [
+        { name: 'Cindy', path: customExec, args: [], scope: 'user', enabled: true },
+      ],
+    });
+    expect('reclaimDisabledCustomVersion' in service && service.reclaimDisabledCustomVersion([customExec])).toBe(true);
+    expect(app.setLoginItemSettings).toHaveBeenCalledWith({
+      path: execPath,
+      args: [],
+      name: 'Cindy',
+      openAtLogin: true,
+      enabled: true,
+    });
+    expect((await service.read()).enabled).toBe(true);
+  });
 });

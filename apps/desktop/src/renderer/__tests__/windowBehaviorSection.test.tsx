@@ -9,6 +9,7 @@ import { awayFromComputerSettings } from '@/components/settings/AwayFromComputer
 import { takeShortcutRecordingRequest } from '@/lib/shortcutRecordingRequest';
 import { WindowBehaviorSection } from '@/components/settings/WindowBehaviorSection';
 import { windowBehaviorSettings } from '@/components/settings/WindowBehaviorSection.settings-search';
+import type { AwayGuardFailure } from '../../shared/awayGuard';
 import type { LoginItemState } from '../../shared/loginItem';
 
 vi.mock('react-i18next', () => ({
@@ -36,9 +37,10 @@ const awayGuard = vi.hoisted(() => ({
     delaySeconds: null;
     appearance: 'default' | 'black';
     permission: string;
+    backgroundFailure?: AwayGuardFailure;
   },
   busy: false,
-  preview: null,
+  preview: null as string | null,
   setEnabled: async (enabled: boolean) => { writes.push(`privacy:${enabled}`); },
   setDelay: () => {},
   setAppearance: () => {},
@@ -431,6 +433,25 @@ describe('AwayFromComputerSection', () => {
     expect(screen.queryByRole('radiogroup', { name: 'settings.awayFromComputer.title' })).toBeNull();
     expect(option(awayFromComputerSettings.devicesKeepAwake.targetId)?.querySelector('[role="switch"]')).not.toBeNull();
     expect(screen.getAllByRole('switch')).toHaveLength(1);
+  });
+
+  it('shows the screen locker unavailable notice when backgroundFailure is lockerUnavailable', () => {
+    const previousPreview = awayGuard.preview;
+    awayGuard.preview = 'idle';
+    awayGuard.state = {
+      available: true,
+      enabled: true,
+      delaySeconds: null,
+      appearance: 'default',
+      permission: 'granted',
+      backgroundFailure: 'lockerUnavailable',
+    };
+    try {
+      render(<AwayFromComputerSection />);
+      expect(screen.getByRole('alert').textContent).toContain('settings.windowBehavior.awayGuard.lockerUnavailable');
+    } finally {
+      awayGuard.preview = previousPreview;
+    }
   });
 });
 

@@ -352,30 +352,56 @@ posix.each(['missing', 'fingerprint', 'scope', 'machine', 'boot', 'code', 'recei
   expect(f.events).not.toContain('saved');
 });
 
-posix('rejects a lost checkpoint and a changed version or physical source across restart', async () => {
+posix('rejects a lost checkpoint and a changed physical source across restart', async () => {
   const f = await fixture();
   const load = f.ports.load;
   f.ports.load = () => null;
   expect(await f.launch()).toEqual({ stage: 'checkpoint' });
   f.ports.load = load;
   f.reboot();
-  f.state.version = '1.2.4';
-  expect(await f.launch()).toEqual({ stage: 'checkpoint' });
-  f.state.version = '1.2.3';
   renameSync(f.source, f.source + '-old');
   mkdirSync(f.source);
   expect(await f.launch()).toEqual({ stage: 'checkpoint' });
   expect(f.events).not.toContain('start');
 });
 
-posix.each(['profile', 'spawn'])('never retries startup or requests a second reboot after %s failure', async failure => {
+posix('asks for another reboot after the profile changed and starts nothing before it', async () => {
   const f = await fixture();
   await f.prepare();
-  if (failure === 'profile') await writeFile(join(f.source, 'settings.json'), '{}');
-  else f.ports.start = async () => { f.events.push('start'); throw new Error(f.source); };
+  await writeFile(join(f.source, 'settings.json'), '{}');
   expect(await f.launch()).toEqual({ stage: 'startup' });
-  expect(await f.launch()).toEqual({ stage: 'startup' });
+  expect(await f.launch()).toEqual({ stage: 'awaiting_system_reboot' });
+  expect(await f.launch()).toEqual({ stage: 'awaiting_system_reboot' });
   expect(f.events.filter(x => x === 'start')).toHaveLength(1);
+  f.reboot();
+  expect(await f.launch()).toMatchObject({ stage: 'authenticated' });
+  expect(f.events.filter(x => x === 'start')).toHaveLength(2);
+});
+
+posix.each(['missing', 'scope', 'machine', 'fingerprint'])('never starts from a changed handover record it cannot trust: %s', async change => {
+  const f = await fixture();
+  await f.prepare();
+  const db = new DatabaseSync(f.file);
+  try {
+    db.exec(change === 'missing' ? 'DELETE FROM reboot'
+      : `UPDATE reboot SET ${change} = '${change === 'fingerprint' ? 'none' : 'b'.repeat(64)}', boot = 'darwin:${randomUUID()}'`);
+  } finally { db.close(); }
+  for (const _ of [1, 2]) {
+    expect(await f.launch()).not.toMatchObject({ stage: 'awaiting_system_reboot' });
+    f.reboot();
+  }
+  expect(f.events.filter(x => x === 'start')).toHaveLength(0);
+});
+
+posix('starts again without a second reboot once a failed start left nothing running', async () => {
+  const f = await fixture();
+  await f.prepare();
+  const { start } = f.ports;
+  f.ports.start = async () => { f.events.push('start'); throw new Error(f.source); };
+  expect(await f.launch()).toEqual({ stage: 'startup' });
+  f.ports.start = start;
+  expect(await f.launch()).toMatchObject({ stage: 'authenticated' });
+  expect(f.events.filter(x => x === 'start')).toHaveLength(2);
 });
 
 posix.each(['missing', 'pid', 'proof', 'stopped', 'replaced'])('rejects an untrusted or lost endpoint: %s', async change => {

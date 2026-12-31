@@ -43,6 +43,16 @@ export function DocumentPreviewChrome(p: DocumentPreviewChromeProps) {
                 },
               ]
             : []),
+          ...(p.onSave
+            ? [
+                {
+                  key: "save",
+                  label: t("files.preview.saveToPhone"),
+                  onPress: p.onSave,
+                  disabled: p.busy || p.pending,
+                },
+              ]
+            : []),
           {
             key: "share",
             label: t("files.preview.exportShare"),
@@ -79,6 +89,8 @@ export function DocumentPreviewChrome(p: DocumentPreviewChromeProps) {
         >
           {p.busy ? <ActivityIndicator color={colors.textSecondary} /> : null}
           <Text
+            testID="filePreview.notice"
+            accessibilityLiveRegion="polite"
             style={{
               flex: 1,
               color: colors.textSecondary,

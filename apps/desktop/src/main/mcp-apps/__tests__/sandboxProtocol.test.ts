@@ -131,6 +131,8 @@ describe('MCP App local protocol isolation', () => {
     expect(response.status).toBe(200);
     const actual = await response.text();
     expect(actual).toContain('Remote page');
+    expect(actual).toContain('data-cindy-runtime');
+    expect(actual).toContain('cindy:resource-activation');
     expect(actual).not.toContain('data-cindy-retention-interaction');
   });
   it('serves only bounded files from a declared directory to its current resource frame', async () => {

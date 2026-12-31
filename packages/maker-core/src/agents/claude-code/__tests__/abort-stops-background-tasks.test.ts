@@ -199,6 +199,7 @@ async function startSessionWithStream(
   queryOpts?: { omitStopTask?: boolean },
   opts?: {
     autoCollect?: boolean;
+    mcpProviders?: AgentDeps['mcpProviders'];
     vendorOptions?: Record<string, unknown>;
     autoCompactThresholdPct?: number;
     capturePrompts?: boolean;
@@ -249,6 +250,7 @@ async function startSessionWithStream(
           : { autoCompactThresholdPct: opts.autoCompactThresholdPct }),
       },
     }),
+    ...(opts?.mcpProviders && { mcpProviders: opts.mcpProviders }),
     capabilityAdditions: { availableModels: TEST_MODELS },
   });
   const handle = await agent.startSession({
@@ -3162,6 +3164,38 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     stream.end();
     await handle.close().catch(() => undefined);
+  });
+
+  it('releases SDK MCP instances when a send is cancelled during continuation rebuild', async () => {
+    const create = vi.fn(() => ({ type: 'sdk' as const, name: 'custom', instance: { close: vi.fn() } }));
+    const { handle, stream, events } = await startSessionWithStream(undefined, {
+      mcpProviders: [{ name: 'custom', toClaudeSdkConfig: create }],
+    });
+    try {
+      await handle.send({ type: 'user', content: 'spawn background work' });
+      stream.emit(taskStarted('task-agent', 'local_agent'));
+      await waitFor(() => taskEvents(events).length >= 1, 'wake task observed');
+      stream.emit(turnResult('waiting for task'));
+      await waitFor(() => events.some(event => event.type === 'done'), 'parent done observed');
+      await handle.abort();
+      await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic terminal observed');
+
+      const controller = new AbortController();
+      const build = sdkMock.query.getMockImplementation()!;
+      sdkMock.query.mockImplementationOnce((options: unknown) => {
+        const replacement = build(options);
+        controller.abort();
+        return replacement;
+      });
+      await expect(handle.send({ type: 'user', content: 'resume' }, {
+        signal: controller.signal,
+      })).rejects.toThrow('cancelled before acceptance');
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(create.mock.results[1]!.value.instance.close).toHaveBeenCalledOnce();
+    } finally {
+      stream.end();
+      await handle.close();
+    }
   });
 
   it('并发 cancellation rebuild 只创建一个 Query 和一条事件流', async () => {
