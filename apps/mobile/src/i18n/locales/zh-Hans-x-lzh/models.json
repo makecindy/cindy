@@ -188,6 +188,7 @@
       "limitedUntil": "限额已尽，{{reset}} 复",
       "belowReserve": "已及最低留额",
       "belowReservePercent": "已及最低留额 {{percent}}%",
+      "quotaUnreadable": "暂不能读此模型之额，为守最低留额，姑不发，请稍后再试",
       "tight": "五小时限额将满，姑不用",
       "noVision": "讯中有图，彼不能观图",
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",

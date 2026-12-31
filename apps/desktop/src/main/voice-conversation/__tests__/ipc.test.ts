@@ -24,6 +24,10 @@ const h = vi.hoisted(() => ({
   oauthRequestToken: vi.fn<() => Promise<string | null>>(),
   readKey: vi.fn<() => string | null>(),
 }));
+vi.mock('../../utility-model/remoteText.js', () => ({
+  probeRemoteText: vi.fn(),
+  requestRemoteText: vi.fn(),
+}));
 vi.mock('../../localDb/client/current.js', () => {
   const snapshot = { client: { queryOne: h.queryOne } };
   return { getDbClient: () => snapshot.client, getCurrentDbClientSnapshot: () => snapshot };

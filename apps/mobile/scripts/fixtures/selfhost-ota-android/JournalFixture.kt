@@ -19,13 +19,14 @@ fun main(args: Array<String>) {
     if (embedded) UpdateStatus.EMBEDDED else UpdateStatus.READY,
     config().updateUrl, CindyOtaJournal.headers(if (embedded) "release" else channel), Date(sequence.toLong())
   )
-  fun selected(vararg updates: UpdateEntity) = CindyOtaJournal.select(updates.toList(), config())?.update
+  fun selected(vararg updates: UpdateEntity) = checkNotNull(CindyOtaJournal.select(updates.toList(), config())).update
   fun fetch(update: UpdateEntity, channel: String): String {
     val token = CindyOtaJournal.begin(channel)
     CindyOtaJournal.downloaded(update, config(channel))
     return token
   }
   val embedded = update(1, embedded = true)
+  val readyEmbedded = embedded.copy(status = UpdateStatus.READY)
   val release = update(2)
   val beta = update(3, "beta")
   val canary = update(4, "canary")
@@ -40,8 +41,26 @@ fun main(args: Array<String>) {
 
   context.preferences.strings["updatesConfigOverride"] = "legacy malformed override"
   reboot()
+  check(CindyOtaJournal.capabilities()["available"] == true)
   check(!context.preferences.strings.containsKey("updatesConfigOverride"))
   check(selected(embedded, unrelated) === embedded)
+  check(selected(readyEmbedded) === readyEmbedded)
+  check(selected(unrelated) == null)
+  check(selected(readyEmbedded.copy(status = UpdateStatus.DEVELOPMENT)) == null)
+  check(selected(readyEmbedded.copy(runtimeVersion = "other")) == null)
+  check(selected(readyEmbedded.copy(scopeKey = "other")) == null)
+  check(selected(readyEmbedded.copy(url = null)) == null)
+  check(selected(readyEmbedded.copy(requestHeaders = CindyOtaJournal.headers("beta"))) == null)
+  reboot()
+  check(selected(unrelated, readyEmbedded) === readyEmbedded)
+  CindyOtaJournal.confirmed(readyEmbedded)
+  reboot()
+  check(CindyOtaJournal.pinned(embedded.id) && selected(readyEmbedded) === readyEmbedded)
+  binary = update(0, embedded = true)
+  reboot()
+  check(!CindyOtaJournal.pinned(embedded.id) && selected(readyEmbedded) == null)
+  binary = embedded
+  reboot()
   CindyOtaJournal.confirmed(embedded)
   CindyOtaJournal.finish(fetch(release, "release"))
   CindyOtaJournal.selected(release)
@@ -51,10 +70,12 @@ fun main(args: Array<String>) {
   CindyOtaJournal.begin("beta")
   reboot()
   check(selected(embedded, release, beta) === release)
+  check(selected(readyEmbedded, release, beta) === release)
   check(CindyOtaJournal.currentHeaders() == CindyOtaJournal.headers("release"))
   fetch(beta, "beta")
   reboot()
   check(selected(embedded, release, beta) === beta)
+  check(selected(readyEmbedded, release, beta) === beta)
   check(CindyOtaJournal.pinned(release.id) && CindyOtaJournal.pinned(beta.id))
   CindyOtaJournal.selected(beta)
   CindyOtaJournal.finish(fetch(beta, "beta"))
@@ -80,6 +101,7 @@ fun main(args: Array<String>) {
   check(!CindyOtaJournal.pinned(release.id))
   CindyOtaJournal.rolledBackToEmbedded()
   check(selected(embedded, nextBeta) === embedded)
+  check(selected(readyEmbedded, nextBeta) === readyEmbedded)
 
   val promoted = update(8, "beta")
   val promoteToken = CindyOtaJournal.begin("release")
@@ -114,6 +136,8 @@ fun main(args: Array<String>) {
   check(selected(nextBinary, newerPending) === newerPending)
   check(CindyOtaJournal.failed(newerPending))
   check(selected(newerBinary, nextBinary, newerPending) === nextBinary)
+  val readyNextBinary = nextBinary.copy(status = UpdateStatus.READY)
+  check(selected(newerBinary, readyNextBinary, newerPending) === readyNextBinary)
 
   UpdatesConfiguration.fixtureRuntime = "r2"
   val embedded2 = update(7, embedded = true)
@@ -128,6 +152,8 @@ fun main(args: Array<String>) {
   CindyOtaJournal.observeEmbedded(embedded2)
   check(CindyOtaJournal.capabilities()["available"] == false)
   check(selected(embedded2, update(15)) === embedded2)
+  val readyEmbedded2 = embedded2.copy(status = UpdateStatus.READY)
+  check(selected(readyEmbedded2, update(15)) === readyEmbedded2)
   check(runCatching { CindyOtaJournal.begin("release") }.isFailure)
   println("PASS: Android journal migration, kill windows, pending retry, same-process rollback, pinning, runtime and I/O cases")
 }

@@ -14,7 +14,9 @@ import {
 } from '../subscription-accounts/accountServiceError.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
-import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import {
+  acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY, type MaterializedAttachments, type OnInputPersisted,
+} from './attachmentReplay.js';
 import { readSharedTaskReplayAuthor, type SHARED_TASK_REPLAY_AUTHOR } from './sharedTaskReplay.js';
 import {
   isIndependentSchedulerOrigin,
@@ -89,7 +91,7 @@ import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
 import { isUndispatchedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
-import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
+import { effectiveRoutineLivePlanMode, routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   attachHandoffToUserMessage,
@@ -98,7 +100,7 @@ import {
   prependNoteToWireUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import type { AcpMediaRecovery } from './contextOverflowRollover.js';
+import { isPlainShortText, isShortTextFollowup, type AcpMediaRecovery } from './contextOverflowRollover.js';
 import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
@@ -476,6 +478,7 @@ export interface MakerSendTransactionDeps {
   ) => Promise<{
     message: unknown;
     sendOpts: unknown;
+    replayFiles?: MaterializedAttachments;
     cleanupAfterAcceptance?: () => void;
     cleanupBeforeAcceptance?: () => void | Promise<void>;
     cleanupLocalMaterialization?: () => void | Promise<void>;
@@ -553,6 +556,7 @@ export interface MakerSendTransactionDeps {
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
     acpMediaRecovery?: AcpMediaRecovery,
+    codexPlainTextFollowup?: true,
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -676,7 +680,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   origin?: Record<string, unknown>;
   shouldBroadcast?: () => boolean;
   onPersisting?: () => void;
-  onPersisted?: (signal?: AbortSignal) => void | Promise<void>;
+  onPersisted?: OnInputPersisted;
   onPersistFailed?: () => void;
   expectedClearBoundaryMs?: number | null;
   expectedInputGeneration?: number;
@@ -718,7 +722,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
       ? { onPersisting: persist.onPersisting as () => void }
       : {}),
     ...(typeof persist.onPersisted === 'function'
-      ? { onPersisted: persist.onPersisted as (signal?: AbortSignal) => void | Promise<void> }
+      ? { onPersisted: persist.onPersisted as OnInputPersisted }
       : {}),
     ...(typeof persist.onPersistFailed === 'function'
       ? { onPersistFailed: persist.onPersistFailed as () => void }
@@ -1612,7 +1616,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       try {
         setSendToSessionLockStage(sessionId, 'prepare-unhealthy-session');
-        if (acpMediaRecovery) {
+        const agentKind = (createOpts as CreateOpts | undefined)?.agentKind;
+        const codexPlainTextFollowup = freshInputClientId && desktopTurn && (!agentKind || agentKind === 'codex')
+          && requestedSendOpts[DEVICE_INPUT_ORIGIN] === 'local' && isDeviceInputSource(requestedSendOpts.persistUserMessage)
+          && !isContinueAfterErrorPrompt && !safetyRebuild && !receipt && !hasImages
+          && isPlainShortText(nextInputText) && isShortTextFollowup(requestedSendOpts.persistUserMessage?.content)
+          && (typeof nextInput === 'string' || (Array.isArray(nextInput) && nextInput.every(block => block?.type === 'text')));
+        if (codexPlainTextFollowup) {
+          await deps.prepareUnhealthySession?.(sessionId, undefined, freshInputClientId, userInitiatedRecovery, acpMediaRecovery, true);
+        } else if (acpMediaRecovery) {
           await deps.prepareUnhealthySession?.(sessionId, undefined, freshInputClientId, userInitiatedRecovery, acpMediaRecovery);
         } else {
           await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
@@ -1933,6 +1945,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           } } : {}),
         };
       }
+      let replayFiles: MaterializedAttachments | undefined;
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
@@ -1955,6 +1968,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         );
         outgoingMessage = materialized.message;
         if (materialized.sendOpts !== undefined) outgoingSendOpts = materialized.sendOpts;
+        replayFiles = materialized.replayFiles;
         cleanupAfterAcceptance = materialized.cleanupAfterAcceptance;
         cleanupBeforeAcceptance = materialized.cleanupBeforeAcceptance;
         cleanupLocalMaterialization = materialized.cleanupLocalMaterialization;
@@ -2284,7 +2298,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
       const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
         permissionMode: plannedModes?.permissionMode ?? sess.stablePermissionModeState?.mode,
-        planModeEnabled: plannedModes?.planMode ?? sess.stablePlanModeState?.enabled,
+        planModeEnabled: plannedModes?.planMode ?? effectiveRoutineLivePlanMode(sess),
       }) : null;
       let latestScheduledModes: { permissionMode: unknown; planModeEnabled: unknown } | null = null;
       const assertScheduledModes = () => {
@@ -2693,6 +2707,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ...(typeof (createOpts as { planMode?: unknown } | undefined)?.planMode === 'boolean'
             ? { planMode: (createOpts as { planMode: boolean }).planMode }
             : {}),
+          ...((createOpts as { preservePlanMode?: unknown } | undefined)?.preservePlanMode === true
+            ? { preservePlanMode: true }
+            : {}),
           ...(sess.agentKind === 'pi' &&
           transcriptUserClientId &&
           deps.linkPiUserEntry
@@ -2833,7 +2850,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 userMessagePersisted = true;
                 persistedBatchRows.add(persistUserMessage.clientId);
                 await rewindPersistedUserMessageAfterClearIfStale();
-                await persistUserMessage.onPersisted?.(signal);
+                const attachments = replayFiles && !additionalPersistRows.length && !recovery && !alreadyPersistedUserMessage &&
+                  typeof persistUserMessage.content === 'string'
+                  ? { sessionId, clientId: persistUserMessage.clientId, content: persistUserMessage.content, bySource: replayFiles }
+                  : undefined;
+                await persistUserMessage.onPersisted?.(signal, attachments);
               }
               }
             : directPreDispatchHook ? async (signal) => {

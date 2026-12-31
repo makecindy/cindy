@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentNetSessionLinks, routeSessionPeers } from '@cindy/agent-net';
 import * as deviceLink from '@cindy/device-link';
 import { DeviceLinkClient, DeviceLinkError, SHARED_TASK_CAPABILITY, sharedTaskHostPeer, type Envelope, type InvokePayload } from '@cindy/device-link';
+import { desktopTransferCodec } from '../transferCodec';
 import { ensureInvokeLinkReady } from '../linkRecovery';
 import { routeLinkCloseForReopen } from '../transportTimeoutReopen';
 import { createResponsivenessTracker, type ResponsivenessTrackerDeps } from '../responsivenessTracker';
@@ -39,7 +41,7 @@ type Api = {
   tearDown(): void;
 };
 
-async function setup() {
+async function setup({ preparesSession = false } = {}) {
   const sent: Envelope[] = [];
   const held: Envelope[] = [];
   const hold = new Set<string>();
@@ -50,7 +52,7 @@ async function setup() {
     ...(env.kind === 'link-open' ? { kind: 'link-accept', payload: { appVersion: 'test', allowlistHash: 'test' } }
       : { kind: 'invoke-result', payload: { ok: true, result: null } }),
   });
-  const client = new DeviceLinkClient({
+  const target = new DeviceLinkClient({
     getWsUrl: () => 'ws://memory.invalid/device-link', getToken: async () => 'test-token',
     getHello: () => ({ deviceName: 'self', platform: 'darwin', appVersion: 'test', remoteControlEnabled: true, busy: false }),
     createWebSocket: () => {
@@ -78,6 +80,12 @@ async function setup() {
     logger: { info() {}, debug() {}, warn() {}, error() {} },
     timing: { pingIntervalMs: 600_000, requestTimeoutMs: 20_000 },
   });
+  const dials: Array<(connected: boolean) => void> = [];
+  const client = !preparesSession ? target : routeSessionPeers(target, new AgentNetSessionLinks({
+    session: () => null, connectionEpoch: () => 1, selfDeviceId: () => 'self', transferCodec: desktopTransferCodec,
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+    agentNetPeer: () => 'online', connectedAt: () => null, connect: () => new Promise(resolve => { dials.push(resolve); }),
+  }));
   const lookups: Array<ReturnType<typeof Promise.withResolvers<typeof detail>>> = [];
   const changes = vi.fn();
   let now = 0;
@@ -94,7 +102,7 @@ async function setup() {
     openLinkCloseEpochs: new Map(), openLinkInFlight: new Map(), acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set(),
     remoteLinkCloseListeners: new Map(), peerAccessRevision: 0, daemonOutboundLinks: new Set(),
     isDelegatedToLiveDaemon: () => false, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: [] }),
-    DeviceLinkReadinessError: DeviceLinkError, CONNECT_READY_TIMEOUT_MS: 1_500, resolveRemoteInvokeTimeoutMs: () => undefined,
+    DeviceLinkReadinessError: DeviceLinkError, CONNECT_READY_TIMEOUT_MS: 1_500,
     snapshotSubscriptions: () => [], linkOpenCapabilities: () => [], CONTROLLER_CAPABILITIES: [], deviceName: () => 'self', app: { getVersion: () => 'test' },
     DEVICE_LINK_PUSH: {}, OPEN_LINK_OBSERVATION_CHANNEL: 'device-link:observe:open-link', broadcast: noop, refreshRemoteStatus: noop, replayActiveSubscriptions: noop,
     orcaCatalogAuthority: { noteChanged: noop }, invalidateProviderMetadataContinuity: noop, stopFilePeers: noop, invalidatePluginOauth: noop,
@@ -129,6 +137,7 @@ async function setup() {
     await opened;
   };
   return {
+    dials,
     hostCloses: (reason: string) => api.handleInboundControlFrame({ kind: 'link-close', src: shared, payload: { reason } }),
     reopen, api, client, tracker, changes, hold, close, startProbe,
     count: (kind: Envelope['kind']) => sent.filter(env => env.kind === kind && env.dst === 'host' && env.sharedTask?.sharedTaskId === 'shared-task').length,
@@ -230,6 +239,65 @@ describe('shared task recovery probe while the link is closed', () => {
     await h.release();
     await vi.advanceTimersByTimeAsync(60_000);
     await Promise.all(busy);
+    expect(h.probesSent()).toBe(expected);
+  });
+
+  it('reads the task once and stops probing after the host answers', async () => {
+    await h.startProbe();
+    await h.finishLookup();
+    expect([h.count('link-open'), h.count('invoke'), h.probesSent()]).toEqual([1, 1, 1]);
+    expect(h.tracker.isUnresponsive(shared)).toBe(false);
+    expect(h.changes).toHaveBeenLastCalledWith(shared, false, true);
+    expect(await h.nextTick()).toBe(1);
+    expect([h.count('link-open'), h.count('invoke')]).toEqual([1, 1]);
+  });
+
+  it('returns the answer of the host unchanged', async () => {
+    const probe = h.api.probeInvoke(shared, 'local-db:sessions:list', []);
+    await settle();
+    await h.finishLookup();
+    await expect(probe).resolves.toEqual({ ok: true, result: null });
+  });
+
+  it('recovers when the host takes 15 seconds to answer', async () => {
+    h.hold.add('invoke');
+    await h.startProbe();
+    await h.finishLookup();
+    expect(h.probesSent()).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.tracker.isUnresponsive(shared)).toBe(true);
+    await h.release();
+    expect(h.tracker.isUnresponsive(shared)).toBe(false);
+    expect(h.changes).toHaveBeenLastCalledWith(shared, false, true);
+    expect(await h.nextTick()).toBe(1);
+    expect(h.count('invoke')).toBe(1);
+  });
+});
+
+describe('shared task recovery probe while a session is being prepared', () => {
+  let h: Awaited<ReturnType<typeof setup>>;
+  beforeEach(async () => { vi.useFakeTimers(); h = await setup({ preparesSession: true }); });
+  afterEach(() => { h.tracker.resetAll(); h.client.stop(); vi.useRealTimers(); });
+
+  it.each([['stayed open', 1], ['was closed and reopened', 0]] as const)('sends the waiting probe only over the original link (%s)', async (change, expected) => {
+    await h.startProbe();
+    await h.finishLookup();
+    h.dials.shift()!(false);
+    await settle();
+    expect(h.count('link-open')).toBe(1);
+    expect(h.dials).toHaveLength(1);
+    const waitingProbe = h.dials.shift()!;
+    expect(h.probesSent()).toBe(0);
+    if (change === 'was closed and reopened') {
+      h.close();
+      const reopened = h.api.openRemoteLink(shared, { explicit: true });
+      await settle();
+      h.dials.shift()!(false);
+      await reopened;
+      expect(h.count('link-open')).toBe(2);
+    }
+    waitingProbe(false);
+    await settle();
     expect(h.probesSent()).toBe(expected);
   });
 });

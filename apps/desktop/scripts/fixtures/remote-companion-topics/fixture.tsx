@@ -5,6 +5,7 @@ import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwner
 import { PrRefsProvider } from '../../../src/renderer/contexts/PrRefsContext';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { RemoteBotSessionView } from '../../../src/renderer/features/bots/RemoteBotSessionView';
+import { setRemoteBotsSnapshot } from '../../../src/renderer/features/bots/remoteBotsSnapshot';
 import { remoteProjectsStore } from '../../../src/renderer/features/device-link/remoteProjectsStore';
 import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
@@ -37,14 +38,16 @@ const startedLater: Topic[] = ctx.data.empty ? topics.splice(0)
   : [{ id: 'topic-rollback', client: 'ask', title: '回滚步骤补充', updatedAt: yesterday(0), rows: [] }];
 const rowsOf = (id: string) => id === 'chat' ? chat : topics.find(topic => topic.id === id)?.rows ?? [];
 
-const state = { online: true, snapshot: [] as unknown[] };
+const unread = new Map([['topic-2', 2]]);
+const state = { online: true, snapshot: [] as Parameters<typeof setRemoteBotsSnapshot>[0] };
 const listeners = new Set<() => void>();
 const publish = () => {
   state.snapshot = [{ id: 'writer', deviceId: 'office', deviceName: 'Office PC', name: 'Aster', avatar: '🧪', avatarColor: 'gray',
-    description: '', preview: '', sessionId: 'chat', online: state.online, activityAt: 0, lastReplyAt: 0 }];
+    description: '', preview: '', sessionId: 'chat', online: state.online, activityAt: 0, lastReplyAt: 0,
+    ...(ctx.data.unread ? { topicUnreadCount: [...unread.values()].reduce((total, count) => total + count, 0) } : {}) }];
+  setRemoteBotsSnapshot(state.snapshot);
   for (const listener of listeners) listener();
 };
-publish();
 const directDevices = () => state.online ? ['office'] : [];
 const emit = (name: string, payload: unknown) => (window as unknown as { __uiPage: { emit(name: string, payload: unknown): void } }).__uiPage.emit(name, payload);
 
@@ -67,7 +70,7 @@ async function invoke(_deviceId: string, channel: string, args: any[]): Promise<
   };
   if (channel === 'local-db:bots:get') return { id: 'writer', dmThreadsSupported: true, canonicalSessionId: 'chat',
     sessions: topics.map(topic => ({ id: topic.id, role: 'thread', status: 'active', threadRoot: { rootSessionId: 'chat', rootClientId: topic.client },
-      unreadCount: topic.id === 'topic-2' ? 2 : 0, lastMessagePreview: topic.rows.at(-1)?.content ?? '已逐条核对，没有遗漏。',
+      unreadCount: unread.get(topic.id) ?? 0, lastMessagePreview: topic.rows.at(-1)?.content ?? '已逐条核对，没有遗漏。',
       lastMessageAt: Date.parse(topic.updatedAt) })) };
   if (channel === 'local-db:bots:dm-thread:list') return topics.filter(topic => topic.rows.length).map(topic => ({ sessionId: topic.id,
     rootSessionId: 'chat', rootClientId: topic.client, replyCount: topic.rows.length, lastReplyAt: Date.parse(topic.updatedAt),
@@ -97,6 +100,7 @@ Object.assign(window, {
     emit('remote-push', { deviceId: 'office', channel: 'local-db:sessions:created', payload: { sessionId: startedLater[0]!.id } });
   },
   __renameTopic: (id: string, title: string) => { topics.find(topic => topic.id === id)!.title = title; },
+  __setTopicUnread: (id: string, count: number) => { unread.set(id, count); publish(); },
   __setCompanionOnline: (online: boolean) => {
     state.online = online;
     emit('device-status', { status: 'online', directDataDeviceIds: directDevices() });
@@ -109,6 +113,7 @@ Object.assign(window, {
 const nothing = async () => null;
 const none = async () => [];
 setDataOwnerGeneration('fixture-user');
+publish();
 void mountPage({
   route: '/bots/remote/office/writer',
   host: {

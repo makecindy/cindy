@@ -781,6 +781,28 @@ it('inspects input item limits in the registered Pi retry command', async () => 
   const bothText = notifyBoth.mock.calls[0]![0] as string;
   expect(bothText.startsWith(prefix)).toBe(true);
   expect(JSON.parse(bothText.slice(prefix.length)).branch).toEqual({ parentId: null, requestTooLarge: true });
+
+  const notifyIds = vi.fn();
+  await inspect(encodeURIComponent(JSON.stringify({ nonce, includeUserEntryIds: true })), {
+    sessionManager: {
+      getLeafId: () => 'a2',
+      getBranch: () => [
+        { id: 'u1', type: 'message', message: { role: 'user', content: 'first' } },
+        { id: 'a1', type: 'message', message: { role: 'assistant', content: [] } },
+        { id: 'c1', type: 'compaction', summary: 'compact' },
+        { id: 'u2', type: 'message', message: { role: 'user', content: [{ type: 'image', data: 'x', mimeType: 'image/png' }] } },
+        { id: 'a2', type: 'message', message: { role: 'assistant', content: [] } },
+      ],
+    },
+    ui: { notify: notifyIds },
+  });
+  expect(notifyIds).toHaveBeenCalledOnce();
+  const idsText = notifyIds.mock.calls[0]![0] as string;
+  expect(idsText.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(idsText.slice(prefix.length))).toEqual({
+    leafId: 'a2',
+    activeUserEntryIds: ['u1', 'u2'],
+  });
 });
 
 it.each([
