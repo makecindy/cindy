@@ -87,10 +87,12 @@ export function assertRegionalDelivery(guard: RegionalGuard) {
 
 interface Ledger {
   rows: Map<string, RegionalReceipt>;
+  orderedRows: RegionalReceipt[];
   last?: RegionalReceipt;
   checksum: string;
   bytes: number;
   complete: number;
+  legacy: boolean;
 }
 
 export function createRegionalOwnership(side: DomesticProcess, original: RegionalIdentity,
@@ -105,21 +107,69 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
   if (!Number.isSafeInteger(identity.ownerGeneration) || identity.ownerGeneration < 0) refuse();
   const prefix = path.join(root, 'regional-im-' + partition);
   const lockFile = prefix + '.lock.sqlite', journal = prefix + '.receipts', anchor = prefix + '.binding';
+  const stage = prefix + '.receipts.upgrade', stageAnchor = prefix + '.binding.upgrade';
   let held: ReturnType<typeof exclusive> | undefined;
   let term: AbortController | undefined;
   let writing = false;
   let local: Readonly<RegionalReceipt> | undefined;
   let liveJournal: string | undefined;
   const claims = new Map<string, symbol>();
+  function syncDir(dir: string) {
+    if (process.platform === 'win32') return;
+    const fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  }
   function physicalCurrent() {
     if (fs.realpathSync.native(identity.profile) !== root || key(fs.lstatSync(root, { bigint: true })) !== physical) refuse();
   }
   const write = () => { sync(lifetime.assertCurrent()); physicalCurrent(); };
   const deliver = () => { assertRegionalDelivery(lifetime); physicalCurrent(); };
-  function journalKey() {
+  function isPendingUpgradeAnchor(k: string): boolean {
+    if (process.platform === 'win32') return false;
+    const pendingAnchor = inspectEntry(stageAnchor);
+    if (!pendingAnchor?.isFile() || !pendingAnchor.ino || pendingAnchor.nlink !== 2n || key(pendingAnchor) !== k) {
+      return false;
+    }
+    const priorAnchor = inspectEntry(anchor);
+    return Boolean(priorAnchor?.isFile() && priorAnchor.ino && priorAnchor.nlink === 1n && key(priorAnchor) !== k);
+  }
+  function inspectJournal(): { key: string; pendingUpgrade: boolean } {
     const k = fileKey(journal, 2n);
-    if (fileKey(anchor, 2n) !== k || (liveJournal && liveJournal !== k)) refuse();
-    return k;
+    const anchorStat = inspectEntry(anchor);
+    let pendingUpgrade = false;
+    if (anchorStat?.isFile() && anchorStat.ino && anchorStat.nlink === 2n && key(anchorStat) === k) {
+      pendingUpgrade = false;
+    } else if (isPendingUpgradeAnchor(k)) {
+      pendingUpgrade = true;
+    } else {
+      refuse();
+    }
+    if (liveJournal && liveJournal !== k) refuse();
+    return { key: k, pendingUpgrade };
+  }
+  function journalKey() {
+    return inspectJournal().key;
+  }
+  function cleanupStaleUpgradeFiles() {
+    const live = inspectEntry(journal);
+    const liveKey = live?.isFile() && live.ino ? key(live) : null;
+    for (const candidate of [stage, stageAnchor]) {
+      const stat = inspectEntry(candidate);
+      if (stat?.isFile() && (!liveKey || key(stat) !== liveKey)) {
+        fs.unlinkSync(candidate);
+        syncDir(root);
+      }
+    }
+  }
+  function settlePendingUpgrade(checkLock: () => void) {
+    if (process.platform === 'win32') return;
+    const current = inspectJournal();
+    if (current.pendingUpgrade) {
+      checkLock();
+      fs.renameSync(stageAnchor, anchor);
+      syncDir(root);
+    }
+    cleanupStaleUpgradeFiles();
   }
   function validReceipt(row: unknown): row is RegionalReceipt {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
@@ -163,7 +213,8 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
     refuse();
   }
   function readLedger(fd: number): Ledger {
-    const k = journalKey();
+    const inspected = inspectJournal();
+    const k = inspected.key;
     const fdStat = fs.fstatSync(fd, { bigint: true });
     if (key(fdStat) !== k) refuse();
     const lockStat = readFileStat(lockFile);
@@ -180,18 +231,71 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
       if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[1] !== 'string' || !validReceipt(parsed[0])) refuse();
       parsedLines.push(parsed as [RegionalReceipt, string]);
     }
-    const verify = (seed: string): Ledger | null => {
-      const ledger: Ledger = { rows: new Map(), checksum: seed, bytes: buf.length, complete };
+    const verify = (seed: string, legacy: boolean): Ledger | null => {
+      const ledger: Ledger = { rows: new Map(), orderedRows: [], checksum: seed, bytes: buf.length, complete, legacy };
       for (const [row, checksum] of parsedLines) {
         if (checksum !== digest(ledger.checksum, JSON.stringify(row))) return null;
         assertLedgerStep(ledger.last, row, ledger.rows);
-        ledger.checksum = checksum; ledger.last = Object.freeze(row); ledger.rows.set(row.operationId, row);
+        const frozen = Object.freeze(row);
+        ledger.checksum = checksum; ledger.last = frozen; ledger.rows.set(row.operationId, frozen); ledger.orderedRows.push(frozen);
       }
       return ledger;
     };
-    const ledger = verify(stableSeed) ?? (stableSeed !== legacySeed && parsedLines.length > 0 ? verify(legacySeed) : null);
+    const ledger = verify(stableSeed, false)
+      ?? (!inspected.pendingUpgrade && stableSeed !== legacySeed && parsedLines.length > 0 ? verify(legacySeed, true) : null);
     if (!ledger) refuse();
-    journalKey(); return ledger;
+    if (inspectJournal().key !== k) refuse();
+    return ledger;
+  }
+  function writeLedgerRow(fd: number, ledger: Ledger, row: RegionalReceipt, checkWrite: () => void) {
+    if (!ledger.legacy) {
+      checkWrite();
+      if (fs.fstatSync(fd, { bigint: true }).size !== BigInt(ledger.bytes)) refuse();
+      const frame = Buffer.from(JSON.stringify([row, digest(ledger.checksum, JSON.stringify(row))]) + '\n');
+      if (ledger.bytes !== ledger.complete) { checkWrite(); fs.ftruncateSync(fd, ledger.complete); }
+      checkWrite();
+      if (fs.writeSync(fd, frame, 0, frame.length, ledger.complete) !== frame.length) refuse();
+      fs.fsyncSync(fd);
+      return;
+    }
+    checkWrite();
+    if (fs.fstatSync(fd, { bigint: true }).size !== BigInt(ledger.bytes)) refuse();
+    const lockStat = readFileStat(lockFile);
+    const allRows = [...ledger.orderedRows, row];
+    cleanupStaleUpgradeFiles();
+    let stageFd: number | undefined;
+    let publishedJournal = false;
+    try {
+      stageFd = fs.openSync(stage, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+      const stageStat = fs.fstatSync(stageFd, { bigint: true });
+      if (!stageStat.isFile() || !stageStat.ino || stageStat.nlink !== 1n) refuse();
+      let chain = digest(partition, stablePhysical, restartStableIdentity(lockStat), restartStableIdentity(stageStat));
+      const lines: string[] = [];
+      for (const entry of allRows) {
+        chain = digest(chain, JSON.stringify(entry));
+        lines.push(JSON.stringify([entry, chain]));
+      }
+      const payload = Buffer.from(lines.join('\n') + '\n', 'utf8');
+      if (fs.writeSync(stageFd, payload, 0, payload.length, 0) !== payload.length) refuse();
+      fs.fsyncSync(stageFd);
+      fs.closeSync(stageFd);
+      stageFd = undefined;
+      syncDir(root);
+      fs.linkSync(stage, stageAnchor);
+      syncDir(root);
+      checkWrite();
+      fs.renameSync(stage, journal);
+      publishedJournal = true;
+      if (held) liveJournal = fileKey(journal, 2n);
+      syncDir(root);
+      fs.renameSync(stageAnchor, anchor);
+      syncDir(root);
+    } finally {
+      if (stageFd !== undefined) fs.closeSync(stageFd);
+      if (!publishedJournal) {
+        try { cleanupStaleUpgradeFiles(); } catch {}
+      }
+    }
   }
   function requestIdentity(control: RegionalControl, op: string) {
     assertRegionalDelivery(control); deliver(); id(op); id(control.connectionId);
@@ -236,11 +340,18 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
     const binding = journalKey();
     held = exclusive(lockFile, () => request(control));
     liveJournal = binding;
+    try {
+      settlePendingUpgrade(() => { request(control); held!.current(); });
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
   function transaction(control: RegionalControl, run: (ledger: Ledger) => RegionalReceipt) {
     const check = () => { request(control); if (!held) refuse(); held.current(); journalKey(); };
     if (writing) refuse();
     check();
+    settlePendingUpgrade(() => { request(control); if (!held) refuse(); held.current(); });
     const fd = fs.openSync(journal, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0));
     writing = true;
     try {
@@ -248,12 +359,7 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
       const row = run(ledger);
       check();
       if (ledger.rows.get(row.operationId) === row) return Object.freeze(row);
-      if (fs.fstatSync(fd, { bigint: true }).size !== BigInt(ledger.bytes)) refuse();
-      const frame = Buffer.from(JSON.stringify([row, digest(ledger.checksum, JSON.stringify(row))]) + '\n');
-      if (ledger.bytes !== ledger.complete) { check(); fs.ftruncateSync(fd, ledger.complete); }
-      check();
-      if (fs.writeSync(fd, frame, 0, frame.length, ledger.complete) !== frame.length) refuse();
-      fs.fsyncSync(fd);
+      writeLedgerRow(fd, ledger, row, check);
       return Object.freeze(row);
     } finally { writing = false; fs.closeSync(fd); }
   }
@@ -449,6 +555,7 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
     const checkLock = () => { physicalCurrent(); lock.current(); journalKey(); };
     if (writing) refuse();
     checkLock();
+    settlePendingUpgrade(() => { physicalCurrent(); lock.current(); });
     const fd = fs.openSync(journal, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0));
     writing = true;
     try {
@@ -479,13 +586,7 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
       sync(evidence.assertDrained(r));
       if (claims.size) refuse();
       const row: RegionalReceipt = { ...r, phase: 'abort', holder: side };
-      checkLock();
-      if (fs.fstatSync(fd, { bigint: true }).size !== BigInt(ledger.bytes)) refuse();
-      const frame = Buffer.from(JSON.stringify([row, digest(ledger.checksum, JSON.stringify(row))]) + '\n');
-      if (ledger.bytes !== ledger.complete) { checkLock(); fs.ftruncateSync(fd, ledger.complete); }
-      checkLock();
-      if (fs.writeSync(fd, frame, 0, frame.length, ledger.complete) !== frame.length) refuse();
-      fs.fsyncSync(fd);
+      writeLedgerRow(fd, ledger, row, checkLock);
       return Object.freeze(row);
     } finally { writing = false; fs.closeSync(fd); }
   }
@@ -544,6 +645,7 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
     let fd: number | undefined;
     try {
       checkLock();
+      settlePendingUpgrade(() => { physicalCurrent(); lock.current(); });
       fd = fs.openSync(journal, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0));
       const ledger = readLedger(fd);
       const r = ledger.last;
@@ -551,13 +653,7 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
       if (r.phase === 'abort') return Object.freeze(r);
       if (r.phase !== 'drained' || r.holder !== side) return null;
       const row: RegionalReceipt = { ...r, phase: 'abort', holder: side };
-      checkLock();
-      if (fs.fstatSync(fd, { bigint: true }).size !== BigInt(ledger.bytes)) refuse();
-      const frame = Buffer.from(JSON.stringify([row, digest(ledger.checksum, JSON.stringify(row))]) + '\n');
-      if (ledger.bytes !== ledger.complete) { checkLock(); fs.ftruncateSync(fd, ledger.complete); }
-      checkLock();
-      if (fs.writeSync(fd, frame, 0, frame.length, ledger.complete) !== frame.length) refuse();
-      fs.fsyncSync(fd);
+      writeLedgerRow(fd, ledger, row, checkLock);
       return Object.freeze(row);
     } finally {
       writing = false;

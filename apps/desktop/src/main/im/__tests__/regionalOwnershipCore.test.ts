@@ -290,8 +290,25 @@ it.skipIf(process.platform === 'win32')('keeps the regional ledger readable afte
   expect(() => desktopReplaced.inspectRecovery(d2)).toThrow(/Regional IM ownership could not be verified/);
 });
 
-it.skipIf(process.platform === 'win32')('accepts a legacy dev-seeded regional ledger on the same dev and continues chaining new epochs', () => {
+it.skipIf(process.platform === 'win32')('migrates a legacy dev-seeded regional ledger to restart-stable chaining on first locked write and survives a later st_dev change', () => {
   const { desktop, d, state, profile, identity, guard, proof } = fixture();
+  const realDev = fs.lstatSync(profile, { bigint: true }).dev;
+  let shift = 0n;
+  const rewrite = <T>(stat: T): T => {
+    if (shift === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
+    const entry = stat as { dev: bigint | number };
+    if (BigInt(entry.dev) === realDev) {
+      entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+    }
+    return stat;
+  };
+  const realLstat = fs.lstatSync.bind(fs);
+  const realFstat = fs.fstatSync.bind(fs);
+  vi.spyOn(fs, 'lstatSync').mockImplementation((...args: Parameters<typeof fs.lstatSync>) =>
+    rewrite(realLstat(...args)));
+  vi.spyOn(fs, 'fstatSync').mockImplementation((...args: Parameters<typeof fs.fstatSync>) =>
+    rewrite(realFstat(...args)));
+
   const hash = (...values: string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
   const partition = hash(identity.realm, identity.dataOwnerId);
   const root = fs.realpathSync.native(profile);
@@ -328,7 +345,104 @@ it.skipIf(process.platform === 'win32')('accepts a legacy dev-seeded regional le
   expect(desktop.inspectRecovery(d).epoch).toBe(1);
   const next = desktop.recover(d, 'after-upgrade', 1);
   expect(next.receipt).toMatchObject({ operationId: 'after-upgrade', epoch: 2, phase: 'take', holder: 'desktop' });
+  desktop.active(d, 'after-upgrade', 2);
   state.drained = true;
   desktop.retireCleanly();
   expect(desktop.tail()).toMatchObject({ operationId: 'after-upgrade', epoch: 2, phase: 'abort' });
+
+  shift += 3n;
+  const afterReboot = createRegionalOwnership('desktop', { ...identity, instance: 'desktop-after-reboot' }, guard, proof);
+  const d2 = { ...d, peerInstance: 'host-2', connectionId: 'conn-after-upgrade-reboot' };
+  expect(afterReboot.tail()).toMatchObject({ operationId: 'after-upgrade', epoch: 2, phase: 'abort' });
+  expect(afterReboot.inspectRecovery(d2).epoch).toBe(2);
+  const epoch3 = afterReboot.recover(d2, 'after-reboot-write', 2);
+  expect(epoch3.receipt).toMatchObject({ operationId: 'after-reboot-write', epoch: 3, phase: 'take', holder: 'desktop' });
+  afterReboot.active(d2, 'after-reboot-write', 3);
+  afterReboot.retireCleanly();
+});
+
+it.skipIf(process.platform === 'win32')('recovers cleanly when legacy regional ledger migration is interrupted before or between hardlink swaps', () => {
+  const { desktop, d, state, profile, identity, guard, proof } = fixture();
+  const realDev = fs.lstatSync(profile, { bigint: true }).dev;
+  let shift = 0n;
+  const rewrite = <T>(stat: T): T => {
+    if (shift === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
+    const entry = stat as { dev: bigint | number };
+    if (BigInt(entry.dev) === realDev) {
+      entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+    }
+    return stat;
+  };
+  const realLstat = fs.lstatSync.bind(fs);
+  const realFstat = fs.fstatSync.bind(fs);
+  const realRename = fs.renameSync.bind(fs);
+  vi.spyOn(fs, 'lstatSync').mockImplementation((...args: Parameters<typeof fs.lstatSync>) =>
+    rewrite(realLstat(...args)));
+  vi.spyOn(fs, 'fstatSync').mockImplementation((...args: Parameters<typeof fs.fstatSync>) =>
+    rewrite(realFstat(...args)));
+
+  const hash = (...values: string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
+  const partition = hash(identity.realm, identity.dataOwnerId);
+  const root = fs.realpathSync.native(profile);
+  const prefix = join(root, `regional-im-${partition}`);
+  const lockFile = `${prefix}.lock.sqlite`;
+  const journal = `${prefix}.receipts`;
+  const anchor = `${prefix}.binding`;
+  fs.writeFileSync(lockFile, '', { mode: 0o600 });
+  fs.writeFileSync(journal, '', { mode: 0o600 });
+  fs.linkSync(journal, anchor);
+  const legacyKey = (s: fs.BigIntStats) => [s.dev, s.ino, s.birthtimeNs].join('/');
+  const seed = hash(
+    partition,
+    legacyKey(fs.lstatSync(root, { bigint: true })),
+    legacyKey(fs.lstatSync(lockFile, { bigint: true })),
+    legacyKey(fs.lstatSync(journal, { bigint: true })),
+  );
+  const row1 = {
+    operationId: 'legacy-boot',
+    epoch: 1,
+    phase: 'take',
+    generation: identity.ownerGeneration,
+    source: d.peerInstance,
+    target: identity.instance,
+    holder: 'desktop',
+    connection: hash(d.connectionId),
+  };
+  const h1 = hash(seed, JSON.stringify(row1));
+  const row2 = { ...row1, phase: 'abort' };
+  const h2 = hash(h1, JSON.stringify(row2));
+  fs.writeFileSync(journal, `${JSON.stringify([row1, h1])}\n${JSON.stringify([row2, h2])}\n`, 'utf8');
+
+  let failRenameTarget: string | null = journal;
+  vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (failRenameTarget && String(to) === failRenameTarget) {
+      failRenameTarget = null;
+      throw new Error('simulated crash during ledger upgrade');
+    }
+    return realRename(from, to);
+  });
+
+  expect(() => desktop.recover(d, 'crash-before-journal-swap', 1)).toThrow(/simulated crash during ledger upgrade/);
+  expect(desktop.tail()).toMatchObject({ operationId: 'legacy-boot', epoch: 1, phase: 'abort' });
+
+  failRenameTarget = anchor;
+  expect(() => desktop.recover(d, 'crash-between-swaps', 1)).toThrow(/simulated crash during ledger upgrade/);
+
+  shift += 3n;
+  const afterCrashReboot = createRegionalOwnership('desktop', { ...identity, instance: 'desktop-recovered' }, guard, proof);
+  const d2 = { ...d, peerInstance: 'host-2', connectionId: 'conn-after-crash-reboot' };
+  expect(afterCrashReboot.tail()).toMatchObject({ operationId: 'crash-between-swaps', epoch: 2, phase: 'take' });
+  expect(afterCrashReboot.inspectRecovery(d2).epoch).toBe(2);
+  const epoch3 = afterCrashReboot.recover(d2, 'continue-after-crash', 2);
+  expect(epoch3.receipt).toMatchObject({ operationId: 'continue-after-crash', epoch: 3, phase: 'take' });
+  afterCrashReboot.active(d2, 'continue-after-crash', 3);
+  state.drained = true;
+  afterCrashReboot.retireCleanly();
+
+  expect(readdirSync(profile).filter(f => f.includes('.upgrade'))).toEqual([]);
+  const finalJournal = fs.lstatSync(journal, { bigint: true });
+  const finalAnchor = fs.lstatSync(anchor, { bigint: true });
+  expect(finalJournal.nlink).toBe(2n);
+  expect(finalAnchor.nlink).toBe(2n);
+  expect(finalJournal.ino).toBe(finalAnchor.ino);
 });
