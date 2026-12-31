@@ -4,13 +4,15 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildSync } from 'esbuild';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   checksumPin,
   verifyHostRelease,
   type ReleasePin,
   type ReleaseTarget,
 } from '../releaseHandoverCore.js';
+import { verifyThreadCount, type VerifyThreadsOption } from '../releaseVerifyPool.js';
 
 const COMMIT = 'b'.repeat(40);
 const tempRoots: string[] = [];
@@ -169,7 +171,42 @@ afterEach(() => {
   }
 });
 
-describe('verifyHostRelease full integrity protection on the single-thread path', () => {
+let workerBundleDir = '';
+let workerFile = '';
+
+beforeAll(() => {
+  workerBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-verify-worker-'));
+  workerFile = path.join(workerBundleDir, 'releaseVerifyWorker.mjs');
+  buildSync({
+    entryPoints: [path.resolve(import.meta.dirname, '../releaseVerifyWorker.ts')],
+    outfile: workerFile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    logLevel: 'silent',
+  });
+});
+
+afterAll(() => {
+  fs.rmSync(workerBundleDir, { recursive: true, force: true });
+});
+
+function threadsOption(file: string, extra: Partial<VerifyThreadsOption> = {}): VerifyThreadsOption {
+  return { workers: 3, launcher: { file }, minEntries: 0, ...extra };
+}
+
+describe.each([['single-thread', false], ['multi-thread', true]] as const)('verifyHostRelease full integrity protection on the %s path', (_label, threaded) => {
+  const modes: string[] = [];
+  const verifyWith = (
+    io: typeof fs,
+    root: string,
+    target: ReleaseTarget,
+    pin: ReleasePin,
+    checking?: Parameters<typeof verifyHostRelease>[4],
+    diagnostic?: Parameters<typeof verifyHostRelease>[5],
+  ) => verifyHostRelease(io, root, target, pin, checking, diagnostic,
+    threaded ? threadsOption(workerFile, { onMode: mode => modes.push(mode) }) : undefined);
+
   it('accepts valid release with small, empty, exact-512KiB, chunked >512KiB files and allowed darwin symlink', async () => {
     const fixture = createReleaseFixture({
       extraSmallFiles: 48,
@@ -177,10 +214,11 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
       includeAllowedSymlink: true,
     });
     const phases: string[] = [];
-    const postCheck = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, (phase) => {
+    const postCheck = await verifyWith(fs, fixture.root, fixture.target, fixture.pin, (phase) => {
       phases.push(phase);
     });
     expect(() => postCheck()).not.toThrow();
+    expect(modes).toEqual(threaded ? ['threaded'] : []);
     expect(phases).toEqual([
       'managed-host-directory',
       'managed-checksum-manifest',
@@ -194,14 +232,14 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
 
   it('accepts and then rejects a tampered release larger than one yield batch', async () => {
     const fixture = createReleaseFixture({ extraSmallFiles: 600, includeLargeFiles: true });
-    const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    const check = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
     expect(() => check()).not.toThrow();
     const lastFile = path.join(fixture.root, 'node_modules', 'pkg-0', 'file-0.js');
     fs.appendFileSync(lastFile, 'x');
-    await expect(verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin)).rejects.toThrow(/Invalid managed Host release/);
+    await expect(verifyWith(fs, fixture.root, fixture.target, fixture.pin)).rejects.toThrow(/Invalid managed Host release/);
   });
 
-  it('yields to the event loop while reading a single file larger than the yield byte budget', async () => {
+  it.skipIf(threaded)('yields to the event loop while reading a single file larger than the yield byte budget', async () => {
     const fixture = createReleaseFixture({ hugeFileMiB: 40 });
     let ticks = 0;
     let pumping = true;
@@ -219,7 +257,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     }) as typeof fs.readSync);
     setImmediate(pump);
     try {
-      const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+      const check = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
       expect(() => check()).not.toThrow();
     } finally {
       pumping = false;
@@ -251,14 +289,14 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
       fs.utimesSync(filePath, atimeSec, mtimeSec);
 
       await expect(
-        verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+        verifyWith(fs, fixture.root, fixture.target, fixture.pin),
         path.basename(filePath),
       ).rejects.toThrow(/Invalid managed Host release/);
 
       fs.writeFileSync(filePath, original);
     }
 
-    const validCheck = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    const validCheck = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
     expect(() => validCheck()).not.toThrow();
   });
 
@@ -271,7 +309,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     const externalHardlink = path.join(createTempRoot('cindy-hardlink-'), 'alias.js');
     fs.linkSync(targetFile, externalHardlink);
     await expect(
-      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+      verifyWith(fs, fixture.root, fixture.target, fixture.pin),
     ).rejects.toThrow(/Invalid managed Host release/);
     fs.unlinkSync(externalHardlink);
 
@@ -286,7 +324,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     }
     if (fileSymlinkCreated) {
       await expect(
-        verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+        verifyWith(fs, fixture.root, fixture.target, fixture.pin),
       ).rejects.toThrow(/Invalid managed Host release/);
       fs.unlinkSync(targetFile);
       fs.writeFileSync(targetFile, original);
@@ -298,7 +336,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     fs.rmSync(subDir, { recursive: true, force: true });
     fs.symlinkSync(shadowDir, subDir, process.platform === 'win32' ? 'junction' : 'dir');
     await expect(
-      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+      verifyWith(fs, fixture.root, fixture.target, fixture.pin),
     ).rejects.toThrow(/Invalid managed Host release/);
   });
 
@@ -308,7 +346,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     const extraPath = path.join(fixture.root, 'node_modules', 'pkg-0', 'injected.js');
     fs.writeFileSync(extraPath, 'evil');
     await expect(
-      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+      verifyWith(fs, fixture.root, fixture.target, fixture.pin),
     ).rejects.toThrow(/Invalid managed Host release/);
     fs.unlinkSync(extraPath);
 
@@ -316,7 +354,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     const victimBytes = fs.readFileSync(victimPath);
     fs.unlinkSync(victimPath);
     await expect(
-      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+      verifyWith(fs, fixture.root, fixture.target, fixture.pin),
     ).rejects.toThrow(/Invalid managed Host release/);
     fs.writeFileSync(victimPath, victimBytes);
 
@@ -324,11 +362,11 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     const manifestBytes = fs.readFileSync(manifestPath);
     fs.writeFileSync(manifestPath, Buffer.concat([manifestBytes, Buffer.from(' ')]));
     await expect(
-      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+      verifyWith(fs, fixture.root, fixture.target, fixture.pin),
     ).rejects.toThrow(/Invalid managed Host release/);
     fs.writeFileSync(manifestPath, manifestBytes);
 
-    const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    const check = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
     expect(() => check()).not.toThrow();
   });
 
@@ -341,7 +379,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     const original = fs.readFileSync(swappedFile);
 
     await expect(
-      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, (phase) => {
+      verifyWith(fs, fixture.root, fixture.target, fixture.pin, (phase) => {
         if (phase === 'managed-release-metadata') {
           const staged = swappedFile + '.staged';
           fs.writeFileSync(staged, original);
@@ -350,7 +388,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
       }),
     ).rejects.toThrow(/Invalid managed Host release/);
 
-    const postCheck = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    const postCheck = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
     const stagedPost = swappedFile + '.post';
     fs.writeFileSync(stagedPost, original);
     fs.renameSync(stagedPost, swappedFile);
@@ -384,14 +422,14 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     };
 
     await expect(
-      verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, (phase) => {
+      verifyWith(fs, fixture.root, fixture.target, fixture.pin, (phase) => {
         if (phase === 'managed-release-metadata') {
           bounceDirToSymlinkAndBack();
         }
       }),
     ).rejects.toThrow(/Invalid managed Host release/);
 
-    const postCheck = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+    const postCheck = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
     bounceDirToSymlinkAndBack();
     expect(() => postCheck()).toThrow(/Invalid managed Host release/);
   });
@@ -414,7 +452,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     }) as typeof fs.readFileSync;
 
     await expect(
-      verifyHostRelease(hookedIo, fixture.root, fixture.target, fixture.pin),
+      verifyWith(hookedIo, fixture.root, fixture.target, fixture.pin),
     ).rejects.toThrow(/Invalid managed Host release/);
   });
 
@@ -436,7 +474,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     process.on('unhandledRejection', onUnhandled);
     try {
       await expect(
-        verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+        verifyWith(fs, fixture.root, fixture.target, fixture.pin),
       ).rejects.toThrow(/Invalid managed Host release/);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unhandled).toEqual([]);
@@ -454,14 +492,14 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
         extraSmallFiles: 36,
         includeLargeFiles: true,
       });
-      const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin);
+      const check = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
       expect(() => check(), targetPlatform).not.toThrow();
 
       const filePath = path.join(fixture.root, 'node_modules', 'pkg-0', 'file-0.js');
       const original = fs.readFileSync(filePath);
       fs.writeFileSync(filePath, Buffer.concat([original, Buffer.from('x')]));
       await expect(
-        verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+        verifyWith(fs, fixture.root, fixture.target, fixture.pin),
         `${targetPlatform}-tamper`,
       ).rejects.toThrow(/Invalid managed Host release/);
       fs.writeFileSync(filePath, original);
@@ -471,7 +509,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
         fs.mkdirSync(path.dirname(linkPath), { recursive: true });
         fs.symlinkSync(filePath, linkPath);
         await expect(
-          verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin),
+          verifyWith(fs, fixture.root, fixture.target, fixture.pin),
           `${targetPlatform}-symlink`,
         ).rejects.toThrow(/Invalid managed Host release/);
         fs.unlinkSync(linkPath);
@@ -484,7 +522,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     const zeroPath = path.join(emptyTamperFixture.root, 'node_modules', 'empty', 'zero.txt');
     fs.writeFileSync(zeroPath, '1');
     await expect(
-      verifyHostRelease(fs, emptyTamperFixture.root, emptyTamperFixture.target, emptyTamperFixture.pin),
+      verifyWith(fs, emptyTamperFixture.root, emptyTamperFixture.target, emptyTamperFixture.pin),
     ).rejects.toThrow(/Invalid managed Host release/);
 
     const badReleaseMeta = createReleaseFixture({
@@ -492,7 +530,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
       releaseOverrides: { environment: 'prod' },
     });
     await expect(
-      verifyHostRelease(fs, badReleaseMeta.root, badReleaseMeta.target, badReleaseMeta.pin),
+      verifyWith(fs, badReleaseMeta.root, badReleaseMeta.target, badReleaseMeta.pin),
     ).rejects.toThrow(/Invalid managed Host release/);
 
     if (process.platform !== 'win32') {
@@ -500,7 +538,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
         extraSmallFiles: 40,
         observerSize: 600 * 1024,
       });
-      const checkLargeObserver = await verifyHostRelease(
+      const checkLargeObserver = await verifyWith(
         fs,
         largeObserverFixture.root,
         largeObserverFixture.target,
@@ -511,12 +549,12 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
       const obsPath = path.join(largeObserverFixture.root, 'resources', 'native', 'cindy-tree-observer');
       fs.chmodSync(obsPath, 0o775);
       await expect(
-        verifyHostRelease(fs, largeObserverFixture.root, largeObserverFixture.target, largeObserverFixture.pin),
+        verifyWith(fs, largeObserverFixture.root, largeObserverFixture.target, largeObserverFixture.pin),
       ).rejects.toThrow(/Invalid managed Host release: tree observer/);
 
       fs.chmodSync(obsPath, 0o644);
       await expect(
-        verifyHostRelease(fs, largeObserverFixture.root, largeObserverFixture.target, largeObserverFixture.pin),
+        verifyWith(fs, largeObserverFixture.root, largeObserverFixture.target, largeObserverFixture.pin),
       ).rejects.toThrow(/Invalid managed Host release: tree observer/);
 
       fs.chmodSync(obsPath, 0o755);
@@ -529,7 +567,7 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
         return fs.accessSync(targetPath, mode);
       }) as typeof fs.accessSync;
       await expect(
-        verifyHostRelease(
+        verifyWith(
           blockedAccessIo,
           largeObserverFixture.root,
           largeObserverFixture.target,
@@ -545,12 +583,12 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
       const nodePath = path.join(largeObserverFixture.root, 'bin', 'node');
       fs.chmodSync(nodePath, 0o644);
       await expect(
-        verifyHostRelease(fs, largeObserverFixture.root, largeObserverFixture.target, largeObserverFixture.pin),
+        verifyWith(fs, largeObserverFixture.root, largeObserverFixture.target, largeObserverFixture.pin),
       ).rejects.toThrow(/Invalid managed Host release/);
     }
   });
 
-  it.skipIf(!hasElectronRuntime)('verifies release including physical .asar via Electron original-fs', () => {
+  it.skipIf(!hasElectronRuntime || threaded)('verifies release including physical .asar via Electron original-fs', () => {
     const fixture = createReleaseFixture({
       extraSmallFiles: 40,
       includeLargeFiles: true,
@@ -583,5 +621,138 @@ describe('verifyHostRelease full integrity protection on the single-thread path'
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe('ELECTRON_VERIFY_OK');
+  });
+});
+
+const FAKE_WORKERS: Record<string, string> = {
+  exitMidway: `
+    const { parentPort, workerData } = require('node:worker_threads');
+    parentPort.postMessage({ type: 'ready', fsKind: workerData.fsKind });
+    parentPort.on('message', () => process.exit(3));
+  `,
+  noResults: `
+    const { parentPort, workerData } = require('node:worker_threads');
+    parentPort.postMessage({ type: 'ready', fsKind: workerData.fsKind });
+    parentPort.on('message', (request) => parentPort.postMessage({ type: 'done', batch: request.batch, results: [] }));
+  `,
+  oneResultMissing: `
+    const { parentPort, workerData } = require('node:worker_threads');
+    parentPort.postMessage({ type: 'ready', fsKind: workerData.fsKind });
+    parentPort.on('message', (request) => parentPort.postMessage({
+      type: 'done',
+      batch: request.batch,
+      results: request.jobs.slice(1).map((job) => ({ index: job.index, id: 'x', header: null, size: 1n })),
+    }));
+  `,
+  wrongIndex: `
+    const { parentPort, workerData } = require('node:worker_threads');
+    parentPort.postMessage({ type: 'ready', fsKind: workerData.fsKind });
+    parentPort.on('message', (request) => parentPort.postMessage({
+      type: 'done',
+      batch: request.batch,
+      results: request.jobs.map((job) => ({ index: job.index + 1000, id: 'x', header: null, size: 1n })),
+    }));
+  `,
+  fsMismatch: `
+    const { parentPort, workerData } = require('node:worker_threads');
+    parentPort.postMessage({ type: 'ready', fsKind: workerData.fsKind === 'fs' ? 'original-fs' : 'fs' });
+  `,
+  throwsOnStart: `
+    throw new Error('worker failed to start');
+  `,
+  silent: `
+    const { parentPort, workerData } = require('node:worker_threads');
+    parentPort.postMessage({ type: 'ready', fsKind: workerData.fsKind });
+  `,
+};
+
+describe('multi-thread verification never turns a thread failure into a pass', () => {
+  const failureCases = Object.keys(FAKE_WORKERS);
+
+  function fakeWorkerFile(name: string): string {
+    const file = path.join(createTempRoot('cindy-fake-worker-'), `${name}.cjs`);
+    fs.writeFileSync(file, FAKE_WORKERS[name]!);
+    return file;
+  }
+
+  it('uses real worker threads for a valid release and reports threaded mode', async () => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 80, includeLargeFiles: true });
+    const modes: string[] = [];
+    const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, undefined, undefined,
+      threadsOption(workerFile, { onMode: mode => modes.push(mode) }));
+    expect(() => check()).not.toThrow();
+    expect(modes).toEqual(['threaded']);
+  });
+
+  it('stays single-thread below the minimum entry count', async () => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 20 });
+    const modes: string[] = [];
+    const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, undefined, undefined,
+      threadsOption(workerFile, { minEntries: 5000, onMode: mode => modes.push(mode) }));
+    expect(() => check()).not.toThrow();
+    expect(modes).toEqual(['single']);
+  });
+
+  it('keeps recheck on the caller thread and rejects a file replaced after threaded verification', async () => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 40 });
+    const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, undefined, undefined,
+      threadsOption(workerFile));
+    const victim = path.join(fixture.root, 'node_modules', 'pkg-1', 'file-1.js');
+    const original = fs.readFileSync(victim);
+    fs.writeFileSync(victim + '.staged', original);
+    fs.renameSync(victim + '.staged', victim);
+    expect(() => check()).toThrow(/Invalid managed Host release/);
+  });
+
+  it.each(failureCases)('redoes the whole verification single-threaded when the worker misbehaves: %s', async (name) => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 60 });
+    const modes: string[] = [];
+    const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, undefined, undefined,
+      threadsOption(fakeWorkerFile(name), { stallMs: 400, onMode: mode => modes.push(mode) }));
+    expect(() => check()).not.toThrow();
+    expect(modes).toEqual(['fallback']);
+  });
+
+  it.each(failureCases)('still rejects a tampered release when the worker misbehaves: %s', async (name) => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 60 });
+    fs.appendFileSync(path.join(fixture.root, 'node_modules', 'pkg-5', 'file-5.js'), 'x');
+    await expect(verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, undefined, undefined,
+      threadsOption(fakeWorkerFile(name), { stallMs: 400 }))).rejects.toThrow(/Invalid managed Host release/);
+  });
+
+  it('redoes single-threaded when the worker file does not exist', async () => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 30 });
+    const modes: string[] = [];
+    const check = await verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, undefined, undefined,
+      threadsOption(path.join(os.tmpdir(), 'cindy-missing-worker.mjs'), { onMode: mode => modes.push(mode) }));
+    expect(() => check()).not.toThrow();
+    expect(modes).toEqual(['fallback']);
+  });
+
+  it('rejects a tampered release found by the worker through the single-thread redo', async () => {
+    const fixture = createReleaseFixture({ extraSmallFiles: 60 });
+    const victim = path.join(fixture.root, 'node_modules', 'pkg-0', 'file-0.js');
+    const original = fs.readFileSync(victim);
+    const stat = fs.lstatSync(victim, { bigint: true });
+    const mutated = Buffer.from(original);
+    mutated[0] = mutated[0]! ^ 0xff;
+    fs.writeFileSync(victim, mutated);
+    fs.utimesSync(victim, Number(stat.atimeNs) / 1e9, Number(stat.mtimeNs) / 1e9);
+    const modes: string[] = [];
+    await expect(verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, undefined, undefined,
+      threadsOption(workerFile, { onMode: mode => modes.push(mode) }))).rejects.toThrow(/Invalid managed Host release/);
+    expect(modes).toEqual(['fallback']);
+  });
+
+  it('chooses thread counts by platform, leaves a core for the UI, and keeps Linux single-thread', () => {
+    expect(verifyThreadCount('darwin', 18)).toBe(6);
+    expect(verifyThreadCount('darwin', 8)).toBe(6);
+    expect(verifyThreadCount('darwin', 4)).toBe(3);
+    expect(verifyThreadCount('darwin', 3)).toBe(2);
+    expect(verifyThreadCount('darwin', 2)).toBe(0);
+    expect(verifyThreadCount('win32', 32)).toBe(8);
+    expect(verifyThreadCount('win32', 8)).toBe(7);
+    expect(verifyThreadCount('win32', 1)).toBe(0);
+    expect(verifyThreadCount('linux', 32)).toBe(0);
   });
 });

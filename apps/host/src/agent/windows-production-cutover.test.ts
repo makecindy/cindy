@@ -10,6 +10,7 @@ import {
   AdmissionError, enterLegacyWriter, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
 import { recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { readManagedReceipt } from '../../../desktop/src/main/profileHandoverLauncher.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { replacementStopPorts } from '../assembly/host-replacement-stop.js';
 import { captureCutoverStartup, startHostProfileCutover } from './production-cutover.js';
@@ -205,6 +206,7 @@ test('full reboot admits once, fences downgrades, supports clean restart and rev
     await first.finishCleanShutdown();
   } finally { await first.closeAfterShutdown(first.release); }
   assert.throws(() => enterLegacyWriter(f.profile), { code: 'HOST_PROFILE_ADOPTED' });
+  assert.equal(readManagedReceipt(f.file, true).cleanExit, true);
   const next = await f.launch();
   try {
     next.admission!.assertCurrent();
@@ -213,6 +215,7 @@ test('full reboot admits once, fences downgrades, supports clean restart and rev
     assert.throws(() => next.admission!.assertCurrent(), denied);
   } finally { await next.closeAfterShutdown(next.release); }
   await assert.rejects(f.launch(), reboot);
+  assert.equal(readManagedReceipt(f.file, true).cleanExit, false);
   if (process.env.CINDY_TEST_SLOW_FS === '1') {
     const slow = (globalThis as Record<symbol, { first: number[]; seed: number }>)[Symbol.for('cindy.testSlowFs')];
     assert.ok(slow.first.some(n => n > 0));

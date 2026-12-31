@@ -2261,6 +2261,31 @@ describe('Cindy Core media invocation state and security boundary', () => {
   });
 
   it.each([
+    ['明确未发出', { state: 'failed', reason: 'below-reserve', notSent: true },
+      { errorCode: 'SHARED_IMAGE_NOT_SENT', message: '提供账号的电脑已达到最低保留额度，本次生成未发出', outcomeKnown: true }, 'failed'],
+    ['未发出但原因是新版本才有的代码', { state: 'failed', reason: 'future-reason', notSent: true },
+      { errorCode: 'SHARED_IMAGE_NOT_SENT', message: '提供账号的电脑没有给出具体原因，本次生成未发出', outcomeKnown: true }, 'failed'],
+    ['有原因但不确定是否发出', { state: 'failed', reason: 'timeout' },
+      { errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '第三方媒体请求未能确认结果：提供账号的电脑等待生图结果超时；不要自动重提', outcomeKnown: false }, 'unknown'],
+    ['旧版提供方没有原因', { state: 'failed' },
+      { errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '第三方媒体请求未能确认结果：SHARED_IMAGE_UNAVAILABLE', outcomeKnown: false }, 'unknown'],
+  ])('共享生图失败时只在提供方确认未发出后显示明确失败：%s', async (_name, reply, expected, state) => {
+    const providerId = 'share:image-account';
+    const modelId = 'openai/gpt-image-2';
+    mocks.models.mockResolvedValue([{ id: modelId, providerId, name: 'GPT Image 2', mode: 'image_generation' }]);
+    mocks.sharedImageSource.mockReturnValue({ memberId: 'member', providerId: 'openai', hostDeviceId: 'host' });
+    mocks.remoteInvoke.mockImplementation(async (_providerId, command) => command.action === 'start' ? { accepted: true } : reply);
+    const prepared = await callCindyMedia({ action: 'prepare', providerId, modelId, capability: 'image.generate' });
+    const invocationId = prepared.invocation_id as string;
+    const request = { action: 'request' as const, invocationId, body: { prompt: 'a cat' } };
+
+    await expect(callCindyMedia(request)).resolves.toMatchObject({ ok: false, retryable: false, ...expected });
+    expect(mocks.rows.get(invocationId)?.state).toBe(state);
+    await expect(callCindyMedia(request)).resolves.toMatchObject({ ok: false });
+    expect(mocks.remoteInvoke.mock.calls.filter(([, command]) => command.action === 'start')).toHaveLength(1);
+  });
+
+  it.each([
     [false, 'openai'], [true, 'openai'], [true, 'openai-independent'],
   ] as const)('同名媒体模型按 providerId 精确准备并调用第三方来源 (local=%s, provider=%s)', async (localMode, providerId) => {
     mocks.localMode = localMode;

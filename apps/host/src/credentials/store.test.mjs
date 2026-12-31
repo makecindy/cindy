@@ -449,3 +449,53 @@ test('write preserves sole .enc.bak on EPERM, rechecks assertCommit on rename re
   assert.deepEqual(fs.readdirSync(storageDir).filter((name) => name.includes('.tmp-')), []);
   assert.equal(store.read('cindy_auth_session_v1'), 'before-retry-hold');
 });
+
+test('readDetailed reads .enc.bak when primary is absent and restoreRawCiphertext uses EPERM swap recovery', async (t) => {
+  const userDataDir = tempProfile(t);
+  const store = await createPreparedLinuxCredentialStore({ userDataDir, keyPromise: Promise.resolve(testKey()) });
+  const storageDir = path.join(userDataDir, 'safe-storage');
+  const primaryFile = path.join(storageDir, 'cindy_auth_session_v1.enc');
+  const backupFile = `${primaryFile}.bak`;
+
+  assert.deepEqual(store.readDetailed('cindy_auth_session_v1'), { status: 'absent' });
+
+  store.write('cindy_auth_session_v1', 'from-backup-detailed');
+  const bakCiphertext = fs.readFileSync(primaryFile, 'utf8');
+  fs.renameSync(primaryFile, backupFile);
+
+  const okRead = store.readDetailed('cindy_auth_session_v1');
+  assert.equal(okRead.status, 'ok');
+  assert.equal(okRead.value, 'from-backup-detailed');
+  assert.equal(okRead.rawCiphertext, bakCiphertext);
+  assert.equal(store.revision('cindy_auth_session_v1')?.startsWith('bak:'), true);
+
+  fs.writeFileSync(backupFile, 'corrupt-bak-ciphertext', { mode: 0o600 });
+  const corruptRead = store.readDetailed('cindy_auth_session_v1');
+  assert.equal(corruptRead.status, 'decrypt-failed');
+  assert.equal(corruptRead.ciphertext, 'corrupt-bak-ciphertext');
+
+  store.remove('cindy_auth_session_v1');
+  assert.equal(fs.existsSync(primaryFile), false);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.deepEqual(store.readDetailed('cindy_auth_session_v1'), { status: 'absent' });
+
+  store.write('cindy_auth_session_v1', 'current-value');
+  const realRenameSync = fs.renameSync;
+  let injectedEperm = false;
+  let sawBackupSwap = false;
+  const swapMock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!injectedEperm && String(from).includes('.tmp-') && String(to) === primaryFile) {
+      injectedEperm = true;
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    }
+    if (String(from) === primaryFile && String(to) === backupFile) {
+      sawBackupSwap = true;
+    }
+    return realRenameSync(from, to);
+  });
+  store.restoreRawCiphertext('cindy_auth_session_v1', bakCiphertext);
+  swapMock.mock.restore();
+  assert.equal(sawBackupSwap, true);
+  assert.equal(fs.existsSync(backupFile), false);
+  assert.equal(store.read('cindy_auth_session_v1'), 'from-backup-detailed');
+});

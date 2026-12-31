@@ -3,17 +3,20 @@ on:
   pull_request:
     paths: &inputs
       - 'apps/desktop/forge-managed-host.ts'
+      - 'apps/desktop/package.json'
       - 'apps/desktop/scripts/ci/**'
       - 'apps/desktop/scripts/startup-packaged.mts'
       - 'apps/desktop/scripts/verify-startup.mts'
       - 'apps/desktop/src/main/attachedClientDataCore.ts'
       - 'apps/desktop/src/main/attachedWindowDataCopyCore.ts'
+      - 'apps/desktop/src/main/desktopCredentialKey.ts'
       - 'apps/desktop/src/main/gpuRenderingPolicy.ts'
       - 'apps/desktop/src/main/index.ts'
       - 'apps/desktop/src/main/releaseHandoverCore.ts'
       - 'apps/desktop/src/main/windowsPhysicalPathCore.ts'
       - 'apps/host/scripts/host-package-release.ts'
       - 'apps/remote-daemon/scripts/release-digest.mjs'
+      - 'scripts/__tests__/desktop-credential-key-electron.test.mts'
       - 'scripts/__tests__/managed-host-pre-ready-gpu.test.mts'
       - 'scripts/__tests__/managed-host-startup.test.mts'
       - 'scripts/shared/oss.mjs'
@@ -49,6 +52,10 @@ jobs:
           CINDY_REQUIRE_REAL_ELECTRON: '1'
           CINDY_ELECTRON_TEST_WINDOW: '1'
         run: node --import tsx --test scripts/__tests__/managed-host-pre-ready-gpu.test.mts
+      - name: Sign-in key check (macOS real Electron and keychain)
+        env:
+          CINDY_REAL_KEYCHAIN_CHECK: '1'
+        run: node --import tsx --test scripts/__tests__/desktop-credential-key-electron.test.mts
 
   pre-ready-electron-windows:
     name: Pre-ready GPU & profile isolation check (Windows)

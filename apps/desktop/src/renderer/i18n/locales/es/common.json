@@ -70,7 +70,7 @@
     "SERVICE_CONNECTED": "Conexión establecida con el servicio local de Cindy",
     "SERVICE_HISTORY": "La aplicación de escritorio y los dispositivos remotos comparten las tareas. Las tareas en segundo plano continúan al cerrar la aplicación. Tu historial anterior se guarda por separado. Para verlo, desactiva el servicio de arranque y vuelve a abrir Cindy.",
     "SERVICE_UPDATE": "El escritorio y el servicio en segundo plano usan compilaciones distintas. Instala la misma compilación para la misma región y vuelve a abrir Cindy.",
-    "WRITER_RESTART_REQUIRED": "El cambio ya empezó. Reinicia este equipo una vez y, después, abre primero Cindy. La primera vez puede tardar uno o dos minutos sin mostrar ninguna ventana; no vuelvas a abrirlo mientras tanto. Si ya lo reiniciaste, envía el código de abajo a soporte en lugar de reiniciarlo otra vez.",
+    "WRITER_RESTART_REQUIRED": "El cambio ya empezó. Reinicia este equipo una vez y, después, abre Cindy antes de cambiar archivos dentro de Cindy. La primera vez puede tardar uno o dos minutos sin mostrar ninguna ventana; no vuelvas a abrirlo mientras tanto. Si vuelves a ver este mensaje tras reiniciar, reinicia una vez más. Si sigue apareciendo, envía el código de abajo a soporte.",
     "HOST_RESTART_REQUIRED": "El servicio en segundo plano de Cindy no pudo iniciarse y hay que reiniciar el equipo una vez. Después, vuelve a abrir Cindy. Si ya lo reiniciaste, envía el código de abajo a soporte en lugar de reiniciarlo otra vez.",
     "WRITER_UPGRADE_REQUIRED": "Actualiza Cindy y ábrelo de nuevo para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil ahora usa el servicio en segundo plano de Cindy. Cierra la aplicación anterior y abre el cliente actualizado de Cindy.",
@@ -81,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy no pudo leer tu inicio de sesión en este Mac, por lo que no se abrió. Tu sesión y tus datos siguen intactos. Desbloquea el Mac y vuelve a abrir Cindy. Si macOS pregunta si Cindy puede usar el llavero, elige Permitir. Si el mensaje reaparece, envía el código de abajo a soporte.",
     "HANDOVER_PENDING": "La transferencia del perfil está pendiente. Inicia la misma versión del servicio en segundo plano de Cindy o una posterior para continuar. No vuelvas a una versión anterior ni borres archivos manualmente.",
     "ROUTINES_WAITING": "Algunos Amigos aún tienen rutinas antiguas sin convertir en automatizaciones, así que Cindy no ha cambiado a su servicio en segundo plano. Tus rutinas y datos siguen intactos. Abre Cindy de nuevo para volver a intentarlo. Si el mensaje reaparece, envía a soporte los nombres de los Amigos que aparecen abajo.",
+    "SWITCH_POSTPONED": "Esta vez no se pudo cambiar al servicio en segundo plano. Puedes seguir usando Cindy con normalidad. Se volverá a intentar la próxima vez que lo abras.",
+    "ENTRY_REFUSED": "Cindy no reconoce este archivo de su carpeta de datos. Para proteger tus datos, esta vez no se ha abierto:",
+    "ENTRY_REFUSED_HELP": "Cierra los programas que puedan estar usándolo, mueve el archivo a otro lugar sin eliminarlo y vuelve a abrir Cindy. Si sigue sin abrirse, reinicia el ordenador e inténtalo de nuevo.",
+    "ENTRY_LINKED": "Este archivo de la carpeta de datos de Cindy está enlazado con un archivo de otro lugar. Para proteger tus datos, esta vez no se ha abierto:",
+    "ENTRY_LINKED_HELP": "Cierra los programas que puedan estar usándolo, haz una copia del archivo, sustituye el original por la copia con el mismo nombre y vuelve a abrir Cindy. Si sigue sin abrirse, reinicia el ordenador e inténtalo de nuevo.",
     "WINDOW_DATA_COPY_FAILED": "No se pudieron copiar los datos anteriores de la ventana (inicios de sesión del navegador integrado, ajustes de interfaz, borradores y posiciones de ventana). Los archivos originales siguen intactos. Puedes reintentar o abrir Cindy sin copiarlos.",
     "WINDOW_DATA_COPY_RETRY": "Reintentar",
     "WINDOW_DATA_COPY_SKIP": "Continuar sin copiar",
@@ -13898,6 +13903,11 @@
         "HOST_START_FAILED": {
           "body": "El servicio en segundo plano de Cindy encontró un error al iniciarse.",
           "action": "Reinicia el servicio en segundo plano de Cindy y vuelve a abrir Cindy. Si vuelve a ocurrir, ejecuta cindy-host status para ver el motivo."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Vuelve a iniciar sesión",
+          "body": "No se pudo leer el inicio de sesión guardado en este equipo. Tus datos locales y conversaciones siguen aquí y podrás continuar después de volver a iniciar sesión.",
+          "multipleAccounts": "Las demás cuentas también tendrán que volver a iniciar sesión por separado."
         }
       }
     },
