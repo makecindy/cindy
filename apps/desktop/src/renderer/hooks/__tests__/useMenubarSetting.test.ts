@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
 import { useMenubarSetting } from '../useMenubarSetting';
 
-vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
+vi.mock('i18next', () => ({ default: { t: (key: string) => key } }));
 
 afterEach(() => {
   vi.restoreAllMocks();

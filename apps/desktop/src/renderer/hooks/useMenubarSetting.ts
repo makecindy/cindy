@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { i18n } from '@/i18n';
+import i18n from 'i18next';
 import { toast } from '@/lib/toast';
 import type { MenubarState } from '../../shared/menubarQuota';
 

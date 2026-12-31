@@ -18,7 +18,7 @@ import {
   type SyncedProjectOrderMode,
   type SyncedProjectOrderSnapshot,
 } from '@cindy/maker-shared/project-order-sync';
-import { i18n } from '@/i18n';
+import i18n from 'i18next';
 import { toast } from '@/lib/toast';
 import {
   MACHINE_ALL,

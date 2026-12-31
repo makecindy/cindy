@@ -5,7 +5,7 @@ import type { SyncedProjectOrderSnapshot } from '@cindy/maker-shared/project-ord
 import { toast } from '@/lib/toast';
 import { useLocalHostProjectOrder } from '../useRemoteHostProjectOrders';
 
-vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
+vi.mock('i18next', () => ({ default: { t: (key: string) => key } }));
 
 const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 1 };
 const unread: SyncedProjectOrderSnapshot = { available: true, authoritative: false, manualProjectOrder: [], ownerStamp, projectOrder: 'activity' };
