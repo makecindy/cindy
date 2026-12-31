@@ -45,6 +45,8 @@ If the desktop app cannot confirm smart routing, open the session and check the 
 
 If a pending model switch is blocked because Cindy cannot verify context usage, select **Keep current model** below the message queue. Your queued messages and draft stay in place. Select **Retry** when you want to send the queued message.
 
+If the desktop app restarts with a paused queue and a pending engine switch for a local task, select **Keep current model** below the queue to cancel the switch. The queue stays paused. Select **Continue sending** when you’re ready.
+
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
 
 ## Choose a model by time of day
@@ -70,6 +72,8 @@ To use a subscription before a metered connection, set the subscription to **Pri
 When a plugin model runs out of quota during a turn, other models on the same connection can still take over. If the connection itself is unavailable, automatic switching skips its models.
 
 On desktop, if no model can take over, the error banner and the error in chat history list the models in group order and explain why each failed or was skipped. If automatic recovery reached its retry limit, the error says so. Check the connection and quota, then retry manually or choose another model.
+
+If a source has just one subscription account on the task computer and its quota runs out, new tasks from your phone won’t fall back to that account to use remaining credits without your approval. Choose another available source or retry when the quota resets.
 
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 

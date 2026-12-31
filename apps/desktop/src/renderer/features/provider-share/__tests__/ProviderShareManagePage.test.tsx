@@ -547,12 +547,17 @@ describe('ProviderShareManagePage', () => {
     expect(getProviderSharePendingRequests().map((item) => [item.request.requestId, item.hostDeviceId])).toEqual([['req-1', 'studio']]);
   });
 
-  it('puts link creation in the title row and pending requests above the usage list', async () => {
+  it('keeps back, title and link creation outside the scroll area, with pending requests above the usage list', async () => {
     renderPage();
     const usageRow = (await screen.findAllByTestId('provider-usage-row'))[0]!;
-    const heading = screen.getByRole('heading', { name: 'providerGroup.page.title:{"provider":"Cindy AI"}' });
-    const create = screen.getByRole('button', { name: 'providerShare.manage.createLink' });
-    expect(create.parentElement).toBe(heading.parentElement);
+    const page = screen.getByRole('region', { name: 'providerGroup.page.title:{"provider":"Cindy AI"}' });
+    const scroll = within(page).getByTestId('provider-share-scroll');
+    for (const fixed of [
+      within(page).getByRole('heading', { level: 2, name: 'Cindy AI' }),
+      within(page).getByRole('button', { name: 'settings.imBot.nav.backTo:{"page":"Cindy AI"}' }),
+      within(page).getByRole('button', { name: 'providerShare.manage.createLink' }),
+    ]) expect(scroll.contains(fixed)).toBe(false);
+    expect(scroll.contains(usageRow)).toBe(true);
     const pending = screen.getAllByTestId('provider-share-pending-row')[0]!;
     expect(pending.compareDocumentPosition(usageRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText(/providerShare\.manage\.description/)).toBeNull();
@@ -976,7 +981,7 @@ describe('ProviderShareManagePage', () => {
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-1', status: 'remove' }),
     );
-    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }), expect.any(AbortSignal));
   });
 
   it.each([
@@ -1207,6 +1212,58 @@ describe('ProviderShareManagePage', () => {
     await findMemberRow();
     expect(screen.queryByTestId('provider-share-unused-link-row')).toBeNull();
     expect(screen.queryByText('providerShare.manage.unusedLinks.title')).toBeNull();
+  });
+
+  it('shows pending badge and toggles pause or resume by ownerPaused for pendingAcceptance members', async () => {
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const snapshot = owned();
+        snapshot.shares[0]!.members = [
+          {
+            ...snapshot.shares[0]!.members[0]!,
+            memberId: 'mem-pending',
+            displayName: 'PendingColleague',
+            status: 'paused',
+            pendingAcceptance: true,
+            ownerPaused: false,
+          },
+          {
+            ...snapshot.shares[0]!.members[0]!,
+            memberId: 'mem-pending-paused',
+            displayName: 'PausedPending',
+            status: 'paused',
+            pendingAcceptance: true,
+            ownerPaused: true,
+          },
+        ];
+        return snapshot;
+      }
+      if (cmd.action === 'set-member') return { ok: true };
+      return defaultCommand(cmd);
+    });
+
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId('provider-share-member-pending')).toHaveLength(2));
+    const rows = screen.getAllByTestId('provider-usage-row');
+    const pendingRow = rows.find((row) => row.textContent?.includes('PendingColleague'))!;
+    const pausedPendingRow = rows.find((row) => row.textContent?.includes('PausedPending'))!;
+
+    expect(within(pendingRow).queryByRole('button', { name: 'providerShare.manage.members.resume' })).toBeNull();
+    expect(within(pendingRow).getByRole('button', { name: 'providerShare.manage.members.pause' })).toBeTruthy();
+    expect(within(pendingRow).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
+    fireEvent.click(within(pendingRow).getByRole('button', { name: 'providerShare.manage.members.pause' }));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-pending', status: 'pause' }),
+    );
+
+    expect(within(pausedPendingRow).queryByRole('button', { name: 'providerShare.manage.members.pause' })).toBeNull();
+    expect(within(pausedPendingRow).getByRole('button', { name: 'providerShare.manage.members.resume' })).toBeTruthy();
+    expect(within(pausedPendingRow).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
+    fireEvent.click(within(pausedPendingRow).getByRole('button', { name: 'providerShare.manage.members.resume' }));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-pending-paused', status: 'resume' }),
+    );
   });
 });
 

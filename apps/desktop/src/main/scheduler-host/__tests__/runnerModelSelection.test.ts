@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   createMessage: vi.fn(),
   rewindPersistedUserMessageAfterClear: vi.fn(),
   getSessionRowSnapshot: vi.fn(),
+  restoreArchivedSessionForSend: vi.fn(),
   getSessionFsSnapshot: vi.fn(),
   ensureDialogueWorkspaceDir: vi.fn(),
   wireSessionToIpc: vi.fn(),
@@ -61,6 +62,8 @@ vi.mock('../../localDb/ipc/messages.js', () => ({
 
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: mocks.getSessionRowSnapshot,
+  getSessionRowSnapshotStrict: mocks.getSessionRowSnapshot,
+  restoreArchivedSessionForSend: mocks.restoreArchivedSessionForSend,
   getSessionFsSnapshot: mocks.getSessionFsSnapshot,
   touchUserSendInDb: vi.fn().mockResolvedValue(undefined),
 }));
@@ -1453,7 +1456,15 @@ describe('MakerScheduleRunner model selection', () => {
       expect(message).toMatchObject({ content: expect.not.stringContaining('CINDY_RECHECK_PENDING') });
     });
 
-    it('recovers a bound offline ACP task via schedule.modelGroup onto a built-in engine, and fails closed when recovery declines', async () => {
+    it.each([
+      ['none', 'success'],
+      ['after recovery', 'success'],
+      ['while reacquiring the lock', 'success'],
+      ['after recovery', 'restore failed'],
+      ['while reacquiring the lock', 'restore failed'],
+      ['after recovery', 'deleted'],
+      ['while reacquiring the lock', 'deleted'],
+    ])('handles offline bound ACP recovery via schedule.modelGroup (archive: %s, restore: %s)', async (archive, outcome) => {
       const h = createSessionHarness();
       const meta: { agentKind: 'acp' | 'claude-code'; model: string; effort?: string; workDir: string } = {
         agentKind: 'acp',
@@ -1462,7 +1473,8 @@ describe('MakerScheduleRunner model selection', () => {
         workDir: '/work',
       };
       let currentRow = {
-        status: 'active' as const,
+        status: 'active' as 'active' | 'archived' | 'deleted',
+        archivedAt: null as number | null,
         source: 'desktop' as const,
         agentKind: 'acp' as const,
         providerId: ENGINE,
@@ -1512,6 +1524,13 @@ describe('MakerScheduleRunner model selection', () => {
       await expect(failHarness.runner.fire(boundSchedule, createFireContext())).rejects.toThrow('schedule route unavailable: target device offline');
       expect(schedulerQueue.enqueuePrompt).not.toHaveBeenCalled();
 
+      const archiveTarget = () => {
+        currentRow = { ...currentRow, status: 'archived', archivedAt: 500 };
+      };
+      mocks.restoreArchivedSessionForSend.mockReset().mockImplementationOnce(async () => {
+        if (outcome === 'restore failed') throw new Error('restore failed');
+        currentRow = { ...currentRow, status: outcome === 'deleted' ? 'deleted' : 'active', archivedAt: null };
+      });
       const recoverBoundModelGroup = vi.fn(async () => {
         meta.agentKind = 'claude-code';
         meta.model = 'claude-opus-5-5';
@@ -1522,6 +1541,7 @@ describe('MakerScheduleRunner model selection', () => {
           providerId: 'anthropic',
           agentDeviceId: null,
         };
+        if (archive === 'after recovery') archiveTarget();
         Object.assign(h.session, { agentKind: 'claude-code', model: 'claude-opus-5-5' });
         return true;
       });
@@ -1534,8 +1554,26 @@ describe('MakerScheduleRunner model selection', () => {
           prepare: vi.fn(async () => null),
         },
         recoverBoundModelGroup,
+        acquirePendingAgentSwitch: async () => {
+          if (archive === 'while reacquiring the lock' && meta.agentKind === 'claude-code') archiveTarget();
+          return vi.fn();
+        },
       });
-      const okResult = await okHarness.runner.fire(boundSchedule, createFireContext());
+      const onTargetRestoredFromArchive = vi.fn();
+      const fire = okHarness.runner.fire(boundSchedule, { ...createFireContext(), onTargetRestoredFromArchive });
+      if (outcome !== 'success') {
+        await expect(fire).rejects.toThrow(outcome === 'deleted'
+          ? 'Scheduled target became unavailable during preparation'
+          : 'restore failed');
+        expect(okHarness.notifier.notify).toHaveBeenCalledTimes(1);
+        expect(onTargetRestoredFromArchive).not.toHaveBeenCalled();
+        expect(okHarness.createSession).not.toHaveBeenCalled();
+        expect(schedulerQueue.enqueuePrompt).not.toHaveBeenCalled();
+        return;
+      }
+      const okResult = await fire;
+      if (archive === 'none') expect(onTargetRestoredFromArchive).not.toHaveBeenCalled();
+      else expect(onTargetRestoredFromArchive).toHaveBeenCalledExactlyOnceWith(h.session.id, 500);
       expect(recoverBoundModelGroup).toHaveBeenCalledWith(h.session.id, 'route-expert', expect.any(AbortSignal));
       expect(okResult).toMatchObject({ sessionId: h.session.id });
       expect(okResult.skipped).toBeFalsy();
@@ -1896,6 +1934,26 @@ describe('MakerScheduleRunner model selection', () => {
       { result: { superseded: true }, route: visibleRoute, labels: visibleRoute, reason: 'the selection was superseded' },
       { result: { contextWindowConfirmationRequired: 16_000 }, route: redactedRoute, reason: contextWindowReason },
       { result: { contextTokensForConfirmation: 12_000 }, route: redactedRoute, reason: contextWindowReason },
+      {
+        result: {
+          contextWindowConfirmationRequired: 16_000,
+          currentContextWindowForConfirmation: 16_000,
+          contextTokensForConfirmation: 14_400,
+        },
+        route: visibleRoute,
+        labels: visibleRoute,
+        reason: 'this session is already using most of its context window; compact the session, then retry',
+      },
+      {
+        result: {
+          contextWindowConfirmationRequired: 8_000,
+          currentContextWindowForConfirmation: 16_000,
+          contextTokensForConfirmation: 14_400,
+        },
+        route: visibleRoute,
+        labels: visibleRoute,
+        reason: contextWindowReason,
+      },
     ])('persists a timed runtime selection failure when $reason', async ({ result, route, labels, reason }) => {
       const h = createSessionHarness();
       const rawCause = new Error('synthetic adapter abort with private provider diagnostics');
@@ -3562,6 +3620,7 @@ describe('MakerScheduleRunner model selection', () => {
         { sessionAlive: true },
       );
 
+      const onRunnerNotified = vi.fn();
       await expect(
         harness.runner.fire(
           baseSchedule({
@@ -3570,11 +3629,98 @@ describe('MakerScheduleRunner model selection', () => {
             providerId: 'byom-a',
             targetSessionId: 'scheduler-session',
           }),
-          createFireContext(),
+          { ...createFireContext(), onRunnerNotified },
         ),
       ).rejects.toThrow('schedule Pi route sync failed before dispatch');
       expect(h.send).not.toHaveBeenCalled();
       expect(mocks.setSessionProvider).not.toHaveBeenCalled();
+      expect(onRunnerNotified).toHaveBeenCalledWith('failure');
+      expect(harness.notifier.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'schedule-1' }),
+        expect.objectContaining({
+          status: 'failed',
+          sessionId: 'scheduler-session',
+          errorMsg: expect.stringContaining('schedule Pi route sync failed before dispatch'),
+        }),
+      );
+    });
+
+    it('cold Pi heartbeat route sync failure notifies before rejecting dispatch', async () => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'xd' });
+      mocks.getSessionProvider.mockReturnValue('xd');
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentKind: 'pi', model: 'deepseek/deepseek-flash' });
+      const applyPiModelSelectionUnderLock = vi.fn().mockRejectedValue(
+        new Error('Pi model selection needs confirmation for its smaller context window'),
+      );
+      const harness = createRunnerHarness(
+        h,
+        {
+          agentKind: 'pi',
+          model: 'deepseek/deepseek-flash',
+          workDir: '/work',
+          sdkSessionId: 'sdk-pi-cold',
+        },
+        { sessionAlive: false, applyPiModelSelectionUnderLock },
+      );
+      const onRunnerNotified = vi.fn();
+
+      await expect(
+        harness.runner.fire(
+          baseSchedule({
+            agentKind: 'pi',
+            targetSessionId: 'scheduler-session',
+          }),
+          { ...createFireContext(), onRunnerNotified },
+        ),
+      ).rejects.toThrow('Pi model selection needs confirmation for its smaller context window');
+      expect(harness.createSession).not.toHaveBeenCalled();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(onRunnerNotified).toHaveBeenCalledWith('failure');
+      expect(harness.notifier.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'schedule-1' }),
+        expect.objectContaining({
+          status: 'failed',
+          sessionId: 'scheduler-session',
+          errorMsg: 'Pi model selection needs confirmation for its smaller context window',
+        }),
+      );
+    });
+
+    it('post-create Pi live route rejection notifies before rejecting dispatch', async () => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'xd' });
+      mocks.getSessionProvider.mockReturnValue('xd');
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentKind: 'pi', model: 'deepseek/deepseek-flash' });
+      const checkModelRoute = vi.fn()
+        .mockResolvedValueOnce({ kind: 'pass' as const })
+        .mockResolvedValueOnce({ kind: 'reject' as const, reason: 'model-unavailable' });
+      const harness = createRunnerHarness(
+        h,
+        null,
+        { checkModelRoute },
+      );
+      const onRunnerNotified = vi.fn();
+
+      await expect(
+        harness.runner.fire(
+          baseSchedule({
+            agentKind: 'pi',
+            model: 'deepseek/deepseek-flash',
+          }),
+          { ...createFireContext(), onRunnerNotified },
+        ),
+      ).rejects.toThrow('schedule route unavailable:');
+      expect(h.send).not.toHaveBeenCalled();
+      expect(onRunnerNotified).toHaveBeenCalledWith('failure');
+      expect(harness.notifier.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'schedule-1' }),
+        expect.objectContaining({
+          status: 'failed',
+          sessionId: 'scheduler-session',
+          errorMsg: expect.stringContaining('schedule route unavailable:'),
+        }),
+      );
     });
 
     it('heartbeat 复用本地 Codex 且跨 credential family → 先关闭再按新来源重建', async () => {

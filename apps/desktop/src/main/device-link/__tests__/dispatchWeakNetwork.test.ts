@@ -22,10 +22,13 @@ import {
   SHARED_TASK_CAPABILITY,
   DeviceLinkError,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PREVIEW_OPEN_CAPABILITY,
+  PLUGIN_PREVIEW_OPEN_CHANNEL,
   PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
@@ -1599,6 +1602,29 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     }
   });
 
+  it('opens a plugin preview only on the capable live computer and reports whether it was sent', () => {
+    const status = vi.fn(() => 'online');
+    const client = mkClient({ getStatus: status });
+    __testing.setActiveClient(client as never);
+    for (const peer of ['laptop', 'other', 'legacy']) {
+      const capabilities = peer === 'legacy' ? [] : [PLUGIN_PREVIEW_OPEN_CAPABILITY];
+      __testing.handleLinkOpen(client as never, peer, 'open-' + peer, {
+        controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0', capabilities,
+      });
+      subscriptions.subscribe(peer, ['sessions'], peer, capabilities);
+    }
+    const event = { sessionId: 's1', pluginId: 'p', name: 'P', preview: { url: 'http://localhost:8792/' } };
+    const send = (target: unknown) => tapWindowBroadcast(PLUGIN_PREVIEW_OPEN_CHANNEL, { target, ...event });
+    expect(send('laptop')).toBe(true);
+    expect(client.sendPush.mock.calls).toEqual([['laptop', PLUGIN_PREVIEW_OPEN_CHANNEL, event, undefined]]);
+    client.sendPush.mockClear();
+    for (const target of ['legacy', 'unknown', undefined]) expect(send(target)).toBe(false);
+    status.mockReturnValue('offline');
+    expect(send('laptop')).toBe(false);
+    expect(client.sendPush).not.toHaveBeenCalled();
+    expect(__testing.queuedPushesFor('laptop')).toEqual([]);
+  });
+
   it('sends diagnostic cards only to the capable live target without offline replay', () => {
     const status = vi.fn(() => 'online');
     const client = mkClient({ getStatus: status });
@@ -1873,7 +1899,13 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     expect(client.sendLinkAccept).not.toHaveBeenCalled();
     __testing.handleLinkOpen(client as never, peer, 'new', payload);
     await Promise.resolve();
-    expect(client.sendLinkAccept).toHaveBeenCalledWith(peer, 'new', expect.anything());
+    expect(client.sendLinkAccept).toHaveBeenCalledWith(peer, 'new', expect.objectContaining({
+      capabilities: expect.arrayContaining([
+        DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+        SHARED_TASK_CAPABILITY,
+        DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
+      ]),
+    }));
     rejectOld(new Error('old network failure'));
     await Promise.resolve(); await Promise.resolve();
     expect(client.closeLink).not.toHaveBeenCalled();
@@ -1885,7 +1917,11 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     __testing.setActiveClient(client as never);
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-1', undefined);
     expect(client.sendLinkAccept).toHaveBeenCalledWith('ctrl-a', 'open-1', expect.objectContaining({
-      capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
+      capabilities: expect.arrayContaining([
+        DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+        DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
+        CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
+      ]),
     }));
   });
 
@@ -4254,4 +4290,110 @@ it('negotiates installed enterprise plugin models only with a current same-accou
   } finally {
     invokeRegistry.reset();
   }
+});
+
+it('strips browserComments when forwarding maker:composer-draft:changed pushes from broadcast tap to remote controllers', () => {
+  const client = mkClient();
+  __testing.setActiveClient(client as never);
+  __testing.handleLinkOpen(client as never, 'ctrl-draft', 'open-draft', undefined);
+  subscriptions.subscribe('ctrl-draft', ['sessions'], 'Phone', []);
+  setBroadcastTapListener(__testing.forwardPush);
+  const comment = {
+    id: 'bc-push-1',
+    markerNumber: 1,
+    pageUrl: 'https://private.example/secret',
+    target: {
+      kind: 'element',
+      point: { x: 1, y: 2 },
+      viewport: { width: 1280, height: 720 },
+      region: null,
+      selectedText: 'secret text',
+      immediate: false,
+      targetTag: 'p',
+      targetLabel: 'Paragraph',
+      targetRole: null,
+      targetSelector: '#p',
+      targetPath: 'html > body > p',
+      nearbyText: null,
+      themeVariant: 'light',
+      designBaseline: null,
+      markerNumber: 1,
+    },
+    comment: 'do not leak this comment',
+    screenshot: {
+      id: 'shot-1',
+      name: 'shot.png',
+      mimeType: 'image/png',
+      size: 128,
+      ext: '.png',
+      category: 'image',
+      addedAt: 1000,
+    },
+  };
+  try {
+    tapWindowBroadcast('maker:composer-draft:changed', {
+      sessionKey: 'sess-shared',
+      op: 'setText',
+      revision: 1,
+      updatedAt: 1000,
+      draft: {
+        sessionKey: 'sess-shared',
+        text: 'hello remote',
+        attachments: [],
+        browserComments: [comment],
+        revision: 1,
+        updatedAt: 1000,
+      },
+    });
+    tapWindowBroadcast('maker:composer-draft:changed', {
+      sessionKey: 'sess-only-bc',
+      op: 'addAttachment',
+      revision: 2,
+      updatedAt: 2000,
+      draft: {
+        sessionKey: 'sess-only-bc',
+        text: '',
+        attachments: [],
+        browserComments: [comment],
+        revision: 2,
+        updatedAt: 2000,
+      },
+    });
+    tapWindowBroadcast('maker:composer-draft:changed', {
+      sessionKey: 'sess-shared',
+      op: 'clear',
+      revision: 3,
+      updatedAt: 3000,
+      clearedAt: 3000,
+      draft: {
+        sessionKey: 'sess-shared',
+        text: '',
+        attachments: [],
+        browserComments: [comment],
+        revision: 3,
+        updatedAt: 3000,
+      },
+    });
+  } finally {
+    setBroadcastTapListener(null);
+  }
+
+  const draftPushes = client.sendPush.mock.calls.filter(([, ch]) => ch === 'maker:composer-draft:changed');
+  expect(draftPushes).toHaveLength(3);
+  expect(draftPushes[0]?.[2]).toMatchObject({
+    sessionKey: 'sess-shared',
+    draft: { sessionKey: 'sess-shared', text: 'hello remote' },
+  });
+  expect(draftPushes[1]?.[2]).toMatchObject({
+    sessionKey: 'sess-only-bc',
+    draft: null,
+  });
+  expect(draftPushes[2]?.[2]).toMatchObject({
+    sessionKey: 'sess-shared',
+    op: 'clear',
+    draft: null,
+    clearedAt: 3000,
+  });
+  expect(JSON.stringify(draftPushes)).not.toContain('browserComments');
+  expect(JSON.stringify(draftPushes)).not.toContain('do not leak this comment');
 });
