@@ -4,11 +4,13 @@ const h = vi.hoisted(() => ({
   exec: vi.fn(),
   unlocked: vi.fn(),
   spawn: vi.fn(),
+  warn: vi.fn(),
   gnomeReady: false,
   gnomeRead: vi.fn(),
   gnomeWrite: vi.fn(),
   gnomeStop: vi.fn(),
 }));
+vi.mock('../../logger', () => ({ createLogger: () => ({ warn: h.warn }) }));
 vi.mock('../linuxX11Clipboard', () => ({ isX11Clipboard: () => false }));
 vi.mock('../linuxGnomeClipboard', () => ({
   gnomeClipboardReady: () => h.gnomeReady,
@@ -51,6 +53,7 @@ it('reports a Linux read buffer limit as size, not clipboard access failure', as
 beforeEach(() => {
   h.exec.mockReset();
   h.spawn.mockReset();
+  h.warn.mockReset();
   h.unlocked.mockReset().mockResolvedValue(true);
   h.gnomeReady = false;
   h.gnomeRead.mockReset();
@@ -476,4 +479,57 @@ it('releases a held writer cleanly and allows subsequent writes', async () => {
   await writeLinuxClipboard({ text: 'second' }, () => true);
   await expect(releaseLinuxClipboard()).resolves.toBe(true);
   expect(second.kill).toHaveBeenCalledOnce();
+});
+it('logs a throttled controlled warning without clipboard content when releaseLinuxClipboard fails to confirm exit', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+  try {
+    const failRelease = async (error: unknown) => {
+      const child = createReadyWriterChild();
+      child.kill.mockImplementation(() => {
+        throw error;
+      });
+      h.spawn.mockReturnValueOnce(child);
+      await writeLinuxClipboard({ text: 'private-clipboard-body' }, () => true);
+      const releasing = releaseLinuxClipboard();
+      await vi.advanceTimersByTimeAsync(1500);
+      await expect(releasing).resolves.toBe(false);
+    };
+
+    const eperm = Object.assign(new Error('raw-secret-error-detail'), { code: 'EPERM' });
+    await failRelease(eperm);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn).toHaveBeenLastCalledWith('Hyprland clipboard writer release unconfirmed', {
+      operation: 'releaseLinuxClipboard',
+      stage: 'sigkill',
+      code: 'EPERM',
+    });
+
+    await failRelease(eperm);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await failRelease(eperm);
+    expect(h.warn).toHaveBeenCalledTimes(2);
+
+    const unknownError = Object.assign(new Error('another-secret-detail'), {
+      code: 'UNLISTED_RAW_CODE',
+    });
+    await failRelease(unknownError);
+    expect(h.warn).toHaveBeenCalledTimes(3);
+    expect(h.warn).toHaveBeenLastCalledWith('Hyprland clipboard writer release unconfirmed', {
+      operation: 'releaseLinuxClipboard',
+      stage: 'sigkill',
+      code: 'SIGNAL_FAILED',
+    });
+
+    const serialized = JSON.stringify(h.warn.mock.calls);
+    expect(serialized).not.toContain('private-clipboard-body');
+    expect(serialized).not.toContain('raw-secret-error-detail');
+    expect(serialized).not.toContain('another-secret-detail');
+    expect(serialized).not.toContain('UNLISTED_RAW_CODE');
+  } finally {
+    stopLinuxClipboardWriter();
+    vi.useRealTimers();
+  }
 });

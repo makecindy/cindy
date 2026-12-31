@@ -1,5 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { RemoteClipboardContent } from '@cindy/device-link';
+import { createLogger } from '../logger';
 import { isLinuxDesktopUnlocked } from './linuxSessionLock';
 import { isX11Clipboard, readX11ClipboardSnapshot, writeX11Clipboard } from './linuxX11Clipboard';
 import {
@@ -42,18 +43,64 @@ export async function readLinuxClipboardSnapshot(
     afterRead: () => assertUnlocked(checkLock),
   });
 }
+const log = createLogger('remote-desktop:linux-clipboard');
 const RELEASE_SIGTERM_TIMEOUT_MS = 1000;
 const RELEASE_SIGKILL_TIMEOUT_MS = 500;
+const RELEASE_WARN_THROTTLE_MS = 60_000;
+
+type ReleaseFailureStage = 'sigterm' | 'sigkill' | 'wait_exit';
+type ReleaseFailureCode = 'EPERM' | 'EACCES' | 'ESRCH' | 'EINVAL' | 'SIGNAL_FAILED' | 'EXIT_TIMEOUT';
+
+const ALLOWED_SIGNAL_ERROR_CODES = new Set<ReleaseFailureCode>([
+  'EPERM',
+  'EACCES',
+  'ESRCH',
+  'EINVAL',
+]);
+
+const releaseWarnAt = new Map<string, number>();
+
+function classifySignalError(error: unknown): ReleaseFailureCode {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && ALLOWED_SIGNAL_ERROR_CODES.has(code as ReleaseFailureCode)) {
+      return code as ReleaseFailureCode;
+    }
+  }
+  return 'SIGNAL_FAILED';
+}
+
+function warnReleaseUnconfirmed(stage: ReleaseFailureStage, code: ReleaseFailureCode): void {
+  const key = `${stage}:${code}`;
+  const now = Date.now();
+  const previous = releaseWarnAt.get(key);
+  if (previous !== undefined && now - previous < RELEASE_WARN_THROTTLE_MS) return;
+  releaseWarnAt.set(key, now);
+  try {
+    log.warn('Hyprland clipboard writer release unconfirmed', {
+      operation: 'releaseLinuxClipboard',
+      stage,
+      code,
+    });
+  } catch {
+    return;
+  }
+}
 
 function hasProcessExited(child: ChildProcessWithoutNullStreams): boolean {
   return typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
 }
 
-function signalProcess(child: ChildProcessWithoutNullStreams, signal?: NodeJS.Signals): boolean {
+function signalProcess(
+  child: ChildProcessWithoutNullStreams,
+  signal?: NodeJS.Signals,
+): ReleaseFailureCode | null {
   try {
-    return signal ? child.kill(signal) : child.kill();
-  } catch {
-    return false;
+    if (signal) child.kill(signal);
+    else child.kill();
+    return null;
+  } catch (error) {
+    return classifySignalError(error);
   }
 }
 
@@ -86,6 +133,7 @@ export async function releaseLinuxClipboard(): Promise<boolean> {
     let settled = false;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
     let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastFailure: { stage: ReleaseFailureStage; code: ReleaseFailureCode } | null = null;
     const finish = (exited: boolean) => {
       if (settled) return;
       settled = true;
@@ -93,6 +141,12 @@ export async function releaseLinuxClipboard(): Promise<boolean> {
       if (giveUpTimer) clearTimeout(giveUpTimer);
       owner.off('exit', onExit);
       clearTrackedWriter(owner);
+      if (!exited) {
+        warnReleaseUnconfirmed(
+          lastFailure?.stage ?? 'wait_exit',
+          lastFailure?.code ?? 'EXIT_TIMEOUT',
+        );
+      }
       resolve(exited);
     };
     const onExit = () => finish(true);
@@ -103,7 +157,8 @@ export async function releaseLinuxClipboard(): Promise<boolean> {
         finish(true);
         return;
       }
-      signalProcess(owner, 'SIGKILL');
+      const killError = signalProcess(owner, 'SIGKILL');
+      if (killError) lastFailure = { stage: 'sigkill', code: killError };
       if (settled) return;
       if (hasProcessExited(owner)) {
         finish(true);
@@ -114,7 +169,8 @@ export async function releaseLinuxClipboard(): Promise<boolean> {
         finish(hasProcessExited(owner));
       }, RELEASE_SIGKILL_TIMEOUT_MS);
     }, RELEASE_SIGTERM_TIMEOUT_MS);
-    signalProcess(owner);
+    const termError = signalProcess(owner);
+    if (termError) lastFailure = { stage: 'sigterm', code: termError };
     if (!settled && hasProcessExited(owner)) {
       finish(true);
     }
