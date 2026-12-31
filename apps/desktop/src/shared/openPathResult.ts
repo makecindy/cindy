@@ -1,4 +1,5 @@
 import { attachmentExtension } from './attachmentSafety';
+import { posixDrivePathToWin32 } from './pathText';
 
 export interface PluginFileOpener {
   instanceId: string;
@@ -20,6 +21,11 @@ const PREVIEW_SOURCE_EXTENSIONS = new Set([
 export function canOpenCodeOriginal(filePath: string): boolean {
   return /^(?:\/(?![\\/])|[a-z]:[\\/])[^:\x00-\x1f]+$/i.test(filePath)
     && PREVIEW_SOURCE_EXTENSIONS.has(attachmentExtension(filePath));
+}
+
+export function codeOriginalPath(input: string, platform: string): string | null {
+  const filePath = platform === 'win32' ? posixDrivePathToWin32(input) : input;
+  return canOpenCodeOriginal(filePath) ? filePath : null;
 }
 
 export function isTaskEditor(value: unknown): value is TaskEditor {

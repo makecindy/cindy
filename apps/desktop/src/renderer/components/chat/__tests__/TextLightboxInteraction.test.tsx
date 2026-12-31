@@ -526,6 +526,26 @@ const remoteContext = () => gitFileContext({
   workingDir: '/remote', localConfirmed: false, origin: { kind: 'device', deviceId: 'device-1' },
 });
 
+it.each([
+  ['win32', '/c/work/query 1.sql', 'C:\\work\\query 1.sql'],
+  ['win32', '/D:/work/source.ts', 'D:\\work\\source.ts'],
+  ['darwin', '/c/work/query.sql', '/c/work/query.sql'],
+] as const)('opens the same local preview on %s for %s', async (platform, input, expected) => {
+  mockFile('preview');
+  const openPath = vi.fn().mockResolvedValue({ success: true });
+  const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
+  Object.assign(window.electronAPI, { platform, openPath, showItemInFolder });
+  render(renderDocument(input));
+  await screen.findByText('preview');
+  openFileActions();
+  await act(async () => { fireEvent.click(screen.getByText(i18n.t('chat.media.openWithApp'))); });
+  expect(openPath).toHaveBeenCalledExactlyOnceWith(expected, 'preview-original');
+  expect(screen.getByText('preview')).toBeTruthy();
+  openFileActions();
+  await act(async () => { fireEvent.click(screen.getByText(i18n.t('chat.lightbox.openInExplorer'))); });
+  expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: expected });
+});
+
 it('opens the original SQL file on demand and keeps the preview and reveal action on failure', async () => {
   mockFile('SELECT 1');
   const openPath = vi.fn().mockResolvedValue({ success: false });

@@ -32,6 +32,14 @@ it('opens only an allowed non-executable local code original in the current sess
     const target = await fs.realpath(file);
     expect(await openCodeOriginal(file, deps)).toEqual({ success: true });
     expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+    if (process.platform === 'win32') {
+      const msys = (value: string) => '/' + value[0].toLowerCase() + value.slice(2).replaceAll('\\', '/');
+      openPath.mockClear();
+      expect(await openCodeOriginal(msys(file), deps)).toEqual({ success: true });
+      expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+      expect(await openCodeOriginal(msys(file), { ...deps, managedCopyRoots: [dir] })).toEqual({ success: false });
+      expect(openPath).toHaveBeenCalledTimes(1);
+    }
     expect(warn).not.toHaveBeenCalled();
     openPath.mockClear();
     await fs.mkdir(cache);

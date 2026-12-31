@@ -10,7 +10,7 @@ import type { CindyPackageOpenResolution } from './cindy-brain/openFileInstallCo
 import * as cindyMediaBlobStore from './cindy-media/blobStore.desktop.js';
 import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { stripWindowsDriveUriSlash } from '../shared/pathText';
-import { canOpenCodeOriginal, isTaskEditor, type OpenPathResult, type TaskEditor } from '../shared/openPathResult';
+import { canOpenCodeOriginal, codeOriginalPath, isTaskEditor, type OpenPathResult, type TaskEditor } from '../shared/openPathResult';
 
 const EDITOR_BUNDLES: Record<TaskEditor, string> = {
   vscode: 'com.microsoft.VSCode',
@@ -143,10 +143,11 @@ export async function openCodeOriginal(
     openPath(path: string): Promise<string>;
   },
 ): Promise<OpenPathResult> {
-  if (typeof input !== 'string' || !path.isAbsolute(input) || !canOpenCodeOriginal(input)
-    || !deps.requestIsCurrent()) return { success: false };
+  if (typeof input !== 'string' || !deps.requestIsCurrent()) return { success: false };
+  const filePath = codeOriginalPath(input, process.platform);
+  if (!filePath || !path.isAbsolute(filePath)) return { success: false };
   const original = await resolveLocalOriginalFile(
-    input, path.normalize(input), deps.managedCopyRoots, deps.isPathAllowed, fs, true,
+    input, path.normalize(filePath), deps.managedCopyRoots, deps.isPathAllowed, fs, true,
   );
   if (!original || !canOpenCodeOriginal(original.realPath)
     || (process.platform !== 'win32' && ((original.mode ?? 0) & 0o111) !== 0)

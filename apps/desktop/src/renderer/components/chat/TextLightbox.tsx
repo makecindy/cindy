@@ -40,7 +40,7 @@ import {
 } from './PreviewChrome';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
-import { canOpenCodeOriginal, shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { codeOriginalPath, shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import type { DocumentGitOutcome, DocumentGitTarget } from './DocumentGitChanges';
@@ -593,12 +593,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, initialFragment
     }
   }
 
-  const canOpenOriginal = loadState.phase === 'ready' && renderable.kind === 'code'
-    && localConfirmed && !remoteOrigin && !window.electronAPI.hostClientMode && canOpenCodeOriginal(filePath);
+  const originalPath = loadState.phase === 'ready' && renderable.kind === 'code'
+    && localConfirmed && !remoteOrigin && !window.electronAPI.hostClientMode
+    ? codeOriginalPath(filePath, window.electronAPI.platform) : null;
 
   async function openOriginal() {
-    if (!canOpenOriginal) return;
-    const res = await window.electronAPI.openPath(filePath, 'preview-original');
+    if (!originalPath) return;
+    const res = await window.electronAPI.openPath(originalPath, 'preview-original');
     if (shouldShowOpenPathError(res)) toast.error(t('chat.textLightbox.openSystemFailed'));
   }
 
@@ -616,7 +617,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, initialFragment
       await downloadRemoteChatEntry(remoteOrigin, sessionFileCtx.workingDir, filePath);
       return;
     }
-    const res = await window.electronAPI.showItemInFolder({ filePath });
+    const res = await window.electronAPI.showItemInFolder({ filePath: originalPath ?? filePath });
     if (!res.success) {
       toast.error(res.error || t('chat.textLightbox.openSystemFailed'));
     }
@@ -797,7 +798,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, initialFragment
               <DropdownMenuItem onClick={copyPath}>
                 {t('chat.lightbox.clickToCopyPath')}
               </DropdownMenuItem>
-              {canOpenOriginal && (
+              {originalPath && (
                 <DropdownMenuItem onClick={openOriginal}>
                   {t('chat.media.openWithApp')}
                 </DropdownMenuItem>
