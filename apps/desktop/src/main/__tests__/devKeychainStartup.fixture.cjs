@@ -5,11 +5,14 @@ const path = require('node:path');
 
 const hardExit = process.exit.bind(process);
 const exitReturns = process.env.STARTUP_EXIT_RETURNS === '1';
+const realApp = process.versions.electron ? require('electron').app : null;
+const markOnly = exitReturns || !!realApp;
 const [entry, defaultDir, receipt, scenario] = process.argv.slice(2);
 process.argv = scenario ? [process.execPath, entry] : [process.execPath, entry, '--isolated'];
-if (scenario) Object.defineProperty(process, 'platform', {
+if (scenario && !realApp) Object.defineProperty(process, 'platform', {
   value: typeof scenario === 'string' && scenario.startsWith('gpu-linux-') ? 'linux' : 'darwin',
 });
+if (realApp) realApp.setPath('userData', defaultDir);
 let userData = defaultDir;
 let sessionData = defaultDir;
 let crashDumps = path.join(defaultDir, 'Crashpad');
@@ -119,6 +122,22 @@ const app = {
   },
 };
 if (exitReturns) process.exit = code => app.exit(code);
+function writeExitReceipt() {
+  writeFileSync(process.env.STARTUP_EXIT_RECEIPT, JSON.stringify({ exitCalls, reached, dialogMessages, acquiredBusinessDirs }));
+}
+if (realApp) {
+  Object.assign(app, {
+    isReady: () => realApp.isReady(),
+    whenReady: () => realApp.whenReady(),
+    exit: (code = 0) => {
+      exitCalls.push(code);
+      writeExitReceipt();
+      realApp.exit(code);
+    },
+  });
+  process.on('exit', writeExitReceipt);
+  setTimeout(() => { writeExitReceipt(); realApp.exit(0); }, Number(process.env.STARTUP_SETTLE_MS ?? 4000));
+}
 function simulateArm64Startup() {
   Object.defineProperty(process, 'arch', { value: 'arm64' });
 }
@@ -150,7 +169,7 @@ const boundaries = {
   './device-link/newProfileDefaults.js': { isUnusedProfileDir: () => false },
   './cindy-make/versionStartup.js': {
     bufferCindyVersionOpenEvents: noop,
-    prepareCindyVersionStartup: exitReturns ? () => markReached('version-startup') : noop,
+    prepareCindyVersionStartup: markOnly ? () => markReached('version-startup') : noop,
   },
   './host-cutover-launch.js': { authenticatedClientSingleton: dir => { admitted = dir; } },
   '@cindy/maker-core/handover-gate': { enterLegacyWriter: () => ({ release: noop }) },
@@ -387,7 +406,8 @@ if (scenario) {
         async enterManagedDesktop(_input, _resources, verify, handoverResult) {
           enterManagedCalls += 1;
           await verify();
-          if (scenario === 'gpu-linux-mid-cutover-coordinate') {
+          if (process.env.CINDY_TEST_READY_BEFORE_ROUTE === '1') await app.whenReady();
+          if (scenario === 'gpu-linux-mid-cutover-coordinate' || scenario === 'gpu-managed-coordinate') {
             writeFileSync(receipt, JSON.stringify({
               exitedVia: 'coordinate',
               enterManagedCalls,
@@ -429,7 +449,7 @@ if (scenario) {
     boundaries['./mainCompileCache.js'] = {
       mainBundleBuildId: () => 'test-build',
       startMainCompileCache: () => {
-        if (exitReturns) { markReached('compile-cache'); return; }
+        if (markOnly) { markReached('compile-cache'); return; }
         writeFileSync(receipt, JSON.stringify({
           exitedVia: 'compile-cache',
           appReady,
@@ -568,7 +588,7 @@ if (scenario === 'handover-switch') {
 require(entry);
 if (exitReturns) {
   process.on('beforeExit', () => {
-    writeFileSync(process.env.STARTUP_EXIT_RECEIPT, JSON.stringify({ exitCalls, reached, dialogMessages, acquiredBusinessDirs }));
+    writeExitReceipt();
     hardExit(0);
   });
 }
