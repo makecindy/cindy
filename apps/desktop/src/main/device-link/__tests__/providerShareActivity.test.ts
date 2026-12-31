@@ -43,7 +43,11 @@ vi.mock('../providerShareApi.js', () => ({
   } },
 }));
 
-import { readProviderShareActivity, recordOpenProviderShareLinks } from '../providerShareActivity.js';
+import { setPreserveUnreadableSettingsFilesByDefault } from '../../maker-host/override-settings-file.js';
+import { createRoutineHandoverGate } from '../../maker-ipc/v1RoutineHandoverCore.js';
+import {
+  openProviderShare, providerShareOpenedSinceCheck, readProviderShareActivity, recordOpenProviderShareLinks,
+} from '../providerShareActivity.js';
 import { providerShareActivity } from '../providerShareActivityCore.js';
 import { startProviderShareHost, stopProviderShareHost } from '../providerShareHost.js';
 import { installProviderShareUsageStore } from '../providerShareUsageStore.js';
@@ -71,6 +75,10 @@ function openCindy(list: (() => Promise<unknown>) | null) {
 const online = (...shares: ProviderShareOwned[]) => async () => shares;
 const read = (limitMs = 5_000) => readProviderShareActivity(limitMs);
 const readOffline = () => read(20);
+function savedOpenUntil(): number {
+  const file = path.join(state.dir, state.scope, 'provider-share-open-links.json');
+  return fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { openUntil?: number }).openUntil ?? 0 : 0;
+}
 
 let count = 0;
 state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-activity-'));
@@ -172,6 +180,83 @@ it('asks again instead of trusting what was read earlier', async () => {
   expect(await read()).toBe('none');
   state.list = online(share({ links: [link(1)] }));
   expect(await read()).toBe('sharing');
+});
+
+const linkSent = (hours = 1) => openProviderShare(async () => ({ link: 'https://cindy.app/s#link', expiresAt: inHours(hours) }));
+
+it('an empty list that was requested before a link was sent neither frees the switch nor clears the link', async () => {
+  const early = Promise.withResolvers<ProviderShareOwned[]>();
+  openCindy(() => early.promise);
+  await linkSent();
+  state.list = online(share({ links: [link(1)] }));
+  const reading = read();
+  early.resolve([]);
+  expect(await reading).toBe('sharing');
+  expect(savedOpenUntil()).toBeGreaterThan(Date.now());
+});
+
+it('an earlier empty list that is all this computer has does not free the switch either', async () => {
+  const early = Promise.withResolvers<ProviderShareOwned[]>();
+  openCindy(() => early.promise);
+  await linkSent();
+  state.list = null;
+  const reading = readOffline();
+  early.resolve([]);
+  expect(await reading).toBe('sharing');
+  expect(savedOpenUntil()).toBeGreaterThan(Date.now());
+  state.list = online(share());
+  expect(await read()).toBe('none');
+});
+
+it('a list requested after the link was sent decides again', async () => {
+  openCindy(online(share()));
+  await linkSent();
+  expect(await read()).toBe('none');
+  expect(savedOpenUntil()).toBe(0);
+});
+
+it('a later link never shortens the record of an earlier one', async () => {
+  openCindy(null);
+  await linkSent(5);
+  const until = savedOpenUntil();
+  expect(until).toBeGreaterThan(Date.now() + 4 * HOUR);
+  await linkSent(1);
+  expect(savedOpenUntil()).toBe(until);
+  openCindy(online(share()));
+  expect(await read()).toBe('none');
+});
+
+it.each([['was sent', true], ['is still being made', false]])('does not switch when a link %s while the windows are answering', async (_, sent) => {
+  openCindy(online(share()));
+  const answer = Promise.withResolvers<object>();
+  const retire = vi.fn(), postpone = vi.fn();
+  await createRoutineHandoverGate({
+    handingOver: () => true, working: async () => [], sharing: read, ownerRoot: () => state.dir, waiting: async () => [], check: async () => ({ ok: true }),
+    unsent: async () => {
+      const making = openProviderShare(() => answer.promise);
+      if (sent) { answer.resolve({ expiresAt: inHours(1) }); await making; }
+      return [];
+    },
+    stayNow: () => providerShareOpenedSinceCheck() ? 'sharing' : null,
+    retire, postpone, hint: () => true, show: () => true, notify: () => true, onShowable: () => () => {},
+  }).signedIn();
+  expect(retire).not.toHaveBeenCalled();
+  expect(postpone).toHaveBeenCalledExactlyOnceWith('sharing');
+  answer.resolve({});
+  expect(await read()).toBe('none');
+});
+
+it('repairs a damaged record where damaged files are kept by default, as the service does', async () => {
+  fs.mkdirSync(path.join(state.dir, state.scope), { recursive: true });
+  fs.writeFileSync(path.join(state.dir, state.scope, 'provider-share-open-links.json'), '{');
+  setPreserveUnreadableSettingsFilesByDefault(true);
+  try {
+    openCindy(online(share({ links: [link(1)] })));
+    expect(await read()).toBe('sharing');
+    expect(savedOpenUntil()).toBeGreaterThan(Date.now());
+  } finally {
+    setPreserveUnreadableSettingsFilesByDefault(false);
+  }
 });
 
 it('does not wait when nobody is signed in', async () => {

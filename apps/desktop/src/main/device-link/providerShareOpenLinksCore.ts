@@ -22,11 +22,35 @@ export function createProviderShareOpenLinks(options: ProviderShareOpenLinksOpti
     maxBytes: 1024,
     preserveUnreadableFile: 'until-write',
   });
+  const save = (until: (saved: number) => number) => {
+    try {
+      const saved = file.read().openUntil, openUntil = until(saved);
+      if (saved !== openUntil || file.isUnreadable()) file.writePatch({ openUntil }, { repairMalformedFile: true });
+    } catch (error) {
+      options.log.warn('open share links could not be recorded', { error: String(error) });
+    }
+  };
+  let opening = 0, openings = 0, checkedOpenings = 0, openedAt = 0;
   return {
     record(shares: readonly ProviderShareOwned[]): void {
-      const openUntil = providerShareLinksOpenUntil(shares);
-      if (file.read().openUntil !== openUntil || file.isUnreadable()) file.writePatch({ openUntil });
+      openedAt = 0;
+      save(() => providerShareLinksOpenUntil(shares));
     },
+    async open<T extends object>(work: () => Promise<T>): Promise<T> {
+      opening++;
+      openings++;
+      try {
+        const opened = await work();
+        if ('expiresAt' in opened) save(saved => Math.max(saved, Date.parse(String(opened.expiresAt)) || 0));
+        return opened;
+      } finally {
+        opening--;
+        openedAt = performance.now();
+      }
+    },
+    unconfirmedSince: (): number => opening ? Infinity : openedAt,
+    checked(): void { checkedOpenings = openings; },
+    openedSinceCheck: (): boolean => openings !== checkedOpenings,
     mayBeOpen: (now = Date.now()): boolean => file.read().openUntil > now || file.isUnreadable(),
   };
 }

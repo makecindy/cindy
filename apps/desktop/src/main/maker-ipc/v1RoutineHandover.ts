@@ -2,7 +2,7 @@ import { app, Notification, type BrowserWindow } from 'electron';
 
 import { HOST_SWITCH_POSTPONED_TEXT } from '../../shared/windowSlashCommands.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
-import { readProviderShareActivity } from '../device-link/providerShareActivity.js';
+import { providerShareOpenedSinceCheck, readProviderShareActivity } from '../device-link/providerShareActivity.js';
 import { t } from '../i18n.desktop.js';
 import { installedHandoverSwitch } from '../hostHandoverSwitchCore.js';
 import { createLogger } from '../logger.js';
@@ -28,6 +28,7 @@ export function createDesktopRoutineHandover(
   inVoiceCall: () => boolean,
 ) {
   const withdrawn = () => installedHandoverSwitch()?.withdrawn() === true;
+  const switching = () => hasManagedRetirement() && !withdrawn();
   return createRoutineHandoverGate({
     handingOver: () => (hasManagedRetirement() && !withdrawn()) || (app.isPackaged && process.argv.includes('--handover-to-host')),
     working: async () => (await evaluateRelaunchBusyActivity(activity())).reasons,
@@ -41,11 +42,11 @@ export function createDesktopRoutineHandover(
       ];
     },
     sharing: async () => {
-      const switching = () => hasManagedRetirement() && !withdrawn();
       if (!switching()) return 'none';
       const sharing = await readProviderShareActivity();
       return switching() ? sharing : 'none';
     },
+    stayNow: () => switching() && providerShareOpenedSinceCheck() ? 'sharing' : null,
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
     check: async () => withdrawn() ? undefined : checkManagedRetirement(),

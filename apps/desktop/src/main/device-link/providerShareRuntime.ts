@@ -14,7 +14,7 @@ import {
   type ProviderShareManagementPorts,
 } from './providerShareManagementRuntimeCore.js';
 import { flushStandbyUsage, importStandbyUsage } from './providerShareAvailabilityUsage.js';
-import { recordOpenProviderShareLinks } from './providerShareActivity.js';
+import { openProviderShare, recordOpenProviderShareLinks } from './providerShareActivity.js';
 import { prepareShareAvailability, publishShareAvailability, refreshStandbyGuests } from './providerShareAvailability.js';
 import { revokeStandbyReshares } from './providerShareDelegatedAccess.js';
 import {
@@ -954,13 +954,14 @@ async function createLink(
 
 const ownerWritePorts: ProviderShareOwnerWritePorts = {
   requireRunning: () => requireRunning(),
-  createLink: (providerId, assertCurrent) => createLink(providerId, assertCurrent),
+  createLink: (providerId, assertCurrent) => openProviderShare(() => createLink(providerId, assertCurrent)),
   clearRequestQuiet: providerId => clearProviderShareRequestQuiet(providerId),
   issued: (link, expiresAt) => rememberIssuedClipboardText(link, expiresAt),
   revokeLink: linkId => providerShareApi.revokeLink(linkId),
-  approve: requestId => providerShareApi.approve(requestId),
+  approve: requestId => openProviderShare(() => providerShareApi.approve(requestId)),
   reject: requestId => providerShareApi.reject(requestId),
-  setMember: (memberId, status) => providerShareApi.setMember(memberId, status),
+  setMember: (memberId, status) => status === 'resume'
+    ? openProviderShare(() => providerShareApi.setMember(memberId, status)) : providerShareApi.setMember(memberId, status),
   applyLinkRevocation: linkId => applyLocalLinkRevocation(linkId),
   applyRequestDecision: requestId => applyLocalRequestDecision(requestId),
   applyMemberChange: (memberId, status, proof) => applyLocalMemberChange(memberId, status, proof),
@@ -1237,7 +1238,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
       if (!found) throwIpcError('NOT_FOUND', 'The share request or member is no longer on this computer');
     }
     if (command.action === 'create-link') {
-      const created = await createLink(command.providerId, assertCurrent, true);
+      const created = await openProviderShare(() => createLink(command.providerId, assertCurrent, true));
       assertCurrent();
       await quietProviderShareRequests(command.providerId, created.linkId);
       assertCurrent();

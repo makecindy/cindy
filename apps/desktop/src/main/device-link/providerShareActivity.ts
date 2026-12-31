@@ -29,14 +29,14 @@ const links = createProviderShareOpenLinks({
   log,
 });
 
+export const openProviderShare = links.open;
+export const providerShareOpenedSinceCheck = links.openedSinceCheck;
+
+const confirmedShares = () => getProviderShareHostCompleteSnapshot(links.unconfirmedSince());
+
 export function recordOpenProviderShareLinks(): void {
-  const shares = getProviderShareHostCompleteSnapshot();
-  if (!shares) return;
-  try {
-    links.record(shares);
-  } catch (error) {
-    log.warn('open share links could not be recorded', { error: String(error) });
-  }
+  const shares = confirmedShares();
+  if (shares) links.record(shares);
 }
 
 async function hasLocalRecord(): Promise<boolean> {
@@ -52,11 +52,12 @@ async function hasLocalRecord(): Promise<boolean> {
 
 async function refreshSnapshot(limitMs: number): Promise<void> {
   const loaded = Promise.withResolvers<void>();
-  const check = () => { if (getProviderShareHostCompleteSnapshot()) loaded.resolve(); };
+  const check = () => { if (confirmedShares()) loaded.resolve(); };
+  const ask = () => refreshProviderShareHost('host-switch').then(check);
   const stop = onProviderShareHostChanged(check, { refreshed: true });
   const timer = setTimeout(loaded.resolve, limitMs);
   try {
-    void refreshProviderShareHost('host-switch').then(check, () => undefined);
+    void ask().then(() => links.unconfirmedSince() ? ask() : undefined).catch(() => undefined);
     await loaded.promise;
   } finally {
     clearTimeout(timer);
@@ -88,6 +89,8 @@ async function readRemovedProviders(): Promise<(providerId: string) => boolean> 
 
 export async function readProviderShareActivity(limitMs = SNAPSHOT_WAIT_MS): Promise<ProviderShareActivity> {
   if (getAuthState().isAuthenticated) await refreshSnapshot(limitMs);
+  links.checked();
+  if (links.unconfirmedSince()) return 'sharing';
   const shares = getProviderShareHostLoadedSnapshot() ?? [];
   const removed = shares.length ? await readRemovedProviders() : () => false;
   return providerShareActivity({

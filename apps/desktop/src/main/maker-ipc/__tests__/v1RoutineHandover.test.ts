@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   managed: vi.fn(() => true),
   unsent: vi.fn(async () => [] as string[]),
   sharing: vi.fn(async () => 'none' as import('../../device-link/providerShareActivityCore.js').ProviderShareActivity),
+  opened: vi.fn(() => false),
   buddies: vi.fn(async () => [] as Array<{ id: string; name: string }>),
 }));
 vi.mock('electron', () => ({ app: mocks.app, Notification: { isSupported: () => false } }));
@@ -28,7 +29,9 @@ vi.mock('../../profileHandoverLauncher.js', () => ({
   checkManagedRetirement: mocks.check, postponeManagedSwitch: mocks.postpone,
 }));
 vi.mock('../../hostHandoverSwitchCore.js', () => ({ installedHandoverSwitch: () => ({ withdrawn: mocks.withdrawn }) }));
-vi.mock('../../device-link/providerShareActivity.js', () => ({ readProviderShareActivity: mocks.sharing }));
+vi.mock('../../device-link/providerShareActivity.js', () => ({
+  readProviderShareActivity: mocks.sharing, providerShareOpenedSinceCheck: mocks.opened,
+}));
 vi.mock('../../unsentWorkQuery.js', () => ({ readUnsentWork: mocks.unsent }));
 vi.mock('../localBuddies.js', () => ({ localBuddies: mocks.buddies }));
 
@@ -48,6 +51,7 @@ beforeEach(() => {
   mocks.managed.mockReturnValue(true);
   mocks.unsent.mockResolvedValue([]);
   mocks.sharing.mockResolvedValue('none');
+  mocks.opened.mockReturnValue(false);
 });
 
 it.each(['signedIn', 'upgraded'] as const)('a switch turned off while Cindy is open no longer begins after %s', async event => {
@@ -135,6 +139,11 @@ it('stays open during a plugin sign-in and switches once it has ended', async ()
 it.each([['sharing', 'sharing'], ['unknown', 'check']] as const)('stays open and explains why when sharing is %s', async (sharing, reason) => {
   mocks.sharing.mockResolvedValue(sharing);
   await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), reason);
+});
+
+it('stays open when sharing starts while the windows are answering', async () => {
+  mocks.unsent.mockImplementation(async () => { mocks.opened.mockReturnValue(true); return []; });
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'sharing');
 });
 
 it('says nothing about sharing once the switch was turned off meanwhile', async () => {

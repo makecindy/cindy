@@ -30,9 +30,10 @@ function gate(buddies = [ada, ben], handingOver = true) {
   const state = { root, busy: false, window: true, notifications: true, handingOver };
   const unsent = vi.fn(async (): Promise<readonly string[]> => []);
   const sharing = vi.fn(async (): Promise<ProviderShareActivity> => 'none');
+  const stayNow = vi.fn((): 'sharing' | null => null);
   const waiting = vi.fn(async () => buddiesWithUnconvertedRoutines(root, buddies));
-  return { retire, tell, notify, watchers, state, waiting, check, unsent, sharing, postpone, hinted, ...createRoutineHandoverGate({
-    unsent, sharing, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
+  return { retire, tell, notify, watchers, state, waiting, check, unsent, sharing, stayNow, postpone, hinted, ...createRoutineHandoverGate({
+    unsent, sharing, stayNow, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
     hint(reason) { if (state.window) hinted(reason); return state.window; },
     show(names) { if (state.window) tell(names); return state.window; },
     notify(names) { if (state.notifications) notify(names); return state.notifications; },
@@ -286,6 +287,41 @@ it('stays on Desktop when sharing begins during the profile check', async () => 
   expect(run.unsent).not.toHaveBeenCalled();
   expect(run.retire).not.toHaveBeenCalled();
   expect(run.postpone).toHaveBeenCalledExactlyOnceWith('sharing');
+});
+
+it.each([['nothing else is going on', []], ['something is not sent', ['draft']]])('stays on Desktop when sharing begins while windows are answering and %s', async (_, unsent) => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  run.unsent.mockImplementation(async () => { run.stayNow.mockReturnValue('sharing'); return unsent; });
+  await run.signedIn();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('sharing');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('sharing');
+});
+
+it('after an upgrade, names sharing first when a task is running too', async () => {
+  const run = gate();
+  run.state.busy = true;
+  run.sharing.mockResolvedValue('sharing');
+  await run.upgraded();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('sharing');
+});
+
+it('checks once when signing in and the end of the upgrade ask at the same time', async () => {
+  const run = gate();
+  const checked = Promise.withResolvers<ProfileCheck>();
+  run.check.mockReturnValue(checked.promise);
+  const signedIn = run.signedIn();
+  await vi.waitFor(() => expect(run.check).toHaveBeenCalledOnce());
+  const upgraded = run.upgraded();
+  await vi.waitFor(() => expect(run.waiting).toHaveBeenCalledOnce());
+  await run.waiting.mock.results[0].value;
+  await new Promise(resolve => setImmediate(resolve));
+  checked.resolve({ ok: true });
+  await Promise.all([signedIn, upgraded]);
+  expect(run.check).toHaveBeenCalledOnce();
+  expect(run.unsent).toHaveBeenCalledOnce();
+  expect(run.retire).toHaveBeenCalledOnce();
 });
 
 it('says nothing about sharing after another account signed in', async () => {

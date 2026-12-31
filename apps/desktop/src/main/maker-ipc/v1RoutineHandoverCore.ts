@@ -67,6 +67,7 @@ export function createRoutineHandoverGate(ports: {
   working(): Promise<readonly string[]>;
   unsent(): Promise<readonly string[]>;
   sharing(): Promise<ProviderShareActivity>;
+  stayNow(): RoutineHandoverPostponeReason | null;
   ownerRoot(): string;
   waiting(): Promise<Array<{ name: string }>>;
   check(): Promise<ProfileCheck | undefined>;
@@ -102,7 +103,7 @@ export function createRoutineHandoverGate(ports: {
     postpone(sharing === 'sharing' ? 'sharing' : 'check');
     return true;
   };
-  const handOver = async (root: string) => {
+  const handOverOnce = async (root: string) => {
     if (postponed || await stayForSharing(root)) return;
     const before = await ports.working();
     const result = await ports.check();
@@ -124,12 +125,21 @@ export function createRoutineHandoverGate(ports: {
     const workingAfter = result?.ok ? await ports.working() : [];
     if (postponed || ports.ownerRoot() !== root || (result && !ports.handingOver())) return;
     const reasons = [...new Set([...workingAfter, ...unsent])];
-    if (!reasons.length) ports.retire();
+    const stay = ports.stayNow();
+    if (stay) {
+      log.info('handover postponed to the next start: Desktop became needed during the last checks', { reason: stay });
+      postpone(stay);
+    } else if (!reasons.length) ports.retire();
     else {
       log.info('handover postponed to the next start: work was in progress or not sent', { reasons });
       const hasUnsent = unsent.some(reason => (UNSENT_WORK_KINDS as readonly string[]).includes(reason));
       postpone(workingAfter.length === 0 && hasUnsent ? 'unsent' : 'check');
     }
+  };
+  const running = new Map<string, Promise<void>>();
+  const handOver = (root: string) => {
+    if (!running.has(root)) running.set(root, handOverOnce(root).finally(() => running.delete(root)));
+    return running.get(root)!;
   };
   return {
     async signedIn(): Promise<void> {
@@ -143,8 +153,8 @@ export function createRoutineHandoverGate(ports: {
       if (ports.ownerRoot() !== root) return;
       if (left?.length === 0) {
         const reasons = await ports.working();
-        if (reasons.length) log.info('handover postponed to the next start: work is in progress', { reasons });
-        else await handOver(root);
+        if (!reasons.length) await handOver(root);
+        else if (!postponed && !await stayForSharing(root)) log.info('handover postponed to the next start: work is in progress', { reasons });
       } else {
         log.warn('handover postponed: buddy routines not converted', { count: left?.length ?? null });
         tell(left?.map(({ name }) => name) ?? []);
