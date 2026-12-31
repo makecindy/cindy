@@ -19,6 +19,7 @@ import {
   richRepeatScope,
   richResolvedValues,
   richSafeUrl,
+  richShownLayout,
   richSteps,
   richString,
   richTableMarkdown,
@@ -47,6 +48,8 @@ const DEFAULT_VECTOR_PALETTE: RichPalette = {
   warning: "currentColor",
   danger: "currentColor",
 };
+
+const SHOWN_LAYOUT_KINDS = new Set(["stack", "row", "grid", "group", "tabs"]);
 
 function richNodeTitle(node: RichNode): string {
   return (
@@ -87,8 +90,19 @@ export function conversationShareMarkdownRichBody(
       const visit = (id: string, values: RichValues = rootValues): string => {
         const found = doc.nodes.get(id);
         if (!found) return "";
-        const node = richLaidOut(found, values);
-        if (richHidden(node) || richReadsAwaited(node, awaited)) return "";
+        const laidOut = richLaidOut(found, values);
+        if (richHidden(laidOut) || richReadsAwaited(laidOut, awaited)) return "";
+        const node = SHOWN_LAYOUT_KINDS.has(laidOut.kind)
+          ? richShownLayout(laidOut, (child) => {
+              const item = doc.nodes.get(child);
+              if (!item) return false;
+              const shown = richLaidOut(item, values);
+              return (
+                richHidden(shown)
+                || (laidOut.kind !== "tabs" && richReadsAwaited(shown, awaited))
+              );
+            })
+          : laidOut;
         const caption = richString(node, "caption");
 
         if (node.kind === "repeat") {

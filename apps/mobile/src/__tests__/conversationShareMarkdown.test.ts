@@ -1094,4 +1094,164 @@ describe("formatConversationShareMarkdown", () => {
       { text: "list-pub", href: "https://example.com/lpub.png" },
     ]);
   });
+
+  it("sanitizes nested images inside fallback alt text of stripped inline, reference, shortcut, and HTML images", () => {
+    const body = [
+      "Inline nested: ![![inner-inline](https://cdn.example.com/in1.png?token=placeholder-token)](./outer1.png)",
+      "Ref nested: ![![inner-ref][in-ref]][outer-ref]",
+      'Short nested: ![<img src="cindy-media://blobs/in2.png" alt="inner-short">]',
+      'Html alt nested: <img src="cindy-media://blobs/h-out1.png" alt="![html-in](https://cdn.example.com/in4.png?token=placeholder-token)">',
+      "Html title nested: <img src=\"cindy-media://blobs/h-out2.png\" title='<img src=\"cindy-media://blobs/in5.png\" alt=\"in5\">'>",
+      "Portable inner: ![![inner-ok](https://example.com/inner-ok.png)](./outer4.png)",
+      "Plain alt: ![Plain alt](./outer5.png)",
+      "",
+      "[outer-ref]: ./outer2.png",
+      '[<img src="cindy-media://blobs/in2.png" alt="inner-short">]: ./outer3.png',
+      "[in-ref]: xdt-image://in3.png",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "nested-alt", kind: "assistant", body }],
+      { title: "NestedAlt", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Inline nested: [[inner-inline]]");
+    expect(markdown).toContain("Ref nested: [[inner-ref]]");
+    expect(markdown).toContain("Short nested: [[inner-short]]");
+    expect(markdown).toContain("Html alt nested: [[html-in]]");
+    expect(markdown).toContain("Html title nested: [[in5]]");
+    expect(markdown).toContain("Portable inner: [![inner-ok](https://example.com/inner-ok.png)]");
+    expect(markdown).toContain("Plain alt: [Plain alt]");
+
+    expect(markdown).not.toContain("placeholder-token");
+    expect(markdown).not.toContain("outer1.png");
+    expect(markdown).not.toContain("outer2.png");
+    expect(markdown).not.toContain("outer3.png");
+    expect(markdown).not.toContain("outer4.png");
+    expect(markdown).not.toContain("outer5.png");
+    expect(markdown).not.toContain("cindy-media://");
+    expect(markdown).not.toContain("xdt-image://");
+  });
+
+  it("filters hidden tab children in current scope before selecting the exported tab", () => {
+    const firstHiddenBody = [
+      "```cindy-ui",
+      JSON.stringify({ seq: 1, version: 1, op: "create", id: "tabs", kind: "tabs" }),
+      JSON.stringify({
+        seq: 2,
+        op: "create",
+        id: "t1",
+        kind: "text",
+        parent: "tabs",
+        props: { label: "Hidden Tab", text: "Hidden first body", hidden: true },
+      }),
+      JSON.stringify({
+        seq: 3,
+        op: "create",
+        id: "t2",
+        kind: "text",
+        parent: "tabs",
+        props: { label: "Visible Tab", text: "Visible second body" },
+      }),
+      "```",
+    ].join("\n");
+
+    const firstHiddenMd = formatConversationShareMarkdown(
+      [{ clientId: "tabs-1", kind: "assistant", body: firstHiddenBody }],
+      { title: "Tabs", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(firstHiddenMd).toContain("Visible second body");
+    expect(firstHiddenMd).not.toContain("Hidden first body");
+
+    const selectedHiddenMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "tabs-2",
+          kind: "assistant",
+          body: firstHiddenBody,
+          richValues: { 0: { tabs: "t1" } },
+        },
+      ],
+      { title: "Tabs", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(selectedHiddenMd).toContain("Visible second body");
+    expect(selectedHiddenMd).not.toContain("Hidden first body");
+
+    const allHiddenBody = [
+      "```cindy-ui",
+      JSON.stringify({ seq: 1, version: 1, op: "create", id: "tabs", kind: "tabs" }),
+      JSON.stringify({
+        seq: 2,
+        op: "create",
+        id: "t1",
+        kind: "text",
+        parent: "tabs",
+        props: { text: "All hidden 1", hidden: true },
+      }),
+      JSON.stringify({
+        seq: 3,
+        op: "create",
+        id: "t2",
+        kind: "text",
+        parent: "tabs",
+        props: { text: "All hidden 2", hidden: true },
+      }),
+      "```",
+    ].join("\n");
+    const allHiddenMd = formatConversationShareMarkdown(
+      [{ clientId: "tabs-3", kind: "assistant", body: allHiddenBody }],
+      { title: "Tabs", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(allHiddenMd).not.toContain("All hidden 1");
+    expect(allHiddenMd).not.toContain("All hidden 2");
+
+    const repeatTabsBody = [
+      "```cindy-ui",
+      JSON.stringify({
+        seq: 1,
+        version: 1,
+        op: "create",
+        id: "rep",
+        kind: "repeat",
+        props: {
+          as: "item",
+          items: [
+            { name: "RowA", hideFirst: true },
+            { name: "RowB", hideFirst: false },
+          ],
+        },
+      }),
+      JSON.stringify({ seq: 2, op: "create", id: "rtabs", kind: "tabs", parent: "rep" }),
+      JSON.stringify({
+        seq: 3,
+        op: "create",
+        id: "rt1",
+        kind: "text",
+        parent: "rtabs",
+        props: {
+          hidden: { ref: "item.hideFirst" },
+          value: { op: "concat", args: [{ ref: "item.name" }, ":first"] },
+        },
+      }),
+      JSON.stringify({
+        seq: 4,
+        op: "create",
+        id: "rt2",
+        kind: "text",
+        parent: "rtabs",
+        props: {
+          value: { op: "concat", args: [{ ref: "item.name" }, ":second"] },
+        },
+      }),
+      "```",
+    ].join("\n");
+    const repeatTabsMd = formatConversationShareMarkdown(
+      [{ clientId: "tabs-4", kind: "assistant", body: repeatTabsBody }],
+      { title: "RepeatTabs", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(repeatTabsMd).toContain("RowA:second");
+    expect(repeatTabsMd).not.toContain("RowA:first");
+    expect(repeatTabsMd).toContain("RowB:first");
+    expect(repeatTabsMd).not.toContain("RowB:second");
+  });
 });

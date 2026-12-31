@@ -963,13 +963,14 @@ function sanitizeImagesInText(
           if (closeParen >= 0) {
             const rawInside = text.slice(altEnd + 2, closeParen).trim();
             const destination = extractMarkdownLinkDestination(rawInside);
+            const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
             if (!isPortableHttpImageUrl(destination)) {
-              const label = sanitizeSingleLine(alt) || destinationLabel(destination) || "image";
+              const label =
+                sanitizeSingleLine(sanitizedAlt) || destinationLabel(destination) || "image";
               output += `[${label}]`;
               index = closeParen + 1;
               continue;
             }
-            const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
             output += `![${sanitizedAlt}]${text.slice(altEnd + 1, closeParen + 1)}`;
             index = closeParen + 1;
             continue;
@@ -982,14 +983,15 @@ function sanitizeImagesInText(
               const refKey = normalizeRefLabel(rawRef || alt);
               const destination = refDefs.get(refKey);
               if (destination !== undefined) {
+                const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
                 if (!isPortableHttpImageUrl(destination)) {
                   strippedRefKeys.add(refKey);
-                  const label = sanitizeSingleLine(alt) || destinationLabel(destination) || "image";
+                  const label =
+                    sanitizeSingleLine(sanitizedAlt) || destinationLabel(destination) || "image";
                   output += `[${label}]`;
                   index = refEnd + 1;
                   continue;
                 }
-                const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
                 output += `![${sanitizedAlt}]${text.slice(altEnd + 1, refEnd + 1)}`;
                 index = refEnd + 1;
                 continue;
@@ -1000,14 +1002,15 @@ function sanitizeImagesInText(
           const refKey = normalizeRefLabel(alt);
           const destination = refDefs.get(refKey);
           if (destination !== undefined) {
+            const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
             if (!isPortableHttpImageUrl(destination)) {
               strippedRefKeys.add(refKey);
-              const label = sanitizeSingleLine(alt) || destinationLabel(destination) || "image";
+              const label =
+                sanitizeSingleLine(sanitizedAlt) || destinationLabel(destination) || "image";
               output += `[${label}]`;
               index = altEnd + 1;
               continue;
             }
-            const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
             output += `![${sanitizedAlt}]`;
             index = altEnd + 1;
             continue;
@@ -1028,9 +1031,13 @@ function sanitizeImagesInText(
         const allUrls = [...srcs, ...srcsetUrls];
         if (allUrls.length > 0 && allUrls.some((url) => !isPortableHttpImageUrl(url))) {
           const firstUnsafe = allUrls.find((url) => !isPortableHttpImageUrl(url)) ?? "";
+          const sanitizedAlt = alt ? sanitizeImagesInText(alt, refDefs, strippedRefKeys) : "";
+          const sanitizedTitle = title
+            ? sanitizeImagesInText(title, refDefs, strippedRefKeys)
+            : "";
           const label =
-            sanitizeSingleLine(alt)
-            || sanitizeSingleLine(title)
+            sanitizeSingleLine(sanitizedAlt)
+            || sanitizeSingleLine(sanitizedTitle)
             || destinationLabel(firstUnsafe)
             || "image";
           output += `[${label}]`;
@@ -1052,23 +1059,57 @@ function sanitizeImagesInText(
 function sanitizeUnsafeInlineMedia(input: string): string {
   const normalized = normalizeLineEndings(input);
   const { chunks } = scanMarkdownFencedLines(normalized);
+  const chunkDefs = chunks.map((chunk) =>
+    chunk.kind === "text"
+      ? parseLinkRefDefinitions(chunk.lines, chunk.initialContainers)
+      : [],
+  );
   const refDefs = new Map<string, string>();
-  for (const chunk of chunks) {
-    if (chunk.kind !== "text") continue;
-    for (const def of parseLinkRefDefinitions(chunk.lines, chunk.initialContainers)) {
+  for (const defs of chunkDefs) {
+    for (const def of defs) {
       if (!refDefs.has(def.key)) refDefs.set(def.key, def.destination);
     }
   }
 
   const strippedRefKeys = new Set<string>();
-  const sanitizedChunks = chunks.map((chunk) => {
+  const sanitizedChunks = chunks.map((chunk, chunkIdx) => {
     if (chunk.kind !== "text") return chunk;
     const text = chunk.lines.join("\n");
     if (!text.includes("![") && !/<img(?=[\s/>])/i.test(text)) return chunk;
-    const rewritten = sanitizeImagesInText(text, refDefs, strippedRefKeys);
+    const defByStart = new Map<number, ParsedLinkRefDefinition>();
+    for (const def of chunkDefs[chunkIdx]) {
+      defByStart.set(def.startLine, def);
+    }
+    const resultLines: string[] = [];
+    const nonDefBuffer: string[] = [];
+
+    const flushBuffer = () => {
+      if (nonDefBuffer.length === 0) return;
+      const segment = nonDefBuffer.join("\n");
+      const rewritten =
+        segment.includes("![") || /<img(?=[\s/>])/i.test(segment)
+          ? sanitizeImagesInText(segment, refDefs, strippedRefKeys)
+          : segment;
+      resultLines.push(...rewritten.split("\n"));
+      nonDefBuffer.length = 0;
+    };
+
+    for (let lineIdx = 0; lineIdx < chunk.lines.length; lineIdx += 1) {
+      const def = defByStart.get(lineIdx);
+      if (def) {
+        flushBuffer();
+        for (let cont = def.startLine; cont <= def.endLine; cont += 1) {
+          resultLines.push(chunk.lines[cont]);
+        }
+        lineIdx = def.endLine;
+        continue;
+      }
+      nonDefBuffer.push(chunk.lines[lineIdx]);
+    }
+    flushBuffer();
     return {
       kind: chunk.kind,
-      lines: rewritten.split("\n"),
+      lines: resultLines,
       initialContainers: chunk.initialContainers,
     };
   });
