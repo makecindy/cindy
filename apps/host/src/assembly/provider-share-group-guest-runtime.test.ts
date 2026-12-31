@@ -53,6 +53,7 @@ import {
   createHostProviderShareOwnerInbound,
   type OwnerInboundShareSession,
 } from './provider-share-owner-inbound.js';
+import { createHostSubscriptionAccounts } from './subscription-accounts.js';
 import { createSessionControlAdmission } from './wiring/services.js';
 
 const CLAUDE_MODEL = 'claude-fable-5-2';
@@ -392,15 +393,28 @@ async function createJointFixture(t: TestContext, options: {
     providerConfig: null,
   } as unknown as HostProviderGroupOwnerServices;
 
+  const subscriptionAccounts = createHostSubscriptionAccounts({
+    remoteInvocationAllowed: () => false,
+    claude: {
+      refreshClaudeCliLoginStatus: async () => ({ loggedIn: false }),
+      readClaudeCliPlanUsage: async () => null,
+      runClaudeCliLogin: async () => assert.fail('no Claude sign-in'),
+    },
+    republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null, profileDir: profile,
+    codexHome: () => path.join(profile, 'codex-home'),
+    legacyCodexProvider: () => ({ authenticated: true }),
+    held: () => held,
+    holdGeneration: () => holdGen,
+    changed() {},
+    assertWritable,
+    outboundFetch: async () => { throw new Error('this fixture sends no request'); },
+  });
+  cleanup.after(() => subscriptionAccounts.close());
+
   const accountPorts = createHostProviderGroupAccountPorts({
     services,
     remoteProviderAccess: () => ({ isRemoteProviderInvocationAllowed: () => true }),
     remoteModelAccess: () => ({ allows: () => true }),
-    providerConfig: () => ({
-      codexAccounts: { codexAccountState: () => ({ authenticated: true }) },
-      readProviderAuth: () => ({ authenticated: false }),
-    }) as never,
-    maker: () => null,
   });
 
   const deviceLink = {

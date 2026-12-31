@@ -70,7 +70,7 @@
     "SERVICE_CONNECTED": "已连接本机的 Cindy 后台服务",
     "SERVICE_HISTORY": "桌面和远程设备现在使用同一批任务。退出桌面后，后台任务会继续运行。原桌面历史已单独保留，停用开机服务并重新打开 Cindy 即可查看。",
     "SERVICE_UPDATE": "桌面版与后台服务的版本不一致。请将两者更新到同一区域的同一构建版本，再打开 Cindy。",
-    "WRITER_RESTART_REQUIRED": "切换已经开始。请重启这台电脑一次，重启后先打开 Cindy。第一次打开可能要等一两分钟，期间看不到窗口，请不要重复打开。如果已经重启过，请把下方代码发给支持团队，不用再重启。",
+    "WRITER_RESTART_REQUIRED": "切换已经开始。请重启这台电脑一次，重启后先打开 Cindy，再改动 Cindy 里的文件。第一次打开可能要等一两分钟，期间看不到窗口，请不要重复打开。如果重启后又看到这条提示，请再重启一次。若反复出现，请把下方代码发给支持团队。",
     "HOST_RESTART_REQUIRED": "Cindy 后台服务这次没能启动，需要重启一次电脑。请重启后再打开 Cindy。如果已经重启过，请把下方代码发给支持团队，不用再重启。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重新打开这份资料。",
     "HOST_PROFILE_ADOPTED": "这份资料已切换到本机 Cindy 后台服务。请关闭旧版桌面，打开新版 Cindy 客户端。",
@@ -81,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy 暂时读不到这台 Mac 上的登录信息，所以还没有打开。你的登录和资料都没有改动。请解锁 Mac 后重新打开 Cindy。如果系统询问是否允许 Cindy 使用钥匙串，请选择允许。若仍看到这条提示，请将下方代码发给支持团队。",
     "HANDOVER_PENDING": "资料切换尚未完成。请启动相同或更高版本的 Cindy 后台服务继续切换。请勿退回旧版或手动删除文件。",
     "ROUTINES_WAITING": "部分伙伴的旧版例行任务还没转成自动化，Cindy 暂未切换到后台服务，任务和资料都保留在原处。请重新打开 Cindy 再试一次。若仍看到这条提示，请将下方的伙伴名单发给支持团队。",
+    "SWITCH_POSTPONED": "这次没能切换到后台服务，Cindy 会照常使用。下次打开时会再试。",
+    "ENTRY_REFUSED": "Cindy 不认识资料目录里的这个文件，为了保护你的资料，这次先没有打开：",
+    "ENTRY_REFUSED_HELP": "请退出可能正在使用它的程序，把它移到别处，不要删除，再重新打开 Cindy。如果还是打不开，请重启电脑后再试。",
+    "ENTRY_LINKED": "资料目录里的这个文件和别处的文件连在一起，为了保护你的资料，这次先没有打开：",
+    "ENTRY_LINKED_HELP": "请退出可能正在使用它的程序，把这个文件复制一份，再用复制出来的文件替换原来的，文件名保持不变，然后重新打开 Cindy。如果还是打不开，请重启电脑后再试。",
     "WINDOW_DATA_COPY_FAILED": "未能带入原来的窗口资料（内嵌浏览器登录、界面设置、草稿和窗口位置等）。原目录里的资料完好无损。可以重试，或先不带过去直接打开 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
     "WINDOW_DATA_COPY_SKIP": "先不带过去",
@@ -5270,6 +5275,7 @@
         "refreshNoNew": "模型列表已是最新，无新增",
         "refreshFailed": "模型列表刷新失败，请稍后再试",
         "refreshReconnect": "模型列表刷新失败。重新连接此供应商后再试。",
+        "vertexCatalogUnavailable": "当前 API Key 无法获取 Vertex AI 模型列表。请检查密钥和权限，或手动添加模型 ID。",
         "refreshFetchDisabled": "模型目录远程拉取未启用，已跳过刷新",
         "withdrawn": {
           "rowStatus": "上次刷新未列出",
@@ -13661,6 +13667,11 @@
         "HOST_START_FAILED": {
           "body": "Cindy 后台服务启动时出错。",
           "action": "请重新启动 Cindy 后台服务，然后重新打开 Cindy。如果还是出错，运行 cindy-host status 查看原因。"
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "需要重新登录",
+          "body": "这台电脑上保存的登录信息读不出来了。你的本地资料和对话都还在，重新登录后就能继续使用。",
+          "multipleAccounts": "其他账号也需要各自重新登录一次。"
         }
       }
     },

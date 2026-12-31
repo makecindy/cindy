@@ -2,9 +2,10 @@ import { Worker } from 'node:worker_threads';
 import { noteOwnLoopbackPort } from '../loopback-tunnel/ownLoopbackPorts.js';
 import { trackMemoryWorker } from '../process-monitor/worker-memory.js';
 
-import { parseOutboundProxyUrl, type OutboundProxyTarget } from '@cindy/anthropic-compat-proxy';
+import { parseOutboundProxyUrl } from '@cindy/anthropic-compat-proxy';
 
 import { createLogger } from '../logger.js';
+import type { CliProxyRoute } from './outboundProxyResolverCore.js';
 
 const log = createLogger('cli-proxy-bridge');
 
@@ -14,9 +15,12 @@ const DEFAULT_RESOLVE_STALE_WAIT_MS = 1_500;
 const DEFAULT_RESOLVE_COLD_TIMEOUT_MS = 2_500;
 const CLOSE_GRACE_TIMEOUT_MS = 2_000;
 
-export type CliProxyResolver = (
+export type CliProxyResolver = ((
   targetUrl: string,
-) => string | null | undefined | Promise<string | null | undefined>;
+) => string | null | undefined | Promise<string | null | undefined>) & {
+  resolveCliProxyRoute?(targetUrl: string): Promise<CliProxyRoute>;
+  invalidateCliProxyRoute?(targetUrl: string, cacheRevision: number): void;
+};
 
 export interface CliProxyBridgeOptions {
   upstreamConnectTimeoutMs?: number;
@@ -29,10 +33,11 @@ type WorkerToMainMessage =
   | { type: 'listening'; port: number }
   | { type: 'start-error'; message: string }
   | { type: 'resolve'; id: number; targetUrl: string; epoch: number }
+  | { type: 'invalidate-route'; targetUrl: string; epoch: number; cacheRevision: number }
   | { type: 'log'; level: 'info' | 'warn'; message: string; meta?: Record<string, unknown> };
 
 type MainToWorkerMessage =
-  | { type: 'resolve-result'; id: number; epoch: number; ok: true; proxy: OutboundProxyTarget | null }
+  | ({ type: 'resolve-result'; id: number; epoch: number; ok: true } & CliProxyRoute)
   | { type: 'resolve-result'; id: number; epoch: number; ok: false; error: string }
   | { type: 'reset-cache'; epoch: number }
   | { type: 'close' };
@@ -57,6 +62,9 @@ const sockets = new Set();
 const routeCache = new Map();
 const inFlightResolves = new Map();
 const pendingResolves = new Map();
+const loopbackAddresses = new net.BlockList();
+loopbackAddresses.addSubnet('127.0.0.0', 8);
+loopbackAddresses.addAddress('::1', 'ipv6');
 
 function postLog(level, message, meta) {
   try {
@@ -359,7 +367,7 @@ function requestResolveFromMain(targetUrl, epoch) {
 async function resolveTarget(targetUrl) {
   const now = Date.now();
   const cached = routeCache.get(targetUrl);
-  if (cached && cached.expiresAt > now) return cached.proxy;
+  if (cached && cached.expiresAt > now) return cached.route;
 
   const epoch = currentEpoch;
   const refresh = requestResolveFromMain(targetUrl, epoch);
@@ -380,7 +388,7 @@ async function resolveTarget(targetUrl) {
         targetUrl,
         waitMs,
       });
-      return cached.proxy;
+      return cached.route;
     }
     throw new Error('proxy route resolution timed out after ' + waitMs + 'ms');
   } finally {
@@ -388,11 +396,35 @@ async function resolveTarget(targetUrl) {
   }
 }
 
+function isLoopbackConnectRefusal(error, proxyPort) {
+  if (!error || typeof error !== 'object') return false;
+  if (error instanceof AggregateError) {
+    return error.errors.length > 0 && error.errors.every((attempt) => isLoopbackConnectRefusal(attempt, proxyPort));
+  }
+  const { code, syscall, port, address } = error;
+  if (code !== 'ECONNREFUSED' || syscall !== 'connect' || port !== proxyPort || typeof address !== 'string') return false;
+  const family = net.isIP(address);
+  return family !== 0 && loopbackAddresses.check(address, family === 6 ? 'ipv6' : 'ipv4');
+}
+
 async function openUpstream(host, port) {
-  const proxy = await resolveTarget(targetUrlOf(host, port));
+  const targetUrl = targetUrlOf(host, port);
+  const route = await resolveTarget(targetUrl);
+  const { proxy, cacheRevision } = route;
   if (!proxy) return connectDirect(host, port);
-  if (proxy.kind === 'socks5') return connectViaSocks5(proxy, host, port);
-  return connectViaHttpProxy(proxy, host, port);
+
+  const connectViaProxy = proxy.kind === 'socks5' ? connectViaSocks5 : connectViaHttpProxy;
+  try {
+    return await connectViaProxy(proxy, host, port);
+  } catch (err) {
+    if (routeCache.get(targetUrl)?.route === route && isLoopbackConnectRefusal(err?.cause ?? err, proxy.port)) {
+      routeCache.delete(targetUrl);
+      if (cacheRevision !== undefined) {
+        parentPort.postMessage({ type: 'invalidate-route', targetUrl, epoch: currentEpoch, cacheRevision });
+      }
+    }
+    throw err;
+  }
 }
 
 function handleConnect(req, client, head) {
@@ -460,18 +492,19 @@ parentPort.on('message', (msg) => {
     if (!pending) return;
     pendingResolves.delete(msg.id);
     if (msg.ok) {
+      const route = { proxy: msg.proxy, cacheRevision: msg.cacheRevision };
       if (msg.epoch === currentEpoch && ROUTE_CACHE_TTL_MS > 0) {
-        if (msg.proxy) {
+        if (route.proxy) {
           if (routeCache.size >= ROUTE_CACHE_MAX_ENTRIES) routeCache.clear();
           routeCache.set(pending.targetUrl, {
-            proxy: msg.proxy,
+            route,
             expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
           });
         } else {
           routeCache.delete(pending.targetUrl);
         }
       }
-      pending.resolve(msg.proxy || null);
+      pending.resolve(route);
     } else {
       pending.reject(new Error(msg.error || 'route resolution failed'));
     }
@@ -531,12 +564,14 @@ function handleResolveRequest(w: Worker, id: number, targetUrl: string, epoch: n
     return;
   }
   Promise.resolve()
-    .then(() => fn(targetUrl))
+    .then(async (): Promise<CliProxyRoute> => {
+      if (fn.resolveCliProxyRoute) return fn.resolveCliProxyRoute(targetUrl);
+      return { proxy: parseOutboundProxyUrl(await fn(targetUrl)) };
+    })
     .then(
-      (raw) => {
+      (route) => {
         if (activeWorker !== w) return;
-        const proxy = parseOutboundProxyUrl(raw);
-        postToWorker(w, { type: 'resolve-result', id, epoch, ok: true, proxy });
+        postToWorker(w, { type: 'resolve-result', id, epoch, ok: true, ...route });
       },
       (err: unknown) => {
         if (activeWorker !== w) return;
@@ -605,6 +640,12 @@ export function ensureCliProxyBridge(
       }
       if (msg.type === 'resolve') {
         handleResolveRequest(w, msg.id, msg.targetUrl, msg.epoch);
+        return;
+      }
+      if (msg.type === 'invalidate-route') {
+        if (activeWorker === w && msg.epoch === resolverEpoch) {
+          resolveRoute?.invalidateCliProxyRoute?.(msg.targetUrl, msg.cacheRevision);
+        }
         return;
       }
       if (msg.type === 'log') {

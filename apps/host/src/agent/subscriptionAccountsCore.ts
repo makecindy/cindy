@@ -33,7 +33,7 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
   reserve: '别的电脑或分享来宾来用时，按本机设的最低保留配额停下。已绑定或指定了账号的任务由启动租约拒绝；没有账号表、只有 ChatGPT 主登录时，由 readLegacySubscriptionBelowReserve 在启动和每次发送前拒绝。它和 runHost 发送前的检查读同一处：同一份登录的实时额度和存下来的记录，哪个新用哪个，只更新记录里有的那几项限额，都没有就放行，和桌面一致。没写明属于哪个登录的记录，要先读到过这份登录自己的额度才算数。设了保留配额时，ChatGPT 额度超过 30 秒就重读，Claude 只在接近保留线时才这么勤。本人在本机用不受影响。',
   login: '主账号或旧式独立 ChatGPT 连接登录、退出后，loginChanged 立即作废这个账号的缓存并重读（没有账号表、只登录了一个账号时也一样），刚登录完就能发消息，也不显示上一个登录的额度。换登录的途中（settled 为 false）只作废不重读，否则会拿旧登录又启动一次 Codex；主 ChatGPT 账号要等旧进程关掉（onAuthBoundary）才算换完。',
   handover: '桌面占用资料期间可能给任务换账号、新建独立连接或改智能路由的选择。交还后第一次读账号文件、归属文件和智能路由绑定都会重新读盘，不用占用前的缓存，也不把旧账号写回去。',
-  view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。分享额度和分组经 activeHostSubscriptionAccounts().facts 读它，不另建一份；那里只有 facts、known、onAccountChange，不能作废登录或拒绝凭据。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。没有绑定到 Cindy 的主账号一律当作未登录，不看之前读到的登录状态，所以智能路由不会把任务记到它名下。',
+  view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。分享额度和分组经 activeHostSubscriptionAccounts().facts 读它，不另建一份；那里提供 facts、known、onAccountChange，分组还可以经 credentialOf、rejectCredential 上报坏登录；分享只用前三个；都不能作废登录。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。没有绑定到 Cindy 的主账号一律当作未登录，不看之前读到的登录状态，所以智能路由不会把任务记到它名下。',
 } as const;
 
 const KINDS = ['anthropic', 'openai'] as const;
@@ -45,7 +45,7 @@ const API_KEY_POOL = '[UNSUPPORTED_CAPABILITY] Host does not run ordinary tasks 
 type Allocator = Pick<ReturnType<typeof createMixedAccountAllocator>, 'acquire' | 'load' | 'memoryCooling'>;
 
 export interface HostSubscriptionAccountsPorts {
-  facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'invalidate' | 'rejectCredential' | 'onAccountChange'>;
+  facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'credentialOf' | 'invalidate' | 'rejectCredential' | 'onAccountChange'>;
   allocators: Record<SubscriptionProvider, Allocator>;
   chatgpt: HostChatgptAccounts;
   readLegacySubscriptionBelowReserve: SubscriptionAccountAgentPorts['readLegacySubscriptionBelowReserve'];
@@ -401,7 +401,13 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
 
   return {
     read,
-    facts: { facts: facts.facts, known: facts.known, onAccountChange: facts.onAccountChange },
+    facts: {
+      facts: facts.facts,
+      known: facts.known,
+      ...(facts.credentialOf ? { credentialOf: facts.credentialOf } : {}),
+      rejectCredential: facts.rejectCredential,
+      onAccountChange: facts.onAccountChange,
+    },
     async belowReserve(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<boolean | undefined> {
       const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
       return info?.authenticated && info.usage ? poolBoundBelowReserve(kind, info.usage, model, reservePercent, Date.now()) : undefined;

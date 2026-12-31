@@ -56,6 +56,7 @@ export function UnifiedModelRow({
   anchor,
   config,
   pluginMark,
+  pluginLabel,
   selected,
   active,
   isFavoriteRow,
@@ -100,6 +101,7 @@ export function UnifiedModelRow({
   anchor: UnifiedAnchor;
   config: UnifiedRowConfig | null;
   pluginMark?: ReactNode;
+  pluginLabel?: string | undefined;
   selected: boolean;
   active: boolean;
   isFavoriteRow: boolean;
@@ -155,9 +157,9 @@ export function UnifiedModelRow({
   const openConfig = (element: HTMLElement, toggle = false) => {
     if (!paymentRequired && customizable) onReveal(anchor, element, toggle);
   };
-  const tripleTitle = config && engineOption ? `${engineOption.label}${
+  const tripleTitle = pluginLabel ?? (config && engineOption ? `${engineOption.label}${
     configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
-  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}` : undefined;
+  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}` : undefined);
   const effortScrubCapable =
     !measurementOnly &&
     customizable &&
@@ -169,6 +171,7 @@ export function UnifiedModelRow({
     !(config.agent === 'pi' && config.capability?.thinkingToggle === true);
   const quickConfigurable =
     !measurementOnly &&
+    !pluginLabel &&
     !!onQuickConfig &&
     customizable &&
     !paymentRequired &&
@@ -346,6 +349,7 @@ export function UnifiedModelRow({
   );
   const showCustomize = !!configurationEnabled && customizable;
   const renderTripleContent = (displayEffort: Effort | null) => {
+    if (pluginMark) return pluginMark;
     const shownEffort = displayEffort ?? config?.effort ?? null;
     return config && engineOption ? (
       <>
@@ -361,7 +365,7 @@ export function UnifiedModelRow({
           ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
           : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
       </>
-    ) : pluginMark;
+    ) : null;
   };
   const routeDetails = (
     <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">

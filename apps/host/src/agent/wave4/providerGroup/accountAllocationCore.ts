@@ -51,9 +51,9 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
         const source = factory(owner);
         const facts: HostSubscriptionAccountFactsSource = {
           ...source,
-          facts(provider, accountId, check) {
+          facts(provider, accountId, check, options) {
             current();
-            return source.facts(provider, accountId, check);
+            return source.facts(provider, accountId, check, options);
           },
           invalidate(provider, accountId, reason) {
             current();
@@ -79,7 +79,7 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
     memoryCooling: (provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined =>
       current()?.memoryCooling(provider, accountId),
     load: (accountId: string): number => live?.allocator.load?.(accountId) ?? 0,
-    invalidateAccount(provider: SubscriptionProvider, accountId: string, reason: 'quota-reset' | 'login' | 'logout'): void {
+    invalidateAccount(provider: SubscriptionProvider, accountId: string, reason: 'quota-reset'): void {
       if (!closed) adopted?.facts.invalidate(provider, accountId, reason);
     },
     async close(): Promise<void> {

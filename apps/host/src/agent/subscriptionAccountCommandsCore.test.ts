@@ -260,10 +260,10 @@ for (const user of ['an ordinary task', 'an account group']) {
   test(`an account ${user} is using is neither removed nor signed in again`, async t => {
     const f = await fixture(t, { kind: 'openai', accounts: [{}] });
     const [id] = f.ids;
-    const invalidated: string[] = [];
+    const cleared: string[] = [];
+    const notices = () => f.state.log.splice(0).filter(entry => /^(login|logout|cooling):/.test(entry));
     const stop = user === 'an ordinary task' ? (f.state.running.set(id!, 1), () => { f.state.running.clear(); })
-      : shareSubscriptionAccountUse({ running: () => 1, invalidate: (_kind, account, reason) => { invalidated.push(`${reason}:${account}`); },
-        clearCooling: (_kind, account) => { invalidated.push(`cooling:${account}`); } });
+      : shareSubscriptionAccountUse({ running: () => 1, clearCooling: (_kind, account) => { cleared.push(account); } });
     t.after(stop);
 
     await assert.rejects(f.run({ action: 'remove', accountId: id }), { message: 'Account is in use' });
@@ -272,16 +272,17 @@ for (const user of ['an ordinary task', 'an account group']) {
     assert.equal(f.requests.length, 0);
 
     stop();
-    const release = shareSubscriptionAccountUse({ running: () => 0, invalidate: (_kind, account, reason) => { invalidated.push(`${reason}:${account}`); },
-        clearCooling: (_kind, account) => { invalidated.push(`cooling:${account}`); } });
+    const release = shareSubscriptionAccountUse({ running: () => 0, clearCooling: (_kind, account) => { cleared.push(account); } });
     t.after(release);
     f.box.signIn = async () => { throw new Error('login_failed'); };
     await assert.rejects(f.run({ action: 'login', accountId: id, loginKey: 'two' }), { message: 'login_failed' });
-    assert.deepEqual(invalidated.splice(0), [`login:${id}`], 'a failed sign-in is read again but keeps the account set aside');
+    assert.deepEqual(cleared, [], 'a failed sign-in keeps the account set aside');
+    assert.deepEqual(notices(), [`login:${id}`], 'but the saved login is read again');
     f.box.signIn = async () => ({ identity: 'me@example.invalid' });
     await f.run({ action: 'login', accountId: id, loginKey: 'three' });
     await f.run({ action: 'remove', accountId: id });
-    assert.deepEqual(invalidated, [`cooling:${id}`, `login:${id}`, `logout:${id}`, `cooling:${id}`], 'groups read the login again and stop setting the account aside');
+    assert.deepEqual(cleared, [id, id], 'groups stop setting the account aside after a sign-in and after a removal');
+    assert.deepEqual(notices(), [`cooling:${id}`, `login:${id}`, `logout:${id}`, `cooling:${id}`]);
     assert.equal(f.accountsNow().length, 0);
   });
 }

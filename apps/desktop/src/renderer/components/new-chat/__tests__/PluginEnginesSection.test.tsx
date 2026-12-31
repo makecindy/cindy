@@ -1082,6 +1082,23 @@ describe('host-routed plugin engine trigger', () => {
     expect(trigger.textContent).not.toMatch(/Google Gemini|Orchid API|removed-provider/);
   });
 
+  it('shows the active custom Antigravity route in its provider row and keeps it on selection', async () => {
+    const selection = { providerId: pluginEngineHostRoutedProviderId(agy.key, custom.id), modelId: 'neon' };
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    render(<ModelSelector purpose="chat" modelId="neon" effort="" vendorKey="pi" remoteAgent={undefined}
+      onModelChange={onModelChange} onEffortChange={vi.fn()} providersOverride={[custom]}
+      pluginEngines={{ engines: [agy], active: selection, onSelect }}
+    />);
+    fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Orchid API' }));
+    const model = await screen.findByRole('option', { name: /Gemini Neon/ });
+    expect(model.querySelector('[data-unified-triple]')?.textContent).toBe('Antigravity');
+    fireEvent.click(model);
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith(expect.objectContaining(selection)));
+    expect(onModelChange).not.toHaveBeenCalled();
+  });
+
   it('keeps the direct Google Gemini subscription separate from the custom Antigravity source', () => {
     render(<ModelSelector purpose="chat" modelId="neon" effort="" vendorKey="pi" remoteAgent={undefined}
       onModelChange={vi.fn()} onEffortChange={vi.fn()} providersOverride={[custom]}

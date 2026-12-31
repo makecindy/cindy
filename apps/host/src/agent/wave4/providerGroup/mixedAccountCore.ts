@@ -819,25 +819,25 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       live();
       check();
       const ref = resolveSubscriptionPoolProvider(providerId);
-      if (!ref || ref.kind !== 'openai') return false;
-      const pool = readPool('openai');
-      if (!pool || (pool.disconnected === true && ref.providerId === 'openai')) return false;
+      if (!ref || ref.kind !== kind) return false;
+      const pool = readPool(kind);
+      if (!pool || (pool.disconnected === true && ref.providerId === kind)) return false;
       const key = `task:${hostSessionId}`;
-      const readBound = () => readAccountBinding(key, 'openai')?.accountId ?? pinnedOwnAccount(ref);
+      const readBound = () => readAccountBinding(key, kind)?.accountId ?? pinnedOwnAccount(ref);
       const boundId = readBound();
       if (!boundId) return false;
-      const destination = accountProviderId('openai', boundId);
+      const destination = accountProviderId(kind, boundId);
       if (destination !== ref.providerId) return false;
       const request = prepare(providerId, model, [key], {
         includeApiKeys: true,
-        agent: model.startsWith('chatgpt/') ? 'pi' : 'codex',
+        agent: kind === 'anthropic' ? 'claude-code' : model.startsWith('chatgpt/') ? 'pi' : 'codex',
         remote: true,
         ownComputer: false,
         resuming: false,
         exclude: new Set([boundId]),
       });
-      const admits = () => accountProviderId('openai', boundId) === destination
-        && (!apiKeyPoolMembers(destination).length || apiKeyPoolAllowsAutoSwitch(destination))
+      const admits = () => accountProviderId(kind, boundId) === destination
+        && (kind !== 'openai' || !apiKeyPoolMembers(destination).length || apiKeyPoolAllowsAutoSwitch(destination))
         && routeAdmits(request, destination, model) && routeAdmits(request, request.ref.providerId, model);
       if (!admits()) return false;
       const facts = await readFacts(request, () => { live(); check(); });
