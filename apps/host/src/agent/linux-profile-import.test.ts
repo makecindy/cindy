@@ -510,3 +510,95 @@ test('Linux import allows nested symlinks inside cindy-versions/versions/<id>/ru
     await assert.rejects(importLinuxProfileOnce(badSource, badTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
   }
 });
+
+test('Linux import preserves allowed profile links, skips managed plugin/codex links, and rejects link tampering across resume', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'cutover-linux-profile-links-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const source = join(root, 'source');
+  const target = join(root, 'target');
+  const outside = join(root, 'outside');
+  const owner = join(source, 'owners', 'owner-a');
+  const previousHome = process.env.HOME;
+  const previousCodexHome = process.env.CODEX_HOME;
+  process.env.HOME = home;
+  delete process.env.CODEX_HOME;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousCodexHome;
+  });
+
+  await fs.mkdir(join(home, '.codex'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(outside, { recursive: true, mode: 0o700 });
+  await fs.mkdir(target, { recursive: true, mode: 0o700 });
+  await fs.writeFile(join(home, '.codex', 'auth.json'), '{"ok":true}');
+  await fs.writeFile(join(outside, 'external.txt'), 'external');
+
+  await fs.mkdir(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', '.bin'), { recursive: true });
+  await fs.mkdir(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'tool'), { recursive: true });
+  await fs.writeFile(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'tool', 'cli.js'), 'cli');
+  await fs.symlink('../tool/cli.js', join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', '.bin', 'tool'));
+  await fs.symlink(join(outside, 'gone', 'pkg'), join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'removed'));
+  await fs.mkdir(join(owner, 'bots', 'bot-a'), { recursive: true });
+  await fs.symlink(outside, join(owner, 'bots', 'bot-a', 'workspace'));
+  await fs.mkdir(join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin'), { recursive: true });
+  await fs.symlink('/usr/bin/python3', join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3'));
+
+  const approvedSkill = join(owner, 'ghost-install-state', 'skill-snapshots', 'helper', 'rev-1', 'skills', 'guide');
+  await fs.mkdir(approvedSkill, { recursive: true });
+  await fs.writeFile(join(approvedSkill, 'SKILL.md'), '# guide\n');
+  await fs.mkdir(join(owner, 'ghost-install-state', 'agent-skills', 'skills'), { recursive: true });
+  await fs.symlink(approvedSkill, join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'));
+
+  await fs.mkdir(join(source, 'codex-home', 'tmp'), { recursive: true });
+  await fs.symlink(join(home, '.codex', 'auth.json'), join(source, 'codex-home', 'auth.json'));
+  await fs.symlink('../gone-tmp', join(source, 'codex-home', 'tmp', 'ephemeral'));
+
+  await fs.mkdir(join(source, 'logs'), { recursive: true });
+  await fs.writeFile(join(source, 'logs', 'main-2026-12-31.log'), 'released');
+  await fs.symlink('main-2026-12-31.log', join(source, 'logs', 'current.log'));
+  await fs.symlink('main-2026-12-31.log', join(source, 'logs', 'latest'));
+  await fs.writeFile(join(source, 'settings.json'), '{"ok":true}\n');
+
+  let interrupted = false;
+  await assert.rejects(importLinuxProfileOnce(source, target, () => {
+    if (!interrupted && existsSync(join(target, 'codex-home'))) {
+      interrupted = true;
+      throw Error('interrupted mid-publish');
+    }
+  }), /interrupted mid-publish/);
+
+  const publishedTmpLink = join(target, 'codex-home', 'tmp', 'ephemeral');
+  await fs.unlink(publishedTmpLink);
+  await fs.symlink('../tampered-tmp', publishedTmpLink);
+  await assert.rejects(importLinuxProfileOnce(source, target, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  await fs.unlink(publishedTmpLink);
+  await fs.symlink('../gone-tmp', publishedTmpLink);
+
+  const imported = await importLinuxProfileOnce(source, target, () => {});
+  imported.finish();
+
+  const targetOwner = join(target, 'owners', 'owner-a');
+  assert.equal(await fs.readlink(join(targetOwner, 'dialogues', '2026-12-01', 'site', 'node_modules', '.bin', 'tool')), '../tool/cli.js');
+  assert.equal(await fs.readlink(join(targetOwner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'removed')), join(outside, 'gone', 'pkg'));
+  assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-a', 'workspace')), outside);
+  assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3')), '/usr/bin/python3');
+  assert.equal(await fs.readlink(join(target, 'codex-home', 'tmp', 'ephemeral')), '../gone-tmp');
+  assert.equal(await fs.readlink(join(target, 'logs', 'latest')), 'main-2026-12-31.log');
+  await assert.rejects(fs.lstat(join(targetOwner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide')), { code: 'ENOENT' });
+  await assert.rejects(fs.lstat(join(target, 'codex-home', 'auth.json')), { code: 'ENOENT' });
+  await assert.rejects(fs.lstat(join(target, 'logs', 'current.log')), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(join(outside, 'external.txt'), 'utf8'), 'external');
+
+  const badSource = join(root, 'bad-source');
+  const badTarget = join(root, 'bad-target');
+  await fs.mkdir(join(badSource, 'owners', 'owner-a', 'dialogues', 'worktree-markers'), { recursive: true });
+  await fs.mkdir(badTarget, { recursive: true });
+  await fs.symlink(join(outside, 'external.txt'), join(badSource, 'owners', 'owner-a', 'dialogues', 'worktree-markers', 'task.json'));
+  await assert.rejects(importLinuxProfileOnce(badSource, badTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(await fs.readdir(badTarget), []);
+});
