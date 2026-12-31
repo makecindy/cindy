@@ -24,7 +24,11 @@ import {
   type RegionScreenshotAction,
   type RegionScreenshotComposeTarget,
 } from '../../shared/regionScreenshot';
-import { handOffScreenshotToTask, registerScreenshotComposeIpc } from './compose';
+import {
+  focusMainWindowForScreenshotHandoff,
+  handOffScreenshotToTask,
+  registerScreenshotComposeIpc,
+} from './compose';
 import { OverlayPool } from './overlays';
 import { ScreenshotEditor } from './editor';
 import { RecordingPreview } from './recordingPreview';
@@ -47,10 +51,13 @@ let starting = false;
 let active: RegionScreenshotSession | null = null;
 const pool = new OverlayPool();
 const recordingPreview = new RecordingPreview();
-const editor = new ScreenshotEditor((result) => {
-  lastRegions.set(result.display.id, result.selection);
-  void runAction(result);
-});
+const editor = new ScreenshotEditor(
+  (result) => {
+    lastRegions.set(result.display.id, result.selection);
+    void runAction(result);
+  },
+  (action, ownerScope, composerTarget) => prepareMainWindowFocus(action, ownerScope, composerTarget),
+);
 const lastRegions = new Map<number, RegionRect>();
 const disposers: Array<() => void> = [];
 
@@ -223,6 +230,7 @@ export async function startRegionScreenshot(composerTarget: RegionScreenshotComp
       }),
       openEditor: (image, display, selection) => editor.open(image, display, selection, ownerScope, composerTarget),
       openRecording: (bytes, format, display) => recordingPreview.open(bytes, format, display, ownerScope),
+      onBeforeResultClose: (action) => prepareMainWindowFocus(action, ownerScope, composerTarget),
       onResult: (value) => {
         result = value;
         const { display, selection } = value;
@@ -265,8 +273,21 @@ export async function startRegionScreenshot(composerTarget: RegionScreenshotComp
   }
 }
 
+function handsOffToMainWindow(action: RegionScreenshotAction | null, composerTarget: RegionScreenshotComposeTarget | null): boolean {
+  return isRegionScreenshotAiAction(action) || (action === 'copy' && !!composerTarget);
+}
+
+function prepareMainWindowFocus(
+  action: RegionScreenshotAction,
+  ownerScope: string,
+  composerTarget: RegionScreenshotComposeTarget | null,
+): void {
+  if (!handsOffToMainWindow(action, composerTarget)) return;
+  focusMainWindowForScreenshotHandoff(ownerScope);
+}
+
 function takesFocus(action: RegionScreenshotAction | null, composerTarget: RegionScreenshotComposeTarget | null): boolean {
-  return action === 'save' || isRegionScreenshotAiAction(action) || (action === 'copy' && !!composerTarget);
+  return action === 'save' || handsOffToMainWindow(action, composerTarget);
 }
 
 async function runAction({ action, image, display, selection, ownerScope, translationLanguage, composerTarget }: RegionScreenshotResult) {
