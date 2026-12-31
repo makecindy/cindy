@@ -9651,6 +9651,7 @@ describe('DeviceLinkClient', () => {
         const fallback = h.current();
         fallback.ack();
         expect(h.client.getStatus()).toBe('online');
+        h.client.connectNow('already-online');
 
         sleepFor(16 * 60_000);
         await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_WAKE_CHECK_MS);

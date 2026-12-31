@@ -1188,9 +1188,9 @@ export class DeviceLinkClient {
     opts?: { overrideCongestionCooldown?: boolean; keepInFlightAttempt?: boolean },
   ): void {
     const suspendHeld = this.systemSuspendHeld;
+    if (this.status === 'online') return;
     this.clearSystemSuspendWatch();
     if (this.connectionIssue?.kind === 'device-removed') return;
-    if (this.status === 'online') return;
     if (
       opts?.keepInFlightAttempt
       && !suspendHeld
