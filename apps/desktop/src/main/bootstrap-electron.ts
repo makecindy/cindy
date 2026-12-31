@@ -818,6 +818,8 @@ import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
 import { registerEngineRootMarkers, startAgentProcessPriorityWatcher } from './agent-process-priority';
 import {
   listRegisteredLocalAgentProcesses,
+  listDetachedCommandGroups,
+  listTaskExecutorProcesses,
   resolveAgentProcessRegistration,
   type RegisteredLocalAgentProcess,
 } from './process-monitor/codex-process-registry.js';
@@ -1099,6 +1101,8 @@ import { createHostClientOpenFile } from './git-review/hostClientOpenFile.js';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
 import { registerTaskManagementIpc } from './task-management/ipc.desktop.js';
+import { registerAgentPowerNotice } from './resource-governor/ipc.desktop.js';
+import { setLagSource } from './resource-governor/index.js';
 import { registerModelVisibilityOwnerClaimIpc } from './maker-host/model-visibility-owner-claim.js';
 import { registerRemotePrecreatedWorktreeLedgerIpc } from './remotePrecreatedWorktreeLedger';
 import { registerTerminalHandlers } from './maker-ipc/terminal-handlers';
@@ -4635,6 +4639,8 @@ try {
   startAgentProcessPriorityWatcher({
     listAcpHarnessPids: peekLivePluginHarnessPids,
     listLocalAgentProcesses: listLocalWindowsAgentProcesses,
+    listTaskExecutorProcesses,
+    listDetachedCommandGroups,
   });
 } catch (err) {
   createLogger('agent-process-priority').warn('watcher start threw', { error: String(err) });
@@ -4645,6 +4651,7 @@ try {
     logger: createLogger('event-loop-lag'),
   });
   onQuit('event-loop-lag-monitor', () => eventLoopLagMonitor.stop(), 'sync');
+  setLagSource(() => eventLoopLagMonitor.snapshot().lastLagAt);
 } catch (err) {
   createLogger('event-loop-lag').warn('monitor start threw', {
     error: err instanceof Error ? err.name : typeof err,
@@ -12588,6 +12595,7 @@ async function initializeReadyDesktop(): Promise<void> {
   if (!hostClientMode) registerComposerDraftSyncIpc();
   registerSidebarSettingsIpc();
   registerTaskManagementIpc();
+  onQuit('agent-power-notice', registerAgentPowerNotice(), 'sync');
   registerProjectOrderIpc();
   registerRemotePrecreatedWorktreeLedgerIpc();
   if (!hostClientMode) registerTerminalHandlers({

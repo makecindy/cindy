@@ -71,6 +71,7 @@ import {
   type TurnPermissionPolicy,
   botRuntimeSkillPolicy,
   isolatedBotProfile,
+  type CodexCommandGateBinding,
 } from '../base-agent.js';
 import { canonicalSkillPathAsync, skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import {
@@ -139,6 +140,7 @@ import {
   extractAutoReviewUserIntent,
   appendAutoReviewUserIntent,
   normalizeAutoReviewUserIntent,
+  AUTO_REVIEW_RETURN_GUIDANCE,
   createAutoReviewActionContext,
   createAutoReviewAgentTextTracker,
   isAutoReviewNewUserInput,
@@ -3701,6 +3703,7 @@ assertRouteCurrent();
 
     let createTransport: (modelProvider?: string, catalogArgs?: string[]) => import('./app-server/transport.js').Transport;
     let localBinaryPath: string | undefined;
+    let commandGate: CodexCommandGateBinding | undefined;
     if (remoteHostId) {
       if (!this.deps.getRemoteCodexTransport) {
         throw new Error(
@@ -3715,27 +3718,35 @@ assertRouteCurrent();
       if (hostPurpose !== 'control-plane') {
         env = { ...env };
         applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
+        commandGate = await this.deps.codexCommandGate?.bindAppServer();
+        if (commandGate) env = { ...env, ...commandGate.env };
       }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         exclusiveReader: true,
         binaryPath,
         env,
-        extraArgs: modelProvider
-          ? [...catalogArgs, '-c', `model_provider=${JSON.stringify(modelProvider)}`]
-          : catalogArgs,
-        onProcessSpawned: (pid, child) => this.deps.registerLocalCodexAppServerProcess?.({
-          pid, child,
-          ...(dedicatedSessionId ? { sessionId: dedicatedSessionId } : {}),
-          role:
-            hostPurpose === 'control-plane'
-              ? 'control-plane-service'
-              : 'task-host',
-        }),
+        extraArgs: [
+          ...catalogArgs,
+          ...(modelProvider ? ['-c', `model_provider=${JSON.stringify(modelProvider)}`] : []),
+          ...(commandGate?.extraArgs ?? []),
+        ],
+        onProcessSpawned: (pid, child) => {
+          if (commandGate) child.once('exit', () => commandGate?.releaseAll('app-server-exited'));
+          return this.deps.registerLocalCodexAppServerProcess?.({
+            pid, child,
+            ...(dedicatedSessionId ? { sessionId: dedicatedSessionId } : {}),
+            role:
+              hostPurpose === 'control-plane'
+                ? 'control-plane-service'
+                : 'task-host',
+          });
+        },
       });
     }
 
     const host = new AppServerHost({
       createTransport,
+      commandGate,
       prepareNativeRequestCatalog,
       supportsModelProviderSelection: codexProxyActive && !remoteHostId,
       defaultModelProviderId,
@@ -3761,7 +3772,10 @@ assertRouteCurrent();
         this.deps.getCodexSubagentIdentity?.({ childThreadId }),
       codexOpenAiWebSocketsEnabled,
       codexSubagentRoutingProfile,
-      onRetired: hostRetirementCleanup,
+      onRetired: async () => {
+        commandGate?.dispose();
+        await hostRetirementCleanup?.();
+      },
       onProcessExitConfirmed: () => {
         this.exitConfirmedHosts.add(host);
         this.settleLateConfirmedHostExit(key, host);
@@ -5399,9 +5413,9 @@ assertRouteCurrent();
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext>;
     const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
-    const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
-      if (newUserInput) autoReviewAgentText.beginUserInput();
+    const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput?: boolean): void => {
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority), newUserInput === true);
+      if (newUserInput ?? true) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
       currentAutoReviewAuthority = source.authority && { ...source.authority };
@@ -6359,7 +6373,10 @@ assertRouteCurrent();
       );
     }
     let nativeAutoReviewUnavailable = false;
-    let nativeApprovalsReviewerRouteSupported = sessionCredentialMode === 'oauth-bearer';
+    const nativeReviewerAvailable = (providerId: string | null | undefined, credentialMode: AgentCredentialMode | undefined): boolean =>
+      credentialMode === 'oauth-bearer' ||
+      (providerId === 'xd' && !opts.remoteHostId && this.deps.registerCodexReviewerRouteContext !== undefined);
+    let nativeApprovalsReviewerRouteSupported = nativeReviewerAvailable(opts.providerId, sessionCredentialMode);
     let approvalsReviewerRouteSupported = nativeApprovalsReviewerRouteSupported;
     let nativeContinuationConfig: Record<string, unknown> = {};
     if (!reviewMode && nativeApprovalsReviewerRouteSupported) {
@@ -6440,7 +6457,7 @@ assertRouteCurrent();
     const runtimeWritableRoots = (): string[] =>
       hardReadOnly ? [] : [...new Set([hosted?.workingDir ?? opts.workingDir, ...mutableWritableDirs])];
     const sessionReviewPlatform: NodeJS.Platform = opts.remoteHostId ? 'linux' : hosted ? hosted.platform : process.platform;
-    const reviewAutoAction = (action: ReviewableAction, hostAutoApprove = false, hostShortcutOnly = false, subagentCall = false): Promise<AutoReviewDecision> => {
+    const reviewAutoAction = (action: ReviewableAction, hostAutoApprove = false, hostShortcutOnly = false, subagentCall = false, confirmEachCall = false): Promise<AutoReviewDecision> => {
       const directoryGeneration = autoReviewDirectoryGeneration;
       const request = {
         sessionId: opts.sessionId,
@@ -6450,6 +6467,7 @@ assertRouteCurrent();
         userIntent: currentAutoReviewIntent,
         precedingBlockedActions: autoReviewActionContext.precedingBlockedActions,
         ...((agentContext) => agentContext ? { agentContext } : {})(autoReviewAgentText.snapshot(undefined, !subagentCall)),
+        ...(confirmEachCall ? { confirmEachCall: true as const } : {}),
         ...(currentAutoReviewAuthority ? { authorizationContext: currentAutoReviewAuthority } : {}),
         action,
         workspaceRoots: runtimeWorkspaceRoots().filter(
@@ -6480,7 +6498,7 @@ assertRouteCurrent();
           );
         if (!cached) autoReviewDecisionCache.set(key, pending);
         return pending;
-      }, (decision) => {
+      }, (decision, prepared) => {
         if (!pending || !key) return decision;
         if (request.userIntent !== currentAutoReviewIntent || request.authorizationContext !== (currentAutoReviewAuthority ?? undefined)
             || autoReviewDecisionCache.get(key) !== pending) {
@@ -6497,8 +6515,7 @@ assertRouteCurrent();
             policyReason: true,
           };
         }
-        autoReviewActionContext.record(action, decision);
-        return decision;
+        return autoReviewActionContext.settle(prepared, decision, hostAutoApprove);
       });
     };
     const reviewPermissionsConfig: Record<string, unknown> = {
@@ -7715,7 +7732,7 @@ assertRouteCurrent();
         model: mutableModel,
       }) ?? sessionCredentialMode;
       nativeApprovalsReviewerRouteSupported =
-        !nativeAutoReviewUnavailable && routeCredentialMode === 'oauth-bearer';
+        !nativeAutoReviewUnavailable && nativeReviewerAvailable(mutableProviderId, routeCredentialMode);
       approvalsReviewerRouteSupported = nativeApprovalsReviewerRouteSupported;
       log.debug('codex Auto reviewer route refreshed', {
         threadId: prefixId(targetThreadId),
@@ -7899,6 +7916,7 @@ assertRouteCurrent();
     };
     const reportExpectedRuntimeMcpAvailability = async (
       knownReports?: Awaited<ReturnType<typeof readExpectedMcpTools>>, signal?: AbortSignal,
+      deferRecoverableNotice = false,
     ): Promise<void> => {
       const mcpConfig = expectedRuntimeMcpConfig();
       if (!mcpConfig) { expectedMcpNeedsRecheck = false; reportedHelperState = undefined; return; }
@@ -7924,7 +7942,7 @@ assertRouteCurrent();
       if (state === 'pending') return;
       if (reportedHelperState === state) return;
       log.warn('Codex expected helper readiness check failed', { threadId: checkedThreadId, state });
-      if (state === 'unverified') return;
+      if (state === 'unverified' || deferRecoverableNotice && state === 'failed') return;
       reportedHelperState = state;
       const message = 'cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.';
       const code = 'CINDY_EXPECTED_HELPER_UNAVAILABLE';
@@ -8742,6 +8760,7 @@ assertRouteCurrent();
             throw new Error('Codex MCP recovery cancelled because the task configuration changed');
           }
         };
+        let deferredReports: Awaited<ReturnType<typeof readExpectedMcpTools>> | undefined;
         try {
           assertRecoveryCurrent();
           let reports;
@@ -8749,7 +8768,8 @@ assertRouteCurrent();
             reports = await awaitCodexRouteSelection(readExpectedMcpTools(expectedRuntimeMcpConfig()!, true), recoverySignal);
           } catch { assertRecoveryCurrent(); return; }
           assertRecoveryCurrent();
-          await reportExpectedRuntimeMcpAvailability(reports, recoverySignal);
+          if (reports.get('cindy_helper')?.state === 'failed') deferredReports = reports;
+          await reportExpectedRuntimeMcpAvailability(reports, recoverySignal, true);
           assertRecoveryCurrent();
           if (![...reports.values()].some(report => report?.state === 'failed')) {
             const onlyOrcaNeedsRecheck = reports.has('cindy_orca') && !reports.get('cindy_orca')
@@ -8770,6 +8790,7 @@ assertRouteCurrent();
             await ensureContextLimitForNextTurn(recoverySignal, true, false);
             if (replacesFreshThread) recoveryThreadId = threadId;
           });
+          deferredReports = undefined;
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(undefined, recoverySignal);
         } catch (error) {
@@ -8779,6 +8800,7 @@ assertRouteCurrent();
           throw error;
         } finally {
           if (mcpRecoveryAbort === abort) mcpRecoveryAbort = undefined;
+          if (deferredReports) await reportExpectedRuntimeMcpAvailability(deferredReports);
         }
       })();
       mcpRecoveryPending = pending;
@@ -9200,6 +9222,7 @@ assertRouteCurrent();
               opts?.hostAutoApprove === true && !forcePrompt,
               reviewPermissionMode !== 'auto',
               descendant,
+              forcePrompt,
             );
           } finally {
             if (pendingApprovals.get(requestId) === reviewEntry) pendingApprovals.delete(requestId);
@@ -9222,7 +9245,8 @@ assertRouteCurrent();
           } else if (decision.verdict === 'allow') {
             return 'accept';
           } else if (reviewPermissionMode === 'auto' && decision.verdict === 'block') {
-            denialReason = formatPermissionDenial('auto', kind === 'mcpServerElicitation' ? policyReason(decision) : decision.reason);
+            denialReason = formatPermissionDenial('auto', kind !== 'mcpServerElicitation' ? decision.reason
+              : decision.returned ? AUTO_REVIEW_RETURN_GUIDANCE : policyReason(decision));
             reportMcpDenial('auto-review', undefined, true, policyReason(decision));
             return 'decline';
           } else {
@@ -14382,9 +14406,9 @@ assertRouteCurrent();
     const handle: AgentSessionHandle = {
       setSubscriptionTurnGuard(admit) { subscriptionGuard = admit; },
       disabledSkillPaths: disabledSkillSnapshot,
-      getAutoReviewOwner: () => currentApprovalConfig().approvalsReviewer === 'auto_review' ? 'native' : 'cindy',
+      getAutoReviewOwner: () => currentApprovalConfig().approvalsReviewer === 'auto_review' && !activeTurnPermissionPolicy ? 'native' : 'cindy',
       reviewAutoPermissionAction: async (action) => {
-        const decision = await reviewAutoAction(action);
+        const decision = await reviewAutoAction(action, false, false, false, true);
         if (decision.unavailable) autoReviewUnavailableNotice.notify(decision);
         return decision;
       },
@@ -16160,7 +16184,8 @@ assertRouteCurrent();
       if (schedulerRefresh) await schedulerRefresh;
     }
     if (!startup.signal.aborted) {
-      await reportExpectedRuntimeMcpAvailability(undefined, startup.signal).catch((error: unknown) => {
+      const deferToFirstSend = Boolean(opts.resumeSessionId) && threadMayHaveRollout;
+      await reportExpectedRuntimeMcpAvailability(undefined, startup.signal, deferToFirstSend).catch((error: unknown) => {
         if (!startup.signal.aborted) throw error;
       });
     }

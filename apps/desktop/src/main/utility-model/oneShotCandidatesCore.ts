@@ -5,7 +5,7 @@ import { matchesDeterministicUsageExhaustionText } from '@cindy/maker-shared/err
 import { parseAuxiliaryTokens, parseAuxiliaryResponse, type AuxiliaryTokens, type AuxiliaryUsageRecorder, type AuxiliaryAttribution } from '../../shared/auxiliaryUsage.js';
 import { isProviderModelRouteDisabled } from '../maker-host/model-route-availability.js';
 import { readUtilityTextStream, streamTextResult } from './streamText.js';
-import { isOpenAiSubscriptionProvider, providerCatalogId } from '@cindy/model-providers';
+import { isOpenAiSubscriptionProvider, isOrganizationManagedProvider, providerCatalogId } from '@cindy/model-providers';
 import { randomUUID } from 'node:crypto';
 
 import type { AgentKind, Maker, OneShotPart } from '@cindy/maker-core';
@@ -735,11 +735,11 @@ async function requestDedicatedAutoReviewCandidateText(
   };
 
   if (opts.signal?.aborted) return cancelledUtilityTextResult(profile);
-  if (isProviderDisabled(readModelDisableOverrides(), candidate.providerId)) {
-    return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'model_unavailable')] };
-  }
 
   if (candidate.id === 'cindy-gateway') {
+    if (isProviderDisabled(readModelDisableOverrides(), candidate.providerId)) {
+      return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'model_unavailable')] };
+    }
     if (!getAppCapabilities().canUseCindyGateway) {
       return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
     }
@@ -780,33 +780,50 @@ async function requestDedicatedAutoReviewCandidateText(
     });
   }
 
-  const provider = getCatalog().providers.find((item) => item.id === candidate.providerId);
-  const configured = provider?.models[candidate.agentKind] ?? [];
-  if (
-    !provider
-    || !provider.agents.includes(candidate.agentKind)
-    || !provider.routing[candidate.agentKind]
-  ) {
+  const accounts = getCatalog().providers
+    .filter((item) => item.id === candidate.providerId
+      || (isOpenAiSubscriptionProvider(item) && !isOrganizationManagedProvider(item)))
+    .sort((a, b) => Number(b.id === candidate.providerId) - Number(a.id === candidate.providerId));
+  if (accounts.length === 0) {
     return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'agent_unavailable')] };
   }
-  if (!('catalogExempt' in candidate && candidate.catalogExempt) && !configured.some((model) => model.id === candidate.model)) {
-    return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'model_unavailable')] };
+  const deadlineAt = Date.now() + opts.timeoutMs;
+  const skipped: UtilityTextAttempt[] = [];
+  for (const provider of accounts) {
+    const accountProfile = { ...profile, id: provider.id };
+    if (opts.signal?.aborted) return cancelledUtilityTextResult(accountProfile);
+    if (!provider.agents.includes(candidate.agentKind) || !provider.routing[candidate.agentKind]) {
+      skipped.push(skippedAttempt(accountProfile, 'agent_unavailable'));
+      continue;
+    }
+    if (
+      isProviderDisabled(readModelDisableOverrides(), provider.id)
+      || isProviderModelRouteDisabled(provider.id, candidate.model)
+      || (!('catalogExempt' in candidate && candidate.catalogExempt)
+        && !(provider.models[candidate.agentKind] ?? []).some((model) => model.id === candidate.model))
+    ) {
+      skipped.push(skippedAttempt(accountProfile, 'model_unavailable'));
+      continue;
+    }
+    const timeoutMs = deadlineAt - Date.now();
+    if (timeoutMs <= 0) break;
+    const result = await requestBuiltinProviderText(evidence, {
+      systemPrompt,
+      provider,
+      agentKind: candidate.agentKind,
+      model: candidate.model,
+      transport: candidate.transport,
+      maxTokens: DEDICATED_AUTO_REVIEW_MAX_TOKENS,
+      timeoutMs,
+      reasoningEffort: candidate.reasoningEffort,
+      signal: opts.signal,
+    });
+    if (result.ok || result.reason !== 'no_candidate') {
+      return skipped.length > 0 ? { ...result, attempts: [...skipped, ...(result.attempts ?? [])] } : result;
+    }
+    skipped.push(...result.attempts);
   }
-  if (isProviderModelRouteDisabled(candidate.providerId, candidate.model)) {
-    return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'model_unavailable')] };
-  }
-
-  return requestBuiltinProviderText(evidence, {
-    systemPrompt,
-    provider,
-    agentKind: candidate.agentKind,
-    model: candidate.model,
-    transport: candidate.transport,
-    maxTokens: DEDICATED_AUTO_REVIEW_MAX_TOKENS,
-    timeoutMs: opts.timeoutMs,
-    reasoningEffort: candidate.reasoningEffort,
-    signal: opts.signal,
-  });
+  return { ok: false, reason: 'no_candidate', attempts: skipped };
 }
 
 function inferUniqueProviderId(agentKind: AgentKind | undefined, model: string | undefined): string | undefined {

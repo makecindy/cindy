@@ -566,7 +566,7 @@ describe('Host engine assembly (runtime.ts) against the desktop construction sit
     const desktop = read(desktopIndex);
     const host = read(path.join(hostAgent, 'runtime.ts'));
     const asHost = (text: string) => text.replaceAll('desktopMakerLogger', 'LOGGER').replaceAll('getPluginRegistry()', 'createPluginRegistry()');
-    for (const start of ['createCommandConcurrencyGate({', 'mergeClaudeHooks(']) {
+    for (const start of ['sharedCommandGate(', 'sharedCodexCommandGate(', 'mergeClaudeHooks(']) {
       assert.equal(call(host, start), asHost(call(desktop, start)), start);
     }
   });

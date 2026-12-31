@@ -33,8 +33,9 @@ const member = (id: string) => ({
 async function signInService(t: TestContext, saved: string) {
   const seen = new EventEmitter();
   const state = {
-    refresh: 'offline' as 'offline' | 'answers' | 'rejects',
-    profileOffline: new Set<string>(),
+    refresh: 'offline' as 'offline' | 'busy' | 'answers' | 'rejects',
+    busy: { status: 503 } as { status: number; retryAfter?: string },
+    profileOffline: new Set<string>(), profileBusy: false, askedAt: [] as number[],
     current: 'saved-0', asked: [] as string[], used: [] as string[], active: 0, mostActive: 0,
     hold: new Map<string, Promise<void>>(),
   };
@@ -47,7 +48,12 @@ async function signInService(t: TestContext, saved: string) {
     const reply = (value: unknown, status = 200) => {
       response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     };
+    const turnAway = () => {
+      const { status, retryAfter } = state.busy;
+      response.writeHead(status, { 'content-type': 'text/html', ...(retryAfter ? { 'retry-after': retryAfter } : {}) }).end('<html>busy</html>');
+    };
     if (pathname === '/api/auth/refresh') {
+      state.askedAt.push(Date.now());
       state.asked.push(body.refreshToken);
       state.active++;
       state.mostActive = Math.max(state.mostActive, state.active);
@@ -57,6 +63,7 @@ async function signInService(t: TestContext, saved: string) {
     await state.hold.get(pathname);
     if (pathname === '/api/auth/refresh') {
       if (state.refresh === 'offline') { request.socket.destroy(); return; }
+      if (state.refresh === 'busy') { turnAway(); return; }
       state.used.push(body.refreshToken);
       if (state.refresh === 'rejects' || body.refreshToken !== state.current) {
         reply({ error: { code: 'INVALID_REFRESH_TOKEN', message: 'replaced' } }, 401);
@@ -68,6 +75,7 @@ async function signInService(t: TestContext, saved: string) {
     } else if (pathname === '/api/me') {
       const token = request.headers.authorization?.replace('Bearer ', '') ?? '';
       if (state.profileOffline.has(token)) { request.socket.destroy(); return; }
+      if (state.profileBusy) { turnAway(); return; }
       const membership = members.get(token);
       if (membership) reply({ membership, passportId: membership.passportId, identities: [membership] });
       else reply({ error: { code: 'UNAUTHORIZED', message: 'unknown' } }, 401);
@@ -102,7 +110,9 @@ function expiredImageTransfer(profile: string) {
   return file;
 }
 
-async function startOffline(t: TestContext) {
+type ServiceState = Awaited<ReturnType<typeof signInService>>['state'];
+
+async function launchSignedIn(t: TestContext, prepare?: (state: ServiceState) => void, unattended = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-offline-start-'));
   let host: SpawnedRealHost | undefined;
   t.after(async () => {
@@ -129,13 +139,20 @@ async function startOffline(t: TestContext) {
   store.write(AUTH_SESSION_KEY, serializeHostSession('global', 'saved-0', device));
   await reconcileHostSkillProjectionOwner({ userDataDir: profile, ownerId: owner });
   const service = await signInService(t, owner);
-  host = await launchRealHost(profile, key.toString('hex'), owner, device, service.url);
+  prepare?.(service.state);
+  host = await launchRealHost(profile, key.toString('hex'), owner, device, service.url, unattended);
+  return { host, owner, profile, service, store, savedToken: () => parseAuthSessionRecord(store.read(AUTH_SESSION_KEY))?.refreshToken };
+}
+
+async function startOffline(t: TestContext, prepare?: (state: ServiceState) => void) {
+  const launched = await launchSignedIn(t, prepare);
+  const { host } = launched;
   const first = await waitForAuthState(host, body => Boolean(body.hostUnavailable) || body.authenticated === true, 'the first start');
   assert.deepEqual([first.authenticated, first.hostUnavailable], [false, { reason: UNREACHABLE }]);
   const window = openWindow(host);
   t.after(window.close);
   await window.shows(waitsForNetwork, 'that it is waiting for the network');
-  return { host, owner, profile, service, store, window, savedToken: () => parseAuthSessionRecord(store.read(AUTH_SESSION_KEY))?.refreshToken };
+  return { ...launched, window };
 }
 
 type OfflineStart = Awaited<ReturnType<typeof startOffline>>;
@@ -193,6 +210,65 @@ for (const [name, lose, sent] of [
     assert.deepEqual([...new Set(started.service.state.used)], sent);
   });
 }
+
+test('a Host started while the sign-in service is down signs in by itself once the service is back', { timeout: 240_000 }, async (t) => {
+  const { host, owner, service, window, savedToken } = await startOffline(t, (state) => { state.refresh = 'busy'; });
+  const { state } = service;
+  await waitForAuthState(host, (body) => {
+    assert.ok(waitsForNetwork(body), 'every window keeps the same reason between attempts');
+    return state.asked.length >= 2 && state.active === 0;
+  }, 'the second attempt to end');
+  assert.equal(savedToken(), 'saved-0');
+
+  state.busy = { status: 502 };
+  state.profileBusy = true;
+  const profileRead = service.arrival('/api/me');
+  state.refresh = 'answers';
+  await profileRead;
+  await waitForAuthState(host, () => savedToken() === 'saved-1', 'the renewed sign-in to be saved');
+  await waitForAuthState(host, body => state.active === 0 && waitsForNetwork(body), 'the attempt to end without the account');
+  state.profileBusy = false;
+  await postJson(host, '/api/auth/refresh', {});
+  const signedIn = await window.shows(body => body.authenticated === true, 'the resumed sign-in');
+  assert.deepEqual([signedIn.owner, 'hostUnavailable' in signedIn], [owner, false]);
+  assert.ok(state.used.length >= 2);
+  assert.deepEqual(state.used, state.used.map((_, index) => `saved-${index}`), 'every attempt sends the newest sign-in');
+  assert.equal(state.mostActive, 1);
+});
+
+test('a Host told to come back later waits that long, even when Cindy is opened again', { timeout: 240_000 }, async (t) => {
+  const { host, service, window } = await startOffline(t, (state) => {
+    state.refresh = 'busy';
+    state.busy = { status: 429, retryAfter: '15' };
+  });
+  const { state } = service;
+  state.refresh = 'answers';
+  while (Date.now() < state.askedAt[0]! + 14_000) {
+    assert.ok(waitsForNetwork((await postJson(host, '/api/auth/refresh', {})).body));
+    assert.equal(state.asked.length, 1);
+  }
+  await window.shows(body => body.authenticated === true, 'the resumed sign-in');
+  assert.ok(state.askedAt[1]! - state.askedAt[0]! >= 15_000);
+  assert.deepEqual(state.used, ['saved-0']);
+});
+
+test('an unattended Host keeps running while the sign-in service is down and signs in once it is back', { timeout: 240_000 }, async (t) => {
+  const { host, owner, service } = await launchSignedIn(t, (state) => { state.refresh = 'busy'; }, true);
+  await waitForAuthState(host, waitsForNetwork, 'the first start to fail');
+  service.state.refresh = 'answers';
+  const signedIn = await waitForAuthState(host, body => body.authenticated === true, 'the resumed sign-in');
+  assert.equal(signedIn.owner, owner);
+});
+
+test('an unattended Host without a network ends, for the system to start it again', { timeout: 240_000 }, async (t) => {
+  let disconnect!: () => void;
+  const { host, savedToken } = await launchSignedIn(t, (state) => {
+    state.hold.set('/api/auth/refresh', new Promise(resolve => { disconnect = resolve; }));
+  }, true);
+  disconnect();
+  assert.deepEqual(await host.exited, [1, null]);
+  assert.equal(savedToken(), 'saved-0');
+});
 
 test('signing in to another account while a Host started offline is trying again keeps that account', { timeout: 240_000 }, async (t) => {
   const { host, service } = await startOffline(t);
