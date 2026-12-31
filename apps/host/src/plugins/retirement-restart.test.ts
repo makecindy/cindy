@@ -10,10 +10,11 @@ import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__t
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
-import type { DesktopInstalledGhost, InstalledGhost } from '../../../desktop/src/shared/ghost.ts';
-import { installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { ghostInstallApprovalToken, type DesktopInstalledGhost, type InstalledGhost } from '../../../desktop/src/shared/ghost.ts';
+import { installedGhostPhysicalRelId, installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
+import { createHostPluginLifecycle } from '../assembly/plugin-lifecycle-stage5.ts';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { prepareHostPluginAssets } from './assets.mjs';
@@ -38,7 +39,7 @@ const manifest = (version: string) => ({
   node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' },
 });
 
-async function stuckPlugin(t: TestContext) {
+async function runningPlugin(t: TestContext) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-restart-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -68,9 +69,9 @@ async function stuckPlugin(t: TestContext) {
     },
     scheduleDeferredRestartCheck: () => () => {},
   } as never);
-  let stuck = false;
-  cleanup.after(() => runtime.close().then(() => assert.equal(stuck, false), error => {
-    assert.equal(stuck, true);
+  const shutdown = { stuck: false };
+  cleanup.after(() => runtime.close().then(() => assert.equal(shutdown.stuck, false), error => {
+    assert.equal(shutdown.stuck, true);
     assert.match(String((error as AggregateError).errors?.[0]?.message), /PLUGIN_ACCOUNT_RETIREMENT_FAILED/);
   }));
   const installed = await manager.install(await writePackage('1.0.0'), { namespace: LOCAL_PLUGIN_NAMESPACE, uiCapabilityApproved: true });
@@ -80,14 +81,19 @@ async function stuckPlugin(t: TestContext) {
   const current = () => manager.findInstalledInstance(id) as InstalledGhost;
   await runtime.node.startResident(current());
   assert.equal(runtime.node.isRunningInstall(current()), true);
-  const stopAndWait = runtime.node.stopAndWait;
-  t.mock.method(runtime.node, 'stopAndWait', async () => {
-    runtime.node.stopAndWait = stopAndWait;
-    stuck = true;
+  const roster = () => listGhostRoster({ current: () => true, list: () => runtime.list() }) as Promise<DesktopInstalledGhost[]>;
+  return { profile, manager, runtime, id, current, pushes, roster, writePackage, shutdown };
+}
+
+async function stuckPlugin(t: TestContext) {
+  const f = await runningPlugin(t);
+  const stopAndWait = f.runtime.node.stopAndWait;
+  t.mock.method(f.runtime.node, 'stopAndWait', async () => {
+    f.runtime.node.stopAndWait = stopAndWait;
+    f.shutdown.stuck = true;
     throw new Error('synthetic worker did not exit');
   });
-  const roster = () => listGhostRoster({ current: () => true, list: () => runtime.list() }) as Promise<DesktopInstalledGhost[]>;
-  return { profile, manager, runtime, id, current, pushes, roster, writePackage };
+  return f;
 }
 
 test('a plugin that could not be shut down asks for a Host restart and blocks later switches', bounded, async t => {
@@ -102,7 +108,27 @@ test('a plugin that could not be shut down asks for a Host restart and blocks la
 
   await assert.rejects(f.runtime.setEnabled(f.id, false), RESTART_REQUIRED);
   await assert.rejects(f.runtime.setEnabled(f.id, true), RESTART_REQUIRED);
+  await assert.rejects(f.runtime.reload(f.id), RESTART_REQUIRED);
   assert.equal(f.current().enabled, true);
+});
+
+test('a package update for a plugin that needs a Host restart is refused before asking for confirmation', bounded, async t => {
+  const f = await stuckPlugin(t);
+  await assert.rejects(f.runtime.setEnabled(f.id, false), RESTART_REQUIRED);
+  const lifecycle = createHostPluginLifecycle({ runtime: f.runtime, log: silentLog as never, seedRoots: () => [],
+    provisionIdentity: () => null, packaged: true, admission: () => ({ profile: f.profile, assertCurrent() {} }) });
+  const existing = f.current();
+  const file = await f.writePackage('1.0.1');
+  const inspected = await f.manager.inspect(file);
+  assert.ok(!('rejection' in inspected));
+  let prompts = 0;
+  await assert.rejects(lifecycle.update(file, { expectedInstalledInstanceId: f.id, expectedPackageSha256: inspected.packageSha256,
+    expectedInstalledApproval: ghostInstallApprovalToken(existing.approval), alwaysConfirm: true }, async () => {
+    prompts += 1;
+    return true;
+  }), RESTART_REQUIRED);
+  assert.equal(prompts, 0);
+  assert.equal(f.current().manifest.version, '1.0.0');
 });
 
 test('a plugin that could not be shut down refuses a package update until the Host restarts', bounded, async t => {
@@ -129,4 +155,58 @@ test('an update whose shutdown fails reports the Host restart instead of the wor
   await assert.rejects(f.runtime.updateLocalPackage(file, existing, inspected, decision, () => {}), RESTART_REQUIRED);
   assert.equal(f.current().manifest.version, '1.0.0');
   assert.equal((await f.roster()).find(ghost => installedGhostStoragePart(ghost) === f.id)?.restartRequired, true);
+});
+
+test('a plugin that stops cleanly while a background reconcile is also stopping it is not marked for restart', bounded, async t => {
+  const f = await runningPlugin(t);
+  const stopAndWait = f.runtime.node.stopAndWait;
+  let reconcileStopping!: () => void;
+  const reconcileStopped = new Promise<void>(resolve => { reconcileStopping = resolve; });
+  let letWorkerExit!: () => void;
+  const workerMayExit = new Promise<void>(resolve => { letWorkerExit = resolve; });
+  t.mock.method(f.runtime.node, 'stopAndWait', async (...args: Parameters<typeof stopAndWait>) => {
+    f.runtime.node.stopAndWait = stopAndWait;
+    reconcileStopping();
+    await workerMayExit;
+    return stopAndWait.apply(f.runtime.node, args);
+  });
+  assert.deepEqual(await f.manager.setEnabled(installedGhostPhysicalRelId(f.current()), false), { ok: true });
+  const reconciling = f.runtime.reconcile();
+  await reconcileStopped;
+  const disabling = f.runtime.setEnabled(f.id, false);
+  await new Promise(resolve => setImmediate(resolve));
+  letWorkerExit();
+
+  const settled = await Promise.allSettled([reconciling, disabling]);
+  assert.deepEqual(settled.map(result => result.status === 'rejected' ? String(result.reason) : result.status), ['fulfilled', 'fulfilled']);
+  assert.equal(f.runtime.node.isRunningInstall(f.current()), false);
+  assert.equal(f.pushes.some(ghosts => ghosts.find(ghost => installedGhostStoragePart(ghost) === f.id)?.restartRequired), false);
+  assert.equal((await f.roster()).find(ghost => installedGhostStoragePart(ghost) === f.id)?.restartRequired, undefined);
+
+  await f.runtime.setEnabled(f.id, true);
+  assert.equal(f.current().enabled, true);
+});
+
+test('a plugin being turned off cannot be started again before the change is saved', bounded, async t => {
+  const f = await runningPlugin(t);
+  const setEnabled = f.manager.setEnabled;
+  let persisting!: () => void;
+  const persistStarted = new Promise<void>(resolve => { persisting = resolve; });
+  let allowPersist!: () => void;
+  const persistAllowed = new Promise<void>(resolve => { allowPersist = resolve; });
+  t.mock.method(f.manager, 'setEnabled', async (...args: Parameters<typeof setEnabled>) => {
+    persisting();
+    await persistAllowed;
+    return setEnabled.apply(f.manager, args);
+  });
+  const disabling = f.runtime.setEnabled(f.id, false);
+  await persistStarted;
+  assert.equal(f.runtime.node.isRunningInstall(f.current()), false);
+
+  await Promise.resolve(f.runtime.node.startResident(f.current())).catch(() => undefined);
+  assert.equal(f.runtime.node.isRunningInstall(f.current()), false);
+
+  allowPersist();
+  await disabling;
+  assert.equal(f.current().enabled, false);
 });

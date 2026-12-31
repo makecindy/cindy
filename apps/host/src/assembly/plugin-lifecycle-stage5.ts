@@ -125,6 +125,7 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
     if (existing && target) throwIpcError('ALREADY_EXISTS', 'Update the plugin from its settings');
     const reviewed = share && existing && runtime.localUpdateSource(existing, probe);
     if (!reviewed) rejectLocalBroker(probe.canonicalManifest);
+    if (reviewed && existing) runtime.assertRestartNotRequired(installedGhostStoragePart(existing));
     const decision = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', origin: 'local-file',
       prompt: share && existing ? Object.assign((request: Parameters<GhostInstallConsentPrompt>[0]) =>
         prompt({ ...request, purpose: 'share-replace' }), prompt) : prompt,
@@ -244,6 +245,7 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
     if (target && reviewed.sourceChanged) {
       throwIpcError('PRECONDITION_FAILED', 'GitHub release cannot replace the existing installation source');
     }
+    runtime.assertRestartNotRequired(installedGhostStoragePart(existing));
     const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file',
       trust: inspected.trust.level, force: reviewed.sourceChanged || (selection && 'alwaysConfirm' in selection && selection.alwaysConfirm === true),
       target: ghostInstallTargetContext(runtime.manager.listReadOnly(), inspected.manifest.id, existing.namespace ?? null, existing, reviewed.sourceChanged),
