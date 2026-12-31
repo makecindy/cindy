@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCodexAccountUsageSnapshotReader } from '../codexAccountUsageRefresh';
-import type { RateLimitSnapshot } from '../../usageBroadcaster';
+import type { CodexAccountUsagePayload, RateLimitSnapshot } from '../../usageBroadcaster';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -335,6 +335,39 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     await expect(reader()).resolves.toEqual(makeSnapshot('cached'));
     await vi.waitFor(() => expect(clearSnapshot).toHaveBeenCalledTimes(1));
     expect(onRefreshError).not.toHaveBeenCalled();
+  });
+
+  it('drops a quota kept for renewal after 30 minutes without another read, also when a renewed login cannot refresh it', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const unauthorized = new Error('unauthorized');
+      let accessToken = 'expired';
+      let cached: CodexAccountUsagePayload | null = null;
+      const clearSnapshot = vi.fn(async () => { cached = null; });
+      const reader = createCodexAccountUsageSnapshotReader({
+        readCredentials: async () => ({ accessToken, accountId: 'account-id' }),
+        readLogin: async token => ({ key: 'person', state: token === 'expired' ? 'renewing' : 'live' }),
+        fetchWebUsageSnapshot: vi.fn()
+          .mockResolvedValueOnce({ ...makeSnapshot('openai-web'), updatedAt: 1_000_000 })
+          .mockRejectedValueOnce(unauthorized)
+          .mockRejectedValue(new Error('503')),
+        recordSnapshot: async snapshot => { cached = { accountId: 'account-id', webSnapshot: snapshot }; },
+        clearSnapshot, readCachedSnapshot: async () => cached,
+        now: () => Date.now(), isUnauthorizedError: err => err === unauthorized, onRefreshError: vi.fn(),
+      });
+      await reader({ fresh: true });
+      vi.setSystemTime(1_000_000 + 10 * 60_000);
+      await reader({ fresh: true });
+      accessToken = 'renewed';
+      await reader({ fresh: true });
+      await vi.advanceTimersByTimeAsync(20 * 60_000 - 1);
+      expect(cached).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cached).toBeNull();
+      expect(clearSnapshot).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('throttles idle polls for 30m, shortens to 5m after turn activity, and rechecks once across reset boundary', async () => {

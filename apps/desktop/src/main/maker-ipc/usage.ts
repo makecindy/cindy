@@ -67,7 +67,7 @@ import {
   recordXaiSubscriptionUsageSnapshot,
 } from '../usageBroadcaster.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { isCodexAccountProvider } from '../maker-host/codex-account-auth.desktop.js';
+import { codexAccountHome, isCodexAccountProvider } from '../maker-host/codex-account-auth.desktop.js';
 import { desktopCodexAuthAdapter } from '../maker-host/auth-adapters.js';
 import { hasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
 import { peekClaudeCliLoginStatus } from '../maker-host/claude-native-cli-status.js';
@@ -90,6 +90,7 @@ import {
 import {
   detachedDefaultCodexHome,
   readCodexWebUsageCredentials,
+  readCodexWebUsageLogin,
   readDefaultCodexHomeIdentity,
   withDetachedDefaultCodexHome,
 } from '../usage/codexDefaultAccountHome.js';
@@ -267,6 +268,7 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       if (!current()) throw new Error('Account scope changed');
       return credentials;
     },
+    readLogin: accessToken => readCodexWebUsageLogin(providerId, accessToken, codexAccountHome),
     fetchWebUsageSnapshot: fetchCodexWebUsageSnapshot,
     recordSnapshot: (snapshot) => {
       if (scope !== activeOwnerScopeKey()) return Promise.resolve();

@@ -1,3 +1,4 @@
+import type { CodexUsageLogin } from '../maker-host/codexLoginRenewalCore.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot } from '../usageBroadcaster.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
@@ -11,6 +12,7 @@ import {
 
 interface CodexWebUsageRefreshDeps {
   readCredentials(): Promise<{ accessToken: string; accountId: string | null } | null>;
+  readLogin?(accessToken: string): Promise<CodexUsageLogin | null>;
   fetchWebUsageSnapshot(args: {
     accessToken: string;
     accountId: string | null;
@@ -47,6 +49,7 @@ interface RefreshState {
 }
 
 const MAX_TRACKED_KEYS = 32;
+const RENEWAL_KEEP_MAX_AGE_MS = 30 * 60_000;
 
 function refreshKey(accessToken: string, accountId: string | null): string {
   return `${accountId ?? ''}\0${accessToken}`;
@@ -91,6 +94,8 @@ export function createCodexAccountUsageSnapshotReader(
   const refreshInFlightByKey = new Map<string, RefreshInFlight>();
   const stateByKey = new Map<string, RefreshState>();
   let lastUnknownAccountSnapshotAccessToken: string | null = null;
+  let snapshotLogin: string | null = null;
+  let kept: { until: number; timer: ReturnType<typeof setTimeout> } | null = null;
 
   function getOrCreateState(key: string): RefreshState {
     const existing = stateByKey.get(key);
@@ -116,10 +121,17 @@ export function createCodexAccountUsageSnapshotReader(
     return created;
   }
 
+  function releaseKept(): void {
+    if (kept) clearTimeout(kept.timer);
+    kept = null;
+  }
+
   async function clearCachedSnapshot(preserveCapacity = false): Promise<void> {
     stateByKey.clear();
     refreshInFlightByKey.clear();
     lastUnknownAccountSnapshotAccessToken = null;
+    snapshotLogin = null;
+    releaseKept();
     try {
       await deps.clearSnapshot({ preserveCapacity });
     } catch (err) {
@@ -135,6 +147,43 @@ export function createCodexAccountUsageSnapshotReader(
     } catch (err) {
       deps.onRefreshError(err);
       return false;
+    }
+  }
+
+  async function readLoginSafe(accessToken: string): Promise<CodexUsageLogin | null> {
+    try {
+      return await deps.readLogin?.(accessToken) ?? null;
+    } catch (err) {
+      deps.onRefreshError(err);
+      return null;
+    }
+  }
+
+  async function keepDuringRenewal(accessToken: string): Promise<boolean> {
+    try {
+      const login = await readLoginSafe(accessToken);
+      if (login?.state !== 'renewing' || login.key !== snapshotLogin) return false;
+      const updatedAt = (await deps.readCachedSnapshot())?.webSnapshot?.updatedAt;
+      if (typeof updatedAt !== 'number') return false;
+      const until = updatedAt + RENEWAL_KEEP_MAX_AGE_MS;
+      const remainingMs = Math.min(until - deps.now(), RENEWAL_KEEP_MAX_AGE_MS);
+      if (remainingMs <= 0 || login.key !== snapshotLogin) return false;
+      releaseKept();
+      const timer = setTimeout(() => void clearCachedSnapshot(), remainingMs);
+      timer.unref();
+      kept = { until, timer };
+      return true;
+    } catch (err) {
+      deps.onRefreshError(err);
+      return false;
+    }
+  }
+
+  async function dropKeptIfOver(accessToken: string): Promise<void> {
+    if (!kept) return;
+    const login = await readLoginSafe(accessToken);
+    if (kept && (deps.now() >= kept.until || !login || login.state === 'ended' || login.key !== snapshotLogin)) {
+      await clearCachedSnapshot();
     }
   }
 
@@ -183,8 +232,12 @@ export function createCodexAccountUsageSnapshotReader(
           accountId,
         });
         if (webSnapshot) {
+          const login = await readLoginSafe(accessToken);
           if (!await isRefreshStillCurrent(accessToken, accountId)) return;
+          snapshotLogin = login?.key ?? null;
+          releaseKept();
           await deps.recordSnapshot(webSnapshot);
+          releaseKept();
           state.backoffMs = 0;
           state.backoffUntil = 0;
           state.refreshedActivitySeq = Math.max(state.refreshedActivitySeq, attemptSeq);
@@ -200,7 +253,11 @@ export function createCodexAccountUsageSnapshotReader(
         }
       } catch (err) {
         if (deps.isUnauthorizedError?.(err)) {
-          if (await isRefreshStillCurrent(accessToken, accountId)) {
+          if (await keepDuringRenewal(accessToken)) {
+            state.backoffMs = 0;
+            state.backoffUntil = 0;
+            state.refreshedActivitySeq = Math.max(state.refreshedActivitySeq, attemptSeq);
+          } else if (await isRefreshStillCurrent(accessToken, accountId)) {
             await clearCachedSnapshot();
           }
           return;
@@ -232,6 +289,7 @@ export function createCodexAccountUsageSnapshotReader(
       return null;
     }
     const { accessToken, accountId } = credentials;
+    await dropKeptIfOver(accessToken);
     const cachedSnapshot = await deps.readCachedSnapshot();
     if (!await isRefreshStillCurrent(accessToken, accountId, true)) return null;
     const cachedIds = [cachedSnapshot?.accountId, cachedSnapshot?.webSnapshot?.accountId,
