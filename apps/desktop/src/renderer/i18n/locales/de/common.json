@@ -6084,8 +6084,8 @@
         "elsewhere": "Auf anderen Computern · {{count}}",
         "elsewhereNote": "Dieser Computer nutzt ihn gerade nicht. Wähle unten für jeden Computer, wie er ihn nutzt.",
         "switch": {
-          "title": "Anbieter zwischen Computern synchronisieren",
-          "description": "Richte einen Anbieter einmal ein und nutze ihn auf jedem Computer deines Kontos: direkt, über einen anderen Computer oder gar nicht. Ein- oder Ausschalten gilt hier für alle deine Computer, auch Cloud-Hosts.",
+          "title": "Anbieter und smartes Routing zwischen Computern synchronisieren",
+          "description": "Richte einen Anbieter einmal ein und nutze ihn auf jedem Computer deines Kontos: direkt, über einen anderen Computer oder gar nicht. Die Einstellungen für smartes Routing werden ebenfalls synchronisiert. Ein- oder Ausschalten gilt hier für alle deine Computer, auch Cloud-Hosts.",
           "signedOut": "Nach der Anmeldung verfügbar.",
           "forced": "Dieser Computer wird über eine Starteinstellung gesteuert und lässt sich hier nicht ändern.",
           "writeFailed": "Speichern fehlgeschlagen. Versuche es erneut."

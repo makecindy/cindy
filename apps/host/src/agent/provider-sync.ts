@@ -4,6 +4,7 @@ import {
   type AccountPreferenceRequest,
 } from '../../../desktop/src/main/account-preferences/accountPreferencesCore.js';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { createModelGroupAccountSync } from '../../../desktop/src/main/model-groups/modelGroupAccountSync.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import {
   createLocalProviderReader,
@@ -12,9 +13,11 @@ import {
 } from '../../../desktop/src/main/provider-sync/localProviderFacts.js';
 import { createProviderSync, type ProviderSync } from '../../../desktop/src/main/provider-sync/providerSyncCore.js';
 import {
+  createModelGroupSyncFileStorage,
   createProviderSyncFileStorage,
   createProviderSyncSwitchFileStorage,
   createProviderUseRecordFileStorage,
+  modelGroupSyncFileName,
   providerSyncFileName,
   providerSyncSwitchFileName,
   providerUseRecordFileName,
@@ -144,11 +147,12 @@ export function createHostProviderUse(ports: {
     const facts = ports.facts();
     return facts.signedIn ? facts.deviceId : null;
   };
+  const preferences = (operationPrefix: string) => createAccountPreferences({
+    request: createHostAccountPreferenceRequest({ endpoint, request: (...args) => ports.request(...args) }),
+    operationPrefix,
+  });
   const switchControl = createProviderSyncSwitch({
-    preferences: createAccountPreferences({
-      request: createHostAccountPreferenceRequest({ endpoint, request: (...args) => ports.request(...args) }),
-      operationPrefix: 'providers',
-    }),
+    preferences: preferences('providers'),
     storage: createProviderSyncSwitchFileStorage({
       account,
       filePath: () => ownerScopedPath('provider-sync', providerSyncSwitchFileName(endpoint())),
@@ -201,11 +205,30 @@ export function createHostProviderUse(ports: {
     switch: switchControl,
     onLocalChange: listener => ports.onLocalChange(listener),
   });
+  const modelGroups = createModelGroupAccountSync({
+    use,
+    recorder,
+    localProviders: ports.localProviders,
+    preferences: preferences('model-groups'),
+    storage: createModelGroupSyncFileStorage({
+      account,
+      filePath: () => ownerScopedPath('provider-sync', modelGroupSyncFileName(endpoint())),
+      assertWritable: () => ports.assertWritable(),
+      log: ports.log,
+    }),
+    account,
+    deviceId,
+    deviceName: () => ports.deviceName(),
+    assertWritable: () => ports.assertWritable(),
+    onApplied: view.changed,
+    log: ports.log,
+  });
   const viewPorts = { sync: ports.sync, recorder, switch: switchControl, use, deviceId };
   let offView: Array<() => void> = [];
   const stop = () => {
     for (const off of offView) off();
     offView = [];
+    modelGroups.stop();
     use.stop();
     view.stop();
   };
@@ -217,6 +240,7 @@ export function createHostProviderUse(ports: {
         ports.sync.subscribe(view.changed),
         use.onRunningChange(view.changed),
       ];
+      modelGroups.start();
       use.start();
       view.changed();
     },
@@ -227,7 +251,10 @@ export function createHostProviderUse(ports: {
       await switchControl.set(enabled, assertCurrent);
       return buildProviderUseView(viewPorts);
     },
-    notifyPreferenceChanged: key => switchControl.notifyPreferenceChanged(key),
+    notifyPreferenceChanged(key) {
+      switchControl.notifyPreferenceChanged(key);
+      modelGroups.notifyPreferenceChanged(key);
+    },
     listingAllowed: (requesterDeviceId, providerId) => providerListingAllowed(
       viewPorts,
       requesterDeviceId,
@@ -242,7 +269,7 @@ export function createHostProviderUse(ports: {
       if (!use.running()) return;
       try {
         await Promise.race([
-          ports.sync.sync(),
+          Promise.all([ports.sync.sync(), modelGroups.sync()]),
           new Promise<void>((resolve) => setTimeout(resolve, 2_000).unref?.()),
         ]);
       } catch {
@@ -252,6 +279,7 @@ export function createHostProviderUse(ports: {
     resumed(missed) {
       try {
         use.resumed(missed);
+        modelGroups.resumed(missed);
       } catch {
         ports.log.warn('provider use could not resume');
       }

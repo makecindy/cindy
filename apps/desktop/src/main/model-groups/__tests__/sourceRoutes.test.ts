@@ -65,6 +65,32 @@ describe('provider routes', () => {
     expect(pruned.autoExceptions).toEqual({ 'auto:openai': [{ when: { type: 'image' }, use: 'vision' }] });
   });
 
+  it('runs a member of an own route on the computer the usage table names when it cannot run here', () => {
+    const away = { ...SUBSCRIPTION, connected: false } as ProviderView;
+    const stored = normalizeModelGroupsConfig({
+      routes: [],
+      sourceRoutes: [
+        { id: 'mine', name: 'Mine', strategy: 'order', sources: [{ providerId: 'openai', weight: 3, allowCredits: true }, { providerId: 'xd' }] },
+        { id: 'both', name: 'Both', strategy: 'order', sources: [{ providerId: 'openai' }, { providerId: 'openai', agentDeviceId: 'studio', weight: 2 }] },
+      ],
+    });
+    const expand = (here: ProviderView, via: string | null, there: ProviderView = SUBSCRIPTION) => effectiveModelGroupsConfig(stored, {
+      views: [here, GATEWAY], agents: AGENTS, available: () => true, remote: new Map([['studio', [there]]]), usedThrough: () => via,
+    });
+    const places = (config: ModelGroupsConfig, id: string) => childrenOf(config, id)
+      .find((route) => route.parent?.model?.includes('luna'))?.candidates.map((item) => [item.providerId, item.agentDeviceId, item.weight, item.allowCredits]);
+
+    const through = expand(away, 'studio');
+    expect(places(through, 'mine')).toEqual([['openai', 'studio', 3, undefined], ['xd', undefined, undefined, undefined]]);
+    expect(places(through, 'both')).toEqual([['openai', 'studio', 2, undefined]]);
+    expect(through.sourceRoutes?.find((route) => route.id === 'mine')?.sources).toEqual(stored.sourceRoutes![0].sources);
+
+    expect(places(expand(SUBSCRIPTION, 'studio'), 'mine')?.[0]).toEqual(['openai', undefined, 3, true]);
+    for (const config of [expand(away, null), expand(away, 'laptop'), expand(away, 'studio', away)]) {
+      expect(places(config, 'mine')).toEqual([['xd', undefined, undefined, undefined]]);
+    }
+  });
+
   it('combines providers of one brand automatically and expands the route per model', () => {
     const own = { id: 'mine', name: 'Mine', strategy: 'order' as const, candidates: [] };
     const config = effective({ routes: [own] }, [GATEWAY, SUBSCRIPTION, ORGANIZATION, OTHER]);

@@ -17,6 +17,7 @@ import {
   setRemoteProviderInvocationEnabled,
 } from '../maker-host/remote-provider-access-store.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
+import { createModelGroupAccountSync } from '../model-groups/modelGroupAccountSync.js';
 import { ownerScopedPath } from '../ownerContext.js';
 import { listProviderGroups, onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
 import { remoteAgentHostRunningProviders } from '../remote-agent/host/service.js';
@@ -26,7 +27,7 @@ import type {
   ProviderUseView,
 } from '../../shared/providerUseView.js';
 import { onLocalProvidersChanged } from './localProviderChanges.js';
-import { createLocalProviderReader } from './localProviderFacts.js';
+import { createLocalProviderReader, type LocalProviderSources } from './localProviderFacts.js';
 import { applyProviderUseLocally } from './localProviderUseApply.js';
 import { createLocalProvidersLoaded } from './localProvidersLoaded.js';
 import { setProviderListingGate, setProviderUseDecisionGate } from './providerListingGate.js';
@@ -36,8 +37,10 @@ import {
   desktopProviderSyncEndpoint,
 } from './providerSync.desktop.js';
 import {
+  createModelGroupSyncFileStorage,
   createProviderSyncSwitchFileStorage,
   createProviderUseRecordFileStorage,
+  modelGroupSyncFileName,
   providerSyncSwitchFileName,
   providerUseRecordFileName,
 } from './providerSyncStorage.js';
@@ -76,6 +79,24 @@ export const desktopProviderSyncSwitch = createProviderSyncSwitch({
   log,
 });
 
+const localProviders: LocalProviderSources = {
+  ready: createLocalProvidersLoaded({
+    barrier: accountProviderReadinessBarrier,
+    scope: () => activeOwnerScopeKey(),
+    boundaryPending: () => isAppSessionBoundaryPending(),
+  }),
+  providers: () => getDesktopProviderService({ allowSideEffects: false }).listProviders({
+    allowSideEffects: false,
+    snapshotOnly: true,
+    includeMediaReadiness: false,
+    includeAccountPresentation: false,
+  }),
+  customConfigs: () => getActiveCustomProviderConfigs(),
+  pluginEngines: () => listPluginEngineViews(),
+  runLocation: (providerId) => readProviderRunLocation(providerId),
+  remoteAllowed: (providerId) => isRemoteProviderInvocationAllowed(providerId),
+};
+
 const desktopProviderUseRecorder = createProviderUseRecorder({
   sync: desktopProviderSync,
   storage: createProviderUseRecordFileStorage({
@@ -86,23 +107,7 @@ const desktopProviderUseRecorder = createProviderUseRecorder({
   account: desktopProviderSyncAccount,
   deviceId: () => getDeviceId() || null,
   device: () => ({ name: getLocalDeviceDisplayName(), platform: process.platform }),
-  readLocalProviders: createLocalProviderReader({
-    ready: createLocalProvidersLoaded({
-      barrier: accountProviderReadinessBarrier,
-      scope: () => activeOwnerScopeKey(),
-      boundaryPending: () => isAppSessionBoundaryPending(),
-    }),
-    providers: () => getDesktopProviderService({ allowSideEffects: false }).listProviders({
-      allowSideEffects: false,
-      snapshotOnly: true,
-      includeMediaReadiness: false,
-      includeAccountPresentation: false,
-    }),
-    customConfigs: () => getActiveCustomProviderConfigs(),
-    pluginEngines: () => listPluginEngineViews(),
-    runLocation: (providerId) => readProviderRunLocation(providerId),
-    remoteAllowed: (providerId) => isRemoteProviderInvocationAllowed(providerId),
-  }, log),
+  readLocalProviders: createLocalProviderReader(localProviders, log),
   async applyLocal(fact, choice) {
     await applyProviderUseLocally(fact, choice, (providerId, work) => withAvailabilityPolicyMutation(providerId, work));
     log.info('provider use applied here', { kind: fact.kind, mode: choice.mode });
@@ -152,6 +157,23 @@ const desktopProviderUse = createProviderUse({
   },
 });
 
+const desktopModelGroupSync = createModelGroupAccountSync({
+  use: desktopProviderUse,
+  recorder: desktopProviderUseRecorder,
+  localProviders,
+  preferences: createDesktopAccountPreferences('model-groups'),
+  storage: createModelGroupSyncFileStorage({
+    account: desktopProviderSyncAccount,
+    filePath: () => ownerScopedPath('provider-sync', modelGroupSyncFileName(desktopProviderSyncEndpoint())),
+    log,
+  }),
+  account: desktopProviderSyncAccount,
+  deviceId: () => getDeviceId() || null,
+  deviceName: () => getLocalDeviceDisplayName(),
+  onApplied: viewChanged,
+  log,
+});
+
 const viewPorts = {
   sync: desktopProviderSync,
   recorder: desktopProviderUseRecorder,
@@ -167,16 +189,19 @@ desktopProviderSync.subscribe(viewChanged);
 desktopProviderUse.onRunningChange(viewChanged);
 
 export function startDesktopProviderUse(): void {
+  desktopModelGroupSync.start();
   desktopProviderUse.start();
 }
 
 export function desktopProviderUseResumed(missed: boolean): void {
   desktopProviderUse.resumed(missed);
+  desktopModelGroupSync.resumed(missed);
 }
 
 export function notifyDesktopProviderUsePreferenceChanged(key: string): void {
   desktopProviderSyncSwitch.notifyPreferenceChanged(key);
   desktopProviderSync.notifyPreferenceChanged(key);
+  desktopModelGroupSync.notifyPreferenceChanged(key);
 }
 
 export function getDesktopProviderUseView(): ProviderUseView {

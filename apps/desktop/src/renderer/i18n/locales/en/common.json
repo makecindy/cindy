@@ -6084,8 +6084,8 @@
         "elsewhere": "On other computers · {{count}}",
         "elsewhereNote": "This computer doesn’t use it now. Choose how each computer uses it below.",
         "switch": {
-          "title": "Sync providers across computers",
-          "description": "Set up a provider once and use it on every computer on your account: each one can use it directly, through another computer, or not at all. Turning this on or off here changes it for all your computers, including cloud hosts.",
+          "title": "Sync providers and smart routing across computers",
+          "description": "Set up a provider once and use it on every computer on your account: each one can use it directly, through another computer, or not at all. Smart routing settings sync too. Turning this on or off here changes it for all your computers, including cloud hosts.",
           "signedOut": "Available after you sign in.",
           "forced": "This computer is controlled by a launch setting and can’t be changed here.",
           "writeFailed": "Couldn’t save. Try again."

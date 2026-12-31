@@ -6070,8 +6070,8 @@
         "elsewhere": "Di komputer lain · {{count}}",
         "elsewhereNote": "Komputer ini sedang tidak memakainya. Pilih di bawah cara tiap komputer memakainya.",
         "switch": {
-          "title": "Sinkronkan penyedia antarkomputer",
-          "description": "Atur penyedia sekali dan pakai di setiap komputer akun Anda: langsung, lewat komputer lain, atau tidak sama sekali. Menyalakan atau mematikannya di sini berlaku untuk semua komputer Anda, termasuk host cloud.",
+          "title": "Sinkronkan penyedia dan grup model antarkomputer",
+          "description": "Atur penyedia sekali dan pakai di setiap komputer akun Anda: langsung, lewat komputer lain, atau tidak sama sekali. Pengaturan grup model juga ikut disinkronkan. Menyalakan atau mematikannya di sini berlaku untuk semua komputer Anda, termasuk host cloud.",
           "signedOut": "Tersedia setelah masuk.",
           "forced": "Komputer ini dikendalikan oleh pengaturan peluncuran dan tidak bisa diubah di sini.",
           "writeFailed": "Gagal menyimpan. Coba lagi."

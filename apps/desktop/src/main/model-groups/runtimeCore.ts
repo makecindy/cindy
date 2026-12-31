@@ -166,6 +166,12 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       available: (candidate, locationViews, agents) => (candidate.agentKind === 'acp'
         ? true
         : isPluginModelPickerRouteAvailable({ ...candidate, agentKind: candidate.agentKind, effort: '', fastMode: false }, locationViews as ProviderView[], agents)),
+      ...(ports.providerUseFor ? {
+        usedThrough: (providerId: string) => {
+          const decision = ports.providerUseFor!(providerId);
+          return decision?.mode === 'via' ? decision.via : null;
+        },
+      } : {}),
     };
     publishedCatalog = { scope, catalog };
     setModelGroupSourceCatalog(catalog, retryOnDisplay);

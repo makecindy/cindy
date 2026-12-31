@@ -6161,8 +6161,8 @@
         "elsewhere": "Em outros computadores · {{count}}",
         "elsewhereNote": "Este computador não o usa agora. Escolha abaixo como cada computador o usa.",
         "switch": {
-          "title": "Sincronizar provedores entre computadores",
-          "description": "Configure um provedor uma vez e use-o em todos os computadores da sua conta: diretamente, por meio de outro computador ou não usar. Ativar ou desativar aqui vale para todos os seus computadores, incluindo hosts na nuvem.",
+          "title": "Sincronizar provedores e roteamento inteligente entre computadores",
+          "description": "Configure um provedor uma vez e use-o em todos os computadores da sua conta: diretamente, por meio de outro computador ou não usar. As configurações de roteamento inteligente também são sincronizadas. Ativar ou desativar aqui vale para todos os seus computadores, incluindo hosts na nuvem.",
           "signedOut": "Disponível depois do login.",
           "forced": "Este computador é controlado por uma configuração de inicialização e não pode ser alterado aqui.",
           "writeFailed": "Não foi possível salvar. Tente novamente."

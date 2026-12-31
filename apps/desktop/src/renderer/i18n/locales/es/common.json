@@ -6161,8 +6161,8 @@
         "elsewhere": "En otras computadoras · {{count}}",
         "elsewhereNote": "Esta computadora no lo usa ahora. Elige abajo cómo lo usa cada computadora.",
         "switch": {
-          "title": "Sincronizar proveedores entre computadoras",
-          "description": "Configura un proveedor una vez y úsalo en todas las computadoras de tu cuenta: directamente, a través de otra o no usarlo. Activarlo o desactivarlo aquí cambia todas tus computadoras, incluidos los hosts en la nube.",
+          "title": "Sincronizar proveedores y enrutamiento inteligente entre computadoras",
+          "description": "Configura un proveedor una vez y úsalo en todas las computadoras de tu cuenta: directamente, a través de otra o no usarlo. Los ajustes de enrutamiento inteligente también se sincronizan. Activarlo o desactivarlo aquí cambia todas tus computadoras, incluidos los hosts en la nube.",
           "signedOut": "Disponible después de iniciar sesión.",
           "forced": "Esta computadora está controlada por un ajuste de inicio y no se puede cambiar aquí.",
           "writeFailed": "No se pudo guardar. Inténtalo de nuevo."

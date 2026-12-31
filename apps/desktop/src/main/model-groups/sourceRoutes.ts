@@ -94,6 +94,7 @@ export interface SourceCatalog {
   remotePluginEngines?: ReadonlyMap<string, readonly PluginEngineView[]>;
   available(candidate: ModelGroupCandidate, views: readonly ProviderView[], agents: readonly string[]): boolean;
   pluginEngineAvailable?(candidate: ModelGroupCandidate, engine: PluginEngineView): boolean;
+  usedThrough?(providerId: string): string | null;
 }
 
 const REMOTE_AGENTS: readonly string[] = ['codex', 'claude-code', 'pi'];
@@ -538,6 +539,30 @@ export function flattenManualSourceRoute(route: ModelGroupSourceRoute, catalog: 
   return changed ? { ...route, sources: flattened.slice(0, MODEL_GROUP_LIMITS.candidates) } : route;
 }
 
+function sourceUsableAt(catalog: SourceCatalog, providerId: string, agentDeviceId: string | undefined): boolean {
+  if (pluginEngineKeyFromProviderId(providerId)) {
+    const engine = locationPluginEngines(catalog, agentDeviceId).find((item) => item.providerId === providerId);
+    return Boolean(engine && (agentDeviceId ? usableRemotePluginEngine(engine) : usableLocalPluginEngine(engine)));
+  }
+  return locationViews(catalog, agentDeviceId).some((view) => view.id === providerId && usable(view));
+}
+
+function sourcesWhereUsed(sources: readonly ModelGroupSource[], catalog: SourceCatalog): readonly ModelGroupSource[] {
+  if (!catalog.usedThrough) return sources;
+  const taken = new Set(sources.map(modelGroupSourceKey));
+  return sources.flatMap((source) => {
+    if (source.agentDeviceId || sourceUsableAt(catalog, source.providerId, undefined)) return [source];
+    const via = catalog.usedThrough!(source.providerId);
+    if (!via || !sourceUsableAt(catalog, source.providerId, via)) return [source];
+    const { accountId: _accountId, allowCredits: _allowCredits, ...rest } = source;
+    const there: ModelGroupSource = { ...rest, agentDeviceId: via };
+    const key = modelGroupSourceKey(there);
+    if (taken.has(key)) return [];
+    taken.add(key);
+    return [there];
+  });
+}
+
 export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: SourceCatalog): {
   routes: ModelGroupRoute[];
   stopped: { model: string; name: string }[];
@@ -551,7 +576,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
     entry.items.push(item);
     byModel.set(key, entry);
   };
-  for (const source of route.sources) {
+  for (const source of sourcesWhereUsed(route.sources, catalog)) {
     const whole = !source.sameModelsOnly;
     if (pluginEngineKeyFromProviderId(source.providerId)) {
       const engine = locationPluginEngines(catalog, source.agentDeviceId).find((item) => item.providerId === source.providerId);

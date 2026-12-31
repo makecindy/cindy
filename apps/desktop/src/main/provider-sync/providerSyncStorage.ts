@@ -71,6 +71,31 @@ function normalizeSwitch(raw: unknown): SwitchFile {
   };
 }
 
+export function modelGroupSyncFileName(chatEndpoint: string | null | undefined): string {
+  return `model-groups-${providerSyncFileName(chatEndpoint)}`;
+}
+
+interface ModelGroupSyncFile {
+  v: number;
+  joined: boolean;
+  units: Record<string, unknown>;
+  order: Record<string, unknown>;
+  before?: Record<string, unknown>;
+}
+
+const MODEL_GROUP_SYNC_DEFAULTS: ModelGroupSyncFile = { v: 1, joined: false, units: {}, order: {} };
+
+function normalizeModelGroupSync(raw: unknown): ModelGroupSyncFile {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    v: typeof source.v === 'number' ? source.v : 1,
+    joined: source.joined === true,
+    units: isRecord(source.units) ? source.units : {},
+    order: isRecord(source.order) ? source.order : {},
+    ...(isRecord(source.before) ? { before: source.before } : {}),
+  };
+}
+
 export interface ProviderSyncFilePorts {
   account(): string | null;
   filePath(): string;
@@ -91,6 +116,10 @@ export function createProviderUseRecordFileStorage(ports: ProviderSyncFilePorts)
 
 export function createProviderSyncSwitchFileStorage(ports: ProviderSyncFilePorts): ProviderSyncSwitchStorage {
   return createAccountFile(ports, { label: 'provider-sync-switch', defaults: SWITCH_DEFAULTS, normalize: normalizeSwitch });
+}
+
+export function createModelGroupSyncFileStorage(ports: ProviderSyncFilePorts): ProviderSyncStorage {
+  return createAccountFile(ports, { label: 'model-group-sync', defaults: MODEL_GROUP_SYNC_DEFAULTS, normalize: normalizeModelGroupSync });
 }
 
 function createAccountFile<T extends object>(

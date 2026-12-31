@@ -58,6 +58,7 @@ export interface ProviderUseRecorder {
   start(): void;
   stop(): void;
   schedule(): void;
+  ready(): boolean;
   local(): ReadonlyMap<string, ProviderUseLocalEntry>;
 }
 
@@ -620,6 +621,10 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
     return asked;
   }
 
+  function ready(): boolean {
+    return started && localOwner !== null && localOwner === ports.account();
+  }
+
   return {
     start() {
       if (started) return;
@@ -640,8 +645,9 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
       localOwner = null;
     },
     schedule: () => arm(true),
+    ready,
     local() {
-      return started && localOwner !== null && localOwner === ports.account() ? localEntries : new Map();
+      return ready() ? localEntries : new Map();
     },
   };
 }

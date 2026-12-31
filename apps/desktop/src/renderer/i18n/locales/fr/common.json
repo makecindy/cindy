@@ -6161,8 +6161,8 @@
         "elsewhere": "Sur d’autres ordinateurs · {{count}}",
         "elsewhereNote": "Cet ordinateur ne l’utilise pas pour l’instant. Choisissez ci-dessous comment chaque ordinateur l’utilise.",
         "switch": {
-          "title": "Synchroniser les fournisseurs entre ordinateurs",
-          "description": "Configurez un fournisseur une fois et utilisez-le sur tous les ordinateurs de votre compte : directement, via un autre ordinateur ou pas du tout. L’activer ou le désactiver ici s’applique à tous vos ordinateurs, hôtes cloud compris.",
+          "title": "Synchroniser les fournisseurs et le routage intelligent entre ordinateurs",
+          "description": "Configurez un fournisseur une fois et utilisez-le sur tous les ordinateurs de votre compte : directement, via un autre ordinateur ou pas du tout. Les réglages du routage intelligent sont aussi synchronisés. L’activer ou le désactiver ici s’applique à tous vos ordinateurs, hôtes cloud compris.",
           "signedOut": "Disponible après connexion.",
           "forced": "Cet ordinateur est contrôlé par un paramètre de lancement et ne peut pas être modifié ici.",
           "writeFailed": "Enregistrement impossible. Réessayez."
