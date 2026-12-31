@@ -1,0 +1,359 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import Database from 'better-sqlite3';
+import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core';
+import type { BlueBubblesIM, DingTalkIM, IMHost, IMMessageEvent } from '@cindy/im';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { DbTransport } from '../../../localDb/client/DbTransport.js';
+
+const h = vi.hoisted(() => ({
+  root: '',
+  failQueries: false,
+  client: null as { drizzle: unknown } | null,
+  answered: [] as string[],
+  feishuHandlers: {} as Record<string, (data: unknown) => Promise<unknown>>,
+}));
+
+vi.mock('../../../appSessionState', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../appSessionState')>()),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, ...parts),
+}));
+vi.mock('../../../logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  maskPath: (p: string) => p,
+}));
+vi.mock('../../../localDb/client/current', () => ({
+  getDbClient: () => h.client,
+  tryGetDbClient: () => h.client,
+  getCurrentDbClientSnapshot: () => h.client,
+}));
+vi.mock('../../../maker-ipc/taskFileHandoff', () => ({ taskFileHandoffRoot: (id: string) => '/handoff/' + id }));
+vi.mock('../../../maker-ipc/register', () => ({
+  acquirePendingAgentSwitchForDirectSend: vi.fn(),
+  acquirePendingAgentSwitchForImSend: vi.fn(),
+  registerSwitchedSessionVendorOptionsResolver: vi.fn(() => () => {}),
+}));
+vi.mock('../channelDefaultRouteSync', () => ({ createImChannelDefaultRouteSync: () => ({}) }));
+vi.mock('../sessionRepo', () => ({ createImSessionRepo: () => ({}) }));
+vi.mock('../cardBuilders', () => ({ createCardBuilders: () => ({}) }));
+vi.mock('../slashCommands', async importOriginal => ({
+  ...(await importOriginal<typeof import('../slashCommands')>()), createSlashHandlers: () => ({}),
+}));
+vi.mock('../turnRunner', () => ({
+  createTurnRunner: () => ({
+    runAgentTurn: async (args: { text: string }) => { h.answered.push(args.text); },
+    persistInboundUserMessageEarly: async () => null,
+  }),
+}));
+vi.mock('@larksuiteoapi/node-sdk', () => ({
+  WSClient: class {
+    constructor(private readonly options: { onReady?: () => void }) {}
+    start() { this.options.onReady?.(); }
+    close() {}
+  },
+  EventDispatcher: class {
+    register(handlers: typeof h.feishuHandlers) { h.feishuHandlers = handlers; return this; }
+  },
+  Client: class { async request() { return {}; } },
+  defaultHttpInstance: { request: async () => ({}) },
+  LoggerLevel: { info: 'info' },
+  Domain: { Feishu: 'feishu', Lark: 'lark' },
+  AppType: { SelfBuild: 0 },
+}));
+
+import * as ownerGuard from '../../../../../../../packages/lizi-im/src/feishu/ownerGuard.js';
+import * as feishuWs from '../../../../../../../packages/lizi-im/src/feishu/wsClient.js';
+import { runInScope } from '../../../../../../../packages/lizi-im/src/feishu/moduleScope.js';
+import { IM_CHAT_COMPANION_MEMBER_GATE_INTRODUCED_AT as GATE_AT } from '../../../../shared/imChatSettings';
+import type { BotImConnectionRecord } from '../../../../shared/botImConnection';
+import { createDrizzleProxy } from '../../../localDb/client/drizzleProxy';
+import { botSessionLinks, messages, sessions } from '../../../localDb/schema';
+import * as control from '../../../maker-ipc/register';
+import { activateImAccountBoundary } from '../../accountBoundary';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { wireDingTalkOrchestrator } from '../../dingtalk/index';
+import { wireFeishuOrchestrator } from '../../feishu/index';
+import { createFeishuUiText } from '../../feishu/uiTextCore';
+import { createBotImTransports } from '../../hostCore';
+import { wireIMessageOrchestrator } from '../../imessage/adapter';
+import { __testing as storeTesting, imChatSettingsFile, readImChatSettings, writeImChatSettings } from '../chatSettingsStore';
+import { __testing as gateTesting, createPersonalGuestGate, ensureImChatMembersSeeded, imCompanionSettingsKey } from '../guestGate';
+
+bindImRuntimeFixture({ sessionControl: control });
+
+const BUDDY = 'buddy-1';
+const CONNECTION = '0000000000c1';
+const DAY = 86_400_000;
+const BEFORE = GATE_AT - DAY;
+const AFTER = GATE_AT + DAY;
+type Channel = 'dingtalk' | 'feishu' | 'imessage';
+const BOTS: Record<Channel, string> = { dingtalk: 'ding-buddy-app', feishu: 'cli_buddy', imessage: 'imsg_buddy' };
+const chat = (channel: Channel, name: string) =>
+  channel === 'dingtalk' ? `cid-${name}` : channel === 'feishu' ? `oc_${name}` : `any;+;${name}`;
+
+function tableSql(table: SQLiteTable): string {
+  const config = getTableConfig(table);
+  const columns = config.columns.map((col) => {
+    const value = col.default;
+    const fallback = value === undefined || typeof value === 'object'
+      ? '' : ` DEFAULT ${typeof value === 'string' ? `'${value}'` : Number(value)}`;
+    return `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}${col.notNull ? ' NOT NULL' : ''}${fallback}`;
+  });
+  return `CREATE TABLE "${config.name}" (${columns.join(', ')})`;
+}
+
+let sqlite: InstanceType<typeof Database>;
+let drizzle: ReturnType<typeof createDrizzleProxy>;
+let deliver: (event: IMMessageEvent) => Promise<void>;
+let closers: Array<() => unknown>;
+let nextId = 0;
+
+function saveConnection(channel: Channel, createdAt: number, extra: Partial<BotImConnectionRecord> = {}): void {
+  fs.writeFileSync(path.join(h.root, 'bot-im-connections.json'), JSON.stringify({
+    connections: { [CONNECTION]: { botId: BUDDY, channel, createdAt, botContextId: BOTS[channel], ...extra } },
+  }));
+}
+
+async function usedGroup(channel: Channel, name: string, at: number, options: {
+  buddy?: string; archived?: boolean; memberSpokeAt?: number;
+} = {}): Promise<void> {
+  nextId += 1;
+  const id = `task-${nextId}`;
+  await drizzle.insert(sessions).values({
+    id, title: '项目群', source: 'bot', status: options.archived ? 'archived' : 'active', createdAt: at, updatedAt: at,
+  } as typeof sessions.$inferInsert);
+  await drizzle.insert(botSessionLinks).values({
+    id: `link-${nextId}`, botId: options.buddy ?? BUDDY, sessionId: id, role: 'channel',
+    routeKey: `im:${channel}:${BOTS[channel]}:g:${chat(channel, name)}`, createdAt: at,
+    archivedAt: options.archived ? at : null,
+  } as typeof botSessionLinks.$inferInsert);
+  const senders = [{ isOwner: true, at }, ...(options.memberSpokeAt ? [{ isOwner: false, at: options.memberSpokeAt }] : [])];
+  for (const sender of senders) {
+    await drizzle.insert(messages).values({
+      id: `${id}-${sender.isOwner}`, clientId: `${id}-${sender.isOwner}`, sessionId: id, role: 'user', content: '"hi"',
+      agentMeta: JSON.stringify({ imSource: { im: channel, origin: { sender: { isOwner: sender.isOwner } } } }),
+      createdAt: sender.at,
+    } as typeof messages.$inferInsert);
+  }
+}
+
+function groupEvent(channel: Channel, chatId: string, text: string, isOwner: boolean): IMMessageEvent {
+  nextId += 1;
+  return {
+    channelName: channel,
+    senderId: channel === 'imessage' ? chatId : `g/${encodeURIComponent(chatId)}`,
+    chatId, contextId: BOTS[channel], messageId: `om_${nextId}`, text, invoked: true,
+    speaker: { id: isOwner ? 'owner' : 'guest', name: isOwner ? 'owner' : 'guest', isOwner },
+    attachments: [], unsupported: [],
+  };
+}
+
+function fakeIm(channel: 'dingtalk' | 'imessage') {
+  return {
+    name: channel, botContextId: BOTS[channel],
+    onCardAction: () => () => {},
+    onMessage: (next: (event: IMMessageEvent) => unknown) => {
+      deliver = async (event) => { await next(event); };
+      return () => {};
+    },
+    getStatus: () => ({ kind: 'connected', appId: BOTS[channel] }),
+    getOwnerUserId: () => 'owner',
+    isGroup: (id: string) => id.includes(';+;'),
+    groupAuthorization: () => 'a'.repeat(64),
+    contextMedia: async () => ({ providedBy: [], unavailable: [], attachments: [] }),
+    sendText: async () => ({}),
+    sendMarkdownText: async () => ({}),
+    reactToMessage: async () => null,
+  };
+}
+
+async function connect(channel: Channel): Promise<void> {
+  const options = { instanceKey: `${channel}#${CONNECTION}`, companionBotId: BUDDY, inboundSource: 'teammate' as const };
+  if (channel === 'dingtalk') {
+    const orchestrator = wireDingTalkOrchestrator(fakeIm(channel) as unknown as DingTalkIM, {} as never, options);
+    closers.push(() => orchestrator.unregister());
+    return;
+  }
+  if (channel === 'imessage') {
+    const orchestrator = wireIMessageOrchestrator(
+      fakeIm(channel) as unknown as BlueBubblesIM, {} as never, { ...options, connectionId: CONNECTION });
+    closers.push(() => orchestrator.unregister());
+    return;
+  }
+  const im = createBotImTransports({
+    paths: { feishuMediaDir: h.root }, ipc: { broadcast: vi.fn() },
+    secrets: { isAvailable: () => true, read: (key: string) => key.endsWith('owner_open_id') ? 'owner' : null, write: () => true },
+  } as unknown as IMHost, { shouldAnnounceFeishuLifecycle: () => false } as never).createBotFeishuIM('test-', CONNECTION);
+  const handled: unknown[] = [];
+  const onMessage = im.onMessage.bind(im);
+  im.onMessage = (next) => onMessage((event) => { handled.push(next(event)); });
+  const orchestrator = wireFeishuOrchestrator(im, {} as never, {
+    ...options,
+    adapterPorts: {
+      ensureWorkingDir: () => h.root, text: (key) => key, ui: createFeishuUiText((key) => key, (key) => key),
+      log: { warn: vi.fn() }, contextFailureDetail: () => '', reportDeliveryFailure: async () => {},
+    },
+  });
+  await runInScope(im.scope, async () => {
+    ownerGuard.loadFromDisk();
+    await feishuWs.start({ appId: BOTS.feishu, appSecret: 'fixture', service: 'feishu' }, { announceLifecycle: false });
+    feishuWs.setBotOpenIdForTest('ou_bot');
+  });
+  deliver = async (event) => {
+    await h.feishuHandlers['im.message.receive_v1']!({
+      sender: { sender_id: { open_id: event.speaker!.id } },
+      message: {
+        message_id: event.messageId, chat_id: event.chatId, chat_type: 'group', message_type: 'text',
+        content: JSON.stringify({ text: event.text }), mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' }, name: 'Cindy' }],
+      },
+    });
+    await Promise.all(handled.splice(0));
+  };
+  closers.push(async () => {
+    orchestrator.unregister();
+    await im.dispose();
+  });
+}
+
+const say = (channel: Channel, name: string, text: string, isOwner = false) =>
+  deliver(groupEvent(channel, chat(channel, name), text, isOwner));
+const stored = (channel: Channel, name: string, buddy = BUDDY) =>
+  readImChatSettings(channel, imCompanionSettingsKey(BOTS[channel], buddy), chat(channel, name));
+
+beforeEach(() => {
+  h.root = fs.mkdtempSync(path.join(os.tmpdir(), 'im-dedicated-members-'));
+  h.answered = [];
+  h.failQueries = false;
+  closers = [];
+  sqlite = new Database(':memory:');
+  sqlite.exec([sessions, botSessionLinks, messages].map(tableSql).join(';'));
+  const transport = {
+    send: async (op: string, args?: unknown) => {
+      if (h.failQueries) throw new Error('database unavailable');
+      const { sql, params = [] } = args as { sql: string; params?: unknown[] };
+      const stmt = sqlite.prepare(sql);
+      if (op === 'query') return stmt.all(...(params as never[]));
+      if (op === 'queryOne') return stmt.get(...(params as never[]));
+      if (op === 'rawAll') return stmt.raw().all(...(params as never[]));
+      if (op === 'rawGet') return stmt.raw().get(...(params as never[]));
+      return stmt.run(...(params as never[]));
+    },
+    on: () => {}, onTerminated: () => {}, close: async () => {},
+  } as unknown as DbTransport;
+  drizzle = createDrizzleProxy(() => transport);
+  h.client = { drizzle };
+  storeTesting.resetCache();
+  gateTesting.reset();
+  activateImAccountBoundary();
+});
+
+afterEach(async () => {
+  for (const close of closers) await close();
+  sqlite.close();
+  fs.rmSync(h.root, { recursive: true, force: true });
+});
+
+describe.each(['dingtalk', 'feishu', 'imessage'] as const)('%s buddy connection after upgrading', (channel) => {
+  it('answers members only in groups it served before the upgrade', async () => {
+    saveConnection(channel, BEFORE);
+    await usedGroup(channel, 'old', BEFORE);
+    await usedGroup(channel, 'archived', BEFORE, { archived: true });
+    await usedGroup(channel, 'off', BEFORE);
+    writeImChatSettings(channel, imCompanionSettingsKey(BOTS[channel], BUDDY), chat(channel, 'off'), { members: false }, null);
+    await connect(channel);
+
+    await say(channel, 'new', 'new member');
+    await say(channel, 'off', 'member of a closed group');
+    await say(channel, 'old', 'owner', true);
+    await say(channel, 'old', 'member');
+    await say(channel, 'archived', 'member of an archived task');
+    expect(h.answered).toEqual(['owner', 'member', 'member of an archived task']);
+    expect(stored(channel, 'old')).toMatchObject({ members: true });
+    expect(stored(channel, 'old')).not.toHaveProperty('memberPermission');
+    expect(stored(channel, 'off')?.members).toBe(false);
+
+    await usedGroup(channel, 'new', BEFORE);
+    storeTesting.resetCache();
+    gateTesting.reset();
+    await say(channel, 'new', 'later');
+    expect(h.answered).toHaveLength(3);
+  });
+
+  it('refuses members while the lookup fails and recovers on the next message', async () => {
+    saveConnection(channel, BEFORE);
+    await usedGroup(channel, 'old', BEFORE);
+    await connect(channel);
+    h.failQueries = true;
+    await say(channel, 'old', 'refused');
+    expect(h.answered).toEqual([]);
+    h.failQueries = false;
+    await say(channel, 'old', 'recovered');
+    await say(channel, 'new', 'new member');
+    expect(h.answered).toEqual(['recovered']);
+  });
+});
+
+describe('which groups count as already open to members', () => {
+  it('requires proof of a member answer for groups first used after the gate existed', async () => {
+    saveConnection('dingtalk', BEFORE);
+    await usedGroup('dingtalk', 'owner-only', AFTER);
+    await usedGroup('dingtalk', 'answered', AFTER, { memberSpokeAt: AFTER + 1 });
+    await connect('dingtalk');
+    await say('dingtalk', 'owner-only', 'closed');
+    await say('dingtalk', 'answered', 'open');
+    expect(h.answered).toEqual(['open']);
+  });
+
+  it('does not open groups from an earlier setup for a connection added later', async () => {
+    saveConnection('dingtalk', AFTER);
+    await usedGroup('dingtalk', 'old', BEFORE, { memberSpokeAt: BEFORE + 1 });
+    await connect('dingtalk');
+    await say('dingtalk', 'old', 'closed');
+    expect(h.answered).toEqual([]);
+  });
+
+  it('keeps a group closed when members were turned off before the bot moved to the buddy', async () => {
+    saveConnection('dingtalk', BEFORE);
+    await usedGroup('dingtalk', 'old', BEFORE);
+    writeImChatSettings('dingtalk', BOTS.dingtalk, chat('dingtalk', 'old'), { members: false }, null);
+    await connect('dingtalk');
+    await say('dingtalk', 'old', 'closed');
+    expect(h.answered).toEqual([]);
+  });
+
+  it('never gives one buddy the groups of another', async () => {
+    saveConnection('dingtalk', BEFORE, { botId: 'buddy-2' });
+    await usedGroup('dingtalk', 'old', BEFORE);
+    const gate = createPersonalGuestGate('dingtalk', () => 'paused', { companionBotId: 'buddy-2' });
+    expect(await gate.admit(groupEvent('dingtalk', chat('dingtalk', 'old'), 'hi', false), async () => {})).toBe(false);
+    expect(stored('dingtalk', 'old', 'buddy-2')).toBeNull();
+  });
+
+  it('leaves your own bot handed to a buddy unchanged', async () => {
+    await usedGroup('dingtalk', 'old', BEFORE, { memberSpokeAt: BEFORE + 1 });
+    const gate = createPersonalGuestGate('dingtalk', () => 'paused', { companionBotId: () => BUDDY });
+    expect(await gate.admit(groupEvent('dingtalk', chat('dingtalk', 'old'), 'hi', false), async () => {})).toBe(false);
+    expect(fs.existsSync(imChatSettingsFile('dingtalk'))).toBe(false);
+  });
+
+  it('writes nothing once the writer is no longer current and records on the next attempt', async () => {
+    saveConnection('dingtalk', BEFORE);
+    await usedGroup('dingtalk', 'old', BEFORE);
+    await ensureImChatMembersSeeded('dingtalk', BOTS.dingtalk, BUDDY, () => { throw new Error('retired'); });
+    expect(fs.existsSync(imChatSettingsFile('dingtalk'))).toBe(false);
+    await ensureImChatMembersSeeded('dingtalk', BOTS.dingtalk, BUDDY);
+    expect(stored('dingtalk', 'old')?.members).toBe(true);
+  });
+
+  it('does not reuse groups found for a connection that was replaced before they were saved', async () => {
+    saveConnection('dingtalk', BEFORE);
+    await usedGroup('dingtalk', 'old', BEFORE);
+    await ensureImChatMembersSeeded('dingtalk', BOTS.dingtalk, BUDDY, () => { throw new Error('disk full'); });
+    saveConnection('dingtalk', AFTER);
+    await ensureImChatMembersSeeded('dingtalk', BOTS.dingtalk, BUDDY);
+    expect(stored('dingtalk', 'old')).toBeNull();
+  });
+});

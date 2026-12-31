@@ -121,7 +121,9 @@ describe('help ask core', () => {
     expect(prompt).toContain('Follow buddy');
     expect(prompt).toMatch(/saved separately for \*\*Start new sessions\*\* and for each buddy[^\n]*check \*\*Members can ask too\*\*/);
     expect(prompt).toMatch(/Auto review at most[^\n]*pause until you @mention the bot there or click \*\*Resume\*\*/);
-    expect(prompt).toMatch(/buddy's separate connection[^\n]*no \*\*Members can ask too\*\* switch/i);
+    expect(prompt).toMatch(/buddy's separate bot[^\n]*\*\*Messaging platforms\*\* page/);
+    expect(prompt).toContain('New groups start off');
+    expect(prompt).not.toMatch(/no \*\*Members can ask too\*\* switch/i);
     expect(prompt).toMatch(/separate Cindy Host/);
     expect(prompt).not.toMatch(/can't (?:be )?change(?:d)? (?:them )?from this app/i);
     expect(prompt).not.toMatch(/buddy[^\n]*(?:hides[^\n]*Groups and DMs|Groups and DMs[^\n]*hidden)/i);

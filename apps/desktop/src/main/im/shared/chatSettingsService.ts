@@ -312,7 +312,7 @@ function channelProjectOf(
 
 export async function listImChatSettingsForUi(
   channel: ImChatSettingsChannel,
-  options: { refresh?: boolean; summary?: boolean; connectionId?: string | null } = {},
+  options: { refresh?: boolean; summary?: boolean; connectionId?: string | null; assertWriter?: () => void } = {},
 ): Promise<ImChatSettingsList> {
   const connectionId = options.connectionId ?? null;
   const projects = await projectOptions();
@@ -334,7 +334,7 @@ export async function listImChatSettingsForUi(
     };
   }
   const primarySettingsBotId = imCompanionSettingsKey(botId, companionId);
-  await ensureImChatMembersSeeded(channel, primarySettingsBotId);
+  await ensureImChatMembersSeeded(channel, botId, companionId, options.assertWriter);
   const connected = source.connected();
   let listSource: ImChatListSource = 'local';
   let listError: ImChatSettingsList['listError'] = null;
@@ -368,6 +368,12 @@ export async function listImChatSettingsForUi(
     } catch (err) {
       log.warn(`${channel} companion chat lookup failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  if (source.companionBotIdForChat) {
+    const delegated = new Set(listed.map((chat) => companionIdForChat(channel, source, chat.chatId, connectionId)));
+    delegated.delete(companionId);
+    for (const id of delegated) await ensureImChatMembersSeeded(channel, botId, id, options.assertWriter);
   }
 
   const storedPrimary = new Map(listImChatSettings(channel, primarySettingsBotId).map((entry) => [entry.chatId, entry.settings]));

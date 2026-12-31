@@ -273,6 +273,7 @@ export function seedImChatMembers(
   botId: string,
   chats: ReadonlyArray<{ chatId: string; name: string | null }>,
   rootPath?: string,
+  assertWriter?: () => void,
 ): void {
   if (!BOT_ID_RE.test(botId)) return;
   const doc = readDocumentStrict(channel, rootPath);
@@ -280,9 +281,9 @@ export function seedImChatMembers(
   if (bot?.seeded) return;
   const groups = { ...(bot?.groups ?? {}) };
   for (const chat of chats) {
-    if (!isImChatId(channel, chat.chatId) || Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) continue;
+    if (!isImChatId(channel, chat.chatId)) continue;
     const previous = groups[chat.chatId];
-    if (previous && previous.members !== null) continue;
+    if (previous ? previous.members !== null : Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) continue;
     groups[chat.chatId] = {
       name: previous?.name ?? (chat.name?.trim().slice(0, MAX_NAME_LENGTH) || null),
       projectDir: previous?.projectDir ?? null,
@@ -294,6 +295,7 @@ export function seedImChatMembers(
       memberLimit: previous?.memberLimit ?? null,
     };
   }
+  assertWriter?.();
   writeDocument(channel, { version: VERSION, bots: { ...doc.bots, [botId]: { groups, seeded: true } } }, rootPath);
 }
 
