@@ -35,6 +35,7 @@ import { isProviderSharePeer, parseProviderSharePeer } from './providerSharePeer
 import { isSharedTaskPeer, parseSharedTaskPeer } from './sharedTaskPeer.js';
 import { isDeviceSharePeer, parseDeviceSharePeer } from './deviceSharePeer.js';
 import { DEVICE_SHARE_CHANNEL, DEVICE_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY, ROUTED_KINDS, SHARED_TASK_RELAY_CAPABILITY } from '@cindy/device-link-protocol';
+import { OutboundOpenings } from './outboundOpenings.js';
 import { PeerOfflineGate } from './peerOfflineGate.js';
 import {
   requestSessionTagCatalog,
@@ -842,6 +843,13 @@ type InvokeAttempt =
   | { result: InvokeResultPayload; retry?: 'remaining-budget' }
   | { retry: 'full-timeout'; error: HistoryViewDeltaMiss };
 
+export interface OpenLinkOptions {
+  preSend?: () => void;
+  preSendAsync?: () => Promise<void>;
+  beforeDispatch?: () => void;
+  watchRecovery?: WatchLinkRecovery;
+}
+
 export class DeviceLinkClient {
   private readonly stallDiagnostics = new StallDiagnostics(message => this.log.info(message));
   private readonly receivedDiagnosticBytes = new WeakMap<Envelope, number>();
@@ -920,6 +928,7 @@ export class DeviceLinkClient {
   private readonly peerTransport = new Map<string, PeerTransportState>();
   private readonly supersededInboundPeers = new Set<string>();
   private readonly pendingInboundLinkOffers = new Map<string, PendingInboundLinkOffer>();
+  private readonly openings = new OutboundOpenings();
   private readonly timeoutCloseNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private legacyInboundChain: Promise<void> | null = null;
   private legacyInboundFrames = 0;
@@ -1470,6 +1479,10 @@ export class DeviceLinkClient {
     return this.peerTransport.get(dst)?.linkOpenedOutbound === true || this.hasPendingRequestsTo(dst);
   }
 
+  hasOutboundControl(dst: string): boolean {
+    return this.openings.has(dst) || this.peerTransport.get(dst)?.linkOpenedOutbound === true;
+  }
+
   needsLinkRecovery(dst: string): boolean {
     const peer = this.peerTransport.get(dst);
     return !!peer?.reliable && (!this.isPeerSendReady(peer) || (peer.relayPeerWentOffline === true && !peer.outboundExplicitlyClosed));
@@ -1514,11 +1527,15 @@ export class DeviceLinkClient {
   }
 
   getInboundSessionToken(deviceId: string): symbol | undefined {
+    return this.ownInboundSessionToken(deviceId);
+  }
+
+  private ownInboundSessionToken(deviceId: string): symbol | undefined {
     const peer = this.peerTransport.get(deviceId);
     if (this.stopped || !peer?.linkAcceptedInbound) return undefined;
     if (peer.inboundSessionDirectPath) {
       if (this.sameAccountDirectGrace.has(deviceId)
-        && (!this.hasSameAccountDirectGrace(deviceId) || !this.isLinkReady(deviceId))) return undefined;
+        && (!this.hasSameAccountDirectGrace(deviceId) || !this.isPeerLinkReady(peer))) return undefined;
       return peer.inboundSessionDirectPath === this.directPaths.get(deviceId) ? peer.inboundSessionToken : undefined;
     }
     return peer.inboundSessionRelayEpoch === this.connEpoch ? peer.inboundSessionToken : undefined;
@@ -1993,15 +2010,26 @@ export class DeviceLinkClient {
     }
   }
 
-  async openLink(
+  openLink(
     dst: string,
     payload: unknown,
     timeoutMs?: number,
-    options?: { preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; watchRecovery?: WatchLinkRecovery },
+    options?: OpenLinkOptions,
+  ): Promise<LinkAcceptPayload> {
+    return this.openings.run(dst, assertCurrent => this.openTrackedLink(dst, payload, timeoutMs, options, assertCurrent));
+  }
+
+  private async openTrackedLink(
+    dst: string,
+    payload: unknown,
+    timeoutMs: number | undefined,
+    options: OpenLinkOptions | undefined,
+    assertCurrent: () => void,
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
     if (options?.preSendAsync) {
       await options.preSendAsync();
+      assertCurrent();
       options?.preSend?.();
     }
     options?.beforeDispatch?.();
@@ -2072,10 +2100,14 @@ export class DeviceLinkClient {
     direction?: 'outbound' | 'inbound',
     _requestId?: string,
   ): void {
-    const peer = this.peerTransport.get(dst);
+    const opened = this.openings.has(dst) || this.peerTransport.get(dst)?.linkOpenedOutbound === true
+      || this.recentOutboundLinkOpens.has(dst);
+    if (direction !== 'inbound') this.openings.cancel(dst, reason);
+    const answeringPeer = !opened && direction === 'outbound' && this.pendingInboundLinkOffers.has(dst);
+    const peer = answeringPeer ? this.getPeerTransport(dst) : this.peerTransport.get(dst);
     if (direction !== 'inbound' && reason === 'user' && !isScopedPeer(dst) && peer
-      && (direction === 'outbound' || peer.linkOpenedOutbound || peer.outboundExplicitlyClosed || this.recentOutboundLinkOpens.has(dst))
-      && this.getInboundSessionToken(dst)) {
+      && (direction === 'outbound' || opened || peer.outboundExplicitlyClosed)
+      && (answeringPeer || this.ownInboundSessionToken(dst))) {
       this.closeOutboundOnSharedLink(dst, peer);
       return;
     }

@@ -1,6 +1,6 @@
 import {
   DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
-  DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
+  DeviceLinkError, DeviceLinkUnsentInvokeError, OutboundOpenings, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isLatestHistoryRead, isScopedPeer,
   type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type DeviceLinkPeerTransportReset, type Envelope, type InvokePayload, type LinkClosePayload,
 } from '@cindy/device-link';
@@ -84,6 +84,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     return () => { for (const unsubscribe of off) unsubscribe(); };
   };
   const desktopLeases = new Map<string, { lease: string; session: string }>();
+  const openings = new OutboundOpenings();
   const targetOutboundPeers = new Map<string, { pending: number; accepted: boolean }>();
   const targetCloseDecisions = new WeakMap<Envelope, boolean>();
   const targetReturnStalled = new Map<string, { generation: number; session: string; since: number }>();
@@ -299,8 +300,9 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     });
   };
   const perPeer: Routed = {
-    openLink: async (dst, payload, timeoutMs, options) => {
-      options?.preSend?.();
+    openLink: (dst, payload, timeoutMs, options) => openings.run(dst, async (assertCurrent) => {
+      const preSend = () => { assertCurrent(); options?.preSend?.(); };
+      preSend();
       if (!links.ownsOutbound(dst) && !links.available(dst) && target.getReliableSendQueueDepth(dst) === 0
         && (deviceLinkIdle(target, dst) || canHandoffOpenLink(dst))) {
         const wait = links.sessionWait(dst);
@@ -310,7 +312,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           log?.debug(`agent-net session route waited peer=${dst.slice(0, 24)} ms=${Math.round(performance.now() - startedAt)} session=${outboundBySession(dst)}`);
         }
       }
-      options?.preSend?.();
+      preSend();
       options?.beforeDispatch?.();
       const useSession = outboundBySession(dst);
       pruneStalledPeers();
@@ -324,7 +326,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         if (switching) log?.debug(`agent-net control recovery switching to session peer=${dst.slice(0, 8)}`);
         targetReturnStalled.delete(dst);
         const moveReads = switching ? catalogHandoff(dst) : undefined;
-        const accepted = await links.openLink(dst, payload, remainingMs, options);
+        const accepted = await links.openLink(dst, payload, remainingMs, { ...options, preSend });
+        assertCurrent();
         if (links.ownsOutbound(dst)) targetOutboundPeers.delete(dst);
         if (switching && links.ownsOutbound(dst)) {
           if (isScopedPeer(dst) && (target.isLinkReady(dst) || target.needsLinkRecovery(dst))) {
@@ -385,6 +388,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
             return () => { clearTimeout(timer); off(); offForeground?.(); };
           },
         } : options);
+        assertCurrent();
         outbound.accepted = target.isLinkReady(dst) || target.needsLinkRecovery(dst);
         return accepted;
       } finally {
@@ -393,9 +397,10 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           targetOutboundPeers.delete(dst);
         }
       }
-    },
+    }),
     closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound', requestId?: string) => {
       if (direction !== 'inbound') {
+        openings.cancel(dst, reason);
         targetOutboundPeers.delete(dst);
         targetReturnStalled.delete(dst);
         silentHistoryStreams.delete(dst);
@@ -404,7 +409,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       const session = direction === 'inbound' ? links.ownsInbound(dst) : links.ownsOutbound(dst) || links.needsLinkRecovery(dst);
       if (session) {
         links.closeLink(dst, reason, direction);
-        if (direction !== 'inbound' && (target.isLinkReady(dst) || target.needsLinkRecovery(dst))) {
+        if (direction !== 'inbound' && (target.isLinkReady(dst) || target.needsLinkRecovery(dst) || target.hasOutboundControl?.(dst))) {
           target.closeLink(dst, reason, direction, requestId);
         } else if (direction === 'inbound' && reason !== 'transport-timeout') {
           target.retireInboundPendingFrames?.(dst);

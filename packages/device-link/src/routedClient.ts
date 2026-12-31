@@ -8,9 +8,11 @@ import {
   type DeviceLinkStatus,
   type DeviceLinkTransportAttestationRejected,
   type InboundFrameHandler,
+  type OpenLinkOptions,
   type OutboundSendGuard,
 } from './client.js';
 import type { DeviceLinkPeerLinkSnapshot } from './directPath.js';
+import { OutboundOpenings } from './outboundOpenings.js';
 import {
   isScopedPeer,
   parseSharedTaskPeer,
@@ -28,6 +30,9 @@ import {
 
 export interface ScopedConnectionScope { kind: 'shared-task' | 'provider-share' | 'device-share'; resourceId: string; }
 interface ScopedConnection { connection: DeviceLinkClient; live: boolean; }
+function isReplyFrame(frame: Envelope): boolean {
+  return frame.kind === 'link-accept' || frame.kind === 'invoke-result';
+}
 function scopedKey(peer: string): string | null {
   const task = parseSharedTaskPeer(peer);
   if (task) return 'shared-task:' + task.sharedTaskId;
@@ -65,6 +70,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private legacyRunning = false;
   private readonly legacyRoutes = new Set<string>();
   private readonly legacyOutboundPeers = new Set<string>();
+  private readonly routedOpenings = new OutboundOpenings();
   private readonly legacyPrefersPrimary = new Map<string, 'primary' | 'capability-only'>();
   private readonly legacyReplies = new Set<string>();
   private readonly primaryReplies = new Set<string>();
@@ -451,7 +457,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
           this.primaryReplies.delete(key);
           this.legacyReplies.add(key);
         }
-        if (!this.legacyPrefersPrimary.has(frame.src) && !this.legacyRoutes.has(frame.src)) {
+        if (!isReplyFrame(frame) && !this.legacyPrefersPrimary.has(frame.src) && !this.legacyRoutes.has(frame.src)) {
           this.legacyRoutes.add(frame.src);
           this.routePresence(frame.src);
         }
@@ -602,27 +608,32 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     dst: string,
     payload: unknown,
     timeoutMs?: number,
-    options?: { preSend?: () => void; beforeDispatch?: () => void },
+    options?: OpenLinkOptions,
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
     const route = this.routed(dst);
-    if (this.legacyRunning && this.legacy && !isScopedPeer(dst)
+    const legacy = this.legacy;
+    if (this.legacyRunning && legacy && !isScopedPeer(dst)
       && (route === this.legacy || this.legacyOptions?.probeForPeer?.(dst)
         || (this.legacyPrefersPrimary.get(dst) === 'capability-only' && !super.isLinkReady(dst) && this.legacyOptions?.useForPeer(dst)))) {
-      return this.legacy.openLink(dst, payload, timeoutMs, options).then((accepted) => {
-        options?.preSend?.();
+      return this.routedOpenings.run(dst, async (assertCurrent) => {
+        const preSend = () => { assertCurrent(); options?.preSend?.(); };
+        const accepted = await legacy.openLink(dst, payload, timeoutMs, options);
+        preSend();
         if (this.legacyAcceptPrefersPrimary(accepted)) {
           this.legacyRoutes.delete(dst); this.legacyOutboundPeers.delete(dst); this.notePrimaryPreference(dst, accepted);
           this.routePresence(dst);
-          this.legacy?.closeLink(dst, 'user');
-          options?.preSend?.();
+          legacy.closeLink(dst, 'user');
+          preSend();
           const primary = () => {
-            options?.preSend?.();
+            preSend();
             return super.openLink(dst, payload, timeoutMs, options);
           };
-          return this.legacyOptions?.openOnPrimary
-            ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary, options)
-            : primary();
+          const opened = await (this.legacyOptions?.openOnPrimary
+            ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary, { ...options, preSend })
+            : primary());
+          assertCurrent();
+          return opened;
         }
         this.legacyPrefersPrimary.delete(dst); this.legacyRoutes.add(dst); this.legacyOutboundPeers.add(dst);
         this.routePresence(dst);
@@ -633,7 +644,14 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   }
 
   override closeLink(dst: string, reason: LinkClosePayload['reason'], direction?: 'outbound' | 'inbound', requestId?: string): void {
-    if (direction !== 'inbound') this.legacyOutboundPeers.delete(dst);
+    const ordinaryOutbound = direction !== 'inbound' && !isScopedPeer(dst);
+    const opened = ordinaryOutbound && this.hasOutboundControl(dst);
+    const openedOnLegacy = ordinaryOutbound && this.openedOnLegacy(dst);
+    const openedOnPrimary = ordinaryOutbound && super.hasOutboundControl(dst);
+    if (direction !== 'inbound') {
+      this.routedOpenings.cancel(dst, reason);
+      this.legacyOutboundPeers.delete(dst);
+    }
     if (direction === 'inbound' && requestId) {
       const replyKey = dst + '\0' + requestId;
       if (this.legacyReplies.delete(replyKey) && this.legacy) {
@@ -646,8 +664,20 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       }
     }
     const connection = this.routed(dst);
-    if (connection) connection.closeLink(dst, reason, direction);
-    else super.closeLink(dst, reason, direction);
+    const closing = opened ? direction ?? 'outbound' : direction;
+    if (connection) connection.closeLink(dst, reason, closing);
+    else super.closeLink(dst, reason, closing);
+    if (openedOnLegacy && connection !== this.legacy) this.legacy?.closeLink(dst, reason, closing);
+    if (openedOnPrimary && connection) super.closeLink(dst, reason, closing);
+  }
+
+  private openedOnLegacy(dst: string): boolean {
+    return this.legacyOutboundPeers.has(dst) || this.legacy?.hasOutboundControl(dst) === true;
+  }
+
+  override hasOutboundControl(dst: string): boolean {
+    return this.routedOpenings.has(dst) || super.hasOutboundControl(dst) || this.openedOnLegacy(dst)
+      || (this.routed(dst)?.hasOutboundControl(dst) ?? false);
   }
 
   override hasActiveOutboundLink(dst: string): boolean {

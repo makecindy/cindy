@@ -50,7 +50,7 @@ it.each([true, false])('defers Agent-Net takeover while a share switch is prepar
   switching = false;
   await router.openLink(peer, payload);
   expect(target.openLink).toHaveBeenCalledOnce();
-  expect(links.openLink).toHaveBeenCalledExactlyOnceWith(peer, payload, undefined, undefined);
+  expect(links.openLink).toHaveBeenCalledExactlyOnceWith(peer, payload, undefined, { preSend: expect.any(Function) });
   expect(router.hasPendingRequestsTo(peer)).toBe(false);
 });
 
