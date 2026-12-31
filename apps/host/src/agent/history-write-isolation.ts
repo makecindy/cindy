@@ -2,10 +2,6 @@ import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { rmSync, statSync } from 'node:fs';
-import {
-  samePersistedDirectoryAuthorization,
-  samePersistedIdentity,
-} from '../../../desktop/src/main/restartStableIdentityCore.js';
 
 export interface HistoryWriteTarget {
   resources: readonly string[];
@@ -49,10 +45,11 @@ function parseDirectoryResource(value: string): { dev: string; ino: string; birt
   const dev = parsed[1];
   const ino = parsed[2];
   if (typeof dev !== 'string' || typeof ino !== 'string') return null;
+  if (!/^-?\d+$/.test(dev) || !/^-?[1-9]\d*$/.test(ino)) return null;
   if (parsed.length === 4) {
     const birthtimeNs = parsed[3];
-    if (typeof birthtimeNs !== 'string') return null;
-    return { dev, ino, birthtimeNs };
+    if (typeof birthtimeNs !== 'string' || !/^\d+$/.test(birthtimeNs)) return null;
+    return /^[1-9]\d*$/.test(birthtimeNs) ? { dev, ino, birthtimeNs } : { dev, ino };
   }
   return { dev, ino };
 }
@@ -67,27 +64,12 @@ export function samePersistedHistoryResource(
   if (platform === 'win32') return false;
   const liveParts = parseDirectoryResource(live);
   const recParts = parseDirectoryResource(recorded);
-  if (!liveParts || !recParts || !liveParts.birthtimeNs) return false;
-  if (recParts.birthtimeNs !== undefined) {
-    return samePersistedIdentity(
-      `${liveParts.dev}:${liveParts.ino}:${liveParts.birthtimeNs}`,
-      `${recParts.dev}:${recParts.ino}:${recParts.birthtimeNs}`,
-      { expectedParts: 3, requirePositiveBirthtimeIndex: 2, platform },
-    );
+  if (!liveParts || !recParts) return false;
+  if (liveParts.ino !== recParts.ino) return false;
+  if (liveParts.birthtimeNs !== undefined && recParts.birthtimeNs !== undefined) {
+    return liveParts.birthtimeNs === recParts.birthtimeNs;
   }
-  if (!/^-?\d+$/.test(liveParts.dev) || !/^-?[1-9]\d*$/.test(liveParts.ino) || !/^[1-9]\d*$/.test(liveParts.birthtimeNs)) {
-    return false;
-  }
-  return samePersistedDirectoryAuthorization(
-    {
-      dev: BigInt(liveParts.dev),
-      ino: BigInt(liveParts.ino),
-      birthtimeNs: BigInt(liveParts.birthtimeNs),
-      isVolumeRoot: false,
-    },
-    { dev: recParts.dev, ino: recParts.ino },
-    { platform },
-  );
+  return true;
 }
 
 export class HistoryWriteTargetBusy extends Error {

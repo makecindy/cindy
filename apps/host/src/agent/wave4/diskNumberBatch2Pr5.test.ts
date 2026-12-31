@@ -379,6 +379,22 @@ test('A18 HistoryWriteIsolation keeps its fence across reboot st_dev drift for n
     () => iso.claim('exec-legacy-2', { resources: [liveLegacyDir], executor: 'claude', baseline: 'b0-next' }),
     HistoryWriteTargetBusy,
   );
+  assert.equal(samePersistedHistoryResource(liveLegacyDir, legacyResource, { platform: 'win32' }), false);
+
+  // Same inode but different positive birthtimeNs on both sides (reused inode after replace) must not match.
+  const reusedInodeSameDev = JSON.stringify([
+    'directory',
+    legacyStat.dev.toString(),
+    legacyStat.ino.toString(),
+    (legacyStat.birthtimeNs + 999n).toString(),
+  ]);
+  const orig4Tuple = JSON.stringify([
+    'directory',
+    legacyStat.dev.toString(),
+    legacyStat.ino.toString(),
+    legacyStat.birthtimeNs.toString(),
+  ]);
+  assert.equal(samePersistedHistoryResource(reusedInodeSameDev, orig4Tuple), false);
 
   fs.rmSync(workDir, { recursive: true });
   fs.mkdirSync(workDir, { recursive: true });
@@ -386,13 +402,28 @@ test('A18 HistoryWriteIsolation keeps its fence across reboot st_dev drift for n
   assert.equal(iso.pending(replacedResource), undefined);
   assert.doesNotThrow(() => iso.claim('exec-replaced', { resources: [replacedResource], executor: 'claude', baseline: 'b3' }));
 
+  // Filesystem without birthtimeNs (birthtimeNs === 0n): conservative fail-closed on non-Windows when st_dev drifts.
   const zeroDir = path.join(root, 'zero-work');
   fs.mkdirSync(zeroDir, { recursive: true });
   override.setZeroBirth(true);
   const zeroBefore = physicalHistoryDirectory(zeroDir);
+  assert.equal((JSON.parse(zeroBefore) as unknown[]).length, 3);
   iso.claim('exec-zero', { resources: [zeroBefore], executor: 'claude', baseline: 'bz1' });
   override.bump([zeroDir]);
   const zeroAfter = physicalHistoryDirectory(zeroDir);
-  assert.equal(iso.pending(zeroAfter), undefined);
+  assert.notEqual(zeroAfter, zeroBefore);
+  assert.equal(iso.pending(zeroAfter), 'exec-zero');
+  assert.throws(
+    () => iso.claim('exec-zero-2', { resources: [zeroAfter], executor: 'claude', baseline: 'bz2' }),
+    HistoryWriteTargetBusy,
+  );
+  assert.equal(iso.hasExecution('exec-zero-2'), false);
+  assert.equal(samePersistedHistoryResource(zeroAfter, zeroBefore, { platform: 'win32' }), false);
+
+  // Live missing birthtimeNs vs recorded 4-tuple with positive birthtimeNs also stays fail-closed on non-Windows.
+  const zeroAfterParsed = JSON.parse(zeroAfter) as [string, string, string];
+  const recorded4WithDrift = JSON.stringify(['directory', String(BigInt(zeroAfterParsed[1]) + 17n), zeroAfterParsed[2], '123456789']);
+  assert.equal(samePersistedHistoryResource(zeroAfter, recorded4WithDrift), true);
+  assert.equal(samePersistedHistoryResource(zeroAfter, recorded4WithDrift, { platform: 'win32' }), false);
   override.setZeroBirth(false);
 });
