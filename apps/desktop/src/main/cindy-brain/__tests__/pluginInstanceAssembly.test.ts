@@ -11,6 +11,7 @@ import { findInstalledGhostByInstanceId, installedGhostStoragePart, resolveInsta
 import { PluginDownloadSlot } from '../downloadSlot.js';
 import { GhostExternalLinkGate } from '../previewGate.js';
 import {
+  isAllowedGhostInAppDeepLinkRoute,
   isAllowedGhostInAppDeepLinkType,
   runGhostExternalLinkNavigation,
   runGhostInAppLinkNavigation,
@@ -18,6 +19,7 @@ import {
 
 const productionAssembly = createGhostProductionCallbacks<{
   pluginDownloads: PluginDownloadSlot;
+  isAllowedGhostInAppDeepLinkUrl: (url: string) => boolean;
   handleGhostExternalLinkNavigation: (...args: unknown[]) => void;
   handleGhostInAppLinkNavigation: (...args: unknown[]) => void;
 }>({
@@ -105,11 +107,13 @@ describe('production plugin instance assembly', () => {
         await fs.promises.writeFile(options.targetPath, 'ok');
         return { path: options.targetPath, size: 2, sha256: options.sha256, fromCache: false, durationMs: 1, resumedFromBytes: 0 };
       });
+      const parseDeepLink = vi.fn(() => null);
       const assembly = productionAssembly({
         availableGhosts: () => ghosts, resolveInstalledGhost, findInstalledGhostByInstanceId,
         PluginDownloadSlot, GhostExternalLinkGate, ghostExternalLinkUrls,
-        isAllowedGhostInAppDeepLinkType, runGhostExternalLinkNavigation, runGhostInAppLinkNavigation,
-        parseDeepLink: () => null,
+        isAllowedGhostInAppDeepLinkRoute, isAllowedGhostInAppDeepLinkType,
+        runGhostExternalLinkNavigation, runGhostInAppLinkNavigation,
+        parseDeepLink,
         handleIncomingDeepLink: vi.fn(),
         resolvePublicOrLocalPluginShareDeepLink: vi.fn(async () => null),
         captureDataOwnerBroadcastScope: () => ({ mode: 'local', dataOwnerId: 'owner', generation: 1 }),
@@ -132,6 +136,8 @@ describe('production plugin instance assembly', () => {
         assembly.handleGhostExternalLinkNavigation('helper', 'https://example.invalid/control', host, guest, () => true, instanceId);
         await vi.waitFor(() => expect(openExternal).toHaveBeenCalledWith('https://example.invalid/control'));
         expect(showMessageBox).not.toHaveBeenCalled();
+        expect(assembly.isAllowedGhostInAppDeepLinkUrl('cindy://provider/import?data=abc')).toBe(false);
+        expect(parseDeepLink).not.toHaveBeenCalled();
         selected.enabled = false;
         expect(await assembly.pluginDownloads.handle(instanceId, {
           kind: 'start', id: 'denied', url: 'https://example.invalid/file', bytes: 2,

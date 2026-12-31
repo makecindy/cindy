@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { WindowConfirmOptions } from '../../mainConfirmation';
 import { GhostExternalLinkGate, GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS } from '../previewGate';
 import {
+  isAllowedGhostInAppDeepLinkRoute,
   isAllowedGhostInAppDeepLinkType,
   runGhostExternalLinkNavigation,
   runGhostInAppLinkNavigation,
@@ -659,6 +660,31 @@ describe('runGhostExternalLinkNavigation', () => {
 });
 
 describe('runGhostInAppLinkNavigation', () => {
+  it('路由前置校验仅放行 4 类白名单前缀，在调用 parseDeepLink 之前拒绝 provider/import 等有状态路由', () => {
+    for (const allowed of [
+      'cindy://plugin/c123456789012345678901234',
+      'xdt-maker://plugin/c123456789012345678901234',
+      'cindy://plugin-share/' + 'a'.repeat(32),
+      'cindy://plugins',
+      'cindy://plugins/art',
+      'cindy://group-thread/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/00000000-0000-4000-8000-000000000003',
+    ]) {
+      expect(isAllowedGhostInAppDeepLinkRoute(allowed)).toBe(true);
+    }
+    for (const denied of [
+      'cindy://provider/import?data=abc',
+      'cindy://ask?prompt=hello',
+      'cindy://chat-invite/' + 'a'.repeat(43),
+      'cindy://settings/providers',
+      'cindy://plugins-evil/art',
+      'cindy://plugin',
+      'cindy://plugin-share',
+      'https://share.cindy.com.cn/s/' + 'a'.repeat(32),
+    ]) {
+      expect(isAllowedGhostInAppDeepLinkRoute(denied)).toBe(false);
+    }
+  });
+
   it('白名单类型仅包含只读应用内导航，拒绝高敏感操作深链', () => {
     for (const allowed of ['plugin', 'local-plugin-share', 'installed-plugin', 'chat-message']) {
       expect(isAllowedGhostInAppDeepLinkType(allowed)).toBe(true);

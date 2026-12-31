@@ -1035,7 +1035,7 @@ import {
   parseGhostPanelMediaUrl,
   resolveGhostPanelMedia as resolvePanelMedia,
 } from './previewGate.js';
-import { isAllowedGhostInAppDeepLinkType, runGhostExternalLinkNavigation, runGhostInAppLinkNavigation } from './ghostExternalLinkNavigation.js';
+import { isAllowedGhostInAppDeepLinkRoute, isAllowedGhostInAppDeepLinkType, runGhostExternalLinkNavigation, runGhostInAppLinkNavigation } from './ghostExternalLinkNavigation.js';
 import { runGhostPreviewNavigation } from './ghostPreviewNavigation.js';
 import { ownerScopedGhostPartitionForInstalledGhost, resolveGhostWebviewPartitionClaim } from './ghostWebviewPartition.js';
 import { createGhostResourceUsageReader } from './ghostResourceUsage.js';
@@ -11792,6 +11792,7 @@ export function handleGhostPreviewNavigation(
 let externalLinkGateSingleton: GhostExternalLinkGate | null = null;
 
 function isAllowedGhostInAppDeepLinkUrl(url: string): boolean {
+  if (!isAllowedGhostInAppDeepLinkRoute(url)) return false;
   const payload = parseDeepLink(url);
   return payload !== null && isAllowedGhostInAppDeepLinkType(payload.type);
 }

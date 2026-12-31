@@ -1,5 +1,6 @@
 import type { BrowserWindow, WebContents } from 'electron';
 
+import { matchDeepLinkPrefix } from '../../shared/deepLinkSchemes.js';
 import type { WindowConfirmOptions } from '../mainConfirmation.js';
 import type { GhostExternalLinkGate } from './previewGate.js';
 
@@ -9,6 +10,14 @@ const ALLOWED_GHOST_IN_APP_DEEP_LINK_TYPES = new Set([
   'installed-plugin',
   'chat-message',
 ]);
+
+const ALLOWED_GHOST_IN_APP_DEEP_LINK_ROUTE_RE = /^(?:plugin\/|plugin-share\/|plugins(?:[/?#]|$)|group-thread\/)/;
+
+export function isAllowedGhostInAppDeepLinkRoute(url: string): boolean {
+  const prefix = matchDeepLinkPrefix(url);
+  if (prefix === null) return false;
+  return ALLOWED_GHOST_IN_APP_DEEP_LINK_ROUTE_RE.test(url.slice(prefix.length));
+}
 
 export function isAllowedGhostInAppDeepLinkType(type: string): boolean {
   return ALLOWED_GHOST_IN_APP_DEEP_LINK_TYPES.has(type);
