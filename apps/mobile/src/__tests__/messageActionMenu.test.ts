@@ -36,10 +36,10 @@ beforeAll(async () => {
 });
 
 describe('mobile message action menu', () => {
-  it('preserves the read or stop intent in the selected menu key', () => {
-    const options = { canAddToChat: false, canCopyLink: false, canDelete: false, canRewind: false };
-    expect(buildMobileMessageMenu({ ...options, readAction: 'readAloud' })[0].id).toBe('read-aloud');
-    expect(buildMobileMessageMenu({ ...options, readAction: 'stopReadAloud' })[0].id).toBe('stop-read-aloud');
+  it('leaves More empty when only direct actions are available', () => {
+    expect(buildMobileMessageMenu({
+      canAddToChat: false, canCopyLink: false, canDelete: false, canRewind: false,
+    })).toEqual([]);
   });
 
   it('matches desktop order, natural language, and destructive grouping', () => {

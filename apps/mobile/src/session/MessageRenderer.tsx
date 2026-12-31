@@ -164,7 +164,9 @@ import {
   Smartphone,
   Split,
   Sparkles,
+  Square,
   SquareTerminal,
+  Volume2,
   Timer,
   Trash2,
   Undo2,
@@ -6068,13 +6070,13 @@ function MessageBubble({
     if (isReadingThisMessage && readAction !== 'stopReadAloud') readAloudStopRef.current?.();
   }, [isReadingThisMessage, readAction]);
   const messageMenu = useMemo(() => buildMobileMessageMenu({
-    readAction, canSideChat,
+    canSideChat,
     canAddToChat,
     canCopyLink,
     canDelete,
     canEditInMenu: editInMenu && !editing,
     canRewind,
-  }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+  }), [canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
   const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
   const isCollapsedAutomation = Boolean(
     item.message.kind === 'user'
@@ -6193,18 +6195,13 @@ function MessageBubble({
   ]);
   const selectMenuAction = useCallback((id: MobileMessageMenuActionId) => {
     if (!clientId) return;
-    if (id === 'read-aloud') return readAloud?.start(clientId);
-    if (id === 'stop-read-aloud') {
-      if (readAloud?.messageId === clientId) return readAloud.stop();
-      return;
-    }
     if (id === 'rewind') return selectControlAction('rewind');
     if (id === 'edit') return selectControlAction('edit');
     if (id === 'delete') return selectControlAction('delete');
     if (id === 'add-to-chat') return actions.onAddMessageToComposer?.(clientId);
     if (id === 'side-chat') return actions.onSideChatMessage?.(copyText);
     actions.onCopyMessageLink?.(clientId);
-  }, [actions, clientId, copyText, readAloud, selectControlAction]);
+  }, [actions, clientId, copyText, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
     playHaptic('selection');
     if (usesSystemActionMenu()) {
@@ -6509,9 +6506,29 @@ function MessageBubble({
       {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
     </ErrorNotice>
   ) : null;
+  const ReadIcon = isReadingThisMessage ? Square : Volume2;
+  const readButton = readAction && readAloud ? (
+    <Pressable
+      accessibilityLabel={t(`message.voiceCall.${readAction}`)}
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={isReadingThisMessage ? readAloud.stop : () => readAloud.start(clientId)}
+      style={({ pressed }) => [
+        styles.messageIconAction,
+        styles.messageIconActionTouchTarget,
+        pressed && styles.pressed,
+        disabled && styles.disabled,
+      ]}
+      testID="message.readAloudButton"
+    >
+      <ReadIcon color={colors.textSecondary} size={actionBar.iconSize} strokeWidth={iconStroke.regular} />
+    </Pressable>
+  ) : null;
   const companionActionsNode = hasActions && actions.companion ? (
     <CompanionMessageActions user={isUser && !isBotLetter && !isCollapsedAutomation} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
       onCopy={canCopy ? copyMessage : undefined}
+      readButton={readButton}
       actions={[
         ...(threadEligible ? [{ id: 'thread', title: t(hasCompanionThread ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
         ...(canCopy ? [{ id: 'copy', title: copyActionLabel(copyState), image: 'doc.on.doc', disabled: copyState === 'copying' }] : []),
@@ -6582,6 +6599,7 @@ function MessageBubble({
                 iconSize={actionBar.iconSize}
                 onPress={() => selectControlAction(id)}
               />
+              {id === 'copy' ? readButton : null}
               {id === 'copy' && canShare ? (
                 <MessageShareButton
                   buttonSize={actionBar.buttonSize}

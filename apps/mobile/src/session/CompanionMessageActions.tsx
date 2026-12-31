@@ -1,5 +1,5 @@
 import { iconSize, iconStroke } from '@/theme';
-import { useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { Copy, Check, Ellipsis } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -12,8 +12,9 @@ import { fontWeight, lineHeight, typeScale } from '@/theme/tokens';
 const menuItemText = { fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium } as const;
 import { CompanionSheet } from './CompanionSheet';
 
-export function CompanionMessageActions({ user, copied, copying, disabled, onCopy, actions, onAction }: {
+export function CompanionMessageActions({ user, copied, copying, disabled, onCopy, readButton, actions, onAction }: {
   user: boolean; copied: boolean; copying: boolean; disabled: boolean;
+  readButton?: ReactNode;
   onCopy?: () => void; actions: NativePullDownAction[]; onAction(id: string): void;
 }) {
   const { t } = useTranslation(); const { colors } = useTheme();
@@ -25,10 +26,11 @@ export function CompanionMessageActions({ user, copied, copying, disabled, onCop
   const more = <Pressable style={hit} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled }} accessibilityLabel={t('message.renderer.moreActions')} testID="companion.messageMore" onPress={() => { if (!usesNativePullDownMenu()) setOpen(true); }}>
     <Ellipsis size={iconSize.sm} color={colors.textSecondary} />
   </Pressable>;
-  return <View style={{ flexDirection: 'row', justifyContent: user ? 'flex-end' : 'flex-start', marginTop: spacing.xs, ...(user ? { marginRight: spacing.md + 1 - (44 - iconSize.sm) / 2 } : { marginLeft: -(44 - iconSize.sm) / 2 }) }} testID="companion.messageActions">
+  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: user ? 'flex-end' : 'flex-start', marginTop: spacing.xs, ...(user ? { marginRight: spacing.md + 1 - (44 - iconSize.sm) / 2 } : { marginLeft: -(44 - iconSize.sm) / 2 }) }} testID="companion.messageActions">
     {onCopy ? <Pressable style={hit} disabled={disabled || copying} accessibilityRole="button" accessibilityLabel={t(copied ? 'message.renderer.copyStateCopied' : 'message.renderer.copyStateCopy')} onPress={onCopy} testID="message.copyButton">
       {copied ? <Check size={iconSize.sm} color={colors.textSecondary} /> : <Copy size={iconSize.sm} color={colors.textSecondary} />}
     </Pressable> : null}
+    {readButton}
     {reply ? <Pressable style={hit} disabled={disabled || reply.disabled} accessibilityRole="button"
       accessibilityState={{ disabled: disabled || !!reply.disabled }} accessibilityLabel={t('message.renderer.reply')}
       onPress={() => onAction(reply.id)} testID="companion.messageReply">

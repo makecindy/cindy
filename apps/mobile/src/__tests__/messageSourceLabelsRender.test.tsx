@@ -261,7 +261,8 @@ vi.mock("lucide-react-native", () => ({
   Download: () => null,
   Ellipsis: () => null,
   RotateCw: () => null,
-  Square: () => null,
+  Square: ({ color }: { color: string }) => <span data-stop-color={color} />,
+  Volume2: ({ color }: { color: string }) => <span data-read-color={color} />,
   Pencil: () => null,
   ExternalLink: () => null,
   File: () => null,
@@ -422,8 +423,9 @@ vi.mock("@/session/AuthorizationMessageCard", () => ({
   AuthorizationMessageCard: () => null,
 }));
 vi.mock("@/session/CompanionMessageActions", () => ({
-  CompanionMessageActions: ({ actions, onAction }: any) =>
-    createElement("div", { "data-testid": "companion.messageActions" },
+  CompanionMessageActions: ({ actions, onAction, readButton }: any) =>
+    createElement("div", { "data-testid": "companion.messageActions", "data-actions": actions.map(({ id }: { id: string }) => id).join(",") },
+      readButton,
       actions.some((action: any) => action.id === "add-to-chat")
         ? createElement("button", { "data-testid": "companion.messageReply", onClick: () => onAction("add-to-chat") })
         : null,
@@ -3504,7 +3506,60 @@ it('forwards groupId, messageId, and threadRootId from Mobile sourceGroup, group
   }
 });
 
-it('hides the entire action bar including read-aloud more menu on sealed mid-turn replies while streaming', () => {
+it.each([
+  [false, 'light'], [false, 'dark'], [true, 'light'], [true, 'dark'],
+] as const)('shows direct read and stop only on eligible replies (companion=%s, %s)', (companion, mode) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const reply = (id: string, text: string, turnCompleted = true): RemoteMessage => ({
+    ...msg(id, text, { turnCompleted }), role: 'assistant',
+  });
+  const items = buildMobileMessageRenderItems([
+    msg('u1', 'question', null), reply('first', 'First reply'),
+    msg('u2', 'next', null), reply('second', 'Second reply'),
+    reply('empty', '   '), reply('pending', 'Pending', false),
+  ], { isSessionStreaming: false }).filter(item => item.type === 'message');
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const start = vi.fn();
+  const stop = vi.fn();
+  const show = (messageId: string | null, supported = true) => act(() => root.render(
+    <ReplyReadAloudContext.Provider value={supported ? { messageId, start, stop } : null}>
+      <MessageRenderer items={items} companion={companion} />
+    </ReplyReadAloudContext.Provider>,
+  ));
+  const buttons = () => Array.from(host.querySelectorAll<HTMLElement>('[data-testid="message.readAloudButton"]'));
+  const labels = () => buttons().map(button => button.getAttribute('aria-label'));
+  const read = i18n.t('message.voiceCall.readAloud');
+  const halt = i18n.t('message.voiceCall.stopReadAloud');
+  wall.mode = mode;
+  try {
+    show(null, false);
+    expect(buttons()).toHaveLength(0);
+    show(null);
+    expect(labels()).toEqual([read, read]);
+    act(() => buttons()[0].click());
+    expect(start).toHaveBeenCalledWith('first');
+    show('first');
+    expect(labels()).toEqual([halt, read]);
+    expect(buttons()[0].dataset.minHeight).toBe('44');
+    expect(buttons()[0].querySelector('span')?.dataset.stopColor).toBe(palettes[mode].textSecondary);
+    expect(buttons()[1].querySelector('span')?.dataset.readColor).toBe(palettes[mode].textSecondary);
+    expect(host.querySelector('[data-menu-items*="read-aloud"], [data-actions*="read-aloud"]')).toBeNull();
+    act(() => buttons()[1].click());
+    expect(start).toHaveBeenLastCalledWith('second');
+    show('second');
+    expect(labels()).toEqual([read, halt]);
+    act(() => buttons()[1].click());
+    expect(stop).toHaveBeenCalledOnce();
+    show(null);
+    expect(labels()).toEqual([read, read]);
+  } finally {
+    wall.mode = null;
+    act(() => root.unmount());
+  }
+});
+
+it('hides the entire action bar including the read-aloud button on sealed mid-turn replies while streaming', () => {
   const messages: RemoteMessage[] = [
     msg('u-read', '帮我跑门禁', {}),
     {

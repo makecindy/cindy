@@ -72,7 +72,21 @@ it.each([false, true])('stops earlier reply playback and ignores late audio (pla
   expect(invoke.mock.calls.map(call => call[2][0].op)).toEqual(['probe', 'open-reply', 'read-segment', 'end']);
 });
 
-it('ignores an already open history menu when microphone acquisition starts', async () => {
+it('ends the previous reply before switching and stops the new one for recording', async () => {
+  h.subscribe.mockReturnValue(() => {});
+  const { current, invoke, stopForRecording } = await mount(true);
+  await act(async () => { void current()?.start('first'); });
+  await act(async () => { void current()?.start('second'); });
+  expect(current()?.messageId).toBe('second');
+  expect(invoke.mock.calls.map(call => call[2][0].op)).toEqual([
+    'probe', 'open-reply', 'read-segment', 'end', 'open-reply', 'read-segment',
+  ]);
+  await act(async () => { stopForRecording.current?.(); });
+  expect(current()?.messageId).toBeNull();
+  expect(invoke.mock.calls.at(-1)?.[2][0].op).toBe('end');
+});
+
+it('ignores a read request when microphone acquisition starts', async () => {
   const { current, invoke } = await mount(true, () => true);
   await act(async () => { await current()?.start('earlier'); });
   expect(invoke.mock.calls.map(call => call[2][0].op)).toEqual(['probe']);
@@ -99,7 +113,7 @@ it('keeps the host session alive across a long split PCM segment until the next 
   expect(requests().at(-1)?.op).toBe('end');
 });
 
-it('ignores a menu from an earlier probe after blur, refocus or a session change', async () => {
+it('ignores a read request from an earlier probe after blur, refocus or a session change', async () => {
   const { current, render, invoke } = await mount(true);
   const first = current()!;
   await render(false, 'task');

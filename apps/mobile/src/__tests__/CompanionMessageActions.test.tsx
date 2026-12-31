@@ -36,6 +36,18 @@ it('passes the item list, including the disabled sent-time line, to the system m
   await act(async () => h.menu.onAction('copy')); expect(onAction).toHaveBeenCalledWith('copy');
 });
 
+it('keeps the read button beside copy, reply and More without adding a menu entry', async () => {
+  await act(async () => root.render(
+    <CompanionMessageActions user={false} copied={false} copying={false} disabled={false}
+      onCopy={vi.fn()} onAction={onAction} actions={[...actions, { id: 'add-to-chat', title: 'Reply' }]}
+      readButton={<button data-testid="message.readAloudButton" />} />,
+  ));
+  expect(Array.from(container.querySelectorAll('button'), button => button.dataset.testid)).toEqual([
+    'message.copyButton', 'message.readAloudButton', 'companion.messageReply', 'companion.messageMore',
+  ]);
+  expect(h.menu.actions).toEqual(actions);
+});
+
 it('does not open the system menu from a disabled More button', async () => {
   await render(true);
   expect(h.menu).toBeNull();
