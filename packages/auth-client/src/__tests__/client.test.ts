@@ -1361,3 +1361,47 @@ describe("Passport recovery Retry-After", () => {
     },
   );
 });
+
+describe("refresh response body timeout", () => {
+  it("bounds stalled 200 OK response body reads to 5 seconds even after external abort", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      let requestSignal: AbortSignal | undefined;
+      const auth = client(async (_url, init) => {
+        requestSignal = init?.signal;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: () => new Promise<unknown>(() => {}),
+        };
+      });
+
+      let settledError: unknown = null;
+      const pending = auth
+        .refresh("rt-stalled-body", { signal: controller.signal })
+        .catch((error: unknown) => {
+          settledError = error;
+        });
+
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      expect(requestSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settledError).toBeNull();
+      expect(requestSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(requestSignal?.aborted).toBe(true);
+      expect(settledError).toMatchObject({
+        code: "USER_CANCELLED",
+        statusCode: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
