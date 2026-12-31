@@ -4630,6 +4630,7 @@ export class PiAgent extends BaseAgent {
             } else if (ctx.pendingModelRequest === undefined) {
               ctx.pendingDispatchedRequestLimits = undefined;
             }
+            ctx.pluginBlockedTurn = true;
           }
           throw error;
         }

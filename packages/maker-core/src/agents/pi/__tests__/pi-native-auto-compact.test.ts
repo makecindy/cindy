@@ -1733,6 +1733,45 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
+  it('settles a fresh blocked payload as failed with the generic control error', async () => {
+    const handle = await start();
+    try {
+      const done = (async () => { for await (const event of handle.events()) {
+        if (event.type === 'done') return event as { type: string; data?: { status?: string } };
+      } })();
+      await handle.send(
+        { type: 'user', content: 'Turn' },
+        {
+          [MODEL_REQUEST_CONTROL]: async () => {
+            throw Object.assign(new Error('private block reason'), { action: 'block' });
+          },
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-blocked',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm', request: { max_tokens: 1_000 } }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-blocked')).toBe(true);
+      });
+      const blockedResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-blocked');
+      expect(JSON.parse(String(blockedResponse?.value))).toEqual({
+        blocked: true,
+        error: 'Model request blocked by task plugin',
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      const settled = await done;
+      expect(settled?.data).toMatchObject({ status: 'failed' });
+      expect(JSON.stringify(knobs.sentMessages)).not.toContain('private block reason');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('ignores stale blocked control rejections after a newer turn installs its own control and payload limits', async () => {
     const handle = await start();
     try {
