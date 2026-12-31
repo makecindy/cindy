@@ -198,4 +198,40 @@ describe('attaching to a session an ACP engine already has', () => {
     expect(events).not.toContain('user_message');
     expect(events).not.toContain('text');
   });
+
+  it('keeps each tool_use and tool_result occurrence intact when session/load reuses a toolCallId across turns', async () => {
+    const agent = engine({ loadSession: true, sessionCapabilities: { resume: {} } }, {
+      'session/load': (_params, update) => {
+        update(chunk('user_message_chunk', 'first question', 'u1'));
+        update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read', kind: 'read', status: 'pending' });
+        update({
+          sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', rawInput: { path: 'a.ts' },
+          content: [{ type: 'content', content: { type: 'text', text: 'first body' } }],
+        });
+        update(chunk('agent_message_chunk', 'first answer'));
+        update(chunk('user_message_chunk', 'second question', 'u2'));
+        update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read', kind: 'read', status: 'pending' });
+        update({
+          sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', rawInput: { path: 'b.ts' },
+          content: [{ type: 'content', content: { type: 'text', text: 'second body' } }],
+        });
+        update(chunk('agent_message_chunk', 'second answer'));
+        return {};
+      },
+    });
+    const result = await attach(agent.transport);
+    expect(result.history.map((message) => [
+      message.role,
+      'text' in message ? message.text : asRecord(message.content).input,
+    ])).toEqual([
+      ['user', 'first question'],
+      ['tool_use', { path: 'a.ts' }],
+      ['tool_result', 'first body'],
+      ['assistant', 'first answer'],
+      ['user', 'second question'],
+      ['tool_use', { path: 'b.ts' }],
+      ['tool_result', 'second body'],
+      ['assistant', 'second answer'],
+    ]);
+  });
 });

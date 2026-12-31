@@ -74,7 +74,7 @@ export function assertSlowFsPositiveDelay(t: TestContext, label: string): void {
   t.diagnostic(`slow-fs ${label} seed=${sample.seed} samples=${sample.first.length}`);
 }
 
-export function realMainArgs(): string[] {
+export function realMainArgs(preload: readonly string[] = []): string[] {
   return [
     '--import',
     'tsx',
@@ -82,6 +82,7 @@ export function realMainArgs(): string[] {
     './src/loaders/register-raw.mjs',
     '--import',
     esmImportSpecifier(maintenanceLoader),
+    ...preload.flatMap(file => ['--import', esmImportSpecifier(file)]),
     ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', esmImportSpecifier(slowFsLoader)] : []),
     'src/main.ts',
     'serve',
@@ -738,9 +739,11 @@ export async function launchUnsupervisedRealHost(options: {
   t: TestContext;
   profileDir: string;
   windowSpki: string;
+  preload?: readonly string[];
+  env?: NodeJS.ProcessEnv;
 }) {
-  const env = buildIsolatedHostEnv(options.profileDir, { CINDY_HOST_WINDOW_IPC: '1' });
-  const child: ChildProcess = spawn(process.execPath, realMainArgs(), {
+  const env = buildIsolatedHostEnv(options.profileDir, { CINDY_HOST_WINDOW_IPC: '1', ...options.env });
+  const child: ChildProcess = spawn(process.execPath, realMainArgs(options.preload), {
     cwd: hostDir,
     env,
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],

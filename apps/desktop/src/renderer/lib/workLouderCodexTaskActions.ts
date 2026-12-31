@@ -1,3 +1,4 @@
+import { stripStrictGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { ApiError } from '@/lib/httpClient';
 import { toast } from '@/lib/toast';
 import { forkAtMessage } from '@/lib/sessionService';
@@ -67,16 +68,35 @@ async function listRecentMessages(
 
 async function listMarkdownSectionsNewestFirst(sessionId: string): Promise<string[]> {
   const sections: string[] = [];
+  const pendingVerdicts: { index: number; visible: string }[] = [];
+  let olderMessagesInGoal = false;
   const seenCursors = new Set<string>();
   let cursor: { before?: string; beforeTs?: number } = {};
   for (;;) {
     const page = await listMessagesFor(sessionId, { limit: MESSAGE_PAGE_LIMIT, ...cursor });
     for (const message of page) {
+      const meta = message.agentMeta;
+      if (message.role === 'assistant' && meta?.goalCompletion) {
+        pendingVerdicts.length = 0;
+        olderMessagesInGoal = true;
+      }
+      if ((message.role === 'user' && meta?.goalObjective) || (message.role === 'assistant' && meta?.goalNotice)) {
+        for (const { index, visible } of pendingVerdicts) sections[index] = visible;
+        pendingVerdicts.length = 0;
+        olderMessagesInGoal = meta.goalObjective?.updated ?? true;
+      }
       const heading =
         message.role === 'user' ? 'User' : message.role === 'assistant' ? 'Cindy' : null;
       if (!heading) continue;
-      const text = sessionMessageDisplayText(message, 'markdown');
-      if (text) sections.push(`## ${heading}\n\n${text}`);
+      const text = sessionMessageDisplayText(message, 'markdown', olderMessagesInGoal ? 'hide' : 'preserve');
+      if (!text) continue;
+      if (!olderMessagesInGoal && message.role === 'assistant') {
+        const visible = stripStrictGoalVerdictBlock(text);
+        if (visible !== text) {
+          pendingVerdicts.push({ index: sections.length, visible: visible ? `## Cindy\n\n${visible}` : '' });
+        }
+      }
+      sections.push(`## ${heading}\n\n${text}`);
     }
     const hasMore =
       page.length >= MESSAGE_PAGE_LIMIT || page.some((row) => row.agentMeta?.remoteRowsTrimmed === true);
@@ -92,7 +112,7 @@ async function listMarkdownSectionsNewestFirst(sessionId: string): Promise<strin
       ...(Number.isFinite(nextBeforeTs) ? { beforeTs: nextBeforeTs } : {}),
     };
   }
-  return sections;
+  return sections.filter(Boolean);
 }
 
 function forkErrorMessage(error: unknown, t: (key: string) => string): string {
