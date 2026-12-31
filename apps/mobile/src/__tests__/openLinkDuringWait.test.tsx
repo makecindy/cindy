@@ -111,7 +111,7 @@ import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
 import { withTransientRemoteRetry } from '../device-link/remoteRetry';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { presignMobileAttachmentUpload } from '../session/mobileAttachmentUpload';
-import { resetDeviceResponsivenessTracking, settleDeviceSend } from '../device-link/unresponsiveDevicesStore';
+import { acquireDeviceSendSlot, expediteDeviceResponsivenessProbe, resetDeviceResponsivenessTracking, settleDeviceSend, unresponsiveDevicesStore } from '../device-link/unresponsiveDevicesStore';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const accept: LinkAcceptPayload = { appVersion: 'test', allowlistHash: 'test' };
@@ -778,5 +778,97 @@ describe('recovering while the reads of an earlier round are still unanswered', 
       expect(page.result()).toEqual({ value: undefined });
       expect(sent('device-link:subscribe')).toBe(1);
     });
+  });
+});
+
+describe('checking whether a silent computer answers again', () => {
+  const shareId = '11111111-1111-4111-8111-111111111111';
+  const fromHost = { sharedTaskId: shareId, source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } };
+  const channelOf = (env: Envelope) => (env.payload as { channel?: string } | undefined)?.channel;
+  const kinds = {
+    'own computer': { peer: 'host', src: 'host', scope: {}, topic: 'sessions', channel: 'local-db:sessions:list' },
+    'shared task': { peer: sharedTaskHostPeer(shareId, 'host-1'), src: 'host-1', scope: { sharedTask: fromHost }, topic: 'session:task', channel: 'local-db:sessions:get' },
+  };
+  const answerDials = async () => { for (let turn = 0; turn < 10 && net.dials.length > 0; turn += 1) await finishDial('relay'); };
+
+  afterEach(() => { auth.apiFetch.mockImplementation(async () => ({ devices: [] })); });
+
+  describe.each(['own computer', 'shared task'] as const)('for the %s', kind => {
+    const { peer, src, scope, topic, channel } = kinds[kind];
+    const probes = () => wire.sent.filter(env => env.kind === 'invoke' && channelOf(env) === channel).length;
+    const peerCloses = (reason: string) => relay().push({ v: 1, kind: 'link-close', src, dst: 'mobile', payload: { reason }, ...scope });
+    let answerEarlierRequest: () => void;
+
+    beforeEach(async () => {
+      auth.apiFetch.mockImplementation((async (path: string) => path.includes('/shared-tasks/')
+        ? { sharedTaskId: shareId, sessionId: 'task', ownerAccountId: 'owner', hostDeviceId: 'host-1', revision: 1, status: 'active', title: 'Task', guests: [] }
+        : { devices: [] }) as never);
+      wire.answer = env => ({ ...acceptFor(env, { capabilities: [] }), ...scope });
+      wire.answerInvoke = env => channelOf(env) === channel ? null
+        : { v: 1, kind: 'invoke-result', id: env.id, src, dst: 'mobile', payload: { ok: true, result: { ok: true, result: null } }, ...scope };
+      await mount();
+      await start(() => context.openLink(peer));
+      await answerDials();
+      await start(() => context.subscribe('home', peer, [topic]));
+      await answerDials();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await answerDials();
+      await act(async () => {
+        const earlier = acquireDeviceSendSlot(peer);
+        answerEarlierRequest = () => settleDeviceSend(peer, earlier, 'responded');
+        for (let i = 0; i < 3; i += 1) settleDeviceSend(peer, acquireDeviceSendSlot(peer), 'timeout');
+      });
+      expect(unresponsiveDevicesStore.has(peer)).toBe(true);
+      wire.sent.length = 0;
+      await act(async () => {
+        background(); await vi.advanceTimersByTimeAsync(0);
+        expediteDeviceResponsivenessProbe(peer);
+        foreground(); await vi.advanceTimersByTimeAsync(0);
+      });
+      expect([net.dials.length > 0, opens(src), probes()]).toEqual([true, 0, 0]);
+    });
+
+    it.each([
+      ['nothing changed', () => {}],
+      ['the transport timed out', () => peerCloses('transport-timeout')],
+    ] as const)('sends one check when %s', async (_name, change) => {
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      expect(probes()).toBe(1);
+    });
+
+    it.each([
+      ['the user closed the link', () => context.closeLink(peer)],
+      ['the computer closed the link', () => peerCloses('user')],
+      ['the computer shut down', () => peerCloses('shutdown')],
+      ['the computer turned remote control off', () => peerCloses('toggle-off')],
+      ['the computer revoked access', () => peerCloses('revoked')],
+      ['the app moved to the background', background],
+    ] as const)('sends no check after %s', async (_name, change) => {
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      expect(probes()).toBe(0);
+    });
+
+    it.each([
+      ['the user', () => context.closeLink(peer)],
+      ['the computer', () => peerCloses('user')],
+    ] as const)('does not send the old check over a link opened again after %s closed it', async (_name, close) => {
+      await act(async () => { close(); answerEarlierRequest(); await vi.advanceTimersByTimeAsync(0); });
+      const again = await start(() => context.openLink(peer));
+      await answerDials();
+      expect(again.result()).toMatchObject({ value: { appVersion: 'test' } });
+      expect(opens(src)).toBe(1);
+      expect(probes()).toBe(0);
+    });
+  });
+
+  it('still opens a link the user asked for when the computer closes the previous one meanwhile', async () => {
+    await mount();
+    const open = await openWhileDialing();
+    await act(async () => { relay().push({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile', payload: { reason: 'user' } }); });
+    await finishDial('relay');
+    expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
+    expect(opens()).toBe(1);
   });
 });

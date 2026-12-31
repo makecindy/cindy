@@ -814,6 +814,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     new Map<string, PresenceTrackedRequest<LinkAcceptPayload>>(),
   );
   const userCloseEpochsRef = useRef(new Map<string, number>());
+  const peerCloseEpochsRef = useRef(new Map<string, number>());
   const refreshedOpenLinksRef = useRef(new WeakMap<object, object>());
   const presendRecoveryWaitersRef = useRef(new Map<string, Set<() => boolean>>());
   const explicitOpenLinksRef = useRef(new WeakMap<object, number>());
@@ -1392,18 +1393,25 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const probeUnresponsiveDevice = useCallback(
     async (client: PeerLinks, deviceId: string): Promise<void> => {
       try {
+        const assertLinkScope = captureLinkScope(client, deviceId);
+        const peerCloseEpoch = peerCloseEpochsRef.current.get(deviceId) ?? 0;
+        const preSend = () => {
+          assertLinkScope();
+          if ((peerCloseEpochsRef.current.get(deviceId) ?? 0) !== peerCloseEpoch) {
+            throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed before the responsiveness probe was sent');
+          }
+        };
         const sessionLinks = sessionLinksRef.current;
         const refreshLink = client.needsLinkRecovery(deviceId)
           || Boolean(sessionLinks?.available(deviceId) && !sessionLinks.ownsOutbound(deviceId));
         if (isSharedTaskPeer(deviceId)) {
-          const assertLinkScope = captureLinkScope(client, deviceId);
           await probeSharedTaskHost(deviceId, {
             isCurrent: () => {
-              try { assertLinkScope(); return true; } catch { return false; }
+              try { preSend(); return true; } catch { return false; }
             },
             get: (sharedTaskId) => sharedTaskApi.get(sharedTaskId),
             openLink: () => sendOpenLinkOnce(client, deviceId, true, refreshLink).request,
-            invoke: (channel, args) => sendInvokeWithAccessHandling(client, deviceId, channel, args, { allowProbe: true }),
+            invoke: (channel, args) => sendInvokeWithAccessHandling(client, deviceId, channel, args, { allowProbe: true, preSend }),
           });
           return;
         }
@@ -1413,7 +1421,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           deviceId,
           DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
           buildDeviceResponsivenessProbeArgs(),
-          { allowProbe: true },
+          { allowProbe: true, preSend },
         );
       } catch {
       }
@@ -2635,6 +2643,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           noteSessionLiveStreamsInterrupted,
         );
         if (reason !== 'transport-timeout') {
+          peerCloseEpochsRef.current.set(deviceId, (peerCloseEpochsRef.current.get(deviceId) ?? 0) + 1);
           for (const listener of remoteVoiceCallHostDisconnectedListeners) listener(deviceId);
           for (const listener of remoteTerminalHostDisconnectedListeners) listener(deviceId);
         }
