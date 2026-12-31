@@ -126,8 +126,8 @@ export function TextDocumentPreview({
   const activeRow = controller.activeRow;
   const scrollNonce = find ? 0 : findState.scrollNonce;
   const listExtraData = useMemo(
-    () => ({ activeRow, numbers, colors, lineNumbers }),
-    [activeRow, numbers, colors, lineNumbers],
+    () => ({ activeRow, numbers, colors, lineNumbers, scale, leading }),
+    [activeRow, numbers, colors, lineNumbers, scale, leading],
   );
   useEffect(() => {
     if (activeRow == null) return;

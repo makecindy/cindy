@@ -104,7 +104,7 @@ import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionSt
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import type { RemoteSession } from '@/session/types';
-import { fontWeight, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors, type ThemeMode } from '@/theme';
 import { iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens';
 
 const MAX_RENDERED_LINES = 5000;
@@ -210,7 +210,8 @@ export default function RemoteFilePreviewScreen() {
 
 function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const styles = useThemedStyles(makeStyles);
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const [readerMode, setReaderMode] = useState<ThemeMode | null>();
   const { t, i18n: i18nInstance } = useTranslation();
   const sessionId = String(params.sessionId ?? '');
   const routeDeviceId = readRouteString(params.deviceId);
@@ -833,12 +834,15 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
         /\.pdf$/i.test(singleAbsPath ?? initialRelPath) ? 'pdf' : undefined,
       );
   const markdownOwnsSwipe = Platform.OS === 'ios' && markdownPagerPageKey === current?.key;
+  const statusBarStyle: 'light' | 'dark' | undefined =
+    readerMode === undefined ? undefined : (readerMode ?? mode) === 'dark' ? 'light' : 'dark';
   const previewScreenOptions = useMemo(
     () => ({
+      ...(statusBarStyle ? { statusBarStyle } : null),
       fullScreenGestureEnabled: disableFullScreenPopGesture ? false : undefined,
       gestureResponseDistance: markdownOwnsSwipe ? MARKDOWN_BACK_GESTURE_DISTANCE : undefined,
     }),
-    [disableFullScreenPopGesture, markdownOwnsSwipe],
+    [disableFullScreenPopGesture, markdownOwnsSwipe, statusBarStyle],
   );
 
   if (!current || !siblings) {
@@ -964,6 +968,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
               visible={screenFocused && index === pageIndex}
               onHtmlPanChange={reportHtmlPan}
               onMarkdownPagerChange={reportMarkdownPager}
+              onReaderModeChange={setReaderMode}
               onMarkdownPageSwipe={moveMarkdownPager}
               exportToMedia={exportToMedia}
               exportToUrl={exportToUrl}
@@ -1065,6 +1070,7 @@ function FilePreviewPage({
   onSave,
   onHtmlPanChange,
   onMarkdownPagerChange,
+  onReaderModeChange,
   onMarkdownPageSwipe,
   onOpenLightbox,
   onOpenMarkdownLightbox,
@@ -1094,6 +1100,7 @@ function FilePreviewPage({
   onSave?: (preview?: ExportedRemoteFile) => void;
   onHtmlPanChange?: (key: string, wants: boolean) => void;
   onMarkdownPagerChange?: (key: string, wants: boolean) => void;
+  onReaderModeChange?: (mode: ThemeMode | null) => void;
   onMarkdownPageSwipe?: (key: string, direction: 'previous' | 'next') => void;
   onOpenLightbox(url: string): void;
   onOpenMarkdownLightbox(session: MarkdownLightboxSession): void;
@@ -1167,6 +1174,7 @@ function FilePreviewPage({
         onSave={onSave}
         onHtmlPanChange={onHtmlPanChange}
         onMarkdownPagerChange={onMarkdownPagerChange}
+        onReaderModeChange={onReaderModeChange}
         onMarkdownPageSwipe={onMarkdownPageSwipe}
         onOpenMarkdownLightbox={onOpenMarkdownLightbox}
         onQuoteSelection={onQuoteSelection}
@@ -1575,6 +1583,7 @@ function TextPreviewPage({
   onSave,
   onHtmlPanChange,
   onMarkdownPagerChange,
+  onReaderModeChange,
   onMarkdownPageSwipe,
   onOpenMarkdownLightbox,
   onQuoteSelection,
@@ -1599,6 +1608,7 @@ function TextPreviewPage({
   onSave?: () => void;
   onHtmlPanChange?: (key: string, wants: boolean) => void;
   onMarkdownPagerChange?: (key: string, wants: boolean) => void;
+  onReaderModeChange?: (mode: ThemeMode | null) => void;
   onMarkdownPageSwipe?: (key: string, direction: 'previous' | 'next') => void;
   onOpenMarkdownLightbox?: (session: MarkdownLightboxSession) => void;
   onQuoteSelection?: (text: string) => void;
@@ -1781,7 +1791,7 @@ function TextPreviewPage({
   const openReadingOptions = () => setReadingOptionsOpen(true);
   return (
     <View style={[styles.textPage, readerActive && readerPageColor ? { backgroundColor: readerPageColor } : null]}>
-      <ReaderAppearance active={readerActive} visible={visible}>
+      <ReaderAppearance active={readerActive} visible={visible} onModeChange={onReaderModeChange}>
       <View style={styles.textPage}>
       {clipped ? (
         <View style={[styles.truncBar, { marginTop: browserContentInset.top }]} testID="filePreview.truncBanner">

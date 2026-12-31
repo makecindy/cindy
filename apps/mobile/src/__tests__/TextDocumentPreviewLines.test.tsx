@@ -7,6 +7,8 @@ import {
   type TextDocumentFindController,
   type TextDocumentPage,
 } from '@/session/TextDocumentPreview';
+import { DEFAULT_READER_DISPLAY } from '@cindy/maker-shared/reader-display';
+import { ReaderDisplayContext } from '@/session/readerMetrics';
 
 const state = vi.hoisted(() => ({
   list: null as { data?: readonly string[]; extraData?: unknown } | null,
@@ -84,8 +86,15 @@ vi.mock('@legendapp/list/react-native', () => {
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
-  const View = ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: { backgroundColor?: string } }) =>
-    createElement('div', { 'data-testid': testID, 'data-bg': style?.backgroundColor }, children);
+  const View = ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: unknown }) => {
+    const flat = Object.assign({}, ...[style].flat(Infinity)) as { backgroundColor?: string; fontSize?: number; lineHeight?: number };
+    return createElement('div', {
+      'data-testid': testID,
+      'data-bg': flat.backgroundColor,
+      'data-font-size': flat.fontSize,
+      'data-line-height': flat.lineHeight,
+    }, children);
+  };
   return {
     View,
     Text: View,
@@ -195,6 +204,36 @@ describe('TextDocumentPreview lines contract', () => {
     await renderPreview({ text: joined });
     expect(state.list?.data).toHaveLength(2000);
     expect(host.textContent).toContain('groupChat.server.attachmentPreviewTruncated');
+  });
+
+  it('restyles rows already on screen when only the reading options change', async () => {
+    const lines = ['alpha', 'beta'];
+    const show = (display: Partial<typeof DEFAULT_READER_DISPLAY>) => act(async () => {
+      root.render(createElement(
+        ReaderDisplayContext.Provider,
+        { value: { ...DEFAULT_READER_DISPLAY, ...display } },
+        createElement(TextDocumentPreview, { text: 'alpha\nbeta', lines }),
+      ));
+    });
+    const metrics = () => Array.from(host.querySelectorAll('[data-row] [data-font-size]'), (node) => ({
+      size: Number(node.getAttribute('data-font-size')),
+      line: Number(node.getAttribute('data-line-height')),
+    }));
+    await show({});
+    const initial = metrics();
+    expect(initial).toHaveLength(4);
+    await show({ fontScale: 1.5 });
+    const larger = metrics();
+    larger.forEach((row, index) => {
+      expect(row.size).toBeCloseTo(initial[index]!.size * 1.5);
+      expect(row.line).toBeGreaterThan(initial[index]!.line);
+    });
+    await show({ fontScale: 1.5, lineSpacing: 'loose' });
+    metrics().forEach((row, index) => {
+      expect(row.size).toBe(larger[index]!.size);
+      expect(row.line).toBeGreaterThan(larger[index]!.line);
+    });
+    expect(state.listMountCount).toBe(1);
   });
 
   it('copies the full text when lines are provided', async () => {

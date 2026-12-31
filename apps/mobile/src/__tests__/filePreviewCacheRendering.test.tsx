@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
+import { updateReaderDisplay } from '@/session/useReaderDisplay';
 
 const state = vi.hoisted(() => ({
   scope: '',
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   pager: null as any,
   renderCurrent: false,
   focused: true,
+  mode: 'light' as 'light' | 'dark',
   screenOptions: null as Record<string, unknown> | null,
   thumbUri: null as string | null,
   sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
@@ -27,7 +29,7 @@ vi.mock('react-native', async () => {
   const View = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
     createElement('div', { 'data-testid': testID }, children);
   return {
-    View, Text: View, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'ios' },
+    View, Text: View, StatusBar: () => null, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'ios' },
     AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
     Pressable: ({ children, disabled, onPress, accessibilityLabel, testID }: {
       children?: ReactNode; disabled?: boolean; onPress?: () => void; accessibilityLabel?: string; testID?: string;
@@ -92,9 +94,9 @@ vi.mock('@/session/remoteSessionStore', () => ({
 vi.mock('@/session/CindyMakeSessionGate', () => ({ CindyMakeSessionGate: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
-  return { ...tokens, monoFont: 'monospace', useTheme: () => ({ colors: tokens.darkColors }), ThemeOverrideProvider: ({ children }: any) => children, useThemedStyles: (make: any) => make(tokens.darkColors) };
+  return { ...tokens, monoFont: 'monospace', useTheme: () => ({ mode: state.mode, colors: tokens.darkColors }), ThemeOverrideProvider: ({ children }: any) => children, useThemedStyles: (make: any) => make(tokens.darkColors) };
 });
-vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => {}, multiRemove: async () => {} } }));
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {}, multiRemove: async () => {} } }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['ArrowDownToLine', 'Copy', 'Database', 'File', 'Info', 'MessageSquarePlus', 'Share'].map(key => [key, () => null])));
 vi.mock('expo-clipboard', () => ({}));
 vi.mock('expo-image', () => ({ Image: ({ source }: { source: { uri: string } }) => <img src={source.uri} /> }));
@@ -157,6 +159,7 @@ beforeEach(() => {
   state.pager = null;
   state.renderCurrent = false;
   state.focused = true;
+  state.mode = 'light';
   state.screenOptions = null;
   state.thumbUri = 'file:///thumb.png';
   state.exportFile.mockReset().mockResolvedValue('file:///cache/workdir.txt');
@@ -525,6 +528,34 @@ describe('cached file preview presentation', () => {
     expect(state.scroll).toHaveBeenCalledExactlyOnceWith({ animated: true, offset: 390 * 3 });
     await act(async () => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 * 3 } } }));
     expectPaging(false);
+  });
+
+  it('drives the native status bar from the reading background and hands it back to the app theme', async () => {
+    state.renderCurrent = true;
+    const statusBar = () => state.screenOptions?.statusBarStyle;
+    try {
+      await open();
+      expect(state.screenOptions).not.toHaveProperty('statusBarStyle');
+      await act(() => updateReaderDisplay({ palette: 'night' }));
+      expect(statusBar()).toBe('light');
+      state.mode = 'dark';
+      await act(() => updateReaderDisplay({ palette: 'white' }));
+      expect(statusBar()).toBe('dark');
+      state.focused = false;
+      await open(false);
+      expect(statusBar()).toBe('light');
+      state.mode = 'light';
+      await open(false);
+      expect(statusBar()).toBe('dark');
+      state.focused = true;
+      await act(() => updateReaderDisplay({ palette: 'night' }));
+      await open(false);
+      expect(statusBar()).toBe('light');
+      await act(() => updateReaderDisplay({ palette: 'theme' }));
+      expect(statusBar()).toBe('dark');
+    } finally {
+      await act(() => updateReaderDisplay({ palette: 'theme' }));
+    }
   });
 
   it('ignores stale Markdown page keys and keeps a lone file in preview at either boundary', async () => {
