@@ -111,6 +111,21 @@ const SCENARIOS: Record<ScenarioKey, PendingPermission> = {
   },
 };
 
+function SplitPane() {
+  const base = SCENARIOS['main-one'];
+  const files = [{ name: '季度财务归档核对清单.pdf', size: 5120 }, { name: '短.pdf', size: 5120 }];
+  const permission = {
+    ...base,
+    input: { ...base.input, attachment_refs: ['r1', 'r2'] },
+    attachmentSummary: { ...base.attachmentSummary!, files, totalBytes: 10240 },
+  };
+  return (
+    <section data-testid="split-pane" className="w-[280px] bg-[var(--surface)] p-3">
+      <PermissionPrompt permission={permission} onRespond={() => {}} />
+    </section>
+  );
+}
+
 function ShortSession() {
   const base = SCENARIOS['external-six'];
   const files = Array.from({ length: 10 }, (_, i) => ({ name: `项目走查记录_${i + 1}.pdf`, size: 5120 }));
@@ -156,5 +171,5 @@ function Fixture() {
 
 void mountPage({
   route: '/chat/fixture-permission-attachment-summary',
-  render: (ctx) => ctx.case === 'short' ? <ShortSession /> : <Fixture />,
+  render: (ctx) => ctx.case === 'split' ? <SplitPane /> : ctx.case === 'short' ? <ShortSession /> : <Fixture />,
 });

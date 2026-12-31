@@ -1,5 +1,21 @@
 import assert from 'node:assert/strict';
 
+async function assertFullName(page, fullName) {
+  const tooltip = page.locator('[role="tooltip"]').first();
+  await tooltip.waitFor();
+  assert.equal(await tooltip.innerText(), fullName);
+  const visibleTip = await tooltip.evaluate((label) => {
+    const content = label.parentElement;
+    const rect = content.getBoundingClientRect();
+    return {
+      text: content.firstChild.textContent,
+      inside: rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= window.innerWidth
+        && rect.top >= 0 && rect.bottom <= window.innerHeight && content.scrollWidth <= content.clientWidth + 1,
+    };
+  });
+  assert.deepEqual(visibleTip, { text: fullName, inside: true });
+}
+
 export default {
   name: 'permission-attachment-summary',
   entry: './fixture.tsx',
@@ -9,11 +25,40 @@ export default {
   cases: {
     default: { about: 'External group with 6 attachments (collapsed/expanded), main group, topic, 120-char filename, and no-attachment control' },
     narrow: { about: 'Narrow desktop split pane width overflow check for 120-char filename', viewport: { width: 410, height: 680 } },
+    split: { about: 'Clipped and fully visible filenames in a 280px pane', viewport: { width: 760, height: 680 } },
     short: { about: 'Ten attachments in a bottom-aligned short session', viewport: { width: 760, height: 420 } },
   },
   async check(page, ui) {
     const attachBox = page.getByTestId('perm-attach-box');
     await attachBox.waitFor();
+    if (ui.case === 'split') {
+      const pane = page.getByTestId('split-pane');
+      const names = page.getByTestId('perm-file-name');
+      const clipped = names.first();
+      const fullName = '季度财务归档核对清单.pdf';
+      assert.equal(await pane.evaluate((el) => el.clientWidth), 280);
+      assert.deepEqual(await names.evaluateAll((nodes) => nodes.map(({ firstElementChild: el }) =>
+        el.scrollWidth > el.clientWidth)), [true, false]);
+      assert.equal(await names.last().evaluate((el) => el.tabIndex), -1);
+      assert.equal(await clipped.evaluate((el) => el.tabIndex), 0);
+      await page.keyboard.press('Tab');
+      assert.ok(await clipped.evaluate((el) => document.activeElement === el));
+      await assertFullName(page, fullName);
+      await ui.capture('split-keyboard');
+      await page.keyboard.press('Tab');
+      await page.getByRole('tooltip').waitFor({ state: 'hidden' });
+      await clipped.hover();
+      await assertFullName(page, fullName);
+      await ui.capture('split-hover');
+      await page.mouse.move(700, 500);
+      for (const width of [600, 280]) {
+        await pane.evaluate((el, value) => { el.style.width = value + 'px'; }, width);
+        await page.waitForFunction((expected) =>
+          document.querySelector('[data-testid="perm-file-name"]').tabIndex === expected,
+          width === 280 ? 0 : -1, { timeout: 3000 });
+      }
+      return;
+    }
 
     const list = page.getByTestId('perm-file-list');
     assert.equal(await list.locator('li').count(), 5);
@@ -78,21 +123,9 @@ export default {
     assert.equal(layoutMetrics.ok, true, `layoutMetrics: ${JSON.stringify(layoutMetrics)}`);
 
     await longNameEl.hover();
-    const tooltip = page.locator('[role="tooltip"]').first();
-    await tooltip.waitFor();
     const fullName = await longNameEl.getAttribute('data-full-name');
     assert.match(fullName, /全套说明汇编_v02\.pdf/);
-    assert.equal(await tooltip.innerText(), fullName);
-    const visibleTip = await tooltip.evaluate((label) => {
-      const content = label.parentElement;
-      const rect = content.getBoundingClientRect();
-      return {
-        text: content.firstChild.textContent,
-        inside: rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= window.innerWidth
-          && rect.top >= 0 && rect.bottom <= window.innerHeight && content.scrollWidth <= content.clientWidth + 1,
-      };
-    });
-    assert.deepEqual(visibleTip, { text: fullName, inside: true });
+    await assertFullName(page, fullName);
     await ui.capture('long-name');
 
     await page.getByTestId('scenario-main-one').click();

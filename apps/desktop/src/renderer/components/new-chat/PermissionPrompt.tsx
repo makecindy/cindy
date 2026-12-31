@@ -122,7 +122,7 @@ const allowActionClass = cn(actionClass, '[--button-face-border:var(--chat-input
 const ATTACHMENT_COLLAPSE_THRESHOLD = 5;
 const ATTACHMENT_NAME_HEAD = 22;
 const ATTACHMENT_NAME_TAIL = 10;
-const ATTACHMENT_NAME_TIP_THRESHOLD = 14;
+const ATTACHMENT_NAME_SPLIT_THRESHOLD = 14;
 const graphemeSegmenter = typeof Intl !== 'undefined' && 'Segmenter' in Intl
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   : null;
@@ -156,7 +156,7 @@ export function middleTruncateFilename(
 ): { display: string; head: string; tail: string; truncated: boolean; length: number } {
   const chars = splitGraphemes(name);
   if (chars.length <= headLen + tailLen + 3) {
-    const splitTail = chars.length > ATTACHMENT_NAME_TIP_THRESHOLD ? Math.min(tailLen, chars.length - 1) : 0;
+    const splitTail = chars.length > ATTACHMENT_NAME_SPLIT_THRESHOLD ? Math.min(tailLen, chars.length - 1) : 0;
     const head = splitTail > 0 ? chars.slice(0, chars.length - splitTail).join('') : name;
     const tail = splitTail > 0 ? chars.slice(chars.length - splitTail).join('') : '';
     return { display: name, head, tail, truncated: false, length: chars.length };
@@ -170,6 +170,56 @@ export function middleTruncateFilename(
     truncated: true,
     length: chars.length,
   };
+}
+
+function AttachmentFilename({ name }: { name: string }) {
+  const { head, tail, truncated } = middleTruncateFilename(name);
+  const headRef = useRef<HTMLSpanElement>(null);
+  const [clipped, setClipped] = useState(false);
+  const needsTip = truncated || clipped;
+
+  useLayoutEffect(() => {
+    const start = headRef.current;
+    const label = start?.parentElement;
+    if (truncated || !start || !label) return;
+    const measure = () => setClipped(start.scrollWidth > start.clientWidth || label.scrollWidth > label.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(start);
+    observer.observe(label);
+    return () => observer.disconnect();
+  }, [name, truncated, needsTip]);
+
+  const fileNameNode = (
+    <span
+      data-testid="perm-file-name"
+      data-truncated={truncated ? 'true' : 'false'}
+      data-full-name={name}
+      tabIndex={needsTip ? 0 : undefined}
+      className={cn(
+        'inline-flex min-w-0 max-w-full items-center text-13 leading-snug text-[var(--chat-input-text)]',
+        truncated && 'cursor-help border-b border-dotted border-[var(--text-tertiary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
+        !truncated && needsTip && 'cursor-help focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
+      )}
+    >
+      <span ref={headRef} className="min-w-0 truncate">{head}</span>
+      {tail && (
+        <span data-testid="perm-file-name-tail" className="shrink-0 whitespace-nowrap">
+          {tail}
+        </span>
+      )}
+    </span>
+  );
+  return needsTip ? (
+    <Tip
+      text={name}
+      side="top"
+      contentClassName="max-w-[min(480px,var(--radix-tooltip-content-available-width))] break-all text-left"
+    >
+      {fileNameNode}
+    </Tip>
+  ) : fileNameNode;
 }
 
 const initialInteraction = { pointerId: null as number | null, spaceDown: false, reviewed: false, avatarLoaded: false, showAll: false, showAllAttachments: false, linkOpenFailed: false };
@@ -547,60 +597,26 @@ export function PermissionPrompt({
                   data-expanded={showAllAttachments ? 'true' : 'false'}
                   className="m-0 flex list-none flex-col gap-0.5 p-0"
                 >
-                  {visibleFiles.map((file, index) => {
-                    const { head, tail, truncated, length } = middleTruncateFilename(file.name);
-                    const needsTip = truncated || length > ATTACHMENT_NAME_TIP_THRESHOLD;
-                    const fileNameNode = (
+                  {visibleFiles.map((file, index) => (
+                    <li
+                      key={`${index}-${file.name}`}
+                      data-testid={`perm-file-row-${index}`}
+                      className="-mx-1.5 flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-0.5 hover:bg-[var(--surface-hover)]"
+                    >
                       <span
-                        data-testid="perm-file-name"
-                        data-truncated={truncated ? 'true' : 'false'}
-                        data-full-name={file.name}
-                        tabIndex={needsTip ? 0 : undefined}
-                        className={cn(
-                          'inline-flex min-w-0 max-w-full items-center text-13 leading-snug text-[var(--chat-input-text)]',
-                          truncated && 'cursor-help border-b border-dotted border-[var(--text-tertiary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
-                          !truncated && needsTip && 'cursor-help focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
-                        )}
+                        data-testid={index === 0 ? 'perm-pdf-badge' : undefined}
+                        className="inline-flex shrink-0 items-center justify-center rounded bg-[var(--file-badge-pdf)] px-1.5 py-0.5 text-10 font-semibold leading-none tracking-[0.02em] text-[var(--file-badge-fg)]"
                       >
-                        <span className="min-w-0 truncate">{head}</span>
-                        {tail && (
-                          <span data-testid="perm-file-name-tail" className="shrink-0 whitespace-nowrap">
-                            {tail}
-                          </span>
-                        )}
+                        PDF
                       </span>
-                    );
-                    return (
-                      <li
-                        key={`${index}-${file.name}`}
-                        data-testid={`perm-file-row-${index}`}
-                        className="-mx-1.5 flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-0.5 hover:bg-[var(--surface-hover)]"
-                      >
-                        <span
-                          data-testid={index === 0 ? 'perm-pdf-badge' : undefined}
-                          className="inline-flex shrink-0 items-center justify-center rounded bg-[var(--file-badge-pdf)] px-1.5 py-0.5 text-10 font-semibold leading-none tracking-[0.02em] text-[var(--file-badge-fg)]"
-                        >
-                          PDF
-                        </span>
-                        <span className="flex min-w-0 flex-1 items-center">
-                          {needsTip ? (
-                            <Tip
-                              text={file.name}
-                              side="top"
-                              contentClassName="max-w-[min(480px,var(--radix-tooltip-content-available-width))] break-all text-left"
-                            >
-                              {fileNameNode}
-                            </Tip>
-                          ) : (
-                            fileNameNode
-                          )}
-                        </span>
-                        <span className="shrink-0 text-12 tabular-nums text-[var(--status-bar-meta)]">
-                          {formatAttachmentSize(file.size)}
-                        </span>
-                      </li>
-                    );
-                  })}
+                      <span className="flex min-w-0 flex-1 items-center">
+                        <AttachmentFilename name={file.name} />
+                      </span>
+                      <span className="shrink-0 text-12 tabular-nums text-[var(--status-bar-meta)]">
+                        {formatAttachmentSize(file.size)}
+                      </span>
+                    </li>
+                  ))}
                 </ul>
 
                 {hasOverflow && (
