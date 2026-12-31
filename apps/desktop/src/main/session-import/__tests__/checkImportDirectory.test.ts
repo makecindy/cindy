@@ -13,8 +13,7 @@ vi.mock('../../logger.js', async original => ({
 }));
 
 import { checkImportDirectory, withImportDirectoryCheck } from '../checkImportDirectory';
-import { withDirectoryProbe } from '../directoryProbe';
-import { importStartBudget } from '../probeStartBudget';
+import { scanDeadline, withDirectoryProbe } from '../directoryProbe';
 import { installImportRuntime, type DirectoryPorts } from '../sessionImportOwnership';
 
 type Probe = ReturnType<DirectoryPorts['startProbe']>;
@@ -62,7 +61,7 @@ it('checks literal directory names, regular files and missing paths with the rea
   try {
     await mkdir(dir);
     await writeFile(file, 'fixture');
-    const answers = await withImportDirectoryCheck(new AbortController().signal, importStartBudget(), async check => [
+    const answers = await withImportDirectoryCheck(new AbortController().signal, async check => [
       await check(dir), await check(file), await check(path.join(dir, 'gone')), await check('nul\0byte'),
     ]);
     expect(answers).toEqual([true, false, false, null]);
@@ -111,7 +110,7 @@ it('leaves a hung directory unconfirmed after five seconds and still checks the 
     if (directory === 'online') probe.confirm(true);
   });
   const settled = vi.fn();
-  const result = withImportDirectoryCheck(new AbortController().signal, importStartBudget(), async check => {
+  const result = withImportDirectoryCheck(new AbortController().signal, async check => {
     const offline = await check('offline');
     settled(offline);
     return [offline, await check('online')];
@@ -123,24 +122,37 @@ it('leaves a hung directory unconfirmed after five seconds and still checks the 
   expect(probes.map(probe => probe.kill.mock.calls.length)).toEqual([1, 1]);
 });
 
-it('shares one bounded start wait across the workers of an import and never restores it', async () => {
+it('adds at most one fixed allowance for slow helpers to a run of hung directories', async () => {
   vi.useFakeTimers();
   installFakeProbes(probe => setTimeout(() => probe.start(), 6000));
-  const budget = importStartBudget();
   const startedAt = Date.now();
-  const worker = () => withImportDirectoryCheck(new AbortController().signal, budget, async (check, available) => {
+  const result = withImportDirectoryCheck(new AbortController().signal, async check => {
     const answers = [];
     for (let index = 0; index < 20; index++) answers.push(await check('hung-' + index));
-    return { answers, available: available() };
+    return { answers, ms: Date.now() - startedAt };
   });
-  const result = Promise.all([worker(), worker()]).then(workers => ({ workers, ms: Date.now() - startedAt }));
   await vi.runAllTimersAsync();
-  const { workers, ms } = await result;
-  for (const { answers, available } of workers) {
-    expect(answers).toEqual(Array(20).fill(null));
-    expect(available).toBe(false);
-  }
-  expect(ms).toBeLessThanOrEqual(35_000);
+  const { answers, ms } = await result;
+  expect(answers).toEqual(Array(20).fill(null));
+  expect(ms).toBeLessThanOrEqual(20 * 5000 + 20_000);
+});
+
+it('still confirms a folder behind a slow helper after hung directories and after a long idle exit', async () => {
+  vi.useFakeTimers();
+  const probes = installFakeProbes((probe, directory) => {
+    setTimeout(() => {
+      probe.start();
+      if (directory === 'healthy') probe.confirm(true);
+    }, 6000);
+  });
+  const result = withImportDirectoryCheck(new AbortController().signal, async check => {
+    const answers = [await check('hung-1'), await check('hung-2'), await check('healthy')];
+    await new Promise(resolve => setTimeout(resolve, 60_000));
+    probes.at(-1)!.emit('exit', 1);
+    return [...answers, await check('healthy')];
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toEqual([null, null, true, true]);
 });
 
 it('stops an idle helper as soon as the import is cancelled and detaches its listener', async () => {
@@ -151,7 +163,7 @@ it('stops an idle helper as soon as the import is cancelled and detaches its lis
   const controller = new AbortController();
   const finish = Promise.withResolvers<void>();
   const checked = Promise.withResolvers<void>();
-  const result = withImportDirectoryCheck(controller.signal, importStartBudget(), async check => {
+  const result = withImportDirectoryCheck(controller.signal, async check => {
     await check('one');
     checked.resolve();
     await finish.promise;
@@ -178,7 +190,7 @@ it('ends the real helper process when cancelled between two checks', { timeout: 
     return child;
   });
   const controller = new AbortController();
-  await withImportDirectoryCheck(controller.signal, importStartBudget(), async check => {
+  await withImportDirectoryCheck(controller.signal, async check => {
     expect(await check(os.tmpdir())).toBe(true);
     const exited = once(children[0]!, 'exit');
     controller.abort();
@@ -198,7 +210,7 @@ it('logs helper failures once per stage without paths and stays quiet for cancel
     if (directory === 'hung') probe.start();
   });
   const result = withDirectoryProbe<{ directory: string }, void>(async probe => {
-    for (const directory of ['crash', 'crash', 'broken', 'send', 'hung', 'silent', 'after']) await probe({ directory });
+    for (const directory of ['crash', 'crash', 'broken', 'send', 'hung', 'silent', 'after']) await probe({ directory }, scanDeadline());
   });
   await vi.runAllTimersAsync();
   await result;
@@ -219,7 +231,7 @@ it.each(['exit', 'error'])('replaces a helper after an idle %s between two check
     probe.start();
     probe.confirm(true);
   });
-  const answers = await withImportDirectoryCheck(new AbortController().signal, importStartBudget(), async check => {
+  const answers = await withImportDirectoryCheck(new AbortController().signal, async check => {
     const first = await check('one');
     probes[0]!.emit(event, new Error('helper failed'));
     return [first, await check('two')];

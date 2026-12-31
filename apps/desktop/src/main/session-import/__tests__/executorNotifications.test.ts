@@ -23,9 +23,7 @@ const h = vi.hoisted(() => ({
   visible: new Set<string>(),
   visibleAtNotification: [] as Array<{ sessionId: string; visible: string[] }>,
   checkDirectory: vi.fn<() => Promise<boolean | null>>(),
-  failNextLookup: false,
   resolveSources: vi.fn<() => Promise<Map<string, unknown>>>(),
-  runWorker: vi.fn<(run: (check: () => Promise<boolean | null>, available: () => boolean) => Promise<void>) => Promise<void>>(),
   send: vi.fn(),
   warn: vi.fn(),
   tap: vi.fn(),
@@ -49,8 +47,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
 vi.mock('../checkImportDirectory.js', () => ({
-  withImportDirectoryCheck: (_signal: AbortSignal, _budget: unknown,
-    run: (check: () => Promise<boolean | null>, available: () => boolean) => Promise<void>) => h.runWorker(run),
+  withImportDirectoryCheck: (_signal: AbortSignal, run: (check: typeof h.checkDirectory) => Promise<void>) => run(h.checkDirectory),
 }));
 vi.mock('../../localDb/dialogueWorkspace.js', async original => ({
   ...await original<typeof import('../../localDb/dialogueWorkspace.js')>(),
@@ -103,10 +100,7 @@ vi.mock('../../appSessionState.js', async original => ({
 }));
 vi.mock('../../localDb/client/current.js', () => ({
   getCurrentDbClientSnapshot: () => ({ clientEpoch: h.epoch, userId: h.owner }),
-  getDbClient: () => ({ queryOne: async () => {
-    if (h.failNextLookup) { h.failNextLookup = false; throw new Error('lookup failed'); }
-    return h.existingSession;
-  } }),
+  getDbClient: () => ({ queryOne: async () => h.existingSession }),
 }));
 vi.mock('../../device-link/broadcast-tap', () => ({ tapWindowBroadcast: h.tap }));
 vi.mock('../../localDb/provisionalSessions', () => ({ isProvisionalSession: () => false }));
@@ -189,7 +183,7 @@ function source(id: string, project = false, archived = false, cwd = path.resolv
 
 beforeEach(() => {
   h.owner = 'owner-a'; h.generation = 1; h.epoch++;
-  h.existingSession = null; h.failNextLookup = false; h.receipts.clear();
+  h.existingSession = null; h.receipts.clear();
   h.sources.clear(); h.visible.clear();
   h.nativeAdapter = null; h.begins.length = 0; h.cards.length = 0; h.commits.length = 0;
   h.allocated.length = 0; h.removedDirs.length = 0; h.dirStats.clear(); h.nextIno = 1n;
@@ -197,7 +191,6 @@ beforeEach(() => {
   h.visibleAtNotification.length = 0;
   h.checkDirectory.mockReset().mockResolvedValue(false);
   h.resolveSources.mockReset().mockImplementation(async () => new Map(h.sources));
-  h.runWorker.mockReset().mockImplementation(run => run(h.checkDirectory, () => true));
   h.send.mockReset(); h.warn.mockReset(); h.tap.mockReset();
   h.read.mockReset().mockImplementation(async function* () {
     yield { key: 'one', role: 'user', content: 'hello', createdAt: 1 };
@@ -232,40 +225,6 @@ describe('import completion notifications without an import page', () => {
     await done.promise;
     expect(job.items[0]).toMatchObject({ status: 'action', issue: 'directory-unconfirmed', messagesWritten: 1 });
     expect(h.visible.size).toBe(1);
-  });
-
-  it('hands remaining tasks to the healthy worker when the other one loses its directory helper', async () => {
-    const done = deferred(); h.settled = done.resolve;
-    let workers = 0;
-    h.runWorker.mockImplementation(run => workers++ === 0
-      ? run(async () => null, () => false)
-      : run(async () => true, () => true));
-    const job = await startImport(['a', 'b', 'c', 'd'].map(id => source(id, true, false, path.resolve('missing-project', id))));
-    await done.promise;
-    expect(job.items.map(item => [item.status, item.issue])).toEqual([
-      ['action', 'directory-unconfirmed'], ['ready', null], ['ready', null], ['ready', null],
-    ]);
-  });
-
-  it('keeps importing in the last worker after the other one fails unexpectedly', async () => {
-    const failed = deferred();
-    let workers = 0;
-    h.runWorker.mockImplementation(run => workers++ === 0
-      ? run(async () => true, () => { throw new Error('worker failed'); }).finally(failed.resolve)
-      : run(async () => { await failed.promise; return true; }, () => false));
-    const job = await startImport(['a', 'b', 'c', 'd'].map(id => source(id, true, false, path.resolve('missing-project', id))));
-    await vi.waitFor(() => expect(job.items.map(item => item.status)).toEqual(['ready', 'ready', 'ready', 'ready']));
-  });
-
-  it('returns to the remaining tasks when the healthy worker fails after the other one stepped back', async () => {
-    const steppedBack = deferred();
-    let workers = 0;
-    h.runWorker.mockImplementation(run => workers++ === 0
-      ? run(async () => null, () => { steppedBack.resolve(); return false; })
-      : run(async () => { await steppedBack.promise; h.failNextLookup = true; return true; }, () => true));
-    const job = await startImport(['a', 'b', 'c', 'd'].map(id => source(id, true, false, path.resolve('missing-project', id))));
-    await vi.waitFor(() => expect(job.items[3]).toMatchObject({ status: 'action', issue: 'directory-unconfirmed' }));
-    expect(job.items.slice(0, 2).map(item => item.status)).toEqual(['action', 'ready']);
   });
 
   it('finishes a cancelled import without waiting for its background scan', async () => {

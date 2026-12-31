@@ -575,6 +575,26 @@ describe('foreign source adapters', () => {
     }
   });
 
+  it('leaves out Cursor sessions whose project could not be checked in time instead of listing them as dialogues', async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), 'cursor-import-'));
+    const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: 'fixture' }] } });
+    for (const name of ['Z-repo', 'empty-window']) {
+      const dir = path.join(sandbox, '.cursor', 'projects', name, 'agent-transcripts');
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, name + '.jsonl'), line);
+    }
+    const decoder = mockProjectDecoder(() => 'never-reached');
+    try {
+      const listed = await cursorAdapter.list({ homeDir: sandbox, cindyUserDataDir: null, probeDeadline: performance.now() - 1 });
+      expect(listed.sessions.map(s => [s.sourceSessionId, s.dialogue])).toEqual([['empty-window', true]]);
+      expect(listed.unreadableCount).toBe(1);
+      expect(decoder).not.toHaveBeenCalled();
+    } finally {
+      decoder.mockRestore();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it('WorkBuddy titles come from the source title or the user query, never the injected context', async () => {
     const dir = '.workbuddy/projects/-work-wb-titles';
     const injected = '<system-reminder data-role="user-context">\n<user_info>\nOS Version: darwin 25.1\n</user_info>\n</system-reminder>';

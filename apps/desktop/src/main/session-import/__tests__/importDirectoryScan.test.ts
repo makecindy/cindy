@@ -13,10 +13,11 @@ import * as desktopRuntime from '../sessionImportRuntime.desktop';
 
 installImportRuntime(desktopRuntime);
 
-const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[], encodedProject: null as string | null }));
+const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[], encodedProject: null as string | null, listDelayMs: 0 }));
 vi.mock('../sources/index.js', async () => {
   const { withDecodedProjectPaths } = await import('../directoryProbe');
   return { SOURCE_ADAPTERS: [{ id: 'codex', label: 'Codex', list: withDecodedProjectPaths(async (_ctx, decode) => {
+    if (fixtures.listDelayMs) await new Promise(resolve => setTimeout(resolve, fixtures.listDelayMs));
     const cwd = fixtures.encodedProject ? await decode(fixtures.encodedProject) : null;
     const sessions = fixtures.sessions.map(session => session.cwd === 'decoded' ? { ...session, cwd } : session);
     return { sessions, internalCount: 0, unreadableCount: 0 };
@@ -35,6 +36,7 @@ vi.mock('../../localDb/client/current.js', () => ({
 afterEach(() => {
   invalidateImportScan();
   fixtures.encodedProject = null;
+  fixtures.listDelayMs = 0;
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -267,6 +269,8 @@ it('keeps directories confirmed when the helper process itself starts slowly', a
   expect((await scan).candidates.map(c => c.missingDir)).toEqual([false, false]);
 });
 
+const SCAN_LIMIT_MS = 20_010;
+
 function folders(count: number) {
   fixtures.sessions = Array.from({ length: count }, (_, index) => ({
     source: 'codex' as const, sourceSessionId: String(index), cwd: 'folder-' + index, title: String(index), createdAt: 0,
@@ -297,43 +301,44 @@ it.each([
   ['a decoded project and one folder', 'Z-repo', 1],
   ['many folders', null, 13],
   ['a decoded project and many folders', 'Z-repo', 60],
-])('spends one shared start wait when helpers never answer: %s', async (_name, encodedProject, count) => {
+])('finishes a scan by one deadline when helpers never answer: %s', async (_name, encodedProject, count) => {
   vi.useFakeTimers();
   fixtures.encodedProject = encodedProject;
   folders(count);
   mockHelpers(() => undefined);
   const { ms, value } = await elapsed(() => scanImportSources());
   expect(value.candidates.map(c => c.missingDir)).toEqual(Array(count).fill(null));
-  expect(ms).toBeLessThanOrEqual(12_000);
+  expect(ms).toBeLessThanOrEqual(SCAN_LIMIT_MS);
 });
 
-it('spends one shared start wait when a cold import has to scan twice', async () => {
+it('finishes a cold import with a vanished key by one deadline', async () => {
   vi.useFakeTimers();
   fixtures.encodedProject = 'Z-repo';
   folders(3);
   mockHelpers(() => undefined);
   const { ms, value } = await elapsed(() => resolveSourceSessions(['codex:0', 'codex:gone']));
   expect([...value.keys()]).toEqual(['codex:0']);
-  expect(ms).toBeLessThanOrEqual(12_000);
+  expect(ms).toBeLessThanOrEqual(SCAN_LIMIT_MS);
 });
 
-it('spends one shared start wait when a forced scan follows one already running', async () => {
+it('finishes a forced scan by its own deadline after joining one already running', async () => {
   vi.useFakeTimers();
   folders(3);
   mockHelpers(() => undefined);
   const { ms } = await elapsed(() => Promise.all([scanImportSources(), scanImportSources(true)]));
-  expect(ms).toBeLessThanOrEqual(12_000);
+  expect(ms).toBeLessThanOrEqual(SCAN_LIMIT_MS);
 });
 
 it.each([
-  [false, 1100], [false, 2500], [false, 6000], [true, 2500], [true, 4500], [true, 6000],
-])('does not renew the start wait when slow helpers keep hanging (forced %s, start %dms)', async (force, startMs) => {
+  [false, 0], [false, 100], [false, 1100], [false, 2500], [false, 6000],
+  [true, 0], [true, 100], [true, 1100], [true, 2500], [true, 4500], [true, 6000],
+])('finishes a scan by one deadline when every folder hangs (forced %s, start %dms)', async (force, startMs) => {
   vi.useFakeTimers();
   folders(40);
   mockHelpers(child => { setTimeout(() => child.emit('message', { started: true }), startMs); });
   const { ms, value } = await elapsed(() => scanImportSources(force));
   expect(value.candidates.map(c => c.missingDir)).toEqual(Array(40).fill(null));
-  expect(ms).toBeLessThanOrEqual(24_000);
+  expect(ms).toBeLessThanOrEqual(SCAN_LIMIT_MS);
 });
 
 it('confirms the remaining folders with the healthy helper when the other never starts', async () => {
@@ -357,22 +362,97 @@ it('counts the time spent creating helpers that fail to launch', async () => {
   });
   const { value } = await elapsed(() => scanImportSources());
   expect(value.candidates.map(c => c.missingDir)).toEqual(Array(40).fill(null));
-  expect(fork).toHaveBeenCalledTimes(4);
+  expect(fork).toHaveBeenCalledTimes(7);
 });
 
-it('keeps a project path restored by the first scan when a cold import scans again', async () => {
+it('finishes by one deadline when the last helpers start slowly after a run of hung folders', async () => {
+  vi.useFakeTimers();
+  folders(24);
+  mockHelpers((child, _request, index) => {
+    setTimeout(() => child.emit('message', { started: true }), index < 22 ? 100 : 10_000);
+  });
+  const { ms, value } = await elapsed(() => scanImportSources());
+  expect(value.candidates.map(c => c.missingDir)).toEqual(Array(24).fill(null));
+  expect(ms).toBeLessThanOrEqual(SCAN_LIMIT_MS);
+});
+
+it('does not wait past the deadline for a stopped helper that never exits', async () => {
+  vi.useFakeTimers();
+  folders(3);
+  installImportRuntime({
+    ...desktopRuntime,
+    startProbe: () => Object.assign(new EventEmitter(), {
+      kill: () => true, closed: new Promise<void>(() => {}), postMessage() {},
+    }) as unknown as ReturnType<typeof desktopRuntime.startProbe>,
+  });
+  try {
+    const { ms } = await elapsed(() => Promise.all([scanImportSources(), scanImportSources(true), scanImportSources(true)]));
+    expect(ms).toBeLessThanOrEqual(SCAN_LIMIT_MS);
+  } finally {
+    installImportRuntime(desktopRuntime);
+  }
+});
+
+it.each([
+  ['no time', 20], ['little time', 4],
+])('keeps confirmed folders when a forced scan joins a running one that leaves %s', async (_name, hung) => {
+  vi.useFakeTimers();
+  folders(5 + hung);
+  mockHelpers((child, request, index) => {
+    const answer = () => {
+      child.emit('message', { started: true });
+      if (Number(String(request).slice('folder-'.length)) < 5) child.emit('message', { exists: true, worktreeRoot: 'root' });
+    };
+    if (index < 2) answer();
+    else setTimeout(answer, 6000);
+  });
+  const { ms, value: [initial, forced] } = await elapsed(() => Promise.all([scanImportSources(), scanImportSources(true)]));
+  const expected = [...Array(5).fill(false), ...Array(hung).fill(null)];
+  const groups = initial.candidates.map(c => c.groupKey);
+  expect(initial.candidates.map(c => c.missingDir)).toEqual(expected);
+  expect(new Set(groups.slice(0, 5)).size).toBe(1);
+  for (const later of [forced, await scanImportSources()]) {
+    expect(later.candidates.map(c => c.missingDir)).toEqual(expected);
+    expect(later.candidates.map(c => c.groupKey)).toEqual(groups);
+  }
+  expect(ms).toBeLessThanOrEqual(SCAN_LIMIT_MS);
+});
+
+it('keeps restored projects and confirmed folders when an import lists a cached scan again', async () => {
   vi.useFakeTimers();
   fixtures.encodedProject = 'Z-repo';
-  folders(1);
+  folders(3);
   fixtures.sessions[0]!.cwd = 'decoded';
+  let healthy = true;
   mockHelpers((child, request) => {
-    if (typeof request === 'string') return;
+    if (!healthy) return;
     child.emit('message', { started: true });
-    child.emit('message', 'folder-restored');
+    child.emit('message', typeof request === 'string' ? { exists: true, worktreeRoot: null } : 'folder-restored');
   });
-  const { value } = await elapsed(() => resolveSourceSessions(['codex:0', 'codex:gone']));
-  expect(value.get('codex:0')).toMatchObject({ cwd: 'folder-restored' });
-  expect((await scanImportSources()).candidates).toMatchObject([{ dialogue: false, missingDir: null }]);
+  await elapsed(() => scanImportSources());
+  healthy = false;
+  const { ms, value } = await elapsed(() => resolveSourceSessions(['codex:0', 'codex:gone']));
+  expect([...value.values()]).toMatchObject([{ cwd: 'folder-restored' }]);
+  expect(ms).toBeLessThanOrEqual(25_000);
+  expect((await scanImportSources()).candidates).toMatchObject(Array(3).fill({ dialogue: false, missingDir: false }));
+});
+
+it('answers an import on time when listing the sources again stalls', async () => {
+  vi.useFakeTimers();
+  folders(1);
+  mockHelpers(child => {
+    child.emit('message', { started: true });
+    child.emit('message', { exists: true, worktreeRoot: null });
+  });
+  await elapsed(() => scanImportSources());
+  fixtures.listDelayMs = 60_000;
+  const startedAt = Date.now();
+  const pending = resolveSourceSessions(['codex:0', 'codex:gone']).then(value => ({ value, ms: Date.now() - startedAt }));
+  await vi.advanceTimersByTimeAsync(25_000);
+  const { ms, value } = await pending;
+  expect([...value.keys()]).toEqual(['codex:0']);
+  expect(ms).toBeLessThanOrEqual(25_000);
+  await vi.runAllTimersAsync();
 });
 
 it('does not cache a scan that was still running when its results were invalidated', async () => {
