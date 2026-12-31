@@ -61,6 +61,7 @@ interface ZipEntryInfo {
 interface ParseContext {
   styles: Map<string, ParagraphStyle>;
   defaultStyleId: string;
+  docDefaults: ParagraphStyle;
   numbering: NumberingDefinitions;
   activeNumbering: Map<string, string | null>;
   numberingCounters: Map<string, Map<number, number>>;
@@ -1006,17 +1007,38 @@ function mergeParagraphStyle(own: ParagraphStyle, base: ParagraphStyle): Paragra
   const headingLevel = own.headingLevel ?? base.headingLevel;
   const numId = own.numId ?? base.numId;
   const ilvl = own.ilvl ?? base.ilvl;
+  const styleChain = own.styleChain ?? base.styleChain;
   return {
     ...(headingLevel !== undefined ? { headingLevel } : {}),
     ...(numId !== undefined ? { numId } : {}),
     ...(ilvl !== undefined ? { ilvl } : {}),
+    ...(styleChain ? { styleChain } : {}),
   };
 }
 
-function parseParagraphStyles(xml: string): {
+function parseDocumentDefaultParagraphStyle(xml: string): ParagraphStyle {
+  const docDefaults = firstElementContent(xml, 'docDefaults');
+  if (!docDefaults) return {};
+  const pPrDefault = firstElementContent(docDefaults, 'pPrDefault');
+  if (!pPrDefault) return {};
+  const pPr = firstElementContent(pPrDefault, 'pPr');
+  if (!pPr) return {};
+  return paragraphProperties(stripRevisionPropertyChanges(pPr, ['pPrChange', 'rPrChange']));
+}
+
+function parseParagraphStyles(
+  xml: string,
+  skipped: boolean,
+): {
   styles: Map<string, ParagraphStyle>;
   defaultId: string;
+  docDefaults: ParagraphStyle;
+  skipped: boolean;
 } {
+  if (skipped) {
+    return { styles: new Map(), defaultId: '', docDefaults: {}, skipped: true };
+  }
+  const docDefaults = parseDocumentDefaultParagraphStyle(xml);
   const rawStyles = new Map<string, RawParagraphStyle>();
   let defaultId = '';
   iterateElements(xml, 'style', (openTag, content) => {
@@ -1082,7 +1104,7 @@ function parseParagraphStyles(xml: string): {
     }
     styles.set(id, { ...resolved, styleChain });
   }
-  return { styles, defaultId };
+  return { styles, defaultId, docDefaults, skipped: false };
 }
 
 function resolveParagraphNum(
@@ -1140,9 +1162,17 @@ function parseParagraphBlock(
   const id = explicitStyleId || ctx.defaultStyleId;
   const style = id ? ctx.styles.get(id) : undefined;
   const direct = paragraphProperties(properties);
-  const headingLevel = direct.headingLevel ?? style?.headingLevel ?? namedHeadingLevel(id) ?? 0;
+  const effectiveStyle = mergeParagraphStyle(style ?? {}, ctx.docDefaults);
+  const headingLevel =
+    direct.headingLevel ??
+    style?.headingLevel ??
+    namedHeadingLevel(id) ??
+    ctx.docDefaults.headingLevel ??
+    0;
   const text = extractParagraphText(paragraphXml, ctx);
-  const num = isRemovedParagraphMark(properties) ? null : resolveParagraphNum(direct, style, id, ctx);
+  const num = isRemovedParagraphMark(properties)
+    ? null
+    : resolveParagraphNum(direct, effectiveStyle, id, ctx);
   if (!text && !num) return null;
   const resolved = num ? resolveListMarker(num.numId, num.level, ctx) : null;
   if (headingLevel > 0) {
@@ -1329,7 +1359,7 @@ function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[]
 
 export async function parseDocxBuffer(
   bytes: Uint8Array,
-  options: { timeoutMs?: number; tableCellLimit?: number } = {},
+  options: { timeoutMs?: number; tableCellLimit?: number; metadataXmlLimit?: number } = {},
 ): Promise<DocxPreviewData> {
   const timeoutMs = options.timeoutMs ?? DOCX_READ_TIMEOUT_MS;
   const requestedCellLimit = options.tableCellLimit;
@@ -1339,6 +1369,13 @@ export async function parseDocxBuffer(
     requestedCellLimit >= 0
       ? Math.min(requestedCellLimit, MAX_DOCX_TABLE_CELLS)
       : MAX_DOCX_TABLE_CELLS;
+  const requestedMetadataLimit = options.metadataXmlLimit;
+  const metadataXmlLimit =
+    typeof requestedMetadataLimit === 'number' &&
+    Number.isSafeInteger(requestedMetadataLimit) &&
+    requestedMetadataLimit >= 0
+      ? Math.min(requestedMetadataLimit, MAX_METADATA_XML_BYTES)
+      : MAX_METADATA_XML_BYTES;
   const deadline = Date.now() + timeoutMs;
   try {
     const entries = inspectZipDirectory(bytes);
@@ -1349,22 +1386,24 @@ export async function parseDocxBuffer(
     function readMetadata(name: string): { xml: string; skipped: boolean } {
       const entry = entries.find((item) => item.name.toLowerCase() === name);
       if (!entry) return { xml: '', skipped: false };
-      if (entry.uncompressedSize > MAX_METADATA_XML_BYTES) return { xml: '', skipped: true };
-      const xml = decodePreviewXml(readZipEntryBytes(bytes, entry, MAX_METADATA_XML_BYTES), deadline);
+      if (entry.uncompressedSize > metadataXmlLimit) return { xml: '', skipped: true };
+      const xml = decodePreviewXml(readZipEntryBytes(bytes, entry, metadataXmlLimit), deadline);
       checkDeadline(deadline);
       return { xml, skipped: false };
     }
     const numberingMeta = readMetadata('word/numbering.xml');
     const numbering = parseNumberingDefinitions(numberingMeta.xml, numberingMeta.skipped);
-    const parsedStyles = parseParagraphStyles(readMetadata('word/styles.xml').xml);
+    const stylesMeta = readMetadata('word/styles.xml');
+    const parsedStyles = parseParagraphStyles(stylesMeta.xml, stylesMeta.skipped);
     const documentXml = decodePreviewXml(documentBytes, deadline);
     const ctx: ParseContext = {
       styles: parsedStyles.styles,
       defaultStyleId: parsedStyles.defaultId,
+      docDefaults: parsedStyles.docDefaults,
       numbering,
       activeNumbering: new Map(),
       numberingCounters: new Map(),
-      numberingIncomplete: false,
+      numberingIncomplete: parsedStyles.skipped,
       deadline,
       truncated: false,
       textEntries: 0,

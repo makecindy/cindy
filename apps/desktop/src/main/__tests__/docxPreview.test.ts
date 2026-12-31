@@ -1491,6 +1491,87 @@ describe('readDocxPreview', () => {
     ]);
   });
 
+  it('applies document-default paragraph numbering beneath styles and direct properties', async () => {
+    const numberingXml = `<w:numbering xmlns:w="${wordNamespace}">
+      <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="5"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const stylesXml = `<w:styles xmlns:w="${wordNamespace}">
+      <w:docDefaults>
+        <w:rPrDefault><w:rPr/></w:rPrDefault>
+        <w:pPrDefault><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:pPrDefault>
+      </w:docDefaults>
+      <w:style w:type="paragraph" w:default="1" w:styleId="Normal"></w:style>
+      <w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>
+      <w:style w:type="paragraph" w:styleId="Derived"><w:basedOn w:val="Base"/></w:style>
+      <w:style w:type="paragraph" w:styleId="Cleared"><w:basedOn w:val="Base"/><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:style>
+    </w:styles>`;
+    const paragraph = (text: string, styleId?: string, properties = '') =>
+      `<w:p>${styleId || properties ? `<w:pPr>${styleId ? `<w:pStyle w:val="${styleId}"/>` : ''}${properties}</w:pPr>` : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': numberingXml,
+      'word/styles.xml': stylesXml,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Default clause')}
+        ${paragraph('Cancelled', undefined, '<w:numPr><w:numId w:val="0"/></w:numPr>')}
+        <w:p/>
+        ${paragraph('Direct override', 'Derived', '<w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr>')}
+        ${paragraph('Style inherited', 'Derived')}
+        ${paragraph('Style cleared', 'Cleared')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'Default clause', marker: '1.' },
+      { kind: 'paragraph', text: 'Cancelled' },
+      { kind: 'listItem', ordered: true, level: 0, text: '', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Direct override', marker: '3.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Style inherited', marker: '5.' },
+      { kind: 'paragraph', text: 'Style cleared' },
+    ]);
+    expect(data.truncated).toBe(false);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('distinguishes skipped style metadata from missing styles in numbering completeness', async () => {
+    const stylesXml = `<w:styles>
+      <w:style w:type="paragraph" w:styleId="Styled"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>${' '.repeat(600)}</w:styles>`;
+    const documentXml = `<w:document><w:body>
+      <w:p><w:pPr><w:pStyle w:val="Styled"/></w:pPr><w:r><w:t>Styled clause</w:t></w:r></w:p>
+      <w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Direct clause</w:t></w:r></w:p>
+    </w:body></w:document>`;
+    const skippedBuffer = await buildZip({
+      'word/styles.xml': stylesXml,
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': documentXml,
+    });
+    const missingBuffer = await buildZip({
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': documentXml,
+    });
+    const metadataXmlLimit = Buffer.byteLength(orderedNumbering) + 32;
+    expect(Buffer.byteLength(stylesXml)).toBeGreaterThan(metadataXmlLimit);
+    const skippedData = await parseDocxBuffer(skippedBuffer, { metadataXmlLimit });
+    expect(skippedData).toEqual({
+      blocks: [
+        { kind: 'paragraph', text: 'Styled clause' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+      ],
+      truncated: false,
+      numberingIncomplete: true,
+    });
+    const missingData = await parseDocxBuffer(missingBuffer, { metadataXmlLimit });
+    expect(missingData).toEqual({
+      blocks: [
+        { kind: 'paragraph', text: 'Styled clause' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+      ],
+      truncated: false,
+    });
+  });
+
   it('ignores non-paragraph default styles and documents without styles.xml', async () => {
     const paragraph = (text: string, properties = '') =>
       `<w:p>${properties ? `<w:pPr>${properties}</w:pPr>` : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`;
