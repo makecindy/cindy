@@ -431,71 +431,6 @@ describe('BackgroundWakeDeferral', () => {
     expect(t.sent).toEqual([]);
   });
 
-  it('logs once that running commands hold a wake back, and once how long it waited after merging', async () => {
-    const t = setup();
-    t.state.runningCommands = 2;
-    await t.exit('bash_first');
-    await t.signal();
-    expect(t.logged).toEqual([
-      ['remote-exec background wake waits for other commands', { engine: 'codex', finishedCommands: 1, runningCommands: 2 }],
-    ]);
-
-    t.state.runningCommands = 1;
-    await t.exit('bash_second');
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(t.logged).toHaveLength(1);
-
-    t.state.runningCommands = 0;
-    t.state.ready = true;
-    await t.signal();
-    expect(t.sent).toHaveLength(1);
-    expect(t.logged).toHaveLength(2);
-    expect(t.logged[1]).toEqual(['remote-exec background wake delivered after waiting for other commands',
-      { engine: 'codex', finishedCommands: 2, waitedMs: DEFAULT_BACKGROUND_WAKE_SETTLE_MS * 2 + DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS + 60_000 }]);
-
-    await t.exit('bash_third');
-    expect(t.sent).toHaveLength(2);
-    expect(t.logged).toHaveLength(2);
-  });
-
-  it('logs nothing when a wake only waits for the current turn or is dropped while commands run', async () => {
-    const t = setup();
-    await t.exit('bash_turn');
-    t.state.ready = true;
-    await t.signal();
-    expect(t.sent).toHaveLength(1);
-    expect(t.logged).toEqual([]);
-
-    t.state.ready = false;
-    t.state.runningCommands = 1;
-    await t.exit('bash_stopped');
-    t.notifier.onAbort();
-    t.state.runningCommands = 0;
-    t.state.ready = true;
-    await t.signal();
-    expect(t.sent).toHaveLength(1);
-    expect(t.logged).toHaveLength(1);
-  });
-
-  it.each([
-    { name: 'only local commands', change: {}, tasks: ['bash_a', 'bash_b'], held: { engine: 'pi', running: 2 } },
-    { name: 'no command', change: {}, tasks: [], held: null },
-    { name: 'also a task of the agent', change: {}, tasks: ['bash_a', 'agent-task'], held: null },
-    { name: 'a running turn', change: { turn: true }, tasks: ['bash_a'], held: null },
-    { name: 'a pending question', change: { question: true }, tasks: ['bash_a'], held: null },
-    { name: 'a queued message', change: { queued: true }, tasks: ['bash_a'], held: null },
-    { name: 'a pending native wake', change: { nativeWakes: 1 }, tasks: ['bash_a'], held: null },
-  ])('attributes the wait to other commands only when nothing else blocks: $name', ({ change, tasks, held }) => {
-    const c: { turn?: boolean; question?: boolean; queued?: boolean; nativeWakes?: number } = change;
-    expect(countCommandsHoldingWake({
-      agentKind: 'pi',
-      isTurnRunning: () => c.turn === true,
-      listBackgroundTasks: () => tasks.map((taskId) => ({ taskId,
-        ...(taskId.startsWith('bash_') ? { taskType: 'local_bash', backgroundCommandKind: 'service' as const } : { taskType: 'local_agent' }) })),
-      countPendingWakeContinuations: () => c.nativeWakes ?? 0,
-    }, { canDispatchImmediately: c.queued !== true, hasPendingInteraction: c.question === true })).toEqual(held);
-  });
-
   it('excludes observed jobs from a merged wake while it is held', async () => {
     const t = setup();
     await t.exit('bash_read');
@@ -631,6 +566,71 @@ describe('BackgroundWakeDeferral', () => {
     await t.signal();
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]).toContain('bash_build');
+  });
+
+  it('logs once that running commands hold a wake back, and once how long it waited after merging', async () => {
+    const t = setup();
+    t.state.runningCommands = 2;
+    await t.exit('bash_first');
+    await t.signal();
+    expect(t.logged).toEqual([
+      ['remote-exec background wake waits for other commands', { engine: 'codex', finishedCommands: 1, runningCommands: 2 }],
+    ]);
+
+    t.state.runningCommands = 1;
+    await t.exit('bash_second');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.logged).toHaveLength(1);
+
+    t.state.runningCommands = 0;
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.logged).toHaveLength(2);
+    expect(t.logged[1]).toEqual(['remote-exec background wake delivered after waiting for other commands',
+      { engine: 'codex', finishedCommands: 2, waitedMs: DEFAULT_BACKGROUND_WAKE_SETTLE_MS * 2 + DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS + 60_000 }]);
+
+    await t.exit('bash_third');
+    expect(t.sent).toHaveLength(2);
+    expect(t.logged).toHaveLength(2);
+  });
+
+  it('logs nothing when a wake only waits for the current turn or is dropped while commands run', async () => {
+    const t = setup();
+    await t.exit('bash_turn');
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.logged).toEqual([]);
+
+    t.state.ready = false;
+    t.state.runningCommands = 1;
+    await t.exit('bash_stopped');
+    t.notifier.onAbort();
+    t.state.runningCommands = 0;
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.logged).toHaveLength(1);
+  });
+
+  it.each([
+    { name: 'only local commands', change: {}, tasks: ['bash_a', 'bash_b'], held: { engine: 'pi', running: 2 } },
+    { name: 'no command', change: {}, tasks: [], held: null },
+    { name: 'also a task of the agent', change: {}, tasks: ['bash_a', 'agent-task'], held: null },
+    { name: 'a running turn', change: { turn: true }, tasks: ['bash_a'], held: null },
+    { name: 'a pending question', change: { question: true }, tasks: ['bash_a'], held: null },
+    { name: 'a queued message', change: { queued: true }, tasks: ['bash_a'], held: null },
+    { name: 'a pending native wake', change: { nativeWakes: 1 }, tasks: ['bash_a'], held: null },
+  ])('attributes the wait to other commands only when nothing else blocks: $name', ({ change, tasks, held }) => {
+    const c: { turn?: boolean; question?: boolean; queued?: boolean; nativeWakes?: number } = change;
+    expect(countCommandsHoldingWake({
+      agentKind: 'pi',
+      isTurnRunning: () => c.turn === true,
+      listBackgroundTasks: () => tasks.map((taskId) => ({ taskId,
+        ...(taskId.startsWith('bash_') ? { taskType: 'local_bash', backgroundCommandKind: 'service' as const } : { taskType: 'local_agent' }) })),
+      countPendingWakeContinuations: () => c.nativeWakes ?? 0,
+    }, { canDispatchImmediately: c.queued !== true, hasPendingInteraction: c.question === true })).toEqual(held);
   });
 });
 
