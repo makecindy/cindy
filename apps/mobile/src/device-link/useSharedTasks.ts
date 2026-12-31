@@ -45,8 +45,10 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
     const sourceCache = new Map<string, string | null>();
+    let membershipVersion = 0;
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!current()) return null;
+      const listedVersion = membershipVersion;
       try {
         const all = await api.list();
         if (!current()) return null;
@@ -67,7 +69,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
         const directory = readDeviceList
           ? await readDeviceList().catch(() => null)
           : null;
-        if (!current()) return null;
+        if (!current() || listedVersion !== membershipVersion) return null;
         const liveHosts = directory && !directory.stale && !directory.partial
           ? new Set(directory.devices.map(device => device.deviceId))
           : null;
@@ -133,7 +135,10 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
       }
     };
     const poller = startSharedTaskListPoller({ poll, isVisible: () => AppState.currentState === 'active' });
-    const offMembership = onSharedTaskMembershipChanged(() => poller.refresh());
+    const offMembership = onSharedTaskMembershipChanged(() => {
+      membershipVersion += 1;
+      poller.refresh();
+    });
     const subscription = AppState.addEventListener('change', () => poller.visibilityChanged());
     return () => {
       disposed = true;

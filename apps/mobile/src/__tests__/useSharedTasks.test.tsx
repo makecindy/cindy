@@ -67,6 +67,36 @@ it('preserves only the pending guest host already on the phone until the list co
   expect(state.link.closeLink).toHaveBeenLastCalledWith(peer);
 });
 
+it.each([
+  ['the list itself', 'list'],
+  ['the computer directory read after it', 'directory'],
+] as const)('keeps a task joined while an earlier poll still waits for %s', async (_name, waitsFor) => {
+  const joined = { sharedTaskId: 'joined', sessionId: 'session', ownerAccountId: 'other', hostDeviceId: 'desktop', title: 'Share', revision: 1 };
+  const peer = sharedTaskHostPeer('joined', 'desktop');
+  state.link.sharedTaskAvailable = true;
+  state.store.getSessions.mockReturnValue([]);
+  state.link.invoke.mockResolvedValue({ id: 'session', source: 'desktop' });
+  let finish!: () => void;
+  if (waitsFor === 'list') state.api.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]); }));
+  else state.link.readDeviceList.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ devices: [] }); }));
+  await render();
+  const apiFetch = vi.fn(async () => { throw new Error('NETWORK_UNAVAILABLE'); });
+  const upload = presignMobileAttachmentUpload({ name: 'a.txt', size: 1, mimeType: 'text/plain' }, {
+    token: 'synthetic', sharedTaskId: 'joined', deps: { apiFetch: apiFetch as never },
+  }).catch(error => error);
+  state.api.list.mockResolvedValue([joined]);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  state.store.getSessions.mockReturnValue([{ id: 'session', deviceLinkDeviceId: peer, source: 'desktop' } as RemoteSession]);
+  await act(async () => { finish(); });
+  expect(state.link.closeLink).not.toHaveBeenCalled();
+  expect(state.store.removeDevice).not.toHaveBeenCalled();
+  expect(state.api.list).toHaveBeenCalledTimes(2);
+  expect(state.store.setDeviceSessions).toHaveBeenCalledExactlyOnceWith(peer, 'Share', [{ id: 'session', source: 'desktop' }]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(apiFetch).toHaveBeenCalledTimes(2);
+  expect(await upload).toBeInstanceOf(Error);
+});
+
 const movedShare = { sharedTaskId: 'joined', sessionId: 'session', ownerAccountId: 'other', hostDeviceId: 'desktop', title: 'Share', revision: 2 };
 it.each([
   ['a complete list no longer has the share', [], 1],
