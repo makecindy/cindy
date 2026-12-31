@@ -588,6 +588,33 @@ test('authRefreshAbortControl waits briefly for an already-sent rotated refresh,
   control3.abort(3_000);
   await assert.rejects(hungGetMe);
   assert.ok(Date.now() - meAbortStart < 500, 'read-only getMe must abort immediately even with a long refresh grace');
+
+  let authClosedFlag = true;
+  const retryControl = createAuthRefreshAbortControl({ isClosed: () => authClosedFlag });
+  t.after(() => retryControl.dispose());
+  retryControl.abort(0);
+  authClosedFlag = false;
+  let retryEntered!: () => void;
+  const retryStarted = new Promise<void>(resolve => { retryEntered = resolve; });
+  const trackedRetry = retryControl.track(async (signals) => {
+    assert.equal(signals.signal.aborted, false);
+    assert.equal(signals.inFlightSignal.aborted, false);
+    assert.equal(retryControl.hasActive(), true);
+    retryEntered();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, 60);
+      signals.inFlightSignal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        reject(new Error('aborted'));
+      }, { once: true });
+    });
+    return 'rotated-on-retry';
+  });
+  await retryStarted;
+  authClosedFlag = true;
+  retryControl.abort(retryControl.hasActive() ? 300 : 0);
+  assert.equal(await trackedRetry, 'rotated-on-retry');
+  assert.equal(retryControl.hasActive(), false);
 });
 
 test('usagePricing drain does not wait on a never-resolving model sync and skips retryPending after abort', async t => {

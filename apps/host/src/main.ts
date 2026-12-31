@@ -1040,14 +1040,14 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
 
 type HostAccountRead = AccountUser & { readonly authEpoch: number; readonly sequence: number };
 
-async function resolveAccountUser(
-  expectedOwner: string | null = runtime.owner,
-  epoch = authRefreshEpoch,
+function readTrackedAccountUser(
+  realm: 'cn' | 'global',
+  endpoints: ReturnType<typeof readAuthEndpoints>,
+  expectedOwner: string | null,
+  epoch: number,
+  signal: AbortSignal,
+  inFlightSignal: AbortSignal,
 ): Promise<HostAccountRead | null> {
-  if (shuttingDown || authClosed || epoch !== authRefreshEpoch) return null;
-  const { signal, inFlightSignal } = authRefreshControl.capture();
-  const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
-  const endpoints = readAuthEndpoints(realm);
   return readHostAccountUser({
     realm, epoch, baseUrl: endpoints.authApiBaseUrl, expectedOwner, profile: resolveHostDataDir, packageRegion: hostPackageRegion,
     adoptedDesktopIdentity: () => hostDeviceIdentity.isAdoptedDesktopProfile,
@@ -1068,6 +1068,17 @@ async function resolveAccountUser(
     inFlightSignal,
     fetch: hostAuthFetch,
   });
+}
+
+async function resolveAccountUser(
+  expectedOwner: string | null = runtime.owner,
+  epoch = authRefreshEpoch,
+): Promise<HostAccountRead | null> {
+  if (shuttingDown || authClosed || epoch !== authRefreshEpoch) return null;
+  const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+  const endpoints = readAuthEndpoints(realm);
+  return authRefreshControl.track(({ signal, inFlightSignal }) =>
+    readTrackedAccountUser(realm, endpoints, expectedOwner, epoch, signal, inFlightSignal));
 }
 
 function adoptAuthenticatedAccount(
@@ -1285,7 +1296,9 @@ let authClosed = false;
 let logoutInFlight = false;
 let authRefreshFlight: Promise<boolean> | null = null;
 let authRefreshEpoch = 0;
-const authRefreshControl = createAuthRefreshAbortControl();
+const authRefreshControl = createAuthRefreshAbortControl({
+  isClosed: () => shuttingDown || authClosed,
+});
 const authRefreshBackoff = new AuthRefreshBackoff();
 async function refreshAuthSession(options?: { serverRejectedToken?: boolean }): Promise<boolean> {
   if (authClosed || getActiveAppSession().mode === 'local') return false;
@@ -1506,7 +1519,7 @@ function startCloudGuestCommands(): void {
 
 function endAuthRefreshes(graceMs = CONTROL_STOP_REFRESH_GRACE_MS): void {
   authRefreshEpoch += 1;
-  authRefreshControl.abort(authRefreshFlight ? graceMs : 0);
+  authRefreshControl.abort(authRefreshFlight || authRefreshControl.hasActive() ? graceMs : 0);
   if (!shuttingDown && !authClosed) {
     authRefreshControl.reopen();
   }
@@ -4725,8 +4738,8 @@ const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
   keyringApplication: () => process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   withRefreshFlight(_original, renew) {
     if (!authRefreshFlight) {
-      const signals = authRefreshControl.capture();
-      authRefreshFlight = renew(signals).finally(() => { authRefreshFlight = null; });
+      authRefreshFlight = authRefreshControl.track(signals => renew(signals))
+        .finally(() => { authRefreshFlight = null; });
     }
     return authRefreshFlight;
   },

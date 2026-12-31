@@ -20,15 +20,20 @@ export interface AuthRefreshAbortSignals {
 
 export interface AuthRefreshAbortControl {
   capture(): AuthRefreshAbortSignals;
+  track<T>(fn: (signals: AuthRefreshAbortSignals) => Promise<T>): Promise<T>;
+  hasActive(): boolean;
   abort(graceMs?: number): void;
   reopen(): void;
   dispose(): void;
 }
 
-export function createAuthRefreshAbortControl(): AuthRefreshAbortControl {
+export function createAuthRefreshAbortControl(options?: {
+  isClosed?: () => boolean;
+}): AuthRefreshAbortControl {
   let immediate = new AbortController();
   let inFlight = new AbortController();
   let closed = false;
+  let activeCount = 0;
   let activeGrace: { target: AbortController; timer: NodeJS.Timeout; deadline: number } | null = null;
   const pendingTimers = new Set<NodeJS.Timeout>();
 
@@ -37,17 +42,37 @@ export function createAuthRefreshAbortControl(): AuthRefreshAbortControl {
     pendingTimers.delete(timer);
   };
 
+  const capture = (): AuthRefreshAbortSignals => {
+    if (options?.isClosed) {
+      closed = options.isClosed();
+    }
+    if (!closed && (immediate.signal.aborted || inFlight.signal.aborted)) {
+      immediate = new AbortController();
+      inFlight = new AbortController();
+      activeGrace = null;
+    }
+    return {
+      signal: immediate.signal,
+      inFlightSignal: inFlight.signal,
+    };
+  };
+
   return {
-    capture(): AuthRefreshAbortSignals {
-      if (!closed && (immediate.signal.aborted || inFlight.signal.aborted)) {
-        immediate = new AbortController();
-        inFlight = new AbortController();
+    capture,
+    async track<T>(fn: (signals: AuthRefreshAbortSignals) => Promise<T>): Promise<T> {
+      const signals = capture();
+      activeCount += 1;
+      try {
+        return await fn(signals);
+      } finally {
+        activeCount = Math.max(0, activeCount - 1);
+        if (activeCount === 0 && closed && activeGrace) {
+          clearTimer(activeGrace.timer);
+          activeGrace = null;
+        }
       }
-      return {
-        signal: immediate.signal,
-        inFlightSignal: inFlight.signal,
-      };
     },
+    hasActive: () => activeCount > 0,
     abort(graceMs = 0): void {
       closed = true;
       const targetImmediate = immediate;
