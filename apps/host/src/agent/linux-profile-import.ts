@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fsyncSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, unlink } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, symlink, unlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import type { MigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
@@ -10,7 +10,9 @@ import {
   AdmissionError, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
 import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
+import { readManagedCodexLinks, type ManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks, type ManagedSkillLinks } from './managedSkillLinksCore.js';
+import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
 
 const run = promisify(execFile);
 const sourceTransient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCookie', 'SingletonSocket',
@@ -140,18 +142,52 @@ async function verifySourceCustomVersionsDirectory(source: string, check: () => 
   });
 }
 
+export interface SnapshotLinuxImportOptions {
+  sourceLogRoot?: boolean;
+  profileRoot?: string;
+  logicalPath?: string;
+  rewriteLinkTargets?: {
+    from: readonly string[];
+    to: string;
+  };
+  managedLinks?: ManagedSkillLinks;
+  managedCodexLinks?: ManagedCodexLinks;
+  skipPluginSkillLinks?: boolean;
+  anchorDirectory?: (fd: number, directory: string) => string;
+}
+
+function rewriteInternalLinkTarget(
+  rawTarget: Buffer,
+  rewrite?: { from: readonly string[]; to: string },
+): Buffer {
+  if (!rewrite) return rawTarget;
+  const text = rawTarget.toString('utf8');
+  if (!Buffer.from(text, 'utf8').equals(rawTarget) || text.includes('\0') || !isAbsolute(text)) {
+    return rawTarget;
+  }
+  const normalized = resolve(text);
+  for (const fromRoot of rewrite.from) {
+    if (!fromRoot || !isAbsolute(fromRoot)) continue;
+    const canonicalFrom = resolve(fromRoot);
+    if (!inside(canonicalFrom, normalized)) continue;
+    const rel = relative(canonicalFrom, normalized);
+    return Buffer.from(rel ? join(rewrite.to, rel) : rewrite.to, 'utf8');
+  }
+  return rawTarget;
+}
+
 export async function snapshotLinuxImportEntry(
   source: string,
   destination: string | undefined,
   check: () => void,
-  options?: {
-    sourceLogRoot?: boolean;
-    managedLinks?: ManagedSkillLinks;
-    anchorDirectory?: (fd: number, directory: string) => string;
-  },
+  options?: SnapshotLinuxImportOptions,
 ): Promise<string | null> {
   const sourceLogRoot = options?.sourceLogRoot ?? false;
+  const profileRoot = options?.profileRoot;
+  const logicalPath = options?.logicalPath ?? source;
   const managedLinks = sourceLogRoot ? undefined : options?.managedLinks;
+  const managedCodexLinks = sourceLogRoot ? undefined : options?.managedCodexLinks;
+  const skipPluginSkillLinks = sourceLogRoot ? false : (options?.skipPluginSkillLinks ?? false);
   const before = await identity(source);
   const hash = createHash('sha256');
   if (sourceLogRoot && !before.stat.isDirectory()) return refuse();
@@ -171,13 +207,23 @@ export async function snapshotLinuxImportEntry(
           await verifySourceLogPointer(anchored);
           continue;
         }
+        const childOptions: SnapshotLinuxImportOptions | undefined =
+          profileRoot || options?.rewriteLinkTargets || managedLinks || managedCodexLinks || skipPluginSkillLinks || options?.anchorDirectory
+            ? {
+                profileRoot,
+                logicalPath: join(logicalPath, name),
+                rewriteLinkTargets: options?.rewriteLinkTargets,
+                managedLinks,
+                managedCodexLinks,
+                skipPluginSkillLinks,
+                anchorDirectory: options?.anchorDirectory,
+              }
+            : undefined;
         const digest = await snapshotLinuxImportEntry(
           join(anchored, name),
           destination && join(destination, name),
           check,
-          managedLinks || options?.anchorDirectory
-            ? { managedLinks, anchorDirectory: options?.anchorDirectory }
-            : undefined,
+          childOptions,
         );
         if (digest === null) continue;
         hash.update(JSON.stringify([name, digest]));
@@ -212,11 +258,39 @@ export async function snapshotLinuxImportEntry(
         }
       } finally { await output?.close(); }
     } finally { await input.close(); }
-  } else if (managedLinks && before.stat.isSymbolicLink()) {
-    if (await managedLinks.verify(source, before.stat) === null) return refuse();
-    const after = await identity(source);
-    if (after.key !== before.key || after.revision !== before.revision) return refuse();
-    return null;
+  } else if (before.stat.isSymbolicLink()) {
+    if (managedLinks && await managedLinks.verify(source, before.stat) !== null) {
+      const after = await identity(source);
+      if (after.key !== before.key || after.revision !== before.revision) return refuse();
+      return null;
+    }
+    if (managedCodexLinks && await managedCodexLinks.verify(logicalPath, before.stat, source) !== null) {
+      const after = await identity(source);
+      if (after.key !== before.key || after.revision !== before.revision) return refuse();
+      return null;
+    }
+    const linkKind = profileRoot ? profileLinkKind(profileRoot, logicalPath) : null;
+    if (linkKind === 'plugin-skill' && skipPluginSkillLinks && profileRoot) {
+      await readProfileLink(profileRoot, logicalPath, before.stat, 'plugin-skill', source);
+      const after = await identity(source);
+      if (after.key !== before.key || after.revision !== before.revision) return refuse();
+      return null;
+    }
+    if (linkKind === 'recorded' && profileRoot) {
+      const encodedTarget = await readProfileLink(profileRoot, logicalPath, before.stat, 'recorded', source);
+      const rawTarget = Buffer.from(encodedTarget, 'base64');
+      const finalTarget = rewriteInternalLinkTarget(rawTarget, options?.rewriteLinkTargets);
+      hash.update('symlink:').update(finalTarget);
+      if (destination) {
+        await symlink(finalTarget, destination);
+        const created = await identity(destination);
+        if (!created.stat.isSymbolicLink()) return refuse();
+        const writtenTarget = await readlink(destination, { encoding: 'buffer' });
+        if (Buffer.compare(writtenTarget, finalTarget) !== 0) return refuse();
+      }
+    } else {
+      return refuse();
+    }
   } else return refuse();
   const after = await identity(source);
   if (after.key !== before.key || after.revision !== before.revision) return refuse();
@@ -227,10 +301,9 @@ async function snapshotEntry(
   source: string,
   destination: string | undefined,
   check: () => void,
-  sourceLogRoot = false,
-  managedLinks?: ManagedSkillLinks,
+  options?: SnapshotLinuxImportOptions,
 ): Promise<string> {
-  const digest = await snapshotLinuxImportEntry(source, destination, check, { sourceLogRoot, managedLinks });
+  const digest = await snapshotLinuxImportEntry(source, destination, check, options);
   if (digest === null) return refuse();
   return digest;
 }
@@ -352,7 +425,11 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     let recorded = false;
     try {
       await chmod(stage, 0o700);
-      const managedLinks = await readManagedSkillLinks(source);
+      const [managedLinks, managedCodexLinks] = await Promise.all([
+        readManagedSkillLinks(source),
+        readManagedCodexLinks(source),
+      ]);
+      const sourceRoots = resolve(sourcePath) !== source ? [source, resolve(sourcePath)] : [source];
       const entries: ImportEntry[] = [];
       const names = new Set((await readdir(source)).sort());
       for (const name of names) {
@@ -372,8 +449,17 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
         }
         const from = join(source, name);
         const to = join(stage, name);
-        const digest = /^cindy-.+\.db$/.test(name) ? await copyAccount(from, to, check)
-          : await snapshotEntry(from, to, check, name === 'logs', name === 'logs' ? undefined : managedLinks);
+        const digest = /^cindy-.+\.db$/.test(name)
+          ? await copyAccount(from, to, check)
+          : await snapshotEntry(from, to, check, {
+              sourceLogRoot: name === 'logs',
+              profileRoot: source,
+              logicalPath: from,
+              rewriteLinkTargets: { from: sourceRoots, to: target },
+              managedLinks: name === 'logs' ? undefined : managedLinks,
+              managedCodexLinks: name === 'logs' ? undefined : managedCodexLinks,
+              skipPluginSkillLinks: name !== 'logs',
+            });
         entries.push({ name, digest, key: (await identity(join(stage, name))).key });
       }
       if ((await identity(source)).revision !== original.revision) return refuse();
@@ -462,8 +548,12 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     if (pending.size + published.size !== expected.size) return refuse();
     for (const entry of entries) {
       if (pending.has(entry.name) === published.has(entry.name)) return refuse();
-      const path = join(published.has(entry.name) ? target : stage, entry.name);
-      if ((await identity(path)).key !== entry.key || await snapshotEntry(path, undefined, check) !== entry.digest) return refuse();
+      const entryRoot = published.has(entry.name) ? target : stage;
+      const path = join(entryRoot, entry.name);
+      if ((await identity(path)).key !== entry.key || await snapshotEntry(path, undefined, check, {
+        profileRoot: entryRoot,
+        logicalPath: path,
+      }) !== entry.digest) return refuse();
     }
     for (const entry of entries) {
       if (cleanup.has(entry.name)) clearFencedWal(join(target, entry.name), entry, check);
