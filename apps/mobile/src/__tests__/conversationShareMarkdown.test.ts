@@ -721,4 +721,190 @@ describe("formatConversationShareMarkdown", () => {
     const endedQuote = "> ```ts\n> const x = 1;\n\nOutside quote";
     expect(closeUnclosedCodeFences(endedQuote)).toBe(endedQuote);
   });
+
+  it("removes multi-line, titled, duplicate, and blockquoted unsafe reference definitions without deleting adjacent prose", () => {
+    const body = [
+      "Signed: ![signed-ml][ml-signed]",
+      "Local: ![local-ml][ml-local]",
+      "Titled: ![titled-ml][ml-title]",
+      "Dup: ![dup-img][dup]",
+      "Public: ![pub-img][pub-ml]",
+      "",
+      "[ml-signed]:",
+      "  https://cdn.example.com/a.png?token=placeholder-token",
+      "[ml-local]:",
+      "  /private/chart.png",
+      '  "Local chart"',
+      "Keep immediate paragraph.",
+      "",
+      "[ml-title]: cindy-media://blobs/t.png",
+      '  "Title line 1',
+      '  Title line 2"',
+      '"Quoted" prose stays.',
+      "",
+      "[dup]: cindy-media://blobs/d1.png",
+      "[DUP]:",
+      "  cindy-media://blobs/d2.png",
+      "",
+      "[pub-ml]:",
+      "  https://example.com/pub-ml.png",
+      '  "Public ML"',
+      "",
+      "> Quoted img: ![qpic][qref]",
+      ">",
+      "> [qref]:",
+      ">   cindy-media://blobs/q.png",
+      '>   "Q title"',
+      "> Keep quoted prose.",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "ref-ml", kind: "assistant", body }],
+      { title: "RefML", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Signed: [signed-ml]");
+    expect(markdown).toContain("Local: [local-ml]");
+    expect(markdown).toContain("Titled: [titled-ml]");
+    expect(markdown).toContain("Dup: [dup-img]");
+    expect(markdown).toContain("> Quoted img: [qpic]");
+
+    expect(markdown).not.toContain("placeholder-token");
+    expect(markdown).not.toContain("/private/chart.png");
+    expect(markdown).not.toContain("Local chart");
+    expect(markdown).not.toContain("cindy-media://blobs/t.png");
+    expect(markdown).not.toContain("Title line 1");
+    expect(markdown).not.toContain("Title line 2");
+    expect(markdown).not.toContain("cindy-media://blobs/d1.png");
+    expect(markdown).not.toContain("cindy-media://blobs/d2.png");
+    expect(markdown).not.toContain("cindy-media://blobs/q.png");
+    expect(markdown).not.toContain("Q title");
+
+    expect(markdown).toContain("Keep immediate paragraph.");
+    expect(markdown).toContain('"Quoted" prose stays.');
+    expect(markdown).toContain("> Keep quoted prose.");
+
+    const parsedImages: Array<{ text: string; href: string }> = [];
+    marked.walkTokens(marked.lexer(markdown), (token: Token) => {
+      if (token.type === "image") {
+        const img = token as Tokens.Image;
+        parsedImages.push({ text: img.text, href: img.href });
+      }
+    });
+    expect(parsedImages).toEqual([
+      { text: "pub-img", href: "https://example.com/pub-ml.png" },
+    ]);
+  });
+
+  it("sanitizes images containing inline code in alt or backticks in HTML img attributes while preserving code examples", () => {
+    const body = [
+      "Inline code alt managed: ![`chart`](cindy-media://blobs/code-alt.png)",
+      "Inline code alt signed: ![`sig`](https://cdn.example.com/code-alt.png?token=placeholder-token)",
+      "Ref code alt: ![`ref-code`][rc1]",
+      "Public code alt: ![`ok-code`](https://example.com/ok-code.png)",
+      'HTML backtick alt unsafe: <img alt="show `chart`" src="cindy-media://blobs/html-tick.png">',
+      'HTML unpaired tick public then unsafe: <img src="https://example.com/tick-ok.png" alt="a ` b"> ![leak](cindy-media://blobs/after-tick.png) `keep`',
+      "Code example: `![keep](cindy-media://blobs/in-code.png)` `<img src=\"xdt-image://in-code.png\">`",
+      "```md",
+      "![`fence`](cindy-media://blobs/in-fence.png)",
+      "```",
+      "",
+      "[rc1]: xdt-image://ref-code.png",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "code-alt", kind: "assistant", body }],
+      { title: "CodeAlt", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Inline code alt managed: [`chart`]");
+    expect(markdown).toContain("Inline code alt signed: [`sig`]");
+    expect(markdown).toContain("Ref code alt: [`ref-code`]");
+    expect(markdown).toContain("Public code alt: ![`ok-code`](https://example.com/ok-code.png)");
+    expect(markdown).toContain("HTML backtick alt unsafe: [show `chart`]");
+    expect(markdown).toContain(
+      'HTML unpaired tick public then unsafe: <img src="https://example.com/tick-ok.png" alt="a ` b"> [leak] `keep`',
+    );
+    expect(markdown).not.toContain("code-alt.png");
+    expect(markdown).not.toContain("placeholder-token");
+    expect(markdown).not.toContain("ref-code.png");
+    expect(markdown).not.toContain("html-tick.png");
+    expect(markdown).not.toContain("after-tick.png");
+
+    expect(markdown).toContain("`![keep](cindy-media://blobs/in-code.png)`");
+    expect(markdown).toContain('`<img src="xdt-image://in-code.png">`');
+    expect(markdown).toContain("![`fence`](cindy-media://blobs/in-fence.png)");
+  });
+
+  it("handles unquoted, self-closing, multi-line, and srcset HTML img tags consistently", () => {
+    const body = [
+      "Unquoted public: <img src=https://example.com/unquoted.png alt=Public>",
+      "Unquoted self-closing public: <img src=https://example.com/selfclose.png/>",
+      "Unquoted unsafe: <img src=cindy-media://blobs/unq.png alt=UnqManaged>",
+      "Unquoted signed self-closing: <img src=https://cdn.example.com/unq.png?token=placeholder-token/>",
+      "Multi-line unsafe:",
+      "<img",
+      '  src="cindy-media://blobs/multiline-html.png"',
+      '  alt="MultiUnsafe"',
+      "/>",
+      "Multi-line public:",
+      "<img",
+      '  src="https://example.com/multiline-ok.png"',
+      '  alt="MultiOk"',
+      "/>",
+      'Srcset signed: <img src="https://example.com/base.png" srcset="https://cdn.example.com/2x.png?token=placeholder-token 2x" alt="SrcsetSigned">',
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "html-unq", kind: "assistant", body }],
+      { title: "HtmlUnq", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Unquoted public: <img src=https://example.com/unquoted.png alt=Public>");
+    expect(markdown).toContain("Unquoted self-closing public: <img src=https://example.com/selfclose.png/>");
+    expect(markdown).toContain("Unquoted unsafe: [UnqManaged]");
+    expect(markdown).toContain("Unquoted signed self-closing: [unq.png]");
+    expect(markdown).toContain("[MultiUnsafe]");
+    expect(markdown).toContain('src="https://example.com/multiline-ok.png"');
+    expect(markdown).toContain("Srcset signed: [SrcsetSigned]");
+    expect(markdown).not.toContain("cindy-media://blobs/unq.png");
+    expect(markdown).not.toContain("placeholder-token");
+    expect(markdown).not.toContain("multiline-html.png");
+    expect(markdown).not.toContain("2x.png");
+  });
+
+  it("decodes HTML entities and backslash escapes before checking image URL portability", () => {
+    const body = [
+      "Md amp: ![ent-amp](https://cdn.example.com/e1.png?a=1&amp;token=placeholder-token)",
+      "Md dec: ![ent-dec](https://cdn.example.com/e2.png?a=1&#38;token=placeholder-token)",
+      "Md hex: ![ent-hex](https://cdn.example.com/e3.png?&#x74;oken=placeholder-token)",
+      'Html dec: <img src="https://cdn.example.com/e4.png?a=1&#38;token=placeholder-token" alt="HtmlEntDec">',
+      'Html scheme: <img src="&#x63;indy-media://blobs/e5.png" alt="HtmlEntScheme">',
+      "Md esc eq: ![esc-eq](https://cdn.example.com/s1.png?token\\=placeholder-token)",
+      "Md esc dash: ![esc-dash](https://cdn.example.com/s2.png?x-amz\\-signature=placeholder-sig)",
+      "Ref esc: ![esc-ref][er1]",
+      "Public ent: ![pub-ent](https://example.com/ok.png?w=100&amp;h=200)",
+      "",
+      "[er1]: https://cdn.example.com/s3.png?token\\=placeholder-token",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "ent-esc", kind: "assistant", body }],
+      { title: "EntEsc", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Md amp: [ent-amp]");
+    expect(markdown).toContain("Md dec: [ent-dec]");
+    expect(markdown).toContain("Md hex: [ent-hex]");
+    expect(markdown).toContain("Html dec: [HtmlEntDec]");
+    expect(markdown).toContain("Html scheme: [HtmlEntScheme]");
+    expect(markdown).toContain("Md esc eq: [esc-eq]");
+    expect(markdown).toContain("Md esc dash: [esc-dash]");
+    expect(markdown).toContain("Ref esc: [esc-ref]");
+    expect(markdown).toContain("Public ent: ![pub-ent](https://example.com/ok.png?w=100&amp;h=200)");
+    expect(markdown).not.toContain("placeholder-token");
+    expect(markdown).not.toContain("placeholder-sig");
+    expect(markdown).not.toContain("e5.png");
+    expect(markdown).not.toContain("indy-media");
+  });
 });
