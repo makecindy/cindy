@@ -35,6 +35,7 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { notePrivateReviewerStop } from './private-review-run.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { compactHostAcpSession } from '../assembly/session-history-create.js';
+import { tryCompactHostOversizedCompanion } from './companionCompactRecoveryCore.js';
 import { createCompactOwnership } from './compactOwnershipCore.js';
 import { dismissHostErrorMessage } from './history.ts';
 import { prepareLocalQueueMove } from './queue-move.ts';
@@ -221,7 +222,11 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   if (item.inheritTargetPlanMode === true) {
     result.createOpts.planMode = Boolean(stored.planModeEnabled);
   }
-  const sharedBase = item.sharedTask ? stampSharedTaskInput(result, item.sharedTask, result.createOpts) : result;
+  const sharedBase = item.sharedTask
+    ? stampSharedTaskInput(result, item.sharedTask, result.createOpts, {
+        allowAnsweredQuestionReply: item.allowAnsweredQuestionReply === true,
+      })
+    : result;
   const remote = isDeviceLinkInvoke();
   if (remote && isMobileControllerInvoke()) sharedBase.fromMobileClient = true;
   const stamped = stampTrustedDeviceLinkQueuedOrigin(
@@ -1605,6 +1610,7 @@ export function createInputQueue(deps) {
         const landed = history.drain().then(() => Boolean(persistId) && !history.hasFailedWrites(), () => false);
         return { persistId, landed, isCurrent };
       },
+      heldRecovery: () => autoResume.heldRecovery,
       startPorts: () => executor.startPorts,
       orcaCoordinator: () => coordinator,
       sessionControlCommand(id, work, options) {
@@ -1695,6 +1701,41 @@ export function createInputQueue(deps) {
                 log,
               },
             });
+          }
+          if (row.agentKind === 'pi') {
+            const assertCommitSync = () => {
+              assertCurrent();
+              if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+              assertAuthority?.();
+              refuseWhileHeld();
+              signal.throwIfAborted();
+              if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Host input admission changed');
+              if (profileHoldGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+            };
+            const assertGuard = async () => {
+              await guarded();
+              assertCommitSync();
+            };
+            const companionRecovery = await tryCompactHostOversizedCompanion(id, instructions, {
+              assertCurrent: assertGuard,
+              assertCommitSync,
+              getLiveSession: sessionId => deps.getMaker()?.getSession(sessionId),
+              checkLiveProvider: deps.checkTurnProvider,
+              drainHistory: () => executor.autoResumeHistory(id).drain(),
+              rebuildSession: (onCommitted, guardMutation, guardCommit) =>
+                rollover?.prepareUnhealthySession(id, undefined, true, onCommitted, undefined, {
+                  signal,
+                  beforeMutation: guardMutation,
+                  beforeCommit: guardCommit,
+                }) ?? Promise.resolve(false),
+              clearError: sessionId => { if (!closing && !stateFor(sessionId).closed && isCurrent()) coordinator.clearError(sessionId); },
+              publishEvent: event => deps.hub?.publish(event),
+              readOwnerStamp: deps.readOwnerStamp,
+              beforeMutation: assertGuard,
+              beforeDelivery: beforeDelivery ? target => deliverTo(target)?.() : undefined,
+              log,
+            });
+            if (companionRecovery.handled) return companionRecovery.result;
           }
           const previous = deps.getMaker()?.getSession(id);
           let restored = false;

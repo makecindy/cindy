@@ -69,6 +69,8 @@ vi.doMock('../outbound.js', () => ({
   sendDirectText: mocks.sendDirectText,
   bindClient: mocks.bindClient,
   unbindClient: mocks.unbindClient,
+  retireOtherAccountCards: vi.fn(),
+  isRetiredCardLane: vi.fn(() => false),
   getBoundClient: mocks.getBoundClient,
   getAccountEpoch: () => 1,
   sendText: mocks.sendText,

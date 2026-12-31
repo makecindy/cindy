@@ -71,7 +71,7 @@ import {
   createHandleSetModel, refreshPiModelSettingsUnderLock, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
 } from '../sessionRuntimeSelectionApply.js';
 import { MakerScheduleRunner, type MakerScheduleRunnerDeps, type SchedulerRunnerRuntime } from '../../scheduler-host/runner.js';
-import { ScheduledModelSelectionApplyError } from '../scheduledModelSelection.js';
+import { PiModelWindowConfirmationError, ScheduledModelSelectionApplyError } from '../scheduledModelSelection.js';
 import { runtimeSelectionRequiresModelWindowConfirmation } from '../scheduledRuntimeModelSelection.js';
 import type { ModelWindowSwitchPreparationResult } from '../contextOverflowRollover.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
@@ -348,7 +348,7 @@ describe('Pi model changes under the session lock', () => {
     return (handleSetModel: ReturnType<typeof createHandleSetModel>): ApplyScheduledPiSelection => {
       const ports = {
         handleSetModel, piModelSelectionUnderLockOptions, runtimeSelectionRequiresModelWindowConfirmation,
-        ScheduledModelSelectionApplyError, log,
+        PiModelWindowConfirmationError, ScheduledModelSelectionApplyError, log,
         t: i18n.t, tCount: i18n.tCount, getMainClassicalStyle: i18n.getMainClassicalStyle,
         getResolvedMainLocale: i18n.getResolvedMainLocale, rawMainString: i18n.rawMainString,
         lookupWithFallbackForTest: i18n.lookupWithFallbackForTest,
@@ -407,6 +407,8 @@ describe('Pi model changes under the session lock', () => {
         return () => listeners.delete(listener);
       },
     });
+    const notify = vi.fn();
+    const onRunnerNotified = vi.fn();
     const runner = new MakerScheduleRunner({
       maker: {
         getSession: f.getSession, getSessionMeta: async () => ({ ...f.row, workDir: '/fixture' }),
@@ -415,7 +417,7 @@ describe('Pi model changes under the session lock', () => {
         getCapabilities: () => ({ availableModels: [] }), recyclePiRuntimeIfResourcesDrifted: async () => false,
       } as unknown as Maker,
       getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
-      notifier: { notify: vi.fn() }, logger: { ...f.log, error: vi.fn() },
+      notifier: { notify }, logger: { ...f.log, error: vi.fn() },
       applyPiModelSelectionUnderLock: createDesktopPiSelection(f.select),
       schedulerQueue: entry === 'queued' ? {
         isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: vi.fn(),
@@ -436,15 +438,15 @@ describe('Pi model changes under the session lock', () => {
       id: 'follow-pi', targetSessionId: id, name: 'Follow Pi', prompt: 'Continue', jobType: 'prompt',
       agentKind: 'pi', source: 'user', kind: 'cron', cronExpr: '* * * * *', timezone: 'UTC',
       recurring: true, manual: false, workspaceKind: 'project', workingDir: '', useWorktree: false,
-      notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+      notify: { desktop: true, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
     };
     const fire = (index: number) => {
       if (cold && entry === 'direct') f.releaseRuntime();
       return runner.fire(schedule, {
-        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal,
+        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal, onRunnerNotified,
       });
     };
-    return { fire, send };
+    return { fire, send, notify, onRunnerNotified };
   }
 
   it.each([
@@ -570,7 +572,7 @@ describe('Pi model changes under the session lock', () => {
     f.live.previewModelSwitch.mockResolvedValue({
       action: 'refresh', targetContextWindow: f.row.contextWindow, windowVerified: false, reason: '',
     });
-    const { fire, send } = createScheduledPiDispatch(f);
+    const { fire, send, notify } = createScheduledPiDispatch(f);
 
     const error = await fire(0).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
@@ -578,6 +580,9 @@ describe('Pi model changes under the session lock', () => {
     expect(message).toMatch(/schedule Pi route sync failed before dispatch/);
     expect(message).not.toMatch(/smaller context window/i);
     expect(message).toMatch(/compact|compress/i);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(), expect.objectContaining({ sessionId: f.row.id, status: 'failed', errorMsg: message }),
+    );
     expect(send).not.toHaveBeenCalled();
     expect(f.row.sdkSessionId).toBe('native-history');
   });
@@ -631,13 +636,23 @@ describe('Pi model changes under the session lock', () => {
     f.live.previewModelSwitch.mockResolvedValue({
       action: 'rebuild', targetContextWindow, windowVerified: false, reason: '',
     });
-    const { fire, send } = createScheduledPiDispatch(f);
+    const { fire, send, notify, onRunnerNotified } = createScheduledPiDispatch(f);
 
     const error = await fire(0).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/smaller|shrink|reduce|less than/i);
     expect(send).not.toHaveBeenCalled();
     expect(f.row.sdkSessionId).toBe('native-history');
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'follow-pi' }),
+      expect.objectContaining({
+        id: 'run-0', sessionId: f.row.id, status: 'failed', errorMsg: (error as Error).message,
+      }),
+    );
+    expect((error as Error).message).not.toContain(f.row.model);
+    expect((error as Error).message).not.toContain(f.row.providerId);
+    expect(onRunnerNotified).toHaveBeenCalledExactlyOnceWith('failure');
   });
 
   it.each(['smaller', 'unverified', 'rebuild', 'provider', 'non-scheduler'] as const)(

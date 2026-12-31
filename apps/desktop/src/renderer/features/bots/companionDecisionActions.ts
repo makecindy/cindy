@@ -4,7 +4,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { makerChatStore } from '@/lib/makerChatStore';
 import { orcaWorkerSessionRoute, resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { remoteBotRouteForSession } from './botSessionOwners';
-import { beginDecisionSubmission, finishDecisionSubmission } from './companionDecisionStore';
+import { beginDecisionSubmission, finishDecisionSubmission, getDecisionSubmission } from './companionDecisionStore';
 import type { CompanionDecision } from './companionDecisions';
 import type { RemoteBot } from './remoteBotRoster';
 
@@ -12,8 +12,13 @@ export function sessionRunsOn(sessionId: string, deviceId: string | null): boole
   return (remoteProjectsStore.getSessionDeviceId(sessionId) ?? null) === deviceId;
 }
 
+export function isDecisionSourceOffline(deviceId: string | null): boolean {
+  return deviceId !== null && remoteProjectsStore.getDeviceList().some((device) =>
+    device.deviceId === deviceId && device.connected === false);
+}
+
 function canReach(decision: CompanionDecision): boolean {
-  return sessionRunsOn(decision.contentSessionId, decision.deviceId);
+  return sessionRunsOn(decision.contentSessionId, decision.deviceId) && !isDecisionSourceOffline(decision.deviceId);
 }
 
 export function answerDecisionQuestion(
@@ -24,12 +29,13 @@ export function answerDecisionQuestion(
   const note = condition.trim();
   const answer = encodeSingleSelectAnswer(label, note);
   const summary = [label, note].filter(Boolean).join(' · ');
-  if (!answer || !canReach(decision) || !beginDecisionSubmission(decision.key, { kind: 'text', text: summary })) return false;
+  if (!answer || !canReach(decision) || !beginDecisionSubmission(decision, { kind: 'text', text: summary })) return false;
+  const attempt = getDecisionSubmission(decision.key);
   makerChatStore.answerUserQuestion(
     decision.contentSessionId,
     decision.requestId,
     { [answerKey(decision.question)]: answer },
-    { onOutcome: (outcome) => finishDecisionSubmission(decision.key, outcome) },
+    { onOutcome: (outcome) => finishDecisionSubmission(decision.key, outcome, attempt) },
   );
   return true;
 }
@@ -38,7 +44,8 @@ export function answerDecisionPermission(
   decision: Extract<CompanionDecision, { kind: 'permission' }>,
   allow: boolean,
 ): boolean {
-  if (!canReach(decision) || !beginDecisionSubmission(decision.key, { kind: allow ? 'allow' : 'deny' })) return false;
+  if (!canReach(decision) || !beginDecisionSubmission(decision, { kind: allow ? 'allow' : 'deny' })) return false;
+  const attempt = getDecisionSubmission(decision.key);
   makerChatStore.respondToPermission(
     decision.contentSessionId,
     allow
@@ -47,7 +54,7 @@ export function answerDecisionPermission(
     {
       requestId: decision.requestId,
       queued: true,
-      onOutcome: (outcome) => finishDecisionSubmission(decision.key, outcome),
+      onOutcome: (outcome) => finishDecisionSubmission(decision.key, outcome, attempt),
     },
   );
   return true;

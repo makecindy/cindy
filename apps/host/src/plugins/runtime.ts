@@ -2449,6 +2449,58 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (!ghost?.enabled) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
       return sandbox.openPage(ghost, file);
     },
+    readUnread(id: string): { at: number; summary?: string } | null {
+      if (!current() || pausedReason()) return null;
+      const ghost = getGhost(id);
+      if (!ghost || !isGhostUnreadProjectable(ghost)) return null;
+      const entry = readGhostUnread(id);
+      return entry ? { at: entry.at, ...(entry.summary ? { summary: entry.summary } : {}) } : null;
+    },
+    clearUnread(id: string, seenAt: number): void {
+      if (!canWritePluginProjection() || options.maintenance?.closed) return;
+      if (clearGhostUnread(id, seenAt) !== null) {
+        publish('ghosts:badge', { ghostId: id, unread: false });
+      }
+    },
+    noteMobilePageOpened(id: string, surface: 'mainView' | 'panel'): void {
+      recordPluginCall(id, surface === 'mainView' ? 'main-view' : 'panel');
+    },
+    async connectMobilePage(ghost: InstalledGhost, pageId: string, channels: string[]): Promise<void> {
+      assertPluginAvailable();
+      options.maintenance?.assertAccepting();
+      if (chromiumFailure) throwIpcError('UNSUPPORTED_CAPABILITY', chromiumFailure.message);
+      const spawned = await runtime.spawn(ghost);
+      if (!spawned.ok) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
+      await sandbox.invokeMobileRelay(ghost, { op: 'connect', pageId, channels });
+    },
+    async postMobilePage(ghost: InstalledGhost, pageId: string, channel: string, data: unknown, sourceId?: string): Promise<void> {
+      assertPluginAvailable();
+      options.maintenance?.assertAccepting();
+      recordPluginCall(installedGhostStoragePart(ghost), 'interaction');
+      await sandbox.invokeMobileRelay(ghost, { op: 'post', pageId, channel, data, sourceId });
+    },
+    async pollMobilePage(ghost: InstalledGhost, pageId: string, after: number) {
+      assertPluginAvailable();
+      return await sandbox.invokeMobileRelay(ghost, { op: 'poll', pageId, after }) as import('@cindy/device-link').PluginPagePoll['events'];
+    },
+    async disconnectMobilePage(id: string, pageId: string): Promise<void> {
+      const ghost = getGhost(id) ?? findGhost(id);
+      if (!ghost) return;
+      await sandbox.invokeMobileRelay(ghost, { op: 'disconnect', pageId }).catch(() => undefined);
+    },
+    fetchMobilePage(
+      ghost: InstalledGhost,
+      pathname: string,
+      method: string,
+      body?: string,
+      offset?: number,
+      expectedRevision?: string,
+    ) {
+      assertPluginAvailable();
+      if (method !== 'GET') options.maintenance?.assertAccepting();
+      if (chromiumFailure) throwIpcError('UNSUPPORTED_CAPABILITY', chromiumFailure.message);
+      return sandbox.fetchMobilePage(ghost, pathname, method, body, offset, expectedRevision);
+    },
     anySessionBusy: cardDelivery.anySessionBusy,
     anyCindyRequestRunning: cindyRequests.anyInflightWork,
     maintenanceActivity(): { ownerStamp: HostIpcOwnerStamp; ghost: number | null; slot: number | null; settled: boolean } {

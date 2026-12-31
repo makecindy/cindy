@@ -1548,6 +1548,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'taskSharing' && !remote) {
       switch (name) {
         case 'device-share:manage':
+        case 'device-share:prepare-project':
           return value => taskSharing().deviceShareCommand(req, grant, args(value)[0]);
         case 'shared-task:account':
         case 'maker:shared-task':
@@ -1655,9 +1656,19 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     team?.retire();
     writable?.retire();
     const drain = drafts?.retire();
-    if (bound) { await Promise.all([drain, drainRegional()]); return; }
+    const copyJobs = [...copies].map(job => job.catch(() => {}));
+    if (bound) {
+      await settleCloseSteps([
+        () => queue,
+        () => drain,
+        () => sharing?.close(),
+        ...copyJobs.map(job => () => job),
+        () => drainRegional(),
+      ]);
+      return;
+    }
     try {
-      await Promise.all([queue, drain, sharing?.close(), ...[...copies].map(job => job.catch(() => {})), teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), ...copyJobs, teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }
@@ -2322,6 +2333,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         case 'worktree:set-auto-cleanup-policy': return raw => call().setPolicy(raw);
         case 'maker:memory:tidy-status': return () => call().tidyStatus();
         case 'maker:memory:tidy-run': return () => call().tidyRun();
+        case 'maker:memory:tidy-run-detail': return raw => call().tidyRunDetail(raw);
+        case 'maker:memory:tidy-run-undo': return raw => call().tidyRunUndo(raw);
         case 'maker:memory:tidy-set-cadence': return raw => call().tidyCadence(raw);
         case 'maker:turn-change-set:apply': return raw => {
           call();

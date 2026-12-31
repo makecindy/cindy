@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, createElement, useLayoutEffect, useState } from 'react';
+import { act, createElement, useLayoutEffect, useState, type ReactElement } from 'react';
+import type { AccessibilityActionEvent, ViewProps } from 'react-native';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -56,6 +57,7 @@ const bridge = vi.hoisted(() => ({
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: vi.fn(async () => null),
+    multiGet: vi.fn(async (keys: readonly string[]) => keys.map((key) => [key, null] as [string, string | null])),
     setItem: vi.fn(async () => undefined),
     removeItem: vi.fn(async () => undefined),
   },
@@ -550,6 +552,7 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
       onAction,
       onShortPress,
       hybridDriver: { start, finish, cancel },
+      accessibilityLabel: 'Message',
     });
     return state.current.element as never;
   }
@@ -567,6 +570,10 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   });
   expect(onShortPress).toHaveBeenCalledTimes(1);
   expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
+  const { props } = state.current!.element as ReactElement<ViewProps>;
+  expect([props.accessible, props.accessibilityLabel, props.accessibilityActions]).toEqual([true, 'Message', [{ name: 'activate' }]]);
+  act(() => props.onAccessibilityAction!({ nativeEvent: { actionName: 'activate' } } as AccessibilityActionEvent));
+  expect(onShortPress).toHaveBeenCalledTimes(2);
 
   await act(async () => {
     bridge.panHandlers!.onPanResponderGrant({ nativeEvent: { pageX: 100, pageY: 700 } });

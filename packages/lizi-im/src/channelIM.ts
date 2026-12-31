@@ -36,6 +36,8 @@ export interface TextChannelIM {
 
   reactToMessage?(messageId: string, emoji: string): Promise<string | null>;
 
+  setTyping?(userId: string, typing: boolean): Promise<void>;
+
   allowsAutomaticReactions?(): boolean;
 
   removeMessageReaction?(messageId: string, reactionToken: string): Promise<void>;

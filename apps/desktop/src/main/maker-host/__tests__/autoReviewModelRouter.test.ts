@@ -7,6 +7,7 @@ import type { UtilityTextResult } from '../../../shared/utilityTextResult.js';
 import { DEDICATED_AUTO_REVIEW_CANDIDATES, type AutoReviewAuxiliaryFallback } from '../../utility-model/oneShotCandidates.js';
 import {
   AUTO_REVIEW_CANDIDATE_TIMEOUT_MS,
+  AUTO_REVIEW_HANDOFF_TIMEOUT_MS,
   AUTO_REVIEW_CHAIN_TIMEOUT_MS,
   AUTO_REVIEW_AUXILIARY_TIMEOUT_MS,
   AUTO_REVIEW_TOTAL_TIMEOUT_MS,
@@ -328,7 +329,7 @@ describe('dedicated Auto-review candidate policy', () => {
     ]);
   });
 
-  it('moves to the next provider after a full candidate timeout instead of starving fallback', async () => {
+  it('hands a silent candidate over to the next one after the short handoff timeout', async () => {
     vi.useFakeTimers();
     const calls: string[] = [];
     const requestCandidate = vi.fn((_prompt, candidate) => {
@@ -341,7 +342,7 @@ describe('dedicated Auto-review candidate policy', () => {
     const route = createAutoReviewModelRouter({ logger: logger(), requestCandidate });
 
     const pending = route('classify');
-    await vi.advanceTimersByTimeAsync(12_000);
+    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_HANDOFF_TIMEOUT_MS);
 
     await expect(pending).resolves.toBe('{"verdict":"allow"}');
     expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review']);
@@ -363,7 +364,7 @@ describe('dedicated Auto-review candidate policy', () => {
     const route = createAutoReviewModelRouter({ logger: log, requestCandidate });
 
     const pending = route('classify');
-    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_CANDIDATE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_HANDOFF_TIMEOUT_MS);
 
     await expect(pending).resolves.toBe('{"verdict":"allow"}');
     expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna', 'cindy-gateway']);
@@ -390,7 +391,7 @@ describe('dedicated Auto-review candidate policy', () => {
     const route = createAutoReviewModelRouter({ logger: logger(), requestCandidate });
 
     const pending = route('classify');
-    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_CANDIDATE_TIMEOUT_MS * 2);
+    await vi.advanceTimersByTimeAsync(AUTO_REVIEW_HANDOFF_TIMEOUT_MS * 2);
 
     await expect(pending).resolves.toBe('{"verdict":"allow"}');
     expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna', 'cindy-gateway']);
@@ -410,11 +411,13 @@ describe('dedicated Auto-review candidate policy', () => {
     await vi.advanceTimersByTimeAsync(AUTO_REVIEW_CHAIN_TIMEOUT_MS);
 
     await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
-    expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna']);
+    expect(calls).toEqual([
+      'cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna', 'cindy-gateway', 'chatgpt-auto-review',
+    ]);
     const skipped = log.warn.mock.calls
       .filter(([message]) => message === 'auto-review model candidate retry skipped')
       .map(([, fields]) => fields.candidateId);
-    expect(skipped).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna']);
+    expect(skipped).toEqual(['chatgpt-luna']);
   });
 
   it('aborts the in-flight request at the total deadline without starting another chain', async () => {
@@ -438,7 +441,7 @@ describe('dedicated Auto-review candidate policy', () => {
     await vi.advanceTimersByTimeAsync(AUTO_REVIEW_CHAIN_TIMEOUT_MS);
 
     await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
-    const attempts = Math.ceil(AUTO_REVIEW_CHAIN_TIMEOUT_MS / AUTO_REVIEW_CANDIDATE_TIMEOUT_MS);
+    const attempts = Math.ceil(AUTO_REVIEW_CHAIN_TIMEOUT_MS / AUTO_REVIEW_HANDOFF_TIMEOUT_MS);
     expect(requestCandidate).toHaveBeenCalledTimes(attempts);
     expect(observedSignals).toHaveLength(attempts);
     expect(observedSignals.every((signal) => signal.aborted)).toBe(true);

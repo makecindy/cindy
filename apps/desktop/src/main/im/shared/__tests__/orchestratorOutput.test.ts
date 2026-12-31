@@ -137,7 +137,7 @@ describe('background output route recovery', () => {
       expect(direct.bindingTag).toBeTruthy();
       mocks.replyInput.mockResolvedValue(input);
       await restore();
-      expect(mocks.replyInput).toHaveBeenCalledExactlyOnceWith(session.id, request.clientId);
+      expect(mocks.replyInput).toHaveBeenCalledExactlyOnceWith(session.id, request.clientId, { legacyVoiceProvenance: true });
       expect(attach).toHaveBeenCalledExactlyOnceWith(session, 'ou_owner', expect.objectContaining({
         attached: false, replyInputBound: true, replyRequest: request, finalRouteCurrent: expect.any(Function),
       }), 'other-task');
@@ -285,7 +285,7 @@ describe('background output route recovery', () => {
     mocks.replyInput.mockResolvedValue(input);
     mocks.resolveReplyInput.mockResolvedValue({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
     await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
-    expect(mocks.replyInput).toHaveBeenCalledWith(session.id, 'accepted-A');
+    expect(mocks.replyInput).toHaveBeenCalledWith(session.id, 'accepted-A', { legacyVoiceProvenance: true });
     expect(mocks.note.mock.calls.length).toBeGreaterThan(1);
     expect(mocks.note.mock.calls.every(call => call[1] === 'local-only')).toBe(true);
     expect(Math.max(...mocks.note.mock.invocationCallOrder)).toBeLessThan(mocks.attach.mock.invocationCallOrder[0]!);
@@ -371,7 +371,7 @@ describe('background output route recovery', () => {
             mocks.limit.mockResolvedValueOnce([{ status: 'active' }]);
             mocks.replyInput.mockResolvedValueOnce(null);
             expect(await finalRouteCurrent()).toBe(false);
-            expect(mocks.replyInput).toHaveBeenLastCalledWith(session.id, request.clientId);
+            expect(mocks.replyInput).toHaveBeenLastCalledWith(session.id, request.clientId, { legacyVoiceProvenance: true });
           }
         }
       }

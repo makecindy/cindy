@@ -1542,6 +1542,14 @@ export class Session {
     return this.handle.canResumeAfterClose?.() ?? this.agentKind !== 'acp';
   }
 
+  isRuntimeRefreshRequested(): boolean {
+    return this.handle.isRuntimeRefreshRequested?.() ?? false;
+  }
+
+  onRuntimeRefreshRequest(listener: () => void): () => void {
+    return this.handle.onRuntimeRefreshRequest?.(listener) ?? (() => {});
+  }
+
   async hasLiveBackgroundWork(): Promise<boolean> {
     if (this.status === 'closed' || this.status === 'error') return false;
     const probe = this.handle.hasLiveBackgroundWork;
@@ -1991,6 +1999,16 @@ export class Session {
 
   get model(): string {
     return this.handle.model;
+  }
+
+  getProviderId(): string | null | undefined {
+    return this.handle.getProviderId?.();
+  }
+
+  onModelRouteReconciled(
+    listener: (route: { model: string; providerId: string | null }) => void,
+  ): () => void {
+    return this.handle.onModelRouteReconciled?.(listener) ?? (() => {});
   }
 
   get codexHostKey(): string | undefined {

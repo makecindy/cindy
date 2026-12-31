@@ -8,7 +8,6 @@ import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
-import { _testHooks } from '../cindy-docs/read_sheet.js';
 import { createCindyDocsMcpServer } from '../cindy_docsMcpServer.js';
 
 const LINK = 'https://example.com/orders/1';
@@ -19,7 +18,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  _testHooks.terminateActiveWorker();
   await fs.rm(workdir, { recursive: true, force: true });
 });
 

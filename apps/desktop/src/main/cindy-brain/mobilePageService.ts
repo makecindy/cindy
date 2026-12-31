@@ -23,7 +23,7 @@ import { getRemoteOauthContext, notifyOauthCardClosed } from '../plugin-oauth/co
 import type { OauthCardBinding } from '../plugin-oauth/transactions.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
-import { t } from '../i18n.desktop.js';
+import { createMainI18n } from '../i18n.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
 import { createPluginResourceProjection } from './pluginResourceProjection.js';
@@ -78,6 +78,10 @@ interface Page {
 }
 interface Dependencies {
   management?: import('./remotePluginManagement.js').RemotePluginManagement;
+  translate?: (key: string, locale?: ReturnType<typeof resolvePreferredSystemLocale>) => string;
+  showLocation?: boolean;
+  taskSettingsEnabled?: boolean;
+  advertiseUiConsent?: boolean;
   list(): InstalledGhost[];
   listOrder?(): ReadonlyMap<string, NonNullable<RemoteCollectionItem['pluginOrder']>>;
   setupAssessment?(id: string): GhostSetupAssessment;
@@ -147,9 +151,12 @@ const fail = (message = 'Plugin page is no longer available'): never => {
 const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
+const defaultTranslate = createMainI18n(() => ['en']).t;
+
 export class MobilePluginPages {
   private readonly pages = new Map<string, Page>();
   private readonly documentSources = new Map<string, Page>();
+  private readonly closing = new Set<Promise<void>>();
   private source(id: string): Page | undefined {
     const page = this.pages.get(id) ?? this.documentSources.get(id);
     return page && (page.documentId ?? page.id) === id ? page : undefined;
@@ -190,7 +197,7 @@ export class MobilePluginPages {
     page.touchedAt = this.now();
     return page;
   }
-  private close(page: Page) {
+  private close(page: Page): Promise<void> {
     this.pages.delete(page.id);
     for (const id of page.documentSources ?? []) this.documentSources.delete(id);
     for (const id of page.authorizations?.keys() ?? []) notifyOauthCardClosed(id);
@@ -202,7 +209,16 @@ export class MobilePluginPages {
       pending.answer(false);
     }
     page.confirms.clear();
-    void this.deps.disconnect(page.plugin, page.id).catch(() => {});
+    const done = Promise.resolve(this.deps.disconnect(page.plugin, page.id)).catch(() => {});
+    this.closing.add(done);
+    void done.finally(() => this.closing.delete(done));
+    return done;
+  }
+  async closeAll(): Promise<void> {
+    await Promise.allSettled([
+      ...[...this.pages.values()].map((page) => this.close(page)),
+      ...this.closing,
+    ]);
   }
   invalidateConfirmations(instanceId: string) {
     for (const page of this.pages.values()) {
@@ -215,11 +231,11 @@ export class MobilePluginPages {
     }
   }
   invalidate() {
-    for (const page of this.pages.values()) {
+    for (const page of [...this.pages.values()]) {
       try {
         this.check(page);
       } catch {
-        this.close(page);
+        if (this.pages.has(page.id)) this.close(page);
       }
     }
   }
@@ -428,21 +444,23 @@ export class MobilePluginPages {
             command.method,
             command.body,
             () => current() && sourceId === (page.documentId ?? page.id),
-            (label, host) =>
-              this.confirm(sourceId, {
+            (label, host) => {
+              const translate = this.deps.translate ?? defaultTranslate;
+              return this.confirm(sourceId, {
                 ghostId: page.plugin,
                 ghostName: ghost.manifest.name,
                 iconDataUrl: ghost.iconDataUrl,
                 body:
-                  t('settings.ghosts.connections.confirmMessage')
+                  translate('settings.ghosts.connections.confirmMessage')
                     .replaceAll('{{name}}', ghost.manifest.name)
                     .replaceAll('{{host}}', host) +
                   '\n\n' +
-                  t('settings.ghosts.connections.confirmDetail').replaceAll('{{label}}', label),
-                confirmText: t('settings.ghosts.connections.confirmAllow'),
-                cancelText: t('settings.ghosts.connections.confirmCancel'),
+                  translate('settings.ghosts.connections.confirmDetail').replaceAll('{{label}}', label),
+                confirmText: translate('settings.ghosts.connections.confirmAllow'),
+                cancelText: translate('settings.ghosts.connections.confirmCancel'),
                 danger: false,
-              }),
+              });
+            },
           ),
         );
       }
@@ -666,15 +684,19 @@ export class MobilePluginPages {
     };
   }
   provider(): RemoteResourceProvider {
+    const translate = this.deps.translate ?? defaultTranslate;
     const projection = createPluginResourceProjection({
       ...this.deps,
       find: id => this.ghost(id),
-      translate: t,
+      translate,
       pages: true,
-      showLocation: true,
+      taskSettings: this.deps.taskSettingsEnabled ?? true,
+      showLocation: this.deps.showLocation ?? true,
     }, this.deps.management ? [
       { id: 'management:snapshot', label: 'Manage plugins' },
-      { id: 'management:ui-consent', label: 'Read pending page consent' },
+      ...(this.deps.advertiseUiConsent !== false
+        ? [{ id: 'management:ui-consent', label: 'Read pending page consent' }]
+        : []),
     ] : undefined);
     return {
       ...projection,

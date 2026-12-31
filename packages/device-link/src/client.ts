@@ -240,10 +240,15 @@ export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
 export const PEER_UNREACHABLE = 'PEER_UNREACHABLE';
 export const PEER_NOT_REACHED_MESSAGE = 'peer is listed online but could not be reached yet';
 export const PEER_NOT_REACHED_UNSENT_MESSAGE = `${PEER_NOT_REACHED_MESSAGE} (request not sent)`;
+export const PEER_OFFLINE_UNCONFIRMED_MESSAGE = 'peer went offline before confirming the request';
 
 export function isPeerNotReachedError(error: unknown): boolean {
   return error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED'
     && (error.message === PEER_NOT_REACHED_MESSAGE || error.message === PEER_NOT_REACHED_UNSENT_MESSAGE);
+}
+
+export function isPeerOfflineUnconfirmedError(error: unknown): boolean {
+  return error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED' && error.message === PEER_OFFLINE_UNCONFIRMED_MESSAGE;
 }
 
 export interface WsWireEpochCheck {
@@ -262,6 +267,7 @@ export interface TransportCloseReceipt {
 }
 
 export interface WsLike extends Partial<TransportCloseReceipt> {
+  setControllerRedialHandler?(prepare: (deviceId: string) => (() => void) | undefined): void;
   pathTo?(deviceId: string): 'direct' | 'relay' | null;
   directStalled?(deviceId: string): void;
   send(data: string): void;
@@ -518,7 +524,7 @@ export interface DeviceLinkPeerRouteStateChanged {
 
 export interface DeviceLinkPeerTransportReset {
   deviceId: string;
-  reason: 'ack-timeout';
+  reason: 'ack-timeout' | 'peer-redial';
   connectionEpoch: number;
   linkGeneration: number;
   seq: number;
@@ -590,6 +596,8 @@ interface PendingRequest {
   cancel?: () => void;
   hasWritten(): boolean;
   firstWriteSocket?: WsLike | null;
+  writtenFrames: number;
+  writeFailed?: boolean;
   resolve(env: Envelope): void;
   reject(err: DeviceLinkError): void;
   beforeDispatch?: () => void;
@@ -726,6 +734,7 @@ interface PeerTransportState {
   sendPhaseSince: number;
   linkDown?: { reason: LinkDownReason; since: number };
   relayPeerWentOffline?: boolean;
+  heldWrites?: Set<number>;
   receiveReady: boolean;
   stalledRecovery?: {
     resets: number;
@@ -1836,15 +1845,49 @@ export class DeviceLinkClient {
     }
   }
 
+  private onlyInvokesPending(id: string, peer: PeerTransportState): boolean {
+    for (const { envelope } of peer.pending.values()) {
+      if (envelope.kind !== 'invoke' || envelope.dst !== id) return false;
+    }
+    return true;
+  }
+
+  private holdUnconfirmedWrites(peer: PeerTransportState): void {
+    for (const [seq, entry] of peer.pending) {
+      const { channel } = (entry.envelope.payload ?? {}) as Partial<InvokePayload>;
+      if ((!entry.sent && !entry.writtenPreviously) || isTransportSkipPayload(entry.envelope.payload)
+        || channel === DL_SUBSCRIBE_CHANNEL || isRetirableReadChannel(channel ?? '')) continue;
+      (peer.heldWrites ??= new Set()).add(seq);
+    }
+  }
+
+  private settleHeldWrites(id: string, peer: PeerTransportState): void {
+    const held = peer.heldWrites;
+    peer.heldWrites = undefined;
+    if (!held || (peer.remoteStreamId !== null && peer.lastReplayRemoteStreamId === peer.remoteStreamId)) return;
+    for (const seq of held) {
+      const entry = peer.pending.get(seq);
+      if (!entry || isTransportSkipPayload(entry.envelope.payload)) continue;
+      const requestId = entry.envelope.id;
+      this.replacePendingWithSkip(peer, seq, entry);
+      const request = requestId ? this.pending.get(requestId) : undefined;
+      if (!requestId || request?.dst !== id || request.expectKind !== 'invoke-result') continue;
+      this.pending.delete(requestId);
+      this.settleOutboundRouteAttemptsForId(id, requestId);
+      request.reject(new DeviceLinkError('DEVICE_OFFLINE', 'peer reconnected before answering'));
+    }
+  }
+
   private notifyPeerTransportReset(
     deviceId: string,
     seq: number,
     linkGeneration: number,
+    reason: DeviceLinkPeerTransportReset['reason'] = 'ack-timeout',
   ): void {
     if (this.peerTransportResetHandlers.size === 0) return;
     const change: DeviceLinkPeerTransportReset = {
       deviceId,
-      reason: 'ack-timeout',
+      reason,
       connectionEpoch: this.connEpoch,
       linkGeneration,
       seq,
@@ -2159,8 +2202,9 @@ export class DeviceLinkClient {
     dst: string,
     payload: InvokePayload,
     timeoutMs?: number,
-    options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
+    options?: { canRerouteBeforeWrite?: () => boolean; singleHistoryRead?: boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       onRequestWritten?: () => void;
+      requireConnected?: boolean;
       onRequestTiming?: (timing: InvokeRequestTiming) => void;
       cancelBeforeWrite?: AbortSignal;
       cancelWhileQueued?: AbortSignal;
@@ -2175,6 +2219,7 @@ export class DeviceLinkClient {
       : isDeviceSharePeer(dst)) {
       throw new DeviceLinkError('BAD_REQUEST', 'Invalid device share channel');
     }
+    const singleHistoryRead = options?.singleHistoryRead === true && isLatestHistoryRead(payload);
     options?.cancelWait?.throwIfAborted();
     assertViewPackageActive(options?.cancelBeforeWrite);
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
@@ -2298,7 +2343,7 @@ export class DeviceLinkClient {
         const attemptTimeout = packageBlock ? remainingPackageMs() : wireTimeoutMs;
         if (packageBlock && attemptTimeout !== undefined && attemptTimeout <= 0)
           throw new DeviceLinkError('BACKPRESSURE', 'view package block expired before write');
-        outcome = await attempt(requestId, false, attemptTimeout);
+        outcome = await attempt(requestId, singleHistoryRead, attemptTimeout);
       } catch (error) {
         if (error instanceof CatalogReadHandoff && hooks.checkCatalogHandoff) {
           const recheck = hooks.checkCatalogHandoff;
@@ -2328,7 +2373,7 @@ export class DeviceLinkClient {
         });
         outcome = await attempt(sentId, false, remaining);
       }
-      if (outcome.retry) {
+      if (outcome.retry && !singleHistoryRead) {
         const remainingMs = effectiveSlotBudgetMs - Math.round(this.monotonicNow() - sentAt);
         const timeout = outcome.retry === 'full-timeout' ? wireTimeoutMs : remainingMs;
         if (outcome.retry === 'full-timeout' || remainingMs >= 100) {
@@ -2978,7 +3023,9 @@ export class DeviceLinkClient {
           expire();
           return true;
         },
+        writtenFrames: 0,
         noteFirstWrite: () => {
+          pendingRequest.writtenFrames += 1;
           if (firstWriteAt !== undefined) return;
           firstWriteAt = this.monotonicNow();
           pendingRequest.firstWriteSocket = this.ws;
@@ -3346,7 +3393,12 @@ export class DeviceLinkClient {
     if (!peer) return 0;
     const stillHeld = (gate === 'receive-window' && this.isOutsideReceiveWindow(peer, seq))
       || (gate === 'recovery-ack' && this.shouldHoldRecoverySend(peer, 1));
-    if (!stillHeld || this.status !== 'online' || !this.isPeerSendReady(peer)
+    return stillHeld ? this.getReliableAckWaitMs(dst) : 0;
+  }
+
+  getReliableAckWaitMs(dst: string): number {
+    const peer = this.peerTransport.get(dst);
+    if (!peer || this.status !== 'online' || !this.isPeerSendReady(peer)
       || this.hasActiveRelayReassembly(dst, 'lastProgressAt')) return 0;
     const head = peer.pending.values().next().value;
     if (!head?.sent || head.ackWaitSince === undefined) return 0;
@@ -3474,6 +3526,25 @@ export class DeviceLinkClient {
     this.localSendBudget.reset();
     this.relayBurstBudget.reset();
     this.armHandshakeTimeout(epoch);
+
+    ws.setControllerRedialHandler?.(id => {
+      const peer = this.peerTransport.get(id);
+      if (!peer) return;
+      const generation = peer.linkGeneration;
+      const allowed = () => epoch === this.connEpoch && ws === this.ws && !this.stopped && this.status === 'online'
+        && this.peerTransport.get(id) === peer && peer.linkGeneration === generation && !isScopedPeer(id)
+        && peer.linkOpenedOutbound && !peer.outboundExplicitlyClosed && !peer.linkAcceptedInbound && !peer.controllerOpen
+        && !this.remoteControlDisabled.has(id) && this.isLinkReady(id)
+        && this.peerTransportResetHandlers.size > 0 && this.getPeerPath(id) !== 'direct'
+        && this.opts.transportAllowed?.() !== false && this.onlyInvokesPending(id, peer);
+      if (!allowed()) return;
+      return () => {
+        if (!allowed()) return;
+        this.holdUnconfirmedWrites(peer);
+        peer.relayPeerWentOffline = true;
+        this.notifyPeerTransportReset(id, 0, generation, 'peer-redial');
+      };
+    });
 
     ws.on('open', () => {
       if (epoch !== this.connEpoch) return;
@@ -4394,8 +4465,7 @@ export class DeviceLinkClient {
           || (isDeviceSharePeer(pending.dst) && env.deviceShare === undefined)
           || (isProviderSharePeer(pending.dst) && env.providerShare === undefined))) return true;
         const routeDeviceId = payload.dst ?? pending?.dst;
-        const notSent = unreachable && isSharedTaskPeer(pending?.dst) && (pending?.expectKind === 'link-accept'
-          || ((payload as { neverWritten?: unknown }).neverWritten === true && pending?.firstWriteSocket === this.ws));
+        const neverWritten = env.src ? undefined : (payload as { neverWritten?: Record<string, number> }).neverWritten;
         const rememberedGeneration = env.id
           ? this.consumeOutboundRouteGeneration(env.id, routeDeviceId)
           : undefined;
@@ -4426,6 +4496,9 @@ export class DeviceLinkClient {
         }
         if (env.id && pending) {
           const p = pending;
+          const notSent = p.expectKind === 'link-accept' ? isSharedTaskPeer(p.dst) : this.wasNeverWritten(env.id, p, neverWritten);
+          const offlineUnconfirmed = payload.code === 'DEVICE_OFFLINE' && p.expectKind === 'invoke-result' && isSharedTaskPeer(p.dst)
+            && !notSent && !(env.src === undefined && neverWritten === undefined && this.wasOnlyCopyReturned(p));
           this.pending.delete(env.id);
           if (routeDeviceId) this.discardOutboundRouteAttemptsForId(routeDeviceId, env.id);
           if (p.reliableDst) {
@@ -4434,6 +4507,11 @@ export class DeviceLinkClient {
               this.abandonReliablePending(
                 p.reliableDst,
                 `relay rejected reliable link (${payload.code})`,
+                peerRouteLost && isSharedTaskPeer(p.reliableDst) ? {
+                  error: unreachable ? new DeviceLinkError('NOT_CONNECTED', PEER_NOT_REACHED_UNSENT_MESSAGE)
+                    : new DeviceLinkError(payload.code, payload.message),
+                  neverWritten,
+                } : undefined,
               );
             } else {
               this.dropReliablePendingForRequest(p.reliableDst, env.id);
@@ -4441,7 +4519,8 @@ export class DeviceLinkClient {
           }
           p.reject(unreachable
             ? new DeviceLinkError('NOT_CONNECTED', notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE)
-            : new DeviceLinkError(payload.code, payload.message));
+            : offlineUnconfirmed ? new DeviceLinkError('NOT_CONNECTED', PEER_OFFLINE_UNCONFIRMED_MESSAGE)
+              : new DeviceLinkError(payload.code, payload.message));
           return true;
         }
         if (payload.dst && terminalRouteFailure && !stalePeerRouteError) {
@@ -5526,6 +5605,7 @@ export class DeviceLinkClient {
     pending: PendingReliableMessage,
     opts?: { preSendVerified?: boolean; initialEncoded?: InitialReliableSend },
   ): number {
+    if (peer.heldWrites?.has(pending.seq) && !isTransportSkipPayload(pending.envelope.payload)) return 0;
     const frameAuth = this.opts.frameAuth?.(this.ws);
     if (pending.relaySigningSession !== frameAuth?.peerChallenge?.session) {
       pending.relaySigningSession = frameAuth?.peerChallenge?.session;
@@ -6823,6 +6903,8 @@ export class DeviceLinkClient {
       if (written) this.pending.get(routed.id!)?.noteFirstWrite?.();
       else if (requirePhysicalWrite) throw new DeviceLinkError('BACKPRESSURE', 'awaiting relay authentication');
     } catch (err) {
+      const request = this.pending.get(routed.id!);
+      if (request && !(err instanceof DeviceLinkError)) request.writeFailed = true;
       this.rollbackOutboundRouteGeneration(routed.id!, env.dst, generation);
       throw err;
     }
@@ -7537,6 +7619,7 @@ export class DeviceLinkClient {
           currentAttemptToAckMs: pending.firstSentAt === undefined ? null : Math.round(acknowledgedAt - pending.firstSentAt) });
       }
       peer.pending.delete(seq);
+      peer.heldWrites?.delete(seq);
       peer.pendingBytes -= pending.bytes;
       if (peer.stalledBypassHead === pending) peer.stalledBypassHead = null;
     }
@@ -8151,6 +8234,7 @@ export class DeviceLinkClient {
     }
     this.cancelStalledPeerTimer(peer);
     if (peer.stalledRecovery) peer.stalledRecovery.hasStagedPush = undefined;
+    this.settleHeldWrites(dst, peer);
     this.setSendPhase(peer, 'ready');
     peer.relayPeerWentOffline = false;
     peer.pendingLinkConfirmation = null;
@@ -8515,8 +8599,23 @@ export class DeviceLinkClient {
       + ` conn=${this.connEpoch}`;
   }
 
-  private abandonReliablePending(dst: string, message: string): void {
-    this.invokeScheduler.cancel(dst, new DeviceLinkError('NOT_CONNECTED', message));
+  private wasNeverWritten(id: string, pending: PendingRequest, neverWritten?: Record<string, number>): boolean {
+    if (!isSharedTaskPeer(pending.dst) || pending.writeFailed) return false;
+    return !pending.hasWritten()
+      || (pending.firstWriteSocket === this.ws && neverWritten?.[id] === pending.writtenFrames);
+  }
+
+  private wasOnlyCopyReturned(pending: PendingRequest): boolean {
+    return !pending.writeFailed && pending.writtenFrames === 1 && pending.firstWriteSocket === this.ws;
+  }
+
+  private abandonReliablePending(
+    dst: string,
+    message: string,
+    unsent?: { error: DeviceLinkError; neverWritten?: Record<string, number> },
+  ): void {
+    const err = new DeviceLinkError('NOT_CONNECTED', message);
+    this.invokeScheduler.cancel(dst, unsent?.error ?? err);
     const peer = this.peerTransport.get(dst);
     if (peer) {
       if (peer.retryTimer) {
@@ -8529,14 +8628,14 @@ export class DeviceLinkClient {
         }
       }
       peer.pending.clear();
+      peer.heldWrites = undefined;
       peer.pendingBytes = 0;
       peer.stalledBypassHead = null;
     }
-    const err = new DeviceLinkError('NOT_CONNECTED', message);
     for (const [id, pending] of this.pending) {
       if (pending.reliableDst !== dst) continue;
       this.pending.delete(id);
-      pending.reject(err);
+      pending.reject(unsent && this.wasNeverWritten(id, pending, unsent.neverWritten) ? unsent.error : err);
     }
   }
 

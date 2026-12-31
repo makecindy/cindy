@@ -9,31 +9,39 @@ const row = { shareId: 'share', memberId: 'member', hostDeviceId: 'host', member
   guestSubject: 'guest:account', deviceName: 'Studio' };
 const policy = { directories: ['/repo'], worktree: 'optional', maxPermissionMode: 'ask' };
 
-function fixture() {
+function fixture(fresh = false) {
+  const membership = fresh ? { ...row, guestSubject: 'user' } : row;
   const state = {
     failNext: false, sockets: 0, stops: 0, valid: true, supported: true, changed: false, switchDuringInvoke: false,
-    epoch: 1, generation: 1, routes: [route],
-    reply: { shares: [row] } as unknown, calls: [] as unknown[][], saved: [] as unknown[][],
+    epoch: 1, generation: 1, routes: fresh ? [] as typeof route[] : [route],
+    reply: { shares: [membership] } as unknown, calls: [] as unknown[][], saved: [] as unknown[][],
     retired: [] as unknown[][], sent: [] as unknown[][],
   };
   const check = () => { if (state.changed) throw Error('account changed'); };
+  const services: unknown[] = [];
   const ports = {
+    syncAgentNetSharingOrigins: async () => [{ networkId: 'account:provider', region: 'cn' }],
     createHostAgentNetShareRoutes: () => ({
-      route: () => route, routes: () => state.routes, identity: () => ({ signingKey: 'account' }),
+      services: () => services, rememberService: (source: unknown) => services.push(source),
+      route: () => fresh ? state.routes[0] : route, routes: () => state.routes, identity: () => ({ signingKey: 'account' }),
       invitationRoute: () => ({ route, invitation: 'ticket' }),
       request: async (...args: unknown[]) => {
         state.calls.push(args);
         if ((args[0] as typeof route).networkId === 'unavailable') throw Error('offline');
         return state.reply;
       },
-      rememberGuest: (...args: unknown[]) => state.saved.push(args),
+      rememberGuest: (...args: unknown[]) => {
+        state.saved.push(args);
+        if (fresh) state.routes.push({ ...route, ...args[0] as typeof route, guest: true });
+        return state.routes[0];
+      },
       retireGuest: (...args: unknown[]) => state.retired.push(args),
     }),
-    captureSharedTaskNetwork: () => ({ check, prefetch: async () => ({ encryptedActive: () => true }) }),
+    captureSharedTaskNetwork: () => ({ check, prefetch: async () => ({ realm: 'cn', member: () => ({ identity: {} }), service: () => fresh ? { v: 2, networkId: 'account:guest', region: 'cn', hostDeviceId: 'local' } : null, encryptedActive: () => true }) }),
     verifyDelegation: () => state.valid,
     openHostGuestClient: async () => ({
       identity: { deviceId: 'local', signingKey: 'sign', transportKey: 'transport' },
-      delegation: { scope: row, resourceId: 'share', kind: 'device-share', networkId: 'net', hostDeviceId: 'host',
+      delegation: { scope: membership, resourceId: 'share', kind: 'device-share', networkId: fresh ? 'account:provider' : 'net', hostDeviceId: 'host',
         guestDeviceId: 'local', guestSigningKey: 'sign', guestTransportKey: 'transport', expiresAt: Date.now() + 60_000 },
     }),
     DeviceLinkClient: class {
@@ -64,6 +72,18 @@ function fixture() {
   return { guest, check, state };
 }
 
+it('discovers an account membership with an empty vault and reuses its verified connection on prepare', async () => {
+  const { guest, state, check } = fixture(true);
+  assert.equal((await guest.received(check))[0].online, true);
+  assert.equal(state.routes[0].networkId, 'account:provider');
+  assert.equal(state.saved.length, 1);
+  assert.equal(state.saved[0][1], 'member');
+  await guest.invoke('share', { op: 'prepare' });
+  assert.equal(state.calls.length, 1);
+  assert.equal(state.sockets, 1);
+  guest.close();
+});
+
 it('persists the matching guest membership only after validating the account and host', async () => {
   const { guest, check, state } = fixture();
   state.reply = { ...row, guestSubject: 'guest:other' };
@@ -82,6 +102,7 @@ it('keeps the same connection after an individual operation fails', async () => 
   state.failNext = true;
   await assert.rejects(guest.invoke('share', { op: 'execute' }));
   await guest.invoke('share', { op: 'execute' });
+  assert.equal(state.calls.length, 1);
   assert.equal(state.sockets, 1);
   assert.equal(state.stops, 0);
   guest.close();

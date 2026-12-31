@@ -4,6 +4,7 @@ import { ipcMain } from 'electron';
 import { notifyAppSettingsChanged } from '../../app-settings/changes.js';
 import { getDesktopSelectableCatalog } from '../../maker-host/createDesktopProviderService.js';
 import { readAuxiliaryModelSettings, readAuxiliaryModelSettingsState, writeAuxiliaryModelSettingsPatch } from '../../utility-model/auxiliary-model-settings-store.js';
+import { readAuxiliaryModelHealth } from '../../utility-model/auxiliaryModelHealthService.js';
 import { reportAuxiliaryChainOutcome } from '../../utility-model/auxiliaryChainOutcomeSink.js';
 import { hasOneshotProviderCredential } from '../../utility-model/oneshotProviderUsability.js';
 import { MAKER_INVOKE } from '../channels.js';
@@ -16,9 +17,10 @@ const remote = vi.hoisted(() => ({
 }));
 vi.mock('../../utility-model/remoteUtilityText.js', () => ({ remoteUtilityText: remote }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
-vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
-  getDesktopSelectableCatalog: vi.fn(() => ({ providers: [] })),
-}));
+vi.mock('../../maker-host/createDesktopProviderService.js', () => {
+  const catalog = vi.fn(() => ({ providers: [] }));
+  return { getDesktopSelectableCatalog: catalog, getDesktopAuxiliaryRoutingCatalog: catalog };
+});
 
 vi.mock('../../cindyAiProviderName.js', () => ({ getCindyAiProviderName: () => 'Cindy AI · 心动' }));
 
@@ -51,9 +53,10 @@ vi.mock('../../utility-model/auxiliary-model-settings-store.js', () => ({
   writeAuxiliaryModelSettingsPatch: vi.fn(),
 }));
 
-vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({
-  hasOneshotProviderCredential: vi.fn(() => false),
-}));
+vi.mock('../../utility-model/oneshotProviderUsability.js', () => {
+  const credential = vi.fn(() => false);
+  return { hasOneshotProviderCredential: credential, hasAuxiliaryRoutingCredential: credential };
+});
 
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   captureAuxiliaryRoutes: () => () => true,
@@ -170,8 +173,19 @@ describe('auxiliary model settings IPC helpers', () => {
 
       const handler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_SET)?.[1];
       expect(handler).toBeDefined();
-      await expect(handler!({} as Electron.IpcMainInvokeEvent, { models: [PIN] })).resolves.toMatchObject({ models: [PIN] });
+      const save = () => handler!({} as Electron.IpcMainInvokeEvent, { models: [PIN] });
+      const outage = readAuxiliaryModelHealth();
+      expect(outage).toMatchObject({ status: 'unavailable', kind });
+      write.mockRejectedValueOnce(new Error('write failed'));
+      await expect(save()).rejects.toThrow('[INTERNAL] Failed to save auxiliary model settings');
+      expect(readAuxiliaryModelHealth()).toEqual(outage);
+      expect(notify).not.toHaveBeenCalled();
+
+      await expect(save()).resolves.toMatchObject({ models: [PIN] });
+      expect(readAuxiliaryModelHealth()).toEqual({ status: 'ok' });
       expect(notify).toHaveBeenCalledExactlyOnceWith('auxiliary-model-health');
+      reportAuxiliaryChainOutcome('failed');
+      expect(readAuxiliaryModelHealth()).toEqual({ status: 'ok' });
     } finally {
       reportAuxiliaryChainOutcome('success');
       store.mockReset();

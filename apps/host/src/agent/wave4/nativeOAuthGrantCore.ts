@@ -2,6 +2,7 @@ import { verify } from 'node:crypto';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { isDeviceLinkInvoke } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { CROSS_PROCESS_CLOCK_SKEW_MS } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { requireSignedNativeWindow } from '../../ipc/document-lifetime.js';
 import type { HostAssemblyCore } from '../../assembly/context.js';
@@ -20,7 +21,7 @@ function deny(): never {
   throwIpcError('PERMISSION_DENIED', 'Native authorization is no longer current');
 }
 
-export function createNativeOAuthGrants(ports: Pick<HostAssemblyCore, 'localDbAdmission' | 'admission'>) {
+export function createNativeOAuthGrants(ports: Pick<HostAssemblyCore, 'localDbAdmission' | 'admission' | 'onNativeOAuthCommitted'>) {
   const pending = new Map<string, Attempt>();
   const replay = new WeakMap<AbortSignal, Map<string, number>>();
 
@@ -31,8 +32,9 @@ export function createNativeOAuthGrants(ports: Pick<HostAssemblyCore, 'localDbAd
     const { request, step, expires, proof } = command;
     const now = Date.now();
     const parts = /^maker:(claude|xai)-oauth:(login|logout|cancel)$/.exec(channel) ?? deny();
-    if (!/^[0-9a-f-]{36}$/.test(request) || !Number.isSafeInteger(expires) || expires <= now || expires > now + 30_000 ||
-        !/^[A-Za-z0-9_-]{86}$/.test(proof)) deny();
+    if (!/^[0-9a-f-]{36}$/.test(request) || !Number.isSafeInteger(expires) || expires <= now
+        || expires > now + 30_000 + CROSS_PROCESS_CLOCK_SKEW_MS || !/^[A-Za-z0-9_-]{86}$/.test(proof)) deny();
+    const effectiveExpires = Math.min(expires, now + 30_000);
     const payload = JSON.stringify(['cindy-native-oauth', 1, ticket, channel, request, step, expires]);
     const signature = Buffer.from(proof, 'base64url');
     if (signature.toString('base64url') !== proof || !verify(null, Buffer.from(payload), key, signature)) deny();
@@ -82,11 +84,12 @@ export function createNativeOAuthGrants(ports: Pick<HostAssemblyCore, 'localDbAd
             : channel !== active.channel || (step !== 'commit' && step !== 'release'))) deny();
       active.current();
       active.close();
+      if (!cancel && step === 'commit') ports.onNativeOAuthCommitted?.(channel);
     }
     caller.registerReplyCheck(() => {
       current();
       if (step === 'start' && pending.get(family)?.request !== request) return false;
-      return Date.now() < expires;
+      return Date.now() < effectiveExpires;
     });
     return { request, accepted: true };
   };
