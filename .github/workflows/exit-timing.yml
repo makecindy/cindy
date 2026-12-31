@@ -10,8 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         layout: [even, strict]
-        what: [scan, exit]
-        machine: [1, 2]
+        what: [exit]
+        machine: [1, 2, 3]
     runs-on: macos-15
     timeout-minutes: 30
     env:

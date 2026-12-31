@@ -2,55 +2,61 @@ import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import type { ScanPart } from './profile-scan-worker.ts';
 
-const workerFile = new URL(import.meta.url.endsWith('.ts') ? './profile-scan-worker.ts' : './profile-scan-worker.mjs', import.meta.url);
+export const PROFILE_SCAN_WORKER = new URL(
+  import.meta.url.endsWith('.ts') ? './profile-scan-worker.ts' : './profile-scan-worker.mjs', import.meta.url);
 const MAX_THREADS = 8;
-type Job = { parts: Promise<ScanPart[]>; resolve(parts: ScanPart[]): void; reject(error: unknown): void };
 
-export function openProfileScanPool(root: string, hostOwned: boolean, file: string | URL = workerFile) {
-  const jobs = new Map<string, Job>();
+export type ProfileScanPool = ReturnType<typeof openProfileScanPool>;
+
+export function openProfileScanPool(root: string, hostOwned: boolean, file: string | URL = PROFILE_SCAN_WORKER) {
+  const folders = new Map<string, PromiseWithResolvers<ScanPart[]>>();
   const queue: string[] = [];
-  const idle: Worker[] = [];
   const workers: Worker[] = [];
-  let failure: unknown;
-  const fail = (error: unknown) => {
+  const idle: Worker[] = [];
+  let failure: Error | undefined;
+  const fail = (error: Error) => {
     failure ??= error;
-    for (const job of jobs.values()) job.reject(failure);
+    for (const folder of folders.values()) folder.reject(failure);
   };
   const send = () => {
     while (idle.length && queue.length) idle.pop()!.postMessage(queue.shift());
   };
-  const scan = (folder: string) => {
-    if (failure) return Promise.reject(failure);
-    let job = jobs.get(folder);
-    if (!job) {
-      job = Promise.withResolvers<ScanPart[]>() as never as Job;
-      job.parts = (job as never as PromiseWithResolvers<ScanPart[]>).promise;
-      job.parts.catch(() => {});
-      jobs.set(folder, job);
-      queue.push(folder);
+  const scan = (path: string): Promise<ScanPart[]> => {
+    let folder = folders.get(path);
+    if (!folder) {
+      folder = Promise.withResolvers<ScanPart[]>();
+      folder.promise.catch(() => {});
+      folders.set(path, folder);
+      if (failure) folder.reject(failure);
+      queue.push(path);
       send();
     }
-    return job.parts;
+    return folder.promise;
   };
   try {
-    for (let n = Math.min(MAX_THREADS, Number(process.env.SCAN_THREADS) || availableParallelism() + 1); n > 0; n--) {
-      const worker = new Worker(file, { workerData: { profileScanRoot: root, hostOwned }, execArgv: [] });
+    for (let count = Math.min(MAX_THREADS, availableParallelism() + 1); count > 0; count--) {
+      const worker = new Worker(file, { workerData: { profileScan: { root, hostOwned } }, execArgv: [] });
       workers.push(worker);
       idle.push(worker);
-      worker.on('message', ({ folder, parts }: { folder: string; parts: ScanPart[] }) => {
+      worker.on('message', ({ path, parts }: { path: string; parts: ScanPart[] }) => {
         idle.push(worker);
-        for (const part of parts) if ('folder' in part) void scan(part.folder).catch(() => {});
+        for (const part of parts) if ('folder' in part) void scan(part.folder);
         send();
-        jobs.get(folder)!.resolve(parts);
+        folders.get(path)?.resolve(parts);
       });
       worker.on('error', fail);
       worker.on('messageerror', fail);
-      worker.on('exit', () => fail(new Error('Profile scan thread stopped')));
+      worker.on('exit', () => fail(new Error('A profile scan thread stopped')));
     }
-  } catch (error) { fail(error); }
+  } catch (error) {
+    fail(error as Error);
+  }
   return {
     scan,
     failed: () => failure !== undefined,
-    async close() { await Promise.all(workers.map(worker => { worker.removeAllListeners('exit'); return worker.terminate(); })); },
+    close: () => Promise.all(workers.map(worker => {
+      worker.removeAllListeners('exit');
+      return worker.terminate();
+    })),
   };
 }

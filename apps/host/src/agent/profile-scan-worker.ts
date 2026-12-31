@@ -4,7 +4,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { isUserFile, mayHoldUserFiles } from './userFilesCore.ts';
 
 export type ScanPart = Uint8Array | { folder: string } | { directory: string; name: string };
-const ENTRIES_PER_JOB = 1_000;
+const ENTRIES_PER_REPLY = 1_000;
 
 export function encodeFields(path: string, stat: BigIntStats) {
   const fields = [stat.ino, stat.birthtimeNs, stat.mode];
@@ -17,7 +17,7 @@ export const isFinderFile = (name: string, stat: BigIntStats) => name === '.DS_S
 function scanFolder(root: string, hostOwned: boolean, folder: string): ScanPart[] {
   const parts: ScanPart[] = [];
   let text = '';
-  let left = ENTRIES_PER_JOB;
+  let left = ENTRIES_PER_REPLY;
   const leave = (part?: ScanPart) => {
     if (text) parts.push(new TextEncoder().encode(text));
     text = '';
@@ -44,9 +44,10 @@ function scanFolder(root: string, hostOwned: boolean, folder: string): ScanPart[
 }
 
 const port = parentPort;
-if (port && workerData?.profileScanRoot) {
-  port.on('message', (folder: string) => {
-    const parts = scanFolder(workerData.profileScanRoot, workerData.hostOwned, folder);
-    port.postMessage({ folder, parts }, parts.flatMap(part => part instanceof Uint8Array ? [part.buffer as ArrayBuffer] : []));
+const job = workerData?.profileScan as { root: string; hostOwned: boolean } | undefined;
+if (port && job) {
+  port.on('message', (path: string) => {
+    const parts = scanFolder(job.root, job.hostOwned, path);
+    port.postMessage({ path, parts }, parts.flatMap(part => part instanceof Uint8Array ? [part.buffer as ArrayBuffer] : []));
   });
 }

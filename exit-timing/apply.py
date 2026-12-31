@@ -14,13 +14,16 @@ edit('apps/host/src/finish-host-shutdown.ts',[
  "    try { await ports.stopProxy(); } catch (error) { errors.push(error); }\n    "+M+"('proxy-done', { errors: errors.map(String) });"),
 ])
 edit('apps/host/src/agent/production-cutover.ts',[
-("        verifyReceipt();\n        assertCanPublish?.();\n        const cohort = await inventory();\n","        "+M+"('checkpoint-start');\n        verifyReceipt();\n        assertCanPublish?.();\n        const cohort = await inventory();\n        "+M+"('inventory-done');\n"),
+*([("        const processes = inventory();\n","        "+M+"('checkpoint-start');\n        const processes = inventory();\n        void processes.then(() => "+M+"('inventory-done'));\n")]
+   if 'const processes = inventory();' in open(root+'/apps/host/src/agent/production-cutover.ts').read() else
+   [("        const cohort = await inventory();\n        const fingerprint","        "+M+"('checkpoint-start');\n        const cohort = await inventory();\n        "+M+"('inventory-done');\n        const fingerprint")]),
 ("        checkpoint = { id, cohort };\n","        checkpoint = { id, cohort };\n        "+M+"('clean-exit-stored');\n"),
 ("        db.prepare('UPDATE clean_exit SET revision=? WHERE id=1 AND close_id=?').run(revision, exit.id);","        db.prepare('UPDATE clean_exit SET revision=? WHERE id=1 AND close_id=?').run(revision, exit.id);\n        "+M+"('revision-stored');"),
 ])
 edit('apps/host/src/agent/retirement-coordinator.ts',[
-("      const fingerprint = await fingerprintProfile(true);\n      barrier.assertCurrent();\n      witness.remember({ scope, ...boot, fingerprint });",
- "      "+M+"('scan-start');\n      const fingerprint = await fingerprintProfile(true);\n      "+M+"('scan-done');\n      barrier.assertCurrent();\n      witness.remember({ scope, ...boot, fingerprint });\n      "+M+"('reboot-record-stored');"),
+(("      const [fingerprint] = await Promise.all([fingerprintProfile(true), before]);\n" if 'fingerprintProfile(true), before' in open(root+'/apps/host/src/agent/retirement-coordinator.ts').read() else "      const fingerprint = await fingerprintProfile(true);\n")
+  , "      "+M+"('scan-start');\n      const fingerprint = await fingerprintProfile(true);\n      "+M+"('scan-done');\n" + ("      await before;\n" if 'fingerprintProfile(true), before' in open(root+'/apps/host/src/agent/retirement-coordinator.ts').read() else "")),
+("      witness.remember({ scope, ...boot, fingerprint });\n      return fingerprint;","      witness.remember({ scope, ...boot, fingerprint });\n      "+M+"('reboot-record-stored');\n      return fingerprint;"),
 ])
 edit('apps/host/src/main.ts',[
 ("  const attempt = async (operation: () => unknown) => {\n    try { await operation(); } catch (error) { errors.push(error); }\n  };\n  try {\n    startupQueuedResumeRunner?.cancel();",
@@ -29,12 +32,20 @@ edit('apps/host/src/main.ts',[
 p=root+'/apps/host/src/agent/retirement-coordinator.ts'; s=open(p).read()
 if 'openProfileScanPool' in s:
     s=s.replace("  try { return await scan(undefined, SINGLE_THREAD_ENTRIES); }","  if (process.env.SCAN_SINGLE === '1') return scan();\n  try { return await scan(undefined, SINGLE_THREAD_ENTRIES); }"); open(p,'w').write(s)
+import os,subprocess
+pool=root+'/apps/host/src/agent/profile-scan-pool.ts'
+if os.path.exists(pool):
+    subprocess.run(['npx','esbuild','apps/host/src/agent/profile-scan-worker.ts','--bundle','--platform=node','--format=esm','--target=node22','--log-level=error','--outfile=apps/host/src/agent/profile-scan-worker.mjs'],cwd=root,check=True)
+    s=open(pool).read(); assert './profile-scan-worker.ts\' :' in s; open(pool,'w').write(s.replace("./profile-scan-worker.ts' :","./profile-scan-worker.mjs' :"))
 # case
 src=open(root+'/apps/host/src/agent/shared-skills-shutdown-process.test.ts').read()
 head=src[:src.index("test('with proxy auto-configuration on")]
 a="  await writeFile(path.join(ownerRoot, 'model-disable-prefs.json')"
 assert head.count(a)==1
 head=head.replace(a,"  await fillProfile(profile);\n"+a)
+a='    .filter(file => !fs.lstatSync(file).isSymbolicLink())'
+assert head.count(a)==1
+head=head.replace(a,'    .filter(file => fs.lstatSync(file).isFile())')
 b="    '--import', './src/test-support/host-cutover-process.ts',\n"
 assert head.count(b)==1
 head=head.replace(b,b+"    '--import', process.env.EXIT_MARK_MODULE!,\n")
@@ -80,6 +91,7 @@ test('how long the Host needs while a task runs', { timeout: 300_000, skip: !pro
     request.resume();
     asked.push(request.url ?? '');
     if (request.url?.includes('count_tokens')) { response.end('{"input_tokens":1}'); return; }
+    if (request.url?.includes('/v1/models') && process.env.EXIT_TASK_HANG === '1') return;
     if (!request.url?.includes('/v1/messages')) { response.writeHead(404).end('{}'); return; }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (event: string, data: object) => response.write('event: ' + event + '\\ndata: ' + JSON.stringify({ type: event, ...data }) + '\\n\\n');
@@ -126,7 +138,16 @@ test('how long the Host needs while a task runs', { timeout: 300_000, skip: !pro
     await waitFor(context, host, env.profile, 'model request', () => asked.slice(before).some(url => /messages(?!\\/count)/.test(url)));
     // real-wait: let the running task produce output before the stop
     await delay(3_000);
-    const from = performance.now(); let answered = '';
+    let hung = ''; let from = performance.now();
+    if (process.env.EXIT_TASK_HANG === '1') {
+      const waiting = asked.length; const since = () => Math.round(performance.now() - from);
+      ipc('maker:provider:models-fetch', { agent: kind, baseUrl: 'http://127.0.0.1:' + (upstream.address() as { port: number }).port, wireProtocol: 'anthropic-messages', apiKey: 'not-a-credential', authMethod: 'apiKey' })
+        .then(value => { hung = 'answered ' + JSON.stringify(value) + ' at ' + since(); }, error => { hung = 'cut ' + error.message + ' at ' + since(); });
+      await waitFor(context, host, env.profile, 'hanging request', () => asked.slice(waiting).some(url => url.includes('/v1/models')));
+      // real-wait: the request must be waiting before the stop
+      await delay(300);
+    }
+    from = performance.now(); let answered = '';
     void sending.then(value => { answered = value + ' at ' + Math.round(performance.now() - from); });
     await delay(1);
     const pids = spawn('pgrep', ['-P', String(host.pid)], { stdio: ['ignore', 'pipe', 'inherit'] }); let children = ''; pids.stdout.on('data', chunk => { children += chunk; }); await once(pids, 'exit');
@@ -135,7 +156,7 @@ test('how long the Host needs while a task runs', { timeout: 300_000, skip: !pro
     const [code] = await exited;
     const rows = fs.readFileSync(marks, 'utf8').trim().split('\\n').map(line => JSON.parse(line));
     const start = rows.find(row => row.name === 'sigterm').at;
-    console.log('EXIT task', kind, 'tool=' + (process.env.EXIT_TASK_TOOL ?? 0), 'code=' + code, 'children=' + children.trim().split('\\n').length, 'send: ' + answered,
+    console.log('EXIT task', kind, 'tool=' + (process.env.EXIT_TASK_TOOL ?? 0), 'code=' + code, 'children=' + children.trim().split('\\n').length, 'send: ' + answered.slice(0, 30), hung && 'hanging request: ' + hung,
       rows.filter(row => row.name !== 'sigterm').map(row => row.name + '=' + Math.round(row.at - start) + (row.ms ? '(' + row.ms + 'ms ' + row.step.slice(0, 60) + ')' : '') + (row.errors?.length ? JSON.stringify(row.errors) : '')).join(' '));
     if (code !== 0) console.log(host.output().slice(-1500));
   }

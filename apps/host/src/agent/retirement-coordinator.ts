@@ -13,7 +13,7 @@ import { rememberRefusedPath } from '../../../desktop/src/main/managedProfileChe
 import { restartStableLocation } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { isUserFile } from './userFilesCore.js';
-import { openProfileScanPool } from './profile-scan-pool.js';
+import { openProfileScanPool, type ProfileScanPool } from './profile-scan-pool.js';
 import { encodeFields, isFinderFile as isFinderEntry } from './profile-scan-worker.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 import { readManagedCodexLinks } from './managedCodexLinksCore.js';
@@ -108,7 +108,7 @@ const RECOVERY_GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 const RECOVERY_SCOPE = /^[0-9a-f]{64}$/;
 const RECOVERY_JSON_MAX_BYTES = 64n * 1024n;
 const MAX_BLOCKING_MS = 10;
-const SINGLE_THREAD_ENTRIES = 2_000;
+const SINGLE_THREAD_ENTRIES = 500;
 const TOO_MANY_ENTRIES = new Error('Profile needs a threaded scan');
 const DEVICE_LINK_SETTINGS_MAX_BYTES = 1024n * 1024n;
 
@@ -229,12 +229,12 @@ async function verifyManagedRemoteDaemonLink(
   return raw;
 }
 
-export async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
-  const scan = (pool?: ReturnType<typeof openProfileScanPool>, limit = Infinity) =>
+export async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex, openPool = openProfileScanPool) {
+  const scan = (pool?: ProfileScanPool, limit = Infinity) =>
     scanProfile(root, hostOwned, fencedRegistry, original, lockedWalIndex, pool, limit);
   try { return await scan(undefined, SINGLE_THREAD_ENTRIES); }
   catch (error) { if (error !== TOO_MANY_ENTRIES) throw error; }
-  const pool = openProfileScanPool(root, hostOwned);
+  const pool = openPool(root, hostOwned);
   try { return await scan(pool); }
   catch (error) { if (!pool.failed()) throw error; }
   finally { await pool.close(); }
@@ -242,7 +242,7 @@ export async function scanSharedProfile(root: string, hostOwned = false, fencedR
 }
 
 async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: string | undefined, original: ShmFields | undefined,
-  lockedWalIndex: LockedWalIndex | undefined, pool: ReturnType<typeof openProfileScanPool> | undefined, limit: number) {
+  lockedWalIndex: LockedWalIndex | undefined, pool: ProfileScanPool | undefined, limit: number) {
   let reading: string | undefined;
   const [managedLinks, managedCodexLinks] = await Promise.all([
     readManagedSkillLinks(root),
@@ -330,9 +330,10 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
     }
   }
   let turnStarted = performance.now();
-  const keptHere = new Set([logs, clients, customVersions, proxyHelper, ...managedDaemonDirs]);
+  const special = [logs, clients, customVersions, proxyHelper, ...managedDaemonDirs];
+  const isSpecial = (folder: string) => special.some(path => folder === path || folder.startsWith(path + sep));
   async function visitFolder(folder: string) {
-    if (!pool || keptHere.has(folder) || [...managedDaemonDirs].some(directory => folder.startsWith(directory + sep))) return visit(folder);
+    if (!pool || isSpecial(folder)) return visit(folder);
     for (const part of await pool.scan(folder)) {
       if (part instanceof Uint8Array) hash.update(part);
       else if ('folder' in part) await visitFolder(part.folder);
@@ -343,7 +344,7 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
     const names = new Set(readdirSync(directory).sort());
     if (pool && directory === root) for (const name of names) {
       const path = join(root, name);
-      if (!keptHere.has(path) && lstatSync(path, { bigint: true, throwIfNoEntry: false })?.isDirectory()) void pool.scan(path).catch(() => {});
+      if (path !== fencedRegistry && !isSpecial(path) && lstatSync(path, { bigint: true, throwIfNoEntry: false })?.isDirectory()) void pool.scan(path);
     }
     const recoveryFileName = directory === desktopServiceStateDir
       ? await authorizedRecoveryFileName(root, desktopServiceDir)
@@ -485,7 +486,7 @@ export async function prepareRetirementCutover(input: {
   witness: RebootWitnessStore;
   readBoot?: () => Promise<WriterBoot>;
   cleanRestart?: (fingerprint: string) => boolean | Promise<boolean>;
-}): Promise<ProfileCutover & { rememberShutdown(): Promise<string> }> {
+}): Promise<ProfileCutover & { rememberShutdown(before?: Promise<unknown>): Promise<string> }> {
   const { barrier, witness } = input;
   barrier.assertCurrent();
   const root = await realpath(input.target);
@@ -546,10 +547,10 @@ export async function prepareRetirementCutover(input: {
       if (shared && lockedWalIndex && !original && (newBoot || cleanRestart)) verified.set(lockedWalIndex, shared);
       return { profile, inventory: 'complete', writerPids: inventory.pids, ...states };
     },
-    async rememberShutdown() {
+    async rememberShutdown(before) {
       barrier.assertCurrent();
       if (!sealed || await identity() !== scope) throw new AdmissionError('HANDOVER_UNVERIFIED');
-      const fingerprint = await fingerprintProfile(true);
+      const [fingerprint] = await Promise.all([fingerprintProfile(true), before]);
       barrier.assertCurrent();
       witness.remember({ scope, ...boot, fingerprint });
       return fingerprint;
