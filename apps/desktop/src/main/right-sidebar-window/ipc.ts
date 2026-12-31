@@ -16,10 +16,15 @@ import {
   MAX_STATE_JSON_BYTES,
 } from '../../shared/rightSidebarTabState.js';
 import {
+  clipBackgroundTaskFocusText,
   isValidPluginPreviewSlot,
+  MAX_BACKGROUND_TASK_FOCUS_COMMAND_LENGTH,
+  MAX_BACKGROUND_TASK_FOCUS_ID_LENGTH,
+  MAX_BACKGROUND_TASK_FOCUS_TITLE_LENGTH,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_REFRESH_CONTEXT_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
+  type BackgroundTaskFocusKind,
   type RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import { parseConversationSearchJump } from '../../shared/conversationSearchJump.js';
@@ -223,13 +228,53 @@ function parseCommand(raw: unknown): RsbWindowCommand {
   if (r.type === 'open-background-tasks-tab') {
     const hasFocusTaskId =
       Object.prototype.hasOwnProperty.call(r, 'focusTaskId') && r.focusTaskId !== undefined;
-    if (hasFocusTaskId && r.focusTaskId !== null && typeof r.focusTaskId !== 'string') {
+    if (
+      hasFocusTaskId &&
+      r.focusTaskId !== null &&
+      (typeof r.focusTaskId !== 'string' || r.focusTaskId.length > MAX_BACKGROUND_TASK_FOCUS_ID_LENGTH)
+    ) {
       throwIpcError('INVALID_PARAMS', 'command.focusTaskId must be string | null');
     }
+    const hasFocusTaskKind =
+      Object.prototype.hasOwnProperty.call(r, 'focusTaskKind') && r.focusTaskKind !== undefined;
+    if (hasFocusTaskKind && r.focusTaskKind !== null && r.focusTaskKind !== 'bash') {
+      throwIpcError('INVALID_PARAMS', 'command.focusTaskKind must be "bash" | null');
+    }
+    const hasFocusTaskTitle =
+      Object.prototype.hasOwnProperty.call(r, 'focusTaskTitle') && r.focusTaskTitle !== undefined;
+    if (hasFocusTaskTitle && r.focusTaskTitle !== null && typeof r.focusTaskTitle !== 'string') {
+      throwIpcError('INVALID_PARAMS', 'command.focusTaskTitle must be string | null');
+    }
+    const hasFocusTaskCommand =
+      Object.prototype.hasOwnProperty.call(r, 'focusTaskCommand') &&
+      r.focusTaskCommand !== undefined;
+    if (
+      hasFocusTaskCommand &&
+      r.focusTaskCommand !== null &&
+      typeof r.focusTaskCommand !== 'string'
+    ) {
+      throwIpcError('INVALID_PARAMS', 'command.focusTaskCommand must be string | null');
+    }
+    const focusTaskTitle =
+      typeof r.focusTaskTitle === 'string'
+        ? clipBackgroundTaskFocusText(r.focusTaskTitle, MAX_BACKGROUND_TASK_FOCUS_TITLE_LENGTH) ?? null
+        : (r.focusTaskTitle as null | undefined);
+    const focusTaskCommand =
+      typeof r.focusTaskCommand === 'string'
+        ? clipBackgroundTaskFocusText(
+            r.focusTaskCommand,
+            MAX_BACKGROUND_TASK_FOCUS_COMMAND_LENGTH,
+          ) ?? null
+        : (r.focusTaskCommand as null | undefined);
     return {
       type: 'open-background-tasks-tab',
       sessionId: r.sessionId,
       ...(hasFocusTaskId ? { focusTaskId: r.focusTaskId as string | null } : {}),
+      ...(hasFocusTaskKind
+        ? { focusTaskKind: r.focusTaskKind as BackgroundTaskFocusKind | null }
+        : {}),
+      ...(hasFocusTaskTitle ? { focusTaskTitle: focusTaskTitle ?? null } : {}),
+      ...(hasFocusTaskCommand ? { focusTaskCommand: focusTaskCommand ?? null } : {}),
     };
   }
   if (r.type === 'open-subagents-tab') {

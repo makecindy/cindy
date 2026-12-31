@@ -9,7 +9,7 @@ import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
 import type { BotSessionProjection } from './botStore';
 import { followDmTopicPins, isDmTopicPinKnown, readDmTopicPins, useDmTopicPins } from './dmTopicPin';
 import { applyReadDmTopicTitles, followDmTopicTitles, onDmTopicDeviceRecovered, useListedDmTopics } from './dmTopicTitle';
-import { changesTopicCounts, clearsMainChat, parseRemoteBotDmThreadProfile, type RemoteBotDmThreadProfile } from './remoteBotDmThreads';
+import { changesTopicCounts, clearsMainChat, parseRemoteBotDmThreadProfile, useRemoteTopicChanges, type RemoteBotDmThreadProfile } from './remoteBotDmThreads';
 
 export interface BotDmPinnedTopic {
   sessionId: string;
@@ -103,6 +103,7 @@ export function useRemotePinnedDmTopics({ deviceId, botId, rootSessionId, profil
   const seededBy = useRef<RemoteBotDmThreadProfile | null>(null);
   const clearedRoot = useRef<string | null>(null);
   const appliedRows = useRef<readonly BotDmThreadIndexRow[] | null>(null);
+  const readChanges = useRemoteTopicChanges(deviceId, botId);
   const readAgain = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -210,6 +211,7 @@ export function useRemotePinnedDmTopics({ deviceId, botId, rootSessionId, profil
       if (anyPinned.current || reading) request();
       else stale.current ??= 'counts';
     };
+    readChanges.current = refreshCounts;
     readAgain.current = () => run();
     if (readScope.current !== scope) {
       const seed = seededBy.current === profile || clearedRoot.current === scope ? undefined : profile;
@@ -250,6 +252,7 @@ export function useRemotePinnedDmTopics({ deviceId, botId, rootSessionId, profil
       cancelled = true;
       if (pending || reading) stale.current = 'topics';
       clearTimeout(timer);
+      readChanges.current = null;
       readAgain.current = null;
       offPins();
       offPush();

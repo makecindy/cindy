@@ -1,6 +1,7 @@
-import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
+import type { AgentInputCoordinator, AgentInputCoordinatorDeps, AutoRetryOutcome } from '../../../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { providerGroupSwitchCause } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
 import type { ProviderGroupTurnErrorHooks } from '../../../../../desktop/src/main/provider-group/service.js';
+import type { AutoResumeInfo } from '../../../../../desktop/src/shared/agentInputQueue.js';
 
 import type { HostSchedulerRecoveryRegistry, SchedulerRecoveryPending } from './schedulerRecoveryRegistryCore.js';
 
@@ -24,7 +25,7 @@ export interface HostGroupTurnRecoveryPorts {
   holdGeneration(): number;
   coordinator: Pick<AgentInputCoordinator, 'scheduledQuotaOrigin' | 'getProviderGroupSwitchHoldId'
     | 'setProviderGroupSwitchHoldProgress' | 'resumeAfterProviderGroupDeclined' | 'leaseUsageLimitRecovery'
-    | 'isRecoveryLeaseCurrent' | 'rearmUsageLimitWait' | 'cancelUsageLimitWait'>;
+    | 'isRecoveryLeaseCurrent' | 'rearmUsageLimitWait' | 'cancelUsageLimitWait' | 'continueAfterProviderGroupRecovery'>;
   budget: { isExhausted(sessionId: string): boolean; claim?(sessionId: string): boolean; release(sessionId: string): void };
   scheduler: Pick<HostSchedulerRecoveryRegistry, 'openUsageLimit' | 'settleGroupPending' | 'get' | 'notifyFailed'> | null;
   waitForReset(sessionId: string, signals: Signals, token: number, recovery?: FallbackOptions,
@@ -46,6 +47,7 @@ export interface HostGroupRecoveryLeasePorts {
   leaseRecovery(sessionId: string, token: number): object | null;
   isLeaseCurrent(sessionId: string, lease: object): boolean;
   rearmContinue(sessionId: string, lease: object, resumeAt: number | null): number | null;
+  continueSession(sessionId: string, token: number, info: AutoResumeInfo): Promise<AutoRetryOutcome>;
   cancelContinue(sessionId: string, token: number): void;
 }
 
@@ -143,6 +145,11 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
         run.rearmedToken = token;
       }
       return token;
+    },
+    continueSession: async (sessionId, token, info) => {
+      const run = runs.get(sessionId);
+      return fresh(run) && run.rearmedToken === token
+        ? await ports.coordinator.continueAfterProviderGroupRecovery(sessionId, token, info) : 'superseded';
     },
     cancelContinue: (sessionId, token) => {
       if (disposed) return;

@@ -1329,12 +1329,46 @@ interface ElectronAPI {
       Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsApplyResult>;
     onChanged: (listener: () => void) => () => void;
   };
+  orcaPeerCollab: {
+    getSettings: () => Promise<import('@cindy/maker-shared/orca-peer-board-sync').OrcaPeerCollabSettingsView>;
+    setSettings: (params: { enabled: boolean }) => Promise<import('@cindy/maker-shared/orca-peer-board-sync').OrcaPeerCollabSettingsView>;
+    getBoardSnapshot: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardSnapshotResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    syncBoardDelta: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardDeltaResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    getBoardLiveQueue: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardLiveQueueResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    getMessageDetail: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardMessageDetailResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    listPendingReviews: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardPendingReviewsResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    setTeamLinks: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardSetTeamLinksResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    onBoardChanged: (listener: (event: import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardChangeEvent, ownerStamp?: unknown) => void) => () => void;
+  };
 
   hostClientMode?: boolean;
   firstServiceConnection?: boolean;
   unattendedService?: {
     readonly active: boolean;
     openAssistant(): Promise<'opened' | 'unavailable'>;
+  };
+  hostSwitch?: {
+    get(): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
+    set(enabled: boolean): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
+    relaunch(): Promise<boolean>;
   };
   readonly mcpAppRetentionV2?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
@@ -1345,6 +1379,7 @@ interface ElectronAPI {
   companionImport: import('@cindy/maker-shared/companion-import').CompanionImportApi;
   modelFavoritesHost: import('../shared/modelFavoritesSync').ModelFavoritesHostApi;
   hostModelFavorites?: import('../shared/modelFavoritesSync').HostModelFavoritesApi;
+  hostNewMakerDefaults?: import('../shared/modelFavoritesSync').HostNewMakerDefaultsApi;
   setupMigration: import('../shared/setupMigration').SetupMigrationApi;
   platform: string;
   /** 当前 Desktop 构建是否具备 Beta 更新渠道。 */
@@ -2690,7 +2725,7 @@ interface ElectronAPI {
     recoveringSession?: boolean;
     localSessionBlock?: 'other-instance' | 'unavailable';
     /** Client mode only: why the Host serving this window did not start (shared/hostStartFailure.ts). */
-    hostUnavailable?: { reason: string } | null;
+    hostUnavailable?: { reason: string; hasMultipleAccounts?: boolean } | null;
   }>;
   authGetLoginState: () => Promise<DesktopLoginActionResult>;
   authDispatchLoginAction: (action: DesktopLoginAction) => Promise<DesktopLoginActionResult>;
@@ -3687,6 +3722,7 @@ interface ElectronAPI {
     sessionId: string,
     intent?: 'explicit' | 'passive',
     expectedCompletionToken?: string,
+    options?: { dismissReadCompletions?: boolean },
   ) => Promise<void>;
   /**
    * main → renderer 的会话已读广播(payload:{ sessionId, intent })。清除来源可能是
@@ -3784,6 +3820,7 @@ interface ElectronAPI {
         | { type: 'chat-invite-malformed' }
         | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
+        | { type: 'device-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
@@ -3814,6 +3851,7 @@ interface ElectronAPI {
     | { type: 'chat-invite-malformed' }
     | { type: 'public-group'; address: string }
     | { type: 'provider-share-join'; link: string }
+    | { type: 'device-share-join'; link: string }
     | { type: 'plugin'; pluginId: string }
     | { type: 'local-plugin-share'; snapshotId: string }
     | { type: 'installed-plugin'; ghostId?: string }
@@ -5003,6 +5041,7 @@ interface ElectronAPI {
     ): Promise<import('../shared/providerGroup').ProviderGroupCommandResult<C>>;
     onChanged(cb: (event: { providerId: string }) => void): () => void;
   };
+  deviceShare: import('../shared/deviceShare').DeviceShareApi;
   deviceLink: {
     openWebPage(target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<import('../shared/remoteWebPage').RemoteWebPage>;
     cloudComputerEntry(): Promise<unknown>;
@@ -5174,6 +5213,9 @@ interface ElectronAPI {
     /** Main 本地投影:单个 peer 的恢复作废旧内容就绪证据，不代表 relay 离线。 */
     onPeerLinkReopened?: (cb: (payload: { deviceId: string }) => void) => () => void;
     onPeerLinkReset?: (cb: (payload: { deviceId: string; offline?: boolean }) => void) => () => void;
+    onSharedTaskHostSession?: (
+      cb: (payload: import('../shared/deviceLinkIpc').SharedTaskHostSessionState) => void,
+    ) => () => void;
     /** 控制端:目标设备「无响应」熔断状态翻转(弱网 / 对端卡死;presence 可能仍在线) */
     onResponsivenessChanged: (
       cb: (payload: { deviceId: string; unresponsive: boolean; recovered?: boolean }) => void,

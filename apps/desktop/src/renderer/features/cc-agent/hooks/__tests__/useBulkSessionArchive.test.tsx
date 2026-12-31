@@ -92,7 +92,12 @@ describe('sidebar multi-selection archive', () => {
     expect(summarizeWorktreesForRemoval).toHaveBeenCalledExactlyOnceWith([session('selected')], 'archive');
     expect(getOfflineInboxIntent('peer', 'other')?.kind).toBe('archive');
     expect(toast.success).toHaveBeenCalledWith(
-      'ccAgent.sidebar.bulkSelection.archived ccAgent.sidebar.offlineArchive.queuedMany');
+      'ccAgent.sidebar.bulkSelection.archived ccAgent.sidebar.offlineArchive.queuedMany',
+      expect.objectContaining({
+        duration: 8000,
+        action: expect.objectContaining({ label: 'taskManagement.undo' }),
+      }),
+    );
     expect(result.current.selected.size).toBe(0);
     resetOfflineInboxIntents();
   });
@@ -128,7 +133,13 @@ describe('sidebar multi-selection archive', () => {
     expect(result.current.selected.size).toBe(0);
     expect(result.current.anchor).toBeNull();
     expect(result.current.pending).toBeNull();
-    expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.bulkSelection.archived');
+    expect(toast.success).toHaveBeenCalledWith(
+      'ccAgent.sidebar.bulkSelection.archived',
+      expect.objectContaining({
+        duration: 8000,
+        action: expect.objectContaining({ label: 'taskManagement.undo' }),
+      }),
+    );
     expect(logToMain).toHaveBeenCalledWith(
       'error',
       'CCAgentSidebarUpper',

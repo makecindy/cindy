@@ -1,4 +1,5 @@
 import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
+import { CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON } from '@cindy/maker-shared/context-overflow-error';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
@@ -47,7 +48,7 @@ import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { chatRemoteErrorGuidanceKey, hasAutoReviewRecoveryActions } from '../../lib/autoReviewUnavailableGuidance';
 import { decodeRemoteErrorMessage, remoteErrorI18nKey } from '../../lib/makerChatStore';
-import { errorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
+import { errorReasonI18nKey, localizeCodexLocalRequestBodyLimit, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
 import { localizePiContextWindowBudget } from './ErrorBanner';
 import { getToolLoopFailureDetails, getToolLoopI18nKey } from './toolLoopI18n';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
@@ -139,7 +140,7 @@ export function ErrorMessageCard({
   const toolLoopFailureDetails =
     reason === 'tool_use_loop_detected' ? getToolLoopFailureDetails(toolLoop, t) : undefined;
   const remoteRunKey = remoteRunInterruptionKey(reason, message);
-  const localizedReasonError =
+  const localizedReasonError = localizeCodexLocalRequestBodyLimit(t, reason, decoded) ?? (
     remoteRunKey ? t(`chat.errorBanner.${remoteRunKey}`) :
     reason === 'codex_reconnect_stalled' ? localizeReconnectStall(t, reconnectHandoff) :
     reason === 'output-limit'
@@ -148,7 +149,7 @@ export function ErrorMessageCard({
         ? t(toolLoopI18nKey, { count: toolLoop.count })
         : i18nKey
           ? localizePiContextWindowBudget(t, reason, decoded) ?? t(i18nKey)
-          : undefined;
+          : undefined);
   const pluginManagedSignIn = usePluginManagedSignIn(
     canOpenPluginSettings && kind === 'reply-error'
       && (isAcpSignInRequiredStartupError(decoded)
@@ -167,6 +168,7 @@ export function ErrorMessageCard({
   const piRetryHistoryKey =
     i18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
     || i18nKey === 'chat.errorBanner.piRetryContextUnavailable'
+    || i18nKey === 'chat.errorBanner.piRetryContextCompactionNoop'
     || i18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || i18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? i18nKey
@@ -180,7 +182,8 @@ export function ErrorMessageCard({
     && !accountGuidance
     ? providerLimitFromMessage(decoded) : undefined;
 
-  const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !accountGuidance;
+  const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && reason !== CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON
+    && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !accountGuidance;
   let showRetry = false;
   let viewBalance: (() => void) | undefined;
   let explain: NoticeExplainContent | undefined;

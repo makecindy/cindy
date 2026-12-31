@@ -125,6 +125,7 @@ export function wireProfileModels(ports: ProfileModelsServices) {
       isProfileHeld: () => ports.inputQueue.isHeldForDesktop(),
       refresh: async maxAgeMs => { await ports.providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
     }),
+    onNativeOAuthCommitted: channel => { ports.providerConfig?.onNativeOAuthCommitted(channel); },
     ownerIngress: {
       isOwnerCurrent: ingress => {
         if (isAppSessionBoundaryPending()) return false;

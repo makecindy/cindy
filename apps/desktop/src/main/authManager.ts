@@ -212,6 +212,7 @@ import {
   type SafeStorageIssueExtra,
 } from './safeStorageIssueLog.js';
 import {
+  clearUnreadableLoginBackupsInDir,
   evaluateColdStartCredentialReadFailure,
   evaluateExplicitLoginVaultRecovery,
   isUndecryptableCredentialError,
@@ -1456,6 +1457,7 @@ async function clearAuthAccountVault(
       vault.signedOutAt = Date.now();
       customize(vault);
       writeAuthAccountVaultOrThrow(vault, { replaceUnreadableLogoutTombstones: true });
+      clearUnreadableLoginBackupsInDir(SAFE_STORAGE_DIR());
       pendingPassportAccountRotations.clear();
       await afterPersist();
     },

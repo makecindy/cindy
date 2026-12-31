@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
@@ -10,6 +10,7 @@ import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
 import { readDmTopicPins } from './dmTopicPin';
 import { applyReadDmTopicTitles, followDmTopicTitles } from './dmTopicTitle';
 import { remoteMessageCount } from './remoteBotRoster';
+import { useRemoteBotValue, useRemoteTopicUnreadCount } from './remoteBotsSnapshot';
 
 export interface RemoteBotDmThreadProjection {
   id: string;
@@ -169,13 +170,27 @@ export function clearsMainChat(push: { channel: string; payload: unknown }, root
   return sessionId === rootSessionId && patch?.clearedAt !== undefined;
 }
 
+export function useRemoteTopicChanges(deviceId: string, botId: string) {
+  const readChanges = useRef<(() => void) | null>(null);
+  const topicState = useRemoteBotValue(deviceId, botId, bot => `${bot.topicUnreadCount}:${bot.topicTimestamp}`);
+  const seenTopicState = useRef(topicState);
+  useEffect(() => {
+    if (seenTopicState.current === topicState) return;
+    seenTopicState.current = topicState;
+    readChanges.current?.();
+  }, [topicState]);
+  return readChanges;
+}
+
 export function useRemoteBotDmTopicIndex(
   deviceId: string, botId: string, rootSessionId: string, open: boolean, visible: boolean,
 ) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const [index, setIndex] = useState(LOADING_INDEX);
   const readNow = useRef<(() => void) | null>(null);
+  const readChanges = useRemoteTopicChanges(deviceId, botId);
   const listedIds = useRef<ReadonlySet<string> | null>(null);
+  const topicUnread = useRemoteTopicUnreadCount(deviceId, botId);
   useEffect(() => open ? () => {
     listedIds.current = null;
     setIndex(LOADING_INDEX);
@@ -262,21 +277,25 @@ export function useRemoteBotDmTopicIndex(
       else if (reading) changedWhileReading.add(sessionId);
     });
     readNow.current = () => { pending = 'all'; void run(); };
+    readChanges.current = () => request('topics');
     readNow.current();
     return () => {
       cancelled = true;
       readNow.current = null;
+      readChanges.current = null;
       clearTimeout(timer);
       offPush();
       offTitles();
     };
   }, [botId, deviceId, open, owner, rootSessionId, visible]);
+  const rows = useMemo(() => topicUnread === undefined
+    ? index.rows.map(row => ({ ...row, unreadCount: undefined })) : index.rows, [index.rows, topicUnread]);
   const refresh = useCallback(() => { readNow.current?.(); }, []);
   const retry = useCallback(() => {
     setIndex(LOADING_INDEX);
     readNow.current?.();
   }, []);
-  return { ...index, refresh, retry };
+  return { ...index, rows, refresh, retry };
 }
 
 export async function ensureRemoteBotDmThread(
