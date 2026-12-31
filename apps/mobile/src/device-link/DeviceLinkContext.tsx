@@ -234,6 +234,7 @@ import {
   updateRehydrateSuppressionOnLinkClose,
 } from '@/device-link/linkClose';
 import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
+import { noteSharedTaskHostSessionReady } from './sharedTaskHostSession';
 import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
 import {
   clearRemoteHistoryPrefetchDeviceCapability,
@@ -1944,6 +1945,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           if (!isScopedPeer(deviceId)) {
             sessionUpgrade?.noteSessionReady(deviceId);
             if (scopeCurrent() && client === clientRef.current) notifyPeerDeliveryRecovery(deviceId);
+          } else if (scopeCurrent() && client === clientRef.current) {
+            noteSharedTaskHostSessionReady(deviceId);
           }
           if (
             !backgroundReleaseInFlightRef.current
@@ -4412,7 +4415,10 @@ async function sendInvoke<T>(
     settleDeviceSend(deviceId, slot, preSendFailed ? 'inconclusive' : classifyDeviceSendFailure(err), err);
     throw err;
   }
-  settleDeviceSend(deviceId, slot, classifyDeviceSendSuccess(channel, slot.decision === 'probe'));
+  settleDeviceSend(deviceId, slot, classifyDeviceSendSuccess(channel, slot.decision === 'probe', {
+    deviceId,
+    servedOnOpenLink: result.ok && !rehydrateSuppressedDeviceIds.has(deviceId),
+  }));
   if (isInvokeResultReachabilityEvidence(result)) {
     markRemoteResponseEvidence(deviceId);
   }

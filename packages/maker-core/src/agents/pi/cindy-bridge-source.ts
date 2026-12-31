@@ -6927,6 +6927,7 @@ export default async function cindyBridge(piApi: any) {
         summarize?: unknown;
         customInstructions?: unknown;
         label?: unknown;
+        preserveModel?: unknown;
       };
       try {
         payload = JSON.parse(decodeURIComponent(args.trim()));
@@ -6943,11 +6944,34 @@ export default async function cindyBridge(piApi: any) {
         ? payload.label.trim().slice(0, 120)
         : undefined;
       await ctx.waitForIdle();
-      await ctx.navigateTree(payload.entryId, {
+      const beforeModel = ctx.model;
+      const beforeThinking = ctx.thinkingLevel;
+      const navResult = await ctx.navigateTree(payload.entryId, {
         summarize: payload.summarize === true,
         ...(customInstructions ? { customInstructions } : {}),
         ...(label ? { label } : {}),
       });
+      if (!navResult?.cancelled && payload.preserveModel !== false) {
+        if (
+          beforeModel &&
+          beforeModel.provider !== 'cindy-runtime-router' &&
+          typeof pi.setModel === 'function' &&
+          (ctx.model?.provider !== beforeModel.provider || ctx.model?.id !== beforeModel.id)
+        ) {
+          const restored = await pi.setModel(beforeModel);
+          if (restored === false) {
+            throw new Error('Cannot restore the selected model after branch navigation');
+          }
+        }
+        if (
+          typeof beforeThinking === 'string' &&
+          beforeThinking.length > 0 &&
+          ctx.thinkingLevel !== beforeThinking &&
+          typeof pi.setThinkingLevel === 'function'
+        ) {
+          pi.setThinkingLevel(beforeThinking);
+        }
+      }
     },
   });
 

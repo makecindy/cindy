@@ -105,9 +105,12 @@ const wire = vi.hoisted(() => {
 vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: () => wire.open('relay') }));
 
 import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '../auth/authOwnerGeneration';
+import * as responsiveness from '../device-link/unresponsiveDevicesStore';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
+import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
+import { isSharedTaskHostSessionLost, onSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
 import { withTransientRemoteRetry } from '../device-link/remoteRetry';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { presignMobileAttachmentUpload } from '../session/mobileAttachmentUpload';
@@ -182,6 +185,52 @@ afterEach(async () => {
   resetDeviceResponsivenessTracking();
   await setMobileAgentNetPreferences({ enabled: false });
   vi.useRealTimers();
+});
+
+describe('a shared task host session becoming ready', () => {
+  beforeEach(mount);
+  const ready = vi.fn();
+  const session = () => ({ closedReason: null, open: vi.fn(async () => accept), request: vi.fn(), close: vi.fn() });
+  let off: () => void;
+  beforeEach(() => {
+    vi.spyOn(MobileAgentNetEngine, 'available').mockReturnValue(true);
+    ready.mockClear(); off = onSharedTaskHostSessionReady(ready);
+  });
+  afterEach(() => { off(); vi.mocked(MobileAgentNetEngine.available).mockRestore(); });
+
+  it('is announced only for shared task hosts, and is known to be lost once it ends', async () => {
+    const peer = sharedTaskHostPeer('announced', 'host');
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    net.session = session();
+    await act(async () => { net.handlers!('host'); net.handlers!(peer); });
+    expect(ready).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    net.session = null;
+    expect(isSharedTaskHostSessionLost(peer)).toBe(true);
+  });
+
+  it('is no longer remembered once encrypted connections are turned off, even after turning them on again', async () => {
+    const peer = sharedTaskHostPeer('switched-off', 'host');
+    net.session = session();
+    await act(async () => { net.handlers!(peer); });
+    net.session = null;
+    expect(isSharedTaskHostSessionLost(peer)).toBe(true);
+    await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+  });
+
+  it.each([
+    ['the session is already gone', () => { net.session = null; }],
+    ['the account changed', () => { setMobileAuthOwner('owner-b'); }],
+  ] as const)('is not announced when %s', async (_name, change) => {
+    const peer = sharedTaskHostPeer('silent', 'host');
+    net.session = session();
+    await act(async () => { net.handlers!(peer); change(); });
+    expect(ready).not.toHaveBeenCalled();
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+  });
 });
 
 describe('opening a control link while the computer is still being dialed', () => {
@@ -666,6 +715,90 @@ describe('retrying a request that was refused on the phone', () => {
       expect(apiFetch).toHaveBeenCalledTimes(attempts);
       expect(upload.result()?.error).toBeDefined();
     });
+  });
+});
+
+describe('hearing from a silent computer again', () => {
+  const shareId = '11111111-1111-4111-8111-111111111111';
+  const fromHost = { sharedTaskId: shareId, source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } };
+  const share = { peer: sharedTaskHostPeer(shareId, 'host-1'), src: 'host-1', scope: { sharedTask: fromHost }, topic: 'session:task', channel: 'local-db:sessions:get' };
+  const own = { peer: 'host', src: 'host', scope: {}, topic: 'sessions', channel: 'local-db:sessions:list' };
+  const silent = (peer: string) => responsiveness.unresponsiveDevicesStore.has(peer);
+  const read = { ok: true, result: null };
+  let checks: Envelope[];
+
+  const answerDials = async () => { for (let turn = 0; turn < 10 && net.dials.length > 0; turn += 1) await finishDial('relay'); };
+  async function checkSilentComputer({ peer, src, scope, topic, channel }: typeof own | typeof share, reply: object | null) {
+    checks = [];
+    auth.apiFetch.mockImplementation((async (path: string) => path.includes('/shared-tasks/')
+      ? { sharedTaskId: shareId, sessionId: 'task', ownerAccountId: 'owner', hostDeviceId: 'host-1', revision: 1, status: 'active', title: 'Task', guests: [] }
+      : { devices: [] }) as never);
+    wire.answer = env => ({ ...acceptFor(env, { capabilities: [] }), ...scope });
+    wire.answerInvoke = env => {
+      const check = (env.payload as { channel?: string }).channel === channel;
+      if (check) checks.push(env);
+      const payload = check ? reply : { ok: true, result: { ok: true, result: null } };
+      return payload && { v: 1, kind: 'invoke-result', id: env.id, src, dst: 'mobile', payload, ...scope };
+    };
+    await mount();
+    await start(() => context.openLink(peer));
+    await answerDials();
+    await start(() => context.subscribe('home', peer, [topic]));
+    await answerDials();
+    checks.length = 0;
+    await act(async () => {
+      for (let i = 0; i < 3; i += 1) responsiveness.settleDeviceSend(peer, responsiveness.acquireDeviceSendSlot(peer), 'timeout');
+    });
+    expect(silent(peer)).toBe(true);
+    await act(async () => {
+      background(); await vi.advanceTimersByTimeAsync(0);
+      responsiveness.expediteDeviceResponsivenessProbe(peer);
+      foreground(); await vi.advanceTimersByTimeAsync(0);
+    });
+    await answerDials();
+    expect(checks).toHaveLength(1);
+  }
+  const answerLate = () => act(async () => {
+    relay().push({ v: 1, kind: 'invoke-result', id: checks[0]!.id, src: share.src, dst: 'mobile', payload: read, ...share.scope });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  afterEach(() => { auth.apiFetch.mockImplementation(async () => ({ devices: [] })); });
+
+  it.each([['own computer', own], ['shared task', share]] as const)('trusts the first answered check of the %s', async (_name, target) => {
+    await checkSilentComputer(target, read);
+    expect(silent(target.peer)).toBe(false);
+  });
+
+  it.each([
+    ['is not connected to the share', { code: 'NOT_CONNECTED', message: 'unavailable' }],
+    ['denies the read', { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] denied' }],
+  ] as const)('keeps a shared task silent when its host %s', async (_name, error) => {
+    await checkSilentComputer(share, { ok: false, error });
+    expect(silent(share.peer)).toBe(true);
+  });
+
+  it.each(['toggle-off', 'shutdown', 'user'] as const)('keeps a shared task silent when the answer arrives after its host closed the link (%s)', async reason => {
+    await checkSilentComputer(share, null);
+    await act(async () => { relay().push({ v: 1, kind: 'link-close', src: share.src, dst: 'mobile', payload: { reason }, ...share.scope }); await vi.advanceTimersByTimeAsync(0); });
+    await answerLate();
+    expect(silent(share.peer)).toBe(true);
+  });
+
+  it('keeps access revoked when the answer arrives after its host revoked the share', async () => {
+    await checkSilentComputer(share, null);
+    await act(async () => { relay().push({ v: 1, kind: 'link-close', src: share.src, dst: 'mobile', payload: { reason: 'revoked' }, ...share.scope }); await vi.advanceTimersByTimeAsync(0); });
+    await answerLate();
+    expect(revokedDevicesStore.has(share.peer)).toBe(true);
+  });
+
+  it('refuses what the user sends to a silent shared task, so only a check can lift it', async () => {
+    await checkSilentComputer(share, null);
+    const sent = await start(() => context.invoke(share.peer, 'local-db:messages:list', ['task']));
+    expect(sent.result()).toMatchObject({ error: { code: 'DEVICE_UNRESPONSIVE' } });
+    expect(silent(share.peer)).toBe(true);
+    await answerLate();
+    expect(silent(share.peer)).toBe(false);
   });
 });
 

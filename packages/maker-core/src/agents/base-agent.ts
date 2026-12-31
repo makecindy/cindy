@@ -1665,6 +1665,10 @@ export interface AgentSessionHandle {
   readonly negotiatedCapabilities?: Capabilities;
   onCapabilitiesChange?(listener: (capabilities: Capabilities) => void): () => void;
   readonly model: string;
+  getProviderId?(): string | null;
+  onModelRouteReconciled?(
+    listener: (route: { model: string; providerId: string | null }) => void,
+  ): () => void;
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   getPluginEngineCommandNames?(): readonly string[];
   hasAcceptedMcpServer?(name: string): boolean;
