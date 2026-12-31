@@ -14658,8 +14658,9 @@ describe('CodexAgent MCP thread context hooks', () => {
 
     const failure = { message: 'unexpected status 502 Bad Gateway', codexErrorInfo: 'other' as const };
     const nativeId = '0199ae4e-d6b0-7755-a755-66754cd7a847';
-    function setup(savedProvider = 'cindy_codex', resolveModelContextLimit = () => 1_000_000, reviewMode = false) {
-      const agent = new CodexAgent(createDeps({}, { resolveModelContextLimit }));
+    function setup(savedProvider = 'cindy_codex', resolveModelContextLimit = () => 1_000_000, reviewMode = false,
+      getCodexLocalRequestBodyLimit?: AgentDeps['getCodexLocalRequestBodyLimit']) {
+      const agent = new CodexAgent(createDeps({}, { resolveModelContextLimit, getCodexLocalRequestBodyLimit }));
       let turns = 0;
       const host = installFakeHost(agent, (method, raw) => {
         if (method === Method.ExperimentalFeatureEnablementSet) return {};
@@ -14677,8 +14678,8 @@ describe('CodexAgent MCP thread context hooks', () => {
         ...(reviewMode ? { userAgent: 'mock-codex/0.156.0' } : {}) });
       return { agent, host };
     }
-    async function start(savedProvider?: string) {
-      const { agent, host } = setup(savedProvider);
+    async function start(savedProvider?: string, getCodexLocalRequestBodyLimit?: AgentDeps['getCodexLocalRequestBodyLimit']) {
+      const { agent, host } = setup(savedProvider, undefined, false, getCodexLocalRequestBodyLimit);
       const handle = await agent.startSession({ sessionId: 'summary-task', providerId: 'xd',
         model: 'codex/gpt-6-astra', workingDir: '/repo', ...(savedProvider ? { resumeSessionId: nativeId } : {}) });
       const events: AgentEvent[] = [];
@@ -14702,6 +14703,31 @@ describe('CodexAgent MCP thread context hooks', () => {
     const budgetBody = JSON.stringify({ error: { type: 'request_too_large', message: budgetMessage } });
     const compactPrefix = 'Error running remote compact task: unexpected status 413 Payload Too Large: ';
     const trailer = ', url: http://127.0.0.1:50626/responses';
+    it.each(['verified', 'unverified', 'tool-started', 'completion-only'] as const)('terminates a normal Codex 413 without forking or replay (%s)', async mode => {
+      const receipt = 'cindy-body-limit-128d17d8-92f0-4d5d-8304-87b949815473';
+      const getLimit = vi.fn<NonNullable<AgentDeps['getCodexLocalRequestBodyLimit']>>(() =>
+        mode !== 'unverified' ? { observedBytes: 48000000, limitBytes: 44040192, measurement: 'lower-bound' } : undefined);
+      const { host, handle, events } = await start(undefined, getLimit);
+      try {
+        const error = { message: 'unexpected status 413 Payload Too Large: request body too large: >48000000 bytes exceeds proxy limit of 44040192 bytes' +
+          trailer + ', request id: ' + receipt, additionalDetails: null, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 413 } } };
+        const threadId = handle.id;
+        const handlers = host.getThreadHandlers()!;
+        handlers.turnStarted!({ threadId, turn: { id: 'turn-1' } });
+        if (mode === 'tool-started') handlers.itemStarted!({ threadId, turnId: 'turn-1',
+          item: { id: 'tool-start', type: 'commandExecution', command: 'fixture', cwd: '/repo' } });
+        if (mode !== 'completion-only') handlers.error!({ threadId, turnId: 'turn-1', willRetry: false, error });
+        handlers.turnCompleted!({ threadId, turn: { id: 'turn-1', status: 'failed', error } });
+        await waitForExpectation(() => expect(events.some(event => event.type === 'error')).toBe(true));
+        if (mode === 'tool-started') expect(getLimit).not.toHaveBeenCalled();
+        else expect(getLimit).toHaveBeenCalledWith('summary-task', threadId, 'turn-1', receipt);
+        expect(events.some(event => event.type === 'error'
+          && (event.data as { reason?: string })?.reason === 'codex-local-request-body-limit'))
+          .toBe(mode === 'verified' || mode === 'completion-only');
+        expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+        expect(host.request.mock.calls.some(([method]) => method === Method.ThreadFork)).toBe(false);
+      } finally { await handle.close(); }
+    });
     const splitBudgetError = {
       message: 'Error running remote compact task',
       additionalDetails: 'unexpected status 413 Payload Too Large: ' + budgetBody + trailer,

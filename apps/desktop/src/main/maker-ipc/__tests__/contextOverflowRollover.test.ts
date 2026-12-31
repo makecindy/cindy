@@ -3577,6 +3577,80 @@ describe('createContextOverflowRollover', () => {
 
   const compact413 = 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
     'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes, url: http://127.0.0.1:50626/responses';
+  const localBodyFailure = { reason: 'codex-local-request-body-limit',
+    message: 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes',
+    codexBodyLimitInputClientId: 'u1' };
+
+  it('prepares the same Codex task for a fresh text after a verified local request body rejection', async () => {
+    const failure = { ...localBodyFailure, errorStatus: 413, isTerminal: true };
+    const deps = makeDeps([
+      msg('user', 'Retained earlier work', 'old'),
+      msg('assistant', 'Previous result', 'a'),
+      msg('user', 'Review the recordings', 'u1', 1),
+      msg('error', failure, 'e1', 2),
+      msg('user', 'Continue with the text summary', 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+
+    await expect(rollover.tryRecover('s1', failure)).resolves.toBe(false);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    await expect(rollover.prepareUnhealthySession('s1', 'u2')).resolves.toBe(false);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined, { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Previous result'),
+      expect.objectContaining({ sourceUserClientId: 'u2', expectedSdkSessionId: '/tmp/dead.jsonl' }), expect.any(AbortSignal));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.not.stringContaining('Continue with the text summary'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('recovers before persisting a verified short Codex input and prevents another rebuild', async () => {
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2')).resolves.toBe(false);
+    const next = () => rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined, { codexPlainTextFollowup: true });
+    await expect(next()).resolves.toBe(true);
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('Review the recordings'), 3);
+    deps.findLatestRebuildMeta.mockResolvedValue({ reason: 'context-overflow', sourceUserClientId: 'u2', createdAt: 3 });
+    await expect(next()).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['SSH', 'remote executor', 'external owner', 'side effects', 'unknown 413', 'different input', 'missing input proof', 'attachment', 'long text'])(
+    'leaves local Codex body-limit recovery unchanged for %s', async (boundary) => {
+      const progress = boundary === 'side effects' ? [msg('tool_result', 'Saved the file', 't1')] : [];
+      const failure = boundary === 'unknown 413' ? { message: 'unexpected status 413: Payload Too Large' }
+        : { ...localBodyFailure, codexBodyLimitInputClientId: boundary === 'different input' ? 'old'
+          : boundary === 'missing input proof' ? undefined : 'u1' };
+      const input = boundary === 'attachment' ? { text: 'Continue', files: [{ name: 'fixture.mp3' }] }
+        : boundary === 'long text' ? 'a'.repeat(4097) : 'Continue';
+      const deps = makeDeps([msg('user', 'Review audio', 'u1'), ...progress, msg('error', failure, 'e1'), msg('user', input, 'u2')], 'codex');
+      const row = await deps.getSessionRow();
+      vi.mocked(deps.getSessionRow).mockResolvedValue(Object.assign(row, {
+        remoteHostId: boundary === 'SSH' ? 'fixture-ssh' : null,
+        agentDeviceId: boundary === 'remote executor' ? 'fixture-remote' : null,
+      }));
+      const rollover = createContextOverflowRollover({ ...deps, hasExternalRecoveryOwner: () => boundary === 'external owner' });
+      await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined, { codexPlainTextFollowup: true })).resolves.toBe(false);
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('independent review does not rebuild when the rejected Codex turn showed assistant output', async () => {
+    const deps = makeDeps([
+      msg('user', 'First input', 'u1'),
+      msg('assistant', 'Already shown to the user', 'a1'),
+      msg('error', localBodyFailure, 'e1'),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(false);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
 
   const budgetMessage = 'Request text exceeds the local 32 MiB request budget after image recovery.';
   const compactFailures = [

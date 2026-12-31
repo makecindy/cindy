@@ -2037,6 +2037,30 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
+  it.each(['matched', 'unmatched', 'stopped'])('passes only coordinator-bound Codex body-limit input to persistence (%s)', async status => {
+    const h = harness();
+    const readBound = vi.fn(() => status === 'unmatched' ? undefined : 'failed-input');
+    Object.assign(h.deps.agentInputCoordinatorHolder, {
+      getLocalCodexBodyLimitInput: readBound,
+      isSettledStoppedTurn: () => status === 'stopped',
+    });
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('unverified-active');
+    const stamp = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: h.session.getTurnGeneration() };
+    try {
+      h.emit(event('error', {
+        message: 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes',
+        reason: 'codex-local-request-body-limit',
+        codexBodyLimitInputClientId: 'unverified-event',
+      }, stamp));
+      if (status === 'stopped') expect(readBound).not.toHaveBeenCalled();
+      else expect(readBound).toHaveBeenCalledWith('task', stamp.sessionTurnGeneration, stamp.sessionInstanceId);
+      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith(
+        'task', expect.objectContaining({ codexBodyLimitInputClientId: status === 'matched' ? 'failed-input' : undefined }),
+        expect.any(Object), 'error-row',
+      );
+    } finally { await h.dispose(); }
+  });
+
   it('reserves the live error identity before delivery, then seals and persists before drain/reset', async () => {
     const h = harness();
     h.activity.setSessionInTurn('task', true);

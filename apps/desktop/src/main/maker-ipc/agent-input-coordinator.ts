@@ -1899,6 +1899,20 @@ export class AgentInputCoordinator {
     };
   }
 
+  getLocalCodexBodyLimitInput(
+    sessionId: string, vendorTurnGeneration: number | undefined, sessionInstanceId: string | undefined,
+  ): string | undefined {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (!sessionInstanceId || vendorTurnGeneration === undefined || !active?.item || active.stopped || !isActiveTurnDispatched(active)
+      || active.dispatchedInstanceId !== sessionInstanceId || active.vendorTurnGeneration !== vendorTurnGeneration
+      || active.preContinuationVendorTurnGeneration !== undefined || active.latestSteeringClientId
+      || !active.provenanceComplete || queuedDeviceInputOrigin(active.item) !== 'local') return;
+    const inputs = this.activeTurnDeliveredInputs(active);
+    const [input] = inputs;
+    if (inputs.length === 1 && input?.sourceKind === 'user' && input.delivery === 'turn'
+      && input.clientId === active.item.clientId && !input.mergedClientIds?.length && !input.retrySourceClientId) return input.clientId;
+  }
+
   getActiveTurnDeliveredInputs(
     sessionId: string,
     opts?: { vendorTurnGeneration?: number; sessionInstanceId?: string },

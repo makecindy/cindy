@@ -2,7 +2,9 @@ import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktr
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import type { TFunction } from 'i18next';
 import {
+  CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON,
   CONTEXT_OVERFLOW_REASON,
+  codexLocalRequestBodyLimit,
   PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
   PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON,
   isContextOverflowErrorMessage,
@@ -106,6 +108,12 @@ export function isInputLimitGuidance(key: string | undefined): boolean {
   return key === 'chat.errorBanner.contextOverflow'
     || key === 'chat.errorBanner.piContextWindowEstimate'
     || key === 'chat.errorBanner.inputItemLimit';
+}
+
+export function localizeCodexLocalRequestBodyLimit(t: TFunction, reason: string | null | undefined, message: string): string | undefined {
+  if (reason !== CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON) return;
+  const limit = codexLocalRequestBodyLimit(message);
+  return limit ? t('chat.errorBanner.codexLocalRequestBodyLimit', limit) : undefined;
 }
 
 export function requiresDifferentModel(key: string | undefined): boolean {

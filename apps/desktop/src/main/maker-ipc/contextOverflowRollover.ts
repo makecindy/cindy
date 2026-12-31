@@ -48,7 +48,10 @@ import { buildVoiceDictationInputNote, readMessageSourceDevice } from '@cindy/ma
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isAcpInlineMediaLimit, isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
-import { codexCompactProxyLimit, isInputItemLimitRejection, isRequestBodyTooLargeErrorMessage, isRequestBodyTooLargeRejection } from '@cindy/maker-shared/context-overflow-error';
+import {
+  CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON, codexCompactProxyLimit, codexLocalRequestBodyLimit,
+  isInputItemLimitRejection, isRequestBodyTooLargeErrorMessage, isRequestBodyTooLargeRejection,
+} from '@cindy/maker-shared/context-overflow-error';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
 import { isAcpUnreadableMediaError, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
@@ -119,6 +122,47 @@ function isCodexCompactProxyRejection(data: unknown): boolean {
 export function isOversizedHistoryErrorData(data: unknown): boolean {
   return (data as { reason?: unknown } | null)?.reason === CODEX_HISTORY_OVERSIZED_REASON
     || isCodexCompactProxyRejection(data);
+}
+
+export function isShortTextFollowup(content: unknown): boolean {
+  if (typeof content === 'string') {
+    const text = content.trim();
+    if (!text || Buffer.byteLength(content, 'utf8') > 4096) return false;
+    if (text.startsWith('{') || text.startsWith('[')) {
+      try { return isShortTextFollowup(JSON.parse(text)); } catch { return true; }
+    }
+    return true;
+  }
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return false;
+  const { text, images, files, slashCommandRanges, ...rest } = content as Record<string, unknown>;
+  return typeof text === 'string' && !Object.keys(rest).length
+    && [images, files, slashCommandRanges].every(value => value === undefined || (Array.isArray(value) && value.length === 0))
+    && isShortTextFollowup(text);
+}
+
+function readCodexLocalRequestBodyFailure(
+  source: OverflowSourceMessage[], freshInputClientId: string, pendingShortText = false,
+): OverflowSourceMessage | undefined {
+  const fresh = source.at(-1);
+  const hasFreshRow = fresh?.clientId === freshInputClientId;
+  if (hasFreshRow) {
+    if (fresh.role !== 'user' || fresh.historyOnly || isSyntheticUser(fresh) || !isShortTextFollowup(fresh.content)) return;
+  } else if (!pendingShortText || source.some(message => message.clientId === freshInputClientId)) return;
+  const preceding = hasFreshRow ? source.slice(0, -1) : source;
+  const failure = preceding.at(-1);
+  if (failure?.role !== 'error' || failure.historyOnly) return;
+  const data = errorContentToData(failure.content) as {
+    reason?: unknown; message?: unknown; diagnosticOnly?: unknown; errorStatus?: unknown; codexBodyLimitInputClientId?: unknown;
+  } | null;
+  if (data?.reason !== CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON || data.diagnosticOnly
+    || (data.errorStatus != null && data.errorStatus !== 413)
+    || !isTerminalTurnErrorEvent({ type: 'error', data })
+    || typeof data.message !== 'string' || !codexLocalRequestBodyLimit(data.message)) return;
+  const failedInputIndex = preceding.findLastIndex(message =>
+    message.role === 'user' && !message.historyOnly && !isSyntheticUser(message));
+  if (failedInputIndex < 0 || data.codexBodyLimitInputClientId !== preceding[failedInputIndex].clientId
+    || preceding.slice(failedInputIndex + 1).some(message => message.role !== 'error')) return;
+  return failure;
 }
 
 function isCompanionCompactFailure(data: unknown): boolean {
@@ -208,6 +252,7 @@ export interface PrepareUnhealthySessionGuard {
   readonly signal?: AbortSignal;
   readonly beforeMutation?: () => void | Promise<void>;
   readonly beforeCommit?: () => void;
+  readonly codexPlainTextFollowup?: true;
 }
 
 function acpMediaFailureId(
@@ -1315,7 +1360,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     let compactProxyRejected = sessionRow.agentKind === 'codex' && !sessionRow.agentDeviceId
       && canContinueContextRecovery(sessionRow) && isCodexCompactProxyRejection(lastError)
       && !deps.hasExternalRecoveryOwner?.(sessionId);
-    if (claudeInvalidImage || mediaFailureId || compactProxyRejected) {
+    let localBodyFailure = sessionRow.agentKind === 'codex' && sessionRow.source === 'desktop' && !sessionRow.agentDeviceId
+      && freshInputClientId && guard?.codexPlainTextFollowup && !deps.hasExternalRecoveryOwner?.(sessionId)
+      ? readCodexLocalRequestBodyFailure(source, freshInputClientId, guard?.codexPlainTextFollowup) : undefined;
+    if (claudeInvalidImage || mediaFailureId || compactProxyRejected || localBodyFailure) {
       const rebuilt = await deps.findLatestRebuildMeta(sessionId);
       const error = source.findLast(message => message.role === 'error');
       if (rebuilt?.createdAt !== undefined && error &&
@@ -1324,7 +1372,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         compactProxyRejected = false;
         claudeInvalidImage = false;
         mediaFailureId = undefined;
+        localBodyFailure = undefined;
       }
+      if (localBodyFailure && (rebuilt?.sourceUserClientId === freshInputClientId
+        || await deps.hasPendingUnconsumedHandoff?.(sessionId))) localBodyFailure = undefined;
     }
     const liveUsage = live?.getUsageSnapshot?.();
     const hasLiveTokens =
@@ -1371,7 +1422,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       : undefined;
     const action = decideCindyCompression({
       local: true,
-      bytes: mediaFailureId || claudeInvalidImage || piByteRecoveryFailed || compactProxyRejected || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
+      bytes: mediaFailureId || claudeInvalidImage || piByteRecoveryFailed || compactProxyRejected || localBodyFailure || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
       tokens: tokenViolated ? 'violated' : 'unknown',
     });
     if (action !== 'rebuild' && !forcedHandoff) return false;
@@ -1419,11 +1470,13 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       : 'context-overflow';
     const pendingOutbound =
       !mediaFailureId && lastUserIndex >= 0 &&
-      (!(piBodyRejected || claudeInvalidImage || compactProxyRejected) || lastUser?.clientId === freshInputClientId) &&
+      (!(piBodyRejected || claudeInvalidImage || compactProxyRejected || localBodyFailure) || lastUser?.clientId === freshInputClientId) &&
       source.slice(lastUserIndex + 1).every((message) => message.role === 'error');
     const page = errorHistory ?? await readReplay(sessionId, source);
     const replaySource = page.messages;
     if (lastUser && replaySource.some(message => message.historyOnly && message.clientId === lastUser?.clientId)) return false;
+    if (localBodyFailure && freshInputClientId
+      && readCodexLocalRequestBodyFailure(replaySource, freshInputClientId, guard?.codexPlainTextFollowup)?.clientId !== localBodyFailure.clientId) return false;
     if (mediaFailureId && acpMediaRecovery) {
       if (acpMediaFailureId(replaySource, acpMediaRecovery, sessionRow) !== mediaFailureId ||
         deps.hasExternalRecoveryOwner?.(sessionId) || deps.getRuntimeSession?.(sessionId) !== runtime ||
@@ -1457,7 +1510,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       toAgentKind: engineKind,
       sessionId,
       targetContextWindow: await rebuildWindow(sessionId, sessionRow, undefined, liveUsage?.contextWindow),
-      reason: botChat || isOversizedHistoryErrorData(lastError) ? 'native-session-recovery' : rebuildReason,
+      reason: botChat || localBodyFailure || isOversizedHistoryErrorData(lastError) ? 'native-session-recovery' : rebuildReason,
       companion: botChat,
       nextInputChars: mediaRecoveryNotice.length,
       ...(await companionRecall(sessionId, botChat)),
@@ -1472,12 +1525,12 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       ...(mediaFailureId ? { expectedSdkSessionId: sessionRow.sdkSessionId! } : {}),
       ...(accountReplay ? { accountReplay } : {}),
       handoffCoverage,
-      sourceUserClientId: lastUser?.clientId ?? null,
+      sourceUserClientId: localBodyFailure ? freshInputClientId! : lastUser?.clientId ?? null,
       sourceAgentKind: normalizeOverflowDbAgentKind(sessionRow.agentKind),
       sourceModel: sessionRow.model ?? null,
       sourceProviderId: sessionRow.providerId ?? null,
       expectedClearedAt: sessionRow.clearedAt,
-      ...((claudeInvalidImage || compactProxyRejected) && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
+      ...((claudeInvalidImage || compactProxyRejected || localBodyFailure) && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
     }, signal, ...(assertBeforeCommit ? [assertBeforeCommit] : []));
     signal.throwIfAborted();
     if (accountReplay) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, accountReplay);

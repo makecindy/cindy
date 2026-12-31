@@ -4893,6 +4893,25 @@ function createHarness(opts?: {
   };
 }
 
+it.each(['local', 'remote', 'unknown', 'plugin'] as const)(
+  'binds the Codex body-limit failure only to the exact delivered local input (%s)', async origin => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setTurnGeneration(9);
+    h.coordinator.enqueue('limit-task', makeItem('failed-input', 'A synthetic request', {
+      ...(origin !== 'unknown' ? { localRendererInput: true } : {}),
+      fromMobileClient: origin === 'remote',
+      ...(origin === 'plugin' ? { sourcePlugin: { pluginId: 'fixture' } } : {}),
+    }));
+    await vi.waitFor(() => expect(h.onDispatchedUserTurn).toHaveBeenCalled());
+    expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', 9, 'harness-session'))
+      .toBe(origin === 'local' ? 'failed-input' : undefined);
+    expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', 8, 'harness-session')).toBeUndefined();
+    expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', 9, 'other-session')).toBeUndefined();
+    expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', undefined, 'harness-session')).toBeUndefined();
+  },
+);
+
 describe('async question input admission', () => {
   it.each(['send', 'steer'] as const)('passes question identity through ordinary %s admission and persistence', async (action) => {
     const h = createHarness();
