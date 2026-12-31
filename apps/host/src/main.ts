@@ -5183,7 +5183,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
           invalidating: Boolean(invalidation),
           logoutInFlight,
           authRefreshInFlight: Boolean(authRefreshFlight),
-          startupRetryInFlight: false,
+          startupRetryInFlight: startupRetry.isRunning(),
           deletionBusy: Boolean(deletionFlight?.busy),
         });
       }
