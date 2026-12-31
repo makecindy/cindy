@@ -41,6 +41,10 @@ export const PROVIDER_GROUP_LINKED_COMMAND_NOTES = {
   tail: '入站请求不排 tail：窗口发起的 remote-manage 会占着 tail 等对端回应，两台电脑互相管理时入站再排 tail 就会互等。并发写由 captureLinked 的条件写判定胜负。',
 } as const;
 
+export const PROVIDER_GROUP_SHARE_WATCH_NOTES = {
+  narrow: '分享关注读取只拿到一个检查函数：captureShareWatchConnection 复用本组合唯一那份远控管理的 captureConnection，钉住当时的链接、断链代次、对端授权和撤权依据，再叠上本组合自己的属主、库、准入与写者检查。不给出远控管理对象，也不给出任何发送口。',
+} as const;
+
 export const PROVIDER_GROUP_LINKED_READS = Object.freeze(['candidates', 'get', 'rebalance-suggestion', 'session-group'] as const);
 export const PROVIDER_GROUP_LINKED_WRITES = Object.freeze(['delete-if-current', 'save-if-current'] as const);
 
@@ -280,7 +284,12 @@ export function createProviderGroupCommandCore(ports: ProviderGroupCommandPorts)
       owners.delete(slot);
     });
   }
+  function captureShareWatchConnection(deviceId: string): () => void {
+    current();
+    const connection = management.captureConnection(deviceId);
+    return () => { current(); connection(); };
+  }
   owners.add(slot);
   lifetime.addEventListener('abort', close, { once: true });
-  return { command, inbound, dispatchFastPolicy, close, captureShareRecovery: () => management.captureShareRecovery() };
+  return { command, inbound, dispatchFastPolicy, close, captureShareRecovery: () => management.captureShareRecovery(), captureShareWatchConnection };
 }

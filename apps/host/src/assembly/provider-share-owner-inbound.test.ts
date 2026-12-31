@@ -906,7 +906,7 @@ async function createOwnerHarness(context: TestContext) {
   };
 }
 
-test('owner inbound assembly stays dormant with zero production importers and leaves production device-link rejection intact', () => {
+test('owner inbound assembly is loaded only by the owner activation and leaves production device-link rejection intact', () => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
@@ -918,6 +918,7 @@ test('owner inbound assembly stays dormant with zero production importers and le
       'agent/wave4/providerShareExecutorGuestCore.ts',
       'agent/wave4/providerShareOwnerInboundCore.ts',
       'agent/wave4/providerShareOwnerInboundJointCore.ts',
+      'assembly/provider-share-owner-activation.ts',
       'assembly/provider-share-owner-inbound.ts',
     ].map(f => path.normalize(f)),
   );
