@@ -3,8 +3,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { tmpdir } from 'node:os';
@@ -15,6 +16,8 @@ import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK, authenticate
 import { createDesktopScanner, observeProfileSingleton } from './profile-coexistence.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { readWorktreeRuntimePaths } from '../../../desktop/src/main/worktree/runtimeLeases.js';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
+import { acquireWindowsPackagedInstanceBarrier } from '../../../desktop/src/main/windowsPackagedInstanceBarrier.js';
 import { acquireDesktopStartupBarrier, captureSingletonLock } from './platform-startup-barrier.js';
 import { openRebootWitness } from './reboot-witness.js';
 import { bootNamed } from '../test-support/boot-identity.js';
@@ -719,4 +722,37 @@ test('macOS managed host stop writes clean_exit revision even though finishClean
     assert.equal(typeof row?.revision, 'string');
     assert.ok((row?.revision?.length ?? 0) > 0);
   } finally { rebootDb.close(); }
+});
+
+test('Windows startup barrier releases the startup mutex immediately if parked userData dir creation fails', {
+  skip: process.platform !== 'win32', timeout: 20_000,
+}, async t => {
+  const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'win-barrier-mutex-release-')));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+
+  const realMkdtempSync = fs.mkdtempSync;
+  const mockMkdtemp = t.mock.method(fs, 'mkdtempSync', ((prefix: Parameters<typeof fs.mkdtempSync>[0], options?: Parameters<typeof fs.mkdtempSync>[1]) => {
+    if (String(prefix).includes('cindy-singleton-park-')) {
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    }
+    return realMkdtempSync(prefix, options as never);
+  }) as typeof fs.mkdtempSync);
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(acquireDesktopStartupBarrier(profile), { code: 'ENOSPC' });
+  } finally {
+    mockMkdtemp.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const liveLease = await acquireWindowsPackagedInstanceBarrier({
+    userDataDir: profile,
+    programName: BRAND_IDENTITY.executableName,
+    timeoutMs: 500,
+  });
+  try {
+    assert.equal(liveLease.isHeld(), true);
+  } finally {
+    await liveLease.release();
+  }
 });
