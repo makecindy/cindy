@@ -253,6 +253,93 @@ describe('normalizeRemoteMessages with orca collaboration', () => {
     });
   });
 
+  it('pairs each dispatch occurrence to its own worker receipt when toolUseId is reused across turns', () => {
+    const dispatchA = message({
+      id: 'dispatch-a',
+      role: 'tool_use',
+      toolUseId: 'reused-send',
+      content: {
+        toolUseId: 'reused-send',
+        toolName: 'mcp__cindy_orca__send_to_worker',
+        input: { target_session_id: 'worker-a', message: '修前端' },
+      },
+      createdAt: '2026-01-01T00:00:01.000Z',
+    });
+    const receiptA = message({
+      id: 'receipt-a',
+      role: 'tool_result',
+      toolUseId: 'reused-send',
+      content: JSON.stringify({ ok: true, target_session_id: 'worker-a', target_title: 'Worker A' }),
+      createdAt: '2026-01-01T00:00:02.000Z',
+    });
+    const nextTurn = message({
+      id: 'turn-2',
+      role: 'user',
+      content: '继续派发后端',
+      createdAt: '2026-01-01T00:00:03.000Z',
+    });
+    const dispatchB = message({
+      id: 'dispatch-b',
+      role: 'tool_use',
+      toolUseId: 'reused-send',
+      content: {
+        toolUseId: 'reused-send',
+        toolName: 'mcp__cindy_orca__send_to_worker',
+        input: { target_session_id: 'worker-b', message: '修后端' },
+      },
+      createdAt: '2026-01-01T00:00:04.000Z',
+    });
+    const receiptB = message({
+      id: 'receipt-b',
+      role: 'tool_result',
+      toolUseId: 'reused-send',
+      content: JSON.stringify({ ok: true, target_session_id: 'worker-b', target_title: 'Worker B' }),
+      createdAt: '2026-01-01T00:00:05.000Z',
+    });
+
+    const inFlight = normalizeRemoteMessages([dispatchA, receiptA, nextTurn, dispatchB]);
+    expect(inFlight.filter((item) => item.orcaCard).map((item) => ({
+      id: item.source.id,
+      evidence: item.orcaDispatchEvidence,
+      settledAt: item.settledAt,
+    }))).toEqual([
+      {
+        id: 'dispatch-a',
+        evidence: {
+          tasks: [{ sessionId: 'worker-a', title: 'Worker A', created: false, orcaDispatch: true, orcaWorkerRef: true }],
+        },
+        settledAt: receiptA.createdAt,
+      },
+      {
+        id: 'dispatch-b',
+        evidence: undefined,
+        settledAt: undefined,
+      },
+    ]);
+
+    const settled = normalizeRemoteMessages([dispatchA, receiptA, nextTurn, dispatchB, receiptB]);
+    expect(settled.filter((item) => item.orcaCard).map((item) => ({
+      id: item.source.id,
+      evidence: item.orcaDispatchEvidence,
+      settledAt: item.settledAt,
+    }))).toEqual([
+      {
+        id: 'dispatch-a',
+        evidence: {
+          tasks: [{ sessionId: 'worker-a', title: 'Worker A', created: false, orcaDispatch: true, orcaWorkerRef: true }],
+        },
+        settledAt: receiptA.createdAt,
+      },
+      {
+        id: 'dispatch-b',
+        evidence: {
+          tasks: [{ sessionId: 'worker-b', title: 'Worker B', created: false, orcaDispatch: true, orcaWorkerRef: true }],
+        },
+        settledAt: receiptB.createdAt,
+      },
+    ]);
+  });
+
   it('leaves normal user messages and normal tools untouched (no orcaCard, no raw JSON leak)', () => {
     const items = normalizeRemoteMessages([
       message({ id: 'u', role: 'user', content: { text: 'hi there' } }),

@@ -9,6 +9,7 @@
     "directories": "Dossiers de travail (le premier par défaut)",
     "remove": "Retirer",
     "add": "Ajouter un dossier",
+    "enterPath": "Saisir le chemin",
     "permissions": "Droits maximum",
     "plan": "Lecture seule",
     "ask": "L’invité confirme les écritures et commandes",
@@ -70,7 +71,8 @@
     "SERVICE_CONNECTED": "Connexion au service Cindy de cet ordinateur établie",
     "SERVICE_HISTORY": "Le bureau et les appareils distants partagent les mêmes tâches. Les tâches de fond continuent après la fermeture de l’application. Votre ancien historique reste à part. Pour le consulter, désactivez le service au démarrage et rouvrez Cindy.",
     "SERVICE_UPDATE": "Le bureau et le service en arrière-plan ont des versions différentes. Installez la même version pour la même région, puis rouvrez Cindy.",
-    "WRITER_RESTART_REQUIRED": "Le transfert a été enregistré. Redémarrez votre ordinateur une fois, puis lancez le service en arrière-plan de Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support.",
+    "WRITER_RESTART_REQUIRED": "Le passage a commencé. Redémarrez cet ordinateur une fois, puis ouvrez Cindy avant de modifier des fichiers qui s’y trouvent. La première ouverture peut prendre une à deux minutes sans qu’aucune fenêtre ne s’affiche ; n’ouvrez pas Cindy une deuxième fois. Si ce message réapparaît après le redémarrage, redémarrez encore une fois. S’il revient sans cesse, envoyez le code ci-dessous au support.",
+    "HOST_RESTART_REQUIRED": "Le service d’arrière-plan de Cindy n’a pas pu démarrer : il faut redémarrer l’ordinateur une fois. Rouvrez ensuite Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support au lieu de redémarrer encore.",
     "WRITER_UPGRADE_REQUIRED": "Mettez Cindy à jour, puis rouvrez-le pour utiliser ce profil.",
     "HOST_PROFILE_ADOPTED": "Ce profil utilise désormais le service d’arrière-plan de Cindy. Fermez l’ancienne application et ouvrez le client Cindy à jour.",
     "WRITER_STILL_RUNNING": "Une ancienne version ou une autre instance de Cindy utilise encore ce profil. Quittez-la complètement, y compris dans la zone de notification, puis réessayez.",
@@ -80,6 +82,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy n’a pas pu lire votre connexion sur ce Mac et ne s’est donc pas ouvert. Votre connexion et vos données restent intactes. Déverrouillez le Mac, puis rouvrez Cindy. Si macOS demande si Cindy peut utiliser le trousseau, choisissez Autoriser. Si ce message réapparaît, envoyez le code ci-dessous au support.",
     "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
     "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous.",
+    "SWITCH_POSTPONED": "Le passage au service en arrière-plan n’a pas abouti cette fois-ci. Vous pouvez continuer à utiliser Cindy normalement. Une nouvelle tentative aura lieu à la prochaine ouverture.",
+    "ENTRY_REFUSED": "Cindy ne reconnaît pas ce fichier dans son dossier de données. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
+    "ENTRY_REFUSED_HELP": "Quittez les programmes susceptibles de l’utiliser, déplacez le fichier ailleurs sans le supprimer, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
+    "ENTRY_LINKED": "Ce fichier du dossier de données de Cindy est lié à un fichier situé ailleurs. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
+    "ENTRY_LINKED_HELP": "Quittez les programmes susceptibles de l’utiliser, faites une copie du fichier, remplacez l’original par la copie en gardant le même nom, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
     "WINDOW_DATA_COPY_FAILED": "Impossible de copier les anciennes données de fenêtre (connexions du navigateur intégré, réglages d’interface, brouillons et positions de fenêtre). Les fichiers d’origine restent intacts. Vous pouvez réessayer ou ouvrir Cindy sans les copier.",
     "WINDOW_DATA_COPY_RETRY": "Réessayer",
     "WINDOW_DATA_COPY_SKIP": "Continuer sans copier",
@@ -723,10 +730,10 @@
         "title": "Réserve minimale de quota pour le partage et le distant",
         "followRouting": "Suivre Routage intelligent",
         "followRoutingValue": "Suivre Routage intelligent · {{percent}}%",
-        "hintFollowActive": "Suit par défaut Routage intelligent local (bloque immédiatement les appels distants et partagés à ≤ {{percent}}% restant, sans file d’attente ni nouvelle tentative). L’utilisation locale directe n’est pas affectée.",
-        "hintFollowOff": "Suit par défaut Routage intelligent local (actuellement 0% / désactivé ; entre 1 et 99%, bloque immédiatement au seuil sans mise en file). L’utilisation locale directe n’est pas affectée.",
+        "hintFollowActive": "Suit par défaut Routage intelligent local (bloque immédiatement les appels distants et partagés à ≤ {{percent}}% restant, sans file d’attente ni nouvelle tentative). En sélection directe sur cet ordinateur, seul Claude est vérifié selon la réserve du Routage intelligent.",
+        "hintFollowOff": "Suit par défaut Routage intelligent local (actuellement 0% / désactivé ; entre 1 et 99%, bloque immédiatement au seuil sans mise en file). En sélection directe sur cet ordinateur, seul Claude est vérifié selon la réserve du Routage intelligent.",
         "hintOff": "Réglé sur 0% (désactivé). Les appels distants et partagés ne sont pas bloqués et peuvent utiliser tout le quota.",
-        "hintCustom": "Bloque immédiatement les appels distants et partagés d’un compte à ≤ {{percent}}% restant (erreur immédiate sans file ni nouvelle tentative s’il n’y a aucune alternative). L’utilisation locale directe n’est pas affectée.",
+        "hintCustom": "Bloque immédiatement les appels distants et partagés d’un compte à ≤ {{percent}}% restant (erreur immédiate sans file ni nouvelle tentative s’il n’y a aucune alternative). En sélection directe sur cet ordinateur, seul Claude est vérifié selon la réserve du Routage intelligent.",
         "presetsAria": "Préréglages de réserve de quota partagée"
       }
     },
@@ -3164,9 +3171,6 @@
       "sessionDoneLabel": "Notifications système",
       "sessionDoneHint": "Recevez une notification lorsqu'une tâche se termine, rencontre une erreur ou attend une réponse. Les tâches classiques ne notifient que lorsque la fenêtre est en arrière-plan. Lorsque Agent Notch ou la Dynamic Island est activé, ce sont eux qui gèrent ces alertes ; avec la Dynamic Island seule, les erreurs restent des notifications système.",
       "sessionDoneAria": "Activer ou désactiver les notifications système des tâches",
-      "strongReminderLabel": "Rappels renforcés",
-      "strongReminderHint": "Lorsqu'une tâche se termine, rencontre une erreur ou attend une réponse, sa ligne dans la liste et le contour de sa conversation clignotent brièvement, puis restent en évidence jusqu'à ce que vous la consultiez. Pratique avec plusieurs volets ou fenêtres.",
-      "strongReminderAria": "Activer ou désactiver les rappels renforcés",
       "feishuLabel": "Envoyer un message privé Feishu / Lark lorsqu'une tâche se termine ou attend une réponse",
       "feishuHint": "Envoie un message privé via le bot Feishu ou Lark associé ; uniquement lorsque la fenêtre n'est pas au premier plan.",
       "feishuDisabledHint": "Configurez d'abord le bot dans « Bot Feishu / Lark », puis envoyez-lui un message privé une fois pour finaliser l'association.",
@@ -3275,6 +3279,7 @@
         "preview": "Essayer maintenant",
         "previewStarting": "Ouverture de l’écran de confidentialité. Une fois l’écran masqué, appuyez sur n’importe quelle touche pour tester le verrouillage.",
         "previewUnavailable": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
+        "lockerUnavailable": "Impossible d’activer l’écran de confidentialité car aucun verrouillage d’écran disponible n’a été trouvé dans cet environnement.",
         "delay": {
           "30": "30 s",
           "60": "1 min",
@@ -5404,6 +5409,7 @@
         "refreshNoNew": "La liste des modèles est à jour : rien de nouveau",
         "refreshFailed": "Impossible d'actualiser la liste des modèles : réessayez plus tard",
         "refreshReconnect": "La liste des modèles n’a pas pu être actualisée. Reconnectez ce fournisseur, puis réessayez.",
+        "vertexCatalogUnavailable": "Impossible de lister les modèles Vertex AI avec cette clé API. Vérifiez la clé et ses autorisations ou ajoutez un ID de modèle manuellement.",
         "refreshFetchDisabled": "La récupération du catalogue de modèles distant est désactivée : actualisation ignorée",
         "withdrawn": {
           "rowStatus": "Absent lors de la dernière actualisation",
@@ -6104,6 +6110,16 @@
         "disabled": "LSP désactivé : prend effet dans les nouvelles sessions Agent",
         "toggleFailed": "Impossible de basculer LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Passer au service d’arrière-plan de Cindy",
+      "description": "Les tâches s’exécutent dans le service d’arrière-plan et continuent après la fermeture de Cindy. Le passage commence à la prochaine ouverture de Cindy. Il ne sera plus possible de revenir à une ancienne version.",
+      "confirmTitle": "Passer au service d’arrière-plan de Cindy ?",
+      "confirmDescription": "Cindy redémarre et commence le passage, puis vous demande de redémarrer l’ordinateur une fois. Ensuite, il n’est plus possible de revenir à une ancienne version de Cindy. Tous les comptes de cet ordinateur passent en même temps.",
+      "confirmAction": "Activer et redémarrer Cindy",
+      "notStarted": "Le changement n’a pas pu commencer la dernière fois ; ce réglage a donc été désactivé. Vous pouvez continuer à utiliser Cindy normalement ou réessayer.",
+      "disabled": "Désactivé. Cet ordinateur ne changera pas",
+      "failed": "Impossible d’enregistrer ce réglage. Réessayez"
     },
     "betaChannel": {
       "title": "Canal bêta",
@@ -11281,8 +11297,8 @@
         "cindyVideoEdit": "Image vers vidéo (délégué à Cindy, images de référence issues de ses propres médias uniquement)",
         "cindyMediaDeposit": "Peut enregistrer dans votre médiathèque les images, vidéos ou fichiers audio qu'il détient",
         "cindyMediaDepositDetail": "Cela permet à l'IA de travailler sur les contenus que vous collez ou déposez dans le plugin. Les éléments enregistrés sont rattachés à ce plugin, utilisent au maximum {{quota}} et sont nettoyés lorsque vous le désinstallez.",
-        "cindyTextOneshot": "Peut poser une question à la voie rapide de Cindy et recevoir une réponse texte",
-        "cindyTextOneshotDetail": "Utilise la chaîne de modèles utilitaires légers du système (la même voie que les titres automatiques). Aucun Agent impliqué et aucun accès aux fichiers. Des frais de modèle peuvent s'appliquer.",
+        "cindyTextOneshot": "Peut envoyer du texte et des images au fournisseur du modèle utilisé et recevoir une réponse écrite",
+        "cindyTextOneshotDetail": "La requête rapide ne lance aucun Agent et ne lit pas vos fichiers. Des frais peuvent s’appliquer.",
         "cindyEmbedText": "Peut envoyer du texte à convertir en vecteurs (pour la recherche sémantique)",
         "cindyModelsDecisions": "Peut utiliser les modèles de décision (consomme votre quota de modèles)",
         "cindyModelsRerank": "Peut utiliser les modèles de reclassement (consomme votre quota de modèles)",
@@ -11290,7 +11306,7 @@
         "cindyEmbedTextDetail": "Le texte est envoyé au modèle d'embedding du système et converti en nombres, jusqu'à {{max}} éléments par appel. Des frais de modèle peuvent s'appliquer. Les vecteurs sont transmis uniquement au plugin : rien n'est écrit dans votre propre bibliothèque.",
         "cindySearchWeb": "Peut effectuer des recherches sur le Web public avec Cindy AI",
         "cindySearchWebDetail": "Les requêtes de recherche accèdent au Web public et peuvent consommer du quota Cindy AI.",
-        "cindyTextOneshotModelDetail": "Utilise la chaîne de modèles utilitaires légers du système (la même voie que les titres automatiques). Aucun Agent impliqué et aucun accès aux fichiers. Des frais de modèle peuvent s'appliquer. Le plugin déclare un modèle préféré : {{model}} (appliqué s'il est disponible dans le catalogue actuel ; votre choix épinglé est prioritaire).",
+        "cindyTextOneshotModelDetail": "La requête rapide ne lance aucun Agent et ne lit pas vos fichiers. Des frais peuvent s’appliquer. Le plugin déclare un modèle préféré : {{model}} (appliqué s'il est disponible dans le catalogue actuel ; votre choix épinglé est prioritaire).",
         "agentUserAction": "Peut lancer un nouveau tour de l'Agent après un clic sur une carte du plugin",
         "agentUserActionDetail": "Chaque clic n'autorise qu'un seul tour, et uniquement dans la tâche à laquelle appartient la carte.",
         "agentBackground": "Peut lancer automatiquement de nouveaux tours de l'Agent en arrière-plan",
@@ -13886,6 +13902,11 @@
         "HOST_START_FAILED": {
           "body": "Le service d’arrière-plan Cindy a rencontré une erreur au démarrage.",
           "action": "Redémarrez le service d’arrière-plan Cindy, puis rouvrez Cindy. Si cela se reproduit, exécutez cindy-host status pour en voir la raison."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Reconnectez-vous",
+          "body": "La connexion enregistrée sur cet ordinateur n’a pas pu être lue. Vos données locales et vos conversations sont toujours là, et vous pourrez continuer après vous être reconnecté.",
+          "multipleAccounts": "Les autres comptes devront également se reconnecter individuellement."
         }
       }
     },
@@ -15575,6 +15596,7 @@
     "rosterLoadFailed": "Impossible de charger les amis",
     "rosterReload": "Recharger les amis",
     "decisions": {
+      "label": "Décisions",
       "waiting_one": "{{count}} décision vous attend",
       "waiting_other": "{{count}} décisions vous attendent",
       "waiting_many": "{{count}} décisions vous attendent",
@@ -15612,6 +15634,8 @@
       "denied": "Non autorisé",
       "answered": "Réponse : {{answer}}",
       "unconfirmed": "Envoi pas encore confirmé. Vérifiez le résultat dans le sujet.",
+      "offlineUnconfirmed": "Cet ordinateur est hors ligne. La réception reste à confirmer. Reconnectez-le avant de vérifier le résultat dans le sujet d’origine.",
+      "noLongerPending": "Cette demande n’est plus en attente.",
       "retry": "Non envoyé. Vous pouvez réessayer.",
       "open": {
         "complex": "À traiter dans le sujet d’origine.",
@@ -18024,7 +18048,7 @@
     },
     "projects": {
       "title": "Projets liés",
-      "description": "Consulter les ressources du projet au besoin. Lier un projet n'attribue pas ses tâches et ne lance aucun travail en arrière-plan.",
+      "description": "Consulter les ressources du projet au besoin. La revue automatique peut bloquer les écritures dans un projet lié utilisé comme référence en lecture seule, même si son répertoire parent est accessible en écriture. L’accès en écriture dépend de l’outil et des autorisations de la tâche. Lier un projet n'attribue pas ses tâches et ne lance aucun travail en arrière-plan.",
       "empty": "Aucun projet lié.",
       "choose": "Choisir un projet",
       "add": "Ajouter",
@@ -21180,6 +21204,7 @@
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
       "acpInlineMediaLimit": "Le volume des images et autres médias de cette conversation dépasse la limite du moteur.",
       "continueWithText": "Continuer avec le texte seul",
+      "acpUnreadableMedia": "Le moteur n’a pas pu lire un fichier ou un média de la conversation. Envoyez un message contenant uniquement du texte pour continuer. Si le problème persiste, créez une tâche.",
       "acpExecutorStepInterrupted": "Le moteur du plugin a rencontré une erreur interne d’état d’exécution, interrompant cette réponse. Réessayez ou continuez dans cette tâche pour démarrer un nouveau processus du moteur.",
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
@@ -23341,8 +23366,6 @@
         "needsAttention": "En attente de votre saisie",
         "done": "Terminée : cliquez pour voir",
         "error": "Échec : cliquez pour voir",
-        "needsAttentionShort": "À répondre",
-        "errorShort": "Échec",
         "autoContinuePending": "En attente de reprise automatique"
       },
       "scheduleBinding": {
@@ -30799,7 +30822,10 @@
       "refused": "Le modèle a refusé la demande",
       "location": "Cet emplacement est indisponible pour cette tâche"
     },
+    "cooldownKind": {"connection": "Échec de connexion", "billing": "Échec de facturation", "model": "Échec du modèle", "device": "Échec de l’appareil"},
+    "cooldownScope": {"device": "Appareil", "provider": "Fournisseur", "account": "Compte", "model": "Modèle"},
     "why": {
+      "cooldownUntil": "Ignoré temporairement après un échec récent ; le délai est partagé entre les tâches. Lors de la sélection, il restait environ {{seconds}} secondes avant un nouvel essai.",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
       "expiring": "Première selon le quota",
       "order": "La première source disponible",
@@ -30817,6 +30843,7 @@
       "limitedUntil": "Quota épuisé jusqu'au {{reset}}",
       "belowReserve": "Réserve minimale de quota atteinte",
       "belowReservePercent": "Réserve minimale de quota de {{percent}}% atteinte",
+      "quotaUnreadable": "Quota Claude illisible pour le moment ; rien n’a été envoyé afin de protéger la réserve minimale de quota. Réessayez plus tard",
       "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
       "cheapest": "Prix affiché le plus bas",
       "cheapestFree": "Il reste du quota d'abonnement, sans coût supplémentaire",

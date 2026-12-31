@@ -6659,14 +6659,16 @@ export class ClaudeCodeAgent extends BaseAgent {
           });
           if (signal?.aborted) {
             inputQueue.end();
-            rewindTransitionQueries.add(q);
+            const cancelledQuery = q;
+            rewindTransitionQueries.add(cancelledQuery);
             try {
-              await Promise.resolve(q.close());
+              await Promise.resolve(cancelledQuery.close());
             } catch (e) {
               log.warn('cancelled continuation rebuild close threw after send cancellation', {
                 error: String(e),
               });
             }
+            if (appliedHostMcp?.query === cancelledQuery) closeAllAppliedHostMcpServers();
             throw new Error('Claude send cancelled before acceptance');
           }
           startForwardLoop(q);

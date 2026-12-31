@@ -3268,6 +3268,10 @@ it('lets the stopping capture process drain in-flight reads during the close gra
   await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(retiring, 'lease', true)).resolves.toBeNull();
   await expect(h.handlers.get(DESKTOP_LOCAL.LIVE_SCREEN_FRAMES)(retiring, 'lease', true)).resolves.toBeNull();
   await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_AUDIO)(retiring, 'lease')).resolves.toEqual(new Uint8Array(0));
+  const gpu = h.handlers.get(DESKTOP_LOCAL.GPU_CAPTURE);
+  await expect(gpu(retiring, 'lease')).resolves.toBe(false);
+  await expect(gpu(retiring, 'lease', true)).resolves.toBeNull();
+  await expect(gpu(retiring, 'lease', 'stop', 'old-offer')).resolves.toBe(false);
   expect(h.handlers.get(DESKTOP_LOCAL.VIEW_HEARTBEAT)(retiring, 'lease')).toBeUndefined();
   expect(h.handlers.get(DESKTOP_LOCAL.DIAGNOSTIC)(retiring, 'lease', diagnostic)).toBeUndefined();
   expect(h.nativeFrame).not.toHaveBeenCalled();
@@ -3292,6 +3296,7 @@ it('lets the stopping capture process drain in-flight reads during the close gra
       DESKTOP_LOCAL.NATIVE_FRAME,
       DESKTOP_LOCAL.LIVE_SCREEN_FRAMES,
       DESKTOP_LOCAL.NATIVE_AUDIO,
+      DESKTOP_LOCAL.GPU_CAPTURE,
     ])
       await expect(h.handlers.get(key)(caller, 'lease', true)).rejects.toThrow('PERMISSION_DENIED');
     for (const key of [DESKTOP_LOCAL.VIEW_HEARTBEAT, DESKTOP_LOCAL.DIAGNOSTIC])
@@ -3306,6 +3311,7 @@ it('lets the stopping capture process drain in-flight reads during the close gra
     DESKTOP_LOCAL.NATIVE_FRAME,
     DESKTOP_LOCAL.LIVE_SCREEN_FRAMES,
     DESKTOP_LOCAL.NATIVE_AUDIO,
+    DESKTOP_LOCAL.GPU_CAPTURE,
   ])
     await expect(h.handlers.get(key)(retiring, 'lease', true)).rejects.toThrow('PERMISSION_DENIED');
   for (const key of [DESKTOP_LOCAL.VIEW_HEARTBEAT, DESKTOP_LOCAL.DIAGNOSTIC])

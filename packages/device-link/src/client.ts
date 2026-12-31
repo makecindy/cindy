@@ -240,10 +240,15 @@ export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
 export const PEER_UNREACHABLE = 'PEER_UNREACHABLE';
 export const PEER_NOT_REACHED_MESSAGE = 'peer is listed online but could not be reached yet';
 export const PEER_NOT_REACHED_UNSENT_MESSAGE = `${PEER_NOT_REACHED_MESSAGE} (request not sent)`;
+export const PEER_OFFLINE_UNCONFIRMED_MESSAGE = 'peer went offline before confirming the request';
 
 export function isPeerNotReachedError(error: unknown): boolean {
   return error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED'
     && (error.message === PEER_NOT_REACHED_MESSAGE || error.message === PEER_NOT_REACHED_UNSENT_MESSAGE);
+}
+
+export function isPeerOfflineUnconfirmedError(error: unknown): boolean {
+  return error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED' && error.message === PEER_OFFLINE_UNCONFIRMED_MESSAGE;
 }
 
 export interface WsWireEpochCheck {
@@ -590,6 +595,8 @@ interface PendingRequest {
   cancel?: () => void;
   hasWritten(): boolean;
   firstWriteSocket?: WsLike | null;
+  writtenFrames: number;
+  writeFailed?: boolean;
   resolve(env: Envelope): void;
   reject(err: DeviceLinkError): void;
   beforeDispatch?: () => void;
@@ -2978,7 +2985,9 @@ export class DeviceLinkClient {
           expire();
           return true;
         },
+        writtenFrames: 0,
         noteFirstWrite: () => {
+          pendingRequest.writtenFrames += 1;
           if (firstWriteAt !== undefined) return;
           firstWriteAt = this.monotonicNow();
           pendingRequest.firstWriteSocket = this.ws;
@@ -4394,8 +4403,7 @@ export class DeviceLinkClient {
           || (isDeviceSharePeer(pending.dst) && env.deviceShare === undefined)
           || (isProviderSharePeer(pending.dst) && env.providerShare === undefined))) return true;
         const routeDeviceId = payload.dst ?? pending?.dst;
-        const notSent = unreachable && isSharedTaskPeer(pending?.dst) && (pending?.expectKind === 'link-accept'
-          || ((payload as { neverWritten?: unknown }).neverWritten === true && pending?.firstWriteSocket === this.ws));
+        const neverWritten = env.src ? undefined : (payload as { neverWritten?: Record<string, number> }).neverWritten;
         const rememberedGeneration = env.id
           ? this.consumeOutboundRouteGeneration(env.id, routeDeviceId)
           : undefined;
@@ -4426,6 +4434,9 @@ export class DeviceLinkClient {
         }
         if (env.id && pending) {
           const p = pending;
+          const notSent = p.expectKind === 'link-accept' ? isSharedTaskPeer(p.dst) : this.wasNeverWritten(env.id, p, neverWritten);
+          const offlineUnconfirmed = payload.code === 'DEVICE_OFFLINE' && p.expectKind === 'invoke-result' && isSharedTaskPeer(p.dst)
+            && !notSent && !(env.src === undefined && neverWritten === undefined && this.wasOnlyCopyReturned(p));
           this.pending.delete(env.id);
           if (routeDeviceId) this.discardOutboundRouteAttemptsForId(routeDeviceId, env.id);
           if (p.reliableDst) {
@@ -4434,6 +4445,11 @@ export class DeviceLinkClient {
               this.abandonReliablePending(
                 p.reliableDst,
                 `relay rejected reliable link (${payload.code})`,
+                peerRouteLost && isSharedTaskPeer(p.reliableDst) ? {
+                  error: unreachable ? new DeviceLinkError('NOT_CONNECTED', PEER_NOT_REACHED_UNSENT_MESSAGE)
+                    : new DeviceLinkError(payload.code, payload.message),
+                  neverWritten,
+                } : undefined,
               );
             } else {
               this.dropReliablePendingForRequest(p.reliableDst, env.id);
@@ -4441,7 +4457,8 @@ export class DeviceLinkClient {
           }
           p.reject(unreachable
             ? new DeviceLinkError('NOT_CONNECTED', notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE)
-            : new DeviceLinkError(payload.code, payload.message));
+            : offlineUnconfirmed ? new DeviceLinkError('NOT_CONNECTED', PEER_OFFLINE_UNCONFIRMED_MESSAGE)
+              : new DeviceLinkError(payload.code, payload.message));
           return true;
         }
         if (payload.dst && terminalRouteFailure && !stalePeerRouteError) {
@@ -6823,6 +6840,8 @@ export class DeviceLinkClient {
       if (written) this.pending.get(routed.id!)?.noteFirstWrite?.();
       else if (requirePhysicalWrite) throw new DeviceLinkError('BACKPRESSURE', 'awaiting relay authentication');
     } catch (err) {
+      const request = this.pending.get(routed.id!);
+      if (request && !(err instanceof DeviceLinkError)) request.writeFailed = true;
       this.rollbackOutboundRouteGeneration(routed.id!, env.dst, generation);
       throw err;
     }
@@ -8515,8 +8534,23 @@ export class DeviceLinkClient {
       + ` conn=${this.connEpoch}`;
   }
 
-  private abandonReliablePending(dst: string, message: string): void {
-    this.invokeScheduler.cancel(dst, new DeviceLinkError('NOT_CONNECTED', message));
+  private wasNeverWritten(id: string, pending: PendingRequest, neverWritten?: Record<string, number>): boolean {
+    if (!isSharedTaskPeer(pending.dst) || pending.writeFailed) return false;
+    return !pending.hasWritten()
+      || (pending.firstWriteSocket === this.ws && neverWritten?.[id] === pending.writtenFrames);
+  }
+
+  private wasOnlyCopyReturned(pending: PendingRequest): boolean {
+    return !pending.writeFailed && pending.writtenFrames === 1 && pending.firstWriteSocket === this.ws;
+  }
+
+  private abandonReliablePending(
+    dst: string,
+    message: string,
+    unsent?: { error: DeviceLinkError; neverWritten?: Record<string, number> },
+  ): void {
+    const err = new DeviceLinkError('NOT_CONNECTED', message);
+    this.invokeScheduler.cancel(dst, unsent?.error ?? err);
     const peer = this.peerTransport.get(dst);
     if (peer) {
       if (peer.retryTimer) {
@@ -8532,11 +8566,10 @@ export class DeviceLinkClient {
       peer.pendingBytes = 0;
       peer.stalledBypassHead = null;
     }
-    const err = new DeviceLinkError('NOT_CONNECTED', message);
     for (const [id, pending] of this.pending) {
       if (pending.reliableDst !== dst) continue;
       this.pending.delete(id);
-      pending.reject(err);
+      pending.reject(unsent && this.wasNeverWritten(id, pending, unsent.neverWritten) ? unsent.error : err);
     }
   }
 

@@ -103,7 +103,8 @@ describe('create_task_worktree compensation', () => {
     { workingDir: repo, repoDir: undefined, otherRepoDir: other },
     { workingDir: other, repoDir: repo, otherRepoDir: undefined },
   ])('keeps the original checkout in flight when repo_dir changes from $repoDir to $otherRepoDir', async ({ workingDir, repoDir, otherRepoDir }) => {
-    h.rows = [{ workingDir, status: 'active', source: null }, { status: 'active', source: null }];
+    const caller = { workingDir, status: 'active', source: null };
+    h.rows = [caller, ...(otherRepoDir === undefined ? [caller] : []), { status: 'active', source: null }];
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     h.prepare.mockImplementationOnce(async () => {

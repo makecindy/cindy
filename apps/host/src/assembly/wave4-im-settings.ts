@@ -1,4 +1,6 @@
-import type { SlackHookView, ProviderHookView, ProviderBindingView } from '../../../desktop/src/shared/hookControlIpc.js';
+import {
+  HOOK_AUTHORIZATION_OPEN_CHANNEL, type SlackHookView, type ProviderHookView, type ProviderBindingView,
+} from '../../../desktop/src/shared/hookControlIpc.js';
 import type { HostFamilyAssembly } from './context.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { wireWave4ImSettings } from './wiring/wave4-im-settings.js';
@@ -105,7 +107,7 @@ export const hookFields = {
 export const wave4ImSettingsFamily = {
   family: 'wave4-im-settings',
   ports: { imSettings: 'lazy' },
-  nativeOwnerPushChannels: ['maker:hook-control:status-changed'],
+  nativeOwnerPushChannels: ['maker:hook-control:status-changed', { channel: HOOK_AUTHORIZATION_OPEN_CHANNEL, stampedOnly: true }],
   resultFields: {
     'discordBot:disconnect': discordFields,
     'discordBot:reconnect': discordFields,

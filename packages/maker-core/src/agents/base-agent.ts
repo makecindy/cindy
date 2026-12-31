@@ -139,8 +139,10 @@ export interface McpToolResultReceipt {
 export interface McpToolResultQuery {
   serverName: string;
   toolName: string;
+  invocationId?: string;
   input?: unknown;
   requireExactInput?: boolean;
+  discard?: boolean;
 }
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
@@ -1094,7 +1096,10 @@ export interface OneShotUsage {
   cacheCreateTokens?: number;
 }
 
+export type OneShotPart = { type: 'text'; text: string } | { type: 'image'; url: string };
+
 export interface OneShotOptions {
+  parts?: OneShotPart[];
   source?: string;
   sessionId?: string;
   providerId?: string;

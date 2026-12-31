@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -9,6 +10,8 @@ import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
 import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
 import { applyReadDmTopicTitles, followDmTopicTitles } from './dmTopicTitle';
+import { remoteMessageCount } from './remoteBotRoster';
+import { useRemoteBotValue, useRemoteTopicUnreadCount } from './remoteBotsSnapshot';
 
 export interface RemoteBotDmThreadProjection {
   id: string;
@@ -17,6 +20,7 @@ export interface RemoteBotDmThreadProjection {
   threadRoot?: { rootSessionId: string; rootClientId: string };
   lastMessagePreview?: string;
   lastMessageAt?: number;
+  unreadCount?: number;
 }
 
 export interface RemoteBotDmThreadProfile {
@@ -53,6 +57,7 @@ export function parseRemoteBotDmThreadProfile(raw: unknown): RemoteBotDmThreadPr
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
       const session = entry as Record<string, unknown>;
       if (typeof session.id !== 'string' || !session.id) continue;
+      const unreadCount = remoteMessageCount(session.unreadCount);
       const root = session.threadRoot && typeof session.threadRoot === 'object'
         ? session.threadRoot as Record<string, unknown> : null;
       sessions.push({
@@ -63,6 +68,7 @@ export function parseRemoteBotDmThreadProfile(raw: unknown): RemoteBotDmThreadPr
           ? { threadRoot: { rootSessionId: root.rootSessionId, rootClientId: root.rootClientId } } : {}),
         ...(typeof session.lastMessagePreview === 'string' ? { lastMessagePreview: session.lastMessagePreview } : {}),
         ...(isDisplayableTime(session.lastMessageAt) ? { lastMessageAt: session.lastMessageAt } : {}),
+        ...(unreadCount !== undefined ? { unreadCount } : {}),
       });
     }
   }
@@ -118,9 +124,12 @@ export async function findRemoteBotDmTopic(deviceId: string, sessionId: string):
   }
 }
 
+type RemoteBotDmTopicActivity = Pick<BotDmThreadIndexRow,
+  'rootSessionId' | 'rootClientId' | 'lastMessagePreview' | 'lastMessageAt' | 'unreadCount'>;
+
 async function readRemoteBotDmTopicIndex(
   deviceId: string, botId: string, rootSessionId: string, knownIds: ReadonlySet<string> | null, isCurrent: () => boolean,
-): Promise<{ topicIds: ReadonlySet<string>; rows: BotDmThreadIndexRow[] } | null> {
+): Promise<{ topicIds: ReadonlySet<string>; topics: ReadonlyMap<string, RemoteBotDmTopicActivity>; rows: BotDmThreadIndexRow[] | null } | null> {
   const profile = parseRemoteBotDmThreadProfile(await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:bots:get', [botId]));
   if (!isCurrent()) return null;
   if (profile?.id !== botId || !profile.dmThreadsSupported || profile.canonicalSessionId !== rootSessionId) {
@@ -130,7 +139,7 @@ async function readRemoteBotDmTopicIndex(
     role === 'thread' && status === 'active' && threadRoot?.rootSessionId === rootSessionId
       ? [[id, { ...threadRoot, ...activity }] as const] : []));
   const ids = [...topics.keys()];
-  if (knownIds?.size === ids.length && ids.every(id => knownIds.has(id))) return null;
+  if (knownIds?.size === ids.length && ids.every(id => knownIds.has(id))) return { topicIds: knownIds, topics, rows: null };
   const rows: BotDmThreadIndexRow[] = [];
   for (let start = 0; start < ids.length; start += SESSION_READ_BATCH_LIMIT) {
     const batch = await readSessionBatch(ids.slice(start, start + SESSION_READ_BATCH_LIMIT), deviceId);
@@ -144,12 +153,19 @@ async function readRemoteBotDmTopicIndex(
       }
     }
   }
-  return { topicIds: new Set(ids), rows };
+  return { topicIds: new Set(ids), topics, rows };
 }
 
 type RemoteBotDmTopicIndex = { status: 'loading' | 'failed' | 'ready'; rows: readonly BotDmThreadIndexRow[] };
 const LOADING_INDEX: RemoteBotDmTopicIndex = { status: 'loading', rows: [] };
 const INDEX_SETTLE_MS = 120;
+
+function changesTopicCounts(payload: unknown, botId: string): boolean {
+  const changed = parseRemoteResourceChangedPayload(payload);
+  const kind = changed?.activity?.kind;
+  return changed?.collectionId === 'teammates' && (kind === 'read-position' || kind === 'topic-message')
+    && !!changed.resourceRefs?.some(ref => ref.kind === 'bot' && ref.id === botId);
+}
 
 export function useRemoteBotDmTopicIndex(
   deviceId: string, botId: string, rootSessionId: string, open: boolean, visible: boolean,
@@ -157,7 +173,11 @@ export function useRemoteBotDmTopicIndex(
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const [index, setIndex] = useState(LOADING_INDEX);
   const readNow = useRef<(() => void) | null>(null);
+  const readChanges = useRef<(() => void) | null>(null);
   const listedIds = useRef<ReadonlySet<string> | null>(null);
+  const topicUnread = useRemoteTopicUnreadCount(deviceId, botId);
+  const topicState = useRemoteBotValue(deviceId, botId, bot => `${bot.topicUnreadCount}:${bot.topicTimestamp}`);
+  const seenTopicState = useRef(topicState);
   useEffect(() => open ? () => {
     listedIds.current = null;
     setIndex(LOADING_INDEX);
@@ -184,9 +204,14 @@ export function useRemoteBotDmTopicIndex(
         const result = await readRemoteBotDmTopicIndex(deviceId, botId, rootSessionId, knownIds, isCurrent);
         if (result && isCurrent()) {
           listedIds.current = result.topicIds;
-          const rows = result.rows.map(row => ({ ...row, title: renamedWhileReading.get(row.sessionId) ?? row.title }));
-          applyReadDmTopicTitles(rows, deviceId);
-          setIndex({ status: 'ready', rows });
+          if (result.rows) {
+            const rows = result.rows.map(row => ({ ...row, title: renamedWhileReading.get(row.sessionId) ?? row.title }));
+            applyReadDmTopicTitles(rows, deviceId);
+            setIndex({ status: 'ready', rows });
+          } else {
+            setIndex(previous => ({ ...previous, rows: previous.rows.map(({ sessionId, title, updatedAt, ...row }) =>
+              ({ ...(result.topics.get(sessionId) ?? row), sessionId, title, updatedAt })) }));
+          }
           if ([...changedWhileReading].some(id => result.topicIds.has(id))) pending = 'all';
         }
       } catch {
@@ -205,6 +230,10 @@ export function useRemoteBotDmTopicIndex(
     });
     const offPush = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
       if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
+      if (push.channel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
+        if (changesTopicCounts(push.payload, botId)) request('topics');
+        return;
+      }
       const payload = push.payload as {
         sessionId?: string; id?: string; source?: string; patch?: Partial<Session>; message?: { clientId?: string };
       } | null;
@@ -226,21 +255,30 @@ export function useRemoteBotDmTopicIndex(
       else if (reading) changedWhileReading.add(sessionId);
     });
     readNow.current = () => { pending = 'all'; void run(); };
+    readChanges.current = () => request('topics');
     readNow.current();
     return () => {
       cancelled = true;
       readNow.current = null;
+      readChanges.current = null;
       clearTimeout(timer);
       offPush();
       offTitles();
     };
   }, [botId, deviceId, open, owner, rootSessionId, visible]);
+  useEffect(() => {
+    if (seenTopicState.current === topicState) return;
+    seenTopicState.current = topicState;
+    readChanges.current?.();
+  }, [topicState]);
+  const rows = useMemo(() => topicUnread === undefined
+    ? index.rows.map(row => ({ ...row, unreadCount: undefined })) : index.rows, [index.rows, topicUnread]);
   const refresh = useCallback(() => { readNow.current?.(); }, []);
   const retry = useCallback(() => {
     setIndex(LOADING_INDEX);
     readNow.current?.();
   }, []);
-  return { ...index, refresh, retry };
+  return { ...index, rows, refresh, retry };
 }
 
 export async function ensureRemoteBotDmThread(

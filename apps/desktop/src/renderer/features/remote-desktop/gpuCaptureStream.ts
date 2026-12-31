@@ -105,8 +105,10 @@ export async function gpuCaptureStream(
         timerId = setTimeout(finish, timeoutMs);
       });
     }
-    if (waitGeneration === swapGeneration) heldFrameCount = -1;
-    return active();
+    if (waitGeneration !== swapGeneration) return false;
+    const hasFreshFrame = heldFrameCount < 0 || frameCount > heldFrameCount;
+    heldFrameCount = -1;
+    return hasFreshFrame && active();
   };
   return { stream, stop, refresh, hold, resume };
 }
