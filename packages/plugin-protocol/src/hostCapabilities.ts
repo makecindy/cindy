@@ -156,7 +156,7 @@ export function deriveGhostSessionContext(
     return { session_id: sessionId, workdir: workingDir, workdir_is_local: false, workdir_is_read_only: true,
       shared_workspace: { project_root: projectRoot, platform } };
   }
-  if (/[\\/]device-share-workspaces[\\/][0-9a-f-]{36}$/i.test(snapshot?.workingDir ?? fallbackWorkdir ?? '')) {
+  if (/[\\/]device-share-workspaces[\\/]+[0-9a-f-]{36}(?:[\\/]|$)/i.test(snapshot?.workingDir ?? fallbackWorkdir ?? '')) {
     return { session_id: sessionId, workdir: null, workdir_is_local: false, workdir_is_read_only: true };
   }
   if (deviceId) {
