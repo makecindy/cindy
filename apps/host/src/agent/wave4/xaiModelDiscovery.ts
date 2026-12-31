@@ -1,4 +1,4 @@
-import { loadXaiModelsFromDiskCache, refreshXaiModelsFromHttp, type XaiModelDiscoveryDeps } from '../../../../desktop/src/main/maker-host/model-discovery/xaiDiscoveryCore.js';
+import { discardXaiModelsDiskCache, loadXaiModelsFromDiskCache, refreshXaiModelsFromHttp, type XaiModelDiscoveryDeps } from '../../../../desktop/src/main/maker-host/model-discovery/xaiDiscoveryCore.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { getNativeProviderAuthSource } from '../../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { setXaiDiscoveredModels, type XaiDiscoveredModel } from '../../../../desktop/src/main/maker-host/active-catalog.js';
@@ -86,13 +86,10 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
       const applied = await guarded('xai', () => scope.assertBeforeCommit(), () => refreshXaiModelsFromHttp(deps('xai')));
       return () => applied && !closed;
     },
-    accountSignedOut() {
+    accountChanged() {
       if (closed) return;
       clear('xai');
-    },
-    accountSignedIn() {
-      if (closed) return;
-      void guarded('xai', undefined, () => refreshXaiModelsFromHttp(deps('xai'))).catch(() => false);
+      void discardXaiModelsDiskCache(deps('xai', false)).catch(() => undefined);
     },
     close() {
       if (closed) return;

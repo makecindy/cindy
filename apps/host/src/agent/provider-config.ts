@@ -140,8 +140,26 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   const builtinStore: Pick<ProviderSecretStore, 'get' | 'set' | 'remove'> = {
     get: id => { check(); return options.credentials.read(key(providerSecretStorageKey(id))); },
-    set: (id, value) => { options.credentials.write(key(providerSecretStorageKey(id)), value); if (id === 'openai-images') mediaModelDiscovery.credentialChanged(); return true; },
-    remove: id => { options.credentials.remove(key(providerSecretStorageKey(id))); if (id === 'openai-images') mediaModelDiscovery.credentialChanged(); return { success: true }; },
+    set: (id, value) => { changeBuiltinCredential(id, value, () => options.credentials.write(key(providerSecretStorageKey(id)), value)); return true; },
+    remove: id => { changeBuiltinCredential(id, null, () => options.credentials.remove(key(providerSecretStorageKey(id)))); return { success: true }; },
+  };
+  const xaiLoginIdentity = (raw: string | null): string | null => {
+    if (raw === null) return null;
+    try {
+      const identity = (JSON.parse(raw) as { identity?: unknown }).identity;
+      return typeof identity === 'string' ? identity : '';
+    } catch { return ''; }
+  };
+  const readXaiIdentity = (): string | null | undefined => {
+    try { return xaiLoginIdentity(options.credentials.read(key(providerSecretStorageKey('xai')))); } catch { return undefined; }
+  };
+  const changeBuiltinCredential = (id: ProviderSecretId, value: string | null, write: () => void) => {
+    const previous = id === 'xai' ? readXaiIdentity() : undefined;
+    write();
+    if (id === 'openai-images') mediaModelDiscovery.credentialChanged();
+    if (id !== 'xai' || previous === undefined || previous === xaiLoginIdentity(value)) return;
+    xaiModelDiscovery.accountChanged();
+    mediaModelDiscovery.xaiAccountChanged();
   };
   const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
     outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };
@@ -375,14 +393,6 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     } else if (channel === 'maker:claude-oauth:login') {
       claudeOAuthCommitPending = true;
       subscriptionAccounts.loginChanged('anthropic');
-    } else if (channel === 'maker:xai-oauth:logout') {
-      xaiModelDiscovery.accountSignedOut();
-      mediaModelDiscovery.xaiAccountSignedOut();
-    } else if (channel === 'maker:xai-oauth:login') {
-      xaiModelDiscovery.accountSignedOut();
-      mediaModelDiscovery.xaiAccountSignedOut();
-      xaiModelDiscovery.accountSignedIn();
-      mediaModelDiscovery.xaiAccountSignedIn();
     }
   };
   const api = {
@@ -405,12 +415,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
           }
         },
         store(id, value, assertCommit) {
-          options.credentials.write(key(providerSecretStorageKey(id)), value, assertCommit);
-          if (id === 'openai-images') mediaModelDiscovery.credentialChanged();
+          changeBuiltinCredential(id, value, () => options.credentials.write(key(providerSecretStorageKey(id)), value, assertCommit));
         },
         remove(id, assertCommit) {
-          options.credentials.remove(key(providerSecretStorageKey(id)), assertCommit);
-          if (id === 'openai-images') mediaModelDiscovery.credentialChanged();
+          changeBuiltinCredential(id, null, () => options.credentials.remove(key(providerSecretStorageKey(id)), assertCommit));
         },
       };
     },

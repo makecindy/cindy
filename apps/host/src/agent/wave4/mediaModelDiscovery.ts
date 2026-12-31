@@ -98,13 +98,9 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
       openai.clear();
       if (imagesApiKey()) void scoped('openai', unscopedOperation(), () => openai.refresh()).catch(() => undefined);
     },
-    xaiAccountSignedOut() {
+    xaiAccountChanged() {
       if (closed) return;
       applyMedia('xai', null);
-    },
-    xaiAccountSignedIn() {
-      if (closed) return;
-      void scoped('xai', unscopedOperation(), () => xai.refresh()).catch(() => undefined);
     },
     close() {
       if (closed) return;

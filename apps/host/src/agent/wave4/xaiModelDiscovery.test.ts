@@ -205,8 +205,12 @@ test('restoring the saved list at start-up is not blocked by a refresh that alre
   assert.equal(await refresh, 'rejected');
 });
 
-test('signing out of the default Grok account clears only its published list', async () => {
+test('a change of the default Grok account clears its published list and its saved list on disk', async () => {
   const f = fixture();
-  f.discovery.accountSignedOut();
+  fs.mkdirSync(path.dirname(cacheFile('xai')), { recursive: true });
+  fs.writeFileSync(cacheFile('xai'), JSON.stringify({ fetchedAt: new Date().toISOString(), models: [{ id: 'grok-4.5' }] }));
+  f.discovery.accountChanged();
   assert.deepEqual(f.cleared, ['xai']);
+  await waitForXaiDiscoveryIdleForTest();
+  assert.equal(fs.existsSync(cacheFile('xai')), false);
 });

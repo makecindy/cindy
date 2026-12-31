@@ -170,13 +170,10 @@ test('a new images key is refreshed and published even when an ended ChatGPT ref
   assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
 });
 
-test('signing out of the Grok account clears its media list and signing in fetches it again', async () => {
+test('a change of the Grok account clears its media list', async () => {
   const f = fixture();
   await f.discovery.discoverXaiMediaScoped(scope());
   f.applied.length = 0;
-  f.discovery.xaiAccountSignedOut();
+  f.discovery.xaiAccountChanged();
   assert.deepEqual(f.applied, [{ providerId: 'xai', snapshot: null }]);
-  f.discovery.xaiAccountSignedIn();
-  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
-  assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
 });
