@@ -28,7 +28,7 @@ import { buildLegacyAttachmentOssRef, parseAttachmentOssRef } from '../../shared
 import { readStartReviewRequest } from '../maker-ipc/reviewStartHandler.js';
 import { withPreparedOutboundReview } from '../maker-ipc/reviewOutboundInput.js';
 import { localSourceMissingMessage } from '../../shared/attachmentSafety';
-import { createSourceFileAccessError, isMissingSourceFileError, isSourceFileAccessError } from './sourceFileError';
+import { createSourceFileAccessError, isFileNotFoundError, isMissingSourceFileError, isSourceFileAccessError } from './sourceFileError';
 import {
   onSourceFileAccessDiscard,
   readWithSourceFileAccessRecovery,
@@ -340,7 +340,7 @@ async function describeMissingSources(
   if (!sources.some(({ file }) => file !== null && isMissingSourceFileError(error, file))) return error;
   const missing = await Promise.all(sources.map(async ({ file }) => file !== null
     && (isMissingSourceFileError(error, file) || await Promise.race([
-      fsp.stat(file).then(() => false, (failure) => isMissingSourceFileError(failure, file)),
+      fsp.stat(file).then(() => false, isFileNotFoundError),
       new Promise<boolean>((resolve) => { setTimeout(resolve, MISSING_SIBLING_CHECK_MS, false).unref(); }),
     ]))));
   return new Error(localSourceMissingMessage(sources.filter((_, i) => missing[i]).map(({ index }) => index)));

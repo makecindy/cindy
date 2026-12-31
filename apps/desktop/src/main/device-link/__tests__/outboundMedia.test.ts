@@ -89,6 +89,38 @@ describe('attachments that are gone from this computer', () => {
     }
   });
 
+  describe('when Windows reports the path in its own form', () => {
+    const { normalize, resolve } = path.win32;
+    const windowsQueued = (...names: string[]) => ['session', {
+      files: names.map((name) => ({ name, path: `C:/Users/me/${name}`, size: 5 })),
+    }];
+
+    beforeEach(() => {
+      vi.spyOn(path, 'resolve').mockImplementation(resolve);
+      vi.spyOn(fsp, 'stat').mockImplementation(async (file) => { throw gone(normalize(String(file))); });
+    });
+
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('recognizes the first missing file', async () => {
+      uploadLocalFile.mockImplementation(async (file: string) => { throw gone(normalize(file)); });
+      await expect(rewriteOutboundMedia('maker:input:enqueue', windowsQueued('a')))
+        .rejects.toThrow('(source_missing:0)');
+    });
+
+    it('finds the other missing files', async () => {
+      uploadLocalFile.mockImplementation(async (file: string) => { throw gone(file); });
+      await expect(rewriteOutboundMedia('maker:input:enqueue', windowsQueued('a', 'b', 'c')))
+        .rejects.toThrow('(source_missing:0,1,2)');
+    });
+
+    it('leaves a different missing path unchanged', async () => {
+      const failure = gone('C:\\Users\\me\\else');
+      uploadLocalFile.mockRejectedValue(failure);
+      await expect(rewriteOutboundMedia('maker:input:enqueue', windowsQueued('a'))).rejects.toBe(failure);
+    });
+  });
+
   it.each([
     ['another reason', new Error('OSS PUT failed (403)')],
     ['a different missing path', gone('/somewhere/else')],
