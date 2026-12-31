@@ -213,6 +213,7 @@ interface DroppedAnnotations {
 interface DirtyAnnotations {
   dropped?: DroppedAnnotations;
   lastTimeout?: number;
+  unconfirmedMarks?: unknown[];
 }
 
 interface UncertainRemoteAdd {
@@ -359,6 +360,23 @@ function signatureHasAnnotations(signature: string | undefined): boolean {
 function annotationMarksCover(marks: readonly unknown[] | undefined, other: readonly unknown[] | undefined): boolean {
   const keys = new Set((marks ?? []).map((mark) => JSON.stringify(mark)));
   return (other ?? []).every((mark) => keys.has(JSON.stringify(mark)));
+}
+
+function annotationMarksPresentIn(marks: readonly unknown[] | undefined, pool: readonly unknown[] | undefined): unknown[] {
+  const keys = new Set((pool ?? []).map((mark) => JSON.stringify(mark)));
+  return (marks ?? []).filter((mark) => keys.has(JSON.stringify(mark)));
+}
+
+function mergeAnnotationMarks(previous: readonly unknown[] | undefined, next: readonly unknown[] | undefined): unknown[] {
+  const merged = [...(previous ?? [])];
+  const keys = new Set(merged.map((mark) => JSON.stringify(mark)));
+  for (const mark of next ?? []) {
+    const key = JSON.stringify(mark);
+    if (keys.has(key)) continue;
+    keys.add(key);
+    merged.push(mark);
+  }
+  return merged;
 }
 
 function annotationMarksFromSyncedSignature(signature: string | undefined): unknown[] {
@@ -1277,9 +1295,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const localMarks = normalizedDraftAttachmentAnnotations(localPrev).annotationStrokes;
       const peerMarks = normalizedDraftAttachmentAnnotations(att).annotationStrokes;
       const syncedMarks = annotationMarksFromSyncedSignature(previouslySynced?.get(att.id));
+      const unconfirmedPeerMarks = annotationMarksPresentIn(dirty?.unconfirmedMarks, peerMarks);
       const peerKeepsLocalStrokes = hasLocalStrokes &&
         annotationMarksCover(peerMarks, localMarks) &&
-        annotationMarksCover(localMarks, syncedMarks);
+        annotationMarksCover(localMarks, syncedMarks) &&
+        annotationMarksCover(localMarks, unconfirmedPeerMarks);
       const revertedToSynced = Boolean(remoteDeviceId) && dirty?.lastTimeout === undefined &&
         previouslySynced?.get(att.id)?.split('\u0000')[3] === localAnnotations;
       if (
@@ -2712,7 +2732,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         !file.annotated &&
         annotationSignaturePart(file) !== prevSyncedAnnotation
       ) {
-        rememberDirtyAnnotations(key, file.id);
+        const dirty = dirtyAnnotationIdsByKey.get(key)?.get(file.id);
+        rememberDirtyAnnotations(key, file.id, {
+          ...dirty,
+          unconfirmedMarks: mergeAnnotationMarks(dirty?.unconfirmedMarks, normalizedDraftAttachmentAnnotations(file).annotationStrokes),
+        });
       }
       const timeoutAtAdd = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.lastTimeout;
       const replacedRemoval = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
@@ -2820,8 +2844,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             attachmentSignature(latestFile, target.kind) !== confirmedSignature
           ) {
             if (annotationsDropped && peerAtAdd) {
-              const lastTimeout = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.lastTimeout;
+              const dirty = dirtyAnnotationIdsByKey.get(key)?.get(file.id);
+              const lastTimeout = dirty?.lastTimeout;
               rememberDirtyAnnotations(key, file.id, {
+                ...(dirty?.unconfirmedMarks ? { unconfirmedMarks: dirty.unconfirmedMarks } : {}),
                 lastTimeout: lastTimeout === timeoutAtAdd ? undefined : lastTimeout,
                 dropped: {
                   annotations: annotationSignaturePart(file),

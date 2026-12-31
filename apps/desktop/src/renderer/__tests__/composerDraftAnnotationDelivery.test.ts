@@ -1,24 +1,4 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：草稿同步桥（composerDraftSyncBridge）应用对端推来的记录后，本机
- *   图片上的标注要跟着对端一起显示；切离再返回任务时看到的标注集合与对端保存的一致。
- * - Bug／规则依据：#29373。同账号双端草稿，对端追加图片标注并保存后，主端仍只显示自己的标注。
- *   本机上传标注的回复超时（DEVICE_LINK_TIMEOUT）后附件一直算「脏」，对端记录里其实已经含有
- *   本机的笔画，但本机仍按「对端还没存下」保护自己的笔画，把对端新加的笔画丢掉了。
- *   反过来，本机刚删掉一笔、而这次上传没在对端保存成功时，对端推来的旧笔画超集也不能把这次
- *   删除恢复回来，否则同步签名随之更新，重连不会再补发这次删除。
- * - 现有覆盖缺口：composerDraftAnnotationDelivery 用例只覆盖「对端已存下本机标注」这一路；
- *   上传回复丢失后对端再追加标注的路径没有用例；本机删掉一笔后上传失败、对端再推旧笔画的
- *   路径也没有用例。
- * - 最小失败输入：（一）存一张图；本机画标注并上传（上传回复超时）；对端记录里已有本机标注并追加
- *   一笔；对端推送记录；本机应显示「本机 + 对端」两笔。（二）存一张图并带上两笔标注；本机删掉
- *   其中一笔并上传（上传回复超时）；对端记录仍是旧的两笔；对端推送记录；本机应只剩删剩下的
- *   那一笔。
- * - tier：unit（jsdom），无真实等待。
- * - 实测耗时：本文件 25 条用例 1.6 秒（用例本身 23 毫秒）；
- *   apps/desktop/src/renderer/__tests__/ 全量 792 个文件 16336 条用例 133.0 秒。
- * @vitest-environment jsdom
- */
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COMPOSER_DRAFT_CHANGED_CHANNEL,
@@ -504,5 +484,23 @@ describe('delivery of image annotations to another computer', () => {
     await pushFromPeer();
 
     expect(localStrokes('a')).toEqual([...FIRST, ...SECOND]);
+  });
+
+  it('keeps a deletion made after an earlier lost upload reply when the peer pushes that older stroke with a new one', async () => {
+    storesAnnotations = true;
+    await save(image('a'));
+    failAdds = TIMED_OUT;
+    await annotate('a', [...FIRST, ...SECOND]);
+    stored[0]!.annotationStrokes = [...FIRST, ...SECOND];
+    await annotate('a', FIRST);
+    failAdds = null;
+
+    stored[0]!.annotationStrokes = [...FIRST, ...SECOND, ...THIRD];
+    await pushFromPeer();
+    expect(localStrokes('a')).toEqual(FIRST);
+
+    await reconnect();
+    expect(localStrokes('a')).toEqual(FIRST);
+    expect(storedStrokes('a')).toEqual(FIRST);
   });
 });
