@@ -6,6 +6,7 @@ import type { Routine, RoutineState } from '@cindy/maker-scheduler';
 import { todoCheckRoutineId } from '../bot-autonomy/todoCheckRoutine.js';
 import { UNSENT_WORK_KINDS } from '../../shared/unsentWork.js';
 import type { HostSwitchPostponeReason } from '../../shared/windowSlashCommands.js';
+import type { ProviderShareActivity } from '../device-link/providerShareActivityCore.js';
 import { createLogger } from '../logger.js';
 import { describeProfileCheck, type ProfileCheck } from '../managedProfileCheckCore.js';
 import { TEAMMATE_V2_RECEIPT_FILE } from './botProjectMemory.js';
@@ -65,6 +66,7 @@ export function createRoutineHandoverGate(ports: {
   handingOver(): boolean;
   working(): Promise<readonly string[]>;
   unsent(): Promise<readonly string[]>;
+  sharing(): Promise<ProviderShareActivity>;
   ownerRoot(): string;
   waiting(): Promise<Array<{ name: string }>>;
   check(): Promise<ProfileCheck | undefined>;
@@ -92,8 +94,16 @@ export function createRoutineHandoverGate(ports: {
     if (ports.hint(reason)) return;
     const stop = ports.onShowable(() => { if (ports.hint(reason)) stop(); });
   };
+  const stayForSharing = async (root: string) => {
+    const sharing = await ports.sharing();
+    if (postponed || ports.ownerRoot() !== root) return true;
+    if (sharing === 'none') return false;
+    log.info('handover postponed to the next start: models are shared from this computer', { sharing });
+    postpone(sharing === 'sharing' ? 'sharing' : 'check');
+    return true;
+  };
   const handOver = async (root: string) => {
-    if (postponed) return;
+    if (postponed || await stayForSharing(root)) return;
     const before = await ports.working();
     const result = await ports.check();
     if (postponed) return;
@@ -109,6 +119,7 @@ export function createRoutineHandoverGate(ports: {
       postpone('check');
       return;
     }
+    if (await stayForSharing(root)) return;
     const unsent = await ports.unsent();
     const workingAfter = result?.ok ? await ports.working() : [];
     if (postponed || ports.ownerRoot() !== root || (result && !ports.handingOver())) return;

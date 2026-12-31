@@ -294,6 +294,17 @@ it('leaves only received catalogs to the attached Host and retains the desktop m
   expect(local.filter(channel => channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toEqual(attached);
 });
 
+it.each([[true, true], [false, undefined]])('says whether sharing out is missing because the Host runs tasks (attached: %s)', async (hostClientMode, unsupported) => {
+  stopProviderShareRuntime();
+  const handle = vi.mocked(ipcMain.handle);
+  handle.mockClear();
+  registerProviderShareIpc({ hostClientMode });
+  const command = handle.mock.calls.find(([channel]) => channel === 'provider-share:command')![1];
+  const state = await command({} as Electron.IpcMainInvokeEvent, { action: 'owned', range: 'all' }) as { unsupported?: true };
+  expect(state).toMatchObject({ ready: false, shares: [] });
+  expect(state.unsupported).toBe(unsupported);
+});
+
 it('persists private received notes in the requesting account and rejects stale IPC owners', async () => {
   state.noteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-received-note-'));
   try {

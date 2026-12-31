@@ -1,6 +1,8 @@
 import { app, Notification, type BrowserWindow } from 'electron';
 
+import { HOST_SWITCH_POSTPONED_TEXT } from '../../shared/windowSlashCommands.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
+import { readProviderShareActivity } from '../device-link/providerShareActivity.js';
 import { t } from '../i18n.desktop.js';
 import { installedHandoverSwitch } from '../hostHandoverSwitchCore.js';
 import { createLogger } from '../logger.js';
@@ -38,13 +40,19 @@ export function createDesktopRoutineHandover(
         ...(pluginSignInActive() ? ['plugin-sign-in'] : []),
       ];
     },
+    sharing: async () => {
+      const switching = () => hasManagedRetirement() && !withdrawn();
+      if (!switching()) return 'none';
+      const sharing = await readProviderShareActivity();
+      return switching() ? sharing : 'none';
+    },
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
     check: async () => withdrawn() ? undefined : checkManagedRetirement(),
     postpone: postponeManagedSwitch,
     hint: (reason) => withdrawn() || showNoticeInWindow(
       getMainWindow(),
-      t(reason === 'unsent' ? 'profileHandover.SWITCH_POSTPONED_UNSENT' : 'profileHandover.SWITCH_POSTPONED'),
+      t(HOST_SWITCH_POSTPONED_TEXT[reason]),
     ),
     retire() {
       if (!withdrawn() && app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),

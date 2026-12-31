@@ -14,6 +14,7 @@ import {
   type ProviderShareManagementPorts,
 } from './providerShareManagementRuntimeCore.js';
 import { flushStandbyUsage, importStandbyUsage } from './providerShareAvailabilityUsage.js';
+import { recordOpenProviderShareLinks } from './providerShareActivity.js';
 import { prepareShareAvailability, publishShareAvailability, refreshStandbyGuests } from './providerShareAvailability.js';
 import { revokeStandbyReshares } from './providerShareDelegatedAccess.js';
 import {
@@ -640,6 +641,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       }, member.joinedAt);
     },
     changed() {
+      recordOpenProviderShareLinks();
       const currentShares = [...getProviderShareHostSnapshot()]
         .sort((a, b) => (a.shareId ?? '').localeCompare(b.shareId ?? ''));
       const nextByShare = new Map<string, string>();
@@ -1374,7 +1376,10 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean; le
   ipcMain.handle(PROVIDER_SHARE_IPC.COMMAND, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Provider sharing is local only');
     assertTrustedAppRendererEvent(event);
-    return execute(parseProviderShareCommand(raw), captureProviderManagementScope(() => activeOwnerScopeKey() + ':' + getActiveAuthRealm()));
+    const command = parseProviderShareCommand(raw);
+    const result = await execute(command, captureProviderManagementScope(() => activeOwnerScopeKey() + ':' + getActiveAuthRealm()));
+    return options.hostClientMode && command.action === 'owned' && !(result as ProviderShareOwnerState).ready
+      ? { ...result as ProviderShareOwnerState, unsupported: true } satisfies ProviderShareOwnerState : result;
   });
 }
 

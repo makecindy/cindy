@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
 
+import type { ProviderShareActivity } from '../../device-link/providerShareActivityCore.js';
 import type { ProfileCheck } from '../../managedProfileCheckCore.js';
 import { todoCheckRoutineId } from '../../bot-autonomy/todoCheckRoutine.js';
 import { buddiesWithUnconvertedRoutines, createRoutineHandoverGate, mayHaveUnconvertedRoutines, v1RoutinesFile } from '../v1RoutineHandoverCore.js';
@@ -28,9 +29,10 @@ function gate(buddies = [ada, ben], handingOver = true) {
   const watchers = new Set<() => void>();
   const state = { root, busy: false, window: true, notifications: true, handingOver };
   const unsent = vi.fn(async (): Promise<readonly string[]> => []);
+  const sharing = vi.fn(async (): Promise<ProviderShareActivity> => 'none');
   const waiting = vi.fn(async () => buddiesWithUnconvertedRoutines(root, buddies));
-  return { retire, tell, notify, watchers, state, waiting, check, unsent, postpone, hinted, ...createRoutineHandoverGate({
-    unsent, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
+  return { retire, tell, notify, watchers, state, waiting, check, unsent, sharing, postpone, hinted, ...createRoutineHandoverGate({
+    unsent, sharing, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
     hint(reason) { if (state.window) hinted(reason); return state.window; },
     show(names) { if (state.window) tell(names); return state.window; },
     notify(names) { if (state.notifications) notify(names); return state.notifications; },
@@ -259,4 +261,37 @@ it.each([
   await run.signedIn();
   expect(run.retire).not.toHaveBeenCalled();
   expect(run.hinted).toHaveBeenCalledTimes(hints);
+});
+
+it.each([['sharing', 'sharing'], ['unknown', 'check']] as const)('stays on Desktop while sharing is %s, and switches at the next start once it ended', async (sharing, reason) => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  run.sharing.mockResolvedValue(sharing);
+  await run.signedIn();
+  await run.upgraded();
+  expect(run.check).not.toHaveBeenCalled();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith(reason);
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith(reason);
+  const next = gate();
+  next.check.mockResolvedValue({ ok: true });
+  await next.signedIn();
+  expect(next.retire).toHaveBeenCalledOnce();
+});
+
+it('stays on Desktop when sharing begins during the profile check', async () => {
+  const run = gate();
+  run.check.mockImplementation(async () => { run.sharing.mockResolvedValue('sharing'); return { ok: true }; });
+  await run.signedIn();
+  expect(run.unsent).not.toHaveBeenCalled();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('sharing');
+});
+
+it('says nothing about sharing after another account signed in', async () => {
+  const run = gate();
+  run.sharing.mockImplementation(async () => { run.state.root = 'another-account'; return 'sharing'; });
+  await run.signedIn();
+  expect(run.postpone).not.toHaveBeenCalled();
+  expect(run.retire).not.toHaveBeenCalled();
 });

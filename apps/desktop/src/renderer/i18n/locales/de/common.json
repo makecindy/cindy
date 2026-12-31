@@ -64,6 +64,7 @@
       "shareCrossRegion": "Im Hintergrunddienst-Modus noch nicht verfügbar: geteilte Modelle aus einer anderen Region",
       "ssh": "Im Hintergrunddienst-Modus noch nicht verfügbar: SSH-Remoteprojekte"
     },
+    "shareOut": "Im Hintergrunddienst-Modus noch nicht verfügbar: Modelle mit anderen teilen. Bestehende Freigaben sind pausiert, bis eine spätere Version dies unterstützt.",
     "providerGroup": "Im Hintergrunddienst-Modus noch nicht verfügbar: Computergruppen"
   },
   "profileHandover": {
@@ -83,6 +84,7 @@
     "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support.",
     "SWITCH_POSTPONED": "Der Wechsel zum Hintergrunddienst hat diesmal nicht geklappt. Du kannst Cindy wie gewohnt verwenden. Beim nächsten Öffnen wird es erneut versucht.",
     "SWITCH_POSTPONED_UNSENT": "Es gibt noch ungesendete Inhalte, daher wurde diesmal nicht zum Hintergrunddienst gewechselt. Öffne Cindy danach erneut, um es noch einmal zu versuchen.",
+    "SWITCH_POSTPONED_SHARING": "Dieser Computer teilt gerade Modelle mit anderen, und der Hintergrunddienst kann das Teilen noch nicht übernehmen. Deshalb wurde diesmal nicht gewechselt. Widerrufe die Freigaben und öffne Cindy erneut, oder warte auf eine spätere Version.",
     "ENTRY_REFUSED": "Cindy kennt diese Datei im Datenordner nicht. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
     "ENTRY_REFUSED_HELP": "Beende Programme, die die Datei verwenden könnten, verschiebe sie an einen anderen Ort, ohne sie zu löschen, und öffne Cindy erneut. Wenn sich Cindy immer noch nicht öffnet, starte den Computer neu und versuche es noch einmal.",
     "ENTRY_LINKED": "Diese Datei im Datenordner ist mit einer Datei an einem anderen Ort verknüpft. Zum Schutz deiner Daten wurde Cindy diesmal nicht geöffnet:",
