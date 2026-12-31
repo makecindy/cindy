@@ -581,3 +581,136 @@ it('同步模式追加成功后按磁盘实际大小重算当日预算,连续写
   expect(text).not.toContain('main log day size limit');
   expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096);
 });
+
+it('跨日打开新日志流时保留已准入记录的跨进程预留', async () => {
+  // reset-modules: 需要两个各自独立的 logger 模块状态,模拟共享同一日志目录的两个写入进程
+  vi.resetModules();
+  const first = await import('../logger.js');
+  // reset-modules: 第二个独立模块状态模拟共享同一日志目录的另一写入进程
+  vi.resetModules();
+  const second = await import('../logger.js');
+  const dir = path.join(root, 'new-day-reserve');
+  const streams: fs.WriteStream[] = [];
+  const origCreateWriteStream = fs.createWriteStream.bind(fs);
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+    const stream = origCreateWriteStream(...args);
+    streams.push(stream);
+    return stream;
+  });
+  const origRename = fs.renameSync.bind(fs);
+  let armed = false;
+  let publications = 0;
+  let interleaved = false;
+  let secondLogger: ReturnType<typeof second.createLogger> | null = null;
+  const rename = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    origRename(from, to);
+    if (!armed || interleaved || !String(to).includes('.main-log-reserve-')) return;
+    publications += 1;
+    if (publications !== 2) return;
+    interleaved = true;
+    secondLogger!.info(`peer record ${'b'.repeat(3000)}`);
+  });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 0, 0));
+    first.initLogger({ isDev: false, level: 'trace', logDir: dir });
+    second.initLogger({ isDev: false, level: 'trace', logDir: dir });
+    first.__testing.setMainLogDayByteLimit(8192);
+    second.__testing.setMainLogDayByteLimit(8192);
+    const firstLogger = first.createLogger('first-writer');
+    secondLogger = second.createLogger('second-writer');
+    first.flushMainLogSync();
+    second.flushMainLogSync();
+    vi.setSystemTime(new Date(2026, 11, 31, 0, 0, 1));
+    armed = true;
+    firstLogger.info(`first record ${'a'.repeat(5800)}`);
+    armed = false;
+    expect(interleaved).toBe(true);
+    first.flushMainLogSync();
+    second.flushMainLogSync();
+    const file = fs.readdirSync(dir).find((name) => name.includes('2026-12-31') && name.endsWith('.log'));
+    const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+    expect(text).toContain('first record');
+    expect(text).not.toContain('peer record');
+    expect(text).toContain('main log day size limit (8192 bytes) reached; dropping non-fatal records');
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8192);
+  } finally {
+    armed = false;
+    vi.useRealTimers();
+    rename.mockRestore();
+    open.mockRestore();
+    first.flushMainLogSync({ enterSyncMode: true });
+    second.flushMainLogSync({ enterSyncMode: true });
+    await Promise.all(streams.map(async (stream) => {
+      if (stream.closed) return;
+      const closed = once(stream, 'close').catch(() => undefined);
+      if (!stream.writableEnded && !stream.destroyed) {
+        try { stream.end(); } catch { stream.destroy(); }
+      }
+      await closed;
+    }));
+  }
+});
+
+it('跨进程预留发布失败时拒绝非致命记录并写入上限提示', async () => {
+  // reset-modules: 需要两个各自独立的 logger 模块状态,模拟共享同一日志目录的两个写入进程
+  vi.resetModules();
+  const first = await import('../logger.js');
+  // reset-modules: 第二个独立模块状态模拟共享同一日志目录的另一写入进程
+  vi.resetModules();
+  const second = await import('../logger.js');
+  const dir = path.join(root, 'publish-failure');
+  const streams: fs.WriteStream[] = [];
+  const origCreateWriteStream = fs.createWriteStream.bind(fs);
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+    const stream = origCreateWriteStream(...args);
+    streams.push(stream);
+    return stream;
+  });
+  try {
+    first.initLogger({ isDev: false, level: 'trace', logDir: dir });
+    second.initLogger({ isDev: false, level: 'trace', logDir: dir });
+    first.__testing.setMainLogDayByteLimit(8192);
+    second.__testing.setMainLogDayByteLimit(8192);
+    const firstLogger = first.createLogger('first-writer');
+    const secondLogger = second.createLogger('second-writer');
+    firstLogger.info(`first small ${'s'.repeat(80)}`);
+    secondLogger.info(`second small ${'t'.repeat(80)}`);
+    first.flushMainLogSync();
+    second.flushMainLogSync();
+    await new Promise((resolve) => setImmediate(resolve));
+    const origRename = fs.renameSync.bind(fs);
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).includes('.main-log-reserve-')) {
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }
+      origRename(from, to);
+    });
+    try {
+      firstLogger.info(`first record ${'a'.repeat(5000)}`);
+      secondLogger.info(`second record ${'b'.repeat(5000)}`);
+      first.flushMainLogSync();
+      second.flushMainLogSync();
+    } finally {
+      rename.mockRestore();
+    }
+    const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+    const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+    expect(text).not.toContain('first record');
+    expect(text).not.toContain('second record');
+    expect(text).toContain('main log day size limit (8192 bytes) reached; dropping non-fatal records');
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8192);
+  } finally {
+    open.mockRestore();
+    first.flushMainLogSync({ enterSyncMode: true });
+    second.flushMainLogSync({ enterSyncMode: true });
+    await Promise.all(streams.map(async (stream) => {
+      if (stream.closed) return;
+      const closed = once(stream, 'close').catch(() => undefined);
+      if (!stream.writableEnded && !stream.destroyed) {
+        try { stream.end(); } catch { stream.destroy(); }
+      }
+      await closed;
+    }));
+  }
+});

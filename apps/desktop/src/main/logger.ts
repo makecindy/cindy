@@ -47,6 +47,7 @@ let mainLogDayByteLimit = MAX_MAIN_LOG_BYTES_PER_DAY;
 let mainLogBudgetDateKey = '';
 let mainLogBudgetBytes = 0;
 let mainLogBudgetDiskBytes = 0;
+let mainLogAdmitReserveBytes = 0;
 let mainLogBudgetNoticeDateKey = '';
 let mainLogReserveFileName = '';
 let mainLogReservePublished = '';
@@ -1172,8 +1173,8 @@ function roundMainLogReserveBytes(bytes: number): number {
   return Math.ceil(bytes / chunk) * chunk;
 }
 
-function publishMainLogReservation(source?: Record<string, number>): void {
-  if (!mainSlot.dir || !mainLogReserveFileName) return;
+function publishMainLogReservation(source?: Record<string, number>): boolean {
+  if (!mainSlot.dir || !mainLogReserveFileName) return true;
   const incoming = source ?? mainLogReservedMapByDate();
   const ordered: Record<string, number> = {};
   for (const key of Object.keys(incoming).sort()) {
@@ -1190,12 +1191,12 @@ function publishMainLogReservation(source?: Record<string, number>): void {
     mainForeignReserve = foreign;
   }
   const payload = Object.keys(ordered).length === 0 ? '' : JSON.stringify(ordered);
-  if (payload === mainLogReservePublished) return;
+  if (payload === mainLogReservePublished) return true;
   const filePath = path.join(mainSlot.dir, mainLogReserveFileName);
   try {
     if (!payload) {
       try { fs.unlinkSync(filePath); } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return;
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return false;
       }
     } else {
       const tmpPath = `${filePath}.tmp`;
@@ -1203,17 +1204,19 @@ function publishMainLogReservation(source?: Record<string, number>): void {
       fs.renameSync(tmpPath, filePath);
     }
     mainLogReservePublished = payload;
+    return true;
   } catch {
+    return false;
   }
 }
 
-function publishActiveMainLogReservation(extraBytes = 0): void {
-  if (!mainSlot.dir || !mainLogReserveFileName || !mainLogBudgetDateKey) return;
-  const pending = Math.max(0, mainLogBudgetBytes - mainLogBudgetDiskBytes) + extraBytes;
+function publishActiveMainLogReservation(): boolean {
+  if (!mainSlot.dir || !mainLogReserveFileName || !mainLogBudgetDateKey) return true;
+  const pending = Math.max(0, mainLogBudgetBytes - mainLogBudgetDiskBytes) + mainLogAdmitReserveBytes;
   const map: Record<string, number> = { ...mainForeignReserve };
   if (pending > 0) map[mainLogBudgetDateKey] = pending;
   else delete map[mainLogBudgetDateKey];
-  publishMainLogReservation(map);
+  return publishMainLogReservation(map);
 }
 
 function mainLogReservePid(name: string): number {
@@ -1311,13 +1314,19 @@ function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
     writeMainLogLimitNotice(now, dateKey);
     return false;
   }
-  publishActiveMainLogReservation(bytes);
+  mainLogAdmitReserveBytes = bytes;
+  if (!publishActiveMainLogReservation()) {
+    mainLogAdmitReserveBytes = 0;
+    writeMainLogLimitNotice(now, dateKey);
+    return false;
+  }
   const peerReserved = readPeerMainLogReservedBytes(dateKey);
   const diskNow = mainLogDayDiskBytes(dateKey, mainSlot.dateKey === dateKey ? mainSlot.stream : null);
   const freshUsed = mainLogBudgetBytes + Math.max(0, diskNow - mainLogBudgetDiskBytes);
   if (freshUsed + peerReserved + bytes > mainLogDayByteLimit) {
     mainLogBudgetDiskBytes = diskNow;
     mainLogBudgetBytes = freshUsed;
+    mainLogAdmitReserveBytes = 0;
     publishActiveMainLogReservation();
     writeMainLogLimitNotice(now, dateKey);
     return false;
@@ -1327,6 +1336,7 @@ function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
 
 function writeMainLine(line: string, now: Date, isFatal = false): void {
   if (!mainSlot.dir) return;
+  mainLogAdmitReserveBytes = 0;
   if (!admitMainLogLine(line, now, isFatal)) return;
   const bytes = Buffer.byteLength(line);
   if (mainSyncMode) {
@@ -1336,6 +1346,7 @@ function writeMainLine(line: string, now: Date, isFatal = false): void {
       mainSlot.sentinelWritten = false;
       updateCurrentMainLogPointers(dailyLogPath(mainSlot, key));
     }
+    mainLogAdmitReserveBytes = 0;
     if (appendMainLinesSync(key, line, false)) {
       recomputeMainLogDayBudget(key, mainSlot.dateKey === key ? mainSlot.stream : null);
     } else {
@@ -1349,11 +1360,13 @@ function writeMainLine(line: string, now: Date, isFatal = false): void {
       mainPendingQueue.push({ dateKey: mainSlot.dateKey || dateKeyLocal(now), line, isFatal: true });
       chargeMainLogBytes(bytes);
     } else {
+      mainLogAdmitReserveBytes = 0;
       publishActiveMainLogReservation();
     }
     return;
   }
   mainPendingQueue.push({ dateKey: mainSlot.dateKey, line, isFatal });
+  mainLogAdmitReserveBytes = 0;
   chargeMainLogBytes(bytes);
   scheduleMainPump();
 }
