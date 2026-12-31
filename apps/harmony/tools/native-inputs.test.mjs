@@ -157,7 +157,7 @@ async function nativeInputs(name) {
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',
-    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', chatApiBaseUrl='https://chat.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskPeer=()=>null; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
+    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', agentNetApiBaseUrl='https://net.test.invalid', chatApiBaseUrl='https://chat.test.invalid', shareBaseUrl='https://share.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskPeer=()=>null; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
   };
   const files = await build({entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/nativeEntry.js',import.meta.url))],
     bundle:true, write:false, format:'esm', plugins:[{name:'native-input-test',setup(b) {
@@ -166,6 +166,27 @@ async function nativeInputs(name) {
     }}]});
   return import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64') + '#' + name);
 }
+
+test('mobile group links reach the invitation panel on cold and warm launch without widening other schemes', async t => {
+  globalThis.nativeInputTest = { push: { on() {} } };
+  t.after(() => { delete globalThis.nativeInputTest; });
+  const { installInputs, launch } = await nativeInputs('mobile-group-links');
+  const events = [], app = {}, ability = {};
+  const open = uri => launch({ action: 'ohos.want.action.viewData', uri }, ability);
+  const invite = 'cindy://chat-invite/' + 'A'.repeat(43);
+  const address = 'cindy://public-group/sample-room';
+  open(invite);
+  installInputs(app);
+  app.native.listen(event => events.push(event));
+  assert.deepEqual(events, [{ incomingLink: invite }]);
+  open(address);
+  assert.deepEqual(events, [{ incomingLink: invite }, { incomingLink: address }]);
+  for (const uri of ['cindy://gift/example', 'cindy://provider-share/join?test', 'cindy://relay/join?test',
+    'cindy://chat-invite.invalid/example', 'cindydev://public-group/sample-room', 'xdt-maker://public-group/sample-room']) {
+    open(uri);
+  }
+  assert.equal(events.length, 2);
+});
 
 test('register, rotate and unbind one device and import only granted share URIs', async () => {
   const store=new Map(), calls=[], rotations=[], events=[];
@@ -235,6 +256,35 @@ test('register, rotate and unbind one device and import only granted share URIs'
     ws.settings.relays.route = undefined;
     launch({ uri: 'cindycn://relay/join?test' }, ability);
     assert.deepEqual(events.pop(), { relayInvitation: 'cindycn://relay/join?test' });
+    for (const uri of ['https://share.test.invalid/gift?face=month#C23456789ABCDEFG','https://share.test.invalid/g/example',
+      'https://share.test.invalid/chat-invite/'+'t'.repeat(32),'https://test.invalid/provider-share/join#'+'x'.repeat(43),
+      'https://net.test.invalid/api/agent-net/provider-share/join#an2.example',
+      'https://test.invalid/api/agent-net/provider-share/join#an2.example']) {
+      launch({uri},ability);
+      assert.deepEqual(events.pop(),{incomingLink:uri});
+    }
+    for (const host of ['gift','public-group','chat-invite','provider-share']) {
+      const uri='cindycn://'+host+'/example';
+      launch({uri},ability);
+      assert.deepEqual(events.pop(),{incomingLink:uri});
+    }
+    const shared = 'https://private.test.invalid:8443/relay/api/agent-net/provider-share/join#an2.example';
+    launch({ action:'ohos.want.action.viewData', uri:shared }, ability);
+    assert.equal(events.length, 0);
+    for (const utd of ['general.hyperlink', 'general.plain-text']) {
+      launch({ action:'ohos.want.action.sendData', records:[{utd, content:shared}] }, ability);
+      await Promise.resolve();
+      assert.deepEqual(events.pop(), {incomingLink:shared, sharedProvider:true});
+    }
+    const notes = 'Please save this link: ' + shared;
+    launch({ action:'ohos.want.action.sendData', records:[{utd:'general.plain-text',content:notes}] }, ability);
+    await Promise.resolve();
+    assert.deepEqual(events.pop(), {share:{text:notes,uris:[]}});
+    launch({ action:'ohos.want.action.sendMultipleData', records:[
+      {utd:'general.hyperlink',content:shared}, {utd:'general.file',uri:'file://docs/Download/example.txt'}
+    ] }, ability);
+    await Promise.resolve();
+    assert.deepEqual(events.pop(), {share:{text:shared,uris:['file://docs/Download/example.txt']}});
     failures.add(chat);
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
     failures.clear();
@@ -391,11 +441,24 @@ test('module.json5 declares separate HarmonyOS viewData FileOpen skill with whit
   assert.ok(browsable.uris.every(uri => uri.scheme === 'cindycn'));
   assert.ok(browsable.uris.some(uri => uri.host === 'session'));
   assert.deepEqual(entry.skills.flatMap(skill => skill.uris || []).filter(uri => uri.scheme === 'cindy'),
-    [{scheme:'cindy',host:'session'}]);
+    [{scheme:'cindy',host:'session'}, {scheme:'cindy',host:'chat-invite'}, {scheme:'cindy',host:'public-group'}]);
   const legacy = entry.skills.find(skill => skill.uris?.some(uri => uri.scheme === 'xdt-maker'));
   assert.ok(legacy?.actions.includes('ohos.want.action.viewData') && legacy.entities.includes('entity.system.browsable'));
   assert.deepEqual(entry.skills.flatMap(skill => skill.uris || []).filter(uri => uri.scheme === 'xdt-maker'),
     [{scheme:'xdt-maker',host:'session'}]);
+  const web = entry.skills.find(skill => skill.actions?.includes('ohos.want.action.viewData') &&
+    skill.entities?.includes('entity.system.browsable') && skill.uris?.some(uri => uri.scheme === 'https'));
+  const share = entry.skills.find(skill => skill.actions?.includes('ohos.want.action.sendData'));
+  assert.ok(share?.uris.some(uri => uri.utd === 'general.hyperlink' && uri.maxFileSupported === 1));
+  assert.equal(web?.domainVerify, true);
+  assert.deepEqual(web?.uris,[
+    {scheme:'https',host:'share.cindy.com.cn',path:'gift'},
+    {scheme:'https',host:'share.cindy.com.cn',pathStartWith:'g/'},
+    {scheme:'https',host:'share.cindy.com.cn',pathStartWith:'chat-invite/'},
+    {scheme:'https',host:'device-link.cindy.com.cn',path:'provider-share/join'},
+    {scheme:'https',host:'device-link.cindy.com.cn',path:'api/agent-net/provider-share/join'},
+    {scheme:'https',host:'agent-net.cindy.com.cn',path:'api/agent-net/provider-share/join'}
+  ]);
 
   const fileOpen = entry.skills.find(skill =>
     skill.actions?.includes('ohos.want.action.viewData') && !skill.entities?.includes('entity.system.browsable'),

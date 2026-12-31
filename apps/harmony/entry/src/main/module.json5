@@ -65,6 +65,10 @@
                 "host": "auth"
               },
               { "scheme": "cindycn", "host": "relay", "path": "join" },
+              { "scheme": "cindycn", "host": "gift" },
+              { "scheme": "cindycn", "host": "chat-invite" },
+              { "scheme": "cindycn", "host": "public-group" },
+              { "scheme": "cindycn", "host": "provider-share", "path": "join" },
               { "scheme": "cindycn", "host": "shared-task", "path": "join" },
               { "scheme": "cindycn", "host": "shared-session" },
               { "scheme": "cindycn", "host": "session" }
@@ -75,7 +79,22 @@
             "entities": ["entity.system.browsable"],
             "uris": [
               { "scheme": "cindy", "host": "session" },
+              { "scheme": "cindy", "host": "chat-invite" },
+              { "scheme": "cindy", "host": "public-group" },
               { "scheme": "xdt-maker", "host": "session" }
+            ]
+          },
+          {
+            "entities": ["entity.system.browsable"],
+            "actions": ["ohos.want.action.viewData"],
+            "domainVerify": true,
+            "uris": [
+              { "scheme": "https", "host": "share.cindy.com.cn", "path": "gift" },
+              { "scheme": "https", "host": "share.cindy.com.cn", "pathStartWith": "g/" },
+              { "scheme": "https", "host": "share.cindy.com.cn", "pathStartWith": "chat-invite/" },
+              { "scheme": "https", "host": "device-link.cindy.com.cn", "path": "provider-share/join" },
+              { "scheme": "https", "host": "device-link.cindy.com.cn", "path": "api/agent-net/provider-share/join" },
+              { "scheme": "https", "host": "agent-net.cindy.com.cn", "path": "api/agent-net/provider-share/join" }
             ]
           },
           {
@@ -205,6 +224,11 @@
               "ohos.want.action.sendMultipleData"
             ],
             "uris": [
+              {
+                "scheme": "file",
+                "utd": "general.hyperlink",
+                "maxFileSupported": 1
+              },
               {
                 "scheme": "file",
                 "utd": "general.plain-text",

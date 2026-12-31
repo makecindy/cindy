@@ -9,7 +9,7 @@ import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAva
 import { callAudio, callPermission } from './callAudio';
 import { dictation } from './dictation';
 import { readSession, saveSession, request, notificationPreferences } from './platform';
-import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, deviceLinkApiBaseUrl, chatApiBaseUrl } from './protocol.generated';
+import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, deviceLinkApiBaseUrl, agentNetApiBaseUrl, chatApiBaseUrl, shareBaseUrl } from './protocol.generated';
 
 let ability, listener, queued, sequence = 0;
 function deliver(event) { if (listener) listener(event); else queued = event; }
@@ -47,6 +47,15 @@ export function launch(want, owner) {
     deliver({ relayInvitation: want.uri });
     return;
   }
+  if (typeof want.uri==='string' && (/^cindy(?:cn)?:\/\/(?:public-group|chat-invite)(?:[/?#]|$)/.test(want.uri) ||
+      /^cindycn:\/\/(?:gift|provider-share)(?:[/?#]|$)/.test(want.uri) ||
+      (want.uri.startsWith(shareBaseUrl+'/') && /^\/(?:gift[?#]|g\/|chat-invite\/)/.test(want.uri.slice(shareBaseUrl.length))) ||
+      want.uri.startsWith(deviceLinkApiBaseUrl+'/provider-share/join#') ||
+      want.uri.startsWith(deviceLinkApiBaseUrl+'/api/agent-net/provider-share/join#') ||
+      want.uri.startsWith(agentNetApiBaseUrl+'/api/agent-net/provider-share/join#'))) {
+    deliver({ incomingLink:want.uri.length<=8192 ? want.uri : '' });
+    return;
+  }
   const invitation = want.uri?.startsWith('cindycn:') && parseSharedTaskInvitationIntent(want.uri);
   if (invitation) { deliver({ invitation }); return; }
   if (want.uri?.startsWith('cindycn:') && parseAgentNetSharingInvitation(want.uri, 'shared-task')) {
@@ -71,7 +80,17 @@ export function launch(want, owner) {
     if (generation !== sequence) return;
     const texts = [], uris = [];
     const own = owner.context.abilityInfo.bundleName;
-    for (const record of data.getRecords().slice(0,20)) {
+    const records = data.getRecords();
+    const single = records.length === 1 ? records[0] : undefined;
+    if ((single?.utd === 'general.hyperlink' || single?.utd === 'general.plain-text') &&
+        typeof single.content === 'string' && !single.uri) {
+      const link = single.content.trim();
+      if (/^https?:\/\/[^\s?#\\]+\/api\/agent-net\/provider-share\/join#/.test(link)) {
+        deliver({ incomingLink: link.length <= 8192 ? link : '', sharedProvider: true });
+        return;
+      }
+    }
+    for (const record of records.slice(0,20)) {
       if (typeof record.content === 'string' && record.content) texts.push(record.content.slice(0,32768));
       if (isAllowedIncomingFileUri(record.uri, own)) uris.push(record.uri);
     }

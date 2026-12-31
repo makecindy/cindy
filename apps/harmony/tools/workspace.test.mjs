@@ -12129,6 +12129,327 @@ test('settings task detail mute updates home and rejects saving after leaving th
   await assert.rejects(editor.saveProject(profile.name, profile.icon, profile.directories, false));
   assert.equal(writes.length, 1);
 });
+test('provider acceptance can retry before a write but stays uncertain after a lost reply', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('provider-retry');
+  const links = app.incomingLinks, sent = [];
+  app.show({ relay:'online', devices:[{ id:'desk', title:'Desk' }] });
+  const client = {
+    isLinkReady: () => true,
+    async invoke(host, { args:[command] }, timeout, options) {
+      options.beforeDispatch();
+      options.preSend();
+      options.onRequestWritten?.();
+      sent.push(command.operation);
+      if (command.operation === 'preview') return { ok:true, result:{ status:'preview', owner:'Owner', provider:'Test' } };
+      throw Error('lost reply');
+    },
+  };
+  app.client = client;
+  links.receive('https://device-link.cindy.com.cn/provider-share/join#' + 'A'.repeat(43) + '?app=cindycn');
+  for (const failure of ['client', 'relay']) {
+    assert.equal((await links.run('start')).phase, 'choose');
+    assert.equal((await links.run('preview', 'desk')).phase, 'share');
+    if (failure === 'client') app.client = undefined;
+    else app.show({ relay:'offline' });
+    await assert.rejects(links.run('confirm'), error => error.feedbackKey === 'action_unavailable');
+    assert.equal(links.failurePhase('confirm'), 'failed');
+    app.client = client;
+    app.show({ relay:'online' });
+  }
+  assert.equal((await links.run('start')).phase, 'choose');
+  await links.run('preview', 'desk');
+  await assert.rejects(links.run('confirm'), /lost reply/);
+  assert.equal(links.failurePhase('confirm'), 'uncertain');
+  assert.equal((await links.run('start')).phase, 'uncertain');
+  await assert.rejects(links.run('confirm'));
+  assert.deepEqual(sent, ['preview', 'preview', 'preview', 'accept']);
+  links.clear();
+  links.receive('https://device-link.cindy.com.cn/provider-share/join#' + 'B'.repeat(43) + '?app=cindycn');
+  await links.run('preview', 'desk');
+  client.invoke = async () => { throw Object.assign(Error('still in flight'), { inFlight:true }); };
+  await assert.rejects(links.run('confirm'), /still in flight/);
+  assert.equal(links.failurePhase('confirm'), 'uncertain');
+  assert.equal((await links.run('start')).phase, 'uncertain');
+  await assert.rejects(links.run('confirm'), error => error.feedbackKey === 'action_unavailable');
+});
+
+test('a lost group withdrawal reply reconciles pending state before another application', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('withdraw-retry');
+  const groupId = '00000000-1234-abcd-abcd-012345678910';
+  const links = app.incomingLinks, requests = [], withdrawals = [];
+  let pending = false;
+  app.companions.api = async (path, body, method) => {
+    if (path === '/invite-links/preview') return { groupId, name:'Test', joined:false, requiresApproval:true,
+      ...(pending ? { pendingRequest:{ id:'req' } } : {}) };
+    if (method === 'DELETE') {
+      withdrawals.push(body.operationId);
+      if (withdrawals.length === 2) pending = false;
+      throw Error('lost reply');
+    }
+    assert.equal(path, '/invite-links/request');
+    requests.push(body.operationId);
+    pending = true;
+    return { groupId, status:'pending' };
+  };
+  links.receive('cindycn://chat-invite/' + 'A'.repeat(43));
+  assert.equal((await links.run('start')).phase, 'request');
+  assert.equal((await links.run('confirm')).phase, 'waiting');
+  await assert.rejects(links.run('withdraw'), /lost reply/);
+  assert.equal((await links.run('start')).phase, 'waiting');
+  await assert.rejects(links.run('confirm'));
+  await assert.rejects(links.run('withdraw'), /lost reply/);
+  assert.equal(withdrawals[0], withdrawals[1]);
+  assert.equal((await links.run('start')).phase, 'request');
+  assert.equal((await links.run('confirm')).phase, 'waiting');
+  assert.equal(requests.length, 2);
+  assert.ok(requests[0] && requests[1] && requests[0] !== requests[1]);
+});
+
+test('explicit Share accepts a self-hosted AgentNet invitation only after validation and confirmation', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#provider-net-share');
+  const app = new Workspace(() => {});
+  app.session = { id: 'owner' };
+  const links = app.incomingLinks, calls = [];
+  const base = 'https://private.test.invalid:8443/relay/api/agent-net/provider-share/join#';
+  const payload = kind => 'an2.' + Buffer.from(JSON.stringify({
+    v: 3, kind, networkId: 'private:current', resourceId: 'provider-id',
+    hostDeviceId: 'host-id', region: 'cn', rootPublicKey: 'A'.repeat(43), invitation: 'B'.repeat(43),
+  })).toString('base64url');
+  const uri = base + payload('provider-share');
+  app.settings.onlineHosts = () => [{ id: 'computer', name: 'Office' }];
+  app.settings.invokePeerWithOptions = async (host, channel, [cmd], opts) => {
+    opts.preSend();
+    assert.equal(host, 'computer');
+    assert.equal(channel, 'provider-group:remote');
+    assert.equal(cmd.link, uri + '?app=cindycn');
+    calls.push(cmd.operation);
+    return cmd.operation === 'preview' ? { status: 'preview', owner: 'Owner', provider: 'Test' } : { status: 'approved' };
+  };
+  for (const invalid of [uri.replace('https:', 'http:'), uri.replace('private.', 'user@private.'),
+    base + payload('shared-task'), base + 'an2.bad', uri+'?app=cindycn?extra']) {
+    app.external({ incomingLink:invalid, sharedProvider:true });
+    assert.equal(links.kind, '');
+  }
+  app.external({ incomingLink:uri });
+  assert.equal(links.kind, '');
+  app.external({ incomingLink:uri, sharedProvider:true });
+  assert.equal(links.kind, 'provider');
+  assert.equal((await links.run('start')).phase, 'choose');
+  await assert.rejects(links.run('confirm'));
+  assert.deepEqual(calls, []);
+  assert.equal((await links.run('preview', 'computer')).phase, 'share');
+  assert.deepEqual(calls, ['preview']);
+  assert.equal((await links.run('confirm')).phase, 'approved');
+  assert.deepEqual(calls, ['preview', 'accept']);
+});
+
+test('AgentNet provider HTTPS links require a trusted origin, a provider receipt and explicit confirmation', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#incoming-provider-net');
+  const app = new Workspace(() => {});
+  const links = app.incomingLinks;
+  const base = 'https://agent-net.cindy.com.cn/api/agent-net/provider-share/join#';
+  const receipt = {
+    v: 3, kind: 'provider-share', networkId: 'private:current', resourceId: 'provider-id',
+    hostDeviceId: 'host-id', region: 'cn', rootPublicKey: 'A'.repeat(43), invitation: 'B'.repeat(43),
+  };
+  const encode = value => 'an2.' + Buffer.from(JSON.stringify(value)).toString('base64url');
+  const uri = base + encode(receipt);
+  for (const invalid of [uri.replace('.cn/', '.cn.invalid/'), base + encode({ ...receipt, kind: 'shared-task' }),
+    uri + '?app=cindycn?extra', base + 'not-an-invitation']) {
+    assert.throws(() => links.receive(invalid), { feedbackKey: 'guest_invalid' });
+  }
+  links.receive(uri.replace('agent-net.cindy', 'device-link.cindy'));
+  assert.equal(links.kind, 'provider');
+  links.clear();
+  links.receive(uri);
+  const calls = [];
+  app.session = { id: 'owner' };
+  app.settings.onlineHosts = () => [{ id: 'computer', name: 'Office' }];
+  app.settings.invokePeerWithOptions = async (host, channel, [cmd], opts) => {
+    opts.preSend();
+    assert.equal(host, 'computer');
+    assert.equal(channel, 'provider-group:remote');
+    assert.equal(cmd.link, uri + '?app=cindycn');
+    calls.push(cmd.operation);
+    return cmd.operation === 'preview' ? { status: 'preview', owner: 'Owner', provider: 'Test' } : { status: 'approved' };
+  };
+  assert.equal((await links.run('start')).phase, 'choose');
+  await assert.rejects(links.run('confirm'));
+  assert.deepEqual(calls, []);
+  assert.equal((await links.run('preview', 'computer')).phase, 'share');
+  assert.deepEqual(calls, ['preview']);
+  assert.equal((await links.run('confirm')).phase, 'approved');
+  assert.deepEqual(calls, ['preview', 'accept']);
+});
+
+test('mobile and CN group links preview the same invite or public address without joining on open', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('mobile-group-links');
+  const links = app.incomingLinks, calls = [];
+  const token = 'A'.repeat(43), address = 'sample-room';
+  app.companions.api = async (path, body, method) => {
+    calls.push([path, body, method]);
+    return { groupId: '00000000-1234-abcd-abcd-012345678910', name: 'Sample', joined: false };
+  };
+  for (const scheme of ['cindy', 'cindycn']) {
+    for (const [link, endpoint, body] of [
+      ['chat-invite/' + token, '/invite-links/preview', { token }],
+      ['public-group/' + address, '/public-addresses/preview', { address }],
+    ]) {
+      app.external({ incomingLink: scheme + '://' + link });
+      assert.equal(links.kind, 'group');
+      assert.deepEqual(calls, []);
+      assert.equal((await links.run('start')).phase, 'join');
+      assert.deepEqual(calls.splice(0), [[endpoint, body, 'POST']]);
+      links.clear();
+    }
+  }
+  for (const uri of ['cindy://chat-invite/bad', 'cindy://chat-invite/' + token + '?join=1',
+    'cindy://public-group/Bad', 'cindy://public-group/https://share.cindy.com.cn/g/example',
+    'cindy://provider-share/join?invitation=' + token, 'cindydev://chat-invite/' + token]) {
+    assert.throws(() => links.receive(uri), error => error.feedbackKey === 'guest_invalid');
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('incoming links isolate the confirmation, group membership and selected receiving computer', async t => {
+  globalThis.harmonyPorts={request:async(url,body,auth,method)=>{
+    assert.equal(url,'https://share.cindy.com.cn/api/chat-invites/'+'s'.repeat(32)+'/token');
+    assert.equal(auth,undefined);
+    assert.equal(method,'POST');
+    return {token:'A'.repeat(43)};
+  }};
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,Companions}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#incoming-links');
+  const app=new Workspace(()=>{}), calls=[];
+  const token='A'.repeat(43), groupId='00000000-1234-abcd-abcd-012345678910';
+  const links=app.incomingLinks;
+  app.external({incomingLink:'cindycn://gift/C23456789ABCDEFG'});
+  assert.equal(links.gift,'C23456789ABCDEFG');
+  assert.equal(JSON.stringify(app.state).includes(links.gift),false);
+  links.clear();
+  assert.throws(()=>links.receive('cindycn://chat-invite/bad'));
+  assert.throws(()=>links.receive('https://share.cindy.com.cn.invalid/gift#C23456789ABCDEFG'));
+  assert.throws(()=>links.receive('https://share.cindy.com.cn/g/example?extra=1'));
+  links.receive('https://share.cindy.com.cn/gift?face=month#C23456789ABCDEFG');
+  assert.equal(links.gift,'C23456789ABCDEFG');
+  links.clear();
+  links.receive('https://device-link.cindy.com.cn/provider-share/join#'+token+'?app=cindycn');
+  assert.equal(links.kind,'provider');
+  links.clear();
+  assert.throws(()=>links.receive('cindy://gift/C23456789ABCDEFG'));
+  links.receive('cindycn://chat-invite/'+token);
+  assert.throws(()=>links.receive('cindycn://public-group/another'));
+  await assert.rejects(links.run('start'));
+  app.session={id:'owner'};
+  app.companions={api:async(path,body)=>{
+    calls.push([path,body]);
+    return path.endsWith('preview')?{groupId,name:'Test',requiresApproval:true,joined:false}:{groupId,status:'pending'};
+  }};
+  await assert.rejects(links.run('confirm'));
+  assert.equal((await links.run('start')).phase,'request');
+  assert.deepEqual(calls,[['/invite-links/preview',{token}]]);
+  assert.equal((await links.run('confirm','Hello')).phase,'waiting');
+  assert.equal(calls[1][0],'/invite-links/request');
+  assert.equal(calls[1][1].note,'Hello');
+  await assert.rejects(links.run('confirm'));
+  assert.equal((await links.run('withdraw')).phase,'request');
+  assert.equal(calls[2][0],'/conversations/'+groupId+'/join-requests/mine');
+  assert.ok(calls[2][1].operationId && calls[2][1].operationId!==calls[1][1].operationId);
+  await assert.rejects(links.run('withdraw'));
+  links.clear();
+  links.receive('https://share.cindy.com.cn/chat-invite/'+'s'.repeat(32));
+  let pending=true;
+  app.companions.api=async(path,body,method)=>{
+    if(method==='DELETE') {
+      assert.equal(path,'/conversations/'+groupId+'/join-requests/mine');
+      pending=false;
+      return {};
+    }
+    assert.deepEqual(body,{token});
+    return {groupId,name:'Test',requiresApproval:true,joined:false,pendingRequest:pending};
+  };
+  assert.equal((await links.run('start')).phase,'waiting');
+  assert.equal((await links.run('withdraw')).phase,'request');
+  assert.equal(pending,false);
+  links.clear();
+  links.receive('https://share.cindy.com.cn/g/example');
+  app.companions.api=async(path,body)=>{
+    assert.deepEqual(body,{address:'example'});
+    assert.equal(path,'/public-addresses/preview');
+    return {groupId,name:'Existing',joined:true};
+  };
+  app.companions.refresh=async()=>{};
+  app.companions.rows=()=>[{id:groupId,key:'room',group:true}];
+  app.openCompanion=async key=>{assert.equal(key,'room');};
+  assert.equal((await links.run('start')).phase,'joined');
+  assert.equal((await links.run('confirm')).phase,'opened');
+  links.clear();
+  const personal=new Companions(app).groups.personal;
+  personal.merge({conversationId:groupId,hidden:true,revision:3});
+  app.companions.groups={personal};
+  app.companions.rows=()=>personal.hidden(groupId)?[]:[{id:groupId,key:'restored',group:true}];
+  let opened=0;
+  app.openCompanion=async key=>{assert.equal(key,'restored');opened++;};
+  app.companions.api=async(path,body,method)=>{
+    if (path==='/invite-links/preview') return {groupId,name:'Existing',joined:true};
+    if (path==='/conversations?limit=100&includeHidden=true') return [
+      {id:groupId,name:'Existing',state:'joined',kind:'group',list_hidden:true,list_revision:3,archived:false}
+    ];
+    assert.equal(path,'/conversations/'+groupId+'/list-state');
+    assert.equal(method,'POST');
+    assert.equal(body.hidden,false);
+    assert.equal(body.expectedRevision,3);
+    assert.ok(body.operationId);
+    return {conversationId:groupId,hidden:false,revision:4};
+  };
+  links.receive('cindycn://chat-invite/'+token);
+  assert.equal((await links.run('start')).phase,'joined');
+  assert.equal(personal.hidden(groupId),true);
+  assert.equal((await links.run('confirm')).phase,'opened');
+  assert.equal(opened,1);
+  assert.equal(personal.hidden(groupId),false);
+  links.clear();
+  const uri='cindycn://provider-share/join?invitation='+token+'&server='+encodeURIComponent('https://relay.example.test');
+  links.receive(uri);
+  app.settings.onlineHosts=()=>[{id:'first',name:'One'},{id:'second',name:'Two'}];
+  app.settings.invokePeerWithOptions=async(host,ch,[body],opts)=>{
+    assert.equal(host,'second');
+    assert.equal(ch,'provider-group:remote');
+    assert.ok(opts.noResultCache);
+    opts.preSend();
+    if(body.operation==='preview') return {status:'preview',owner:'A',provider:'Test'};
+    if(body.operation==='accept') return {status:'pending',requestId:'req',pairingCode:'1234',expiresAt:new Date(Date.now()+10000).toISOString()};
+    assert.deepEqual(body,{action:'receive-share',operation:'status',requestId:'req'});
+    return {status:'approved'};
+  };
+  assert.equal((await links.run('start')).phase,'choose');
+  await assert.rejects(links.run('confirm'));
+  assert.equal((await links.run('preview','second')).device,'Two');
+  assert.equal((await links.run('confirm')).code,'1234');
+  await assert.rejects(links.run('confirm'));
+  assert.equal((await links.run('status')).phase,'approved');
+  links.clear();
+  links.receive(uri);
+  await links.run('preview','second');
+  assert.equal((await links.run('confirm')).phase,'pending');
+  app.settings.invokePeerWithOptions=async()=>({status:'withdrawn'});
+  assert.deepEqual(await links.run('status'),{phase:'withdrawn'});
+  app.settings.invokePeerWithOptions=async()=>assert.fail('a withdrawn request must not be queried again');
+  assert.deepEqual(await links.run('start'),{phase:'withdrawn'});
+  links.clear();
+  links.receive(uri);
+  app.settings.invokePeerWithOptions=async()=>{app.authEpoch++;return {status:'member'};};
+  await assert.rejects(links.run('preview','second'));
+  app.session={id:'another'};
+  await assert.rejects(links.run('start'));
+});
 
 test('new task retry uses updated input while keeping session id when host has no session yet', async t => {
   globalThis.harmonyPorts = { request: async () => assert.fail() };

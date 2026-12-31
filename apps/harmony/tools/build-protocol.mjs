@@ -54,7 +54,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de',
   const { muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge } = settings.projectInfo;
   const { unusedTitle, revoke, revoked, createdAt, expired, expiresIn, expiresInHours, expiresInHoursMinutes } =
     JSON.parse(readFileSync(resolve(directory, 'providerShare.json'), 'utf8')).manage.link;
-  const providerShare = { manage: { link: { unusedTitle, revoke, revoked, createdAt, expired, expiresIn, expiresInHours, expiresInHoursMinutes } } };
+  const providerShare = { link: JSON.parse(readFileSync(resolve(directory, 'providerShare.json'), 'utf8')).link, manage: { link: { unusedTitle, revoke, revoked, createdAt, expired, expiresIn, expiresInHours, expiresInHoursMinutes } } };
   const giftCard = JSON.parse(readFileSync(resolve(directory, 'giftCard.json'), 'utf8'));
   managementMessages[locale] = { providerShare, copy: message.svg.copy, clearLocalLogs: settings.localLogs.clear, muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge, status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
@@ -101,6 +101,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de',
       expandMessage: message.renderer.expandMessage,
       collapseMessage: message.renderer.collapseMessage,
     },
+    groupInvite: group.invitation,
     giftCard: {
       title: giftCard.title,
       from: giftCard.from,
@@ -138,7 +139,9 @@ const bundle = await build({
       export { createSharedTaskApi } from './packages/device-link/src/sharedTaskApi.ts';
       export { startSharedTaskAccessWatch } from './packages/device-link/src/sharedTaskAccessWatch.ts';
       export { sharedTaskHostPeer, parseSharedTaskPeer } from './packages/device-link/src/sharedTaskPeer.ts';
-      export { parseAgentNetSharingInvitation } from './packages/agent-net/src/sharingInvitation.ts';
+      export { parseChatInvitationToken, parseChatInvitationShareId, parseGroupPublicAddress } from './packages/device-link/src/chatInvitation.ts';
+      export { buildProviderShareLink, parseProviderShareLink, parseProviderShareInvitationIntent, PROVIDER_SHARE_LINK_TTL_MS } from './packages/device-link/src/providerShareInvitation.ts';
+      export { parseAgentNetSharingInvitation, buildAgentNetSharingInvitation } from './packages/agent-net/src/sharingInvitation.ts';
       export { parseSharedTaskInvitationIntent, parseSharedTaskInvitation, sharedTaskInvitationServer, sharedTaskAccountName, buildSharedTaskInvitationLink } from './packages/device-link/src/sharedTaskInvitation.ts';
       export { readOrcaCollabPolicy } from './packages/maker-shared/src/orcaTeam.ts';
       export { isTeammateProjectPath } from './packages/maker-shared/src/teammateProject.ts';
@@ -316,7 +319,7 @@ const bundle = await build({
       export { publishGroupInvite } from './apps/mobile/src/chat/publishGroupInvite.ts';
       export { uploadPublicAvatar, GROUP_AVATAR_MAX_BYTES } from './apps/mobile/src/chat/publicAvatarUpload.ts';
       export { formatShareExpiry, shareableProviders } from './apps/mobile/src/provider-share/providerShareManagementPresentation.ts';
-      export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl, ossApiBaseUrl } from './config/endpoint.json';
+      export { authApiBaseUrl, deviceLinkApiBaseUrl, agentNetApiBaseUrl, chatApiBaseUrl, shareBaseUrl, ossApiBaseUrl } from './config/endpoint.json';
     `,
   },
   banner: { js: "import systemDateTime from '@ohos.systemDateTime'; import harmonyUrl from '@ohos.url'; " +
