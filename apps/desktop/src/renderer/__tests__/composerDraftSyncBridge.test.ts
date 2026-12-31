@@ -1669,6 +1669,112 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
+    'own-empty-echo',
+    'own-empty-echo-restart-before-drain',
+    'other-window-empty-echo',
+    'peer-empty-echo',
+    'other-window-explicit-clear',
+  ] as const)(
+    'preserves queued successors only when an in-flight local empty setText owns the tombstone: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `in-flight-empty-settext-${mode}`;
+      const t10 = Date.now();
+      const t20 = t10 + 20;
+      const t30 = t10 + 30;
+      const t40 = t10 + 40;
+      const initialDoc = plainTextToComposerDocument('A');
+      localList.mockResolvedValueOnce({
+        drafts: [{ sessionKey, text: 'A', richDoc: initialDoc, richDocText: 'A', attachments: [], revision: 1, updatedAt: t10 }],
+        revision: 1,
+      });
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      const deletion = Promise.withResolvers<unknown>();
+      const drainHold = Promise.withResolvers<unknown>();
+      let hostDraft: ComposerDraftRecord | null = null;
+      let hostRevision = 2;
+      localMutate.mockImplementationOnce(() => deletion.promise).mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mode === 'own-empty-echo-restart-before-drain') return drainHold.promise;
+        if (mutation.op === 'setText' && (mutation.baseRevision ?? 0) >= 2) {
+          hostRevision = 3;
+          hostDraft = {
+            sessionKey,
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            attachments: [],
+            revision: 3,
+            updatedAt: t40 + 1,
+          };
+          return { applied: true, revision: 3, draft: hostDraft };
+        }
+        return { applied: false, revision: 2, draft: null, clearedAt: t40 };
+      });
+
+      const emptyDoc = { type: 'doc', content: [] };
+      activeText.set(sessionKey, emptyDoc);
+      bridge.stageLocalTextEdit(sessionKey, emptyDoc);
+      const deleting = bridge.pushText(sessionKey, emptyDoc, { gestureAt: t20 });
+
+      const successor = plainTextToComposerDocument('B');
+      activeText.set(sessionKey, successor);
+      bridge.stageLocalTextEdit(sessionKey, successor);
+      await bridge.pushText(sessionKey, successor, { gestureAt: t30 });
+      expect(localMutate).toHaveBeenCalledOnce();
+
+      localPushCb?.({
+        sessionKey,
+        op: mode === 'other-window-explicit-clear' ? 'clear' : 'setText',
+        revision: 2,
+        draft: null,
+        clearedAt: t40,
+        updatedAt: t40,
+        ...(mode === 'peer-empty-echo' ? { sourceDeviceId: 'peer-device' } : {}),
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+
+      const ownDeletion = mode === 'own-empty-echo' || mode === 'own-empty-echo-restart-before-drain';
+      deletion.resolve({ applied: ownDeletion, revision: 2, draft: null, clearedAt: t40 });
+      await deleting;
+
+      if (mode === 'own-empty-echo') {
+        await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+        expect(localMutate.mock.calls[1]?.[0]).toMatchObject({
+          op: 'setText',
+          text: 'B',
+          baseRevision: 2,
+        });
+      } else if (mode === 'own-empty-echo-restart-before-drain') {
+        await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+        expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{
+          sessionId: sessionKey,
+          text: successor,
+          localClearBaseline: { revision: 2, clearedAt: t40 },
+        }]);
+      } else {
+        await Promise.resolve();
+        expect(localMutate).toHaveBeenCalledOnce();
+      }
+
+      bridge.resetForTest();
+      if (mode === 'own-empty-echo-restart-before-drain') {
+        drainHold.resolve({ applied: false, revision: 2, draft: null, clearedAt: t40 });
+      }
+      activeText.clear();
+      localList.mockResolvedValueOnce({
+        drafts: hostDraft ? [hostDraft] : [],
+        revision: hostRevision,
+        ...(hostDraft ? {} : { clearedBySessionKey: { [sessionKey]: t40 } }),
+      });
+      const restarted = createBridge({ isKnownLocalSession: () => true });
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey) ?? null).toEqual(ownDeletion ? successor : null);
+    },
+  );
+
+  it.each([
     { gestureAt: 3001, firstRejected: true, text: 'next', writes: 2 },
     { gestureAt: 3001, firstRejected: true, text: 'first', writes: 2 },
     { gestureAt: 3001, firstRejected: false, text: 'next', writes: 3 },
@@ -9783,6 +9889,9 @@ describe('composerDraftSyncBridge', () => {
     let replayClearCalls = 0;
     const dispatchedOps: string[] = [];
     remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft: null, revision: 0 };
+      }
       if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
         const mut = args[0] as { op: string };
         dispatchedOps.push(mut.op);
@@ -9821,7 +9930,7 @@ describe('composerDraftSyncBridge', () => {
         url: `cindy-media://blobs/${'8'.repeat(64)}.png`,
       },
     ]);
-    await Promise.resolve();
+    await vi.waitFor(() => expect(replayClearCalls).toBe(1));
 
     activeText.set(key, null);
     await bridge.pushClear(key, 'sent');

@@ -804,6 +804,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const queuedLocalTextByKey = new Map<string, Pick<DraftTextWrite, 'textDoc' | 'updatedAt' | 'gestureAt'> & {
     allowDuringIme: boolean;
     unverifiedClearRevision?: number;
+    unverifiedClearClearedAt?: number;
     baseRevision: number;
     clearEpoch: number;
     localOwner?: DataOwnerGeneration;
@@ -2566,6 +2567,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ? event.draft.browserComments.map(fromHostBrowserComment)
         : undefined;
     if (!remoteDeviceId && window.electronAPI?.hostClientMode) {
+      const fromEmptyText =
+        parsedEvent.op === 'setText' && parsedEvent.draft === null && parsedEvent.clearedAt !== undefined;
       event = normalizeEmptyTextTombstone(event);
       const localKey = fromHostDraftSessionKey(event.sessionKey);
       const key = scopedKey(localKey);
@@ -2592,7 +2595,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         event.op === 'clear' &&
         !shouldClearHostProjection(localKey, event.clearedAt, Boolean(preservedComments?.length))
       ) {
-        retainLocalDraftOverClear(event.sessionKey, event.revision, event.clearedAt, event.sourceDeviceId ? 'peer' : 'unverified');
+        retainLocalDraftOverClear(
+          event.sessionKey,
+          event.revision,
+          event.clearedAt,
+          event.sourceDeviceId ? 'peer' : 'unverified',
+          fromEmptyText,
+        );
         return;
       }
     } else if (!remoteDeviceId && event.op === 'clear' && event.clearedAt !== undefined) {
@@ -2685,6 +2694,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     revision: number,
     clearedAt: number | undefined,
     attribution: 'own' | 'peer' | 'unverified',
+    fromEmptyText = false,
   ): void {
     const localKey = fromHostDraftSessionKey(sessionKey);
     const key = scopedKey(localKey);
@@ -2707,16 +2717,27 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     );
     confirmedLocalWriteByRevKey.delete(revKey);
     const queued = queuedLocalTextByKey.get(key);
+    const inFlightLocalText = inFlightLocalTextDoneByKey.get(key)?.write;
+    const pendingLocalDeletion = Boolean(
+      !pending &&
+      fromEmptyText &&
+      attribution === 'unverified' &&
+      inFlightLocalText &&
+      inFlightLocalText.plain.trim().length === 0 &&
+      queued?.unverifiedClearRevision === undefined,
+    );
     const currentText = adapter.getDraftSnapshot(localKey).text;
     const richKey = JSON.stringify(currentText ?? null);
     const newerEdit = queued && clearedAt !== undefined && effectiveDraftTime(queued) > clearedAt;
-    if (queued && (firstLocalClear || newerEdit) &&
+    if (queued && (firstLocalClear || pendingLocalDeletion || newerEdit) &&
         JSON.stringify(queued.textDoc ?? null) === richKey) {
       queued.clearEpoch = clearEpochByKey.get(key) ?? 0;
-      if (firstLocalClear && !newerEdit && attribution === 'unverified') {
+      if ((firstLocalClear || pendingLocalDeletion) && !newerEdit && attribution === 'unverified') {
         queued.unverifiedClearRevision = revision;
+        queued.unverifiedClearClearedAt = clearedAt;
       } else {
         delete queued.unverifiedClearRevision;
+        delete queued.unverifiedClearClearedAt;
         if (!firstLocalClear) advanceQueuedLocalBaseline(key, revision);
       }
       if (firstLocalClear && clearedAt !== undefined && pending) {
@@ -5626,6 +5647,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const pending = localClearBatchByKey.get(revisionKey) ?? pendingLocalClearRecoveriesByKey.get(revisionKey);
         const ownClear = pending !== undefined && listed.clearedBySessionKey?.[sessionKey] === clearedAt &&
           listed.localClearRequestedAtBySessionKey?.[sessionKey] === pending.requestedAt;
+        const pendingLocalDeletion = Boolean(
+          !pending &&
+          !ownClear &&
+          listed.localClearRequestedAtBySessionKey?.[sessionKey] === undefined &&
+          inFlightLocalTextDoneByKey.get(prefix + key)?.write.plain.trim().length === 0,
+        );
         if (isHostClearConsumed(revisionKey, clearedAt)) {
           const queued = queuedLocalTextByKey.get(prefix + key);
           const consumed = consumedHostClearByRevKey.get(revisionKey);
@@ -5633,6 +5660,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               queued.unverifiedClearRevision === consumed?.revision &&
               queued.unverifiedClearRevision <= listed.revision) {
             delete queued.unverifiedClearRevision;
+            delete queued.unverifiedClearClearedAt;
             if (consumed) {
               upgradeQueuedLocalClearBaseline(key, prefix + key, queued.textDoc, {
                 revision: consumed.revision,
@@ -5658,7 +5686,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (shouldClearHostProjection(key, clearedAt)) {
             applyClearEvent(sessionKey, reconciledListed.revision, undefined, undefined, clearedAt);
           } else {
-            retainLocalDraftOverClear(sessionKey, reconciledListed.revision, clearedAt, ownClear ? 'own' : 'peer');
+            retainLocalDraftOverClear(
+              sessionKey,
+              reconciledListed.revision,
+              clearedAt,
+              ownClear ? 'own' : pendingLocalDeletion ? 'unverified' : 'peer',
+              pendingLocalDeletion,
+            );
           }
         } else if (seen === undefined && !lastRevisionByKey.has(revisionKey) && local(sessionKey)) {
           if (restoredHostFallbacks.has(prefix + key)) shouldClearHostProjection(key, clearedAt);
@@ -6234,15 +6268,56 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) || inFlightTextByKey.get(key) !== edit) return;
       }
       if (!isClearEpochCurrent(key, clearEpochAtStart)) {
-        if (
-          target.kind === 'local' &&
-          isLocalClearPending(revKey) &&
-          (res?.applied || isExactSetTextNoOpConfirmation(res, target.sessionKey, edit, baseRevision))
-        ) {
-          lastRevisionByKey.set(
-            revKey,
-            Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision, res.draft?.revision ?? 0),
+        if (target.kind === 'local' && res) {
+          const queued = queuedLocalTextByKey.get(key);
+          const confirmedDeletion = Boolean(
+            res.applied &&
+            !res.draft &&
+            plain.trim().length === 0,
           );
+          const matchesQueuedDeletion = Boolean(
+            confirmedDeletion &&
+            queued?.unverifiedClearRevision !== undefined &&
+            queued.clearEpoch === (clearEpochByKey.get(key) ?? 0) &&
+            (queued.unverifiedClearRevision === res.revision ||
+              (res.clearedAt !== undefined &&
+                queued.unverifiedClearClearedAt === res.clearedAt &&
+                res.revision <= queued.unverifiedClearRevision)),
+          );
+          if (matchesQueuedDeletion && queued) {
+            const baselineRevision = Math.max(res.revision, queued.unverifiedClearRevision ?? 0);
+            delete queued.unverifiedClearRevision;
+            delete queued.unverifiedClearClearedAt;
+            advanceQueuedLocalBaseline(key, baselineRevision);
+            lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, baselineRevision));
+            if (res.clearedAt !== undefined) {
+              recordConsumedHostClear(revKey, res.revision, res.clearedAt);
+              upgradeQueuedLocalClearBaseline(localKey, key, queued.textDoc, {
+                revision: res.revision,
+                clearedAt: res.clearedAt,
+              });
+            }
+            if (failedImport) retireFailedLocalImport(key, localKey, failedImport);
+            retireCapturedAndCoveredInFlightImports(key, localKey, capturedInFlight, edit);
+            confirmedEdits.set(key, editAtDispatch);
+          } else if (
+            confirmedDeletion &&
+            syncedTextByHostKey.get(revKey)?.revision === res.revision &&
+            syncedTextByHostKey.get(revKey)?.retained
+          ) {
+            rememberSyncedText(revKey, res.revision, plain, richKey);
+            if (failedImport) retireFailedLocalImport(key, localKey, failedImport);
+            retireCapturedAndCoveredInFlightImports(key, localKey, capturedInFlight, edit);
+            confirmedEdits.set(key, editAtDispatch);
+          } else if (
+            isLocalClearPending(revKey) &&
+            (res.applied || isExactSetTextNoOpConfirmation(res, target.sessionKey, edit, baseRevision))
+          ) {
+            lastRevisionByKey.set(
+              revKey,
+              Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision, res.draft?.revision ?? 0),
+            );
+          }
         }
         return;
       }
@@ -7237,6 +7312,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           const queued = queuedLocalTextByKey.get(key);
           if (queued && queued.unverifiedClearRevision === res.revision) {
             delete queued.unverifiedClearRevision;
+            delete queued.unverifiedClearClearedAt;
           }
           if (!res.draft && res.clearedAt !== undefined && queued) {
             upgradeQueuedLocalClearBaseline(localKey, key, queued.textDoc, {
