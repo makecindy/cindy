@@ -2,7 +2,7 @@ import { requestUpdateBannerReveal } from '@/hooks/useUpdateBannerDismiss';
 import { requestUpdateStatusSync } from '@/hooks/updateStatusSync';
 import { toast } from '@/lib/toast';
 
-type Translate = (key: string, options?: { version?: string }) => string;
+type Translate = (key: string, options?: { version?: string; size?: number }) => string;
 
 export interface CheckForUpdateWithToastOptions {
   version?: string;
@@ -27,6 +27,13 @@ export function readyUpdateWarningKey(errorCode: string | undefined): string | u
     default:
       return undefined;
   }
+}
+
+const UPDATE_SPACE_FACTOR: Partial<Record<string, number>> = { darwin: 4, linux: 5, win32: 7 };
+
+export function updateSpaceNeededGb(downloadBytes: number, platform: string): number {
+  const bytes = downloadBytes * (UPDATE_SPACE_FACTOR[platform] ?? 7);
+  return Math.max(2, Math.ceil(bytes / 1_000_000_000));
 }
 
 function formatDownloadingMessage(t: Translate, version?: string): string {
@@ -54,6 +61,7 @@ export function checkForUpdateWithToast(
   let announcedDownloading = false;
   let supersedingTargetVersion: string | undefined;
   let settled = false;
+  let diskFailureBytes: number | undefined;
 
   const run = (async () => {
     const releaseManifestLock = () => {
@@ -87,6 +95,10 @@ export function checkForUpdateWithToast(
         });
         options?.onDownloading?.(downloadingVersion);
       }
+    });
+
+    const unsubscribeProgress = window.electronAPI.onAppUpdateProgress?.((payload) => {
+      diskFailureBytes = payload?.failed && payload.error === 'DISK' ? payload.total : undefined;
     });
 
     try {
@@ -139,7 +151,11 @@ export function checkForUpdateWithToast(
           toast.error(t('titleBar.updateCheckToast.manifestFailed'));
           break;
         case 'download_failed':
-          toast.error(t('titleBar.updateCheckToast.downloadFailed'));
+          toast.error(diskFailureBytes === undefined
+            ? t('titleBar.updateCheckToast.downloadFailed')
+            : t('titleBar.updateCheckToast.downloadNoSpace', {
+              size: updateSpaceNeededGb(diskFailureBytes, window.electronAPI.platform),
+            }));
           break;
         case 'manual_download':
           toast.warning(t('titleBar.updateCheckToast.manualDownload'));
@@ -150,6 +166,7 @@ export function checkForUpdateWithToast(
     } finally {
       settled = true;
       unsubscribe?.();
+      unsubscribeProgress?.();
       releaseManifestLock();
       requestUpdateStatusSync();
     }
