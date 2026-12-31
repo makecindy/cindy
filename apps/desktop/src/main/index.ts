@@ -46,10 +46,10 @@ import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
-import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
+import { enterManagedDesktop, managedHandoverStarted, switchedByPackagedHost } from './profileHandoverLauncher.js';
 import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
-import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
+import { explainMissingHost, recoveryFailure, recoveryStage } from './handoverFailureCore.js';
 import { desktopCredentialKey } from './desktopCredentialKey.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
 import { linuxDesktopLaunchPaths, linuxDesktopTarget, type LinuxPaths } from './linuxCutoverBinding.js';
@@ -284,6 +284,14 @@ async function startDesktop(): Promise<void> {
   const findService = (diagnostic: StartupDiagnostic) => defaultDesktop
     ? installedService(process.platform, CURRENT_CINDY_REGION, undefined, diagnostic) : null;
   let service: ReturnType<typeof installedService> = null;
+  const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
+  const explain = (error: AdmissionError) => {
+    const region = CURRENT_CINDY_REGION;
+    if (!app.isPackaged || instanceConfig || service || pin || region === 'dev') return error;
+    return explainMissingHost(error, () => switchedByPackagedHost({
+      source, appData: app.getPath('appData'), region, version: app.getVersion(), platform: process.platform,
+    }));
+  };
   try {
     const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
     let managedAttach = false;
@@ -299,7 +307,6 @@ async function startDesktop(): Promise<void> {
       appData, region: CURRENT_CINDY_REGION, argv: process.argv,
       started: () => managedHandoverStarted({ source, appData, region: CURRENT_CINDY_REGION, platform: process.platform }),
     });
-    const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
     const verify = coldStartVerifier(originalFs, pin, {
       platform: process.platform, arch: process.arch, region: CURRENT_CINDY_REGION, version: app.getVersion(),
       resources: process.resourcesPath, executable: process.execPath, packaged: app.isPackaged, custom: !!instanceConfig,
@@ -526,7 +533,7 @@ async function startDesktop(): Promise<void> {
     const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
     const message = service && recoveryStage(error) === 'UPDATE'
       ? t('profileHandover.SERVICE_UPDATE')
-      : recoveryMessage(await resolveRestart(error, linuxPaths), t, recoveryStage(error) === 'REBOOT' && isHostProfileAdopted(source));
+      : recoveryMessage(explain(await resolveRestart(error, linuxPaths)), t, recoveryStage(error) === 'REBOOT' && isHostProfileAdopted(source));
     await showStartupErrorBox(app, dialog, message);
     abort(1);
   }

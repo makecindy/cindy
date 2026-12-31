@@ -77,6 +77,7 @@
     "WRITER_STILL_RUNNING": "An older version or another instance of Cindy is still using this profile. Quit it completely, including any tray icon, then try again.",
     "HANDOVER_UNVERIFIED": "Cindy could not verify the profile folder or background service. Keep the files, check the profile location and send the code below to support.",
     "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
+    "HOST_NOT_INCLUDED": "This version of Cindy doesn’t include the background service it needs to open your data on this computer. Your data is still here and unchanged. Reinstall the version you used before, then open Cindy again. If you no longer have that installer, send the code below to support.",
     "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
     "KEYCHAIN_UNREADABLE": "Cindy could not read your sign-in from this Mac, so it has not opened. Your sign-in and data are unchanged. Unlock your Mac, then open Cindy again. If macOS asks whether Cindy can use the keychain, choose Allow. If this message returns, send the code below to support.",
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",

@@ -77,6 +77,7 @@
     "WRITER_STILL_RUNNING": "Otra instancia o una versión anterior de Cindy sigue usando este perfil. Ciérrala por completo, también en la bandeja del sistema, e inténtalo de nuevo.",
     "HANDOVER_UNVERIFIED": "Cindy no pudo verificar la carpeta del perfil o el servicio en segundo plano. Conserva los archivos, comprueba la ubicación y envía el código de abajo a soporte.",
     "HOST_OFFLINE": "No se pudo conectar con el servicio en segundo plano de Cindy. Inícialo en este equipo y abre Cindy.",
+    "HOST_NOT_INCLUDED": "Esta versión de Cindy no incluye el servicio en segundo plano necesario para abrir tus datos en este equipo. Tus datos siguen aquí, sin cambios. Vuelve a instalar la versión que usabas antes y abre Cindy de nuevo. Si ya no tienes ese instalador, envía el código de abajo a soporte.",
     "HOST_BUSY": "El servicio en segundo plano de Cindy se está iniciando o está ocupado. Inténtalo en unos instantes. Si sigue sin responder, envía el código de abajo a soporte.",
     "KEYCHAIN_UNREADABLE": "Cindy no pudo leer tu inicio de sesión en este Mac, por lo que no se abrió. Tu sesión y tus datos siguen intactos. Desbloquea el Mac y vuelve a abrir Cindy. Si macOS pregunta si Cindy puede usar el llavero, elige Permitir. Si el mensaje reaparece, envía el código de abajo a soporte.",
     "HANDOVER_PENDING": "La transferencia del perfil está pendiente. Inicia la misma versión del servicio en segundo plano de Cindy o una posterior para continuar. No vuelvas a una versión anterior ni borres archivos manualmente.",
