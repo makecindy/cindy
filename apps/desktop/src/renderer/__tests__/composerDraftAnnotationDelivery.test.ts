@@ -229,7 +229,7 @@ describe.each([
 
     expect(localStrokes('a')).toBeUndefined();
     expect(storedStrokes('a')).toBeUndefined();
-    expect(uploads('a').filter((strokes) => strokes)).toEqual([FIRST]);
+    expect(uploads('a')).toEqual(broadcasts ? [FIRST] : [FIRST, undefined]);
   });
 
   it('follows the peer again once an annotation cleared before the reply is known to be absent there', async () => {
@@ -635,6 +635,25 @@ describe.each([
     expect(storedStrokes('a')).toEqual(THIRD);
     for (let count = 0; count < 3; count += 1) await reconnect();
     expect(uploads('a')).toEqual([FIRST, SECOND, THIRD]);
+  });
+
+  it('keeps an annotation cleared when two timed out uploads of it land one after the other', async () => {
+    storesAnnotations = true;
+    await save(image('a'));
+    failAdds = TIMED_OUT;
+    await annotate('a', FIRST);
+    await save(...getDraft(DRAFT_KEY)!.attachments);
+    await annotate('a', undefined);
+    failAdds = null;
+    expect(uploads('a')).toEqual([undefined, FIRST, FIRST]);
+
+    for (const index of [1, 2]) {
+      await landTimedOutUpload(index);
+      expect(localStrokes('a')).toBeUndefined();
+      expect(storedStrokes('a')).toBeUndefined();
+    }
+    for (let count = 0; count < 3; count += 1) await reconnect();
+    expect(uploads('a')).toEqual([undefined, FIRST, FIRST, undefined, undefined]);
   });
 
   it('keeps an annotation added after a plain image upload that timed out and lands afterwards', async () => {

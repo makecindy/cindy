@@ -212,7 +212,7 @@ interface DroppedAnnotations {
 }
 
 interface DirtyAnnotations {
-  timedOut: Set<string>;
+  timedOut: Map<string, number>;
   dropped?: DroppedAnnotations;
 }
 
@@ -832,7 +832,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function rememberDirtyAnnotations(key: string, attachmentId: string): DirtyAnnotations {
     const dirtyIds = dirtyAnnotationIdsByKey.get(key) ?? new Map<string, DirtyAnnotations>();
-    const dirty = dirtyIds.get(attachmentId) ?? { timedOut: new Set<string>() };
+    const dirty = dirtyIds.get(attachmentId) ?? { timedOut: new Map<string, number>() };
     dirtyIds.set(attachmentId, dirty);
     dirtyAnnotationIdsByKey.set(key, dirtyIds);
     return dirty;
@@ -855,9 +855,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const inFlight = Boolean(inFlightAddIdsByKey.get(key)?.has(attachmentId));
     const dirty = dirtyAnnotationIdsByKey.get(key)?.get(attachmentId);
     const ownAdd = findAttachmentAdd(key, attachmentId, host);
-    const landed = host !== base && Boolean(dirty?.timedOut.has(host) || ownAdd);
-    if ((host !== base || host === local) && !dirty?.timedOut.delete(host) && ownAdd) {
-      landedAttachmentAdds.add(ownAdd);
+    const timedOut = dirty?.timedOut.get(host) ?? 0;
+    const landed = host !== base && (timedOut > 0 || ownAdd !== undefined);
+    if (landed || host === local) {
+      if (timedOut > 1 && host !== local) dirty?.timedOut.set(host, timedOut - 1);
+      else if (timedOut > 0) dirty?.timedOut.delete(host);
+      else if (ownAdd) landedAttachmentAdds.add(ownAdd);
     }
     const unattributed = base === undefined && inFlight && !landed;
     const changed = (dirty !== undefined || inFlight) && local !== (base ?? '');
@@ -2846,7 +2849,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               if (mayStillLandOnHost(err)) {
                 recordUncertainRemoteAdd(key, file.id, mayReplaceHostCopy);
                 if (file.category === 'image' && !file.annotated && !landedAttachmentAdds.has(flightKey)) {
-                  rememberDirtyAnnotations(key, file.id).timedOut.add(annotationSignaturePart(file));
+                  const { timedOut } = rememberDirtyAnnotations(key, file.id);
+                  const annotations = annotationSignaturePart(file);
+                  timedOut.set(annotations, (timedOut.get(annotations) ?? 0) + 1);
                 }
               }
               keepStaleHostCopyRemovable();
