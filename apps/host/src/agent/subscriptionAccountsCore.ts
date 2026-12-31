@@ -1,0 +1,380 @@
+import { AgentStartupStoppedError, NATIVE_SUBSCRIPTION_ACCOUNT, resolveAgentCredentialMode, type AgentKind, type AuthState, type BaseAgent,
+  type ForkSdkSessionOptions, type NativeSubscriptionAccount, type StartSessionOptions } from '@cindy/maker-core';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { providerGroupMemberUsageState } from '../../../desktop/src/main/provider-group/usage.js';
+import { createSubscriptionAccountAgents, type SubscriptionAccountAgentPorts,
+  type SubscriptionAccountRouting } from '../../../desktop/src/main/subscription-accounts/agentCore.js';
+import { apiKeyPoolMember, apiKeyPoolMembers, legacyApiKeyPoolBindingRemoved } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { accountProviderId, pinnedOwnAccount, providerAccounts, readCreatedSubscriptionProvidersIfReadable,
+  resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { poolBoundBelowReserve, poolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { accountDirectory, accountOwnerPrefix, defaultPool, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, readPool,
+  replaceTaskAccountBinding } from '../../../desktop/src/main/subscription-accounts/store.js';
+import type { SubscriptionAccountView, SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { CHATGPT_MODEL_PREFIX } from '../../../desktop/src/shared/subscriptionModels.js';
+import type { HostChatgptAccounts } from './chatgptAccountsCore.js';
+import { defaultAccountBound, type createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
+import type { HostSubscriptionAccountFacts, HostSubscriptionAccountFactsSource } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
+
+export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
+  role: '已有的额外 Claude 和 ChatGPT 账号在 Host 上的唯一状态来源：登录事实、账号选择和启动租约都在这里，随供应商配置建立和关闭，同一属主只有一份。ChatGPT 特有的目录、登录文件和模型读取在 chatgptAccountsCore。',
+  launch: '普通任务和智能路由都经桌面共用的 createSubscriptionAccountAgents 启动。选中的账号写进租约，启动参数里的账号目录（CLAUDE_CONFIG_DIR、CODEX_HOME）和令牌只来自这份租约；账号不可用时抛出原因，不改用主账号或别的账号。',
+  bound: '已绑定账号的任务带 keepBound，账号暂停、限额、登出或移除都不换号。没绑定的新任务才按用户设的顺序和策略挑一个可用账号。',
+  linked: '关联到外部登录的账号，那份登录可能随时被别的程序换成别人。每次启动和每次发送前都不看缓存、重读一次，对不上就要求重新登录，和桌面一致。',
+  mixed: '含 API 密钥成员的 ChatGPT 池在普通任务里明确拒绝，不跳过密钥成员去用订阅账号。分组自己的分配路径不受影响。旧版本把任务记在某个 API 密钥上、那个连接后来被删掉时，任务没有别的账号记录也没有智能路由的选择，就拒绝，不改用主账号。',
+  unselected: '没带账号就走到引擎的启动和派生，由 guardUnselectedAccount 再查一次：账号文件读不出、独立连接已不存在、任务绑着别的账号或智能路由选了别的账号时拒绝，不落到主账号。',
+  handoff: '进行中的任务换到另一个订阅连接时，原会话的历史在原账号目录里，不能直接续。needsNewSession 先确认新连接有可用账号（只试算，不占名额，也不影响下一个任务轮到谁），再让发送前的恢复步骤用已有对话另起会话。没有账号记录的旧 Claude 会话按主账号算；没有账号记录的旧 Codex、Pi 会话能带着历史直接换账号，和桌面一致。新连接不可用就报错，任务留在原处。',
+  routedChange: '智能路由在任务中途换账号或换连接时，用 routedChange 先改写任务账号，再另起会话；写库失败会还原，路由提交前不启动。',
+  placement: '账号归属文件读不出时，分不清哪个账号属于独立连接，没有账号记录的新任务一律拒绝；已有记录的任务照旧用原账号。',
+  limit: '额度用完只停下并记录冷却，不自动换号；observeFailure 对外恒为 false。Claude 账号在启动前就拒绝；ChatGPT 账号可能还有额外额度，已绑定的任务照旧交给 OpenAI 判断，和桌面一致。',
+  reserve: '别的电脑或分享来宾来用时，按本机设的最低保留配额停下。已绑定或指定了账号的任务由启动租约拒绝；没有账号表、只有 ChatGPT 主登录时，由 readLegacySubscriptionBelowReserve 在启动和每次发送前拒绝。它和 runHost 发送前的检查读同一处：同一份登录的实时额度和存下来的记录，哪个新用哪个，只更新记录里有的那几项限额，和桌面一致。都没有时先重读一次，仍没有就按读不到额度拦下。读到了但账号本来就没有限额的照常放行。没写明属于哪个登录的记录，要先读到过这份登录自己的额度才算数。设了保留配额时，ChatGPT 额度超过 30 秒就重读，Claude 只在接近保留线时才这么勤。本人在本机直接选用时，也按智能路由的最低保留配额检查。',
+  login: '主账号或旧式独立 ChatGPT 连接登录、退出后，loginChanged 立即作废这个账号的缓存并重读（没有账号表、只登录了一个账号时也一样），刚登录完就能发消息，也不显示上一个登录的额度。换登录的途中（settled 为 false）只作废不重读，否则会拿旧登录又启动一次 Codex；主 ChatGPT 账号要等旧进程关掉（onAuthBoundary）才算换完。',
+  handover: '桌面占用资料期间可能给任务换账号、新建独立连接或改智能路由的选择。交还后第一次读账号文件、归属文件和智能路由绑定都会重新读盘，不用占用前的缓存，也不把旧账号写回去。',
+  view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。分享额度和分组经 activeHostSubscriptionAccounts().facts 读它，不另建一份；那里提供 facts、known、onAccountChange，分组还可以经 credentialOf、rejectCredential 上报坏登录；分享只用前三个；都不能作废登录。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。没有绑定到 Cindy 的主账号一律当作未登录，不看之前读到的登录状态，所以智能路由不会把任务记到它名下。',
+} as const;
+
+const KINDS = ['anthropic', 'openai'] as const;
+const FIRST_READ_MS = 5_000;
+const UNAVAILABLE = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable';
+const NOT_OFFERED = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model';
+const API_KEY_POOL = '[UNSUPPORTED_CAPABILITY] Host does not run ordinary tasks on a ChatGPT pool with API key members';
+
+type Allocator = Pick<ReturnType<typeof createMixedAccountAllocator>, 'acquire' | 'load' | 'memoryCooling'>;
+
+export interface HostSubscriptionAccountsPorts {
+  facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'credentialOf' | 'invalidate' | 'rejectCredential' | 'onAccountChange'>;
+  allocators: Record<SubscriptionProvider, Allocator>;
+  chatgpt: HostChatgptAccounts;
+  readLegacySubscriptionBelowReserve: SubscriptionAccountAgentPorts['readLegacySubscriptionBelowReserve'];
+  held(): boolean;
+  holdGeneration(): number;
+  changed(provider: SubscriptionProvider): void;
+  firstReadMs?: number;
+}
+
+export function subscriptionAccountStatus(kind: SubscriptionProvider, info: HostSubscriptionAccountFacts, model?: string,
+  now = Date.now()): SubscriptionAccountView['status'] {
+  if (info.unavailable) return 'unavailable';
+  if (!info.authenticated) return 'signed-out';
+  return providerGroupMemberUsageState(info.usage ?? {}, model, now, kind === 'openai' ? 'codex' : 'claude-code').limited ? 'limited' : 'ready';
+}
+
+const shown = (kind: SubscriptionProvider, info: HostSubscriptionAccountFacts | null) =>
+  info && JSON.stringify([subscriptionAccountStatus(kind, info), info.identity ?? '']);
+
+type UnselectedStart = Partial<Pick<ForkSdkSessionOptions, 'providerId' | 'model' | 'remoteHostId' | typeof NATIVE_SUBSCRIPTION_ACCOUNT>>;
+
+export interface SubscriptionTaskRow {
+  agentKind: string; providerId?: string | null; model?: string | null;
+  sdkSessionId?: string | null; remoteHostId?: string | null; agentDeviceId?: string | null;
+}
+
+const isClaudeCode = (agentKind: string) => ['cc', 'claude-code'].includes(agentKind);
+const lostApiKey = (kind: SubscriptionProvider, source: string, keys: readonly string[]) => kind === 'openai'
+  && !keys.some(key => readAccountBinding(key, kind))
+  && keys.some(key => key.startsWith('task:') && legacyApiKeyPoolBindingRemoved(key.slice('task:'.length), source));
+const separateConnectionKind = (providerId: string) => KINDS.find(kind => providerId.startsWith(`${kind}-sub-`));
+
+async function mainAccountKind(agent: AgentKind, options: UnselectedStart, routing: SubscriptionAccountRouting): Promise<SubscriptionProvider | undefined> {
+  const providerId = options.providerId?.trim();
+  const usable = (kind: SubscriptionProvider | undefined) => kind === 'anthropic' && agent !== 'claude-code' ? undefined : kind;
+  if (providerId) return usable(KINDS.find(kind => kind === providerId) ?? separateConnectionKind(providerId));
+  if (agent !== 'codex' && options.model?.startsWith(CHATGPT_MODEL_PREFIX)) return 'openai';
+  if (agent === 'pi' || resolveAgentCredentialMode({ agentKind: agent, model: options.model })) return undefined;
+  const native = agent === 'codex' ? 'openai' : 'anthropic';
+  const source = agent === 'codex' ? await routing.resolveDefaultProvider?.(options.model) : null;
+  if (source && source !== native) return undefined;
+  const state = await routing.getState({ model: options.model });
+  return state.authenticated && state.authSource === 'oauth' ? native : undefined;
+}
+
+function guardUnselectedAccount<T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T {
+  const check = async (options: UnselectedStart, keys: string[], sessionId?: string) => {
+    if (options[NATIVE_SUBSCRIPTION_ACCOUNT] || options.remoteHostId) return;
+    const kind = agent.kind === 'acp' ? undefined : await mainAccountKind(agent.kind, options, routing);
+    if (!kind) return;
+    const providerId = options.providerId?.trim();
+    const readable = readOpenAiLegacyAccountsIfReadable() !== null;
+    const routed = sessionId ? await routing.routedAccount?.(sessionId, providerId || kind) : undefined;
+    const chosen = [...keys.map(key => readAccountBinding(key, kind)?.accountId), routed];
+    if (!readable || separateConnectionKind(providerId ?? '') || (!routed && lostApiKey(kind, providerId || kind, keys))
+      || chosen.some(accountId => (accountId ?? 'default') !== 'default')) throw new Error(UNAVAILABLE);
+  };
+  return new Proxy(agent, {
+    get(target, property) {
+      if (property === 'startSession') return async (options: StartSessionOptions) => {
+        try {
+          await check(options, [`task:${options.sessionId}`, `native:${options.resumeSessionId}`], options.sessionId);
+        } catch (error) {
+          throw new AgentStartupStoppedError(error);
+        }
+        return target.startSession(options);
+      };
+      if (property === 'forkSdkSession') return async (options: ForkSdkSessionOptions) => {
+        await check(options, [`native:${options.sourceSdkSessionId}`]);
+        return target.forkSdkSession(options);
+      };
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccountsPorts) {
+  const { facts, allocators, chatgpt } = ports;
+  const owner = activeOwnerScopeKey();
+  const reads = new Map<string, Promise<HostSubscriptionAccountFacts | null>>();
+  const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && !ports.held();
+  const assertCurrent = () => { if (!current()) throw new Error('Subscription account owner changed'); };
+  const captureCheck = () => {
+    const generation = ports.holdGeneration();
+    return () => {
+      assertCurrent();
+      if (ports.holdGeneration() !== generation) throw new Error('Subscription account owner changed');
+    };
+  };
+
+  function refresh(kind: SubscriptionProvider, accountId: string, before: HostSubscriptionAccountFacts | null, late: () => boolean) {
+    const key = `${kind}:${accountId}`;
+    const pending = reads.get(key);
+    if (pending) return pending;
+    const flight = facts.facts(kind, accountId, captureCheck()).then(after => {
+      if (late() && shown(kind, after) !== shown(kind, before)) ports.changed(kind);
+      return after;
+    }).catch(() => null).finally(() => { reads.delete(key); });
+    reads.set(key, flight);
+    return flight;
+  }
+
+  async function read(kind: SubscriptionProvider, accountId: string): Promise<HostSubscriptionAccountFacts | null> {
+    if (!current()) return null;
+    const known = facts.known(kind, accountId);
+    let late = known !== null;
+    const flight = refresh(kind, accountId, known, () => late);
+    if (known) return known;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<null>(resolve => {
+      timer = setTimeout(() => { late = true; resolve(null); }, ports.firstReadMs ?? FIRST_READ_MS);
+    });
+    return Promise.race([flight, waited]).finally(() => clearTimeout(timer));
+  }
+
+  function poolRef(providerId: string | null | undefined) {
+    const ref = resolveSubscriptionPoolProvider(providerId);
+    return ref && !ref.apiKey && readPool(ref.kind) ? ref : null;
+  }
+
+  function serving(providerId: string) {
+    const ref = poolRef(providerId);
+    const pool = ref && readPool(ref.kind);
+    if (!ref || !pool) return [];
+    const { kind } = ref;
+    const own = ref.providerId === kind ? undefined : pinnedOwnAccount(ref);
+    return (own ? pool.accounts.filter(account => account.id === own) : providerAccounts(kind, pool.accounts, ref.providerId))
+      .filter(account => !(pool.disconnected && accountProviderId(kind, account.id) === kind))
+      .map(account => ({ kind, id: account.id, paused: account.paused === true,
+        known: account.id === 'default' && !defaultAccountBound(kind, pool) ? { authenticated: false } : facts.known(kind, account.id) }));
+  }
+
+  function assertNoApiKeys(providerId: string, keys: readonly string[]) {
+    if (apiKeyPoolMembers(providerId).length > 0
+      || keys.some(key => apiKeyPoolMember(readAccountBinding(key, 'openai')?.accountId ?? ''))) throw new Error(API_KEY_POOL);
+  }
+
+  async function assertOffered(accountId: string, model: string, check: () => void) {
+    if (readLegacyCodexProviderId(accountId)) return;
+    const info = await facts.facts('openai', accountId, check);
+    const bare = (id: string) => id.startsWith(CHATGPT_MODEL_PREFIX) ? id.slice(CHATGPT_MODEL_PREFIX.length) : id;
+    if (!info?.models?.some(id => bare(id) === bare(model))) throw new Error(NOT_OFFERED);
+  }
+
+  const acquireAs = (probe: boolean): SubscriptionAccountAgentPorts['acquireSubscriptionAccount'] => async (providerId, model, keys, control = false, options = {}) => {
+    const ref = resolveSubscriptionPoolProvider(providerId);
+    if (!ref || !readPool(ref.kind)) return null;
+    const { kind } = ref;
+    if (kind === 'openai') assertNoApiKeys(ref.providerId, keys);
+    if (!options.accountId && ((readCreatedSubscriptionProvidersIfReadable() === null && !keys.some(key => readAccountBinding(key, kind)))
+      || lostApiKey(kind, ref.providerId, keys))) throw new Error(UNAVAILABLE);
+    const lease = await allocators[kind].acquire(ref.providerId, model ?? '', keys, control, {
+      includeApiKeys: true, agent: options.agent ?? (kind === 'openai' ? 'codex' : 'claude-code'), remote: options.remote === true,
+      ownComputer: options.ownComputer === true, resuming: options.resuming === true, exclude: options.exclude ?? new Set(), keepBound: true,
+      ...(probe ? { probe } : {}),
+      ...(options.accountId ? { accountId: options.accountId } : {}),
+      ...(options.reservePercent ? { reservePercent: options.reservePercent } : {}),
+    }, captureCheck());
+    const { accountId } = lease;
+    let running = model;
+    const assertLease = () => { assertCurrent(); lease.assertCurrent(); };
+    let profile: Omit<NativeSubscriptionAccount, 'id' | 'assertCurrent' | 'readState' | 'invalidateAuth'>;
+    try {
+      profile = kind === 'openai' ? await chatgpt.profile(accountId, facts.known(kind, accountId)?.identity, assertLease)
+        : { contextProviderId: ref.providerId, configDir: accountDirectory(kind, accountId) };
+    } catch (error) {
+      lease.release();
+      throw error;
+    }
+    return {
+      accountId,
+      pinned: lease.pinned,
+      account: {
+        ...profile,
+        id: `${accountOwnerPrefix()}:${kind}:${accountId}`,
+        defaultProfile: accountId === 'default',
+        assertCurrent: assertLease,
+        async readState(): Promise<AuthState> {
+          assertLease();
+          const info = await facts.facts(kind, accountId, assertCurrent);
+          assertLease();
+          if (!info || info.unavailable) throw new Error(UNAVAILABLE);
+          return { authenticated: info.authenticated, authSource: 'oauth', ...(info.identity ? { identity: info.identity } : {}),
+            ...(info.authenticated ? {} : { errorReason: 'not_connected' }) };
+        },
+        invalidateAuth(_reason, token) {
+          assertLease();
+          if (kind === 'openai' && token) chatgpt.rejectToken(accountId, token);
+          facts.rejectCredential(kind, accountId, { owner, ...(kind === 'openai' && token ? { token } : {}) });
+        },
+      },
+      assertDispatchable(next) {
+        assertCurrent();
+        lease.assertDispatchable(next ?? running);
+      },
+      ...(lease.verifyLinkedLogin ? { verifyLinkedLogin: lease.verifyLinkedLogin } : {}),
+      observeFailure(error, failedModel, phase) {
+        lease.observeFailure(error, failedModel, phase);
+        return false;
+      },
+      async changeModel(next, apply) {
+        assertLease();
+        if (kind === 'openai') await assertOffered(accountId, next, assertLease);
+        const previous = running;
+        running = next;
+        try {
+          await apply();
+        } catch (error) {
+          running = previous;
+          throw error;
+        }
+        assertLease();
+      },
+      bind: lease.bind,
+      reserveForTask() { throw new Error('Cannot transfer the subscription account reservation'); },
+      running: lease.running,
+      release: lease.release,
+    };
+  };
+
+  const acquire = acquireAs(false);
+  const agents = createSubscriptionAccountAgents({
+    kinds: KINDS,
+    acquireSubscriptionAccount: acquire,
+    async refreshSubscriptionPoolClaudeModels(_force, providerId, refreshModels: (account: NativeSubscriptionAccount | undefined) => Promise<boolean>) {
+      const lease = await acquire(providerId ?? 'anthropic', undefined, [], true);
+      if (!lease) return false;
+      try { return await refreshModels(lease.account); } finally { lease.release(); }
+    },
+    codexSubscriptionAccountForHistoryHome: chatgpt.accountForHistoryHome,
+    isOrphanedCodexAccount: chatgpt.isOrphaned,
+    isStandaloneApiKeyPoolConnection: connectionId => {
+      const members = apiKeyPoolMembers(connectionId);
+      return members.length === 1 && members[0]?.connectionId === connectionId
+        && providerAccounts('openai', readPool('openai')?.accounts ?? [], connectionId).length === 0;
+    },
+    observeSubscriptionAccountUsage: () => {},
+    readLegacySubscriptionBelowReserve: ports.readLegacySubscriptionBelowReserve,
+    async readSubscriptionAccountReserveHold(kind, accountId, model, reservePercent) {
+      if (reservePercent <= 0) return null;
+      const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
+      if (info?.unavailable) return 'quotaUnreadable';
+      return info?.authenticated ? poolReserveHold(kind, info.usage, model, reservePercent, Date.now()) : null;
+    },
+    async rediscoverSubscriptionPoolCodexModels(providerId, refreshLegacy) {
+      await Promise.all(serving(providerId).map(account => read('openai', account.id)));
+      const check = captureCheck();
+      return chatgpt.rediscover(providerId, serving(providerId).filter(account => !account.paused && account.known?.authenticated), check, refreshLegacy,
+        accountId => facts.facts('openai', accountId, check, { fresh: true, cacheOnly: true }));
+    },
+    captureOpenAiGroupApiResponse: () => undefined,
+    settleOpenAiGroupAccountHealth: async () => {},
+  });
+
+  return {
+    read,
+    facts: {
+      facts: facts.facts,
+      known: facts.known,
+      ...(facts.credentialOf ? { credentialOf: facts.credentialOf } : {}),
+      rejectCredential: facts.rejectCredential,
+      onAccountChange: facts.onAccountChange,
+    },
+    async belowReserve(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<boolean | undefined> {
+      const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
+      if (info?.unavailable) return reservePercent > 0;
+      return info?.authenticated
+        ? poolBoundBelowReserve(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
+    },
+    captureCheck,
+    loginChanged(providerId: string, settled = true): void {
+      const kind = providerId === 'anthropic' ? 'anthropic' : 'openai';
+      const account = (readPool(kind) ?? defaultPool()).accounts.find(({ id }) => (id === 'default' ? kind : readLegacyCodexProviderId(id)) === providerId);
+      if (!account || !current()) return;
+      facts.invalidate(kind, account.id, 'login');
+      if (settled) void refresh(kind, account.id, null, () => true);
+    },
+    async warm(): Promise<void> {
+      await Promise.all(KINDS.flatMap(kind => (readPool(kind)?.accounts ?? []).map(account => read(kind, account.id))));
+    },
+    connected(providerId: string): boolean | undefined {
+      const known = serving(providerId).map(account => account.known);
+      if (known.some(info => info?.authenticated)) return true;
+      return known.includes(null) ? undefined : false;
+    },
+    unreadable: (providerId: string) => serving(providerId).some(account => account.known?.unavailable === true),
+    running: (kind: SubscriptionProvider, accountId: string) => allocators[kind].load(accountId),
+    cooling(kind: SubscriptionProvider, accountId: string): Record<string, number> | undefined {
+      const scopes = allocators[kind].memoryCooling(kind, accountId);
+      return typeof scopes === 'object' ? scopes : undefined;
+    },
+    acquire,
+    serves: (providerId: string) => poolRef(providerId) !== null,
+    async needsNewSession(sessionId: string, row: SubscriptionTaskRow): Promise<boolean> {
+      if (row.remoteHostId || row.agentDeviceId || !row.sdkSessionId) return false;
+      const ref = poolRef(row.providerId);
+      if (!ref || (ref.kind === 'anthropic' && !isClaudeCode(row.agentKind))) return false;
+      const { kind } = ref;
+      const binding = readAccountBinding(`task:${sessionId}`, kind) ?? readAccountBinding(`native:${row.sdkSessionId}`, kind);
+      if (!binding && !isClaudeCode(row.agentKind)) return false;
+      if (ref.providerId === (binding?.via ?? kind)
+        || accountProviderId(kind, binding?.accountId ?? 'default') === ref.providerId) return false;
+      (await acquireAs(true)(ref.providerId, row.model ?? undefined, [], false, { agent: isClaudeCode(row.agentKind) ? 'claude-code' : row.agentKind as AgentKind }))?.release();
+      return true;
+    },
+    routedChange(sessionId: string, providerId: string, accountId: string | undefined, commitRoute?: () => void) {
+      const ref = resolveSubscriptionPoolProvider(providerId);
+      const check = captureCheck();
+      return {
+        changes: true,
+        validate() {
+          if (ref && accountId && !serving(providerId).some(account => account.id === accountId && !account.paused
+            && account.known?.authenticated !== false)) throw new Error(UNAVAILABLE);
+        },
+        prepare: () => replaceTaskAccountBinding(sessionId, accountId && ref && readPool(ref.kind)
+          ? { providerId: ref.kind, accountId, ...(ref.providerId === ref.kind ? {} : { via: ref.providerId }) } : undefined, check),
+        commit: async () => { commitRoute?.(); },
+      };
+    },
+    wrap: <T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T =>
+      agents.withSubscriptionAccounts(guardUnselectedAccount(agent, routing), routing),
+  };
+}
+
+export type HostSubscriptionAccounts = ReturnType<typeof createHostSubscriptionAccountsCore>;
+
+let active: HostSubscriptionAccounts | null = null;
+
+export function setActiveHostSubscriptionAccounts(accounts: HostSubscriptionAccounts): () => void {
+  active = accounts;
+  return () => { if (active === accounts) active = null; };
+}
+
+export const activeHostSubscriptionAccounts = (): HostSubscriptionAccounts | null => active;

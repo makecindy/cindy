@@ -273,6 +273,112 @@ test('a failed read is unavailable with the saved identity, retried after three 
   source.close();
 });
 
+test('with a reserve set, ChatGPT usage is read again after thirty seconds and Claude usage only near the reserve; without one both keep it for three minutes', async () => {
+  const seconds = (value: number) => value * 1_000;
+  for (const [provider, used, reservePercent, expected] of [
+    ['openai', 20, 10, [0, 30, 60, 90, 120, 150, 180]], ['openai', 95, 0, [0, 180]],
+    ['anthropic', 85, 10, [0, 30, 60, 90, 120, 150, 180]], ['anthropic', 50, 10, [0, 180]], ['anthropic', 95, 0, [0, 180]],
+  ] as const) {
+    let now = START;
+    const reads: number[] = [];
+    const source = usageReads(provider, () => now, async () => { reads.push((now - START) / 1_000); return used; });
+    for (; now <= START + seconds(180); now += seconds(10)) await source.facts(provider, 'acct', ok, { reservePercent });
+    assert.deepEqual(reads, expected, `${provider} at ${used}% with reserve ${reservePercent}`);
+    source.close();
+  }
+});
+
+test('a check against the reserve does not settle for an older reading another caller is still waiting on, and failed readings wait thirty seconds', async () => {
+  let now = START;
+  let used: number | undefined = 50;
+  let reads = 0;
+  const source = usageReads('openai', () => now, async () => { reads++; return used; });
+  const usedPercent = (facts: { usage?: { codexUsage?: unknown } } | null) =>
+    (facts?.usage?.codexUsage as ReturnType<typeof providerGroupCodexUsageFromReads> | undefined)?.appServerBuckets?.codex?.primary?.usedPercent;
+  await source.facts('openai', 'acct', ok);
+  now += 60_000;
+  used = 95;
+  const [ordinary, guarded] = await Promise.all([source.facts('openai', 'acct', ok), source.facts('openai', 'acct', ok, { reservePercent: 10 })]);
+  assert.deepEqual([usedPercent(ordinary), usedPercent(guarded), reads], [50, 95, 2]);
+
+  used = undefined;
+  now += 30_000;
+  for (let step = 0; step < 3; step++) assert.equal(usedPercent(await source.facts('openai', 'acct', ok, { reservePercent: 10 })), 95);
+  assert.equal(reads, 3);
+  now += 30_000;
+  await source.facts('openai', 'acct', ok, { reservePercent: 10 });
+  assert.equal(reads, 4);
+  source.close();
+});
+
+test('a check of a linked login never settles for a read that began before another program replaced the login', async () => {
+  for (const provider of ['anthropic', 'openai'] as const) {
+    let who = 'a@example.invalid';
+    let logins = 0;
+    const keyOf = (identity: string) => `${identity}|workspace-1`;
+    const quota = deferred<undefined>();
+    const asked = deferred<void>();
+    const second = deferred<void>();
+    const secondStarted = deferred<void>();
+    const source = createHostSubscriptionAccountFacts({
+      pool: () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: 'acct', linkedLogin: { directory: '/fake', identity: 'a@example.invalid',
+        ...(provider === 'openai' ? { accountKey: keyOf('a@example.invalid') } : {}) } }] }),
+      defaultBound: () => true, signingIn: () => false,
+      async readAuth() {
+        const seen = { authenticated: true, identity: who, ...(provider === 'openai' ? { accountKey: keyOf(who) } : {}) };
+        if (++logins === 2) { secondStarted.resolve(); await second.promise; }
+        return seen;
+      },
+      async readUsage() { asked.resolve(); return quota.promise; },
+      async readModels() { return undefined; },
+      unreachable: () => false,
+    }, { owner: () => 'owner-a', held: () => false, holdGeneration: () => 0, now: () => START });
+
+    const background = source.facts(provider, 'acct', ok);
+    await asked.promise;
+    who = 'b@example.invalid';
+    const checks = [source.facts(provider, 'acct', ok, { fresh: true }), source.facts(provider, 'acct', ok, { fresh: true })];
+    quota.resolve(undefined);
+    await secondStarted.promise;
+    who = 'a@example.invalid';
+    const last = source.facts(provider, 'acct', ok, { fresh: true });
+    second.resolve();
+
+    assert.equal((await background)?.authenticated, true, provider);
+    for (const check of checks) assert.deepEqual(await check, { authenticated: false, identity: 'a@example.invalid' }, provider);
+    assert.equal((await last)?.authenticated, true, `${provider}: a check made after that read began gets its own`);
+    assert.equal(logins, 3, `${provider}: checks waiting together share one new read`);
+    source.close();
+  }
+});
+
+test('a check waiting its turn starts no login read once the desktop app holds the profile', async () => {
+  for (const [fresh, reservePercent] of [[true, 0], [false, 10]] as const) {
+    const s = { held: false, hold: 0, logins: 0 };
+    const quota = deferred<undefined>();
+    const asked = deferred<void>();
+    const source = createHostSubscriptionAccountFacts({
+      pool: () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: 'acct' }] }),
+      defaultBound: () => true, signingIn: () => false,
+      async readAuth() { s.logins++; return { authenticated: true, identity: 'a@example.invalid', accountKey: 'a@example.invalid|workspace-1' }; },
+      async readUsage() { asked.resolve(); return quota.promise; },
+      async readModels() { return undefined; },
+      unreachable: () => false,
+    }, { owner: () => 'owner-a', held: () => s.held, holdGeneration: () => s.hold, now: () => START });
+
+    const background = assert.rejects(source.facts('openai', 'acct', ok), refused);
+    await asked.promise;
+    const waiting = assert.rejects(source.facts('openai', 'acct', ok, { fresh, reservePercent }), refused);
+    s.held = true;
+    s.hold = 1;
+    quota.resolve(undefined);
+    await Promise.all([background, waiting]);
+
+    assert.equal(s.logins, 1, fresh ? 'fresh check' : 'reserve check');
+    source.close();
+  }
+});
+
 test('hold, owner change and close drop cached facts and discard a read in flight', async t => {
   const dir = path.join(os.tmpdir(), `facts-d-${randomUUID()}`);
   fs.mkdirSync(dir, { recursive: true });
@@ -418,6 +524,25 @@ test('a rejected OpenAI token keeps the account signed out until the token chang
   assert.deepEqual(changes.map(change => change.reason), ['token-invalidated', 'token-invalidated', 'token-invalidated', 'token-invalidated',
     'quota-reset', 'quota-reset', 'token-invalidated', 'login']);
 });
+
+function usageReads(provider: SubscriptionProvider, now: () => number, read: () => Promise<number | undefined>) {
+  return createHostSubscriptionAccountFacts({
+    pool: () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: 'acct' }] }),
+    defaultBound: () => true, signingIn: () => false,
+    async readAuth() { return { authenticated: true, identity: 'a@example.invalid', ...(provider === 'openai' ? { accountKey: 'a@example.invalid|workspace-1' } : {}) }; },
+    async readUsage() {
+      const used = await read();
+      const resetsAt = START / 1_000 + 86_400;
+      return used === undefined ? undefined : provider === 'openai'
+        ? { codexUsage: providerGroupCodexUsageFromReads(null, {
+          rateLimits: { limitId: 'codex', primary: { usedPercent: used, windowDurationMins: 300, resetsAt }, secondary: null },
+        }, now()) }
+        : { claudeUsage: { updatedAt: now(), fiveHour: { utilization: used, resetsAt } } };
+    },
+    async readModels() { return undefined; },
+    unreachable: () => false,
+  } as unknown as SubscriptionAccountFactsReaders, { owner: () => 'owner-a', held: () => false, holdGeneration: () => 0, now });
+}
 
 function switchingSlots() {
   const s = { now: START, owner: 'owner-a', hold: 0, held: false, fail: false, unmarked: false,
@@ -879,3 +1004,24 @@ test('cacheOnly facts validate local identity without probing live usage, drop s
   assert.equal(switched?.usage, undefined);
   assert.equal(f.state.usageCalls.length, 3);
 });
+
+for (const [name, options] of [['checks the reserve', { reservePercent: 10 }], ['asks for a fresh answer', { fresh: true }]] as const) {
+  test(`a cacheOnly read never stands in for one that ${name}`, async t => {
+    const f = await fixture(t, { anthropic: [{}] });
+    const id = f.ids.anthropic0!;
+    const dir = path.join(os.homedir(), `.claude-${id}`);
+    f.state.claude.set(dir, { loggedIn: true, email: 'alice@example.invalid', subscriptionType: 'pro' });
+    f.state.claudeUsage.set(dir, { rateLimits: { five_hour: { utilization: 25, resets_at: Math.floor((START + 3_600_000) / 1000) } } } as unknown as ClaudeUsage);
+    const used = (facts: Awaited<ReturnType<typeof f.source.facts>>) => facts?.usage?.claudeUsage?.fiveHour?.utilization;
+
+    assert.equal(used(await f.source.facts('anthropic', id, ok, { cacheOnly: true })), undefined);
+    assert.equal(used(await f.source.facts('anthropic', id, ok, options)), 25);
+    assert.equal(f.state.usageCalls.length, 1);
+
+    f.source.invalidate('anthropic', id, 'login');
+    const [local, live] = await Promise.all([f.source.facts('anthropic', id, ok, { cacheOnly: true }), f.source.facts('anthropic', id, ok, options)]);
+    assert.equal(used(local), undefined);
+    assert.equal(used(live), 25);
+    assert.equal(f.state.usageCalls.length, 2);
+  });
+}

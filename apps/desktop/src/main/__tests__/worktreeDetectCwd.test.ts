@@ -89,7 +89,7 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
     releaseRepair();
     const [repaired, untrusted] = await Promise.all([repairing, readOnly]);
     expect(repaired.isGitRepo).toBe(true);
-    expect(untrusted).toMatchObject({ isGitRepo: false, gitInstalled: true });
+    expect(untrusted).toMatchObject({ isGitRepo: false, gitInstalled: true, dubiousOwnership: true });
   });
 
   it('isolates a cancelled snapshot probe from a pending UI probe of the same directory', async () => {

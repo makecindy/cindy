@@ -541,7 +541,7 @@ export function pluginEngineDescriptors(
     ],
   }));
   return hostCatalog
-    ? [...standalone, ...hostRoutedEngineDescriptors(views.filter(isPureHostRoutedPluginEngine), hostCatalog)]
+    ? [...standalone, ...hostRoutedEngineDescriptors(views, hostCatalog)]
     : standalone;
 }
 

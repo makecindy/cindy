@@ -2,24 +2,35 @@ import { app, Notification, type BrowserWindow } from 'electron';
 
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { t } from '../i18n.desktop.js';
+import { installedHandoverSwitch } from '../hostHandoverSwitchCore.js';
 import { createLogger } from '../logger.js';
-import { confirmInWindow, isMainConfirmationHostReady, onMainConfirmationHostReady } from '../mainConfirmation.js';
+import {
+  confirmInWindow, isMainConfirmationHostReady, onMainConfirmationHostReady, showNoticeInWindow,
+} from '../mainConfirmation.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
-import { hasManagedRetirement, requestManagedRetirement } from '../profileHandoverLauncher.js';
+import {
+  checkManagedRetirement, hasManagedRetirement, postponeManagedSwitch, requestManagedRetirement,
+} from '../profileHandoverLauncher.js';
+import { evaluateRelaunchBusyActivity, type RelaunchBusyActivitySources } from '../relaunchBusyActivity.js';
 import { localBuddies } from './localBuddies.js';
 import { buddiesWithUnconvertedRoutines, createRoutineHandoverGate } from './v1RoutineHandoverCore.js';
 
 const log = createLogger('maker-ipc:v1-routine-handover');
 const NOTICE_TIMEOUT_MS = 24 * 60 * 60_000;
 
-export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow | null, busy: () => boolean) {
+export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow | null, activity: () => RelaunchBusyActivitySources) {
+  const withdrawn = () => installedHandoverSwitch()?.withdrawn() === true;
   return createRoutineHandoverGate({
-    handingOver: () => hasManagedRetirement() || (app.isPackaged && process.argv.includes('--handover-to-host')),
-    busy,
+    handingOver: () => (hasManagedRetirement() && !withdrawn()) || (app.isPackaged && process.argv.includes('--handover-to-host')),
+    working: async () => (await evaluateRelaunchBusyActivity(activity())).reasons,
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
+    check: async () => withdrawn() ? undefined : checkManagedRetirement(),
+    postpone: postponeManagedSwitch,
+    hint: () => withdrawn() || showNoticeInWindow(getMainWindow(), t('profileHandover.SWITCH_POSTPONED')),
     retire() {
-      if (app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession())) app.quit();
+      if (!withdrawn() && app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),
+        check => log.warn('handover postponed to the next start: the sign-in key could not be read', { check }))) app.quit();
     },
     show(names) {
       const window = getMainWindow();

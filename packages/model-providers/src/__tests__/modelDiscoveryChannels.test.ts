@@ -46,7 +46,7 @@ describe('shared provider discovery', () => {
     const page = { data: [{ id: 'reader', architecture: { input_modalities: ['image'], output_modalities: ['text'] } }] };
     const refreshed = parseModelsListResponse(page, endpoint)!;
     const [reader] = mergeDiscoveredRuntimeModels(previous, refreshed);
-    expect(reader?.discoveredMetadata?.mode).toBeUndefined();
+    expect(reader?.discoveredMetadata?.mode).toBe('chat');
     expect(reader?.defaultEnabled).toBe(false);
     expect(mergeDiscoveredRuntimeModels([{ ...previous[0], mode: 'image_generation' }], refreshed)[0].mode)
       .toBe('image_generation');

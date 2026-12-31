@@ -71,7 +71,7 @@ const dialogues = showWecom ? [
 ];
 const empty = new Set<string>();
 const running = new Set(['example-2', 'example-4']);
-const unread = new Set(['example-1', 'example-3']);
+const unread = new Set(ctx.case === 'plugin-pr-text' ? [] : ['example-1', 'example-3']);
 function List() {
   const filter = useSidebarFilter(empty, snapshot);
   return (
@@ -115,6 +115,24 @@ function List() {
 mountPage({
   route: '/cc-agent',
   host: {
+    openExternal: async (url: string) => {
+      document.body.dataset.reviewUrl = url;
+      return { success: true };
+    },
+    ghosts: {
+      listSync: () => ({ ghosts: [{
+        instanceKey: 'review', enabled: true, approval: { state: 'approved' },
+        manifest: { id: 'review', name: 'Review', card: { externalLinks: true } },
+      }] }),
+      onChanged: subscription('plugins'),
+      onCardUpdated: subscription('cards'),
+      listCardsBySession: async ({ taskPrSessionIds }: { taskPrSessionIds?: string[] }) => ({
+        taskPrs: ctx.case.startsWith('plugin-pr') ? [0, 1].filter(i => taskPrSessionIds?.includes('example-' + i)).map(i => ({
+          sessionId: 'example-' + i, ghostId: 'review', callId: 'review-' + i, updatedAt: base,
+          number: 4201 + i, status: i ? 'merged' : 'open', url: 'https://review.example.com/' + (4201 + i),
+        })) : [],
+      }),
+    },
     sidebarSettings: {
       loadSnapshot: () => snapshot,
       claimLegacyRendererOwner: () => ({

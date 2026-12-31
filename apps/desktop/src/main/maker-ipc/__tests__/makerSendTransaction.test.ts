@@ -1,3 +1,4 @@
+import { DEVICE_INPUT_ORIGIN as REVIEW_DEVICE_INPUT_ORIGIN } from '../mobileClientPromptNote.js';
 import { DeviceLinkError } from '@cindy/device-link';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
 import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
@@ -16,6 +17,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import type { InteractionDecision } from '../../../../../../packages/maker-core/src/types/events.js';
 import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
+import { routinePermissionSnapshot, settledRoutinePermissionMismatch } from '../../maker-host/routinePermission.js';
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -3999,6 +4001,101 @@ describe('maker SEND transaction', () => {
       .toBeUndefined();
   });
 
+  it('independent review forwards the actual local renderer Codex follow-up', async () => {
+    const { deps, session } = createDeps();
+    session.agentKind = 'codex';
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Use only the text summary.' }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: {
+          clientId: 'local-renderer',
+          content: JSON.stringify({ text: 'Use only the text summary.', images: [], files: [], slashCommandRanges: [] }),
+        },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'local-renderer', false, 'follow-up', true);
+  });
+
+  it.each(['unknown', 'local'] as const)('independent review does not treat a plugin queued input as owner follow-up (%s)', async origin => {
+    const { deps, session } = createDeps();
+    session.agentKind = 'codex';
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Synthetic plugin input.' }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: origin,
+        persistUserMessage: { clientId: 'plugin-queue', content: 'Synthetic plugin input.', sourcePlugin: { pluginId: 'fixture-plugin' } },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'plugin-queue', false);
+  });
+
+  it('passes the short Codex follow-up evidence only for a new local text message', async () => {
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    const transaction = createMakerSendTransaction(deps);
+    const text = { type: 'user' as const, content: 'Continue' };
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      persistUserMessage: { clientId: 'plain', content: 'Continue' },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'plain', false);
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+      persistUserMessage: { clientId: 'with-file', content: JSON.stringify({ text: 'Continue', files: [{ name: 'fixture.mp3' }] }) },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'with-file', false, 'follow-up');
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+      persistUserMessage: {
+        clientId: 'command-range',
+        content: JSON.stringify({ text: 'Continue', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }),
+      },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'command-range', false, 'follow-up');
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'remote',
+      persistUserMessage: { clientId: 'remote', content: 'Continue' },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'remote', false);
+  });
+
+  it.each(['{"answer":"continue"}', '[1,2,3]', '{"text":"continue","lang":"en"}', '{"text":""}'])('treats JSON-looking local text %s as a short Codex follow-up', async content => {
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: {
+          clientId: 'json-text',
+          content: JSON.stringify({ text: content, images: [], files: [], slashCommandRanges: [] }),
+        },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'json-text', false, 'follow-up', true);
+  });
+
+  it('treats pasted clipboard JSON text as a short Codex follow-up', async () => {
+    const text = JSON.stringify({ notes: Array.from({ length: 24 }, (_, index) => index) }, null, 2);
+    const content = JSON.stringify({
+      text, images: [], files: [],
+      pastedTextRanges: [{ start: 0, end: text.length, display: 'Pasted text (26 lines)' }],
+    });
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: text }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: { clientId: 'pasted-json', content },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'pasted-json', false, 'follow-up', true);
+  });
+
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
@@ -4896,6 +4993,130 @@ describe('maker SEND transaction', () => {
     expect(warn.mock.calls.filter(([event]) => event === 'skipped cleaned cache images during accepted input replay'))
       .toEqual([['skipped cleaned cache images during accepted input replay', { sessionId: session.id, count: 1 }]]);
   });
+
+  it.for(['retry', 'missing', 'before-persist', 'success', 'isolation', 'clear'] as const)(
+    'replays deferred shared attachments only from their committed copy (%s)', async (scenario, { onTestFinished }) => {
+      const root = await attachmentFs.mkdtemp(path.join(os.tmpdir(), 'cindy-deferred-retry-'));
+      onTestFinished(() => attachmentFs.rm(root, { recursive: true, force: true }));
+      const bytes = Buffer.from('%PDF-1.4 shared');
+      const key = 'fixture/consumed';
+      const ref = buildAttachmentOssRef({ ossKey: key, originalName: 'report.pdf', mimeType: 'application/pdf',
+        size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+      const release = vi.fn(async () => {});
+      const download = vi.fn(async (_ref: unknown, dest: string) => {
+        if (release.mock.calls.length) throw new Error('remote object removed');
+        await attachmentFs.writeFile(dest, bytes);
+      });
+      const normalizer = createAttachmentNormalizer({
+        getTempDir: () => root, getTaskLocation: async () => 'unknown', imageCacheStore: createImageCacheStore(() => root),
+        cindyMediaBlobStore: createBlobStore({ getUserDataDir: () => root }), cindyMediaLedger: { removeRefById: vi.fn() },
+        ingestMedia: vi.fn(), isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: download, removeRemote: release,
+      });
+      const { deps, session } = createDeps({
+        materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
+        prepareSendUserMessage: (id, message, replay) => normalizer.normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], replay),
+      }, createSession({ id: `deferred-${scenario}`, instanceId: `runtime-${scenario}`, agentDeviceId: 'remote-computer' }));
+      const send = vi.mocked(session.send);
+      const other = createSession({ id: 'other-session', instanceId: 'other-runtime', agentDeviceId: 'remote-computer' });
+      if (scenario === 'isolation') deps.getSession = id => id === other.id ? other : id === session.id ? session : undefined;
+      if (scenario === 'before-persist') vi.mocked(deps.createDbMessage).mockRejectedValueOnce(new Error('write failed'));
+      else if (scenario !== 'success') send.mockImplementationOnce(async (_message, options) => {
+        await options?.onAccepted?.();
+        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      });
+      const tx = createMakerSendTransaction(deps);
+      const emitProjection = vi.fn<AgentInputCoordinatorDeps['emitProjection']>();
+      const queue = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
+        sendToAgent: async (id, message, opts, sendOpts) => (await tx.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
+        isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+        getSdkSessionId: async () => undefined, emitProjection, touchUserSend: async () => {},
+        steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+      });
+      onTestFinished(() => {
+        queue.clearSession(session.id);
+        if (scenario === 'isolation') queue.clearSession(other.id);
+      });
+      const text = 'review this';
+      const clientId = 'shared-input';
+      const file = { name: 'report.pdf', path: ref, url: ref };
+      const persistedContent = JSON.stringify({ text, files: [file] });
+      const input: AgentInputQueuedMessage = {
+        clientId, text, persistedContent, model: 'model', effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+        sharedTaskAuthor: { sharedTaskId: 'shared', sessionId: session.id, memberId: 'member', accountId: 'guest', displayName: 'Guest' },
+        fromDeviceLinkClient: true, durableDelivery: true,
+        files: [{ ...file, id: 'file', category: 'pdf', ext: '.pdf', size: bytes.length, mimeType: 'application/pdf' }],
+        chatMessage: { clientId, content: text, role: 'user', files: [file] },
+        createOpts: { agentKind: 'codex', model: 'model', workingDir: session.workDir, agentDeviceId: 'remote-computer' },
+      };
+      const deferred = await normalizer.materializeQueuedOssAttachmentsDeferred(session.id, input, { deferRemoteOssMaterialization: true });
+      expect(download).not.toHaveBeenCalled();
+      queue.enqueue(session.id, deferred.item as AgentInputQueuedMessage);
+      const projection = () => queue.getProjection(session.id);
+      if (scenario === 'before-persist') {
+        await vi.waitFor(() => expect(projection().recovery).toEqual({ kind: 'queue-head', clientId }));
+        expect(release).not.toHaveBeenCalled();
+        expect(projection().pendingQueue[0].files?.[0].url).toBe(ref);
+        await queue.retryLastError(session.id);
+      }
+      await vi.waitFor(() => expect(release).toHaveBeenCalledExactlyOnceWith(key));
+      expect(download).toHaveBeenCalledWith(expect.objectContaining({ ossKey: key }), expect.any(String),
+        { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }, undefined);
+      const saved = vi.mocked(deps.createDbMessage).mock.lastCall![1];
+      const local = JSON.parse(String(saved.content)).files[0];
+      expect(await attachmentFs.readFile(local.path)).toEqual(bytes);
+      if (scenario === 'success' || scenario === 'before-persist') {
+        expect(download).toHaveBeenCalledTimes(scenario === 'success' ? 1 : 2);
+        expect(projection().recovery).toBeNull();
+        return;
+      }
+      await vi.waitFor(() => expect(projection().recovery?.kind).toBe('active-turn'));
+      expect(projection().recovery).toMatchObject({ item: {
+        files: [expect.objectContaining({ path: local.path, url: local.url })],
+        persistedContent: saved.content, chatMessage: { files: [local] },
+      } });
+      if (scenario === 'isolation') {
+        queue.enqueue(other.id, { ...input, sharedTaskAuthor: { ...input.sharedTaskAuthor!, sessionId: other.id } });
+        await vi.waitFor(() => expect(queue.getProjection(other.id).recovery).toEqual({ kind: 'queue-head', clientId }));
+        expect(download).toHaveBeenCalledTimes(2);
+        expect(other.send).not.toHaveBeenCalled();
+        expect(deps.createDbMessage).toHaveBeenCalledOnce();
+        expect(queue.getProjection(other.id).pendingQueue[0].files?.[0].url).toBe(ref);
+        return;
+      }
+      const missingError = '[ATTACHMENT_SOURCE_UNAVAILABLE] report.pdf';
+      if (scenario === 'missing' || scenario === 'clear') await attachmentFs.unlink(local.path);
+      if (scenario === 'clear') {
+        const retry = queue.retryLastErrorWithOutcome(session.id);
+        queue.clearSession(session.id);
+        await expect(retry).resolves.toMatchObject({ outcome: 'superseded' });
+        expect(projection()).toMatchObject({ pendingQueue: [], recovery: null, error: null });
+        expect(emitProjection.mock.calls.some(([state]) => state.error === missingError)).toBe(false);
+        expect(send).toHaveBeenCalledOnce();
+        expect(download).toHaveBeenCalledOnce();
+        return;
+      }
+      if (scenario === 'missing') {
+        const failed = await queue.retryLastError(session.id);
+        expect(failed).toMatchObject({ error: missingError, pendingQueue: [], recovery: { kind: 'active-turn' } });
+        expect(emitProjection).toHaveBeenLastCalledWith(expect.objectContaining({ error: missingError, pendingQueue: [] }));
+        expect(send).toHaveBeenCalledOnce();
+      } else {
+        await queue.retryLastError(session.id);
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        expect(download).toHaveBeenCalledOnce();
+        expect(send.mock.calls[1][0]).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: 'file', path: local.path })]) });
+        expect(vi.mocked(deps.createDbMessage).mock.lastCall![1]).toMatchObject({ content: saved.content });
+        expect(JSON.stringify(saved.agentMeta.agentFacingWireContent)).not.toContain(ref);
+        queue.onTurnEvent(session.id, 'done');
+      }
+      queue.enqueue(session.id, { ...input, clientId: 'next', text: 'next', files: undefined, persistedContent: 'next',
+        chatMessage: { clientId: 'next', content: 'next', role: 'user' } });
+      await vi.waitFor(() => expect(vi.mocked(deps.createDbMessage).mock.lastCall![1].clientId).toBe('next'));
+      expect(download).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
 
   it('materializes direct OSS attachments after session/workdir preflight', async () => {
     const events: string[] = [];
@@ -9133,6 +9354,98 @@ describe('session-agent-switch handoff injection', () => {
       expect(vendor).not.toHaveBeenCalled();
     },
   );
+
+  it('allows scheduled vendor dispatch on an idle Codex session with Plan armed while execution plan mode is false', async () => {
+    const { deps, session } = createDeps();
+    let turnRunning = false;
+    Object.assign(session, {
+      stablePermissionModeState: { mode: 'ask', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+      getPlanMode: () => true,
+      isTurnRunning: () => turnRunning,
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    expect(routinePermissionSnapshot(session, stored)).toEqual({ permissionMode: 'ask', planMode: true });
+    expect(settledRoutinePermissionMismatch(session, stored)).toBeNull();
+    expect(routinePermissionSnapshot(session, { permissionMode: 'ask', planModeEnabled: false })).toBeNull();
+
+    turnRunning = true;
+    expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    turnRunning = false;
+
+    vi.mocked(deps.readScheduledPermissions!).mockResolvedValue(stored);
+    const vendor = vi.fn();
+    deps.readAutoReviewHistory = vi.fn(async () => []);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      await opts?.resolveAutoReviewUserIntent?.();
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow up', undefined, {
+      origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(vendor).toHaveBeenCalledOnce();
+  });
+
+  it('allows scheduled vendor dispatch on a real Codex Session with Plan armed during send reservation and onDispatching', async () => {
+    const id = 'scheduled-codex-real-session-plan-armed';
+    const logger = createConsoleLogger('scheduled-codex-plan-armed');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const stopped = Promise.withResolvers<void>();
+    let handleTurnRunning = false;
+    const send = vi.fn(async () => {
+      handleTurnRunning = true;
+    });
+    const session = new Session({
+      id,
+      agentKind: 'codex',
+      workDir: process.cwd(),
+      permissionMode: 'ask',
+      turnStallMs: 0,
+      logger,
+      capabilities: agent.capabilities,
+      handle: {
+        id,
+        agentKind: 'codex',
+        model: 'test-model',
+        send,
+        steer: vi.fn(),
+        abort: vi.fn(),
+        getUsageSnapshot: vi.fn(),
+        setInteractionResolver: vi.fn(),
+        getPlanMode: () => true,
+        getExecutionPlanMode: () => false,
+        isTurnRunning: () => handleTurnRunning,
+        events: async function* () {
+          await stopped.promise;
+        },
+        close: async () => stopped.resolve(),
+      },
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    const { deps } = createDeps({
+      getSession: () => session,
+      readScheduledPermissions: vi.fn(async () => stored),
+      readAutoReviewHistory: vi.fn(async () => []),
+    });
+    try {
+      await expect(
+        createMakerSendTransaction(deps).sendToAgentAccepted(id, 'Follow up', undefined, {
+          origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+        }),
+      ).resolves.toMatchObject({ accepted: true });
+      expect(send).toHaveBeenCalledOnce();
+      expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    } finally {
+      await session.close();
+    }
+  });
 
   it.each([false, true])('restores owner intent independently of a handoff (pending=%s)', async (handoff) => {
     const { deps, session } = createDeps({

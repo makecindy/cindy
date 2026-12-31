@@ -3,6 +3,7 @@ import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-
 
 import {
   activePiHistoryFromTree,
+  activePiUserEntryIdsFromTree,
   normalizePiSessionTree,
   piContextTokensFromTree,
   piRetryBranch,
@@ -355,5 +356,94 @@ describe('pi session tree adapter', () => {
     expect(normalizePiSessionTree({ tree: [{ entry: { type: 'message' }, children: [] }] })).toEqual({
       roots: [], leafId: null, activePathIds: [],
     });
+  });
+
+  it('extracts active-branch user entry ids while ignoring abandoned branches and keeping image-only turns', () => {
+    const branchedTree = {
+      leafId: 'a3-ok',
+      tree: [
+        {
+          entry: { type: 'message', id: 'u1', parentId: null, message: { role: 'user', content: 'first' } },
+          children: [
+            {
+              entry: { type: 'message', id: 'a1', parentId: 'u1', message: { role: 'assistant', content: [] } },
+              children: [
+                {
+                  entry: {
+                    type: 'message',
+                    id: 'u2-img',
+                    parentId: 'a1',
+                    message: { role: 'user', content: [{ type: 'image', data: 'abc', mimeType: 'image/png' }] },
+                  },
+                  children: [
+                    {
+                      entry: { type: 'message', id: 'a2', parentId: 'u2-img', message: { role: 'assistant', content: [] } },
+                      children: [
+                        {
+                          entry: { type: 'message', id: 'u3-failed', parentId: 'a2', message: { role: 'user', content: 'third' } },
+                          children: [
+                            {
+                              entry: {
+                                type: 'message',
+                                id: 'a3-failed',
+                                parentId: 'u3-failed',
+                                message: { role: 'assistant', stopReason: 'error', content: [] },
+                              },
+                              children: [],
+                            },
+                          ],
+                        },
+                        {
+                          entry: { type: 'compaction', id: 'c1', parentId: 'a2', summary: 'summary' },
+                          children: [
+                            {
+                              entry: { type: 'message', id: 'u3-ok', parentId: 'c1', message: { role: 'user', content: 'third' } },
+                              children: [
+                                {
+                                  entry: { type: 'message', id: 'a3-ok', parentId: 'u3-ok', message: { role: 'assistant', content: [] } },
+                                  children: [],
+                                },
+                              ],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(activePiUserEntryIdsFromTree(branchedTree)).toEqual(['u1', 'u2-img', 'u3-ok']);
+    expect(activePiUserEntryIdsFromTree(treeData)).toEqual(['root-user']);
+  });
+
+  it('traverses a 10,000-entry linear tree iteratively without stack overflow and preserves parent links across hidden subagent entries', () => {
+    const total = 10_000;
+    let current: { entry: Record<string, unknown>; children: unknown[] } | null = null;
+    const expectedUserIds: string[] = [];
+    for (let i = total - 1; i >= 0; i -= 1) {
+      const id = `e-${i}`;
+      const parentId = i === 0 ? null : `e-${i - 1}`;
+      const mod = i % 3;
+      const entry = mod === 0
+        ? { type: 'message', id, parentId, message: { role: 'user', content: `u${i}` } }
+        : mod === 1
+          ? { type: 'custom', id, parentId, customType: 'cindy-native-subagent-call', data: { toolCallId: `tc-${i}` } }
+          : { type: 'message', id, parentId, message: { role: 'assistant', content: [] } };
+      if (mod === 0) expectedUserIds.push(id);
+      current = { entry, children: current ? [current] : [] };
+    }
+    expectedUserIds.reverse();
+    const deepTree = { leafId: `e-${total - 1}`, tree: current ? [current] : [] };
+    const result = activePiUserEntryIdsFromTree(deepTree);
+    expect(result).toHaveLength(expectedUserIds.length);
+    expect(result[0]).toBe(expectedUserIds[0]);
+    expect(result.at(-1)).toBe(expectedUserIds.at(-1));
+    expect(result).toEqual(expectedUserIds);
   });
 });

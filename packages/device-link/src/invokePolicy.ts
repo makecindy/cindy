@@ -8,7 +8,7 @@ import {
   TASK_MIGRATION_RECEIVE_TIMEOUT_MS,
 } from './taskMigration.js';
 import { isOrcaRemoteWorkerWorktreeStatus, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from './orcaRemoteWorker.js';
-import type { InvokePayload } from './protocol.js';
+import { DEVICE_SHARE_CHANNEL, type InvokePayload } from './protocol.js';
 import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs } from './remoteAgent.js';
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
@@ -21,6 +21,7 @@ import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
   REMOTE_REPLY_SEGMENT_TIMEOUT_MS,
+  REMOTE_VOICE_PREVIEW_TIMEOUT_MS,
   REMOTE_VOICE_CALL_START_TIMEOUT_MS,
 } from './voiceCall.js';
 import {
@@ -242,6 +243,8 @@ export const MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS = 120_000;
 export const BOT_GROUP_SEND_TIMEOUT_MS = 180_000;
 export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
+export const DEVICE_SHARE_EXECUTE_TIMEOUT_MS = 16 * 60_000;
+export const DEVICE_SHARE_REQUEST_TIMEOUT_MS = 120_000;
 
 const PROJECT_CLONE_INVOKE_TIMEOUT_MS = 61 * 60_000;
 
@@ -251,6 +254,8 @@ export const ACTION_INVOKE_TIMEOUTS_MS: readonly number[] = [
   MCP_APP_OPEN_TIMEOUT_MS,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
   TASK_MIGRATION_RECEIVE_TIMEOUT_MS,
+  DEVICE_SHARE_EXECUTE_TIMEOUT_MS,
+  DEVICE_SHARE_REQUEST_TIMEOUT_MS,
 ];
 
 export function resolveRemoteInvokeTimeoutMs(
@@ -318,6 +323,7 @@ export function resolveRemoteInvokeTimeoutMs(
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
     if (op === 'read-segment') return REMOTE_REPLY_SEGMENT_TIMEOUT_MS;
+    if (op === 'preview-voice') return REMOTE_VOICE_PREVIEW_TIMEOUT_MS;
     if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;
@@ -328,6 +334,12 @@ export function resolveRemoteInvokeTimeoutMs(
       : undefined;
     if (op === 'profile' || op === 'probe') return WOL_PROBE_TIMEOUT_MS;
     return WOL_WAKE_TIMEOUT_MS;
+  }
+  if (channel === DEVICE_SHARE_CHANNEL) {
+    const op = request && typeof request === 'object' && !Array.isArray(request)
+      ? (request as { op?: unknown }).op
+      : undefined;
+    return op === 'execute' ? DEVICE_SHARE_EXECUTE_TIMEOUT_MS : DEVICE_SHARE_REQUEST_TIMEOUT_MS;
   }
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_REMOTE_TERMINAL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
