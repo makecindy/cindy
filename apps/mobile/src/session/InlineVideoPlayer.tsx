@@ -12,6 +12,7 @@ import { ChatMediaTint } from './ChatMediaTint';
 import { InlinePreviewCovered, FullscreenVideoRow, PinFullscreenVideo, useMessageHistoryActive } from './messageHistoryActivity';
 import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from './remoteMedia';
 import { startMessageMediaOpen, type MessageImageOpen } from './messageImageOpen';
+import { VideoPrefetchDeferred } from './videoPrefetch';
 import { videoCompatForPlatform } from './videoCompat';
 
 export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen }: {
@@ -36,6 +37,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   const [started, setStarted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [deferred, setDeferred] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const smaller = useRef<{ controller: AbortController; slow: SlowVideoStart } | null>(null);
   const promote = useRef<(() => void) | undefined>(undefined);
@@ -119,8 +121,15 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
         setMimeType(nextMime);
         setSource(next);
       }
-    } catch {
-      if (!controller.signal.aborted) { open.record('failed'); setFailed(true); }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof VideoPrefetchDeferred && !front) {
+        open.record('left');
+        setDeferred(true);
+      } else {
+        open.record('failed');
+        setFailed(true);
+      }
     } finally {
       if (pending.current === controller) { promote.current = undefined; pending.current = null; setLoading(false); }
     }
@@ -178,8 +187,9 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   }, [resolve, url]);
   const canPreparePreview = isDirectPreviewableMediaUrl(url) || /^(?:cindy-(?:remote-)?media|xdt-video):\/\//i.test(url);
   useEffect(() => {
+    if (deferred && !started) return;
     if (active && !covered && (canPreparePreview || (original.current && started)) && !source && !failed) void prepare(started);
-  }, [active, covered, canPreparePreview, source, failed, prepare, started]);
+  }, [active, covered, canPreparePreview, source, failed, prepare, started, deferred]);
   const ratio = videoSize ? videoSize.width / videoSize.height : 16 / 9;
   const previewWidth = Math.min(width, 480);
   const height = Math.min(previewWidth / ratio, previewWidth * 4 / 3);
