@@ -52,6 +52,7 @@ function deferred<T>(): Deferred<T> {
 
 type FileMeta = { relPath: string; type: 'file'; size: number; mtimeMs: number };
 type RemoteCopy = { ok: true; cachePath: string; stale: boolean } | { ok: false; message: string };
+type FetchRemoteParams = Parameters<typeof window.electronAPI.fileBrowser.fetchRemote>[0];
 
 function meta(size = 100, mtimeMs = 1000): FileMeta {
   return { relPath: REL_PATH, type: 'file', size, mtimeMs };
@@ -754,7 +755,13 @@ describe('FileBrowserBody remote DOCX refresh', () => {
       { ok: false; code: 'BINARY_FILE' } | { ok: false; code: 'READ_FAILED'; message: string }
     > => ({ ok: false, code: 'BINARY_FILE' }));
     const stat = vi.fn(async () => currentMeta);
-    const fetchRemote = vi.fn(async () => ({ ok: true, cachePath: cache, stale: false }));
+    const fetchRemote = vi.fn(
+      async (_params: FetchRemoteParams): Promise<RemoteCopy> => ({
+        ok: true,
+        cachePath: cache,
+        stale: false,
+      }),
+    );
     const readDocxPreview = vi.fn()
       .mockRejectedValueOnce(new Error('[INTERNAL] document preview process exited unexpectedly'))
       .mockResolvedValue(headingData('聚焦恢复版'));
@@ -832,7 +839,13 @@ describe('FileBrowserBody remote DOCX refresh', () => {
     const currentMeta = meta(100, 1000);
     const readFile = vi.fn(async () => ({ ok: false as const, code: 'BINARY_FILE' as const }));
     const stat = vi.fn(async () => currentMeta);
-    const fetchRemote = vi.fn(async () => ({ ok: true, cachePath: cache, stale: false }));
+    const fetchRemote = vi.fn(
+      async (_params: FetchRemoteParams): Promise<RemoteCopy> => ({
+        ok: true,
+        cachePath: cache,
+        stale: false,
+      }),
+    );
     const parse = deferred<ReturnType<typeof headingData>>();
     const readDocxPreview = vi.fn(() => parse.promise);
     installElectronMock({ readFile, stat, fetchRemote, readDocxPreview });
@@ -872,7 +885,13 @@ describe('FileBrowserBody remote DOCX refresh', () => {
     const currentMeta = meta(100, 1000);
     const readFile = vi.fn(async () => ({ ok: false as const, code: 'BINARY_FILE' as const }));
     const stat = vi.fn(async () => currentMeta);
-    const fetchRemote = vi.fn(async () => ({ ok: true, cachePath: cache, stale: false }));
+    const fetchRemote = vi.fn(
+      async (_params: FetchRemoteParams): Promise<RemoteCopy> => ({
+        ok: true,
+        cachePath: cache,
+        stale: false,
+      }),
+    );
     const readDocxPreview = vi.fn()
       .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] too many concurrent document previews'))
       .mockResolvedValue(headingData('队列恢复版'));
