@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cutoverScope, retirementFileIdentity } from '../host-cutover-launch';
+import { recordedCutoverScope, recordedFileIdentity } from '../host-cutover-launch';
 import { recoveryFailure, recoveryMessage, recoveryStage } from '../handoverFailureCore';
 import { linuxCutoverPaths } from '../linuxCutoverBinding';
 import { initLogger } from '../logger';
@@ -40,7 +40,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   launcher.postponeManagedSwitch();
-  await rm(appData, { recursive: true, force: true });
+  await rm(appData, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 function installed(host: string) {
@@ -73,8 +73,8 @@ function recordSwitch(source: string) {
   const db = new DatabaseSync(file);
   try {
     db.exec('CREATE TABLE transport_close(id,boot,scope,identity,owner,generation)');
-    db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)').run(id, 'darwin:fixture', cutoverScope(source),
-      retirementFileIdentity(file, 1n, false), owner.dataOwnerId, owner.generation);
+    db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)').run(id, 'darwin:fixture', recordedCutoverScope(source),
+      recordedFileIdentity(file, 1n, false), owner.dataOwnerId, owner.generation);
   } finally { db.close(); }
   return id;
 }

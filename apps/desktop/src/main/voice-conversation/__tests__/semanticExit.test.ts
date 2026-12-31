@@ -186,8 +186,11 @@ describe('ephemeral semantic voice exit', () => {
     expect(await readVoiceSessionRoute('task')).toBeNull();
   });
 
-  it('accepts another account-owned computer only for realtime without a local route', async () => {
+  it('routes speech to the model computer and keeps realtime classification local-only', async () => {
     h.query.mockResolvedValue({ ...row, agentDeviceId: 'other-device' });
+    expect(await readVoiceCompanionBinding('bot', 'canonical', 'speech')).toEqual({
+      providerId: row.providerId, model: row.model, agentKind: row.agentKind, agentDeviceId: 'other-device',
+    });
     expect(await readVoiceCompanionBinding('bot', 'canonical')).toBe('realtime-only');
     expect(await readVoiceCompanionRoute('bot', 'canonical')).toBeNull();
     expect(await classifyVoiceExit(input())).toBe(false);
@@ -208,6 +211,7 @@ describe('ephemeral semantic voice exit', () => {
     { model: '' },
   ])('rejects an ineligible remote companion: %j', async change => {
     h.query.mockResolvedValue({ ...row, agentDeviceId: 'other-device', ...change });
+    expect(await readVoiceCompanionBinding('bot', 'canonical', 'speech')).toBeNull();
     expect(await readVoiceCompanionBinding('bot', 'canonical')).toBeNull();
     expect(await readVoiceCompanionRoute('bot', 'canonical')).toBeNull();
   });

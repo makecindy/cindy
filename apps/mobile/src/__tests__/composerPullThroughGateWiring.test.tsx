@@ -160,4 +160,29 @@ describe('composer pull-through gesture gate wiring', () => {
     expect(runtime.setNativeProps).toHaveBeenLastCalledWith({ scrollEnabled: true });
     expect(bridgeRef.current!.event.value).toEqual({ id: 1, active: false, startY: 800, y: 900, successful: true });
   });
+
+  it('gives the messages back when a second finger lands during a handoff', () => {
+    act(() => root.render(<Harness />));
+    act(() => { bridgeRef.current!.armed.value = true; });
+    const fail = vi.fn(() => runtime.handlers.get('onFinalize')!());
+    const down = (...ys: number[]) => act(() => runtime.handlers.get('onTouchesDown')!(
+      { numberOfTouches: ys.length, allTouches: ys.map(absoluteY => ({ absoluteY })) }, { fail }));
+    const move = (y: number) => act(() => runtime.handlers.get('onTouchesMove')!({ numberOfTouches: 1, allTouches: [{ absoluteY: y }] }));
+    down(300);
+    down(300, 200);
+    expect(runtime.setNativeProps).not.toHaveBeenCalled();
+    expect(bridgeRef.current!.event.value.id).toBe(0);
+    down(300);
+    move(850);
+    move(900);
+    expect(runtime.setNativeProps.mock.calls).toEqual([[{ scrollEnabled: false }]]);
+    down(900, 300);
+    expect(runtime.setNativeProps.mock.calls).toEqual([[{ scrollEnabled: false }], [{ scrollEnabled: true }]]);
+    expect(bridgeRef.current!.event.value).toEqual({ id: 1, active: false, startY: 800, y: 900, successful: false });
+    move(950);
+    expect(bridgeRef.current!.event.value.active).toBe(false);
+    down(300);
+    move(850);
+    expect(bridgeRef.current!.event.value).toMatchObject({ id: 2, active: true });
+  });
 });

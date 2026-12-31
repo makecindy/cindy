@@ -9,6 +9,7 @@ import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings';
 import en from '../../../i18n/locales/en/common.json';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import { ChatGroupSettings } from '../ChatGroupSettings';
+import { setRemoteBotsSnapshot } from '../remoteBotsSnapshot';
 import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
 import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
 import { BotSettingsDrawer } from '../BotSettingsDrawer';
@@ -196,7 +197,10 @@ vi.mock('@/components/settings/ProfileEditDialog', () => ({ ProfileEditDialog: (
   open: boolean; avatarEditor?: { hint: string; save(avatar: { type: 'reset' }): Promise<void> };
 }) => open && avatarEditor ? <button onClick={() => void avatarEditor.save({ type: 'reset' })}>{avatarEditor.hint}</button> : null }));
 vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
-vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
+vi.mock('../BotAvatar', () => ({
+  BotAvatar: ({ bot }: { bot: { avatar?: string; deviceId?: string } }) =>
+    <span aria-hidden data-testid="bot-avatar" data-avatar={bot.avatar} data-device={bot.deviceId} />,
+}));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   subscribeDataOwnerGeneration: () => () => {},
@@ -1107,6 +1111,38 @@ it('does not refresh or remove the list on failed personal removal', async () =>
     description: 'bots.groupChat.lifecycle.hideNote',
   }));
   expect(mocks.refresh).not.toHaveBeenCalled();
+});
+
+it('uses the current device roster for invite avatars and falls back to the owned actor without a profile', async () => {
+  profiles.list = ['local', 'moved'].map(id => ({ ...activeProfile(id, id), avatar: '🐈' }));
+  mocks.cloudActors = [{ id: 'b', externalId: 'moved', homeDeviceId: 'win-b' }];
+  const moved = {
+    id: 'moved', deviceId: 'win-b', deviceName: 'Office', name: 'Moved', avatar: '🐧', avatarColor: 'blue',
+    description: '', preview: '', activityAt: 0, sessionId: null, online: true, connectionKnown: true,
+  };
+  mocks.ownedBots.mockResolvedValue({ ok: true, bots: [
+    { actorId: 'a', botId: 'local', name: 'Local', homeDeviceId: 'win-a', avatar: '🐢' },
+    { actorId: 'b', botId: 'moved', name: 'Moved', homeDeviceId: 'win-b', avatar: '🐢' },
+    { actorId: 'c', botId: 'missing', name: 'Missing', homeDeviceId: 'win-c', avatar: '🐢' },
+  ] });
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.dataset.testid === 'chat-group-invite-bots' ? 296 : 0;
+  });
+  try {
+    setRemoteBotsSnapshot([moved]);
+    renderAt(group());
+    openMenu(screen.getByTestId('chat-group-invite'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: name => name.startsWith(key('inviteBotsItem')) }));
+    const avatar = async (name: string) => within(await screen.findByRole('menuitem', { name })).getByTestId('bot-avatar').dataset;
+    expect(await avatar('Local')).toMatchObject({ avatar: '🐈' });
+    expect(await avatar('Moved')).toMatchObject({ avatar: '🐧', device: 'win-b' });
+    expect(await avatar('Missing')).toMatchObject({ avatar: '🐢', device: 'win-c' });
+    act(() => setRemoteBotsSnapshot([{ ...moved, avatar: '🦊' }]));
+    expect((await avatar('Moved')).avatar).toBe('🦊');
+  } finally {
+    act(() => setRemoteBotsSnapshot([]));
+    height.mockRestore();
+  }
 });
 
 it('gives every member the same invite menu: a friends link only with permission, own teammates one click away', async () => {

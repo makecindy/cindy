@@ -9,7 +9,7 @@ export async function refreshSubscriptionAccountModels(providerId: string): Prom
   const kind = subscriptionAccountKind(providerId);
   if (kind === 'xai')
     return refreshXaiModelsFromHttp({
-      getAccessToken: () => getGrokAccessToken(providerId),
+      getAccessToken: () => getGrokAccessToken(providerId, { trigger: 'background' }),
       peekAccessToken: () => peekGrokAccessToken(providerId),
       hasLogin: () =>
         subscriptionAccountKind(providerId) === 'xai' && hasGrokOAuthLogin(providerId),

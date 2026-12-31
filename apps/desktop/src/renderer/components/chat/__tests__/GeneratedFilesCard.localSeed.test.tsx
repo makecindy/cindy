@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import {
   _clearLocalGeneratedFileStatCache,
   GeneratedFilesCard,
   seedLocalGeneratedFilesFromStatCache,
 } from '../GeneratedFilesCard';
+import { SessionQuickSendProvider, type SessionQuickSend } from '../SessionQuickSendContext';
 import type { GeneratedFileRef } from '@/lib/generatedFiles';
 
 vi.mock('../useFileChipContextMenu', () => ({
@@ -72,6 +75,7 @@ function cardElement(props: {
 afterEach(() => {
   cleanup();
   _clearLocalGeneratedFileStatCache();
+  __resetInstalledGhostsStoreForTest();
   vi.unstubAllGlobals();
 });
 
@@ -319,5 +323,235 @@ describe('local generated files remount', () => {
       </ChatSessionFileProvider>,
     );
     expect(screen.queryByText('report.md')).toBeNull();
+  });
+});
+
+describe('delivered plugin package install readiness', () => {
+  const deliveredPlugin: GeneratedFileRef = {
+    path: 'C:\\work\\demo.cindy',
+    name: 'demo.cindy',
+    source: 'tool',
+    delivered: true,
+    ready: true,
+  };
+  const deliveredReadme: GeneratedFileRef = {
+    path: 'C:\\work\\README.md',
+    name: 'README.md',
+    source: 'tool',
+    delivered: true,
+    ready: true,
+  };
+  const quickSend: SessionQuickSend = {
+    send: vi.fn(async () => true),
+  };
+
+  function stubPluginApis(statPath: ReturnType<typeof vi.fn>) {
+    const inspect = vi.fn(async () => ({
+      manifest: { id: 'demo-plugin', name: 'Demo Plugin', version: '1.0.0' },
+      packageSha256: 'demo-sha256',
+    }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        fsBrowse: { statPath },
+        ghosts: {
+          inspect,
+          listSync: () => ({ ghosts: [] }),
+          onChanged: () => () => {},
+        },
+      },
+    });
+    return { inspect };
+  }
+
+  function renderDelivered(options: {
+    files: readonly GeneratedFileRef[];
+    localConfirmed: boolean;
+    writableSession: SessionQuickSend | null;
+  }) {
+    return (
+      <MemoryRouter>
+        <ChatSessionFileProvider
+          value={{
+            sessionId: 'local-task',
+            workingDir: 'C:\\work',
+            origin: { kind: 'local' },
+            localConfirmed: options.localConfirmed,
+          }}
+        >
+          <SessionQuickSendProvider value={options.writableSession}>
+            <GeneratedFilesCard
+              renderItemKey="genfiles-delivery-pkg"
+              files={options.files}
+              turnStartMs={START}
+              turnEndMs={null}
+            />
+          </SessionQuickSendProvider>
+        </ChatSessionFileProvider>
+      </MemoryRouter>
+    );
+  }
+
+  it('stats and shows the plugin install card when quickSend becomes available alongside another delivery', async () => {
+    let finishStat!: (stat: { kind: 'file'; birthtimeMs: number; mtimeMs: number }) => void;
+    const statPath = vi.fn(
+      () =>
+        new Promise<{ kind: 'file'; birthtimeMs: number; mtimeMs: number }>((resolve) => {
+          finishStat = resolve;
+        }),
+    );
+    const { inspect } = stubPluginApis(statPath);
+    const files = [deliveredPlugin, deliveredReadme];
+
+    const { rerender } = render(
+      renderDelivered({ files, localConfirmed: true, writableSession: null }),
+    );
+    expect(screen.getAllByText('demo.cindy')).toHaveLength(1);
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+    expect(statPath).not.toHaveBeenCalled();
+
+    rerender(renderDelivered({ files, localConfirmed: true, writableSession: quickSend }));
+
+    await waitFor(() => expect(statPath).toHaveBeenCalledExactlyOnceWith(deliveredPlugin.path));
+    expect(screen.getAllByText('demo.cindy')).toHaveLength(1);
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+
+    await act(async () => {
+      finishStat({ kind: 'file', birthtimeMs: START + 5_000, mtimeMs: START + 5_000 });
+    });
+
+    await waitFor(() => expect(screen.getByText('Demo Plugin')).toBeTruthy());
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(deliveredPlugin.path);
+    expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toBeTruthy();
+    expect(screen.queryByText('demo.cindy')).toBeNull();
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+  });
+
+  it('stats and shows the plugin install card when localConfirmed becomes true alongside another delivery', async () => {
+    const statPath = vi
+      .fn()
+      .mockResolvedValue({ kind: 'file', birthtimeMs: START + 5_000, mtimeMs: START + 5_000 });
+    const { inspect } = stubPluginApis(statPath);
+    const files = [deliveredPlugin, deliveredReadme];
+
+    const { rerender } = render(
+      renderDelivered({ files, localConfirmed: false, writableSession: quickSend }),
+    );
+    expect(screen.getAllByText('demo.cindy')).toHaveLength(1);
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+    expect(statPath).not.toHaveBeenCalled();
+
+    rerender(renderDelivered({ files, localConfirmed: true, writableSession: quickSend }));
+
+    await waitFor(() => expect(statPath).toHaveBeenCalledExactlyOnceWith(deliveredPlugin.path));
+    await waitFor(() => expect(screen.getByText('Demo Plugin')).toBeTruthy());
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(deliveredPlugin.path);
+    expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toBeTruthy();
+    expect(screen.queryByText('demo.cindy')).toBeNull();
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+  });
+
+  it('restores the delivery row without losing or duplicating cards when install readiness turns off', async () => {
+    const statPath = vi
+      .fn()
+      .mockResolvedValue({ kind: 'file', birthtimeMs: START + 5_000, mtimeMs: START + 5_000 });
+    stubPluginApis(statPath);
+    const files = [deliveredPlugin, deliveredReadme];
+
+    const { rerender } = render(
+      renderDelivered({ files, localConfirmed: true, writableSession: quickSend }),
+    );
+    await waitFor(() => expect(screen.getByText('Demo Plugin')).toBeTruthy());
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+
+    rerender(renderDelivered({ files, localConfirmed: true, writableSession: null }));
+
+    await waitFor(() => expect(screen.queryByText('Demo Plugin')).toBeNull());
+    expect(screen.getAllByText('demo.cindy')).toHaveLength(1);
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+
+    rerender(renderDelivered({ files, localConfirmed: true, writableSession: quickSend }));
+
+    await waitFor(() => expect(screen.getByText('Demo Plugin')).toBeTruthy());
+    expect(statPath).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('demo.cindy')).toBeNull();
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+  });
+
+  it('keeps a single delivered plugin package visible until stat finishes and upgrades it to the install card', async () => {
+    let finishStat!: (stat: { kind: 'file'; birthtimeMs: number; mtimeMs: number }) => void;
+    const statPath = vi.fn(
+      () =>
+        new Promise<{ kind: 'file'; birthtimeMs: number; mtimeMs: number }>((resolve) => {
+          finishStat = resolve;
+        }),
+    );
+    const { inspect } = stubPluginApis(statPath);
+    const files = [deliveredPlugin];
+
+    const { rerender } = render(
+      renderDelivered({ files, localConfirmed: true, writableSession: null }),
+    );
+    expect(screen.getAllByText('demo.cindy')).toHaveLength(1);
+
+    rerender(renderDelivered({ files, localConfirmed: true, writableSession: quickSend }));
+
+    await waitFor(() => expect(statPath).toHaveBeenCalledExactlyOnceWith(deliveredPlugin.path));
+    expect(screen.getAllByText('demo.cindy')).toHaveLength(1);
+
+    await act(async () => {
+      finishStat({ kind: 'file', birthtimeMs: START + 5_000, mtimeMs: START + 5_000 });
+    });
+
+    await waitFor(() => expect(screen.getByText('Demo Plugin')).toBeTruthy());
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(deliveredPlugin.path);
+    expect(screen.queryByText('demo.cindy')).toBeNull();
+  });
+
+  it('keeps ordinary delivered files unchanged without statting them when install readiness toggles', async () => {
+    const statPath = vi.fn();
+    stubPluginApis(statPath);
+    const files = [deliveredReadme];
+
+    const { rerender } = render(
+      renderDelivered({ files, localConfirmed: false, writableSession: null }),
+    );
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+
+    rerender(renderDelivered({ files, localConfirmed: true, writableSession: quickSend }));
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+
+    rerender(renderDelivered({ files, localConfirmed: true, writableSession: null }));
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
+    expect(statPath).not.toHaveBeenCalled();
+  });
+
+  it('clears the held delivery row when stat reports the plugin package missing', async () => {
+    let finishStat!: (stat: { kind: 'missing' }) => void;
+    const statPath = vi.fn(
+      () =>
+        new Promise<{ kind: 'missing' }>((resolve) => {
+          finishStat = resolve;
+        }),
+    );
+    stubPluginApis(statPath);
+    const files = [deliveredPlugin, deliveredReadme];
+
+    const { rerender } = render(
+      renderDelivered({ files, localConfirmed: true, writableSession: null }),
+    );
+    expect(screen.getAllByText('demo.cindy')).toHaveLength(1);
+
+    rerender(renderDelivered({ files, localConfirmed: true, writableSession: quickSend }));
+    await waitFor(() => expect(statPath).toHaveBeenCalledExactlyOnceWith(deliveredPlugin.path));
+    expect(screen.getAllByText('demo.cindy')).toHaveLength(1);
+
+    await act(async () => {
+      finishStat({ kind: 'missing' });
+    });
+
+    await waitFor(() => expect(screen.queryByText('demo.cindy')).toBeNull());
+    expect(screen.queryByText('Demo Plugin')).toBeNull();
+    expect(screen.getAllByText('README.md')).toHaveLength(1);
   });
 });

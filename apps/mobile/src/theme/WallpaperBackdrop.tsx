@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
+import { useCallback, useMemo, useRef, useState, type ComponentRef, type ComponentType, type RefObject } from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { useTheme } from './ThemeProvider';
@@ -40,7 +40,12 @@ function resolveHorizontalContentPosition(
   return `${Math.round(fallback * 100) / 100}%`;
 }
 
-function StatusBarBacking({ fill, scene }: { fill: string; scene: RefObject<ComponentRef<typeof View> | null> }) {
+export type WallpaperStatusBarProps = { height: number; fill: string; visibility: number };
+
+function StatusBarBacking({ fill, scene, visibility, StatusBar }: {
+  fill: string; scene: RefObject<ComponentRef<typeof View> | null>; visibility: number;
+  StatusBar?: ComponentType<WallpaperStatusBarProps>;
+}) {
   const { SafeAreaListener } = require('react-native-safe-area-context') as typeof import('react-native-safe-area-context');
   const { insets: windowInsets } = useAdaptiveWindow();
   const [bounds, setBounds] = useState<{ localTop: number; windowY?: number }>({ localTop: 0 });
@@ -58,14 +63,18 @@ function StatusBarBacking({ fill, scene }: { fill: string; scene: RefObject<Comp
   const overlap = bounds.windowY === undefined ? bounds.localTop :
     Math.min(bounds.localTop, Math.max(0, windowInsets.top - bounds.windowY));
   return <SafeAreaListener style={StyleSheet.absoluteFill} onChange={onChange}>
-    {overlap > 0 && <View testID="wallpaper.statusBar" style={{ height: overlap, backgroundColor: fill }} />}
+    {overlap > 0 && (StatusBar
+      ? <StatusBar height={overlap} fill={fill} visibility={visibility} />
+      : <View testID="wallpaper.statusBar" style={{ height: overlap, backgroundColor: fill }} />)}
   </SafeAreaListener>;
 }
 
-function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppearance }: {
+function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppearance, StatusBar }: {
+  StatusBar?: ComponentType<WallpaperStatusBarProps>;
   image: number | { uri: string }; video?: number | string; aspect: number; focus: number; appearance?: WallpaperAppearance;
 }) {
   const { mode, colors } = useTheme();
+  const visibility = wallpaperVisibility(appearance.visibility, mode);
   const scene = useRef<ComponentRef<typeof View>>(null);
   const blurTarget = useRef<ComponentRef<typeof View>>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -141,23 +150,25 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
           tint={mode} style={StyleSheet.absoluteFill} />}
       </>
     )}
-    <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface, opacity: 1 - wallpaperVisibility(appearance.visibility, mode) / 100 }]} />
-    <StatusBarBacking scene={scene} fill={wallpaperReadingFill(colors.surface, mode, appearance)} />
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface, opacity: 1 - visibility / 100 }]} />
+    <StatusBarBacking scene={scene} StatusBar={StatusBar} visibility={visibility} fill={wallpaperReadingFill(colors.surface, mode, appearance)} />
   </View>;
 }
 
 export function WallpaperBackdrop({
   scope = 'effective',
   choice,
+  StatusBar,
 }: {
   scope?: WallpaperScope;
   choice?: WallpaperChoice;
+  StatusBar?: ComponentType<WallpaperStatusBarProps>;
 } = {}) {
   const wallpaper = useWallpaper(scope);
   const { selected, dynamic, custom, appearance } = choice ?? wallpaper;
   if (selected === 'none' || appearance?.visibility === 0) return null;
-  if (selected === 'custom') return custom && <Scene appearance={appearance} image={{ uri: custom.imageUri }}
+  if (selected === 'custom') return custom && <Scene StatusBar={StatusBar} appearance={appearance} image={{ uri: custom.imageUri }}
     video={dynamic && custom.videoUri ? custom.videoUri : undefined} aspect={custom.width / custom.height} focus={0.5} />;
   const scene = wallpaperSources[selected];
-  return <Scene appearance={appearance} image={scene.image()} video={dynamic ? scene.video() : undefined} aspect={16 / 9} focus={scene.focus} />;
+  return <Scene StatusBar={StatusBar} appearance={appearance} image={scene.image()} video={dynamic ? scene.video() : undefined} aspect={16 / 9} focus={scene.focus} />;
 }

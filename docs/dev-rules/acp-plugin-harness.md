@@ -38,6 +38,10 @@
 
 支持的企业插件引擎可以在 Cindy 桌面端本机使用当前企业为该成员配置的 Anthropic Messages BYOK 对话模型。安装确认单独说明这项能力；插件拿不到企业 BYOK 密钥，用量按实际模型供应商计入当前任务。选择另一个模型时重启该任务的引擎，不关闭别的任务。旧插件不受影响。任务和转发始终在持有企业凭证的这台电脑上运行；同账号手机远程操作、共享任务访客发消息与使用企业 BYOK 模型的内置引擎任务一致，用量计入这台电脑的当前账号。第一版不提供在其它电脑上运行（远程执行、供应商分享借用）、Node Host 或其它接口格式。
 
+## 引擎请求空闲重启
+
+引擎升级后用 [`_cindy/requestRuntimeRefresh`](protocol-compatibility.md#acp-引擎请求空闲重启)请求换新进程。`AcpSession` 只记录请求，不自行关闭；是否关闭由 `claudeIdleReleaseWatcher.ts` 的插件引擎实例决定，Desktop 与 Node Host 共用。能力只在这条回收路径能管理的会话上声明，新增会话类型时先接入守卫再声明，否则引擎会放弃自退兜底却等不到回收。
+
 ## 发起者身份投影与策略拒绝语义
 
 - 宿主默认在 `session/prompt` 与 `_session/steering` 的 `_meta.cindy.actor` 上按 append-only 方式透传 `{ version: 1, kind: "owner" | "automation" | "guest" | "unknown", surface?: string }`（无需 `initialize` 协商）。该字段仅作只读投影，不改变宿主侧 `self` / `external` 权限裁决：`self` 区内 `companion` 归属 `owner`，`scheduler` / `session-handoff`（含 `autoResume`）/ `plugin-task` 归属 `automation`，`external` 区按 `requesterAuthority` 映射为 `guest` 或 `unknown`。

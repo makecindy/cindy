@@ -8,6 +8,7 @@ import {
   createProviderGroupHostInputs, type ProviderGroupHostInputSources, type ProviderGroupInputLink, type ProviderGroupOwnerServices,
 } from './hostInputsCore.js';
 import type { ProviderGroupGoalSource } from './ownerLoadCore.js';
+import { quietFastPolicies } from '../../../test-support/quiet-fast-policies.js';
 
 const STAMP = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
 const RETIRED = /Provider group owner retired/;
@@ -33,7 +34,7 @@ function harness() {
       async readCodexRateLimits(providerId) { calls.push(`${tag} limits ${providerId}`); await state.hold; return { tag } as never; },
     },
     providerConfig: { readKey(providerId, agent) { calls.push(`${tag} key ${providerId} ${agent}`); return `${tag}-key`; } },
-    codexRuntime: { fastPolicies: { async notifySubscriptionFastPolicyChanged() { calls.push(`${tag} fast policy`); } } },
+    fastPolicies: { async notifySubscriptionFastPolicyChanged() { calls.push(`${tag} fast policy`); } },
     confirmations: { captureDocument: ((context: unknown) => { calls.push(`${tag} document`); return { context } as never; }) as never },
     agentGraph: {
       maker: {
@@ -42,7 +43,7 @@ function harness() {
       },
     },
   });
-  const none: ProviderGroupOwnerServices = { usage: null, providerConfig: null, codexRuntime: null, confirmations: null, agentGraph: null };
+  const none: ProviderGroupOwnerServices = { usage: null, providerConfig: null, fastPolicies: quietFastPolicies, confirmations: null, agentGraph: null };
   let current = services('A');
   const sources: ProviderGroupHostInputSources = {
     owner: () => current,

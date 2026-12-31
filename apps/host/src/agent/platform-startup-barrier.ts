@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { lstatSync, mkdtempSync, readlinkSync, realpathSync, rmSync, watch } from 'node:fs';
+import fs, { lstatSync, readlinkSync, realpathSync, rmSync, watch } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
@@ -52,7 +52,7 @@ export async function acquireDesktopStartupBarrier(profile: string, launch?: (di
   const startupMutex = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier(windowsScope) : undefined;
   let parkedUserData: string | undefined;
   try {
-    if (process.platform === 'win32' && !launch) parkedUserData = mkdtempSync(join(tmpdir(), 'cindy-singleton-park-'));
+    if (process.platform === 'win32' && !launch) parkedUserData = fs.mkdtempSync(join(tmpdir(), 'cindy-singleton-park-'));
   } catch (error) {
     await startupMutex?.release();
     throw error;
@@ -76,14 +76,23 @@ export async function acquireDesktopStartupBarrier(profile: string, launch?: (di
   child.on('error', lost);
   const exited = new Promise<void>(resolve => child.once(child.pid ? 'exit' : 'close', () => resolve()));
   void exited.finally(cleanupParkedUserData);
-  const release = async () => {
-    if (child.pid && child.connected) child.disconnect();
-    await exited;
-    cleanupParkedUserData();
+  const exitsWithin = (ms: number) => new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void exited.then(() => { clearTimeout(timer); resolve(true); });
+  });
+  const release = async (patience = 10_000) => {
+    try {
+      if (child.pid && child.connected) child.disconnect();
+      if (await exitsWithin(patience)) return;
+      child.kill('SIGKILL');
+      await exitsWithin(3000);
+    } finally {
+      cleanupParkedUserData();
+    }
   };
   let mutexReleased = false;
   const controller = new AbortController();
-  const deadline = setTimeout(() => controller.abort(), 10_000);
+  const deadline = setTimeout(() => controller.abort(), 60_000);
   try {
     const result = await Promise.race([
       once(child, 'message', { signal: controller.signal }).then(([message]) => message),
@@ -123,10 +132,10 @@ export async function acquireDesktopStartupBarrier(profile: string, launch?: (di
       lifetime.signal.throwIfAborted();
     };
     assertCurrent();
-    return { singletonPid: child.pid, signal: lifetime.signal, assertCurrent, release };
+    return { singletonPid: child.pid, signal: lifetime.signal, assertCurrent, release: () => release() };
   } catch (error) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
-    await release();
+    await release(3000);
     throw error;
   } finally {
     if (!mutexReleased) await startupMutex?.release();
