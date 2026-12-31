@@ -3,6 +3,14 @@ import { TodaySpendChip } from '../../../src/renderer/components/status/TodaySpe
 
 void mountPage({
   host: (ctx) => ({
+    billing: {
+      getCreditUsage: async () => ({
+        available: '2.48', observedAt: new Date().toISOString(),
+        plan: { remaining: '2.48', used: '0.52', total: '3' },
+        purchased: { remaining: '0', used: '0', total: '0' },
+        promotional: { remaining: '0', used: '0', total: '0' },
+      }),
+    },
     maker: { usage: {
       getAccount: async () => ({
         spend: 3, maxBudget: 30, currency: 'USD', fetchedAt: Date.now(),

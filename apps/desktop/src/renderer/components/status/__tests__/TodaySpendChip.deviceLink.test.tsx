@@ -88,7 +88,6 @@ vi.mock('react-i18next', () => ({
         'todaySpend.codex.unavailableDetail': '用量数据暂时不可用。',
         'todaySpend.dailyLimitLabel': '今日 {{spend}}/{{limit}}',
         'todaySpend.monthlyLimitLabel': '本月 {{spend}}/{{limit}}',
-        'todaySpend.creditLabel': '额度 {{used}}/{{total}}',
         'quotaCard.fiveHourLabel': '5 小时',
         'quotaCard.weeklyLabel': '周限',
         'quotaCard.modelWeeklyLabel': '{{model}} 周限',
@@ -151,7 +150,7 @@ vi.mock('@/hooks/useProviderAccountUsage', () => ({
   },
 }));
 vi.mock('@/hooks/useClaudeAccountUsage', () => ({ useClaudeAccountUsage: () => null }));
-vi.mock('@/hooks/useModelAccessCreditUsage', () => ({ useModelAccessCreditUsage: () => null }));
+vi.mock('@/hooks/useModelAccessCreditUsage', () => ({ useModelAccessCreditUsageResult: () => ({ usage: null }) }));
 vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({
   requestClaudeSubscriptionRefresh: vi.fn(),
   useClaudeSubscriptionUsage: (enabled: boolean) => {

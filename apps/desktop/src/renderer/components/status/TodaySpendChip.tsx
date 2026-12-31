@@ -68,8 +68,9 @@ import {
   useClaudeAccountUsage,
   type ClaudeAccountUsageSnapshot,
 } from '@/hooks/useClaudeAccountUsage';
-import { useModelAccessCreditUsage } from '@/hooks/useModelAccessCreditUsage';
-import { resolveCreditTotals, type CreditTotals } from '@/lib/creditPoolTotals';
+import { useModelAccessCreditUsageResult } from '@/hooks/useModelAccessCreditUsage';
+import { BILLING_CURRENCY, formatBillingAmount, formatOutstandingDebt } from '@/features/billing/money';
+import { resolveCreditTotals } from '@/lib/creditPoolTotals';
 import {
   requestClaudeSubscriptionRefresh,
   useClaudeSubscriptionUsage,
@@ -126,6 +127,7 @@ import {
 } from './quotaResetRollup';
 import {
   QuotaHoverCard,
+  QUOTA_STALE_AFTER_MS,
   type QuotaHoverCardSessionUsage,
 } from './QuotaHoverCard';
 import { QuotaResetConfetti } from './QuotaResetConfetti';
@@ -195,13 +197,12 @@ const DEFAULT_MONEY_PLACEHOLDER = `${DEFAULT_MONEY_SYMBOL}—`;
 
 interface MetricSlot {
   label: string;
-  tooltipLabel?: string;
   available: boolean;
 }
 
 function computeMetricSlots(
   claudeQuota: ClaudeAccountUsageSnapshot | null,
-  creditTotals: CreditTotals | null,
+  balanceLabel: string | null,
   sessionLabel: string | null,
   t: TFunction,
 ): Record<MetricKey, MetricSlot> {
@@ -221,27 +222,14 @@ function computeMetricSlots(
       available: false,
     },
     credit: {
-      label: t('todaySpend.creditLabel', {
-        used: DEFAULT_MONEY_PLACEHOLDER,
-        total: DEFAULT_MONEY_PLACEHOLDER,
-      }),
-      available: false,
+      label: balanceLabel ?? '',
+      available: balanceLabel !== null,
     },
     session: {
       label: t('todaySpend.sessionCostLabel', { cost: DEFAULT_MONEY_PLACEHOLDER }),
       available: false,
     },
   };
-
-  if (creditTotals) {
-    const used = formatCompactMoney(gatewayMoney(creditTotals.used));
-    const total = formatCompactMoney(gatewayMoney(creditTotals.total));
-    slots.credit = {
-      label: t('todaySpend.creditLabel', { used, total }),
-      tooltipLabel: t('todaySpend.tooltip.creditUsed', { used, total }),
-      available: true,
-    };
-  }
 
   if (claudeQuota && claudeQuota.maxBudget > 0) {
     slots.monthly = {
@@ -266,7 +254,6 @@ function computeMetricSlots(
   if (sessionLabel) {
     slots.session = {
       label: sessionLabel,
-      tooltipLabel: sessionLabel,
       available: true,
     };
   }
@@ -1049,7 +1036,9 @@ export function TodaySpendChip({
     isDeviceLinkRemoteGateway ? accountDeviceId : null,
   );
   const claudeQuota = isDeviceLinkRemote ? remoteClaudeQuota : localClaudeQuota;
-  const creditUsage = useModelAccessCreditUsage(usesGatewayQuota);
+  const { usage: creditUsage, balance, issue: balanceIssue } = useModelAccessCreditUsageResult(
+    usesGatewayQuota, { fallbackToBalance: true },
+  );
   const creditTotals = React.useMemo(() => resolveCreditTotals(creditUsage), [creditUsage]);
   const localClaudeSubscriptionUsage = useClaudeSubscriptionUsage(
     isClaudeSubscription &&
@@ -1763,18 +1752,35 @@ export function TodaySpendChip({
       ? t('todaySpend.codex.openAiApiLabel')
       : <span className="uppercase">{t('menubar.detail.apiKey')}</span>;
   }
+  const providerResult = providerAccountUsage.result;
+  const subscription = usesCodexQuotaForm || usesXaiQuotaForm || isClaudeSubscription;
+  const customWithoutQuota = !isAnyRemoteSession && !usesGatewayQuota &&
+    !usesProviderAccountUsageForm && !subscription && !sessionAccount &&
+    !localQuotaLoading && !localQuotaError && hasPerProviderUsageReader &&
+    selectedQuotaProvider?.source === 'user' && selectedQuotaProvider.connected &&
+    !selectedQuotaProvider.suspended && !selectedQuotaProvider.removed &&
+    !selectedQuotaProvider.subscriptionAccountPool && !selectedQuotaProvider.subscriptionPoolAlias &&
+    (isCodexApi ? hasCodexApiKey : selectedQuotaProvider.auth?.method === 'apiKey' &&
+      !!providerAccountAgent && !selectedQuotaProvider.routing[providerAccountAgent]?.disabled);
+  const quotaNotProvided = providerResult?.status === 'unsupported' || customWithoutQuota || balanceIssue === 'notProvided';
+  const sourceLabel = !mixed && !accountUnreadable && (
+    usesGatewayQuota || selectedQuotaProvider?.name || quotaNotProvided || (subscription && !sessionAccount)
+  ) ? currentProviderLabel : null;
+  const wrapLabel = wrapCodexQuota || isClaudeSubscription || Boolean(sourceLabel);
+  const renderLabel = (segments: React.ReactNode[], emptyLabel = DEFAULT_MONEY_SYMBOL) => {
+    const empty = <span className="tabular-nums opacity-60">{emptyLabel}</span>;
+    if (!sourceLabel) return segments.length ? renderSegmentedLabel(segments, wrapLabel) : empty;
+    return renderSegmentedLabel([
+      <span className="max-w-32 truncate">{sourceLabel}</span>,
+      ...(segments.length ? segments : [empty]),
+    ], true);
+  };
   let labelNode: React.ReactNode;
   let account: UsageCardAccount = { title: t('quotaCard.usageTitle'), windows: [] };
   const codexEmptyState = getCodexApiEmptyState(latestTurnUsage);
   if (isDeviceLinkRemote && !deviceLinkRemoteFormResolved) {
-    const chipSegments = sessionSegment ? [sessionSegment] : [];
-    labelNode =
-      chipSegments.length > 0 ? (
-        renderSegmentedLabel(chipSegments)
-      ) : (
-        <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>
-      );
-  } else if (usesCodexQuotaForm || usesXaiQuotaForm || isClaudeSubscription || usesProviderAccountUsageForm) {
+    labelNode = renderLabel(sessionSegment ? [sessionSegment] : []);
+  } else if (subscription || usesProviderAccountUsageForm) {
     const deepSeekBalanceSegment = usesDeepSeekAccountForm
       ? formatDeepSeekBalanceSegment(providerAccountSnapshot, t, formatterLocale)
       : null;
@@ -1799,6 +1805,14 @@ export function TodaySpendChip({
         ? t(copilotWindow.hasQuota === false ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared')
         : 'GitHub Copilot');
     }
+    if (quotaNotProvided) {
+      chipSegments.push(t('todaySpend.quotaNotProvided'));
+    } else if (providerResult?.status === 'unavailable' ||
+      (usesCodexQuotaForm && (codexQuotaReadFailed || remoteCodexRefresh.failed))) {
+      chipSegments.push(t('todaySpend.quotaReadFailed'));
+    } else if (providerResult?.status === 'ready' && providerResult.stale) {
+      chipSegments.push(t('todaySpend.quotaStale'));
+    }
     if (sessionSegment) chipSegments.push(sessionSegment);
     const codexQuotaTokenFallback =
       codexFamilyQuotaForm && chipSegments.length === 0 && hasPositiveSessionTokens(sessionTokens);
@@ -1815,20 +1829,9 @@ export function TodaySpendChip({
       !hasPositiveSessionTokens(sessionTokens)
         ? codexEmptyState
         : null;
-    labelNode =
-      chipSegments.length > 0 ? (
-        renderSegmentedLabel(chipSegments, wrapCodexQuota || isClaudeSubscription)
-      ) : codexQuotaEmptyState ? (
-        <span className="tabular-nums opacity-60">
-          {t(
-            codexQuotaEmptyState === 'no-usage'
-              ? 'todaySpend.codex.noUsageLabel'
-              : 'todaySpend.codex.unavailableLabel',
-          )}
-        </span>
-      ) : (
-        <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>
-      );
+    labelNode = renderLabel(chipSegments, codexQuotaEmptyState
+      ? t(codexQuotaEmptyState === 'no-usage' ? 'todaySpend.codex.noUsageLabel' : 'todaySpend.codex.unavailableLabel')
+      : undefined);
     if (!remoteHostId) {
       account = usesCopilotUsageForm
         ? buildCopilotUsageCard(providerAccountSnapshot?.kind === 'copilot-quota' ? providerAccountSnapshot : null, t, windowLabelNowMs, formatterLocale)
@@ -1886,19 +1889,18 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMiniMaxPlanForm || usesMimoTokenPlanForm || usesVercelGatewayForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
-      if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
-        const error = providerAccountUsage.result.error;
+      if (providerResult?.status === 'ready' && providerResult.stale) {
+        account.notices = [...(account.notices ?? []), { text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      }
+      if (usesProviderAccountUsageForm && providerResult?.status === 'unavailable') {
+        const error = providerResult.error;
         account.emptyText = usesQianfanPersonalForm && (error === 'auth' || error === 'no-credentials' || error === 'updating')
           ? t('providerAccountUsage.qianfan.connect')
-          : usesBailianCodingForm && providerAccountUsage.result.error === 'bailian-confirmation-required'
+          : usesBailianCodingForm && error === 'bailian-confirmation-required'
           ? t('providerAccountUsage.bailianCodingNote')
-          : t(`providerAccountUsage.${usesBailianPersonalForm || usesBailianCodingForm ? 'bailian.' : usesMimoTokenPlanForm ? 'mimo.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
+          : t(`providerAccountUsage.${usesBailianPersonalForm || usesBailianCodingForm ? 'bailian.' : usesMimoTokenPlanForm ? 'mimo.' : usesKimiCodingForm ? 'kimi.' : ''}error.${error}`);
       }
-      if (
-        !usesProviderAccountUsageForm &&
-        (usesCodexQuotaForm || usesXaiQuotaForm || isClaudeSubscription)
-      ) {
+      if (!usesProviderAccountUsageForm && subscription) {
         const identityProvider = quotaProviders.find(
           (provider) =>
             provider.id ===
@@ -1921,12 +1923,21 @@ export function TodaySpendChip({
       }
     }
   } else {
-    const slots = computeMetricSlots(claudeQuota, creditTotals, sessionSegment, t);
+    const observedAt = Date.parse(balance?.observedAt ?? '');
+    const amount = balance && (formatOutstandingDebt(balance, formatterLocale)
+      ?? formatBillingAmount(balance.available, BILLING_CURRENCY, formatterLocale));
+    const balanceLabel = amount ? `${t('billing.balance.title')} ${amount}`
+      : quotaNotProvided ? t('todaySpend.quotaNotProvided')
+      : balanceIssue === 'notProvisioned' ? t('billing.balance.notProvisioned')
+      : balanceIssue === 'unavailable' ? t('todaySpend.quotaReadFailed')
+      : balance === null ? t('quotaCard.retryingQuota') : null;
+    const stale = Date.now() - observedAt > QUOTA_STALE_AFTER_MS;
+    const slots = computeMetricSlots(claudeQuota, stale ? t('todaySpend.quotaStale') : balanceLabel, sessionSegment, t);
     const chipSegments: React.ReactNode[] = getGatewayChipSegments(slots);
     const codexApiHasTokenFallback =
       isCodexApi && !slots.session.available && hasPositiveSessionTokens(sessionTokens);
     const codexApiEmptyState =
-      isCodexApi && !slots.session.available && !hasPositiveSessionTokens(sessionTokens)
+      isCodexApi && !slots.credit.available && !slots.session.available && !hasPositiveSessionTokens(sessionTokens)
         ? codexEmptyState
         : null;
     if (codexApiHasTokenFallback) {
@@ -1938,17 +1949,19 @@ export function TodaySpendChip({
     }
     if (usesGatewayQuota || isDeviceLinkRemoteGateway) {
       account.title = providerDisplayNameById('xd', quotaProviders, t);
-      if (creditTotals) {
-        const observedAt = Date.parse(creditUsage?.observedAt ?? '');
-        if (Number.isFinite(observedAt)) account.updatedAt = observedAt;
+      if (Number.isFinite(observedAt)) account.updatedAt = observedAt;
+      if (creditTotals && balanceLabel) {
         account.windows.push({
           key: 'balance',
-          title: t('quotaCard.balanceLabel'),
+          title: balanceLabel,
           window: {
             utilization:
               creditTotals.total > 0 ? (creditTotals.used / creditTotals.total) * 100 : 0,
           },
-          detail: slots.credit.tooltipLabel ?? slots.credit.label,
+          detail: t('todaySpend.tooltip.creditUsed', {
+            used: formatCompactMoney(gatewayMoney(creditTotals.used)),
+            total: formatCompactMoney(gatewayMoney(creditTotals.total)),
+          }),
         });
       }
       if (claudeQuota && claudeQuota.maxBudget > 0) {
@@ -1974,7 +1987,9 @@ export function TodaySpendChip({
         });
         account.updatedAt = claudeQuota.fetchedAt;
       }
-      if (!claudeQuota && !creditTotals) {
+      if (balanceLabel && !creditTotals) {
+        account.emptyText = balanceIssue === 'unavailable' ? t('billing.balance.unavailable') : balanceLabel;
+      } else if (!claudeQuota && !creditTotals) {
         account.emptyText = t('todaySpend.tooltip.monthlyUnavailable');
       } else if (claudeQuota?.dailyLimitEnabled !== false && claudeQuota?.todaySpend === null) {
         account.details = [t('todaySpend.tooltip.dailyUnavailable')];
@@ -1995,9 +2010,12 @@ export function TodaySpendChip({
       );
     }
     if (apiKeyLabel) chipSegments.unshift(apiKeyLabel);
-    labelNode = chipSegments.length
-      ? renderSegmentedLabel(chipSegments)
-      : <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>;
+    labelNode = renderLabel(chipSegments);
+  }
+
+  if (quotaNotProvided) account.emptyText = t('todaySpend.quotaNotProvided');
+  if (sourceLabel && !routingInfo && (quotaNotProvided || selectedQuotaProvider?.name)) {
+    account.title = sourceLabel;
   }
 
   if (mixed) {
@@ -2071,8 +2089,7 @@ export function TodaySpendChip({
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
 
   const chipLayout = cn(
-    wrapCodexQuota ||
-    isClaudeSubscription
+    wrapLabel
       ? 'inline-flex min-h-5 min-w-0 max-w-full items-center justify-end'
       : 'inline-flex h-5 shrink-0 items-center',
   );

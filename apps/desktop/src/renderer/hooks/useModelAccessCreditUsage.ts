@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import type { ModelAccessCreditUsage } from '../../shared/modelAccess';
+import type { ModelAccessBalance, ModelAccessCreditUsage } from '../../shared/modelAccess';
 import { billingApi } from '../features/billing/api';
 import { useAuth } from '../contexts/AuthContext';
+import { extractIpcError } from '../utils/ipcError';
 import { isWindowShown, startVisibleInterval } from './useWindowVisible';
 
 const REFRESH_INTERVAL_MS = 60_000;
@@ -11,6 +12,13 @@ interface CreditUsageSnapshot {
   ownerKey: string;
   cachedAt: number;
   usage: ModelAccessCreditUsage;
+}
+
+interface CreditRequest {
+  ownerKey: string;
+  loading: boolean;
+  fallback?: ModelAccessBalance;
+  issue?: 'notProvided' | 'notProvisioned' | 'unavailable';
 }
 
 let cache: CreditUsageSnapshot | null = null;
@@ -41,7 +49,10 @@ function isCreditUsage(v: unknown): v is ModelAccessCreditUsage {
   );
 }
 
-export function useModelAccessCreditUsageResult(enabled: boolean) {
+export function useModelAccessCreditUsageResult(
+  enabled: boolean,
+  { fallbackToBalance = false }: { fallbackToBalance?: boolean } = {},
+) {
   const { dataOwnerId, dataOwnerGeneration, mode, user } = useAuth();
   const creditEnabled = enabled && mode === 'cloud' && user?.membershipKind === 'personal';
   const ownerKey = creditEnabled && dataOwnerId ? `${dataOwnerId}:${dataOwnerGeneration}` : null;
@@ -51,7 +62,7 @@ export function useModelAccessCreditUsageResult(enabled: boolean) {
 
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
-  const [request, setRequest] = useState<{ ownerKey: string; loading: boolean } | null>(() => {
+  const [request, setRequest] = useState<CreditRequest | null>(() => {
     const cached = readCache(ownerKey);
     return ownerKey && cached && Date.now() - cached.cachedAt < REFRESH_INTERVAL_MS
       ? { ownerKey, loading: false }
@@ -61,29 +72,39 @@ export function useModelAccessCreditUsageResult(enabled: boolean) {
     if (!ownerKey) return;
     const cached = readCache(ownerKey);
     if (cached) setSnapshot(cached);
-    let cancelled = false;
+    let latest = 0;
 
-    const load = () => {
-      setRequest({ ownerKey, loading: true });
-      void billingApi
-        .getCreditUsage()
-        .then((res) => {
-          if (cancelled) return;
-          if (!isCreditUsage(res)) return;
-          cache = { ownerKey, cachedAt: Date.now(), usage: res };
-          setSnapshot(cache);
-        })
-        .catch(() => {
-        })
-        .finally(() => {
-          if (!cancelled) setRequest({ ownerKey, loading: false });
-        });
+    const load = async () => {
+      const id = ++latest;
+      setRequest((prev) => prev?.ownerKey === ownerKey ? { ...prev, loading: true } : { ownerKey, loading: true });
+      const result: CreditRequest = { ownerKey, loading: false };
+      try {
+        const usage = await billingApi.getCreditUsage();
+        if (id !== latest) return;
+        if (!isCreditUsage(usage)) throw new Error('Invalid credit usage');
+        cache = { ownerKey, cachedAt: Date.now(), usage };
+        setSnapshot(cache);
+      } catch {
+        if (id !== latest) return;
+        if (fallbackToBalance) {
+          try {
+            const balance = await billingApi.getBalance();
+            if (typeof balance?.available !== 'string') throw new Error('Invalid balance');
+            result.fallback = balance;
+          } catch (error) {
+            const code = extractIpcError(error)?.code;
+            result.issue = code === 'UNSUPPORTED_CAPABILITY' ? 'notProvided'
+              : code === 'NOT_FOUND' ? 'notProvisioned' : 'unavailable';
+          }
+        }
+      }
+      if (id === latest) setRequest(result);
     };
 
     const needsInitialLoad = revision > 0 || !cached || Date.now() - cached.cachedAt >= REFRESH_INTERVAL_MS;
     let stopPolling: () => void;
     if (revision > 0) {
-      load();
+      void load();
       stopPolling = startVisibleInterval(load, REFRESH_INTERVAL_MS);
     } else if (needsInitialLoad) {
       if (!isWindowShown()) setRequest({ ownerKey, loading: false });
@@ -93,10 +114,10 @@ export function useModelAccessCreditUsageResult(enabled: boolean) {
       stopPolling = startVisibleInterval(load, REFRESH_INTERVAL_MS, { lastRunAt: cached.cachedAt });
     }
     return () => {
-      cancelled = true;
+      latest++;
       stopPolling();
     };
-  }, [ownerKey, revision]);
+  }, [ownerKey, revision, fallbackToBalance]);
 
   const currentSnapshot = readCache(ownerKey) ?? snapshot;
   const usage =
@@ -106,8 +127,12 @@ export function useModelAccessCreditUsageResult(enabled: boolean) {
   const warmFresh =
     Boolean(ownerKey && revision === 0 && currentSnapshot?.ownerKey === ownerKey)
     && Date.now() - currentSnapshot!.cachedAt < REFRESH_INTERVAL_MS;
+  const current = request?.ownerKey === ownerKey ? request : null;
+  const basic = fallbackToBalance ? current?.fallback : undefined;
+  const issue = fallbackToBalance ? current?.issue : undefined;
   return {
-    usage,
+    usage: basic || issue ? null : usage,
+    ...(fallbackToBalance && ownerKey ? { balance: issue ? null : basic ?? usage, issue } : {}),
     refresh,
     loading: Boolean(
       ownerKey

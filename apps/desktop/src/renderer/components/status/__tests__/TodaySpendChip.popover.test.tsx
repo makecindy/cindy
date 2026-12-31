@@ -27,6 +27,9 @@ const mocks = vi.hoisted(() => ({
   xaiSnapshot: null as XaiSubscriptionUsageSnapshot | null,
   gatewaySnapshot: null as ClaudeAccountUsageSnapshot | null,
   creditSnapshot: null as ModelAccessCreditUsage | null,
+  generation: 0,
+  getCreditUsage: vi.fn(),
+  getBalance: vi.fn(),
   sessionTokens: null as number | null,
   codexAuthInjection: null as string | null,
   providers: [] as ProviderView[],
@@ -75,9 +78,12 @@ vi.mock('react-i18next', () => ({
         'todaySpend.codex.windowSegment': '{{label}} 剩余 {{remaining}}',
         'todaySpend.sessionCostLabel': '本任务 {{cost}}',
         'todaySpend.sessionValueEstimateLabel': '本任务估值 {{cost}}',
-        'todaySpend.creditLabel': '{{used}}/{{total}}',
+        'billing.balance.title': '可用余额',
+        'todaySpend.quotaReadFailed': '配额读取失败',
+        'todaySpend.quotaNotProvided': '未提供配额',
+        'todaySpend.quotaStale': '数据已过期',
         'todaySpend.tooltip.creditUsed': '账号已用 {{used}} · 总额 {{total}}',
-        'quotaCard.balanceLabel': '余额',
+        'settings.providers.anthropic.title': 'Anthropic',
         'todaySpend.tooltip.sessionUsed': '本任务已用 {{cost}}',
         'todaySpend.codex.sessionValueLabel': '本任务价值 {{cost}}',
         'todaySpend.sessionEstimateLabel': '本任务估算费用 {{cost}}',
@@ -163,8 +169,12 @@ vi.mock('@/hooks/useAccountUsage', () => ({
 vi.mock('@/hooks/useClaudeAccountUsage', () => ({
   useClaudeAccountUsage: (enabled: boolean) => (enabled ? mocks.gatewaySnapshot : null),
 }));
-vi.mock('@/hooks/useModelAccessCreditUsage', () => ({
-  useModelAccessCreditUsage: (enabled: boolean) => (enabled ? mocks.creditSnapshot : null),
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalDataOwnerGeneration: () => mocks.generation,
+  useAuth: () => ({
+    dataOwnerId: 'test', dataOwnerGeneration: mocks.generation, mode: 'cloud',
+    user: { membershipKind: mocks.creditSnapshot ? 'personal' : 'org' },
+  }),
 }));
 vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({
   requestClaudeSubscriptionRefresh: vi.fn(),
@@ -301,6 +311,9 @@ beforeEach(() => {
   mocks.xaiSnapshot = null;
   mocks.gatewaySnapshot = null;
   mocks.creditSnapshot = null;
+  mocks.generation++;
+  mocks.getCreditUsage.mockReset().mockImplementation(async () => mocks.creditSnapshot);
+  mocks.getBalance.mockReset();
   mocks.sessionTokens = null;
   mocks.codexAuthInjection = null;
   mocks.providers = [];
@@ -308,7 +321,11 @@ beforeEach(() => {
   mocks.fetchProviderAccountUsage.mockReset();
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
-    value: { openExternal: mocks.openExternal, maker: { fetchProviderAccountUsage: mocks.fetchProviderAccountUsage, usage: { consumeCodexRateLimitReset: mocks.consumeReset } } },
+    value: {
+      openExternal: mocks.openExternal,
+      billing: { getCreditUsage: mocks.getCreditUsage, getBalance: mocks.getBalance },
+      maker: { fetchProviderAccountUsage: mocks.fetchProviderAccountUsage, usage: { consumeCodexRateLimitReset: mocks.consumeReset } },
+    },
   });
 });
 
@@ -456,6 +473,8 @@ it.each(['auth', 'network'])('shows API account %s errors instead of waiting for
   act(() => screen.getByTestId('task-usage-trigger').focus());
   const card = screen.getByTestId('quota-hover-card');
   expect(within(card).getByText(`providerAccountUsage.error.${error}`)).toBeTruthy();
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('配额读取失败');
+  expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('未提供');
   expect(within(card).queryByText('等待额度数据')).toBeNull();
 });
 
@@ -546,6 +565,7 @@ it.each(['personal', 'coding'] as const)('shows retained Bailian %s quota only i
   const { card } = openCardFromHover();
 
   expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('63%');
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('数据已过期');
   expect(within(card).getByTestId('quota-status').textContent).toContain('providerAccountUsage.kimi.stale');
   expect(within(card).getByTestId('quota-window').textContent).toContain('63%');
 });
@@ -745,64 +765,205 @@ describe('TodaySpendChip credit snapshot time', () => {
     expect(within(card).getByText('quotaCard.monthlyLabel')).toBeTruthy();
   });
 
-  it('shows the exact used amount instead of rounding sub-unit usage up to a whole unit', () => {
+  const symbol = DEFAULT_USAGE_CURRENCY === 'CNY' ? '¥' : '$';
+
+  it('switches one task from Cindy AI to a subscription to a custom API without carrying over quota', async () => {
+    mocks.creditSnapshot = {
+      ...creditSnapshot(new Date().toISOString()), available: '7.123456789',
+      plan: { remaining: '7.123456789', used: '2.876543211', total: '10' },
+    };
+    mocks.claudeSnapshot = {
+      source: 'oauth-endpoint',
+      fiveHour: { utilization: 28, resetsAt: Date.now() / 1000 + 7200 },
+    };
+    mocks.providers = [{
+      id: 'ordinary-api', name: 'My API', source: 'user', connected: true, agents: ['pi'],
+      auth: { method: 'apiKey' }, models: {},
+      routing: { pi: { upstream: 'https://example.invalid/v1', authStrategy: 'api-key-header' } },
+    }];
+    mocks.sessionUsage.totalMoney = usdMoney(0.11);
+    const task = (providerId: string) => <TodaySpendChip vendorKey="pi" providerId={providerId} sessionId="session-1" />;
+    const view = render(task('xd'));
+    await act(async () => {});
+    const { trigger, card } = openCardFromHover();
+    for (const element of [trigger, card]) {
+      expect(element.textContent).toContain('Cindy AI');
+      expect(element.textContent).toContain(`可用余额 ${symbol}7.12`);
+    }
+    expect(trigger.textContent).toContain('本任务 $0.11');
+    expect(mocks.getBalance).not.toHaveBeenCalled();
+
+    view.rerender(task('anthropic'));
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    expect(trigger.textContent).not.toContain('7.12');
+    expect(trigger.textContent).toContain('Anthropic');
+    expect(trigger.textContent).toContain('72%');
+    expect(trigger.textContent).toContain('2小时');
+    expect(trigger.textContent).toContain('本任务 $0.11');
+    const subscription = openCardFromHover().card;
+    expect(subscription.textContent).toContain('Claude');
+    expect(subscription.textContent).not.toContain('7.12');
+
+    view.rerender(task('ordinary-api'));
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    expect(trigger.textContent).toContain('本任务 $0.11');
+    for (const element of [trigger, openCardFromHover().card]) {
+      expect(element.textContent).toContain('My API');
+      expect(element.textContent).toContain('未提供配额');
+      expect(element.textContent).not.toMatch(/72%|7\.12|Cindy AI/);
+    }
+    expect(mocks.getCreditUsage).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchProviderAccountUsage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['0', undefined, `${symbol}0.00`],
+    ['0.000000000', '5', `-${symbol}5.00`],
+    ['0', '0.000000001', `-(<${symbol}0.01)`],
+    ['20', '5', `${symbol}20.00`],
+  ])('applies billing debt rules (available %s, debt %s)', async (available, debtCredits, expected) => {
+    mocks.creditSnapshot = {
+      ...creditSnapshot(new Date().toISOString()), available, debtCredits,
+      plan: { remaining: available, used: '0', total: available },
+    };
+    render(gatewayChip());
+    await act(async () => {});
+    const { trigger, card } = openCardFromHover();
+    for (const element of [trigger, card]) {
+      expect(element.textContent).toContain(`可用余额 ${expected}`);
+      expect(element.textContent).not.toContain('未提供');
+    }
+    if (available === '20') expect(within(card).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100');
+    else expect(within(card).queryByRole('progressbar')).toBeNull();
+  });
+
+  it('falls back to basic balance and discards a late fallback from a previous selection', async () => {
+    mocks.creditSnapshot = creditSnapshot(new Date().toISOString());
+    mocks.getCreditUsage.mockRejectedValue(new Error('offline'));
+    const previous = Promise.withResolvers<{ available: string }>();
+    mocks.getBalance.mockReturnValueOnce(previous.promise).mockResolvedValueOnce({
+      available: '0', debtCredits: '5', observedAt: new Date().toISOString(),
+    });
+    const view = render(gatewayChip());
+    await act(async () => {});
+    expect(mocks.getBalance).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('未提供');
+    view.rerender(<TodaySpendChip vendorKey="cc" providerId="anthropic" sessionId="session-1" />);
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain('66%');
+    view.rerender(gatewayChip());
+    await act(async () => {});
+    const { trigger, card } = openCardFromHover();
+    expect(trigger.textContent).toContain(`可用余额 -${symbol}5.00`);
+    await act(async () => { previous.resolve({ available: '999' }); });
+    for (const element of [trigger, card]) {
+      expect(element.textContent).toContain(`可用余额 -${symbol}5.00`);
+      expect(element.textContent).not.toMatch(/999|66%/);
+    }
+  });
+
+  it('matches the billing page ledger fixture and ignores a slower credit read from the same source', async () => {
+    mocks.creditSnapshot = creditSnapshot(new Date().toISOString());
+    const earlier = Promise.withResolvers<ModelAccessCreditUsage>();
+    mocks.getCreditUsage.mockReturnValueOnce(earlier.promise).mockRejectedValueOnce(new Error('offline'));
+    mocks.getBalance.mockResolvedValueOnce({
+      planCredits: '7.000000001', purchasedCredits: '5.000000002', promotionalCredits: '0.345678898',
+      available: '12.345678901', scale: 9, observedAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    render(gatewayChip());
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    const { trigger, card } = openCardFromHover();
+    expect(trigger.textContent).toContain(`可用余额 ${symbol}12.35`);
+    await act(async () => { earlier.resolve(creditSnapshot(new Date().toISOString())); });
+    expect(trigger.textContent).toContain(`可用余额 ${symbol}12.35`);
+    expect(card.textContent).toContain(`可用余额 ${symbol}12.35`);
+    expect(within(card).queryByRole('progressbar')).toBeNull();
+  });
+
+  it('distinguishes failed reads from unsupported balances after a successful poll', async () => {
+    mocks.creditSnapshot = creditSnapshot(new Date().toISOString());
+    render(gatewayChip());
+    await act(async () => {});
+    const { trigger, card } = openCardFromHover();
+    expect(trigger.textContent).toContain(`${symbol}60.00`);
+    mocks.getCreditUsage.mockRejectedValue(new Error('offline'));
+    mocks.getBalance.mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] no balance'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(trigger.textContent).toContain('配额读取失败');
+    expect(trigger.textContent).not.toMatch(/60\.00|未提供/);
+    expect(card.textContent).toContain('billing.balance.unavailable');
+    expect(within(card).queryByRole('progressbar')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(trigger.textContent).toContain('未提供配额');
+    expect(card.textContent).toContain('未提供配额');
+  });
+
+  it('shows available credit on the chip and the exact sub-unit spend in the card', async () => {
     mocks.creditSnapshot = {
       ...creditSnapshot(new Date().toISOString()),
       available: '2.48',
       plan: { remaining: '2.48', used: '0.52', total: '3' },
     };
     render(gatewayChip());
-    const symbol = DEFAULT_USAGE_CURRENCY === 'CNY' ? '¥' : '$';
+    await act(async () => {});
     const trigger = screen.getByRole('button', { name: '用量明细' });
-    expect(trigger.textContent).toContain(`${symbol}0.52/${symbol}3`);
+    expect(trigger.textContent).toContain(`可用余额 ${symbol}2.48`);
     const card = openUsageCard();
+    expect(within(card).getByText(`可用余额 ${symbol}2.48`)).toBeTruthy();
     expect(within(card).getByText(`账号已用 ${symbol}0.52 · 总额 ${symbol}3`)).toBeTruthy();
   });
 
-  it('rounds half-cent ledger amounts the same way as the billing page', () => {
+  it('rounds half-cent ledger amounts the same way as the billing page', async () => {
     mocks.creditSnapshot = {
       ...creditSnapshot(new Date().toISOString()),
       available: '0.325',
       plan: { remaining: '0.325', used: '2.675', total: '3' },
     };
     render(gatewayChip());
-    const symbol = DEFAULT_USAGE_CURRENCY === 'CNY' ? '¥' : '$';
+    await act(async () => {});
     expect(screen.getByRole('button', { name: '用量明细' }).textContent).toContain(
-      `${symbol}2.68/${symbol}3`,
+      `可用余额 ${symbol}0.33`,
     );
+    expect(within(openUsageCard()).getByText(`账号已用 ${symbol}2.68 · 总额 ${symbol}3`)).toBeTruthy();
   });
 
-  it('shows the retained balance observation time and clears it after a fresh snapshot', () => {
+  it('shows the retained balance observation time and clears it after a fresh snapshot', async () => {
     mocks.creditSnapshot = creditSnapshot(new Date(Date.now() - 10 * 60_000).toISOString());
-    const view = render(gatewayChip());
+    render(gatewayChip());
+    await act(async () => {});
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain('数据已过期');
     const card = openUsageCard();
+    await act(async () => {});
     expect(within(card).getByText('数据更新于 10 分钟前')).toBeTruthy();
     const balance = within(card).getByRole('progressbar');
     expect(balance.getAttribute('aria-valuenow')).toBe('60');
     const balanceText = card.textContent;
 
-    mocks.creditSnapshot = { ...mocks.creditSnapshot, observedAt: new Date().toISOString() };
-    view.rerender(gatewayChip());
+    mocks.creditSnapshot = { ...mocks.creditSnapshot, observedAt: new Date(Date.now() + 60_000).toISOString() };
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain(`可用余额 ${symbol}60.00`);
     expect(within(card).queryByText(/数据更新于/)).toBeNull();
     expect(card.textContent).toBe(balanceText?.replace('数据更新于 10 分钟前', ''));
   });
 
   it.each([null, '', 'invalid-time'])(
     'does not invent a snapshot time for missing or invalid observations (%s)',
-    (observedAt) => {
+    async (observedAt) => {
       mocks.creditSnapshot = observedAt === null ? null : creditSnapshot(observedAt);
       render(gatewayChip());
+      await act(async () => {});
       expect(within(openUsageCard()).queryByText(/数据更新于/)).toBeNull();
     },
   );
 
-  it('keeps the enterprise quota fetchedAt when a credit snapshot is also present', () => {
+  it('keeps the enterprise quota fetchedAt when a credit snapshot is also present', async () => {
     mocks.creditSnapshot = creditSnapshot(new Date(Date.now() - 10 * 60_000).toISOString());
     mocks.gatewaySnapshot = {
       spend: 40, maxBudget: 100, currency: 'CNY', todaySpend: 3,
       fetchedAt: Date.now() - 20 * 60_000,
     };
     render(gatewayChip());
+    await act(async () => {});
     expect(within(openUsageCard()).getByText('数据更新于 20 分钟前')).toBeTruthy();
   });
 
@@ -2312,7 +2473,9 @@ it('keeps API token usage for a MiniMax pay-as-you-go connection', async () => {
   render(<TodaySpendChip vendorKey="codex" providerId="mini-api" sessionId="session-1" />);
   await act(async () => {});
   expect(screen.getByTestId('task-usage-trigger').textContent).toContain('123.0k');
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('未提供配额');
   const { card } = openCardFromHover();
+  expect(card.textContent).toContain('未提供配额');
   expect(within(card).queryByText('providerAccountUsage.minimax.title')).toBeNull();
 });
 

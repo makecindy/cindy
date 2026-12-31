@@ -90,7 +90,7 @@ export const QUOTA_WINDOW_COLUMNS =
 export const QuotaWindowSubgridContext = React.createContext(false);
 const SUBGRID_LAYER = 'grid grid-cols-subgrid [&>*]:col-span-full';
 
-const STALE_AFTER_MS = 5 * 60_000;
+export const QUOTA_STALE_AFTER_MS = 5 * 60_000;
 const PACE_TREND_DELTA_PERCENT = 5;
 
 function clampPercent(value: number): number {
@@ -764,7 +764,7 @@ export function QuotaHoverCard({
   } = account;
   const paceNowMs = typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : null;
   const staleMinutes =
-    paceNowMs !== null && nowMs - paceNowMs > STALE_AFTER_MS
+    paceNowMs !== null && nowMs - paceNowMs > QUOTA_STALE_AFTER_MS
       ? Math.floor((nowMs - paceNowMs) / 60_000)
       : null;
   const showOwnPoolMeta = Boolean(pool && !header);
