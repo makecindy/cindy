@@ -88,6 +88,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
+import { captureRemoteInteractionRemovals } from './remoteInteractionRemovals';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity';
 import { isPluginEngineKind, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import {
@@ -10866,9 +10867,23 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       withdrawalReason: dismissPayload.withdrawalReason,
     };
     const sessionId = payload.sessionId;
+    const deviceId = ingress.remoteDeviceId;
+    const previous = sessions.get(sessionId);
+    const sourceDeviceId = deviceId && (getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId));
+    const applyRemovals = previous && deviceId && deviceId === sourceDeviceId
+      ? captureRemoteInteractionRemovals(sessionId, deviceId) : undefined;
     setState(sessionId, (s) =>
       handleStreamEvent(s, { sessionId, type: 'permission_dismissed', data }),
     );
+    const current = sessions.get(sessionId);
+    if (applyRemovals && previous && current && current !== previous) {
+      applyRemovals((kind, requestId) => {
+        if (requestId !== dismissPayload.requestId) return false;
+        const pending = kind === 'permission' ? allPendingPermissions : allPendingQuestions;
+        return pending(previous).some((request) => request.requestId === requestId)
+          && !pending(current).some((request) => request.requestId === requestId);
+      });
+    }
   };
   const handleLiveInteractionDismissedRaw = (raw: unknown, ingress: LiveIngressContext = {}) => {
     if (!isCurrentLiveIngress(ingress)) return;
@@ -11424,6 +11439,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               break;
             }
             const ownsSession = getStickySessionDeviceId(p.sessionId) === push.deviceId;
+            const applyDeletedRemovals = p.patch.status === 'deleted' && ownsSession
+              ? captureRemoteInteractionRemovals(p.sessionId, push.deviceId, 'deleted-session') : undefined;
             if (ownsSession && Object.prototype.hasOwnProperty.call(p.patch, 'clearedAt')) {
               observeRemoteInputClearBoundary(p.sessionId, p.patch.clearedAt);
               if (!terminal && typeof p.patch.clearedAt === 'string' && getRemoteHistoryView(p.sessionId)) {
@@ -11434,6 +11451,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             if (terminal && ownsSession) {
               removeRemoteSessionActivityEntry(p.sessionId, push.deviceId);
               _purgeSession(p.sessionId, { remoteSession: true });
+              applyDeletedRemovals?.(() => true);
               break;
             }
             if (sessions.has(p.sessionId)) {
@@ -13017,6 +13035,8 @@ function reconcilePendingInteractionsDetailed(
   const initialAbort = abortedOutcome();
   if (initialAbort) return Promise.resolve(initialAbort);
   try {
+    const interactionDeviceId = stickyDeviceAtStart ?? interactionOriginAtStart;
+    const applyRemovals = interactionDeviceId ? captureRemoteInteractionRemovals(sessionId, interactionDeviceId) : undefined;
     const interactionApi = stickyDeviceAtStart
       ? makerApiForDevice(stickyDeviceAtStart)
       : makerApiFor(sessionId);
@@ -13238,6 +13258,10 @@ function reconcilePendingInteractionsDetailed(
         );
       }
       _lastAppliedInteractionReconcileEpoch.set(sessionId, interactionReconcileEpochAtStart);
+      if (applyRemovals && !abortedOutcome()
+        && (getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId)) === interactionDeviceId) {
+        applyRemovals((kind, requestId) => !(kind === 'permission' ? authoritativePermissionIds : authoritativeQuestionIds).has(requestId));
+      }
       return {
         count: list.length,
         applied: true,
