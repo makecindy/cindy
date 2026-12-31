@@ -1030,8 +1030,7 @@ function createChatServer(
       return snapshot;
     },
     shouldAlert: (message, snapshot, groupId) => snapshot.room.kind === 'direct'
-      || (isNewForAlerts(groupId, message)
-        && (readBotGroupAssistantNotice(message)?.requesterId ?? selfId) === selfId),
+      || ((readBotGroupAssistantNotice(message)?.requesterId ?? selfId) === selfId && isNewForAlerts(groupId, message)),
     revision: groupId => `${snapshotConnection}:${generation(groupId)}:${personalList.hidden(groupId)}`,
     present: async (groupId, message, snapshot) => {
       const member = snapshot.members.find(member => member.id === message.authorId);
@@ -1169,8 +1168,9 @@ function createChatServer(
     const body = data === undefined ? undefined : JSON.stringify(data);
     let replayedAfterRefresh = false;
     let replayedErrorHandled = false;
+    const noteServerTime = alertStart.timeRequest();
     return performChatHttpRequest({ url, method, headers, body }).then(async res => {
-      alertStart.observeServerTime(res.headers.get('date'), started);
+      noteServerTime(res.headers.get('date'));
       if (!current() && !guard?.acceptResponse?.()) throw new Error('OWNER_CHANGED');
       checkRoomAccess(false, room);
       const status = res.status;

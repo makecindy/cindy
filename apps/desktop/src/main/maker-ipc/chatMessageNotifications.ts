@@ -58,7 +58,7 @@ export function createChatMessageNotifications<M extends ChatNotificationMessage
   snapshot: (groupId: string) => Promise<S>;
   present: (groupId: string, message: M, snapshot: S) => Promise<Omit<ChatMessageNotification, 'groupId' | 'groupName' | 'messageId' | 'threadRootId'>>;
   notify: (notification: ChatMessageNotification, current: () => boolean) => void;
-  shouldAlert?: (message: M, snapshot: S, groupId: string) => boolean;
+  shouldAlert?: (message: M, snapshot: S, groupId: string) => boolean | 'undecided';
   revision?: (groupId: string) => unknown;
 }) {
   const pending = new Map<string, Set<string>>();
@@ -73,7 +73,7 @@ export function createChatMessageNotifications<M extends ChatNotificationMessage
     if (handled.size > 1000) handled.delete(handled.values().next().value!);
   };
   const alerts = (snapshot: S, message: M, groupId: string) => isChatMessageAttention(snapshot, message, deps.selfId())
-    && deps.shouldAlert?.(message, snapshot, groupId) !== false;
+    && (deps.shouldAlert?.(message, snapshot, groupId) ?? true);
   async function flush(groupId: string) {
     timers.delete(groupId);
     const ids = pending.get(groupId);
@@ -95,12 +95,15 @@ export function createChatMessageNotifications<M extends ChatNotificationMessage
       if (!stillCurrent()) throw new Error('CHAT_NOTIFICATION_CHANGED');
       if (!current() || !snapshot.reads || snapshot.room.archived || snapshot.room.dissolved_at) return;
       if (snapshot.reads.find(read => read.thread_key === 'main')?.muted) return;
+      let undecided = false;
       for (const id of ids) {
         if (handled.has(id)) continue;
         const message = snapshot.messages.find(message => message.id === id) ?? await deps.message?.(groupId, id);
         if (!current()) return;
         if (!message) continue;
-        if (!alerts(snapshot, message, groupId)) { remember(id); continue; }
+        const alert = alerts(snapshot, message, groupId);
+        if (alert === 'undecided') { undecided = true; continue; }
+        if (!alert) { remember(id); continue; }
         const presentation = await deps.present(groupId, message, snapshot);
         if (!current()) return;
         if (!stillCurrent()) throw new Error('CHAT_NOTIFICATION_CHANGED');
@@ -109,6 +112,7 @@ export function createChatMessageNotifications<M extends ChatNotificationMessage
           ...(message.threadRootId ? { threadRootId: message.threadRootId } : {}) }, stillCurrent);
         remember(id);
       }
+      if (undecided) throw new Error('CHAT_NOTIFICATION_UNDECIDED');
     } catch {
       if (!current()) return;
       const remaining = pending.get(groupId) ?? new Set<string>();

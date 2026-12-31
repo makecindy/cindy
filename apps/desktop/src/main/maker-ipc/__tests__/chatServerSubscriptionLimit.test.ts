@@ -493,7 +493,7 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
   }
 
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date', 'performance'] });
     vi.setSystemTime(new Date('2026-10-10T00:00:00Z'));
     fixture.packaged = true;
     fixture.profiles = [];
@@ -1325,6 +1325,64 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
         expect(notified()).toEqual([live.id]);
       });
 
+      it.each([
+        ['ahead', 'back', 3_600_000], ['ahead', 'there', 3_600_000], ['behind', 'back', -3_600_000], ['behind', 'there', -3_600_000],
+      ])('tells live from missed after this computer clock jumped %s and the first responses were slow on the way %s', async (_label, way, jumpMs) => {
+        const { socket } = await connectLiveRooms(3);
+        let wallAheadMs = 0;
+        const serverNow = () => new Date(Date.now() - wallAheadMs);
+        const respond = fixture.handle.getMockImplementation()!;
+        let slow = false;
+        fixture.handle.mockImplementation((route, method, body) => {
+          const answer = () => {
+            const reply = respond(route, method, body);
+            return { ...reply, headers: { ...reply.headers, date: serverNow().toUTCString() } };
+          };
+          const early = way === 'back' ? answer() : undefined;
+          return new Promise(resolve => { setTimeout(() => resolve(early ?? answer()), slow ? 9_000 : 80); }) as never;
+        });
+        const room = roomsMap.get(makeRoomId(3))!;
+        const server = await reopen(socket, () => {
+          vi.setSystemTime(Date.now() + jumpMs);
+          wallAheadMs = jumpMs;
+          slow = true;
+          setTimeout(() => mentionIn(room, 'Missed', serverNow().toISOString()), 3_500);
+        });
+        await vi.advanceTimersByTimeAsync(1_500);
+        const live = mentionIn(room, 'Live', serverNow().toISOString());
+        server.pushRoomMessage(room);
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(notified()).toEqual([]);
+        slow = false;
+        await vi.advanceTimersByTimeAsync(40_000);
+        expect(notified()).toEqual([live.id]);
+      });
+
+      it.each([['kept running', 3_600_000], ['stood still', 0]])('notifies the first mention after waking from sleep when the steady clock %s', async (_label, steadyMs) => {
+        let woke = () => {};
+        deps.watchConnectivity = onChange => { woke = onChange; return () => {}; };
+        const { socket } = await connectLiveRooms(3);
+        const serverNow = serverClock(0);
+        slowNetwork(100);
+        const room = roomsMap.get(makeRoomId(3))!;
+        const steady = performance.now.bind(performance);
+        const asleep = vi.spyOn(performance, 'now').mockImplementation(() => steady() + steadyMs);
+        vi.setSystemTime(Date.now() + 3_600_000);
+        mentionIn(room, 'While asleep', new Date(Date.now() - 60_000).toISOString());
+        mentionIn(room, 'Just before waking', new Date(Date.now() - 2_000).toISOString());
+        woke();
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(socket.terminate).toHaveBeenCalledOnce();
+        expect(fixture.sockets).toHaveLength(2);
+        const server = attachStrictServer(fixture.sockets[1]!, { replayFrom: () => roomsMap });
+        await vi.advanceTimersByTimeAsync(1_250);
+        const live = mentionIn(room, 'Live', serverNow());
+        server.pushRoomMessage(room);
+        await vi.advanceTimersByTimeAsync(10_000);
+        asleep.mockRestore();
+        expect(notified()).toEqual([live.id]);
+      });
+
       it('keeps a waiting mention when an invite link reopens a group this account already joined', async () => {
         const { server } = await connectLiveRooms(3);
         const room = roomsMap.get(makeRoomId(3))!;
@@ -1364,17 +1422,19 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
         expect(notified()).toEqual([live.id]);
       });
 
-      it('notifies a mention sent right after this account is added to a group, not the earlier conversation', async () => {
+      it.each([0, 3_600_000, -3_600_000])('notifies a mention sent right after this account is added to a group, not the earlier conversation, with this clock off by %i ms', async aheadMs => {
         const { socket } = await connectLiveRooms(3);
-        await vi.advanceTimersByTimeAsync(5_000);
+        const serverNow = serverClock(-aheadMs);
+        await reopen(socket, () => undefined);
+        await vi.advanceTimersByTimeAsync(10_000);
         const room = createRooms(4).get(makeRoomId(4))!;
-        mentionIn(room, 'Before joining');
+        mentionIn(room, 'Before joining', serverNow());
         await vi.advanceTimersByTimeAsync(5_000);
         roomsMap.set(room.id, room);
-        socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${SELF_ID}`, cursor: '1',
+        fixture.sockets[1]!.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${SELF_ID}`, cursor: '1',
           changes: [{ type: 'membership.changed', entityId: room.id, data: { state: 'joined' } }] }));
-        await vi.advanceTimersByTimeAsync(100);
-        const live = mentionIn(room, 'Welcome');
+        await vi.advanceTimersByTimeAsync(1_100);
+        const live = mentionIn(room, 'Welcome', serverNow());
         await vi.advanceTimersByTimeAsync(1_000);
         await service.listGroups();
         await vi.advanceTimersByTimeAsync(5_000);

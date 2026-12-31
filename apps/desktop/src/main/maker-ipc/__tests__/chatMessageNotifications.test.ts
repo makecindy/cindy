@@ -218,3 +218,26 @@ it.each([
   expect(notify.mock.calls.map(([event]) => event.messageId)).toEqual(notified);
   service.dispose();
 });
+
+it('keeps an undecided message for a later read without holding back the rest of the batch', async () => {
+  vi.useFakeTimers();
+  const messages = ['unclear', 'clear', 'never'].map(id => message(id));
+  const complete = { room: { name: 'Team' }, messages, reads: [{ thread_key: 'main', read_seq: '0' }] };
+  let settled = false;
+  const snapshot = vi.fn(async () => complete), notify = vi.fn();
+  const service = createChatMessageNotifications({ current: () => true, selfId: () => 'me', snapshot, notify,
+    cachedSnapshot: () => complete,
+    shouldAlert: item => item.id === 'clear' || (item.id === 'unclear' && settled) || 'undecided',
+    present: async () => ({ senderName: 'Peer', avatar: '', preview: 'Hello' }) });
+  const notified = () => notify.mock.calls.map(([event]) => event.messageId);
+  for (const item of messages) service.enqueue('room', item.id);
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(notified()).toEqual(['clear']);
+  settled = true;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(notified()).toEqual(['clear', 'unclear']);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(notified()).toEqual(['clear', 'unclear']);
+  expect(snapshot).toHaveBeenCalledTimes(4);
+  service.dispose();
+});

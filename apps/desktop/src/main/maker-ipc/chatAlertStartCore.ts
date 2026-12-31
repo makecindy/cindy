@@ -1,38 +1,37 @@
 const DATE_HEADER_RESOLUTION_MS = 1_000;
+const DECIDABLE_RANGE_MS = 2_000;
 
 interface StartPoint {
-  localMs: number;
-  serverMs: number;
-  confirmed: boolean;
+  monotonicMs: number;
+  wallMs: number;
 }
 
-export function createChatAlertStart(now: () => number = Date.now) {
+export function createChatAlertStart(clock: { monotonic: () => number; wall: () => number } = {
+  monotonic: () => performance.now(), wall: () => Date.now(),
+}) {
   let serverOffset: { min: number; max: number } | undefined;
+  let withoutServerTime = false;
   let connection: StartPoint | undefined;
   const followed = new Map<string, StartPoint>();
   const synced = new Set<string>();
-  const toServerMs = (localMs: number) => localMs + (serverOffset ? (serverOffset.min + serverOffset.max) / 2 : 0);
-  const startHere = (): StartPoint => {
-    const localMs = now();
-    return { localMs, serverMs: toServerMs(localMs), confirmed: false };
-  };
-  const confirm = (point: StartPoint) => {
-    if (point.confirmed) return;
-    point.serverMs = toServerMs(point.localMs);
-    point.confirmed = true;
-  };
+  const startHere = (): StartPoint => ({ monotonicMs: clock.monotonic(), wallMs: clock.wall() });
   return {
-    observeServerTime(date: string | null, requestStartedAt: number): void {
-      const serverMs = date ? Date.parse(date) : Number.NaN;
-      const sample = { min: serverMs - now(), max: serverMs + DATE_HEADER_RESOLUTION_MS - requestStartedAt };
-      if (!(sample.min <= sample.max)) return;
-      const narrowed = serverOffset && { min: Math.max(serverOffset.min, sample.min), max: Math.min(serverOffset.max, sample.max) };
-      serverOffset = narrowed && narrowed.min <= narrowed.max ? narrowed : sample;
-      if (connection) confirm(connection);
-      for (const point of followed.values()) confirm(point);
+    timeRequest(): (dateHeader: string | null) => void {
+      const requestedAt = clock.monotonic();
+      return dateHeader => {
+        if (!connection || requestedAt < connection.monotonicMs) return;
+        const serverMs = dateHeader ? Date.parse(dateHeader) : Number.NaN;
+        if (Number.isNaN(serverMs)) { withoutServerTime = true; return; }
+        const sample = { min: serverMs - clock.monotonic(), max: serverMs + DATE_HEADER_RESOLUTION_MS - requestedAt };
+        const min = Math.max(serverOffset?.min ?? -Infinity, sample.min);
+        const max = Math.min(serverOffset?.max ?? Infinity, sample.max);
+        serverOffset = min <= max ? { min, max } : sample;
+      };
     },
     connected(): void {
       connection = startHere();
+      serverOffset = undefined;
+      withoutServerTime = false;
       followed.clear();
       synced.clear();
     },
@@ -46,9 +45,15 @@ export function createChatAlertStart(now: () => number = Date.now) {
       followed.delete(roomId);
       synced.delete(roomId);
     },
-    isNew(roomId: string, createdAt: string, alreadyFollowed: boolean): boolean {
+    isNew(roomId: string, createdAt: string, alreadyFollowed: boolean): boolean | 'undecided' {
       const point = followed.get(roomId) ?? (alreadyFollowed ? connection : undefined);
-      return point !== undefined && Date.parse(createdAt) >= point.serverMs;
+      if (!point) return false;
+      const createdMs = Date.parse(createdAt);
+      if (!serverOffset) return withoutServerTime ? createdMs >= point.wallMs : 'undecided';
+      const earliest = point.monotonicMs + serverOffset.min;
+      const latest = point.monotonicMs + serverOffset.max;
+      if (createdMs >= earliest && createdMs < latest && latest - earliest > DECIDABLE_RANGE_MS) return 'undecided';
+      return createdMs >= (earliest + latest) / 2;
     },
     synced: (roomId: string): boolean => synced.has(roomId),
     markSynced(roomId: string): void { synced.add(roomId); },
