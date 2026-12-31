@@ -17,6 +17,8 @@ export default {
     enterprise: { about: 'Managed and plugin-only rows share the two periods without affecting a personal model with the same ID' },
     'managed-only': { about: 'A managed model alone can request its group quota' },
     'plugin-only': { about: 'A bound plugin model alone can request its group quota' },
+    weekly: { about: 'Only a weekly allowance is configured for this model' },
+    triple: { about: 'One badge opens daily, weekly and monthly quotas with independent resets' },
     dual: { about: 'Daily exhaustion and remaining monthly balance for the same model' },
     locked: { about: 'An application-locked organization catalog shows its application banner without requesting quota' },
     states: { about: 'All four quota states including the usage link when exhausted' },
@@ -75,19 +77,30 @@ export default {
       return;
     }
     if (states) await page.getByRole('button', { name: 'OpenAI-Codex', exact: true }).click();
-    if (ui.case === 'dual') {
+    if (ui.case === 'weekly') {
+      assert.equal(await badges.count(), 1);
+      await badges.filter({ hasText: /本周余.*45/ }).click();
+      await detail.getByText('本周已用 / 周上限').waitFor();
+      assert.equal(await detail.getByRole('progressbar').count(), 1);
+      await detail.getByText(/重置时间.*00:00/).waitFor();
+      await ui.capture('weekly-only');
+      return;
+    }
+    if (ui.case === 'dual' || ui.case === 'triple') {
+      const count = ui.case === 'triple' ? 3 : 2;
       await badges.filter({ hasText: '今日已用尽' }).click();
       await detail.getByText('今日已用 / 日上限').waitFor();
       await detail.getByText('本月已用 / 总额').waitFor();
-      assert.equal(await detail.getByRole('progressbar').count(), 2);
+      if (ui.case === 'triple') await detail.getByText('本周已用 / 周上限').waitFor();
+      assert.equal(await detail.getByRole('progressbar').count(), count);
       const resets = detail.getByText(/重置时间/);
-      assert.equal(await resets.count(), 2);
+      assert.equal(await resets.count(), count);
       const panel = await detail.boundingBox();
       const lastReset = await resets.last().boundingBox();
       assert.ok(panel && lastReset && lastReset.y + lastReset.height <= panel.y + panel.height);
       assert.equal((await calls()).requests, 1);
       assert.deepEqual((await calls()).choices, []);
-      await ui.capture('daily-and-monthly');
+      await ui.capture(ui.case === 'triple' ? 'daily-weekly-monthly' : 'daily-and-monthly');
       return;
     }
     const green = badges.filter({ hasText: /本月余.*1,180/ });

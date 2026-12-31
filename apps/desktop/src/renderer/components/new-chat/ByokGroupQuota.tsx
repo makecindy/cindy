@@ -16,7 +16,7 @@ const toneClass = {
 };
 
 type QuotaProps = {
-  otherPeriod?: ByokQuotaGroup | undefined;
+  otherPeriods?: readonly ByokQuotaGroup[] | undefined;
   group: ByokQuotaGroup;
   currency: ByokGroupQuotaSnapshot['currency'];
   consoleUsageUrl: string | null;
@@ -25,7 +25,7 @@ type QuotaProps = {
   measurementOnly?: boolean;
 };
 
-export function ByokGroupQuota({ group, otherPeriod, currency, consoleUsageUrl, providers, rowSource, measurementOnly }: QuotaProps) {
+export function ByokGroupQuota({ group, otherPeriods = [], currency, consoleUsageUrl, providers, rowSource, measurementOnly }: QuotaProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const [open, setOpen] = useState(false);
@@ -46,14 +46,21 @@ export function ByokGroupQuota({ group, otherPeriod, currency, consoleUsageUrl, 
   const meter = groupQuotaMeter(group);
   const remaining = groupQuotaAmount(meter.remaining, currency, locale);
   const amount = remaining.minimum ? t('newChat.modelSelector.groupQuota.lessThan', { amount: remaining.amount }) : remaining.amount;
-  const label = meter.exhausted ? t(group.daily ? 'newChat.modelSelector.groupQuota.dailyExhausted' : 'newChat.modelSelector.groupQuota.exhausted') : t(group.daily ? 'newChat.modelSelector.groupQuota.dailyShort' : 'newChat.modelSelector.groupQuota.short', { amount });
-  const sameGroup = otherPeriod && group.accessGroupId === otherPeriod.accessGroupId;
-  const sameModels = sameGroup && group.modelIds.length === otherPeriod.modelIds.length
-    && group.modelIds.every((id, index) => id === otherPeriod.modelIds[index]);
+  const label = meter.exhausted
+    ? t(group.daily ? 'newChat.modelSelector.groupQuota.dailyExhausted' : group.weekly ? 'newChat.modelSelector.groupQuota.weeklyExhausted' : 'newChat.modelSelector.groupQuota.exhausted')
+    : t(group.daily ? 'newChat.modelSelector.groupQuota.dailyShort' : group.weekly ? 'newChat.modelSelector.groupQuota.weeklyShort' : 'newChat.modelSelector.groupQuota.short', { amount });
   const className = 'ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 text-11 font-medium text-[var(--text-secondary)] tabular-nums whitespace-nowrap';
   const face = <><span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', toneClass[meter.tone])} />{label}</>;
   if (measurementOnly) return <span className={className} aria-hidden>{face}</span>;
 
+  const periods = [group, ...otherPeriods];
+  const modelLists: ByokQuotaGroup[][] = [];
+  for (const period of periods) {
+    const list = modelLists.find(([first]) => first && first.accessGroupId === period.accessGroupId
+      && first.modelIds.length === period.modelIds.length && first.modelIds.every((id, index) => id === period.modelIds[index]));
+    if (list) list.push(period);
+    else modelLists.push([period]);
+  }
   return (
     <Popover modal={false} open={open} onOpenChange={value => { if (!value) close(); }}>
       <PopoverTrigger asChild>
@@ -91,39 +98,49 @@ export function ByokGroupQuota({ group, otherPeriod, currency, consoleUsageUrl, 
         }}
         onOpenAutoFocus={event => event.preventDefault()}
         onCloseAutoFocus={event => event.preventDefault()}>
-        <QuotaDetails group={group} currency={currency} consoleUsageUrl={consoleUsageUrl} />
-        {otherPeriod && <QuotaDetails group={otherPeriod} currency={currency} consoleUsageUrl={null} hideName={!!sameGroup} />}
-        <QuotaModels group={group} providers={providers} rowSource={rowSource} showName={!!otherPeriod && !sameModels} bothPeriods={!!sameModels} />
-        {otherPeriod && !sameModels && <QuotaModels group={otherPeriod} providers={providers} rowSource={rowSource} showName />}
+        {periods.map((period, index) => (
+          <QuotaDetails compact={periods.length > 2} key={quotaPeriod(period)} group={period} currency={currency}
+            consoleUsageUrl={index === 0 ? consoleUsageUrl : null} hideName={periods[index - 1]?.accessGroupId === period.accessGroupId} />
+        ))}
+        {modelLists.map(list => (
+          <QuotaModels key={quotaPeriod(list[0]!)} group={list[0]!} periods={list} providers={providers}
+            rowSource={rowSource} showName={modelLists.length > 1} />
+        ))}
       </PopoverContent>
     </Popover>
   );
 }
 
-function QuotaDetails({ group, currency, consoleUsageUrl, hideName }: Pick<QuotaProps, 'group' | 'currency' | 'consoleUsageUrl'> & { hideName?: boolean }) {
+function quotaPeriod(group: ByokQuotaGroup) {
+  return group.daily ? 'day' : group.weekly ? 'week' : 'month';
+}
+
+function QuotaDetails({ group, currency, consoleUsageUrl, hideName, compact }: Pick<QuotaProps, 'group' | 'currency' | 'consoleUsageUrl'> & { hideName: boolean; compact: boolean }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const meter = groupQuotaMeter(group);
   const remaining = groupQuotaAmount(meter.remaining, currency, locale);
   const amount = remaining.minimum ? t('newChat.modelSelector.groupQuota.lessThan', { amount: remaining.amount }) : remaining.amount;
   const percent = new Intl.NumberFormat(locale, { style: 'percent' }).format(meter.percent / 100);
+  const usedLabel = t(group.daily ? 'newChat.modelSelector.groupQuota.dailyUsed' : group.weekly ? 'newChat.modelSelector.groupQuota.weeklyUsed' : 'newChat.modelSelector.groupQuota.usedTotal');
   const reset = group.resetAt ? new Date(group.resetAt) : null;
   return (
-    <section className="not-first:mt-2 not-first:border-t not-first:border-[var(--border-default)] not-first:pt-2">
+    <section className={cn('not-first:border-t not-first:border-[var(--border-default)]', compact ? 'not-first:mt-1 not-first:pt-1' : 'not-first:mt-2 not-first:pt-2')}>
       <div className="flex min-w-0 items-baseline justify-between gap-2">
         {!hideName && <h3 title={group.name} className="min-w-0 truncate text-13 font-semibold">{group.name}</h3>}
         {meter.exhausted && consoleUsageUrl && <button type="button" className="shrink-0 text-11 text-[var(--text-secondary)] underline underline-offset-2"
           onClick={() => { void window.electronAPI.openExternal(consoleUsageUrl); }}>
           {t('settings.providers.xd.asset.viewUsage')}
         </button>}
+        {compact && <span className="ml-auto shrink-0 text-11 text-[var(--text-secondary)]">{usedLabel}</span>}
       </div>
-      <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+      <div className={cn('flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1', !compact && 'mt-1')}>
         <div className="flex items-baseline gap-1.5">
-          <strong className="text-20 font-semibold leading-none">{percent}</strong>
+          <strong className={cn('font-semibold leading-none', compact ? 'text-16' : 'text-20')}>{percent}</strong>
           <span className="text-11 text-[var(--text-secondary)]">{t('newChat.modelSelector.groupQuota.remainingAmount', { amount })}</span>
         </div>
         <div className="ml-auto text-right text-11 text-[var(--text-secondary)]">
-          {t(group.daily ? 'newChat.modelSelector.groupQuota.dailyUsed' : 'newChat.modelSelector.groupQuota.usedTotal')}
+          {!compact && usedLabel}
           <p className="text-[var(--text-primary)]">{groupQuotaAmount(group.spend, currency, locale).amount} / {groupQuotaAmount(group.limit, currency, locale).amount}</p>
         </div>
       </div>
@@ -138,7 +155,7 @@ function QuotaDetails({ group, currency, consoleUsageUrl, hideName }: Pick<Quota
   );
 }
 
-function QuotaModels({ group, providers, rowSource, showName, bothPeriods }: Pick<QuotaProps, 'group' | 'providers' | 'rowSource'> & { showName: boolean; bothPeriods?: boolean }) {
+function QuotaModels({ group, providers, rowSource, showName, periods }: Pick<QuotaProps, 'group' | 'providers' | 'rowSource'> & { showName: boolean; periods: readonly ByokQuotaGroup[] }) {
   const { t } = useTranslation();
   const quotaProviders = providers.filter(isGroupQuotaProvider);
   return (
@@ -167,9 +184,10 @@ function QuotaModels({ group, providers, rowSource, showName, bothPeriods }: Pic
           </li>;
         })}
       </ul>
-      <p className="mt-1 text-[var(--text-secondary)]">{(bothPeriods || group.daily) && t('newChat.modelSelector.groupQuota.dailyShared')}
-        {bothPeriods && ' '}
-        {(bothPeriods || !group.daily) && t('newChat.modelSelector.groupQuota.shared')}</p>
+      <p className="mt-1 text-[var(--text-secondary)]">{
+        periods.map(period => t(period.daily ? 'newChat.modelSelector.groupQuota.dailyShared'
+          : period.weekly ? 'newChat.modelSelector.groupQuota.weeklyShared' : 'newChat.modelSelector.groupQuota.shared')).join(' ')
+      }</p>
     </section>
   );
 }

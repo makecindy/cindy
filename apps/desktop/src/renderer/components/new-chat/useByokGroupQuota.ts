@@ -11,7 +11,7 @@ function takesPriority(group: ByokQuotaGroup, previous: ByokQuotaGroup): boolean
   if (remaining <= 0 && otherRemaining <= 0) {
     const reset = group.resetAt ? Date.parse(group.resetAt) : 0;
     const otherReset = previous.resetAt ? Date.parse(previous.resetAt) : 0;
-    return reset && otherReset && reset !== otherReset ? reset > otherReset : !group.daily;
+    return reset && otherReset && reset !== otherReset ? reset > otherReset : !group.daily && !group.weekly;
   }
   return remaining < otherRemaining;
 }
@@ -112,18 +112,15 @@ export function useByokGroupQuota(panel: RefObject<HTMLDivElement | null>, open:
     if (!open || !owner || result?.owner !== owner) return null;
     const { groups, currency, consoleUsageUrl } = result.data;
     const models = new Map<string, ByokQuotaGroup>();
-    const otherPeriod = new Map<string, ByokQuotaGroup>();
+    const otherPeriods = new Map<string, ByokQuotaGroup[]>();
     for (const group of groups) {
       for (const id of group.modelIds) {
         const previous = models.get(id);
-        if (!previous || takesPriority(group, previous)) {
-          if (previous) otherPeriod.set(id, previous);
-          models.set(id, group);
-        } else {
-          otherPeriod.set(id, group);
-        }
+        const primary = !previous || takesPriority(group, previous);
+        if (primary) models.set(id, group);
+        if (previous) otherPeriods.set(id, [...(otherPeriods.get(id) ?? []), primary ? previous : group]);
       }
     }
-    return { currency, consoleUsageUrl, models, otherPeriod };
+    return { currency, consoleUsageUrl, models, otherPeriods };
   }, [open, owner, result]);
 }

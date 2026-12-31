@@ -51,11 +51,16 @@ const group = (name: string, modelIds: string[], spend: number) => ({ accessGrou
   limit: 1500, spend, resetAt: new Date(Date.now() + 30 * 86_400_000).toISOString() });
 const consoleUsageUrl = 'https://console.example.test/orgs/fixture-org/personal/overview';
 const studioModels = enterprise ? [builtinModel, pluginId] : [pluginOnly ? pluginId : builtinModel];
+const nextMonday = new Date();
+nextMonday.setDate(nextMonday.getDate() + 7 - (nextMonday.getDay() + 6) % 7);
+nextMonday.setHours(0, 0, 0, 0);
+const weekly = { ...group('Weekly', [astra], 55), weekly: true, limit: 100, resetAt: nextMonday.toISOString() };
 const quota: ByokGroupQuotaSnapshot = { organizationId: 'fixture-org', currency: 'CNY', consoleUsageUrl,
-  groups: [...(enterprise || pluginOnly || managedOnly ? [
+  groups: ctx.case === 'weekly' ? [weekly] : [...(enterprise || pluginOnly || managedOnly ? [
     { ...group('Studio', studioModels, 5), daily: true, limit: 20, resetAt: new Date(Date.now() + 86_400_000).toISOString() },
     group('Studio', studioModels, 320),
-  ] : []), ...(ctx.case === 'dual' ? [{ ...group('Daily', [astra], 20), daily: true, limit: 20, resetAt: new Date(Date.now() + 86_400_000).toISOString() }] : []),
+  ] : []), ...(ctx.case === 'dual' || ctx.case === 'triple' ? [{ ...group('Daily', [astra], 20), daily: true, limit: 20, resetAt: new Date(Date.now() + 86_400_000).toISOString() }] : []),
+    ...(ctx.case === 'triple' ? [weekly] : []),
     group('Astra', [astra, 'byok-extra/astra-preview'], 320), ...(states ? [group('Sol', [sol], 1418), group('Luna', [luna], 1485),
     group('Orion', ['byok-openai-codex/gpt-6.0-orion'], 1505)] : [])] };
 const calls: { requests: number; choices: string[]; external: string[] } = { requests: 0, choices: [], external: [] };
