@@ -223,7 +223,11 @@ export function createHostPluginGateway(options: GatewayOptions) {
   });
   const customMcpTokenKey = (id: string) =>
     `owner_${dataOwnerStorageKey(options.ownerId)}_${customMcpSecretStorageKey(id)}`;
-  const customMcpTokenReadOverrides = new Map<string, { value: string | null; committed: boolean }>();
+  const customMcpTokenReadOverrides = new Map<string, {
+    value: string | null;
+    committedValue: string | null;
+    committed: boolean;
+  }>();
   const releaseCommittedCustomMcpTokenOverrides = () => {
     for (const [key, override] of customMcpTokenReadOverrides) {
       if (override.committed) customMcpTokenReadOverrides.delete(key);
@@ -243,6 +247,13 @@ export function createHostPluginGateway(options: GatewayOptions) {
     const key = customMcpTokenKey(id);
     if (customMcpTokenReadOverrides.has(key)) return customMcpTokenReadOverrides.get(key)?.value ?? null;
     return options.credentials.read(key);
+  };
+  const readCustomMcpTokenCommitted = (id: string): string | null => {
+    runtime.assertCurrent();
+    const key = customMcpTokenKey(id);
+    const override = customMcpTokenReadOverrides.get(key);
+    if (override?.committed) return override.committedValue;
+    return readCustomMcpToken(id);
   };
   const assertWritable = () => {
     runtime.assertCurrent();
@@ -267,6 +278,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     ownerId: options.ownerId,
     credentials: options.credentials,
     readCustomMcpToken,
+    readCommittedToken: readCustomMcpTokenCommitted,
     getCustomMcpServer: (id) => customStore.getCustomMcpServer(id),
     openExternal: options.openExternal,
     isCurrent: () => runtime.current() && Boolean(database && database === getCurrentDbClientSnapshot()),
@@ -547,7 +559,13 @@ export function createHostPluginGateway(options: GatewayOptions) {
         } catch {
           previousReadable = null;
         }
-        customMcpTokenReadOverrides.set(key, { value: previousReadable, committed: false });
+        const previousOverride = customMcpTokenReadOverrides.get(key);
+        const trimmed = token.trim();
+        customMcpTokenReadOverrides.set(key, {
+          value: previousReadable,
+          committedValue: trimmed,
+          committed: false,
+        });
         const rollback = writeCustomMcpTokenMutation({
           credentials: options.credentials,
           assertCurrent: () => runtime.assertCurrent(),
@@ -555,7 +573,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
           onFailure: logCustomMcpTokenFailure,
         }, key, token);
         if (!rollback) {
-          customMcpTokenReadOverrides.delete(key);
+          if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+          else customMcpTokenReadOverrides.delete(key);
           return null;
         }
         return {
@@ -569,23 +588,34 @@ export function createHostPluginGateway(options: GatewayOptions) {
           },
           rollback: () => {
             rollback();
-            customMcpTokenReadOverrides.delete(key);
+            if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+            else customMcpTokenReadOverrides.delete(key);
           },
         };
       },
       removeCustomMcpToken: (id: string) => {
         const key = customMcpTokenKey(id);
+        const previousOverride = customMcpTokenReadOverrides.get(key);
+        customMcpTokenReadOverrides.set(key, { value: null, committedValue: null, committed: false });
         const rollback = removeCustomMcpTokenMutation({
           credentials: options.credentials,
           assertCurrent: () => runtime.assertCurrent(),
           assertWritable: options.assertWritable,
           onFailure: logCustomMcpTokenFailure,
         }, key);
-        if (!rollback) return null;
+        if (!rollback) {
+          if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+          else customMcpTokenReadOverrides.delete(key);
+          return null;
+        }
         return {
           commit: () => {},
           release: () => {},
-          rollback,
+          rollback: () => {
+            rollback();
+            if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+            else customMcpTokenReadOverrides.delete(key);
+          },
         };
       },
       oauthState: (config: CustomMcpConfig) => customOAuth.oauthState(config),

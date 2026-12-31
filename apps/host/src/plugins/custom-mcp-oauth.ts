@@ -18,6 +18,7 @@ export interface HostCustomMcpOAuthPorts {
   ownerId: string;
   credentials: HostCustomMcpOAuthCredentials;
   readCustomMcpToken(id: string): string | null;
+  readCommittedToken?(id: string): string | null;
   getCustomMcpServer(id: string): Promise<CustomMcpConfig | null>;
   openExternal?(url: string): Promise<void>;
   isCurrent(): boolean;
@@ -193,7 +194,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
       config.transport === 'stdio' ||
       config.headersUnreadable ||
       hasAuthorizationHeader(config.headers) ||
-      ports.readCustomMcpToken(config.id)
+      (ports.readCommittedToken ?? ports.readCustomMcpToken)(config.id)
     ) {
       return undefined;
     }
