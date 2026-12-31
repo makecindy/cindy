@@ -64,7 +64,6 @@ vi.mock('@/components/chat/FileLightbox', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
-  confirmOutboxDelete: null as null | (() => Promise<boolean>),
   renderGroupMentions: false,
   voiceBusy: false,
   startVoice: vi.fn(() => false),
@@ -83,6 +82,7 @@ const mocks = vi.hoisted(() => ({
     openGroupInviteMenu?: { groupId: string; owner: { dataOwnerId: string; generation: number } } | null;
   } | null,
   navigationType: 'POP' as 'POP' | 'PUSH' | 'REPLACE',
+  confirmOutboxDelete: null as null | (() => Promise<boolean>),
   ownedBots: vi.fn(),
   createInvite: vi.fn(),
   navigate: vi.fn(),
@@ -552,7 +552,8 @@ describe('desktop group outbox storage failure', () => {
     name: /^(bots\.retry|newChat\.remoteOutbox\.delete)$/,
   }).filter(button => !(button as HTMLButtonElement).disabled);
 
-  function openOutbox({ hostOwned = false, rateLimitHead = false, sendWriteOnly = false, failAllHeadWrites = false } = {}) {
+  function openOutbox({ hostOwned = false, rateLimitHead = false, sendWriteOnly = false, failAllHeadWrites = false,
+    failSentWrite = false, journalReceipt = false } = {}) {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-outbox-view-'));
     const owner = mocks.ownerGeneration;
     const listeners = new Set<(event: BotGroupOutboxChanged) => void>();
@@ -562,6 +563,7 @@ describe('desktop group outbox storage failure', () => {
       boundaryPending: () => false,
       ownerRoot: () => root,
       legacyPolicy: hostOwned ? 'preserve' : undefined,
+      readReceipt: input => journalReceipt ? accepted.get(input.clientId) : undefined,
       retain: async () => async () => {},
       release: async () => {},
       publish: event => { for (const listener of listeners) listener(event); },
@@ -570,6 +572,10 @@ describe('desktop group outbox storage failure', () => {
     let sender = newSender();
     let stop = () => {};
     let faultEnabled = !rateLimitHead;
+    let faultStatus: BotGroupOutboxStoredEntry['status'] = failSentWrite ? 'sent' : 'sending';
+    let historyDelayed = false;
+    const accepted = new Map<string, string>();
+    const attempts: string[] = [];
     let rejectHeadOnce = rateLimitHead;
     let sendingThroughMain = false;
     let writeFailures = 0;
@@ -577,7 +583,7 @@ describe('desktop group outbox storage failure', () => {
     const write = vi.spyOn(atomic, 'atomicWriteFileSync').mockImplementation((filename, raw, options) => {
       if (faultEnabled && (!sendWriteOnly || sendingThroughMain) && path.dirname(filename) === root && existsSync(filename)) {
         const entry = JSON.parse(raw) as BotGroupOutboxStoredEntry | null;
-        if (entry?.input.groupId === 'g1' && entry.input.text === head && (failAllHeadWrites || entry.status === 'sending')) {
+        if (entry?.input.groupId === 'g1' && entry.input.text === head && (failAllHeadWrites || entry.status === faultStatus)) {
           writeFailures += 1;
           throw Object.assign(new Error('outbox write failed'), { code: 'EIO' });
         }
@@ -603,6 +609,9 @@ describe('desktop group outbox storage failure', () => {
     })]));
     const history = (id = 'g1') => groups.get(id)!.messages;
     const service = async (input: BotGroupSendInput): Promise<BotGroupSendResult> => {
+      attempts.push(input.clientId);
+      const known = accepted.get(input.clientId);
+      if (known) return { ok: true, messageId: known };
       if (input.text === head && rejectHeadOnce) {
         rejectHeadOnce = false;
         return { ok: false, errorCode: 'SERVICE_ERROR', retryAt: Date.now() + 60_000, message: '' };
@@ -620,10 +629,12 @@ describe('desktop group outbox storage failure', () => {
         }));
       }
       groups.set(group.id, { ...group, messages });
+      accepted.set(input.clientId, messageId);
       for (const push of mocks.pushes) push({ groupId: group.id, change: 'messages' });
       return { ok: true, messageId };
     };
-    mocks.getBotGroup.mockImplementation(async (id: string) => ({ ok: true, group: groups.get(id)! }));
+    mocks.getBotGroup.mockImplementation(async (id: string) => ({ ok: true,
+      group: historyDelayed ? { ...groups.get(id)!, messages: [] } : groups.get(id)! }));
     window.electronAPI.maker.sendBotGroupMessage = async (input, execution) => {
       sendingThroughMain = true;
       try { return await main.send(sender, input, execution, service); }
@@ -638,6 +649,10 @@ describe('desktop group outbox storage failure', () => {
       history,
       failures: () => writeFailures,
       failWrites: () => { faultEnabled = true; },
+      failPreparation: () => { faultStatus = 'sending'; faultEnabled = true; },
+      delayHistory: () => { historyDelayed = true; },
+      showHistory: () => { historyDelayed = false; },
+      attempts,
       restoreWrites: () => { faultEnabled = false; },
       async flush() {
         return (await main.command(sender, { action: 'snapshot', owner })).entries;
@@ -648,12 +663,14 @@ describe('desktop group outbox storage failure', () => {
         view = renderView();
         await screen.findByRole('textbox');
       },
-      async restart() {
+      async restart(beforeReopen?: () => void) {
         await act(async () => { await main.command(sender, { action: 'snapshot', owner }); });
         view.unmount();
         stop();
         resetBotGroupOutboxForTests();
         clearBotGroupDetails();
+        await main.command(sender, { action: 'snapshot', owner });
+        beforeReopen?.();
         main = openMain();
         sender = newSender();
         view = mount();
@@ -830,6 +847,52 @@ describe('desktop group outbox storage failure', () => {
     await outbox.restart();
     for (const text of [head, follower]) await expectDelivered(text, outbox.history);
     expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+  });
+
+  it.each(['available', 'delayed'] as const)(
+    'never offers edit or delete for an accepted message whose receipt was not saved (history %s)', async (receipt) => {
+      const outbox = openOutbox({ failSentWrite: true, journalReceipt: receipt === 'available' });
+      await sendFromComposer(head);
+      await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+      await outbox.flush();
+      const [stored] = await outbox.flush();
+      expect(stored).toMatchObject({ status: 'sending', input: { text: head } });
+      expect(stored).not.toHaveProperty('deliveryPending');
+      expect(outbox.history().filter(message => message.content === head)).toHaveLength(1);
+
+      if (receipt === 'delayed') outbox.delayHistory();
+      const failuresBeforeRestart = outbox.failures();
+      await outbox.restart(outbox.failPreparation);
+      await waitFor(() => expect(outbox.failures()).toBeGreaterThan(failuresBeforeRestart));
+      await act(async () => { await outbox.flush(); });
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      await waitFor(() => expect(outbox.failures()).toBeGreaterThan(failuresBeforeRestart + 1));
+      const row = rowFor(head)!;
+      expect(row).toBeTruthy();
+      expect(within(row).queryByRole('alert')).toBeNull();
+      expect(actionsFor(row)).toEqual([]);
+
+      outbox.restoreWrites();
+      outbox.showHistory();
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      await sendFromComposer(follower);
+      for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+      expect(new Set(outbox.attempts.slice(0, -1))).toEqual(new Set([outbox.attempts[0]]));
+      expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+    });
+
+  it('keeps the never-submitted message recoverable after a restart while preparation still fails', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    const failuresBeforeRestart = outbox.failures();
+    await outbox.restart();
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(failuresBeforeRestart));
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    expect(actionsFor(rowFor(head)!).map(button => button.textContent))
+      .toEqual(expect.arrayContaining(['newChat.remoteOutbox.delete']));
+    expect(outbox.attempts).toEqual([]);
+    expect(outbox.history()).toEqual([]);
   });
 
   it('keeps the existing recovery for a storage failure during send admission', async () => {

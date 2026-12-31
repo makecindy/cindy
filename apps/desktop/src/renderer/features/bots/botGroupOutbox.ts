@@ -112,6 +112,7 @@ export interface BotGroupOutboxEntry extends BotGroupOutboxDraft {
   editHold?: { operationId: string; revision: number };
   coordinated?: boolean;
   deliveryPending?: true;
+  unsubmitted?: true;
   prepareStorageFailure?: BotGroupOutboxOwner;
   enqueueOperationId?: string;
   legacyNeedsExplicitSubmit?: boolean;
@@ -239,7 +240,7 @@ function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = fals
     const previous = group.entries.find(entry => entry.input.clientId === row.input.clientId);
     const failure = previous?.prepareStorageFailure;
     const keepFailure = sameInstance && failure && isDataOwnerGenerationCurrent(failure)
-      && previous.entryRevision === row.entryRevision && row.status === 'sending' && !row.deliveryPending && !row.editHold;
+      && previous.entryRevision === row.entryRevision && row.status === 'sending' && row.unsubmitted && !row.editHold;
     group.entries = [...group.entries.filter(entry => entry.input.clientId !== row.input.clientId),
       keepFailure ? { ...row, prepareStorageFailure: failure } : row]
       .sort((a, b) => (a.queueOrdinal ?? Infinity) - (b.queueOrdinal ?? Infinity));
@@ -787,7 +788,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
         logOutboxStop(stage, code);
         if (stage === 'prepare' && code === 'STORAGE_FAILED' && execution && execution.instanceId === coordinatorInstance && owned()) {
           const current = group.entries.find(row => row.input.clientId === clientId);
-          if (current?.status === 'sending' && current.entryRevision === execution.entryRevision && !current.deliveryPending
+          if (current?.status === 'sending' && current.entryRevision === execution.entryRevision && current.unsubmitted
             && !current.editHold && (!current.prepareStorageFailure || !isDataOwnerGenerationCurrent(current.prepareStorageFailure))) {
             update(groupId, clientId, { prepareStorageFailure: { ...owner } });
           }
