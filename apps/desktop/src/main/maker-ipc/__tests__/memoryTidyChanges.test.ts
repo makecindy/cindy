@@ -2,9 +2,17 @@ import { existsSync, promises as fs, readFileSync, writeFileSync } from 'node:fs
 import os from 'node:os';
 import path from 'node:path';
 
+import Database from 'better-sqlite3';
+import { MakerMemoryManager, type Logger } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createBotMemoryService } from '../botMemoryService.js';
+import { saveBotSkill, setBotProjectSkillsDir } from '../botSkillStore.js';
 import { teammateProjectMemoryDir } from '../botProjectMemory.js';
+import {
+  beginManualTeammateWrite,
+  clearManualTeammateWriteActivityForTests,
+} from '../memoryTidyWriteActivityCore.js';
 import {
   createGlobalMemoryTidyCoordinator,
   GLOBAL_MEMORY_TIDY_STATE_FILE,
@@ -32,6 +40,7 @@ describe('memoryTidyChanges', () => {
   });
 
   afterEach(async () => {
+    clearManualTeammateWriteActivityForTests();
     if (root) {
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -1292,5 +1301,313 @@ describe('memoryTidyChanges', () => {
     expect(retried.skippedCount).toBe(0);
     expect(await fs.readFile(sourceFile, 'utf8')).toBe('important moved content\n');
     await expect(fs.stat(topicFile)).rejects.toThrow();
+  });
+
+  it('marks a buddy concurrent when memory is saved manually during tidy without affecting clean runs or other buddies', async () => {
+    const bot1 = await makeBot('bot-mem-1', 'Alpha');
+    const bot2 = await makeBot('bot-mem-2', 'Beta');
+    const memDir1 = teammateProjectMemoryDir(bot1.workspace);
+    const memDir2 = teammateProjectMemoryDir(bot2.workspace);
+    await fs.writeFile(path.join(memDir1, 'MEMORY.md'), '# Core\n- initial alpha\n', 'utf8');
+    await fs.writeFile(path.join(memDir2, 'MEMORY.md'), '# Core\n- initial beta\n', 'utf8');
+
+    const logger: Logger = {
+      trace: () => {},
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: () => {},
+      fatal: () => {},
+      child: () => logger,
+    };
+    const manager = new MakerMemoryManager({
+      basePath: path.join(ownerRoot, 'memory-db'),
+      sqliteFactory: (file) => new Database(file),
+      agents: {},
+      logger,
+      initialEnabled: true,
+      resolveStorageDir: (scope) => (
+        scope === bot1.workspace ? memDir1 : scope === bot2.workspace ? memDir2 : null
+      ),
+    });
+    const memoryService = createBotMemoryService({
+      readBot: async (id) => ({
+        canonicalSessionId: null,
+        scopeKey: id === bot1.botId ? bot1.workspace : bot2.workspace,
+      }),
+      getStore: (scopeKey) => manager.getStore(scopeKey, { skipDisabledCheck: true }),
+      requestRefresh: async () => true,
+    });
+
+    try {
+      const { coordinator: cleanCoord, tick: cleanTick } = makeCoordinator(
+        () => [bot1],
+        async () => {
+          cleanTick(1000);
+          await fs.writeFile(path.join(memDir1, 'MEMORY.md'), '# Core\n- tidy alpha\n', 'utf8');
+          return { ok: true, output: 'Tidied Alpha.' };
+        },
+      );
+      await cleanCoord.run({ manual: true });
+      const cleanRun = (await cleanCoord.getStatus()).recentRuns?.[0];
+      if (!cleanRun?.id) throw new Error('expected clean run id');
+      expect(cleanRun.undoableFileCount).toBe(1);
+      expect((await cleanCoord.undoRun(cleanRun.id)).status).toBe('undone');
+      expect(await fs.readFile(path.join(memDir1, 'MEMORY.md'), 'utf8')).toBe('# Core\n- initial alpha\n');
+
+      const beforeManual = await memoryService.read(bot1.botId, 'MEMORY.md');
+      const { coordinator, tick } = makeCoordinator(
+        () => [bot1, bot2],
+        async () => {
+          tick(1000);
+          await memoryService.update({
+            botId: bot1.botId,
+            filename: 'MEMORY.md',
+            title: beforeManual.title,
+            body: '# Core\n- user saved during tidy\n',
+            expectedUpdatedAt: beforeManual.updatedAt,
+          });
+          await fs.writeFile(path.join(memDir2, 'MEMORY.md'), '# Core\n- tidied beta\n', 'utf8');
+          return { ok: true, output: 'Tidied Alpha and Beta.' };
+        },
+      );
+
+      await coordinator.run({ manual: true });
+      const run = (await coordinator.getStatus()).recentRuns?.[0];
+      if (!run?.id) throw new Error('expected run id');
+      expect(run.undoableFileCount).toBe(1);
+
+      const detail = await coordinator.getRunChangeDetail(run.id);
+      const bot1Detail = detail?.bots.find((b) => b.botId === bot1.botId);
+      const bot2Detail = detail?.bots.find((b) => b.botId === bot2.botId);
+      expect(bot1Detail?.concurrentActivity).toBe(true);
+      expect(bot1Detail?.files.every((f) => !f.undoable)).toBe(true);
+      expect(bot2Detail?.concurrentActivity).toBe(false);
+      expect(bot2Detail?.files.every((f) => f.undoable)).toBe(true);
+
+      const undo = await coordinator.undoRun(run.id);
+      expect(undo.status).toBe('undone');
+      expect(undo.restoredCount).toBe(1);
+      expect(await fs.readFile(path.join(memDir1, 'MEMORY.md'), 'utf8')).toContain('user saved during tidy');
+      expect(await fs.readFile(path.join(memDir2, 'MEMORY.md'), 'utf8')).toBe('# Core\n- initial beta\n');
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('marks a buddy concurrent and preserves user edits when a skill is saved manually during tidy', async () => {
+    const bot = await makeBot('bot-skill-manual', 'Skiller');
+    setBotProjectSkillsDir(ownerRoot, bot.botId, true);
+    const skillFile = path.join(bot.workspace, '.agents', 'skills', 'user-skill', 'SKILL.md');
+
+    try {
+      const { coordinator, tick } = makeCoordinator(
+        () => [bot],
+        async () => {
+          tick(1000);
+          await saveBotSkill(ownerRoot, bot.botId, {
+            slug: 'user-skill',
+            name: 'User Skill',
+            description: 'Saved manually during tidy',
+            body: 'Keep this manual skill body.',
+          });
+          return { ok: true, output: 'Tidied Skiller.' };
+        },
+      );
+
+      await coordinator.run({ manual: true });
+      const run = (await coordinator.getStatus()).recentRuns?.[0];
+      if (!run?.id) throw new Error('expected skill run id');
+      expect(run.undoableFileCount).toBe(0);
+
+      const detail = await coordinator.getRunChangeDetail(run.id);
+      expect(detail?.bots[0]?.concurrentActivity).toBe(true);
+
+      const undo = await coordinator.undoRun(run.id);
+      expect(undo.status).toBe('not-undoable');
+      expect(undo.blockedReason).toBe('concurrent-activity');
+      expect(await fs.readFile(skillFile, 'utf8')).toContain('Keep this manual skill body.');
+    } finally {
+      setBotProjectSkillsDir(ownerRoot, bot.botId, false);
+    }
+  });
+
+  it('marks snapshot incomplete when an unrecordable backslash filename exists without hiding other changes', async () => {
+    if (process.platform === 'win32') return;
+    const bot = await makeBot('bot-backslash', 'Backslash');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const rawFile = path.join(memDir, 'a\\b.md');
+    const renamedFile = path.join(memDir, 'ab.md');
+    const memoryFile = path.join(memDir, 'MEMORY.md');
+    await fs.writeFile(rawFile, 'note with backslash name\n', 'utf8');
+    await fs.writeFile(memoryFile, 'memory before\n', 'utf8');
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.unlink(rawFile);
+        await fs.writeFile(renamedFile, 'note with backslash name\n', 'utf8');
+        await fs.writeFile(memoryFile, 'memory after\n', 'utf8');
+        return { ok: true, output: 'Renamed backslash note and updated MEMORY.md.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const run = (await coordinator.getStatus()).recentRuns?.[0];
+    if (!run?.id) throw new Error('expected backslash run id');
+    expect(run.changeStatus).toBe('recorded');
+    expect(run.changedFileCount).toBe(2);
+    expect(run.undoableFileCount).toBe(0);
+
+    const detail = await coordinator.getRunChangeDetail(run.id);
+    expect(detail?.bots[0]?.files.map((f) => [f.relativePath, f.status, f.undoable])).toEqual([
+      ['.cindy/memory/ab.md', 'added', false],
+      ['.cindy/memory/MEMORY.md', 'modified', false],
+    ]);
+
+    const undo = await coordinator.undoRun(run.id);
+    expect(undo.status).toBe('not-undoable');
+    expect(undo.blockedReason).toBe('unrecorded');
+    expect(await fs.readFile(renamedFile, 'utf8')).toBe('note with backslash name\n');
+    expect(await fs.readFile(memoryFile, 'utf8')).toBe('memory after\n');
+  });
+
+  it('tracks memory folders named venv and blocks undo when a skill dependency dir changes directly', async () => {
+    const bot = await makeBot('bot-skipped-dirs', 'SkippedDirs');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const memVenvDir = path.join(memDir, 'venv');
+    const skillNodeModules = path.join(bot.workspace, '.agents', 'skills', 'demo', 'node_modules');
+    await fs.mkdir(memVenvDir, { recursive: true });
+    await fs.mkdir(path.join(skillNodeModules, 'pkg'), { recursive: true });
+    await fs.writeFile(path.join(memVenvDir, 'setup.md'), 'python venv notes\n', 'utf8');
+    await fs.writeFile(path.join(skillNodeModules, 'pkg', 'index.js'), 'module.exports = 1;\n', 'utf8');
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.unlink(path.join(memVenvDir, 'setup.md'));
+        await fs.writeFile(path.join(memDir, 'setup.md'), 'python venv notes\n', 'utf8');
+        return { ok: true, output: 'Moved venv note.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const run = (await coordinator.getStatus()).recentRuns?.[0];
+    if (!run?.id) throw new Error('expected venv run id');
+    expect(run.changedFileCount).toBe(2);
+    expect(run.undoableFileCount).toBe(2);
+
+    const undo = await coordinator.undoRun(run.id);
+    expect(undo.status).toBe('undone');
+    expect(await fs.readFile(path.join(memVenvDir, 'setup.md'), 'utf8')).toBe('python venv notes\n');
+    expect(existsSync(path.join(memDir, 'setup.md'))).toBe(false);
+
+    const leakedInNodeModules = path.join(skillNodeModules, 'moved.md');
+    await fs.writeFile(leakedInNodeModules, 'moved out of node_modules\n', 'utf8');
+    const movedTarget = path.join(bot.workspace, '.agents', 'skills', 'demo', 'moved.md');
+    const { coordinator: depCoord, tick: depTick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        depTick(1000);
+        await fs.unlink(leakedInNodeModules);
+        await fs.writeFile(movedTarget, 'moved out of node_modules\n', 'utf8');
+        return { ok: true, output: 'Moved file out of node_modules.' };
+      },
+    );
+    await depCoord.run({ manual: true });
+    const depRun = (await depCoord.getStatus()).recentRuns?.[0];
+    if (!depRun?.id) throw new Error('expected dep run id');
+    expect(depRun.undoableFileCount).toBe(0);
+    expect((await depCoord.undoRun(depRun.id)).status).toBe('not-undoable');
+    expect(await fs.readFile(movedTarget, 'utf8')).toBe('moved out of node_modules\n');
+  });
+
+  it('logs fixed snapshot failure stage and controlled code without paths or raw error messages', async () => {
+    const bot = await makeBot('bot-snap-fail', 'SnapFail');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'sensitive-memory-secret-body\n', 'utf8');
+
+    const warn = vi.fn();
+    const realOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      if (String(args[0]).endsWith('MEMORY.md')) {
+        throw Object.assign(
+          new Error(`EACCES: permission denied, open '${String(args[0])}' sensitive-memory-secret-body`),
+          { code: 'EACCES' },
+        );
+      }
+      return realOpen(...args);
+    });
+
+    try {
+      const { coordinator, tick } = makeCoordinator(
+        () => [bot],
+        async () => {
+          tick(1000);
+          await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'updated\n', 'utf8');
+          return { ok: true, output: 'Updated.' };
+        },
+        { log: { info: vi.fn(), warn } },
+      );
+
+      await coordinator.run({ manual: true });
+      const run = (await coordinator.getStatus()).recentRuns?.[0];
+      expect(run?.changeStatus).toBe('unavailable');
+
+      const snapWarnCalls = warn.mock.calls.filter(([msg]) => msg === 'global memory tidy snapshot failed');
+      expect(snapWarnCalls).toHaveLength(1);
+      expect(snapWarnCalls[0]?.[1]).toEqual({ phase: 'pre', stage: 'entry-read', code: 'EACCES' });
+      const serialized = JSON.stringify(warn.mock.calls);
+      expect(serialized).not.toContain(bot.workspace);
+      expect(serialized).not.toContain(ownerRoot);
+      expect(serialized).not.toContain('sensitive-memory-secret-body');
+      expect(serialized).not.toContain('permission denied');
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('catches manual writes straddling tidy start or post-snapshot completion boundaries', async () => {
+    const bot = await makeBot('bot-straddle', 'Straddle');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'v0\n', 'utf8');
+
+    const finishBeforeStart = beginManualTeammateWrite({ botId: bot.botId, workspace: bot.workspace });
+    const { coordinator: coordStart, tick: tickStart } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tickStart(1000);
+        await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'v1\n', 'utf8');
+        finishBeforeStart();
+        return { ok: true, output: 'Updated v1.' };
+      },
+    );
+    await coordStart.run({ manual: true });
+    const runStart = (await coordStart.getStatus()).recentRuns?.[0];
+    if (!runStart?.id) throw new Error('expected straddle-start run id');
+    expect(runStart.undoableFileCount).toBe(0);
+    expect((await coordStart.getRunChangeDetail(runStart.id))?.bots[0]?.concurrentActivity).toBe(true);
+
+    const cleanups: Array<() => void> = [];
+    const { coordinator: coordEnd, tick: tickEnd } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tickEnd(1000);
+        cleanups.push(beginManualTeammateWrite({ botId: bot.botId, workspace: bot.workspace }));
+        await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'v2\n', 'utf8');
+        return { ok: true, output: 'Updated v2.' };
+      },
+    );
+    try {
+      await coordEnd.run({ manual: true });
+      const runEnd = (await coordEnd.getStatus()).recentRuns?.[0];
+      if (!runEnd?.id) throw new Error('expected straddle-end run id');
+      expect(runEnd.undoableFileCount).toBe(0);
+      expect((await coordEnd.getRunChangeDetail(runEnd.id))?.bots[0]?.concurrentActivity).toBe(true);
+    } finally {
+      for (const done of cleanups) done();
+    }
   });
 });

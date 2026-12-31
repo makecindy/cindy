@@ -146,13 +146,33 @@ type FileSnapshotEntry =
 export interface BotTidySnapshot {
   files: Map<string, FileSnapshotEntry>;
   truncated: boolean;
+  incomplete: boolean;
 }
 
 export type TeammateSnapshotMap = Map<string, BotTidySnapshot>;
 
+export type TidySnapshotFailureStage =
+  | 'workspace-stat'
+  | 'workspace-invalid'
+  | 'workspace-realpath'
+  | 'root-resolve'
+  | 'root-unsafe'
+  | 'root-realpath'
+  | 'dir-read'
+  | 'entry-stat'
+  | 'entry-read'
+  | 'unknown';
+
 export type CaptureSnapshotResult =
   | { ok: true; bots: TeammateSnapshotMap }
-  | { ok: false };
+  | { ok: false; stage: TidySnapshotFailureStage; code: string };
+
+const CONTROLLED_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
+
+export function controlledSnapshotErrorCode(error: unknown): string {
+  const raw = (error as { code?: unknown } | null)?.code;
+  return typeof raw === 'string' && CONTROLLED_ERROR_CODE_RE.test(raw) ? raw : 'UNKNOWN';
+}
 
 export interface TidyRunSummaryLike {
   id?: string;
@@ -339,7 +359,13 @@ async function resolveSafeRootDir(
 interface WalkState {
   visited: number;
   truncated: boolean;
+  incomplete: boolean;
+  stage: TidySnapshotFailureStage;
 }
+
+type CaptureRootResult =
+  | { ok: true }
+  | { ok: false; stage: TidySnapshotFailureStage; code: string };
 
 async function captureRootFiles(
   workspace: string,
@@ -348,19 +374,24 @@ async function captureRootFiles(
   out: Map<string, FileSnapshotEntry>,
   state: WalkState,
   assertCurrent?: () => void,
-): Promise<boolean> {
+): Promise<CaptureRootResult> {
   assertCurrent?.();
+  state.stage = 'root-resolve';
   const resolved = await resolveSafeRootDir(workspace, root.segments);
-  if (resolved.status === 'missing') return true;
-  if (resolved.status === 'unsafe') return false;
+  if (resolved.status === 'missing') return { ok: true };
+  if (resolved.status === 'unsafe') return { ok: false, stage: 'root-unsafe', code: 'UNSAFE_ROOT' };
   const rootDir = resolved.dir;
+  state.stage = 'root-realpath';
   const rootReal = await fs.realpath(rootDir).catch((error) => {
     if (isMissingError(error)) return null;
     throw error;
   });
-  if (!rootReal) return true;
-  if (!isInsideDir(workspaceReal, rootReal)) return false;
+  if (!rootReal) return { ok: true };
+  if (!isInsideDir(workspaceReal, rootReal)) {
+    return { ok: false, stage: 'root-unsafe', code: 'ROOT_OUTSIDE_WORKSPACE' };
+  }
 
+  const isSkillsRoot = root.prefix === '.agents/skills';
   const queue: Array<[string, string, boolean]> = [[rootDir, root.prefix, false]];
   for (let i = 0; i < queue.length; i += 1) {
     if (state.visited >= WALK_ENTRY_BUDGET) {
@@ -369,6 +400,7 @@ async function captureRootFiles(
     }
     assertCurrent?.();
     const [dir, relPrefix, insideHidden] = queue[i]!;
+    state.stage = 'dir-read';
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
       if (isMissingError(error)) return [];
       throw error;
@@ -380,24 +412,38 @@ async function captureRootFiles(
         break;
       }
       state.visited += 1;
-      if (IGNORED_FILES.has(entry.name) || SKIPPED_DIRS.has(entry.name) || entry.name.endsWith('.pyc')) continue;
+      if (IGNORED_FILES.has(entry.name)) continue;
+      if (isSkillsRoot && entry.name.endsWith('.pyc') && !entry.isDirectory()) continue;
       const fullPath = path.join(dir, entry.name);
       const relPath = `${relPrefix}/${entry.name}`;
-      if (!isAllowedTidyRelativePath(relPath)) continue;
+      if (!isAllowedTidyRelativePath(relPath)) {
+        state.incomplete = true;
+        continue;
+      }
       const isHidden = insideHidden || entry.name.startsWith('.');
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        state.stage = 'entry-stat';
         const dirStat = await fs.lstat(fullPath, { bigint: true }).catch((error) => {
           if (isMissingError(error)) return null;
           throw error;
         });
         if (!dirStat) continue;
         if (dirStat.isDirectory() && !dirStat.isSymbolicLink()) {
+          if (isSkillsRoot && SKIPPED_DIRS.has(entry.name)) {
+            if (entry.name === '__pycache__') continue;
+            if (out.size >= TIDY_CHANGE_MAX_FILES_PER_BOT) {
+              state.truncated = true;
+              return { ok: true };
+            }
+            out.set(relPath, { kind: 'unrecorded', entryType: 'other', size: dirStat.size, mtimeNs: dirStat.mtimeNs });
+            continue;
+          }
           queue.push([fullPath, relPath, isHidden]);
           continue;
         }
         if (out.size >= TIDY_CHANGE_MAX_FILES_PER_BOT) {
           state.truncated = true;
-          return true;
+          return { ok: true };
         }
         if (dirStat.isSymbolicLink()) {
           out.set(relPath, { kind: 'unrecorded', entryType: 'symlink', size: dirStat.size, mtimeNs: dirStat.mtimeNs });
@@ -406,14 +452,15 @@ async function captureRootFiles(
       }
       if (out.size >= TIDY_CHANGE_MAX_FILES_PER_BOT) {
         state.truncated = true;
-        return true;
+        return { ok: true };
       }
+      state.stage = 'entry-read';
       const snapshot = isHidden ? await readHiddenSnapshotEntry(fullPath) : await readSnapshotEntry(fullPath);
       if (snapshot) out.set(relPath, snapshot);
     }
     if (state.truncated) break;
   }
-  return true;
+  return { ok: true };
 }
 
 export async function captureTeammatesTidySnapshot(
@@ -421,37 +468,50 @@ export async function captureTeammatesTidySnapshot(
   assertCurrent?: () => void,
 ): Promise<CaptureSnapshotResult> {
   const bots: TeammateSnapshotMap = new Map();
+  let stage: TidySnapshotFailureStage = 'workspace-stat';
   try {
     for (const candidate of candidates) {
       assertCurrent?.();
+      stage = 'workspace-stat';
       let wsStat: BigIntStats;
       try {
         wsStat = await fs.lstat(candidate.workspace, { bigint: true });
       } catch (error) {
         if (isMissingError(error)) {
-          bots.set(candidate.botId, { files: new Map(), truncated: false });
+          bots.set(candidate.botId, { files: new Map(), truncated: false, incomplete: false });
           continue;
         }
         throw error;
       }
       if (wsStat.isSymbolicLink() || !wsStat.isDirectory()) {
-        return { ok: false };
+        return {
+          ok: false,
+          stage: 'workspace-invalid',
+          code: wsStat.isSymbolicLink() ? 'SYMLINK_WORKSPACE' : 'NOT_DIRECTORY',
+        };
       }
+      stage = 'workspace-realpath';
       const workspaceReal = await fs.realpath(candidate.workspace);
       const files = new Map<string, FileSnapshotEntry>();
-      const state: WalkState = { visited: 0, truncated: false };
+      const state: WalkState = { visited: 0, truncated: false, incomplete: false, stage: 'root-resolve' };
       for (const root of ALLOWED_ROOTS) {
-        const safe = await captureRootFiles(candidate.workspace, workspaceReal, root, files, state, assertCurrent);
-        if (!safe) return { ok: false };
+        let rootResult: CaptureRootResult;
+        try {
+          rootResult = await captureRootFiles(candidate.workspace, workspaceReal, root, files, state, assertCurrent);
+        } catch (error) {
+          stage = state.stage;
+          throw error;
+        }
+        if (!rootResult.ok) return rootResult;
         if (state.truncated) break;
       }
-      bots.set(candidate.botId, { files, truncated: state.truncated });
+      bots.set(candidate.botId, { files, truncated: state.truncated, incomplete: state.incomplete });
     }
     assertCurrent?.();
     return { ok: true, bots };
   } catch (error) {
     if (isAbortError(error)) throw error;
-    return { ok: false };
+    return { ok: false, stage, code: controlledSnapshotErrorCode(error) };
   }
 }
 
@@ -484,9 +544,9 @@ export function buildTidyRunChangeDetail(input: {
   let storedBytes = 0;
 
   for (const candidate of input.candidates) {
-    const beforeSnap = input.before.get(candidate.botId) ?? { files: new Map<string, FileSnapshotEntry>(), truncated: false };
-    const afterSnap = input.after.get(candidate.botId) ?? { files: new Map<string, FileSnapshotEntry>(), truncated: false };
-    const snapshotTruncated = beforeSnap.truncated || afterSnap.truncated;
+    const beforeSnap = input.before.get(candidate.botId) ?? { files: new Map<string, FileSnapshotEntry>(), truncated: false, incomplete: false };
+    const afterSnap = input.after.get(candidate.botId) ?? { files: new Map<string, FileSnapshotEntry>(), truncated: false, incomplete: false };
+    const snapshotTruncated = beforeSnap.truncated || afterSnap.truncated || beforeSnap.incomplete || afterSnap.incomplete;
     const beforeFiles = beforeSnap.files;
     const afterFiles = afterSnap.files;
     const allPaths = [...new Set([...beforeFiles.keys(), ...afterFiles.keys()])].sort((a, b) => a.localeCompare(b));
