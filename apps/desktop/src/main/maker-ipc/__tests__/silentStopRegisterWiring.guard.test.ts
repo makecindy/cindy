@@ -13,6 +13,7 @@ import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } 
 import * as markers from '../../localDb/sessionActiveTurn';
 import * as schema from '../../localDb/schema';
 import { holdSleepDecision } from '../../sleepAware';
+import { bindCodexSubagentActivity } from '../../maker-host/claude-session-background-activity';
 import { bindSessionUsageAccount } from '../../usage/sessionUsageOwner';
 import { SilentStopAutoResumeGuard } from '../silentStopAutoResume';
 import { handleDesktopSilentStopTurnEnd } from '../silentStopTurnEnd.desktop';
@@ -120,7 +121,7 @@ it.each([
     getActiveAppSession, getCurrentDbClientSnapshot, log,
     holdSleepDecision,
     handleDesktopSilentStopTurnEnd,
-    bindSessionUsageAccount,
+    bindSessionUsageAccount, bindCodexSubagentActivity,
     sessionTurnObserverDependencies: {}, installSessionTurnObserver: () => noop,
     noteSessionAgentKind: noop, makerToDbEngineKind: () => 'cc',
     createGhostSessionTap: () => ({ dispose: noop, handleEvent: noop }),

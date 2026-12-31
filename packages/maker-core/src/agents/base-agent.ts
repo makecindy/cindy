@@ -1708,6 +1708,8 @@ export interface AgentSessionHandle {
 
   hasPendingHostOperation?(): boolean;
 
+  hasRunningSubagents?(): boolean;
+
   hasLiveBackgroundWork?(): Promise<boolean>;
 
   hasActiveBackgroundWork?(): boolean;
