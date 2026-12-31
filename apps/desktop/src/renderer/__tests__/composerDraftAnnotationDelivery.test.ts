@@ -60,6 +60,7 @@ describe.each([
   let failAdds: string | null = null;
   let heldFailure: Promise<void> | null = null;
   let losesBroadcasts = false;
+  let heldStore: Promise<void> | null = null;
   let revision = 0;
   let stored: ComposerDraftAttachment[] = [];
   let adds: AddMutation[] = [];
@@ -118,16 +119,26 @@ describe.each([
     });
   }
 
-  async function drawOnPeer(annotationStrokes: ImageAnnotationStroke[]): Promise<void> {
+  function storeOnPeer(annotationStrokes: ImageAnnotationStroke[] | undefined, addedAt = Date.now() + 1): void {
+    const { annotationStrokes: _replaced, ...rest } = stored[0]!;
+    stored[0] = { ...rest, ...(annotationStrokes ? { annotationStrokes } : {}), addedAt };
+  }
+
+  async function drawOnPeer(annotationStrokes: ImageAnnotationStroke[], addedAt?: number): Promise<void> {
     storesAnnotations = true;
-    stored[0]!.annotationStrokes = annotationStrokes;
+    storeOnPeer(annotationStrokes, addedAt);
     await pushFromPeer();
   }
 
+  function holdNextStore(): () => void {
+    let release!: () => void;
+    heldStore = new Promise<void>((resolve) => { release = resolve; });
+    return release;
+  }
+
   async function landTimedOutUpload(index: number): Promise<void> {
-    const { annotationStrokes } = adds[index]!.attachment;
-    if (annotationStrokes) stored[0]!.annotationStrokes = annotationStrokes;
-    else delete stored[0]!.annotationStrokes;
+    const { attachment, updatedAt } = adds[index]!;
+    storeOnPeer(attachment.annotationStrokes as ImageAnnotationStroke[] | undefined, updatedAt);
     await pushFromPeer();
   }
 
@@ -138,6 +149,7 @@ describe.each([
     failAdds = null;
     heldFailure = null;
     losesBroadcasts = false;
+    heldStore = null;
     revision = 0;
     stored = [];
     adds = [];
@@ -165,12 +177,13 @@ describe.each([
             await heldFailure;
             throw new Error(message);
           }
+          await heldStore;
           const { id, name, mimeType, size, ext, category, annotationStrokes } = mutation.attachment;
           const attachment: ComposerDraftAttachment = {
             id, name, mimeType, size, ext, category,
             mediaUrl: `cindy-media://blobs/${(id === 'a' ? 'c' : 'd').repeat(64)}.png`,
             ...(storesAnnotations && annotationStrokes ? { annotationStrokes } : {}),
-            addedAt: 1000,
+            addedAt: mutation.updatedAt!,
           };
           const index = stored.findIndex((item) => item.id === id);
           if (index < 0) stored.push(attachment);
@@ -240,7 +253,7 @@ describe.each([
     await reply('a');
     expect(uploads('a')).toEqual([undefined, FIRST]);
 
-    stored[0]!.annotationStrokes = SECOND;
+    storeOnPeer(SECOND);
     await pushFromPeer();
     expect(localStrokes('a')).toEqual(SECOND);
   });
@@ -353,7 +366,7 @@ describe.each([
     expect(uploads('a')).toEqual([FIRST]);
 
     storesAnnotations = true;
-    stored[0]!.annotationStrokes = SECOND;
+    storeOnPeer(SECOND);
     if (route === 'refresh on upgrade') {
       revision += 1;
       await reportVersion(NEW_VERSION);
@@ -376,7 +389,7 @@ describe.each([
     failAdds = null;
 
     storesAnnotations = true;
-    stored[0]!.annotationStrokes = SECOND;
+    storeOnPeer(SECOND);
     await pushFromPeer();
     await reconnect();
     expect(localStrokes('a')).toEqual(SECOND);
@@ -394,8 +407,7 @@ describe.each([
     await annotate('a', confirmed);
     failAdds = null;
 
-    stored[0]!.annotationStrokes = SECOND;
-    await pushFromPeer();
+    await landTimedOutUpload(1);
     expect(localStrokes('a')).toEqual(confirmed);
     await reconnect();
     expect(localStrokes('a')).toEqual(confirmed);
@@ -418,8 +430,7 @@ describe.each([
     await annotate('a', FIRST);
     failAdds = null;
 
-    stored[0]!.annotationStrokes = SECOND;
-    await pushFromPeer();
+    await landTimedOutUpload(1);
     expect(localStrokes('a')).toEqual(FIRST);
   });
 
@@ -443,8 +454,7 @@ describe.each([
     expect(uploads('a').slice(0, timedOutBefore ? 3 : 2)).toEqual(timedOutBefore ? [THIRD, FIRST, SECOND] : [FIRST, SECOND]);
 
     storesAnnotations = true;
-    stored[0]!.annotationStrokes = SECOND;
-    await pushFromPeer();
+    await landTimedOutUpload(timedOutBefore ? 2 : 1);
     expect(localStrokes('a')).toBeUndefined();
     failAdds = null;
     await reconnect();
@@ -462,7 +472,7 @@ describe.each([
     expect(uploads('a')).toEqual([undefined, FIRST, THIRD]);
 
     storesAnnotations = true;
-    stored[0]!.annotationStrokes = SECOND;
+    storeOnPeer(SECOND);
     await pushFromPeer();
     await reconnect();
     expect(localStrokes('a')).toEqual(SECOND);
@@ -656,6 +666,45 @@ describe.each([
     expect(uploads('a')).toEqual([undefined, FIRST, FIRST, undefined, undefined]);
   });
 
+  it.each([2, 3])('follows a peer undo after %i timed out uploads landed while a newer edit was pending', async (attempts) => {
+    storesAnnotations = true;
+    await save(image('a'));
+    failAdds = TIMED_OUT;
+    await annotate('a', FIRST);
+    for (let count = 1; count < attempts; count += 1) await save(...getDraft(DRAFT_KEY)!.attachments);
+    failAdds = null;
+    heldIds.add('a');
+    const newer = holdNextStore();
+    await annotate('a', SECOND);
+    for (let index = 1; index <= attempts; index += 1) await landTimedOutUpload(index);
+    expect(localStrokes('a')).toEqual(SECOND);
+    newer();
+    await settle();
+    await reply('a');
+    expect(storedStrokes('a')).toEqual(SECOND);
+
+    await drawOnPeer(FIRST);
+    await reconnect();
+    expect(localStrokes('a')).toEqual(FIRST);
+    expect(storedStrokes('a')).toEqual(FIRST);
+    expect(uploads('a')).toEqual([undefined, ...Array(attempts).fill(FIRST), SECOND]);
+  });
+
+  it('follows another device that drew in the same millisecond as a timed out upload', async () => {
+    storesAnnotations = true;
+    await save(image('a'));
+    failAdds = TIMED_OUT;
+    await annotate('a', FIRST);
+    failAdds = null;
+    await annotate('a', SECOND);
+
+    await drawOnPeer(THIRD, adds[1]!.updatedAt);
+    await reconnect();
+    expect(localStrokes('a')).toEqual(THIRD);
+    expect(storedStrokes('a')).toEqual(THIRD);
+    expect(uploads('a')).toEqual([undefined, FIRST, SECOND]);
+  });
+
   it('keeps an annotation added after a plain image upload that timed out and lands afterwards', async () => {
     storesAnnotations = true;
     failAdds = TIMED_OUT;
@@ -748,7 +797,7 @@ describe.each([
   it('accepts annotations removed on the peer once it has stored the local ones', async () => {
     storesAnnotations = true;
     await save(image('a', FIRST));
-    delete stored[0]!.annotationStrokes;
+    storeOnPeer(undefined);
     await pushFromPeer();
     await reconnect();
 

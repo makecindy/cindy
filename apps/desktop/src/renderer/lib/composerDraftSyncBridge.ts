@@ -211,14 +211,20 @@ interface DroppedAnnotations {
   revision: number;
 }
 
+interface AnnotationWrite {
+  sentAt: number;
+  annotations: string;
+}
+
 interface DirtyAnnotations {
-  timedOut: Map<string, number>;
+  sent: Set<AnnotationWrite>;
   dropped?: DroppedAnnotations;
 }
 
 interface SyncedAttachment {
   signature: string;
   revision?: number;
+  addedAt?: number;
 }
 
 interface UncertainRemoteAdd {
@@ -711,7 +717,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
   const removedAttachmentAdds = new Set<string>();
-  const landedAttachmentAdds = new Set<string>();
   const settlingAttachmentRemovals = new Set<string>();
   const legacyImageMigrations = new Map<string, Map<string, { url: string; clearEpoch: number; status: 'pending' | 'failed'; cancelled?: boolean }>>();
   const unsupportedRemoteDevices = createComposerDraftUnsupportedPeers();
@@ -832,7 +837,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function rememberDirtyAnnotations(key: string, attachmentId: string): DirtyAnnotations {
     const dirtyIds = dirtyAnnotationIdsByKey.get(key) ?? new Map<string, DirtyAnnotations>();
-    const dirty = dirtyIds.get(attachmentId) ?? { timedOut: new Map<string, number>() };
+    const dirty = dirtyIds.get(attachmentId) ?? { sent: new Set<AnnotationWrite>() };
     dirtyIds.set(attachmentId, dirty);
     dirtyAnnotationIdsByKey.set(key, dirtyIds);
     return dirty;
@@ -844,31 +849,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (dirtyIds?.size === 0) dirtyAnnotationIdsByKey.delete(key);
   }
 
-  function findAttachmentAdd(key: string, attachmentId: string, annotations: string): string | undefined {
-    const prefix = `${key}\u0000${attachmentId}\u0000${clearEpochByKey.get(key) ?? 0}\u0000`;
-    return [...inFlightAttachmentAdds.keys()].find((flightKey) =>
-      flightKey.startsWith(prefix) && signatureAnnotationPart(flightKey.slice(prefix.length)) === annotations);
-  }
-
-  function resolveIncomingAnnotations(key: string, attachmentId: string, local: string, host: string) {
-    const base = signatureAnnotationPart(syncedAttachmentIdsByKey.get(key)?.get(attachmentId)?.signature);
+  function resolveIncomingAnnotations(key: string, attachmentId: string, local: string, host: string, addedAt: number | undefined) {
+    const synced = syncedAttachmentIdsByKey.get(key)?.get(attachmentId);
+    const base = signatureAnnotationPart(synced?.signature);
     const inFlight = Boolean(inFlightAddIdsByKey.get(key)?.has(attachmentId));
     const dirty = dirtyAnnotationIdsByKey.get(key)?.get(attachmentId);
-    const ownAdd = findAttachmentAdd(key, attachmentId, host);
-    const timedOut = dirty?.timedOut.get(host) ?? 0;
-    const landed = host !== base && (timedOut > 0 || ownAdd !== undefined);
-    if (landed || host === local) {
-      if (timedOut > 1 && host !== local) dirty?.timedOut.set(host, timedOut - 1);
-      else if (timedOut > 0) dirty?.timedOut.delete(host);
-      else if (ownAdd) landedAttachmentAdds.add(ownAdd);
-    }
-    const unattributed = base === undefined && inFlight && !landed;
+    const own = [...(dirty?.sent ?? [])].some((write) => write.sentAt === addedAt && write.annotations === host);
+    const unattributed = base === undefined && inFlight && !own;
     const changed = (dirty !== undefined || inFlight) && local !== (base ?? '');
-    if (host === local && !dirty?.timedOut.size && !inFlight) forgetDirtyAnnotations(key, attachmentId);
+    if (host === local && !dirty?.sent.size && !inFlight) forgetDirtyAnnotations(key, attachmentId);
     return {
-      preserveLocal: landed || unattributed || changed,
+      preserveLocal: own || unattributed || changed,
       unattributed,
-      overwritten: landed && host !== local && !inFlight,
+      overwritten: own && host !== local && !inFlight && (host !== base || addedAt !== synced?.addedAt),
     };
   }
 
@@ -1293,8 +1286,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const currentById = new Map(currentSnapshotAttachments.map((att) => [att.id, att]));
     const preserveLocalAnnotationIds = new Set<string>();
     const hostAuthoritativeAnnotationIds = new Set<string>();
+    const addedAtById = new Map(record.attachments.map((att) => [att.id, att.addedAt]));
     const nextSynced = new Map<string, SyncedAttachment>(hostAttachments.map((att) => [
-      att.id, { signature: attachmentSignature(att, targetKind), revision: record.revision },
+      att.id, { signature: attachmentSignature(att, targetKind), revision: record.revision, addedAt: addedAtById.get(att.id) },
     ]));
     let resendOverwritten = false;
     for (const att of hostAttachments) {
@@ -1304,7 +1298,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const localSig = attachmentSignature(localPrev, targetKind);
       const hasUnsyncableLocalStrokes = hasLocalStrokes && !signatureHasAnnotations(localSig);
       const { preserveLocal, unattributed, overwritten } = resolveIncomingAnnotations(
-        key, att.id, annotationSignaturePart(localPrev), annotationSignaturePart(att),
+        key, att.id, annotationSignaturePart(localPrev), annotationSignaturePart(att), addedAtById.get(att.id),
       );
       if (unattributed) nextSynced.set(att.id, { signature: '' });
       if (overwritten) resendOverwritten = true;
@@ -2720,14 +2714,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         inFlightAddIdsByKey.set(key, activeIds);
       }
       activeIds.add(file.id);
-      const prevSyncedAnnotation = signatureAnnotationPart(prevMap.get(file.id)?.signature) ?? '';
-      if (
-        file.category === 'image' &&
-        !file.annotated &&
-        annotationSignaturePart(file) !== prevSyncedAnnotation
-      ) {
-        rememberDirtyAnnotations(key, file.id);
-      }
+      const sentAt = Date.now();
+      const write = file.category === 'image' && !file.annotated
+        ? { sentAt, annotations: annotationSignaturePart(file) } : undefined;
+      if (write) rememberDirtyAnnotations(key, file.id).sent.add(write);
+      const settleWrite = () => {
+        if (write) dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.sent.delete(write);
+      };
       const replacedRemoval = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
       const replacesPendingRemoval = target.kind === 'remote' && Boolean(replacedRemoval);
       const mayReplaceHostCopy = prevMap.has(file.id) || replacedRemoval?.awaitingLateAdd === false;
@@ -2747,11 +2740,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         sessionKey: target.sessionKey,
         attachment: upload.input,
         ...(baseRevision !== undefined ? { baseRevision } : {}),
-        updatedAt: Date.now(),
+        updatedAt: sentAt,
       }, localOwner)
         .then((res) => {
           if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
           if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
+          settleWrite();
           if (res) applyAttachmentResponse(localKey, target, res, 'addAttachment');
           if (res?.applied) recordAppliedRemoteAdd(key, file.id, res.revision);
           const wasCancelled =
@@ -2808,15 +2802,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           const map = syncedAttachmentIdsByKey.get(key) ?? new Map<string, SyncedAttachment>();
           if ((map.get(file.id)?.revision ?? 0) <= res.revision) {
-            map.set(file.id, { signature: confirmedSignature, revision: res.revision });
+            map.set(file.id, { signature: confirmedSignature, revision: res.revision, addedAt: sentAt });
           }
           syncedAttachmentIdsByKey.set(key, map);
-          const sentAnnotations = annotationSignaturePart(file);
           const dirty = dirtyAnnotationIdsByKey.get(key)?.get(file.id);
-          dirty?.timedOut.delete(sentAnnotations);
           if (annotationsDropped && peerAtAdd && (dirty?.dropped?.revision ?? 0) <= res.revision) {
             rememberDirtyAnnotations(key, file.id).dropped = {
-              annotations: sentAnnotations,
+              annotations: annotationSignaturePart(file),
               capabilityEpoch: peerAtAdd.capabilityEpoch,
               recordedAt: Date.now(),
               revision: res.revision,
@@ -2839,7 +2831,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           if (latestFile && attachmentSignature(latestFile, target.kind) !== map.get(file.id)?.signature) {
             resyncAfterSettle = true;
-          } else if (!dirty?.timedOut.size) {
+          } else if (!dirty?.sent.size) {
             forgetDirtyAnnotations(key, file.id);
           }
         })
@@ -2848,14 +2840,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             if (target.kind === 'remote') {
               if (mayStillLandOnHost(err)) {
                 recordUncertainRemoteAdd(key, file.id, mayReplaceHostCopy);
-                if (file.category === 'image' && !file.annotated && !landedAttachmentAdds.has(flightKey)) {
-                  const { timedOut } = rememberDirtyAnnotations(key, file.id);
-                  const annotations = annotationSignaturePart(file);
-                  timedOut.set(annotations, (timedOut.get(annotations) ?? 0) + 1);
-                }
-              }
+              } else settleWrite();
               keepStaleHostCopyRemovable();
-            } else if (cancelledAddIdsByKey.get(key)?.has(file.id)) clearCancelledAndPendingRemoval(file.id);
+            } else {
+              settleWrite();
+              if (cancelledAddIdsByKey.get(key)?.has(file.id)) clearCancelledAndPendingRemoval(file.id);
+            }
           }
           log.debug('addAttachment sync failed', { localKey, id: file.id, error: String(err) });
         })
@@ -2863,7 +2853,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (inFlightAttachmentAdds.get(flightKey) !== flight) return;
           inFlightAttachmentAdds.delete(flightKey);
           removedAttachmentAdds.delete(flightKey);
-          landedAttachmentAdds.delete(flightKey);
           const idPrefix = `${key}\u0000${file.id}\u0000`;
           let stillActive = false;
           for (const activeFlight of inFlightAttachmentAdds.keys()) {
@@ -3568,7 +3557,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     cancelledAddIdsByKey.clear();
     inFlightAttachmentAdds.clear();
     removedAttachmentAdds.clear();
-    landedAttachmentAdds.clear();
     settlingAttachmentRemovals.clear();
     for (const migrations of legacyImageMigrations.values()) for (const entry of migrations.values()) entry.cancelled = true;
     legacyImageMigrations.clear();
