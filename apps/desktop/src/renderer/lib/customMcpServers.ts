@@ -69,12 +69,24 @@ export async function updateCustomMcpServer(
   const t = token.trim();
   const storageKey = customMcpSecretStorageKey(config.id);
   let tokenChanged = false;
+  let previousToken: string | null = null;
   if (!t && clearToken) {
+    previousToken = await readCustomMcpToken(config.id);
     const removed = await window.electronAPI.safeStorageRemove(storageKey);
     if (!removed?.success) throw new Error(removed?.error ?? 'MCP_TOKEN_REMOVE_FAILED');
     tokenChanged = true;
   }
-  await window.electronAPI.maker.updateCustomMcpServer(config);
+  try {
+    await window.electronAPI.maker.updateCustomMcpServer(config);
+  } catch (err) {
+    if (previousToken) {
+      try {
+        await window.electronAPI.safeStorageStore(storageKey, previousToken);
+      } catch {
+      }
+    }
+    throw err;
+  }
   if (t) {
     try {
       const ok = await window.electronAPI.safeStorageStore(storageKey, t);

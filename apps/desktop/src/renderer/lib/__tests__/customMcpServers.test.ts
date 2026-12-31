@@ -15,6 +15,7 @@ describe('updateCustomMcpServer', () => {
         order.push(`remove:${key}`);
         return { success: true };
       }),
+      safeStorageRead: vi.fn(async () => null),
       safeStorageStore: vi.fn(async () => true),
       maker: {
         updateCustomMcpServer: vi.fn(async () => {
@@ -37,6 +38,7 @@ describe('updateCustomMcpServer', () => {
   it('does not publish the configuration when clearing the stale token fails', async () => {
     window.electronAPI = {
       safeStorageRemove: vi.fn(async () => ({ success: false, error: 'remove_failed' })),
+      safeStorageRead: vi.fn(async () => 'old-token'),
       safeStorageStore: vi.fn(async () => true),
       maker: {
         updateCustomMcpServer: vi.fn(async () => {}),
@@ -49,5 +51,25 @@ describe('updateCustomMcpServer', () => {
       url: 'https://example.test/mcp', headers: {},
     }, '', true)).rejects.toThrow('remove_failed');
     expect(window.electronAPI.maker.updateCustomMcpServer).not.toHaveBeenCalled();
+  });
+
+  it('restores the existing token when publishing the configuration fails', async () => {
+    const store = vi.fn(async () => true);
+    window.electronAPI = {
+      safeStorageRemove: vi.fn(async () => ({ success: true })),
+      safeStorageRead: vi.fn(async () => 'old-token'),
+      safeStorageStore: store,
+      maker: {
+        updateCustomMcpServer: vi.fn(async () => { throw new Error('rejected'); }),
+        refreshCustomMcpCodex: vi.fn(async () => {}),
+      },
+    } as unknown as typeof window.electronAPI;
+
+    const config = {
+      id: 'custom_local', name: 'Local', transport: 'stdio' as const,
+      url: '', headers: {}, stdio: { command: 'npx', args: [], env: {} },
+    };
+    await expect(updateCustomMcpServer(config, '', true)).rejects.toThrow('rejected');
+    expect(store).toHaveBeenCalledWith(customMcpSecretStorageKey(config.id), 'old-token');
   });
 });
