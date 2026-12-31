@@ -41,6 +41,20 @@ const inflateDiagnostics = new WeakMap<Error, DocxPreviewProcessErrorDiagnostic>
 const WORD_NAMESPACE = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const WORD_STRICT_NAMESPACE = 'http://purl.oclc.org/ooxml/wordprocessingml/main';
 const MC_NAMESPACE = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+const OPC_RELATIONSHIPS_NAMESPACE = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const TRANSITIONAL_RELATIONSHIP_NAMESPACE =
+  'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const STRICT_RELATIONSHIP_NAMESPACE = 'http://purl.oclc.org/ooxml/officeDocument/relationships';
+const DOCUMENT_PART_NAME = 'word/document.xml';
+const DOCUMENT_RELATIONSHIPS_PART = 'word/_rels/document.xml.rels';
+const STYLES_RELATIONSHIP_TYPES = new Set([
+  `${TRANSITIONAL_RELATIONSHIP_NAMESPACE}/styles`,
+  `${STRICT_RELATIONSHIP_NAMESPACE}/styles`,
+]);
+const NUMBERING_RELATIONSHIP_TYPES = new Set([
+  `${TRANSITIONAL_RELATIONSHIP_NAMESPACE}/numbering`,
+  `${STRICT_RELATIONSHIP_NAMESPACE}/numbering`,
+]);
 const SUPPORTED_NAMESPACES = new Set([
   WORD_NAMESPACE,
   WORD_STRICT_NAMESPACE,
@@ -96,6 +110,14 @@ function checkDeadline(deadline: number): void {
   if (Date.now() > deadline) {
     throwIpcError('PRECONDITION_FAILED', 'document preview timed out');
   }
+}
+
+function isPreviewTimeout(error: unknown): boolean {
+  return (
+    isIpcError(error) &&
+    error.code === 'PRECONDITION_FAILED' &&
+    error.message.includes('document preview timed out')
+  );
 }
 
 function isXmlChar(code: number): boolean {
@@ -336,6 +358,8 @@ function previewPrefix(uri: string): string {
       return 'w';
     case MC_NAMESPACE:
       return 'mc';
+    case OPC_RELATIONSHIPS_NAMESPACE:
+      return 'rel';
     default:
       return 'other';
   }
@@ -545,8 +569,11 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
             normalized += ' ' + key + '=' + value;
           } else {
             const attrUri = scope[key.slice(0, separator)];
-            if (attrUri !== undefined && previewPrefix(attrUri) === 'w') {
-              normalized += ' w' + key.slice(separator) + '=' + value;
+            if (attrUri !== undefined) {
+              const attrPrefix = previewPrefix(attrUri);
+              if (attrPrefix === 'w' || attrPrefix === 'rel') {
+                normalized += ' ' + attrPrefix + key.slice(separator) + '=' + value;
+              }
             }
           }
         }
@@ -712,13 +739,14 @@ function iterateElements(
   xml: string,
   tag: string,
   visit: (openTag: string, content: string) => boolean | void,
+  prefix = 'w',
 ): void {
-  const pattern = new RegExp(`<w:${tag}(?=[\\s/>])`, 'g');
+  const pattern = new RegExp(`<${prefix}:${tag}(?=[\\s/>])`, 'g');
   let cursor = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(xml))) {
     if (match.index < cursor) continue;
-    const range = findElementRange(xml, match.index, tag);
+    const range = findElementRange(xml, match.index, tag, prefix);
     if (!range) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
     const openTag = xml.slice(match.index, range.contentStart);
     const content = xml.slice(range.contentStart, range.contentEnd);
@@ -726,6 +754,109 @@ function iterateElements(
     pattern.lastIndex = range.end;
     if (visit(openTag, content) === false) break;
   }
+}
+
+interface DocumentRelationship {
+  type: string;
+  target: string | null;
+  targetMode: string | null;
+}
+
+type DocumentRelationships =
+  | { kind: 'missing' }
+  | { kind: 'unreadable' }
+  | { kind: 'parsed'; relationships: DocumentRelationship[] };
+
+type MetadataPartResolution =
+  | { kind: 'default' }
+  | { kind: 'target'; name: string }
+  | { kind: 'unavailable' };
+
+function resolveRelationshipTarget(sourcePartName: string, target: string): string | null {
+  if (
+    !target ||
+    target.includes('\0') ||
+    target.includes('\\') ||
+    target.includes('?') ||
+    target.includes('#')
+  ) {
+    return null;
+  }
+  const sourceSlash = sourcePartName.lastIndexOf('/');
+  const segments = target.startsWith('/')
+    ? []
+    : sourceSlash < 0
+      ? []
+      : sourcePartName.slice(0, sourceSlash).split('/').filter(Boolean);
+  const relative = target.startsWith('/') ? target.slice(1) : target;
+  if (!relative) return null;
+  for (const segment of relative.split('/')) {
+    if (!segment) return null;
+    if (segment === '.') continue;
+    if (segment === '..') {
+      if (segments.length === 0) return null;
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  if (segments.length === 0) return null;
+  const resolved = segments.join('/');
+  return isUnsafeZipEntryName(resolved) ? null : resolved;
+}
+
+function parseDocumentRelationships(
+  xml: string,
+  deadline: number,
+): DocumentRelationship[] | null {
+  const root = findOpenTagToken(xml, 'Relationships', 'rel');
+  if (!root) return null;
+  const range = findElementRange(xml, root.index, 'Relationships', 'rel');
+  if (!range) return null;
+  const relationships: DocumentRelationship[] = [];
+  iterateElements(
+    xml.slice(range.contentStart, range.contentEnd),
+    'Relationship',
+    (openTag) => {
+      checkDeadline(deadline);
+      const type = readAttr(openTag, 'Type');
+      if (type === null) return;
+      if (
+        !STYLES_RELATIONSHIP_TYPES.has(type) &&
+        !NUMBERING_RELATIONSHIP_TYPES.has(type)
+      ) {
+        return;
+      }
+      relationships.push({
+        type,
+        target: readAttr(openTag, 'Target'),
+        targetMode: readAttr(openTag, 'TargetMode'),
+      });
+    },
+    'rel',
+  );
+  return relationships;
+}
+
+function resolveMetadataRelationship(
+  relationships: DocumentRelationships,
+  relationshipTypes: ReadonlySet<string>,
+): MetadataPartResolution {
+  if (relationships.kind === 'missing') return { kind: 'default' };
+  if (relationships.kind === 'unreadable') return { kind: 'unavailable' };
+  const matches = relationships.relationships.filter((relationship) =>
+    relationshipTypes.has(relationship.type),
+  );
+  if (matches.length === 0) return { kind: 'default' };
+  if (matches.length > 1) return { kind: 'unavailable' };
+  const relationship = matches[0];
+  if (relationship.targetMode !== null && relationship.targetMode !== 'Internal') {
+    return { kind: 'unavailable' };
+  }
+  if (relationship.target === null) return { kind: 'unavailable' };
+  const resolved = resolveRelationshipTarget(DOCUMENT_PART_NAME, relationship.target);
+  if (resolved === null) return { kind: 'unavailable' };
+  return { kind: 'target', name: resolved };
 }
 
 function stripIgnoredElements(xml: string, preserveParagraphProperties = false): string {
@@ -1631,17 +1762,59 @@ export async function parseDocxBuffer(
     checkDeadline(deadline);
     const documentBytes = readZipEntryBytes(bytes, documentEntry, MAX_DOCUMENT_XML_BYTES);
     checkDeadline(deadline);
-    function readMetadata(name: string): { xml: string; skipped: boolean } {
-      const entry = entries.find((item) => item.name.toLowerCase() === name);
-      if (!entry) return { xml: '', skipped: false };
-      if (entry.uncompressedSize > metadataXmlLimit) return { xml: '', skipped: true };
-      const xml = decodePreviewXml(readZipEntryBytes(bytes, entry, metadataXmlLimit), deadline);
-      checkDeadline(deadline);
-      return { xml, skipped: false };
+    const entriesByName = new Map<string, ZipEntryInfo>();
+    for (const entry of entries) {
+      const name = entry.name.toLowerCase();
+      if (!entriesByName.has(name)) entriesByName.set(name, entry);
     }
-    const numberingMeta = readMetadata('word/numbering.xml');
+    function readDocumentRelationships(): DocumentRelationships {
+      const entry = entriesByName.get(DOCUMENT_RELATIONSHIPS_PART);
+      if (!entry) return { kind: 'missing' };
+      if (entry.uncompressedSize > metadataXmlLimit) return { kind: 'unreadable' };
+      try {
+        const xml = decodePreviewXml(readZipEntryBytes(bytes, entry, metadataXmlLimit), deadline);
+        checkDeadline(deadline);
+        const relationships = parseDocumentRelationships(xml, deadline);
+        return relationships === null
+          ? { kind: 'unreadable' }
+          : { kind: 'parsed', relationships };
+      } catch (error) {
+        if (isPreviewTimeout(error)) throw error;
+        return { kind: 'unreadable' };
+      }
+    }
+    function readMetadata(
+      name: string,
+      resolution: MetadataPartResolution,
+    ): { xml: string; skipped: boolean } {
+      if (resolution.kind === 'unavailable') return { xml: '', skipped: true };
+      const targetName = resolution.kind === 'target' ? resolution.name : name;
+      const entry = entriesByName.get(targetName.toLowerCase());
+      if (!entry) return { xml: '', skipped: resolution.kind === 'target' };
+      if (entry.uncompressedSize > metadataXmlLimit) return { xml: '', skipped: true };
+      try {
+        const xml = decodePreviewXml(readZipEntryBytes(bytes, entry, metadataXmlLimit), deadline);
+        checkDeadline(deadline);
+        return { xml, skipped: false };
+      } catch (error) {
+        if (resolution.kind === 'target' && !isPreviewTimeout(error)) {
+          return { xml: '', skipped: true };
+        }
+        throw error;
+      }
+    }
+    const documentRelationships = readDocumentRelationships();
+    const numberingResolution = resolveMetadataRelationship(
+      documentRelationships,
+      NUMBERING_RELATIONSHIP_TYPES,
+    );
+    const stylesResolution = resolveMetadataRelationship(
+      documentRelationships,
+      STYLES_RELATIONSHIP_TYPES,
+    );
+    const numberingMeta = readMetadata('word/numbering.xml', numberingResolution);
     const numbering = parseNumberingDefinitions(numberingMeta.xml, numberingMeta.skipped);
-    const stylesMeta = readMetadata('word/styles.xml');
+    const stylesMeta = readMetadata('word/styles.xml', stylesResolution);
     const parsedStyles = parseParagraphStyles(stylesMeta.xml, stylesMeta.skipped);
     const documentXml = decodePreviewXml(documentBytes, deadline);
     const ctx: ParseContext = {

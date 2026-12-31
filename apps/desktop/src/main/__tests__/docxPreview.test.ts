@@ -2972,4 +2972,355 @@ describe('readDocxPreview', () => {
       truncated: false,
     });
   });
+
+  describe('document metadata relationships', () => {
+    const relationshipsNamespace = 'http://schemas.openxmlformats.org/package/2006/relationships';
+    const stylesRelationshipType =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles';
+    const numberingRelationshipType =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering';
+    const strictStylesRelationshipType =
+      'http://purl.oclc.org/ooxml/officeDocument/relationships/styles';
+    const strictNumberingRelationshipType =
+      'http://purl.oclc.org/ooxml/officeDocument/relationships/numbering';
+    const strictWordNamespace = 'http://purl.oclc.org/ooxml/wordprocessingml/main';
+
+    const relationshipPart = (...relationships: string[]) =>
+      `<Relationships xmlns="${relationshipsNamespace}">${relationships.join('')}</Relationships>`;
+    const relationship = (
+      id: string,
+      type: string,
+      target: string,
+      targetMode?: string,
+    ) =>
+      `<Relationship Id="${id}" Type="${type}" Target="${target}"${targetMode ? ` TargetMode="${targetMode}"` : ''}/>`;
+    const stylesPart = (numId: string, namespace = wordNamespace) =>
+      `<w:styles xmlns:w="${namespace}"><w:style w:type="paragraph" w:styleId="Clause"><w:pPr><w:numPr><w:numId w:val="${numId}"/></w:numPr></w:pPr></w:style></w:styles>`;
+    const numberingPart = (numId: string, start: number, namespace = wordNamespace) =>
+      `<w:numbering xmlns:w="${namespace}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="${start}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="${numId}"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
+    const styledDirectDocument = (namespace = wordNamespace) =>
+      `<w:document xmlns:w="${namespace}"><w:body><w:p><w:pPr><w:pStyle w:val="Clause"/></w:pPr><w:r><w:t>Styled clause</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Direct clause</w:t></w:r></w:p></w:body></w:document>`;
+    const directDocument = () =>
+      `<w:document xmlns:w="${wordNamespace}"><w:body><w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Direct clause</w:t></w:r></w:p></w:body></w:document>`;
+
+    it('keeps style and direct numbering continuous through a renamed styles relationship target', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStyles', stylesRelationshipType, 'paragraph-styles.xml'),
+        ),
+        'word/paragraph-styles.xml': stylesPart('1'),
+        'word/_rels/paragraph-styles.xml': stylesPart('2'),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+        ],
+        truncated: false,
+      });
+    });
+
+    it('loads renamed numbering through its relationship while keeping canonical styles', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdNumbering', numberingRelationshipType, 'numbering-custom.xml'),
+        ),
+        'word/styles.xml': stylesPart('1'),
+        'word/numbering.xml': numberingPart('2', 50),
+        'word/numbering-custom.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+        ],
+        truncated: false,
+      });
+    });
+
+    it('prefers explicit relationship targets over canonical default metadata files', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStyles', stylesRelationshipType, 'paragraph-styles.xml'),
+          relationship('rIdNumbering', numberingRelationshipType, 'numbering-custom.xml'),
+        ),
+        'word/styles.xml': stylesPart('2'),
+        'word/numbering.xml': numberingPart('2', 50),
+        'word/paragraph-styles.xml': stylesPart('1'),
+        'word/numbering-custom.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+        ],
+        truncated: false,
+      });
+    });
+
+    it('accepts canonical relationship targets and missing relationship parts', async () => {
+      const expected = {
+        blocks: [
+          { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+        ],
+        truncated: false,
+      };
+      const withRelationships = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStyles', stylesRelationshipType, 'styles.xml'),
+          relationship('rIdNumbering', numberingRelationshipType, 'numbering.xml'),
+        ),
+        'word/styles.xml': stylesPart('1'),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      const withoutRelationships = await buildZip({
+        'word/styles.xml': stylesPart('1'),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(withRelationships)).toEqual(expected);
+      expect(await parseDocxBuffer(withoutRelationships)).toEqual(expected);
+    });
+
+    it('resolves prefixed strict relationships in subdirectories relative to the main document', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': `<pr:Relationships xmlns:pr="${relationshipsNamespace}"><pr:Relationship Id="rIdStyles" Type="${strictStylesRelationshipType}" Target="meta/custom-styles.xml" TargetMode="Internal"/><pr:Relationship Id="rIdNumbering" Type="${strictNumberingRelationshipType}" Target="../shared/custom-numbering.xml"/></pr:Relationships>`,
+        'word/meta/custom-styles.xml': stylesPart('1', strictWordNamespace),
+        'shared/custom-numbering.xml': numberingPart('1', 1, strictWordNamespace),
+        'word/document.xml': styledDirectDocument(strictWordNamespace),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+        ],
+        truncated: false,
+      });
+    });
+
+    it('resolves package-root relationship targets', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStyles', stylesRelationshipType, '/shared/package-styles.xml'),
+          relationship('rIdNumbering', numberingRelationshipType, '/shared/package-numbering.xml'),
+        ),
+        'shared/package-styles.xml': stylesPart('1'),
+        'shared/package-numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+        ],
+        truncated: false,
+      });
+    });
+
+    it('decodes relationship entities and quotes once before resolving targets', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': `<Relationships xmlns="${relationshipsNamespace}">
+          <Relationship Id="rIdStyles" Type="${stylesRelationshipType.replace('styles', 'sty&#108;es')}" Target='paragraph&amp;gt;styles.xml'/>
+          <Relationship Id="rIdNumbering" Type="${numberingRelationshipType.replace('numbering', 'num&#98;ering')}" Target="numbering&quot;custom&apos;.xml" TargetMode="Intern&#97;l"/>
+        </Relationships>`,
+        'word/paragraph&gt;styles.xml': stylesPart('1'),
+        'word/paragraph>styles.xml': stylesPart('2'),
+        'word/numbering"custom\'.xml': numberingPart('1', 1),
+        'word/numbering.xml': numberingPart('1', 50),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '2.' },
+        ],
+        truncated: false,
+      });
+    });
+
+    it.each([
+      ['missing target', 'missing-styles.xml'],
+      ['escaping target', '../../word/styles.xml'],
+      ['backslash target', '..\\word\\styles.xml'],
+    ])(
+      'does not fall back to canonical styles for an explicit %s',
+      async (_name, target) => {
+        const buffer = await buildZip({
+          'word/_rels/document.xml.rels': relationshipPart(
+            relationship('rIdStyles', stylesRelationshipType, target),
+          ),
+          'word/styles.xml': stylesPart('1'),
+          'word/numbering.xml': numberingPart('1', 1),
+          'word/document.xml': styledDirectDocument(),
+        });
+        expect(await parseDocxBuffer(buffer)).toEqual({
+          blocks: [
+            { kind: 'paragraph', text: 'Styled clause' },
+            { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+          ],
+          truncated: false,
+          numberingIncomplete: true,
+        });
+      },
+    );
+
+    it('does not fall back to canonical numbering for a missing explicit target', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdNumbering', numberingRelationshipType, 'missing-numbering.xml'),
+        ),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': directDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [{ kind: 'listItem', ordered: false, level: 0, text: 'Direct clause' }],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+    });
+
+    it('keeps malformed explicit target metadata incomplete without falling back', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStyles', stylesRelationshipType, 'broken-styles.xml'),
+        ),
+        'word/broken-styles.xml': '<w:styles><w:style',
+        'word/styles.xml': stylesPart('1'),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'paragraph', text: 'Styled clause' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+        ],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+    });
+
+    it('reports duplicate relationship uncertainty without choosing a target', async () => {
+      const styleBuffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdStylesA', stylesRelationshipType, 'first-styles.xml'),
+          relationship('rIdStylesB', stylesRelationshipType, 'second-styles.xml'),
+        ),
+        'word/first-styles.xml': stylesPart('1'),
+        'word/second-styles.xml': stylesPart('1'),
+        'word/styles.xml': stylesPart('1'),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(styleBuffer)).toEqual({
+        blocks: [
+          { kind: 'paragraph', text: 'Styled clause' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+        ],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+
+      const numberingBuffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship('rIdNumberingA', numberingRelationshipType, 'first-numbering.xml'),
+          relationship('rIdNumberingB', numberingRelationshipType, 'second-numbering.xml'),
+        ),
+        'word/first-numbering.xml': numberingPart('1', 1),
+        'word/second-numbering.xml': numberingPart('1', 1),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': directDocument(),
+      });
+      expect(await parseDocxBuffer(numberingBuffer)).toEqual({
+        blocks: [{ kind: 'listItem', ordered: false, level: 0, text: 'Direct clause' }],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+    });
+
+    it('does not follow external metadata relationships or fall back to canonical styles', async () => {
+      const buffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipPart(
+          relationship(
+            'rIdStyles',
+            stylesRelationshipType,
+            'https://example.invalid/styles.xml',
+            'External',
+          ),
+          relationship(
+            'rIdLink',
+            'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',
+            'https://example.invalid/link',
+            'External',
+          ),
+        ),
+        'word/styles.xml': stylesPart('1'),
+        'word/numbering.xml': numberingPart('1', 1),
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(buffer)).toEqual({
+        blocks: [
+          { kind: 'paragraph', text: 'Styled clause' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+        ],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+    });
+
+    it('bounds relationship parts and explicit targets by the metadata XML limit', async () => {
+      const relationshipsXml = relationshipPart(
+        relationship('rIdStyles', stylesRelationshipType, 'paragraph-styles.xml'),
+      );
+      const paddedRelationshipsXml = relationshipsXml.replace('</Relationships>', `${' '.repeat(400)}</Relationships>`);
+      const smallStylesXml = stylesPart('1');
+      const smallNumberingXml = numberingPart('1', 1);
+      const relationshipLimit = Buffer.byteLength(paddedRelationshipsXml) - 1;
+      expect(Buffer.byteLength(paddedRelationshipsXml)).toBeGreaterThan(relationshipLimit);
+      expect(Buffer.byteLength(smallStylesXml)).toBeLessThanOrEqual(relationshipLimit);
+      expect(Buffer.byteLength(smallNumberingXml)).toBeLessThanOrEqual(relationshipLimit);
+      const relationshipLimitBuffer = await buildZip({
+        'word/_rels/document.xml.rels': paddedRelationshipsXml,
+        'word/paragraph-styles.xml': smallStylesXml,
+        'word/styles.xml': smallStylesXml,
+        'word/numbering.xml': smallNumberingXml,
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(
+        await parseDocxBuffer(relationshipLimitBuffer, { metadataXmlLimit: relationshipLimit }),
+      ).toEqual({
+        blocks: [
+          { kind: 'paragraph', text: 'Styled clause' },
+          { kind: 'listItem', ordered: false, level: 0, text: 'Direct clause' },
+        ],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+
+      const oversizedStylesXml = stylesPart('1') + ' '.repeat(400);
+      const targetLimit =
+        Math.max(Buffer.byteLength(relationshipsXml), Buffer.byteLength(smallNumberingXml)) + 32;
+      expect(Buffer.byteLength(oversizedStylesXml)).toBeGreaterThan(targetLimit);
+      const targetLimitBuffer = await buildZip({
+        'word/_rels/document.xml.rels': relationshipsXml,
+        'word/paragraph-styles.xml': oversizedStylesXml,
+        'word/styles.xml': smallStylesXml,
+        'word/numbering.xml': smallNumberingXml,
+        'word/document.xml': styledDirectDocument(),
+      });
+      expect(await parseDocxBuffer(targetLimitBuffer, { metadataXmlLimit: targetLimit })).toEqual({
+        blocks: [
+          { kind: 'paragraph', text: 'Styled clause' },
+          { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+        ],
+        truncated: false,
+        numberingIncomplete: true,
+      });
+    });
+  });
 });
