@@ -1665,12 +1665,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const revKey = hostRevisionKey(key);
     const clearing = localClearBatchByKey.get(revKey) ?? pendingLocalClearRecoveriesByKey.get(revKey);
     const observed = consumedHostClearByRevKey.get(revKey);
+    const unverifiedObserved = Boolean(
+      observed &&
+      queuedLocalTextByKey.get(key)?.unverifiedClearRevision === observed.revision,
+    );
     const localClearBaseline: PersistedLocalClearBaseline | undefined =
       clearing
         ? observed &&
           observed.revision > clearing.clearRevisionAtStart &&
           observed.revision === lastRevisionByKey.get(revKey)
-          ? observed
+          ? unverifiedObserved && clearing.requestedAt >= 0
+            ? { revision: observed.revision, clearedAt: observed.clearedAt, requestedAt: clearing.requestedAt }
+            : observed
           : (localClearRevisionByKey.get(revKey) ?? 0) === clearing.clearRevisionAtStart &&
               (!observed || observed.revision <= clearing.clearRevisionAtStart) &&
               clearing.requestedAt >= 0
@@ -5433,7 +5439,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           const key = prefix + entry.sessionId;
           const revKey = hostRevisionKey(key);
-          const clearRevision = entry.localClearBaseline?.revision;
+          const clearBaseline = entry.localClearBaseline;
+          const clearBaselineVerified = Boolean(
+            clearBaseline?.revision !== undefined &&
+            (
+              clearBaseline.requestedAt === undefined ||
+              (
+                listed.localClearRequestedAtBySessionKey?.[entry.sessionKey] === clearBaseline.requestedAt &&
+                (clearBaseline.clearedAt === undefined ||
+                  listed.clearedBySessionKey?.[entry.sessionKey] === clearBaseline.clearedAt)
+              )
+            ),
+          );
+          const clearRevision = clearBaselineVerified ? clearBaseline?.revision : undefined;
           const baseRevision = clearRevision !== undefined && clearRevision < listedDraft.revision &&
             isNonTextOnlyHostDraft(listedDraft) ? clearRevision : 0;
           const reconciliationWrite: DraftTextWrite = {
@@ -7333,7 +7351,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             delete queued.unverifiedClearRevision;
             delete queued.unverifiedClearClearedAt;
           }
-          if (!res.draft && res.clearedAt !== undefined && queued) {
+          if (!res.draft && res.clearedAt !== undefined && queued && queued.unverifiedClearRevision === undefined) {
             upgradeQueuedLocalClearBaseline(localKey, key, queued.textDoc, {
               revision: res.revision,
               clearedAt: res.clearedAt,

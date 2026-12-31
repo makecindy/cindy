@@ -1536,17 +1536,18 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it.each(['own-clear', 'later-deletion'] as const)(
-    'replays a queued successor beside an attachment using only its observed clear revision: %s',
+  it.each(['own-clear', 'later-deletion', 'unverified-peer-clear'] as const)(
+    'replays a queued successor beside an attachment only with a verified clear baseline: %s',
     async mode => {
       setDataOwnerGeneration(ownerId, 1);
       Object.assign(window.electronAPI!, { hostClientMode: true });
-      const sessionKey = 'restart-clear-attachment';
+      const sessionKey = `restart-clear-attachment-${mode}`;
       const bridge = createBridge({ isKnownLocalSession: () => true });
       await bridge.hydrateOwner(ownerId, ownerPrefix);
       const clear = Promise.withResolvers<unknown>();
       localMutate.mockReturnValueOnce(clear.promise);
       const clearing = bridge.pushClear(sessionKey, 'sent');
+      const requestedAt = (localMutate.mock.calls[0]?.[0] as { updatedAt: number }).updatedAt;
       const next = plainTextToComposerDocument('queued successor');
       activeText.set(sessionKey, next);
       bridge.stageLocalTextEdit(sessionKey, next);
@@ -1555,18 +1556,35 @@ describe('composerDraftSyncBridge', () => {
       localPushCb?.({
         sessionKey, op: 'clear', revision: 2, draft: null, clearedAt, updatedAt: clearedAt,
       }, { dataOwnerId: ownerId, ownerGeneration: 1 });
-      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{
-        sessionId: sessionKey, text: next, localClearBaseline: { revision: 2, clearedAt },
-      }]);
-      bridge.resetForTest();
-      clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
-      await clearing;
+      if (mode === 'unverified-peer-clear') {
+        bridge.stageLocalTextEdit(sessionKey, next);
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([expect.objectContaining({
+          sessionId: sessionKey,
+          text: next,
+          localClearBaseline: { revision: 2, clearedAt, requestedAt },
+        })]);
+        bridge.resetForTest();
+        clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
+        await clearing;
+      } else {
+        const drainedText = Promise.withResolvers<unknown>();
+        localMutate.mockReturnValueOnce(drainedText.promise);
+        clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
+        await clearing;
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([expect.objectContaining({
+          sessionId: sessionKey,
+          text: next,
+          localClearBaseline: { revision: 2, clearedAt },
+        })]);
+        bridge.resetForTest();
+        drainedText.resolve({ applied: false, revision: 2, draft: null, clearedAt });
+      }
       activeText.clear();
 
       const file = hostImage();
       const record = { sessionKey, text: '', attachments: [file], revision: 4, updatedAt: clearedAt + 2 };
       localList.mockResolvedValueOnce({ drafts: [record], revision: 5 });
-      const textRevision = mode === 'own-clear' ? 2 : 3;
+      const textRevision = mode === 'later-deletion' ? 3 : 2;
       localMutate.mockImplementationOnce(async (mutation: ComposerDraftMutation) => {
         if (mutation.op !== 'setText' || (mutation.baseRevision ?? 0) < textRevision) {
           return { applied: false, revision: 4, draft: record };
@@ -1575,7 +1593,10 @@ describe('composerDraftSyncBridge', () => {
       });
       const restarted = createBridge({ isKnownLocalSession: () => true });
       await restarted.hydrateOwner(ownerId, ownerPrefix);
-      expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({ op: 'setText', baseRevision: 2 });
+      expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({
+        op: 'setText',
+        baseRevision: mode === 'unverified-peer-clear' ? 0 : 2,
+      });
       expect(activeText.get(sessionKey) ?? null).toEqual(mode === 'own-clear' ? next : null);
       expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([file.id]);
       expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
