@@ -927,6 +927,61 @@ describe('readDocxPreview', () => {
     ]);
   });
 
+  it('preserves table gridSpan and row-leading placeholders without shifting later cells', async () => {
+    const cell = (text: string, properties = '') =>
+      `<w:tc>${properties ? `<w:tcPr>${properties}</w:tcPr>` : ''}<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:tbl>
+          <w:tr>${cell('Label')}${cell('Q1')}${cell('Q2')}</w:tr>
+          <w:tr>${cell('Combined', '<w:gridSpan w:val="2"/>')}${cell('999')}</w:tr>
+          <w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>${cell('Shifted')}</w:tr>
+          <w:tr>${cell('Missing')}</w:tr>
+        </w:tbl>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      {
+        kind: 'table',
+        rows: [
+          ['Label', 'Q1', 'Q2'],
+          ['Combined', '999'],
+          ['', 'Shifted'],
+          ['Missing'],
+        ],
+        columnSpans: [
+          [1, 1, 1],
+          [2, 1],
+          [1, 1],
+          [1],
+        ],
+      },
+    ]);
+  });
+
+  it('bounds malformed and extreme table spans and keeps numeric cell text intact', async () => {
+    const cell = (text: string, properties = '') =>
+      `<w:tc>${properties ? `<w:tcPr>${properties}</w:tcPr>` : ''}<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:tbl>
+          <w:tr>${cell('00123', '<w:gridSpan w:val="abc"/>')}${cell('Huge', '<w:gridSpan w:val="999999999999999999999"/>')}${cell('999')}</w:tr>
+          <w:tr><w:trPr><w:gridBefore w:val="999999999999999999999"/></w:trPr>${cell('After')}</w:tr>
+        </w:tbl>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    const table = data.blocks[0];
+    expect(table.kind).toBe('table');
+    if (table.kind !== 'table') throw new Error('expected table');
+    expect(table.rows[0]).toEqual(['00123', 'Huge', '999']);
+    expect(table.columnSpans?.[0]).toEqual([1, 50, 1]);
+    expect(table.rows[1]?.length).toBeLessThanOrEqual(50);
+    expect(table.rows[1]?.at(-1)).toBe('After');
+    expect(table.columnSpans?.[1]).toEqual(Array((table.rows[1] ?? []).length).fill(1));
+  });
+
   it('ignores old paragraph properties inside w:pPrChange', async () => {
     const documentXml = `<w:document><w:body>
       <w:p>
@@ -1132,6 +1187,58 @@ describe('readDocxPreview', () => {
       { kind: 'listItem', ordered: true, level: 0, text: 'Missing', marker: '2.' },
     ]);
     expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('applies the default paragraph style and its basedOn inheritance when pStyle is omitted', async () => {
+    const paragraph = (text: string, properties = '') =>
+      `<w:p>${properties ? `<w:pPr>${properties}</w:pPr>` : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:default="1" w:styleId="DefaultClause"><w:basedOn w:val="NumberedBase"/></w:style>
+        <w:style w:type="paragraph" w:styleId="NumberedBase"><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Default clause')}
+        ${paragraph('Disabled clause', '<w:numPr><w:numId w:val="0"/></w:numPr>')}
+        ${paragraph('Explicit clause', '<w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr>')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'Default clause', marker: '1.' },
+      { kind: 'paragraph', text: 'Disabled clause' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Explicit clause', marker: '2.' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('ignores non-paragraph default styles and documents without styles.xml', async () => {
+    const paragraph = (text: string, properties = '') =>
+      `<w:p>${properties ? `<w:pPr>${properties}</w:pPr>` : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const documentXml = `<w:document><w:body>
+      ${paragraph('Plain clause')}
+      ${paragraph('Direct clause', '<w:numPr><w:numId w:val="1"/></w:numPr>')}
+    </w:body></w:document>`;
+    const withCharacterDefault = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="character" w:default="1" w:styleId="CharacterDefault"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': documentXml,
+    });
+    const withoutStyles = await buildZip({
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': documentXml,
+    });
+    for (const buffer of [withCharacterDefault, withoutStyles]) {
+      const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+      expect(data.blocks).toEqual([
+        { kind: 'paragraph', text: 'Plain clause' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Direct clause', marker: '1.' },
+      ]);
+      expect(data.numberingIncomplete).toBeFalsy();
+    }
   });
 
   it('resolves numeric heading styles and style-only numbering without guessing from IDs', async () => {
@@ -1569,6 +1676,23 @@ describe('readDocxPreview', () => {
     });
     expect(await badMarkerOutcome).toBe('INTERNAL');
     expect(badMarkerChild.killCalls).toBe(1);
+
+    const badSpanChild = new FakeChild(false);
+    const badSpanPending = parseDocxBufferInWorker(new Uint8Array(buffer), {
+      fork: () => asChild(badSpanChild),
+    });
+    const badSpanOutcome = codeOf(badSpanPending);
+    await vi.waitFor(() => expect(badSpanChild.posted).toHaveLength(1));
+    const badSpanPosted = badSpanChild.posted[0] as { id: number };
+    badSpanChild.emit('message', {
+      id: badSpanPosted.id,
+      data: {
+        blocks: [{ kind: 'table', rows: [['A']], columnSpans: [[51]] }],
+        truncated: false,
+      },
+    });
+    expect(await badSpanOutcome).toBe('INTERNAL');
+    expect(badSpanChild.killCalls).toBe(1);
   });
 
   it('keeps the main process alive and serves later documents after rejecting a forged-size archive in the child', async () => {

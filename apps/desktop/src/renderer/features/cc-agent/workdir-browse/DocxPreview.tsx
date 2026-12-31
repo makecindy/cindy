@@ -4,7 +4,11 @@ import { useTranslation } from 'react-i18next';
 import { Spinner } from '@/components/ui/spinner';
 import { createLogger } from '@/lib/logger';
 import { cn } from '@/lib/utils';
-import type { DocxPreviewBlock, DocxPreviewData } from '../../../../shared/docxPreview';
+import {
+  DOCX_PREVIEW_MAX_TABLE_COLUMNS,
+  type DocxPreviewBlock,
+  type DocxPreviewData,
+} from '../../../../shared/docxPreview';
 
 import { useDelayedFlag } from './hooks/useDelayedFlag';
 import { joinPath } from './lib/fileMeta';
@@ -48,6 +52,16 @@ const HEADING_CLASS: Record<number, string> = {
   6: 'text-13 font-semibold',
 };
 
+function tableCellSpan(
+  block: Extract<DocxPreviewBlock, { kind: 'table' }>,
+  rowIndex: number,
+  cellIndex: number,
+): number {
+  const span = block.columnSpans?.[rowIndex]?.[cellIndex];
+  if (span === undefined || !Number.isSafeInteger(span) || span <= 1) return 1;
+  return Math.min(span, DOCX_PREVIEW_MAX_TABLE_COLUMNS);
+}
+
 function renderTable(block: Extract<DocxPreviewBlock, { kind: 'table' }>): ReactNode {
   return (
     <div className="overflow-x-auto">
@@ -55,18 +69,22 @@ function renderTable(block: Extract<DocxPreviewBlock, { kind: 'table' }>): React
         <tbody>
           {block.rows.map((row, rowIndex) => (
             <tr key={rowIndex}>
-              {row.map((cell, cellIndex) => (
-                <td
-                  key={cellIndex}
-                  className={cn(
-                    'border border-[var(--border-default)] px-2.5 py-1.5 text-left align-top whitespace-pre-wrap break-words',
-                    'text-[var(--text-primary)]',
-                    rowIndex === 0 && 'bg-[var(--surface-chip)] font-medium',
-                  )}
-                >
-                  {cell}
-                </td>
-              ))}
+              {row.map((cell, cellIndex) => {
+                const colSpan = tableCellSpan(block, rowIndex, cellIndex);
+                return (
+                  <td
+                    key={cellIndex}
+                    colSpan={colSpan > 1 ? colSpan : undefined}
+                    className={cn(
+                      'border border-[var(--border-default)] px-2.5 py-1.5 text-left align-top whitespace-pre-wrap break-words',
+                      'text-[var(--text-primary)]',
+                      rowIndex === 0 && 'bg-[var(--surface-chip)] font-medium',
+                    )}
+                  >
+                    {cell}
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>

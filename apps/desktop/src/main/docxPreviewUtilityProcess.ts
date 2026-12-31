@@ -1,6 +1,10 @@
 import { inflateRawSync } from 'node:zlib';
 
-import type { DocxPreviewBlock, DocxPreviewData } from '../shared/docxPreview.js';
+import {
+  DOCX_PREVIEW_MAX_TABLE_COLUMNS,
+  type DocxPreviewBlock,
+  type DocxPreviewData,
+} from '../shared/docxPreview.js';
 import { createIpcError, isIpcError } from '../shared/ipc-errors.js';
 import {
   createDocxPreviewInflateDiagnostic,
@@ -27,7 +31,7 @@ const MAX_DOCX_TEXT_ENTRIES = 50_000;
 const MAX_DOCX_TEXT_LENGTH = 500_000;
 const MAX_DOCX_BLOCKS = 5_000;
 const MAX_DOCX_TABLE_ROWS = 500;
-const MAX_DOCX_TABLE_COLUMNS = 50;
+const MAX_DOCX_TABLE_COLUMNS = DOCX_PREVIEW_MAX_TABLE_COLUMNS;
 const MAX_DOCX_TABLE_CELLS = MAX_DOCX_TABLE_ROWS * MAX_DOCX_TABLE_COLUMNS;
 const MAX_HEADING_LEVEL = 6;
 const MAX_LIST_MARKER_LENGTH = 64;
@@ -56,6 +60,7 @@ interface ZipEntryInfo {
 
 interface ParseContext {
   styles: Map<string, ParagraphStyle>;
+  defaultStyleId: string;
   numbering: NumberingDefinitions;
   activeNumbering: Map<string, string | null>;
   numberingCounters: Map<string, Map<number, number>>;
@@ -1013,12 +1018,18 @@ function mergeParagraphStyle(own: ParagraphStyle, base: ParagraphStyle): Paragra
   };
 }
 
-function parseParagraphStyles(xml: string): Map<string, ParagraphStyle> {
+function parseParagraphStyles(xml: string): {
+  styles: Map<string, ParagraphStyle>;
+  defaultId: string;
+} {
   const rawStyles = new Map<string, RawParagraphStyle>();
+  let defaultId = '';
   iterateElements(xml, 'style', (openTag, content) => {
     const id = readAttr(openTag, 'styleId');
     const type = readAttr(openTag, 'type');
     if (!id || (type && type !== 'paragraph')) return;
+    const defaultAttr = readAttr(openTag, 'default');
+    if (!defaultId && defaultAttr && /^(?:1|true|on)$/i.test(defaultAttr.trim())) defaultId = id;
     const style = paragraphProperties(currentParagraphProperties(content, false));
     const name = /<w:name\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
     if (name) style.headingLevel ??= namedHeadingLevel(name.trim());
@@ -1076,7 +1087,7 @@ function parseParagraphStyles(xml: string): Map<string, ParagraphStyle> {
     }
     styles.set(id, { ...resolved, styleChain });
   }
-  return styles;
+  return { styles, defaultId };
 }
 
 function resolveParagraphNum(
@@ -1130,8 +1141,9 @@ function parseParagraphBlock(
   ctx: ParseContext,
 ): Exclude<DocxPreviewBlock, { kind: 'table' }> | null {
   const properties = currentParagraphProperties(paragraphXml);
-  const id = readParagraphStyleId(properties);
-  const style = ctx.styles.get(id);
+  const explicitStyleId = readParagraphStyleId(properties);
+  const id = explicitStyleId || ctx.defaultStyleId;
+  const style = id ? ctx.styles.get(id) : undefined;
   const direct = paragraphProperties(properties);
   const headingLevel = direct.headingLevel ?? style?.headingLevel ?? namedHeadingLevel(id) ?? 0;
   const text = extractParagraphText(paragraphXml, ctx);
@@ -1175,8 +1187,41 @@ function extractCellText(cellXml: string, ctx: ParseContext): string {
   return parts.join('\n');
 }
 
-function parseTable(tblContent: string, ctx: ParseContext): string[][] {
+function parseTableGridBefore(rawRowXml: string): number {
+  const rawTrPr = directElementContent(rawRowXml, 'trPr', { stopBefore: ['tc'] });
+  if (!rawTrPr) return 0;
+  const trPr = stripRevisionPropertyChanges(rawTrPr, ['trPrChange']);
+  const raw = /<w:gridBefore\b[^>]*\bw:val=(["'])(\d+)\1/.exec(trPr)?.[2];
+  if (!raw) return 0;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value >= MAX_DOCX_TABLE_COLUMNS) {
+    return MAX_DOCX_TABLE_COLUMNS - 1;
+  }
+  if (!Number.isInteger(value) || value <= 0) return 0;
+  return value;
+}
+
+function parseTableCellGridSpan(cellXml: string): number {
+  const rawTcPr = directElementContent(cellXml, 'tcPr', { onlyFirst: true });
+  if (!rawTcPr) return 1;
+  const tcPr = stripRevisionPropertyChanges(rawTcPr, ['tcPrChange']);
+  const raw = /<w:gridSpan\b[^>]*\bw:val=(["'])(\d+)\1/.exec(tcPr)?.[2];
+  if (!raw) return 1;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value >= MAX_DOCX_TABLE_COLUMNS) {
+    return MAX_DOCX_TABLE_COLUMNS;
+  }
+  if (!Number.isInteger(value) || value <= 1) return 1;
+  return value;
+}
+
+function parseTable(
+  tblContent: string,
+  ctx: ParseContext,
+): { rows: string[][]; columnSpans?: number[][] } {
   const rows: string[][] = [];
+  const columnSpans: number[][] = [];
+  let hasColumnSpan = false;
   const rowPattern = /<w:tr(?=[\s/>])/g;
   let rowCursor = 0;
   let rowMatch: RegExpExecArray | null;
@@ -1194,7 +1239,9 @@ function parseTable(tblContent: string, ctx: ParseContext): string[][] {
     const rawRowXml = tblContent.slice(rowRange.contentStart, rowRange.contentEnd);
     if (isDeletedTableRow(rawRowXml)) continue;
     const rowXml = stripIgnoredElements(removeDeletedTableRowsAndCells(rawRowXml), true);
-    const cells: string[] = [];
+    const leading = parseTableGridBefore(rawRowXml);
+    const cells: string[] = Array(leading).fill('');
+    const spans: number[] = Array(leading).fill(1);
     const cellPattern = /<w:tc(?=[\s/>])/g;
     let cellCursor = 0;
     let cellMatch: RegExpExecArray | null;
@@ -1209,14 +1256,20 @@ function parseTable(tblContent: string, ctx: ParseContext): string[][] {
       cellCursor = cellRange.end;
       cellPattern.lastIndex = cellRange.end;
       const cellXml = rowXml.slice(cellRange.contentStart, cellRange.contentEnd);
+      const span = parseTableCellGridSpan(cellXml);
       cells.push(extractCellText(cellXml, ctx));
+      spans.push(span);
+      if (span > 1) hasColumnSpan = true;
       ctx.tableCells++;
       if (ctx.truncated) break;
     }
-    if (cells.length > 0) rows.push(cells);
+    if (cells.length > 0) {
+      rows.push(cells);
+      columnSpans.push(spans);
+    }
     if (ctx.truncated) break;
   }
-  return rows;
+  return hasColumnSpan ? { rows, columnSpans } : { rows };
 }
 
 function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[] {
@@ -1254,8 +1307,14 @@ function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[]
     if (range.contentStart === range.contentEnd) continue;
     const content = bodyContent.slice(range.contentStart, range.contentEnd);
     if (tag === 'tbl') {
-      const rows = parseTable(content, ctx);
-      if (rows.length > 0) blocks.push({ kind: 'table', rows });
+      const table = parseTable(content, ctx);
+      if (table.rows.length > 0) {
+        blocks.push({
+          kind: 'table',
+          rows: table.rows,
+          ...(table.columnSpans ? { columnSpans: table.columnSpans } : {}),
+        });
+      }
     } else {
       const block = parseParagraphBlock(content, ctx);
       if (block) blocks.push(block);
@@ -1290,10 +1349,11 @@ export async function parseDocxBuffer(
     }
     const numberingMeta = readMetadata('word/numbering.xml');
     const numbering = parseNumberingDefinitions(numberingMeta.xml, numberingMeta.skipped);
-    const styles = parseParagraphStyles(readMetadata('word/styles.xml').xml);
+    const parsedStyles = parseParagraphStyles(readMetadata('word/styles.xml').xml);
     const documentXml = decodePreviewXml(documentBytes, deadline);
     const ctx: ParseContext = {
-      styles,
+      styles: parsedStyles.styles,
+      defaultStyleId: parsedStyles.defaultId,
       numbering,
       activeNumbering: new Map(),
       numberingCounters: new Map(),

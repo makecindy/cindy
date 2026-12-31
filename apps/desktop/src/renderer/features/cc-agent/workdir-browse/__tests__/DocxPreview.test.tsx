@@ -218,6 +218,69 @@ describe('DocxPreview', () => {
     expect(readDocxPreview).toHaveBeenCalledWith({ filePath: '/workspace/report.docx' });
   });
 
+  it('renders merged table cells so trailing numbers remain under their header column', async () => {
+    readDocxPreview.mockResolvedValue({
+      blocks: [
+        {
+          kind: 'table' as const,
+          rows: [
+            ['Label', 'Q1', 'Q2'],
+            ['Combined', '999'],
+          ],
+          columnSpans: [
+            [1, 1, 1],
+            [2, 1],
+          ],
+        },
+      ],
+      truncated: false,
+    });
+    render(<DocxPreview workdir="/workspace" relPath="merged.docx" size={1234} mtimeMs={1000} />);
+    const table = await screen.findByRole('table');
+    const rows = Array.from(table.querySelectorAll('tr'));
+    const headers = Array.from(rows[0].querySelectorAll('td')).map((cell) => cell.textContent);
+    expect(headers).toEqual(['Label', 'Q1', 'Q2']);
+    const valueCell = Array.from(rows[1].querySelectorAll('td')).find(
+      (cell) => cell.textContent === '999',
+    );
+    const combinedCell = Array.from(rows[1].querySelectorAll('td')).find(
+      (cell) => cell.textContent === 'Combined',
+    );
+    expect(combinedCell?.getAttribute('colspan')).toBe('2');
+    const gridColumn = (row: HTMLTableRowElement, target: HTMLTableCellElement): number => {
+      let column = 0;
+      for (const cell of Array.from(row.querySelectorAll('td'))) {
+        if (cell === target) return column;
+        column += Number(cell.getAttribute('colspan') ?? '1');
+      }
+      return -1;
+    };
+    const q2Header = Array.from(rows[0].querySelectorAll('td'))[2] as HTMLTableCellElement;
+    expect(valueCell).toBeInstanceOf(HTMLTableCellElement);
+    expect(gridColumn(rows[1], valueCell as HTMLTableCellElement)).toBe(
+      gridColumn(rows[0], q2Header),
+    );
+  });
+
+  it('renders legacy table responses without column spans', async () => {
+    readDocxPreview.mockResolvedValue({
+      blocks: [
+        {
+          kind: 'table',
+          rows: [
+            ['A', 'B'],
+            ['C', 'D'],
+          ],
+        },
+      ],
+      truncated: false,
+    });
+    render(<DocxPreview workdir="/workspace" relPath="legacy.docx" size={1234} mtimeMs={1000} />);
+    const cells = await screen.findAllByRole('cell');
+    expect(cells.map((cell) => cell.textContent)).toEqual(['A', 'B', 'C', 'D']);
+    expect(cells.every((cell) => !cell.hasAttribute('colspan'))).toBe(true);
+  });
+
   it('shows the truncated notice and empty state', async () => {
     readDocxPreview.mockResolvedValueOnce({ ...sampleData, truncated: true });
     const view = render(

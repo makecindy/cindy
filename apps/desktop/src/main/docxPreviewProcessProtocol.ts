@@ -1,4 +1,8 @@
-import type { DocxPreviewBlock, DocxPreviewData } from '../shared/docxPreview.js';
+import {
+  DOCX_PREVIEW_MAX_TABLE_COLUMNS,
+  type DocxPreviewBlock,
+  type DocxPreviewData,
+} from '../shared/docxPreview.js';
 
 export interface DocxPreviewProcessRequest {
   id: number;
@@ -80,13 +84,36 @@ function isDocxPreviewBlock(value: unknown): value is DocxPreviewBlock {
         typeof block.text === 'string' &&
         (block.marker === undefined || (typeof block.marker === 'string' && block.marker.length <= 64))
       );
-    case 'table':
+    case 'table': {
+      const rows = block.rows;
+      if (
+        !Array.isArray(rows) ||
+        !rows.every((row) => Array.isArray(row) && row.every((cell) => typeof cell === 'string'))
+      ) {
+        return false;
+      }
+      if (block.columnSpans === undefined) return true;
+      const columnSpans = block.columnSpans;
       return (
-        Array.isArray(block.rows) &&
-        block.rows.every(
-          (row) => Array.isArray(row) && row.every((cell) => typeof cell === 'string'),
-        )
+        Array.isArray(columnSpans) &&
+        columnSpans.length === rows.length &&
+        columnSpans.every((row, rowIndex) => {
+          const rowCells = rows[rowIndex];
+          return (
+            Array.isArray(row) &&
+            Array.isArray(rowCells) &&
+            row.length === rowCells.length &&
+            row.every(
+              (span) =>
+                typeof span === 'number' &&
+                Number.isSafeInteger(span) &&
+                span >= 1 &&
+                span <= DOCX_PREVIEW_MAX_TABLE_COLUMNS,
+            )
+          );
+        })
       );
+    }
     default:
       return false;
   }
