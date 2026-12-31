@@ -375,6 +375,54 @@ function signatureBasePart(signature: string): string {
   return signature.split('\u0000').slice(0, 3).join('\u0000');
 }
 
+function annotationMarksFromPart(part: string | undefined): unknown[] {
+  if (!part) return [];
+  try {
+    const parsed = JSON.parse(part) as { annotationStrokes?: unknown };
+    return parseComposerDraftAnnotationStrokes(parsed.annotationStrokes) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function annotationMarkKeys(marks: readonly unknown[] | undefined): string[] {
+  return (marks ?? []).map((mark) => JSON.stringify(mark));
+}
+
+function annotationMarksContainInOrder(host: readonly unknown[] | undefined, local: readonly unknown[] | undefined): boolean {
+  const hostKeys = annotationMarkKeys(host);
+  let next = 0;
+  for (const key of annotationMarkKeys(local)) {
+    next = hostKeys.indexOf(key, next);
+    if (next < 0) return false;
+    next += 1;
+  }
+  return true;
+}
+
+function annotationMarksCover(marks: readonly unknown[] | undefined, needed: readonly unknown[] | undefined): boolean {
+  const counts = new Map<string, number>();
+  for (const key of annotationMarkKeys(marks)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const key of annotationMarkKeys(needed)) {
+    const left = counts.get(key) ?? 0;
+    if (left === 0) return false;
+    counts.set(key, left - 1);
+  }
+  return true;
+}
+
+function annotationMarksShared(marks: readonly unknown[] | undefined, pool: readonly unknown[] | undefined): unknown[] {
+  const counts = new Map<string, number>();
+  for (const key of annotationMarkKeys(pool)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return (marks ?? []).filter((mark) => {
+    const key = JSON.stringify(mark);
+    const left = counts.get(key) ?? 0;
+    if (left === 0) return false;
+    counts.set(key, left - 1);
+    return true;
+  });
+}
+
 function isRemoteDraftBaseImageMaterialized(
   file: AttachedFile,
   targetRemoteDeviceId: string,
@@ -857,9 +905,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const own = [...(dirty?.sent ?? [])].some((write) => write.sentAt === addedAt && write.annotations === host);
     const unattributed = base === undefined && inFlight && !own;
     const changed = (dirty !== undefined || inFlight) && local !== (base ?? '');
+    const localMarks = annotationMarksFromPart(local);
+    const hostMarks = annotationMarksFromPart(host);
+    const peerKeepsLocalStrokes = localMarks.length > 0 &&
+      annotationMarksContainInOrder(hostMarks, localMarks) &&
+      annotationMarksCover(localMarks, annotationMarksFromPart(base)) &&
+      [...(dirty?.sent ?? [])].every((write) =>
+        annotationMarksCover(localMarks, annotationMarksShared(annotationMarksFromPart(write.annotations), hostMarks)));
     if (host === local && !dirty?.sent.size && !inFlight) forgetDirtyAnnotations(key, attachmentId);
     return {
-      preserveLocal: own || unattributed || changed,
+      preserveLocal: own || unattributed || (changed && !peerKeepsLocalStrokes),
       unattributed,
       overwritten: own && host !== local && !inFlight && (host !== base || addedAt !== synced?.addedAt),
     };
