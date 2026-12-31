@@ -10,10 +10,14 @@ import {
   parseShareGroupView,
   parseShareQuotaAccounts,
   readOwnedShares,
+  revokeShareLink,
+  setShareMemberStatus,
   type ShareGroupMember,
   type ShareManagementInvoke,
 } from '@/provider-share/providerShareManagement';
 import {
+  formatShareCountdown,
+  formatShareExpiry,
   shareLinkGate,
   shareMemberStatus,
   shareableProviders,
@@ -100,14 +104,54 @@ describe('reading shares from the provider computer', () => {
 });
 
 describe('creating a share link', () => {
-  it('converts the expiry to the phone clock when the two clocks disagree', () => {
+  it('converts 24h and legacy 5m expiry to the phone clock without truncating 24h links', () => {
     const hostNow = Date.parse('2026-11-24T09:00:00.000Z');
     const phoneNow = Date.parse('2026-11-24T08:00:00.000Z');
-    const created = parseCreatedShareLink({
+    const created24h = parseCreatedShareLink({
+      result: { link: 'https://cindy.example.invalid/share#secret', linkId: LINK_ID, expiresAt: new Date(hostNow + 24 * 60 * 60_000).toISOString() },
+      respondedAt: hostNow,
+    }, phoneNow);
+    expect(created24h).toEqual({ link: 'https://cindy.example.invalid/share#secret', linkId: LINK_ID, expiresAtMs: phoneNow + 24 * 60 * 60_000 });
+    const createdLegacy = parseCreatedShareLink({
       result: { link: 'https://cindy.example.invalid/share#secret', linkId: LINK_ID, expiresAt: new Date(hostNow + 295_000).toISOString() },
       respondedAt: hostNow,
     }, phoneNow);
-    expect(created).toEqual({ link: 'https://cindy.example.invalid/share#secret', linkId: LINK_ID, expiresAtMs: phoneNow + 295_000 });
+    expect(createdLegacy).toEqual({ link: 'https://cindy.example.invalid/share#secret', linkId: LINK_ID, expiresAtMs: phoneNow + 295_000 });
+  });
+
+  it('parses optional unused links, revokes links, and updates member status', async () => {
+    const [withLinks] = await readOwnedShares(replying({
+      result: {
+        ready: true,
+        shares: [{
+          shareId: 'share-1', providerId: 'anthropic', providerLabel: 'Anthropic', createdAt: '2026-11-01T00:00:00.000Z',
+          members: [], requests: [],
+          links: [{ linkId: LINK_ID, createdAt: '2026-11-24T08:00:00.000Z', expiresAt: '2026-11-25T08:00:00.000Z' }],
+        }],
+      },
+      respondedAt: 1,
+    }), 'host-1');
+    expect(withLinks.links).toEqual([{
+      linkId: LINK_ID,
+      createdAtMs: Date.parse('2026-11-24T08:00:00.000Z'),
+      expiresAtMs: Date.parse('2026-11-25T08:00:00.000Z'),
+    }]);
+
+    const invoke = replying({ result: { ok: true }, respondedAt: 1 });
+    await revokeShareLink(invoke, 'host-1', LINK_ID);
+    expect(invoke).toHaveBeenLastCalledWith('host-1', 'provider-group:remote', [
+      { action: 'manage-share', command: { action: 'revoke-link', linkId: LINK_ID } },
+    ], undefined);
+
+    await setShareMemberStatus(invoke, 'host-1', 'm-1', 'pause');
+    expect(invoke).toHaveBeenLastCalledWith('host-1', 'provider-group:remote', [
+      { action: 'manage-share', command: { action: 'set-member', memberId: 'm-1', status: 'pause' } },
+    ], undefined);
+
+    const t = (key: string, opts?: Record<string, unknown>) => opts ? `${key}:${JSON.stringify(opts)}` : key;
+    expect(formatShareCountdown(24 * 60 * 60_000)).toBe('24:00:00');
+    expect(formatShareExpiry(24 * 60 * 60_000, t)).toBe('providerShare.manage.link.expiresInHours:{"hours":24}');
+    expect(formatShareExpiry(295_000, t)).toBe('providerShare.manage.link.expiresIn:{"time":"4:55"}');
   });
 
   it.each([

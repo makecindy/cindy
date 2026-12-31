@@ -1,18 +1,20 @@
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createContributionDocuments, type ContributionRequestScope } from './contributionPrepareCore.js';
 import { z } from 'zod';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { delistRequest } from '../../shared/pluginContributionContract.js';
 import * as host from './host.js';
 import { reviewUpdates, markReviewRead } from './reviewUpdates.js';
 
 const documentFor = createContributionDocuments<WebContents>((sender, invalidate) => {
-  sender.on('did-start-navigation', (details, _url, sameDocument, mainFrame) => {
+  onWebContentsEvent(sender, 'did-start-navigation', (details, _url, sameDocument, mainFrame) => {
     if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? sameDocument)) invalidate();
   });
-  sender.on('render-process-gone', invalidate);
-  sender.on('did-navigate', invalidate);
+  onWebContentsEvent(sender, 'render-process-gone', invalidate);
+  onWebContentsEvent(sender, 'did-navigate', invalidate);
 });
 
 function captureContributionRequest(event: IpcMainInvokeEvent) {
@@ -79,6 +81,7 @@ export function registerPluginContributionsIpc(): void {
       .strict(),
     ({ pluginId, release }, scope) => host.cancelPluginReview(pluginId, release, undefined, scope),
   );
+  handle('delist', delistRequest, (input, scope) => host.delistPlugin(input, undefined, scope));
   handle('set-anonymity', z.object({ pluginId: id, anonymous: z.boolean() }).strict(),
     ({ pluginId, anonymous }, scope) => host.setPluginAnonymity(pluginId, anonymous, scope));
   handle('discard', id, host.discardContribution);

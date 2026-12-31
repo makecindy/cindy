@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { beginRouteObservation, observeRouteEvent, routeQualityPenalty } from '../routeQuality.js';
+import { clearRouteScopeFailures, recordRouteSourceFailure, routeSourceCooldownUntil } from '../sourceCooldown.js';
 import { pickModelGroupCandidate } from '../pick.js';
 
 const source: ModelGroupCandidate = { agentKind: 'codex', providerId: 'a', model: 'gpt' };
@@ -63,5 +64,35 @@ describe('local source quality', () => {
     observeRouteEvent(session, { type: 'thinking', sessionTurnGeneration: 2, data: { text: 'ok' } }, false, 2100);
     observeRouteEvent(session, { ...done, sessionTurnGeneration: 2 }, true, 2500);
     expect(routeQualityPenalty('local', source, 2500)).toBeLessThan(outage * 0.6);
+  });
+
+  it('clears account-scoped and remote device-scoped cooldowns on successful done without touching peer accounts', () => {
+    const scope = 'cooldown-clear';
+    const acct1: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt' };
+    const acct2: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai', accountId: 'a2', model: 'gpt' };
+    const remote: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai', agentDeviceId: 'studio', model: 'gpt' };
+    clearRouteScopeFailures(scope);
+    try {
+      recordRouteSourceFailure(scope, acct1, 'connection', { now: 1000 });
+      recordRouteSourceFailure(scope, acct2, 'connection', { now: 1000 });
+      recordRouteSourceFailure(scope, remote, 'device', { now: 1000 });
+      expect(routeSourceCooldownUntil(scope, acct1, 1500)).not.toBeNull();
+      expect(routeSourceCooldownUntil(scope, acct2, 1500)).not.toBeNull();
+      expect(routeSourceCooldownUntil(scope, remote, 1500)).not.toBeNull();
+
+      const localSession = {};
+      beginRouteObservation(localSession, 1, scope, acct1, 1500);
+      observeRouteEvent(localSession, done, true, 2000);
+      expect(routeSourceCooldownUntil(scope, acct1, 2000)).toBeNull();
+      expect(routeSourceCooldownUntil(scope, acct2, 2000)).not.toBeNull();
+
+      const remoteSession = {};
+      beginRouteObservation(remoteSession, 1, scope, remote, 2000);
+      observeRouteEvent(remoteSession, done, true, 2500);
+      expect(routeSourceCooldownUntil(scope, remote, 2500)).toBeNull();
+      expect(routeQualityPenalty(scope, remote, 2500)).toBe(0);
+    } finally {
+      clearRouteScopeFailures(scope);
+    }
   });
 });

@@ -9,6 +9,7 @@ import type Database from 'better-sqlite3';
 import { finalizeCodexCitationText } from '@cindy/maker-core';
 
 import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory.js';
+import { peerEditionCodexHomes } from '../peerEditions.js';
 import { importRuntime } from '../sessionImportOwnership.js';
 import type { SqlRow, CodexThreadSummary } from '../../maker-host/codexLocalSessionsCore.js';
 import { stripCompleteIdeOpenedFileBlocks } from '../../maker-host/imported-user-content.js';
@@ -19,6 +20,7 @@ import type {
   NativeMaterialization,
   NormalizedMessage,
   ReadContext,
+  ScanContext,
   SourceAdapter,
   SourceListResult,
   SourceSession,
@@ -61,6 +63,7 @@ interface CodexLocator {
   threadId: string;
   model: string;
   tokensUsed: number;
+  peerEdition?: boolean;
 }
 
 export function codexRolloutIdentity(file: string): { threadId: string; rolloutId: string } | null {
@@ -109,6 +112,10 @@ function readThreadRows(dbPath: string): SqlRow[] {
   }
 }
 
+function isConversationResponse(obj: Record<string, unknown>): boolean {
+  return obj.type === 'response_item' && !(isRecord(obj.metadata) && obj.metadata.compaction_output === true);
+}
+
 async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
   threadId: string; cwd: string; createdAt: number; title: string; internal: boolean; conversation: boolean; cindy: boolean;
 } | null> {
@@ -135,7 +142,7 @@ async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
         source: JSON.stringify(payload.source ?? ''),
         originator: str(payload.originator),
       })) internal = true;
-    } else if (obj.type === 'response_item') {
+    } else if (isConversationResponse(obj)) {
       if (parseCodexRolloutLine(obj, String(n), threadId).length > 0) conversation = true;
       if (payload.type === 'message' && payload.role === 'user') {
         const raw = blocksText(payload.content);
@@ -152,14 +159,40 @@ async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
   return { threadId: threadId.toLowerCase(), cwd, createdAt: createdAt || mtimeMs, title, internal, conversation, cindy };
 }
 
-async function list(): Promise<SourceListResult> {
-  const { discoverExternalCodexHomesSync, readProjectlessThreadIds, readSessionIndex, findLatestStateDb, normalizeThreadRow } =
+function realpathOrNull(target: string): string | null {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
+function scannedCodexHomes(
+  externalHomes: readonly string[],
+  peerUserDataDirs: readonly string[],
+  ownHome: string,
+): Array<{ home: string; peerEdition: boolean; ownEdition: boolean }> {
+  const taken = new Set([...externalHomes, ownHome].map((home) => realpathOrNull(home) ?? path.resolve(home)));
+  const homes = externalHomes.map((home) => ({ home, peerEdition: false, ownEdition: false }));
+  for (const candidate of peerEditionCodexHomes(peerUserDataDirs)) {
+    const real = realpathOrNull(candidate);
+    if (!real || taken.has(real)) continue;
+    taken.add(real);
+    homes.push({ home: real, peerEdition: true, ownEdition: false });
+  }
+  homes.push({ home: ownHome, peerEdition: false, ownEdition: true });
+  return homes;
+}
+
+async function list(ctx: ScanContext): Promise<SourceListResult> {
+  const { discoverExternalCodexHomesSync, getDesktopCodexHome, readProjectlessThreadIds, readSessionIndex, findLatestStateDb, normalizeThreadRow } =
     await (await importRuntime()).codex();
   const sessions = new Map<string, SourceSession>();
   let internalCount = 0;
   let unreadableCount = 0;
   const internalIds = new Set<string>();
-  for (const home of discoverExternalCodexHomesSync()) {
+  const homes = scannedCodexHomes(discoverExternalCodexHomesSync(), ctx.peerEditionUserDataDirs ?? [], getDesktopCodexHome());
+  for (const { home, peerEdition, ownEdition } of homes) {
     const projectless = readProjectlessThreadIds(home);
     const index = readSessionIndex(home);
     const files = await collectRollouts(home);
@@ -181,10 +214,19 @@ async function list(): Promise<SourceListResult> {
         rows = [];
       }
     }
+    if (ownEdition) {
+      for (const [id, candidate] of sessions) {
+        if (byThread.has(id)) candidate.conversationOnly = true;
+      }
+      for (const row of rows) {
+        const candidate = sessions.get(str(row.id).toLowerCase());
+        if (candidate) candidate.conversationOnly = true;
+      }
+    }
     const add = (thread: CodexThreadSummary, file: { file: string; size: number }, ranByCindy = false) => {
       const id = thread.threadId.toLowerCase();
       const existing = sessions.get(id);
-      if (existing && existing.updatedAt >= thread.updatedAt) return;
+      if (existing && (ownEdition || existing.updatedAt >= thread.updatedAt)) return;
       const locator: CodexLocator = {
         home,
         dbPath: thread.sourceDbPath,
@@ -192,6 +234,7 @@ async function list(): Promise<SourceListResult> {
         threadId: thread.threadId,
         model: thread.model,
         tokensUsed: thread.tokensUsed,
+        ...(peerEdition ? { peerEdition: true } : {}),
       };
       sessions.set(id, {
         source: 'codex',
@@ -204,7 +247,8 @@ async function list(): Promise<SourceListResult> {
         sizeBytes: file.size,
         locator: JSON.stringify(locator),
         dialogue: thread.workspaceKind === 'dialogue' || !thread.cwd,
-        ...(ranByCindy ? { ranByCindy: true } : {}),
+        ...(peerEdition ? { peerEdition: true } : ranByCindy || ownEdition ? { ranByCindy: true } : {}),
+        ...(ownEdition ? { conversationOnly: true } : {}),
       });
     };
     for (const row of rows) {
@@ -310,7 +354,7 @@ async function ancestorChain(home: string, file: string): Promise<Array<{ file: 
 }
 
 export function parseCodexRolloutLine(obj: Record<string, unknown>, key: string, threadId: string): NormalizedMessage[] {
-  if (obj.type !== 'response_item' || !isRecord(obj.payload)) return [];
+  if (!isConversationResponse(obj) || !isRecord(obj.payload)) return [];
   const p = obj.payload;
   const createdAt = toMs(obj.timestamp) || Date.now();
   const agentMeta = { sdkSessionId: threadId };
@@ -381,30 +425,26 @@ function openPlain(file: string): Readable {
   return raw.pipe(z);
 }
 
-export async function copyNativeFile(source: string, target: string, check?: () => void): Promise<void> {
-  check?.();
-  await fsp.mkdir(path.dirname(target), { recursive: true });
-  if (!isZstdPath(source)) {
+export async function copyNativeFile(source: string, target: string, check?: () => void, options?: { pinned: boolean }): Promise<void> {
+  if (check || options?.pinned || isZstdPath(source)) {
     check?.();
-    const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
-    try {
-      await fsp.copyFile(source, temp, fs.constants.COPYFILE_FICLONE);
-      check?.();
-      await fsp.rename(temp, target).catch(async (error: NodeJS.ErrnoException) => {
-        if (error.code !== 'EPERM' && error.code !== 'EEXIST') throw error;
-        check?.();
-        await fsp.rm(target, { force: true });
-        await fsp.rename(temp, target);
-      });
-    } finally {
-      await fsp.rm(temp, { force: true });
-    }
-    return;
+    return writeMigratedTranscript(openPlain(source), target, null, check, options);
   }
-  await writeMigratedTranscript(openPlain(source), target, null, check);
+  await fsp.mkdir(path.dirname(target), { recursive: true });
+  const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    await fsp.copyFile(source, temp, fs.constants.COPYFILE_FICLONE);
+    await fsp.rename(temp, target).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EPERM' && error.code !== 'EEXIST') throw error;
+      await fsp.rm(target, { force: true });
+      await fsp.rename(temp, target);
+    });
+  } finally {
+    await fsp.rm(temp, { force: true });
+  }
 }
 
-function retagThreadProvider(dbPath: string | null, threadId: string, modelProvider: string): void {
+function retagThreadProvider(dbPath: string | null, threadId: string, modelProvider: string, replaceCindyProvider = false): void {
   if (!dbPath) return;
   let db: Database.Database | null = null;
   try {
@@ -412,14 +452,14 @@ function retagThreadProvider(dbPath: string | null, threadId: string, modelProvi
     db.pragma('busy_timeout = 5000');
     const columns = (db.prepare('PRAGMA table_info(threads)').all() as Array<{ name: string }>).map((c) => c.name);
     if (!columns.includes('model_provider')) return;
-    db.prepare("UPDATE threads SET model_provider = ? WHERE id = ? AND model_provider NOT LIKE 'cindy\\_%' ESCAPE '\\'")
-      .run(modelProvider, threadId);
+    const keepCindyProvider = replaceCindyProvider ? '' : " AND model_provider NOT LIKE 'cindy\\_%' ESCAPE '\\'";
+    db.prepare(`UPDATE threads SET model_provider = ? WHERE id = ?${keepCindyProvider}`).run(modelProvider, threadId);
   } finally {
     db?.close();
   }
 }
 
-async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
+async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization | null> {
   const loc = JSON.parse(session.locator) as CodexLocator;
   const runtime = await importRuntime();
   const { getDesktopCodexHome, findLatestStateDb, readRawThreadRow, dumpCodexThreadStateRows, importSharedCodexThread } = await runtime.codex();
@@ -427,21 +467,19 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const resolvePath = ctx.pathFor ?? ((file: string) => file);
   const foundDb = findLatestStateDb(desktopHome);
   const desktopDb = foundDb && resolvePath(foundDb);
-  const existing = desktopDb ? readRawThreadRow(desktopDb, loc.threadId) : null;
-  const existingRollout = existing ? str(existing.rollout_path) : '';
+  if (session.conversationOnly) return null;
   const modelProvider = await runtime.modelProvider(ctx.route?.providerId ?? null, ctx.route?.model ?? loc.model ?? '');
   ctx.assertCurrent?.();
-  if (existingRollout && fs.existsSync(existingRollout) && fs.statSync(existingRollout).size > 0) {
-    retagThreadProvider(desktopDb, loc.threadId, modelProvider);
-    return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
-  }
   const header = parseJsonLine((await readFirstLine(loc.file)) ?? '');
   const headerPayload = header && isRecord(header.payload) ? header.payload : null;
   const rewriteHeader = !!headerPayload && headerPayload.history_mode !== 'paginated' &&
-    str(headerPayload.model_provider) !== modelProvider && !str(headerPayload.model_provider).startsWith('cindy_');
+    str(headerPayload.model_provider) !== modelProvider &&
+    (loc.peerEdition === true || !str(headerPayload.model_provider).startsWith('cindy_'));
   const stateRows = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: loc.file });
   const filename = path.basename(loc.file).replace(/\.zst$/, '');
   ctx.assertCurrent?.();
+  if (desktopDb && readRawThreadRow(desktopDb, loc.threadId)) return null;
+  if (fs.existsSync(resolvePath(path.join(desktopHome, 'sessions', filename)))) return null;
   const result = await importSharedCodexThread({
     assertCurrent: ctx.assertCurrent, pathFor: ctx.pathFor,
     threadId: loc.threadId,
@@ -452,8 +490,8 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
     },
     rolloutBuffer: null,
     writeRollout: (target) => rewriteHeader
-      ? writeMigratedTranscript(openPlain(loc.file), target, { agent: 'codex-provider', modelProvider }, ctx.assertCurrent)
-      : copyNativeFile(loc.file, target, ctx.assertCurrent),
+      ? writeMigratedTranscript(openPlain(loc.file), target, { agent: 'codex-provider', modelProvider }, ctx.assertCurrent, { pinned: !!ctx.pathFor })
+      : copyNativeFile(loc.file, target, ctx.assertCurrent, { pinned: !!ctx.pathFor }),
     rolloutFilename: filename,
     newCwd: session.cwd ?? '',
     title: session.title,
@@ -462,12 +500,12 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   if (!result.rolloutPath) throw new Error('Codex rollout could not be placed');
   ctx.assertCurrent?.();
   const writtenDb = findLatestStateDb(desktopHome);
-  retagThreadProvider(writtenDb && resolvePath(writtenDb), loc.threadId, modelProvider);
+  retagThreadProvider(writtenDb && resolvePath(writtenDb), loc.threadId, modelProvider, loc.peerEdition === true);
   for (const part of await ancestorChain(loc.home, loc.file)) {
     const rel = path.relative(loc.home, part.file).replace(/\.zst$/, '');
     const dest = path.join(desktopHome, rel);
     if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('unsafe Codex ancestor path');
-    if (!fs.existsSync(dest)) await copyNativeFile(part.file, resolvePath(dest), ctx.assertCurrent);
+    if (!fs.existsSync(dest)) await copyNativeFile(part.file, resolvePath(dest), ctx.assertCurrent, { pinned: !!ctx.pathFor });
   }
   return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
 }

@@ -1,6 +1,6 @@
 import { isScopedPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { isModelCatalogTargetDisconnected } from '@/lib/invokeModelCatalog';
+import { isModelCatalogTargetDisconnected, isModelCatalogTargetRevoked } from '@/lib/invokeModelCatalog';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
@@ -39,6 +39,7 @@ let resetGeneration = 0;
 
 export function clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId: string): void {
   unsupportedDevices.delete(deviceId);
+  inflight.delete(deviceId);
 }
 
 export function resetRemoteDeviceProviderModelsAutoRefresh(): void {
@@ -57,7 +58,8 @@ export async function requestRemoteDeviceProviderModelsAutoRefresh(
     parseModelCatalogKey(deviceId) ||
     isScopedPeer(deviceId) ||
     deviceId.startsWith('share:') ||
-    isModelCatalogTargetDisconnected(deviceId)
+    isModelCatalogTargetDisconnected(deviceId) ||
+    isModelCatalogTargetRevoked(deviceId)
   ) {
     return false;
   }
@@ -74,12 +76,12 @@ export async function requestRemoteDeviceProviderModelsAutoRefresh(
     .then(
       () => {
         completed = true;
-        if (isDataOwnerGenerationCurrent(ownerGen) && resetGeneration === gen) {
+        if (isDataOwnerGenerationCurrent(ownerGen) && resetGeneration === gen && inflight.get(deviceId) === flight) {
           nextAllowedAt.set(deviceId, now() + REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS);
         }
       },
       (err: unknown) => {
-        if (!isDataOwnerGenerationCurrent(ownerGen) || resetGeneration !== gen) return;
+        if (!isDataOwnerGenerationCurrent(ownerGen) || resetGeneration !== gen || inflight.get(deviceId) !== flight) return;
         if (isUnsupportedChannelError(err)) {
           unsupportedDevices.add(deviceId);
           return;

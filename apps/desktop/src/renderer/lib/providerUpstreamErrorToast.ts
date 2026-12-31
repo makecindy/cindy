@@ -1,4 +1,5 @@
 import { i18n } from '@/i18n';
+import { isInputItemLimitError } from '@/utils/upstreamStatusError';
 
 import { isWindowHidden } from './hiddenAnimationGate';
 import { toast } from './toast';
@@ -61,9 +62,12 @@ function isWindowVisibleToUser(): boolean {
 export function handleProviderUpstreamError(payload: ProviderUpstreamErrorPayload): void {
   if (isRetryableUpstream5xx(payload)) return;
   if (!isWindowVisibleToUser() || !isForegroundSession(payload.sessionId)) return;
-  const message = i18n.t(`providerError.${payload.code}`, {
-    defaultValue: i18n.t('providerError.UNKNOWN'),
-  });
+  const inputLimit = payload.status === 400
+    && (payload.code === 'UNKNOWN' || payload.code === 'WIRE_INCOMPATIBLE')
+    && isInputItemLimitError(payload.detail ?? '');
+  const message = inputLimit
+    ? i18n.t('chat.errorBanner.inputItemLimit')
+    : i18n.t(`providerError.${payload.code}`, { defaultValue: i18n.t('providerError.UNKNOWN') });
   const text = i18n.t('providerError.upstreamToast', {
     provider: payload.providerName ?? payload.providerId,
     message,

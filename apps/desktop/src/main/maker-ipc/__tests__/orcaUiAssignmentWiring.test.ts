@@ -89,7 +89,8 @@ it('routes IPC and MCP team and Worker creation through the Review guard', () =>
   expectOrder(workerIpcSource, 'await deps.assertLead(b.leadSessionId);', 'await deps.createWorker(');
   expectOrder(sharedStart, 'await assertLeadCollabProjectEnabled(leadSessionId);',
     'return await startOrcaTeamWithPermissionGate(');
-  expect(collabHolderSource).toContain('startOrcaTeamForCaller(leadSessionId, workerPermissionMode)');
+  expectOrder(sharedStart, 'await assertLeadCollabProjectEnabled(leadSessionId);', 'if (savedTeam || persistWorkerPermissionMode === false)');
+  expect(collabHolderSource).toContain('startOrcaTeamForCaller(leadSessionId, workerPermissionMode, undefined, undefined, undefined, savedTeam)');
   expect(collabHolderSource).toContain('createWorker: async');
   expect(collabHolderSource).toContain('createWorkerFromTask: async');
   expect(collabHolderSource.match(/await assertLeadCollabProjectEnabled\(/g)?.length ?? 0).toBeGreaterThanOrEqual(2);

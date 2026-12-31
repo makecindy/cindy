@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { usePersonalBotOwner } from './usePersonalBotOwner';
 import { createLogger } from '@/lib/logger';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 
@@ -15,6 +17,9 @@ interface CachedState {
 }
 
 let cachedState: CachedState | null = null;
+subscribeDataOwnerGeneration(() => {
+  cachedState = null;
+});
 
 function connectFailureToastKey(error: unknown): string {
   switch (extractIpcError(error)?.code) {
@@ -41,6 +46,10 @@ export function useDingTalkBot() {
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const { isCurrent, refresh, loadInitial, finishInitial } = usePersonalBotOwner();
+  const appKeyEditedRef = useRef(false);
+  const mayHaveSecretRef = useRef(true);
+  const savedStateVersionRef = useRef(0);
 
   const updateState = useCallback(
     (state: {
@@ -48,53 +57,77 @@ export function useDingTalkBot() {
       hasSecret: boolean;
       ownerUserId: string | null;
       status: DingTalkBotTransportStatus;
-    }) => {
+    }, preserveDraft = false) => {
+      if (!isCurrent()) return;
+      finishInitial();
       const next = {
         appKey: state.appKey ?? '',
         hasSecret: state.hasSecret,
         ownerUserId: state.ownerUserId ?? '',
         status: state.status,
       };
-      setAppKeyState(next.appKey);
+      savedStateVersionRef.current += 1;
+      if (!preserveDraft) appKeyEditedRef.current = false;
+      mayHaveSecretRef.current = next.hasSecret;
+      if (!appKeyEditedRef.current) setAppKeyState(next.appKey);
       setHasSecret(next.hasSecret);
       setOwnerUserId(next.ownerUserId);
       setStatus(next.status);
       cachedState = next;
     },
-    [],
+    [isCurrent, finishInitial],
   );
 
   useEffect(() => {
-    let cancelled = false;
-    void window.electronAPI.dingtalkBot
-      .getState()
-      .then((state) => {
-        if (!cancelled) updateState(state);
-      })
-      .catch((error) => {
+    let lastPush: DingTalkBotTransportStatus | undefined;
+    let pendingRead: number | undefined;
+    const readState = async (version: number, owner = getDataOwnerGeneration()) => {
+      try {
+        if (!isCurrent(owner) || version !== savedStateVersionRef.current) return;
+        const state = await window.electronAPI.dingtalkBot.getState();
+        if (!isCurrent(owner) || version !== savedStateVersionRef.current) return;
+        updateState({ ...state, status: lastPush ?? state.status }, true);
+      } catch (error) {
+        if (isCurrent(owner) && version === savedStateVersionRef.current) finishInitial();
         log.error('getState failed:', error instanceof Error ? error.message : String(error));
-      });
-    return () => {
-      cancelled = true;
+      } finally {
+        if (pendingRead === version) pendingRead = undefined;
+      }
     };
-  }, [updateState]);
-
-  useEffect(() => {
+    const requestState = (source: 'initial' | 'push') => {
+      const version = ++savedStateVersionRef.current;
+      pendingRead = version;
+      return source === 'initial' ? readState(version) : refresh(owner => readState(version, owner));
+    };
     const unsubStatus = window.electronAPI.dingtalkBot.onStatusChange(({ status: next }) => {
+      if (!isCurrent()) return;
       setStatus(next);
       if (cachedState) cachedState = { ...cachedState, status: next };
+      const wasIdle = lastPush?.kind === 'idle';
+      lastPush = next;
+      if (next.kind !== 'idle') {
+        if (wasIdle && pendingRead === savedStateVersionRef.current) void requestState('push');
+        return;
+      }
+      if (wasIdle && !mayHaveSecretRef.current) return;
+      void requestState('push');
     });
     const unsubOwner = window.electronAPI.dingtalkBot.onOwnerChange(({ ownerUserId: next }) => {
+      if (!isCurrent()) return;
       setOwnerUserId(next);
       if (cachedState) cachedState = { ...cachedState, ownerUserId: next };
     });
+    const stopInitial = loadInitial(() => requestState('initial'));
     return () => {
+      stopInitial();
+      savedStateVersionRef.current += 1;
       unsubStatus();
       unsubOwner();
     };
-  }, []);
+  }, [isCurrent, refresh, updateState, loadInitial, finishInitial]);
 
   const setAppKey = useCallback((value: string) => {
+    appKeyEditedRef.current = true;
     setAppKeyState(value);
     setValidationError(null);
   }, []);
@@ -114,11 +147,13 @@ export function useDingTalkBot() {
     }
     setIsSaving(true);
     setValidationError(null);
+    const owner = getDataOwnerGeneration();
     try {
       const state = await window.electronAPI.dingtalkBot.save({
         appKey: key,
         appSecret: secret,
       });
+      if (!isCurrent(owner)) return false;
       updateState(state);
       setAppSecretState('');
       toast.success(t('logic.toasts.dingtalkBotConnected'));
@@ -131,20 +166,24 @@ export function useDingTalkBot() {
     } finally {
       setIsSaving(false);
     }
-  }, [appKey, appSecret, isSaving, t, updateState]);
+  }, [appKey, appSecret, isCurrent, isSaving, t, updateState]);
 
   const reconnect = useCallback(async () => {
     if (isSaving) return false;
     setIsSaving(true);
+    const owner = getDataOwnerGeneration();
     try {
       const state = await window.electronAPI.dingtalkBot.reconnect();
+      if (!isCurrent(owner)) return false;
       updateState(state);
       toast.success(t('logic.toasts.dingtalkBotConnected'));
       return true;
     } catch (error) {
       log.error('reconnect failed:', error instanceof Error ? error.message : String(error));
       try {
-        updateState(await window.electronAPI.dingtalkBot.getState());
+        if (!isCurrent(owner)) return false;
+        const state = await window.electronAPI.dingtalkBot.getState();
+        if (isCurrent(owner)) updateState(state, true);
       } catch {
       }
       toast.error(t(connectFailureToastKey(error)));
@@ -152,13 +191,15 @@ export function useDingTalkBot() {
     } finally {
       setIsSaving(false);
     }
-  }, [isSaving, t, updateState]);
+  }, [isCurrent, isSaving, t, updateState]);
 
   const clear = useCallback(async () => {
     if (isClearing) return;
     setIsClearing(true);
+    const owner = getDataOwnerGeneration();
     try {
       await window.electronAPI.dingtalkBot.clear();
+      if (!isCurrent(owner)) return;
       updateState({
         appKey: null,
         hasSecret: false,
@@ -173,7 +214,7 @@ export function useDingTalkBot() {
     } finally {
       setIsClearing(false);
     }
-  }, [isClearing, t, updateState]);
+  }, [isClearing, isCurrent, t, updateState]);
 
   return {
     appKey,

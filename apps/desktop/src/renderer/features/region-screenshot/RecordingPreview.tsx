@@ -45,7 +45,7 @@ export function RecordingPreview({ document: clip, bridge }: { document: Recordi
     };
     const visibility = () => { if (document.hidden) video.current?.pause(); };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || saving) return;
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || saving) return;
       if (fullscreen || document.fullscreenElement) {
         void document.exitFullscreen().catch(() => {});
         return;

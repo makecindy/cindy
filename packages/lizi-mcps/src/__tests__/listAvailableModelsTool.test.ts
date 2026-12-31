@@ -11,6 +11,29 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('list_available_models tool', () => {
+  it('keeps compact account data off the plugin and unscoped surfaces', async () => {
+    for (const context of [{}, { sessionId: 'task', hostCaller: { kind: 'plugin' } }]) {
+      const registry = new XdtHelperToolRegistry();
+      const listAvailableModels = vi.fn();
+      registerListAvailableModelsTool(registry, { getSessionContext: () => context, listAvailableModels });
+      expect(parse(await registry.call('list_available_models', { query: 'neon' }))).toMatchObject({
+        ok: false, errorCode: 'PERMISSION_DENIED',
+      });
+      expect(listAvailableModels).not.toHaveBeenCalled();
+    }
+  });
+
+  it('passes the caller and bounded activity options without serializing the raw directory', async () => {
+    const registry = new XdtHelperToolRegistry();
+    const listAvailableModels = vi.fn(async () => ({ ok: true as const, overview: { choices: [] },
+      codex: [{ id: 'other', label: 'Other' }] }));
+    registerListAvailableModelsTool(registry, { getSessionContext: () => ({ sessionId: 'ordinary' }), listAvailableModels });
+    expect(parse(await registry.call('list_available_models', { query: ' neon ', scenario: 'project' })))
+      .toEqual({ ok: true, choices: [] });
+    expect(listAvailableModels).toHaveBeenCalledWith({ callerSessionId: 'ordinary', agent: undefined,
+      overview: { query: 'neon', scenario: 'project', days: 7, offset: 0 } });
+  });
+
   it.each([['execution_device_id', 'agent_device_id'], ['device', 'provider_device_id']])('forwards locations via %s/%s and preserves version errors', async (workKey, modelKey) => {
     const listAvailableModels = vi.fn(async () => ({ ok: false as const,
       errorCode: 'UNSUPPORTED_CAPABILITY', message: 'update work host' }));

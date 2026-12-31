@@ -1,4 +1,5 @@
 import {
+  isPeerSourcePluginId,
   messageSourceIdEntries,
   sanitizeSourceName,
   type MessageSourceDevice,
@@ -48,10 +49,9 @@ export function isMobileImPlatform(value: unknown): value is MobileImPlatform {
   );
 }
 
-export function imSourceHeaderTitle(im: MobileImPlatform): string {
-  return i18n.t("message.renderer.cindyFrom", {
-    platform: i18n.t(`message.renderer.imPlatform.${im}`),
-  });
+export function imSourceHeaderTitle(im: string, source?: { platformName?: string; senderName?: string }): string {
+  const platform = source?.platformName ?? (isMobileImPlatform(im) ? i18n.t(`message.renderer.imPlatform.${im}`) : im);
+  return source?.senderName ? [source.senderName, platform].join(' · ') : i18n.t("message.renderer.cindyFrom", { platform });
 }
 
 export interface SourceDeviceDirectoryEntry {
@@ -110,6 +110,11 @@ export function isSourceDeviceRemoved(
 }
 
 export function sourcePluginLabel(plugin: MessageSourcePlugin): string {
+  if (isPeerSourcePluginId(plugin.pluginId)) {
+    return plugin.name
+      ? i18n.t('message.renderer.sourcePeer', { name: plugin.name })
+      : i18n.t('message.renderer.sourcePeerUnnamed');
+  }
   if (plugin.pluginId.startsWith('local-app:')) {
     return i18n.t('message.renderer.sourceLocalApp', { name: plugin.name ?? plugin.pluginId.slice(10) });
   }

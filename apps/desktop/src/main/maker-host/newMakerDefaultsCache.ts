@@ -1,6 +1,6 @@
 import { mergeProviderMemory } from '../maker-ipc/providerCredentialCommandsCore.js';
 import {
-  sanitizeLocalCustomModelGroupSelection,
+  sanitizeLocalDraftModelGroupSelection,
   sanitizeModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
@@ -63,6 +63,7 @@ export interface NewMakerDraftSnapshot {
   fastModeByModel: Record<string, boolean | 'ultrafast'>;
   effortByModel: Record<string, string>;
   worktreeEnabled?: boolean;
+  worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
 }
 
 let cache: NewMakerDraftSnapshot | null = null;
@@ -130,6 +131,7 @@ export function syncNewMakerDraftCache(
       providerId: route.providerId,
       modelId: route.model,
       ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
+      ...(route.fastMode ? { fastMode: route.fastMode } : {}),
       ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
     } : undefined),
     selectedRoute: route && route.harness !== 'acp' && (!appDefaultRoute || !route.agentDeviceId) ? route : undefined,
@@ -144,6 +146,7 @@ export function syncNewMakerDraftCache(
     fastModeByModel: p.fastModeByModel!,
     effortByModel: p.effortByModel!,
     worktreeEnabled: p.worktreeEnabled === true,
+    ...(p.worktreeEnabled && p.worktreeMode === 'on-demand' ? { worktreeMode: 'on-demand' as const } : {}),
   }, ownerScope, typeof p.appDefaultModelRequestId === 'string' && p.appDefaultModelRequestId.length <= 64
     ? p.appDefaultModelRequestId : undefined);
   return true;
@@ -280,6 +283,7 @@ export interface RemoteNewMakerDefaults {
   fastModeByModel?: Record<string, boolean | 'ultrafast'>;
   providerModelMemory?: ProviderModelMemorySnapshot;
   worktreeEnabled?: boolean;
+  worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   selectedAgentKind?: 'claude-code' | 'codex' | 'pi';
   selectedAgentDevice?: RemoteSelectedAgentDevice;
   selectedModelGroup?: { type: 'route'; id: string } | null;
@@ -307,6 +311,7 @@ export function sanitizeRemoteSelectedPluginEngine(
     modelId,
     ...(permissionMode ? { permissionMode } : {}),
     ...(effort ? { effort } : {}),
+    ...(candidate.fastMode === true || candidate.fastMode === 'ultrafast' ? { fastMode: candidate.fastMode } : {}),
     ...(deviceId ? { deviceId } : {}),
   };
 }
@@ -350,7 +355,7 @@ export function getRemoteNewMakerDefaults(
   const selectedAgentKind = selectedAgentKindFromRoute(cache?.selectedAppDefaultRoute ?? cache?.selectedRoute);
   const selectedAgentDevice = selectedAgentDeviceForVendor(agentKind, vendor);
   const selectedModelGroup = cache
-    ? sanitizeLocalCustomModelGroupSelection(cache.selectedModelGroup)
+    ? sanitizeLocalDraftModelGroupSelection(cache.selectedModelGroup)
     : undefined;
   const rawPluginEngine = cache
     ? sanitizeRemoteSelectedPluginEngine(cache.selectedPluginEngine)
@@ -369,6 +374,7 @@ export function getRemoteNewMakerDefaults(
     ...(selectedAgentDevice ? { selectedAgentDevice } : {}),
     ...(providerModelMemory ? { providerModelMemory } : {}),
     ...(cache ? { worktreeEnabled: cache.worktreeEnabled === true } : {}),
+    ...(cache?.worktreeMode ? { worktreeMode: cache.worktreeMode } : {}),
     ...(cache ? { selectedModelGroup: selectedModelGroup ?? null } : {}),
     ...(cache ? { selectedPluginEngine: selectedPluginEngine ?? null } : {}),
     ...(typeof modelChosenByUser === 'boolean' ? { modelChosenByUser } : {}),
@@ -379,9 +385,13 @@ export function getRemoteNewMakerDefaults(
     return fallbackVendorPermission ? { ...base, permissionMode: fallbackVendorPermission } : base;
   }
   const model = prefs.model;
+  const memory = providerMemoryCache ?? cache.providerModelMemory;
+  const rememberedEffort =
+    memory?.[`${agentKind}:*`]?.effortByModel?.[model] ??
+    (prefs.providerId ? memory?.[`${agentKind}:${prefs.providerId}`]?.effortByModel?.[model] : undefined);
   return {
     model,
-    effort: prefs.effort ?? cache.effortByModel[model],
+    effort: rememberedEffort ?? prefs.effort ?? cache.effortByModel[model],
     fastMode: (cache.fastModeByModel[model] ?? false),
     permissionMode: resolveRemoteVendorPermissionMode(vendor, prefs.permissionMode) ?? fallbackVendorPermission,
     providerId: prefs.providerId ?? null,
@@ -414,13 +424,17 @@ export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRo
   if (plugin && typeof plugin.providerId === 'string' && pluginEngineKeyFromProviderId(plugin.providerId)
     && typeof plugin.modelId === 'string' && plugin.modelId.trim()) {
     const deviceId = typeof plugin.deviceId === 'string' && plugin.deviceId.trim() ? plugin.deviceId.trim() : undefined;
+    const modelGroup = cache.selectedModelGroup?.type === 'route' && !cache.selectedModelGroup.deviceId
+      ? cache.selectedModelGroup.id
+      : undefined;
     return {
       harness: 'acp',
       providerId: plugin.providerId,
       model: plugin.modelId.trim(),
       effort: isPluginEngineEffort(plugin.effort) ? plugin.effort : '',
-      fastMode: false,
+      fastMode: plugin.fastMode === 'ultrafast' ? 'ultrafast' : plugin.fastMode === true,
       ...(deviceId ? { agentDeviceId: deviceId } : {}),
+      ...(modelGroup ? { modelGroup } : {}),
     };
   }
   return cache.selectedRoute;
@@ -474,6 +488,7 @@ export function getGroupAssistantPluginSelection(ownerScope: string) {
     providerId: route.providerId,
     modelId: route.model,
     effort: route.effort,
+    fastMode: route.fastMode,
     permissionMode: getSelectedNewMakerPermissionMode(ownerScope),
     deviceId: route.agentDeviceId ?? undefined,
   } : undefined);
@@ -486,6 +501,7 @@ export function getGroupAssistantPluginSelection(ownerScope: string) {
   if (selection.deviceId !== undefined && !agentDeviceId) throw new Error('Invalid plugin engine device selection');
   return { providerId: selection.providerId, model: selection.modelId,
     effort: typeof selection.effort === 'string' ? selection.effort : '',
+    fastMode: selection.fastMode === 'ultrafast' ? 'ultrafast' as const : selection.fastMode === true,
     permissionMode: isPluginEnginePermissionModeId(selection.permissionMode) ? selection.permissionMode : undefined,
     ...(agentDeviceId ? { agentDeviceId } : {}) };
 }

@@ -76,6 +76,28 @@ describe('remote smart routing store', () => {
     expect(remote.config.routes.map((item) => item.id)).toEqual(['z']);
   });
 
+  it('rejects queued edits if the preceding conflict refresh switches owners', async () => {
+    let generation = 4;
+    const remote = instance({ routes: [route('a', 'Fast')] }, { ownerGeneration: () => generation });
+    const store = createRemoteModelGroupsStore(async (request) => {
+      try {
+        return await remote.invoke(request);
+      } catch (error) {
+        generation = 5;
+        remote.changeOnInstance({ routes: [route('z', 'Theirs')] });
+        throw error;
+      }
+    });
+    await store.load();
+    remote.changeOnInstance({ routes: [route('a', 'Local')] });
+    const first = store.save((latest) => ({ ...latest, autoName: { codex: 'Fast' } }));
+    const queued = store.save((latest) => ({ ...latest, routes: [...latest.routes, route('b', 'Mine')] }));
+    await expect(first).rejects.toThrow('REVISION_CONFLICT');
+    await expect(queued).rejects.toThrow('OWNER_CHANGED');
+    expect(remote.config.routes.map((item) => item.id)).toEqual(['z']);
+    expect(remote.invoke).toHaveBeenCalledTimes(3);
+  });
+
   it('does not replay a change whose save landed on the instance but whose reply timed out', async () => {
     const remote = instance({ routes: [route('a', 'Fast')] });
     let dropReply = false;
@@ -111,6 +133,32 @@ describe('remote smart routing store', () => {
     expect(store.snapshot()).toMatchObject({ revision: 'r3', config: { routes: [expect.objectContaining({ name: 'Renamed there' })] } });
   });
 
+  it('coalesces invalidations during a save and keeps a newer local rename when the save reply is delayed', async () => {
+    const remote = instance({ routes: [route('a', 'Fast')] });
+    const committed = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const store = createRemoteModelGroupsStore(async request => {
+      const state = await remote.invoke(request);
+      if (request.op === 'save') {
+        committed.resolve();
+        await reply.promise;
+      }
+      return state;
+    });
+    await store.load();
+    const saving = store.save(() => ({ routes: [route('a', 'Remote')] }));
+    await committed.promise;
+    remote.changeOnInstance({ routes: [route('a', 'Local')] });
+    const first = store.load();
+    const second = store.load();
+    const callsBeforeReply = remote.invoke.mock.calls.length;
+    reply.resolve();
+    await Promise.all([saving, first, second]);
+    expect(callsBeforeReply).toBe(2);
+    expect(store.snapshot()).toMatchObject({ revision: 'r3', config: { routes: [{ name: 'Local' }] } });
+    expect(remote.invoke).toHaveBeenCalledTimes(3);
+  });
+
   it('marks an instance without the channel as unsupported and refuses to save', async () => {
     const store = createRemoteModelGroupsStore(async () => {
       throw new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] not allowed");
@@ -131,5 +179,44 @@ describe('remote smart routing store', () => {
     fail = true;
     await store.load();
     expect(store.snapshot()).toMatchObject({ status: 'ready', revision: 'r1' });
+  });
+
+  it('transitions back to loading when retrying after unavailable or unreadable', async () => {
+    let mode: 'timeout' | 'unreadable' | 'pending' = 'timeout';
+    let gate = Promise.withResolvers<void>();
+    const remote = instance({ routes: [route('a', 'Fast')] });
+    const store = createRemoteModelGroupsStore(async (request) => {
+      if (mode === 'timeout') throw new Error('[DEVICE_LINK_TIMEOUT] timeout');
+      if (mode === 'unreadable') return { status: 'unreadable', ownerGeneration: 4, supportedOps: ['read', 'save'] };
+      await gate.promise;
+      return remote.invoke(request);
+    });
+
+    await store.load();
+    expect(store.snapshot().status).toBe('unavailable');
+
+    mode = 'pending';
+    const retryFromUnavailable = store.load();
+    expect(store.snapshot().status).toBe('loading');
+    gate.resolve();
+    await retryFromUnavailable;
+    expect(store.snapshot()).toMatchObject({ status: 'ready', revision: 'r1' });
+
+    gate = Promise.withResolvers<void>();
+    mode = 'unreadable';
+    const store2 = createRemoteModelGroupsStore(async (request) => {
+      if (mode === 'unreadable') return { status: 'unreadable', ownerGeneration: 4, supportedOps: ['read', 'save'] };
+      await gate.promise;
+      return remote.invoke(request);
+    });
+    await store2.load();
+    expect(store2.snapshot().status).toBe('unreadable');
+
+    mode = 'pending';
+    const retryFromUnreadable = store2.load();
+    expect(store2.snapshot().status).toBe('loading');
+    gate.resolve();
+    await retryFromUnreadable;
+    expect(store2.snapshot()).toMatchObject({ status: 'ready', revision: 'r1' });
   });
 });

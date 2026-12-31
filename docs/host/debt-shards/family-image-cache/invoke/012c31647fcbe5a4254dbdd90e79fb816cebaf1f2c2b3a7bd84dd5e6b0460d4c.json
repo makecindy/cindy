@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "image-cache:cleanup-files",
+  "row": "| `image-cache:cleanup-files` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

@@ -71,18 +71,21 @@ export function createDeviceCatalogRefresh(options: {
     const providerGeneration = getDeviceProvidersGen(id);
     const generation = getAgentCapabilitiesGeneration(id);
     const current = () => !disposed && devices.get(id) === work && options.canRead?.(id) !== false;
+    const canProceed = (wanted: boolean) => wanted && current() && getAgentCapabilitiesGeneration(id) === generation;
     const read = <T,>(wanted: boolean, fetcher: () => Promise<T>): Promise<T> => {
-      if (!wanted || !current() || getAgentCapabilitiesGeneration(id) !== generation) {
+      if (!canProceed(wanted)) {
         return Promise.reject(createSupersededProviderReadError('Catalog refresh superseded'));
       }
       return fetcher();
     };
     await Promise.allSettled([
       readGroups && refreshObservedHostModelGroups(id, current),
-      providers && fetchDeviceProviders(id, () => read(catalog || hasDeviceProvidersConsumers(id), () => options.readProviders(id))).then(() => {
-        if (!disposed && getDeviceProvidersGen(id) === providerGeneration) markDeviceFetchEpoch(id, epoch);
-      }),
+      providers && canProceed(catalog || hasDeviceProvidersConsumers(id))
+        && fetchDeviceProviders(id, () => read(catalog || hasDeviceProvidersConsumers(id), () => options.readProviders(id))).then(() => {
+          if (!disposed && getDeviceProvidersGen(id) === providerGeneration) markDeviceFetchEpoch(id, epoch);
+        }),
       ...agents.map(async (agent) => {
+        if (!canProceed(catalog || hasAgentCapabilitiesConsumers(id, agent))) return;
         const raw = await fetchAgentCapabilities(id, agent, () => read(catalog || hasAgentCapabilitiesConsumers(id, agent), () => options.readCapabilities(id, agent)));
         const normalized = normalizeMobileAgentCapabilities(raw);
         if (!disposed && normalized) commitAgentCapabilities(id, agent, generation, normalized, raw);
@@ -115,14 +118,14 @@ export function createDeviceCatalogRefresh(options: {
             || !idle)) scheduler.request(id);
       }
     },
-    notify(id: string, kind: CatalogChange = 'catalog') {
+    notify(id: string, kind: CatalogChange = 'catalog', source?: 'provider-push') {
       if (disposed) return;
       invalidateDeviceProvidersForRefresh(id);
       if (kind === 'groups') {
         markHostModelGroupsStale(id);
         if (!hasDeviceProvidersConsumers(id) && !hasHostModelGroupsConsumers(id)) return;
       } else {
-        markAgentCapabilitiesStaleForDevice(id);
+        markAgentCapabilitiesStaleForDevice(id, source);
         if (kind === 'observed' && !hasDeviceProvidersConsumers(id) && !catalogAgents.some(agent => hasAgentCapabilitiesConsumers(id, agent))) return;
       }
       const work = devices.get(id) ?? emptyCatalogWork();

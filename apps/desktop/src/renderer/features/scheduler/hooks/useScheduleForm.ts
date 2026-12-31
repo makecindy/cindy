@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { formatScheduleDeadline, parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
+import { formatScheduleDeadline, parseScheduleDeadline, resolveSystemTimezone } from '@cindy/maker-shared/schedule-form';
 import type { CreateScheduleInput, Schedule, ScheduleTemplate, ScheduleWorkspaceKind } from '@cindy/maker-scheduler';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import { getDraft, getPersistedVendorModel } from '@/state/newMakerDraft';
@@ -50,7 +50,7 @@ const DEFAULT_FORM: ScheduleFormState = {
   scriptCapabilities: [],
   cronExpr: '0 9 * * *',
   intervalMs: undefined,
-  timezone: 'Asia/Shanghai',
+  timezone: 'UTC',
   recurring: true,
   manual: false,
   webhookEnabled: false,
@@ -239,6 +239,7 @@ function makeDefaultForm(): ScheduleFormState {
   const defaultRoute = getScheduleDefaultRoute(prefs.agentKind, undefined, agentPrefs.providerId);
   return {
     ...DEFAULT_FORM,
+    timezone: resolveSystemTimezone(),
     agentKind: prefs.agentKind,
     model: defaultRoute.model,
     providerId: defaultRoute.providerId ?? '',
@@ -264,7 +265,7 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     scriptCapabilities: [...(s.scriptConfig?.capabilities ?? [])],
     cronExpr: s.cronExpr,
     intervalMs: s.intervalMs,
-    timezone: s.timezone,
+    timezone: s.timezone?.trim() || resolveSystemTimezone(),
     deadline: formatScheduleDeadline(s.expireAt),
     sourceExpireAt: s.expireAt,
     recurring: s.recurring,

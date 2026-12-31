@@ -1,7 +1,6 @@
 import { i18n } from '@/i18n';
 import { formatPresentationDate } from '@/i18n/dateFormatters';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
-import { memoizedTranslation } from '@/i18n/translationMemo';
 import {
   buildRemoteSessionCardPreview as buildRemoteSessionCardPreviewShared,
   buildRemoteSessionListContext as buildRemoteSessionListContextShared,
@@ -20,7 +19,7 @@ export * from '@cindy/maker-shared/session-list';
 type ListTranslator = (key: string, values?: Record<string, string | number>) => string;
 
 export function createSessionListTranslator(): ListTranslator {
-  return memoizedTranslation;
+  return i18n.t as ListTranslator;
 }
 
 export function buildRemoteSessionSections(
@@ -133,12 +132,16 @@ export function deviceSessionEmptyState(
 
 export function buildRemoteSessionCardPreview(
   item: RemoteSessionListItem,
-  options: { running?: boolean; pinnedCard?: boolean } = {},
+  { runningStep, ...options }: { running?: boolean; pinnedCard?: boolean; runningStep?: string } = {},
 ): string | null {
   if (options.pinnedCard) {
     return item.session.summary?.trim() || item.messagePreview?.trim() || null;
   }
-  return buildRemoteSessionCardPreviewShared(item, {
+  const live = item.liveActivity;
+  const current = runningStep !== undefined && live?.phase === 'running'
+    ? { ...item, liveActivity: { ...live, compactDetail: runningStep } }
+    : item;
+  return buildRemoteSessionCardPreviewShared(current, {
     ...options,
     localizer: mobilePresentationLocalizer,
   });

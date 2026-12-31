@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { createHostPullRequestReader, type GitlabCredentialReader } from './github-pr-read.js';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { createHostGitWatcher, type WatchHeadDirectory } from './git-watch.js';
-import type { SessionPrRefAction } from '@cindy/maker-shared';
+import type { PrStatusResult, SessionPrRefAction } from '@cindy/maker-shared';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { beginGithubConnect } from '../../../desktop/src/main/scheduler-host/webhook/githubConnect.js';
 import { checkGhBinary, createGithubSetup, type GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
@@ -22,6 +22,7 @@ import { ghostSecretStorageKey, providerOAuthStorageKey } from '../../../desktop
 import { createPluginLogicalIdentity, pluginInstallStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { managePrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
+import { LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import type { GithubAppConnectionState, GithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
 import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
@@ -54,6 +55,9 @@ export interface GithubHostDeps {
   captureGitlabCredentialReader?: () => GitlabCredentialReader | null;
   watchDirectory?: WatchHeadDirectory;
   headChanged?: Parameters<typeof createHostGitWatcher>[0]['publish'];
+  statusChanged?: (owner: Stamp, status: PrStatusResult) => void;
+  pullRequestObserved?: Parameters<typeof createHostPullRequestReader>[0]['observed'];
+  pullRequestsInvalidated?: () => void;
   readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
   setup?: GithubSetup;
   outbound?: Pick<typeof hostOutbound, 'outboundFetch' | 'guardedOutboundFetch'>;
@@ -62,6 +66,44 @@ export interface GithubHostDeps {
 const api = 'https://api.github.com';
 const maxResponseBytes = 512 * 1024;
 const requestTimeout = 12_000;
+const maxTransportErrorDepth = 4;
+const unconnectedTransportErrorCodes = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_NONAME',
+  'EAI_FAIL',
+  'EAI_NODATA',
+  'ECONNREFUSED',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'EHOSTDOWN',
+  'EADDRNOTAVAIL',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_VERIFY_FIRST_CERTIFICATE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+]);
+
+function isUnconnectedTransportError(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > maxTransportErrorDepth) return false;
+  const candidate = error as { code?: unknown; cause?: unknown; errors?: unknown };
+  if (candidate instanceof AggregateError) {
+    return Array.isArray(candidate.errors)
+      && candidate.errors.length > 0
+      && candidate.errors.every(entry => isUnconnectedTransportError(entry, depth + 1));
+  }
+  if (typeof candidate.code === 'string') {
+    return unconnectedTransportErrorCodes.has(candidate.code);
+  }
+  if (candidate.cause !== undefined && candidate.cause !== error) {
+    return isUnconnectedTransportError(candidate.cause, depth + 1);
+  }
+  return false;
+}
 const githubPlugin = 'cindy-github';
 const githubInstance = pluginInstallStoragePart(pluginNewInstallRelId(createPluginLogicalIdentity(null, githubPlugin)));
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -234,6 +276,8 @@ export function createHostGithubService(deps: GithubHostDeps) {
                   return settleReceipt(GITHUB_REFRESH_UNSPENT);
                 if (error.statusCode === 400 && error.code === 'GITHUB_AUTHORIZATION_EXPIRED')
                   return settleReceipt(null);
+                if (error.statusCode === 0 && isUnconnectedTransportError(receipt.transportError))
+                  return settleReceipt(GITHUB_REFRESH_UNSPENT);
               }
               throw error;
             },
@@ -266,7 +310,10 @@ export function createHostGithubService(deps: GithubHostDeps) {
       if (value.expiresAt > Date.now() + 120_000) return useGrant();
       if (!allowRefresh || deps.held() || hold !== deps.profileHoldGeneration()) {
         if (value.expiresAt > Date.now()) return useGrant();
-        if ('refreshPending' in value || 'recovery' in value) throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
+        if ((value as { refreshPending?: unknown }).refreshPending === true) {
+          throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
+        }
+        if ('recovery' in value) throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED');
         return null;
       }
       const token = await store.readToken();
@@ -355,6 +402,9 @@ export function createHostGithubService(deps: GithubHostDeps) {
     deviceId: deps.deviceId ?? (() => 'local'),
     readGitlabToken: deps.readGitlabToken,
     captureGitlabCredentialReader: deps.captureGitlabCredentialReader,
+    statusChanged: deps.statusChanged,
+    observed: deps.pullRequestObserved,
+    invalidated: deps.pullRequestsInvalidated,
     capture(ctx, github) {
       const op = admit(ctx);
       const generation = github ? appAccessGeneration : null;
@@ -377,6 +427,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
       return {
         key: JSON.stringify([ctx.owner, op.base, generation]),
         held: deps.held(),
+        isHeld: () => deps.held(),
         holdGeneration: deps.profileHoldGeneration(),
         check: op.checkOwner,
         checkGithub,
@@ -462,6 +513,41 @@ export function createHostGithubService(deps: GithubHostDeps) {
         readApp: op.readApp, readFallback: () => op.readFallback().catch(() => null), fetch: op.fetchGithub });
       return result.status === 'missing' && !gh.ok && ['gh-timeout', 'gh-exec-failed'].includes(gh.reason)
         ? { status: 'network' as const, source: 'gh-cli' as const } : result;
+    },
+    async readLocalToken(ctx: Context): Promise<string | null> {
+      if (!ctx.owner.dataOwnerId || ctx.owner.dataOwnerId === LOCAL_DATA_OWNER_ID) {
+        const hold = deps.profileHoldGeneration();
+        const base = webhookBaseUrl();
+        const checkLocal = () => {
+          ctx.signal.throwIfAborted();
+          if (!sameOwner(ctx.owner, deps.owner()) || deps.isBoundaryPending() || webhookBaseUrl() !== base) {
+            throw new HostIpcOwnerScopeChangedError();
+          }
+          deps.assertWritable();
+          if (hold !== deps.profileHoldGeneration()) {
+            throwIpcError('PRECONDITION_FAILED', 'The profile changed during the GitHub operation');
+          }
+        };
+        checkLocal();
+        const read = deps.readGhToken ?? (() => {
+          const source = getSharedGhCliTokenSource();
+          source.invalidate();
+          return source.readTokenDetailed();
+        });
+        const gh = await read();
+        checkLocal();
+        return gh.ok && gh.token ? gh.token : null;
+      }
+      const op = admit(ctx, true);
+      const gh = await op.readGh();
+      op.checkWrite();
+      if (gh.ok && gh.token) return gh.token;
+      const appToken = await op.readApp(undefined, !deps.held()).catch(() => null);
+      op.checkWrite();
+      if (appToken) return appToken;
+      const fallback = await op.readFallback().catch(() => null);
+      op.checkWrite();
+      return fallback;
     },
     starCheck: (ctx: Context) => star(ctx, false),
     starAdd: (ctx: Context) => star(ctx, true),

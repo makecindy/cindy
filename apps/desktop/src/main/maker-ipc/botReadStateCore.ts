@@ -1,26 +1,44 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { createBotReadStateStorage } from './botReadStateStorage.js';
 
 export function captureBotResourceRoot(root: string) {
   if (!path.isAbsolute(root)) throwIpcError('PRECONDITION_FAILED', 'Invalid resource root');
-  const physical = realpathSync.native(root);
-  const initial = lstatSync(root, { bigint: true });
+  const rootResolution = resolveApprovedUserDataRoot(root);
+  if (rootResolution.status === 'invalidated' || rootResolution.status === 'missing') {
+    throwIpcError('PRECONDITION_FAILED', 'Resource root changed');
+  }
+  const allowApprovedRoot = rootResolution.status === 'approved';
+  const physical = allowApprovedRoot ? rootResolution.physicalPath : realpathSync.native(root);
+  const initial = allowApprovedRoot ? rootResolution.logicalStat : lstatSync(root, { bigint: true });
+  const initialPhysical = allowApprovedRoot ? rootResolution.physicalStat : initial;
   const directories = new Map<string, string>();
   return (target: string, file = false, lockRecord = false) => {
-    const current = lstatSync(root, { bigint: true });
+    const current = lstatSync(root, { bigint: true, throwIfNoEntry: false });
     const relative = path.relative(root, target);
-    if (!initial.isDirectory() || !current.isDirectory() || initial.dev !== current.dev || initial.ino !== current.ino
-      || realpathSync.native(root) !== physical || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+    const currentResolution = resolveApprovedUserDataRoot(root);
+    const rootValid = current !== undefined && (allowApprovedRoot
+      ? currentResolution.status === 'approved'
+        && currentResolution.physicalPath === physical
+        && currentResolution.physicalStat.dev === initialPhysical.dev
+        && currentResolution.physicalStat.ino === initialPhysical.ino
+      : currentResolution.status === 'not-approved'
+        && initial.isDirectory()
+        && current.isDirectory()
+        && realpathSync.native(root) === physical);
+    if (!rootValid || !current || initial.dev !== current.dev || initial.ino !== current.ino
+      || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
       throwIpcError('PRECONDITION_FAILED', 'Resource root changed');
-    let directory = root;
+    const physicalTarget = path.join(physical, relative);
+    let directory = physical;
     for (const part of relative.split(path.sep).filter(Boolean)) {
       directory = path.join(directory, part);
       const stat = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
       if (!stat && !directories.has(directory)) return;
-      if (file && directory === target && stat?.isFile() && (lockRecord || stat.nlink === 1n)) return;
-      if (!stat?.isDirectory() || (file && directory === target) || (directories.has(directory) && directories.get(directory) !== `${stat.dev}:${stat.ino}`))
+      if (file && directory === physicalTarget && stat?.isFile() && (lockRecord || stat.nlink === 1n)) return;
+      if (!stat?.isDirectory() || (file && directory === physicalTarget) || (directories.has(directory) && directories.get(directory) !== `${stat.dev}:${stat.ino}`))
         throwIpcError('PRECONDITION_FAILED', 'Unsafe resource path');
       directories.set(directory, `${stat.dev}:${stat.ino}`);
     }

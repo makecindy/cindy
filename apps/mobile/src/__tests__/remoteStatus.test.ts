@@ -3,6 +3,7 @@ import { DeviceLinkError } from '@cindy/device-link';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import {
   classifyOutboxCreationFailure,
+  connectionHealthCopy,
   connectionRecoverySyncRetryDelayMs,
   connectionIssueHint,
   connectionIssueTitle,
@@ -30,6 +31,16 @@ beforeAll(async () => {
 });
 
 describe('remoteStatus', () => {
+  it('explains a slow computer without calling it offline, and lets a confirmed offline state win', () => {
+    const online = { network: 'available', status: 'online', issue: null } as const;
+    expect(connectionHealthCopy({ ...online, deviceSlow: true })).toEqual({
+      title: '连接较慢，正在重试', hint: '当前网络较慢，连上后会自动同步。',
+    });
+    expect(connectionHealthCopy({ ...online, deviceSlow: true, deviceDisconnected: true })?.title)
+      .toBe(i18n.t('deviceLink.cachedHistory.title'));
+    expect(connectionHealthCopy(online)).toBeNull();
+    expect(connectionHealthCopy({ ...online, network: 'unavailable', deviceSlow: true })).toBeNull();
+  });
   it('localizes nested Harness errors without exposing the technical fallback', async () => {
     const previousLanguage = i18n.language;
     try {
@@ -287,6 +298,9 @@ describe('outbox retryability, creation failure classification, and error humani
     expect(isAutoRecoveringRemoteError(new Error('outer', { cause: retryableUpload }))).toBe(true);
     expect(isAutoRecoveringRemoteError(Object.assign(new Error('peer timeout'), { code: 'FILE_PEER_TIMEOUT' }))).toBe(true);
     expect(isAutoRecoveringRemoteError('[FILE_PEER_UNAVAILABLE] peer offline')).toBe(true);
+    expect(isAutoRecoveringRemoteError({ status: 0, code: 'AGENT_NET_NETWORK_ERROR' })).toBe(true);
+    expect(isAutoRecoveringRemoteError({ status: 0, code: 'AGENT_NET_REQUEST_TIMEOUT' })).toBe(true);
+    expect(isAutoRecoveringRemoteError({ status: 403, code: 'AGENT_NET_IDENTITY_REFUSED' })).toBe(false);
     expect(isAutoRecoveringRemoteError(new Error('HTTP 403 Forbidden'))).toBe(false);
   });
 

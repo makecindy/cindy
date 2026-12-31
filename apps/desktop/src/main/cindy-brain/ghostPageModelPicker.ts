@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import type { WebContents } from 'electron';
 import {
   isPluginDecisionModelPickerExtraOptions,
@@ -95,11 +96,7 @@ export function installGhostPageModelPicker(deps: {
       ) => {
         if (mainFrame && !sameDocument) cancel();
       };
-      for (const contents of [guest, host]) {
-        contents.once('destroyed', cancel);
-        contents.once('render-process-gone', cancel);
-        contents.on('did-start-navigation', navigation);
-      }
+      const subscriptions: Array<() => void> = [];
       const makePageAnchor = () => ({
         guestId: guest.id,
         rect: anchor,
@@ -113,6 +110,13 @@ export function installGhostPageModelPicker(deps: {
         return true;
       };
       try {
+        for (const contents of [guest, host]) {
+          subscriptions.push(subscribeWebContentsEvents(contents,
+            ['destroyed', cancel, 'once'],
+            ['render-process-gone', cancel, 'once'],
+            ['did-start-navigation', navigation],
+          ));
+        }
         if (isDecisions) {
           const decorate = (
             presentation: PluginDecisionModelPickerPresentation,
@@ -177,11 +181,7 @@ export function installGhostPageModelPicker(deps: {
         );
       } finally {
         guest.ipc.removeListener('ghost-page:cancel-model-picker', pageCancel);
-        for (const contents of [guest, host]) {
-          contents.removeListener('destroyed', cancel);
-          contents.removeListener('render-process-gone', cancel);
-          contents.removeListener('did-start-navigation', navigation);
-        }
+        for (const dispose of subscriptions) dispose();
         if (presented && current()) guest.focus();
       }
     },

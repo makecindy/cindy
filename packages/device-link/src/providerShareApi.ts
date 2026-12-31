@@ -13,12 +13,20 @@ export interface ProviderShareMember extends ProviderSharePerson {
   memberId: string;
   status: 'active' | 'paused';
   joinedAt: string;
+  pendingAcceptance?: boolean;
+  ownerPaused?: boolean;
 }
 
 export interface ProviderShareRequestItem extends ProviderSharePerson {
   requestId: string;
   linkId?: string;
   pairingCode: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface ProviderShareUnusedLink {
+  linkId: string;
   createdAt: string;
   expiresAt: string;
 }
@@ -31,6 +39,7 @@ export interface ProviderShareOwned {
   createdAt: string;
   members: ProviderShareMember[];
   requests: ProviderShareRequestItem[];
+  links?: ProviderShareUnusedLink[];
 }
 
 export interface ProviderShareLinkPreview {
@@ -68,8 +77,28 @@ export interface ProviderShareReceived {
   standbyOnline?: boolean;
   hostCapable: boolean;
 }
+export interface ProviderShareInvitation {
+  shareId: string;
+  memberId: string;
+  providerId: string;
+  providerLabel: string;
+  hostDeviceId: string;
+  deviceName: string;
+  owner: ProviderSharePerson;
+  invitedAt: string;
+  ownerPaused: boolean;
+}
+
+export interface ProviderShareAcceptResult {
+  shareId: string;
+  memberId: string;
+  status: 'active' | 'paused';
+  ownerPaused: boolean;
+}
+
 export const PROVIDER_SHARE_AUTHORITY_GRACE_MS = 120_000;
 export type ProviderShareListing<T> = T[] & {
+  invitations?: readonly ProviderShareInvitation[];
   unavailableShareIds?: readonly string[];
   authorityIncomplete?: true;
   retainedShareIds?: readonly string[];
@@ -174,12 +203,16 @@ export function isProviderShareInvitation(value: unknown): value is string {
   return typeof value === 'string' && INVITATION.test(value);
 }
 
-function linkId(value: unknown): { linkId?: string } {
-  if (value === undefined) return {};
+function requiredLinkId(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) {
     throw new Error('Invalid provider share link id');
   }
-  return { linkId: value };
+  return value;
+}
+
+function linkId(value: unknown): { linkId?: string } {
+  if (value === undefined) return {};
+  return { linkId: requiredLinkId(value) };
 }
 
 function parseOwned(value: unknown): ProviderShareOwned {
@@ -197,6 +230,8 @@ function parseOwned(value: unknown): ProviderShareOwned {
         memberId: providerShareIdentifier(member.memberId),
         status: oneOf(member.status, ['active', 'paused'] as const),
         joinedAt: timestamp(member.joinedAt),
+        ...(typeof member.pendingAcceptance === 'boolean' ? { pendingAcceptance: member.pendingAcceptance } : {}),
+        ...(typeof member.ownerPaused === 'boolean' ? { ownerPaused: member.ownerPaused } : {}),
       };
     }),
     requests: list(item.requests).map((raw) => {
@@ -210,6 +245,16 @@ function parseOwned(value: unknown): ProviderShareOwned {
         expiresAt: timestamp(request.expiresAt),
       };
     }),
+    ...(item.links !== undefined ? {
+      links: list(item.links).map((raw) => {
+        const entry = row(raw);
+        return {
+          linkId: requiredLinkId(entry.linkId),
+          createdAt: timestamp(entry.createdAt),
+          expiresAt: timestamp(entry.expiresAt),
+        };
+      }),
+    } : {}),
   };
 }
 
@@ -255,6 +300,34 @@ function parseReceived(value: unknown): ProviderShareReceived {
   };
 }
 
+function parseInvitation(value: unknown): ProviderShareInvitation {
+  const item = row(value);
+  return {
+    shareId: providerShareIdentifier(item.shareId),
+    memberId: providerShareIdentifier(item.memberId),
+    providerId: text(item.providerId, 256),
+    providerLabel: scrubProviderShareLabel(text(item.providerLabel, 256)),
+    hostDeviceId: sharedTaskDeviceId(item.hostDeviceId),
+    deviceName: text(item.deviceName, 256),
+    owner: person(item.owner),
+    invitedAt: timestamp(item.invitedAt),
+    ownerPaused: item.ownerPaused === true,
+  };
+}
+
+function parseInvitationsTolerant(raw: unknown): ProviderShareInvitation[] {
+  if (!Array.isArray(raw)) return [];
+  const parsed: ProviderShareInvitation[] = [];
+  for (const item of raw) {
+    try {
+      parsed.push(parseInvitation(item));
+    } catch {
+      continue;
+    }
+  }
+  return parsed;
+}
+
 export function createProviderShareApi(options: ProviderShareApiOptions) {
   async function request(path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<Record<string, unknown>> {
     const scope = options.captureScope();
@@ -282,6 +355,11 @@ export function createProviderShareApi(options: ProviderShareApiOptions) {
       });
       if (!isProviderShareInvitation(value.invitation)) throw new Error('Invalid provider share invitation');
       return { shareId: providerShareIdentifier(value.shareId), invitation: value.invitation, expiresAt: timestamp(value.expiresAt), ...linkId(value.linkId) };
+    },
+    async revokeLink(id: string) {
+      const target = requiredLinkId(id);
+      const value = await request(`/links${segment(target)}/revoke`, 'POST', {});
+      return { linkId: requiredLinkId(value.linkId), status: oneOf(value.status, ['withdrawn'] as const) };
     },
     async approve(requestId: string) {
       const value = await request(`/requests${segment(requestId)}/approve`, 'POST', {});
@@ -311,7 +389,23 @@ export function createProviderShareApi(options: ProviderShareApiOptions) {
     },
     async listReceived(): Promise<ProviderShareListing<ProviderShareReceived>> {
       const value = await request('/received');
-      return listing(value, parseReceived);
+      const result = listing(value, parseReceived);
+      if (value.invitations !== undefined) {
+        Object.defineProperty(result, 'invitations', {
+          value: parseInvitationsTolerant(value.invitations),
+          enumerable: false,
+        });
+      }
+      return result;
+    },
+    async acceptInvitation(memberId: string): Promise<ProviderShareAcceptResult> {
+      const value = await request(`/received${segment(memberId)}/accept`, 'POST', {});
+      return {
+        shareId: providerShareIdentifier(value.shareId),
+        memberId: providerShareIdentifier(value.memberId),
+        status: oneOf(value.status, ['active', 'paused'] as const),
+        ownerPaused: value.ownerPaused === true,
+      };
     },
     async leave(memberId: string) {
       await request(`/received${segment(memberId)}/leave`, 'POST', {});
@@ -325,8 +419,13 @@ export const providerShareParsers = {
   preview: parsePreview,
   requestState: parseRequestState,
   received: parseReceived,
+  invitation: parseInvitation,
   receivedList(value: unknown): ProviderShareReceived[] {
     return list(row(value).shares).map(parseReceived);
+  },
+  invitationsList(value: unknown): ProviderShareInvitation[] {
+    const raw = row(value).invitations;
+    return raw === undefined ? [] : parseInvitationsTolerant(raw);
   },
   secret(value: unknown): string {
     if (typeof value !== 'string' || !INVITATION.test(value)) throw new Error('Invalid provider share secret');

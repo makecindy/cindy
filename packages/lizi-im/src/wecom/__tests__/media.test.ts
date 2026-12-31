@@ -40,6 +40,24 @@ describe("WeCom media helpers", () => {
     expect(safeWecomFilename("COM10.log")).toBe("COM10.log");
   });
 
+  it("preserves the extension and surrogate pairs when shortening long filenames", () => {
+    expect(safeWecomFilename(`${"r".repeat(170)}.pdf`)).toBe(
+      `${"r".repeat(156)}.pdf`,
+    );
+    const emojiName = safeWecomFilename(`a${"😀".repeat(170)}.png`);
+    expect(emojiName).toBe(`a${"😀".repeat(62)}.png`);
+    expect(emojiName.isWellFormed()).toBe(true);
+    expect(Buffer.byteLength(emojiName)).toBeLessThanOrEqual(255);
+    expect(safeWecomFilename(`CON.${"a".repeat(152)}.pdf`)).toBe(
+      `_CON.${"a".repeat(151)}.pdf`,
+    );
+    expect(safeWecomFilename(`${"a".repeat(156)}.tar.gz`)).toBe(
+      `${"a".repeat(156)}.gz`,
+    );
+    expect(safeWecomFilename(`${".".repeat(180)}.pdf`)).toBe("attachment.pdf");
+    expect(safeWecomFilename("n".repeat(170))).toBe("n".repeat(160));
+  });
+
   it("stages a downloaded file through host.files with a sanitized name", async () => {
     const staging = await makeStaging();
     const stored = await stageWecomDownload({
@@ -126,6 +144,47 @@ describe("WeCom media helpers", () => {
     expect(outbound.mediaType).toBe("image");
     expect(outbound.filename).toBe("picture.png");
     expect(mimeTypeForFilename("README")).toBe("application/octet-stream");
+  });
+
+  it("keeps image mediaType and avoids false extension matching on long outbound filenames", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cindy-wecom-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "asset.bin");
+    await fs.writeFile(file, Buffer.from([1, 2, 3]));
+
+    const longImage = await readWecomOutboundFile(
+      file,
+      `${"a".repeat(170)}.png`,
+    );
+    expect(longImage.filename).toBe(`${"a".repeat(156)}.png`);
+    expect(longImage.mediaType).toBe("image");
+
+    const longVideo = await readWecomOutboundFile(
+      file,
+      `${"😀".repeat(170)}.mp4`,
+    );
+    expect(longVideo.filename).toBe(`${"😀".repeat(62)}.mp4`);
+    expect(longVideo.mediaType).toBe("video");
+
+    const fakeExtension = await readWecomOutboundFile(
+      file,
+      `${"a".repeat(156)}.png12345678901234567`,
+    );
+    expect(fakeExtension.filename).toBe(`${"a".repeat(156)}.png`);
+    expect(fakeExtension.mediaType).toBe("file");
+  });
+
+  it("preserves extension and mimeType when staging long downloaded filenames", async () => {
+    const staging = await makeStaging();
+    const stored = await stageWecomDownload({
+      files: staging.files,
+      buffer: Buffer.from("pdf-bytes"),
+      filename: `${"报".repeat(170)}.pdf`,
+    });
+    expect(stored.originalName).toBe(`${"报".repeat(83)}.pdf`);
+    expect(Buffer.byteLength(stored.originalName)).toBeLessThanOrEqual(255);
+    expect(stored.mimeType).toBe("application/pdf");
+    await stored.discard();
   });
 
   it("confines outbound files to an allowed root and returns the canonical path", async () => {

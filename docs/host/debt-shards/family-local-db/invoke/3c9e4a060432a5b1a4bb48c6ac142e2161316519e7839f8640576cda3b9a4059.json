@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:maintenance:startup-progress",
+  "row": "| `local-db:maintenance:startup-progress` | invoke | contract | — | 1 | `bootstrap-electron.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

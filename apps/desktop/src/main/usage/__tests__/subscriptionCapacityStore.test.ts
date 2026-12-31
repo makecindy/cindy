@@ -43,9 +43,11 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 
 import { SubscriptionCapacityStore } from '../subscriptionCapacityStore.js';
+import { pluginCapacityAccountKey, resolveObservedPluginCapacityPool } from '../subscriptionCapacityQuota.js';
 import {
   clearXaiAccountCapacity,
   beginLocalCapacityBooking,
+  capacityBookingSpan,
   extractCodexCapacityWindows,
   extractPluginCapacityWindows,
   observeCodexProviderCapacityQuota,
@@ -171,6 +173,16 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(rawText).not.toContain('accessToken');
   });
 
+  it('does not learn plugin capacity from a shortened report', () => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'plugin-shortened.json'), 0);
+    const now = Date.UTC(2026, 11, 2, 12, 0, 0);
+    const windows = [{ label: 'Gemini Models · Weekly', remainingPercent: 90, resetsAt: now + 86_400_000, windowMinutes: 10_080 }];
+    observePluginEngineCapacityQuota('antigravity:agy', 'shortened', { updatedAt: now, windows, windowsTruncated: true }, now, store);
+    expect(resolveObservedPluginCapacityPool('plugin:antigravity:agy:shortened', 'gemini-4-neon', now)).toBeUndefined();
+    observePluginEngineCapacityQuota('antigravity:agy', 'shortened', { updatedAt: now, windows }, now, store);
+    expect(resolveObservedPluginCapacityPool('plugin:antigravity:agy:shortened', 'gemini-4-neon', now)).toMatchObject({ poolKey: 'weekly' });
+  });
+
   it('tracks multi-pool plugin engine accounts (Gemini vs Claude & GPT) independently', () => {
     const store = new SubscriptionCapacityStore(
       () => path.join(tmpDir, 'plugin-pools.json'),
@@ -254,6 +266,19 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     store.flush();
     expect(fs.existsSync(path.resolve(relativeDir))).toBe(false);
     expect(store.readEstimate('openai:default', CAPACITY_WEEKLY_POOL_KEY)?.status).toBe('warming');
+  });
+
+  it.each([false, true])('resolves observed capacity from the original scope snapshot before expiry (resolved=%s)', resolved => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'scope-expiry.json'), 0);
+    const now = Date.UTC(2026, 11, 14, 12);
+    const usage = { updatedAt: now, windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: resolved ? ['gemini-4-neon'] : [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10080, models: [] },
+    ] };
+    observePluginEngineCapacityQuota('antigravity:agy', 'scope-expiry', usage, now, store);
+    const selected = resolveObservedPluginCapacityPool(pluginCapacityAccountKey('antigravity:agy', 'scope-expiry'), 'claude-opus-4-7', now);
+    if (resolved) expect(selected).toBeNull();
+    else expect(selected).toMatchObject({ poolKey: CAPACITY_WEEKLY_POOL_KEY });
   });
 
   it.each([undefined, 'gemini-flash'])('calibrates a single named plugin pool with model scope %j', (modelScope) => {
@@ -628,6 +653,46 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     }
     observeCodexCapacityQuota('default', quota(16), now + 3_000, store);
     expect(store.readPoolRecords('openai:default')[0]?.samples).toMatchObject([{ deltaPercent: 6, usd: 15 }]);
+  });
+
+  it.each([true, false])('splits overlapping Codex receipts at their own boundaries (latest writes first: %s)', (latestFirst) => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'receipts.json'), 0);
+    const now = Date.UTC(2026, 11, 4, 9);
+    vi.useFakeTimers({ now });
+    const sessionId = 'codex-overlap';
+    const quota = (usedPercent: number) => ({
+      limitId: 'codex', secondary: { usedPercent, windowMinutes: 10_080, resetsAt: now / 1000 + 604_800 },
+    });
+    readCodexUsage.mockReturnValue({ codex: { buckets: { codex: quota(10) } } });
+    const receipt = (amount: number, final = false) => {
+      const atMs = Date.now();
+      const finish = beginLocalCapacityBooking(sessionId, final, 1)!;
+      return () => capacityBookingSpan.run(finish.span, () => {
+        expect(recordSubscriptionCapacityTurn({
+          sessionId, agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', billingRoute: 'subscription', atMs,
+          money: { amount, currency: 'USD', kind: 'actual-cost', approximate: false },
+          tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+        }, store)).toBe(true);
+        finish();
+      });
+    };
+    observeCodexCapacityQuota('default', quota(10), now, store);
+    markLocalCapacityTurnInFlight(sessionId, 'openai', 'gpt-5.5', 'codex', false, 1);
+    vi.setSystemTime(now + 10_000);
+    receipt(10)();
+    vi.setSystemTime(now + 20_000);
+    observeCodexCapacityQuota('default', quota(20), Date.now(), store);
+    vi.setSystemTime(now + 30_000);
+    const crossing = receipt(20);
+    vi.setSystemTime(now + 30_010);
+    settleLocalCapacityTurn(sessionId, 1);
+    const later = receipt(10, true);
+    for (const write of latestFirst ? [later, crossing] : [crossing, later]) write();
+    observeCodexCapacityQuota('default', quota(30), Date.now(), store);
+    expect(store.readPoolRecords('openai:default')[0]?.samples).toMatchObject([
+      { deltaPercent: 10, usd: 20, fullUsd: 200 },
+      { deltaPercent: 10, usd: 20, fullUsd: 200 },
+    ]);
   });
 
   it.each([1, 2])('keeps both turns held until both bookings finish (turn %i finishes first)', (firstGeneration) => {

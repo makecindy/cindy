@@ -14,6 +14,7 @@ import {
   queueItemVisibleText,
   queueMoveAnchor,
   queueMoveTargetIndex,
+  readQueueHoldReleaseTarget,
   readQueueMoveAnchor,
   stopOptionsForProjection,
 } from '../queue.js';
@@ -164,6 +165,48 @@ describe('shared queue presentation model', () => {
     expect(middle.actions.moveDown.targetIndex).toBe(3);
   });
 
+  it('offers pause or resume per row only when the host pauses single messages', () => {
+    const projection = {
+      steeringQueueClientIds: [],
+      queueEditLocks: [],
+      queueInteractionLocks: [],
+      queueHoldPerMessage: true,
+    };
+    const plain = buildQueueRowPresentation({ item: queued('q-1'), originalIndex: 0, projection, queueLength: 2 });
+    expect(plain.held).toBe(false);
+    expect(plain.holdAction).toEqual({ kind: 'hold', disabled: false, disabledReason: null });
+
+    const paused = buildQueueRowPresentation({
+      item: { ...queued('q-2'), held: true },
+      originalIndex: 1,
+      projection,
+      queueLength: 2,
+    });
+    expect(paused.held).toBe(true);
+    expect(paused.holdAction).toEqual({ kind: 'release', disabled: false, disabledReason: null });
+    expect(paused.actions.steer).toEqual({ disabled: true, disabledReason: '这条已暂停，先继续发送再插话。' });
+    expect(paused.actions.moveUp.disabled).toBe(false);
+
+    const busy = buildQueueRowPresentation({ busy: true, item: queued('q-1'), originalIndex: 0, projection, queueLength: 2 });
+    expect(busy.holdAction).toMatchObject({ kind: 'hold', disabled: true });
+
+    const legacy = buildQueueRowPresentation({
+      item: queued('q-1'),
+      originalIndex: 0,
+      projection: { ...projection, queueHoldPerMessage: undefined },
+      queueLength: 2,
+    });
+    expect(legacy.holdAction).toBeNull();
+  });
+
+  it('reads a single release target and rejects malformed ones', () => {
+    expect(readQueueHoldReleaseTarget(undefined)).toBeUndefined();
+    expect(readQueueHoldReleaseTarget({ expectedClearBoundaryMs: 1 })).toBeUndefined();
+    expect(readQueueHoldReleaseTarget({ releaseClientId: 'q-1' })).toEqual({ releaseClientId: 'q-1' });
+    expect(readQueueHoldReleaseTarget({ releaseClientId: '' })).toBe('invalid');
+    expect(readQueueHoldReleaseTarget({ releaseClientId: 42 })).toBe('invalid');
+  });
+
   it('uses a single base disabled reason for busy and read-only rows', () => {
     const busy = buildQueueRowPresentation({
       busy: true,
@@ -212,6 +255,23 @@ describe('shared queue presentation model', () => {
     expect(busyOrca.actions.remove.disabledReason).toBe('队列操作同步中，完成后再继续操作。');
   });
 
+  it.each(['busy', 'read-only', 'steering', 'interaction'] as const)(
+    'keeps cancellation blocked by %s even when the message is edit-locked', (block) => {
+      const row = buildQueueRowPresentation({
+        busy: block === 'busy',
+        readOnlyReason: block === 'read-only' ? 'read-only' : null,
+        item: queued('q-1'), originalIndex: 0, queueLength: 2,
+        projection: {
+          queueEditLocks: ['q-1'],
+          steeringQueueClientIds: block === 'steering' ? ['q-1'] : [],
+          queueInteractionLocks: block === 'interaction' ? ['drag'] : [],
+        },
+      });
+      expect(row.actions.remove.disabled).toBe(true);
+      expect(row.actions.remove.disabledReason).not.toBe('这条队列消息正在编辑中，完成后再操作。');
+    },
+  );
+
   it('explains steering, edit-lock, interaction-lock, and Orca row states', () => {
     const steering = buildQueueRowPresentation({
       item: queued('q-1'),
@@ -238,7 +298,9 @@ describe('shared queue presentation model', () => {
       queueLength: 2,
     });
     expect(editLocked.hint).toBe('这条消息正在编辑中，桌面端会暂停自动发送。');
-    expect(editLocked.actions.remove.disabledReason).toBe('这条队列消息正在编辑中，完成后再操作。');
+    expect(editLocked.actions.edit.disabled).toBe(true);
+    expect(editLocked.actions.steer.disabled).toBe(true);
+    expect(editLocked.actions.remove).toEqual({ disabled: false, disabledReason: null });
 
     const interactionLocked = buildQueueRowPresentation({
       item: queued('q-1'),
@@ -471,6 +533,49 @@ describe('queueItemVisibleText', () => {
       origin,
     })).toBe('see attached');
     expect(queueItemVisibleText({ text: '{"text":"x"}', persistedContent: '{"text":"x"}', origin })).toBe('{"text":"x"}');
+  });
+
+  it('unwraps queued plugin ghostAgent envelopes without leaking metadata JSON', () => {
+    const sourcePlugin = { pluginId: 'example-plugin', name: 'Example Plugin' };
+    const ghostEnvelope = JSON.stringify({
+      text: 'Approve plan and proceed',
+      ghostAgent: {
+        schemaVersion: 1,
+        ghostId: 'example-plugin',
+        ghostVersion: '1.0.0',
+        mode: 'continue',
+        trigger: 'user-action',
+        promptTemplate: '{{user_message}}',
+        userMessage: 'Approve plan and proceed',
+        eventJson: '{"action":"approve"}',
+      },
+    });
+    expect(queueItemVisibleText({
+      text: 'Approve plan and proceed',
+      persistedContent: ghostEnvelope,
+      sourcePlugin,
+    })).toBe('Approve plan and proceed');
+    expect(queueItemVisibleText({
+      text: 'edited text',
+      persistedContent: JSON.stringify({ text: 'edited text', images: [], files: [], slashCommandRanges: [] }),
+      files: [],
+      sourcePlugin,
+    })).toBe('edited text');
+    expect(queueItemVisibleText({
+      text: '{"text":"literal JSON"}',
+      persistedContent: '{"text":"literal JSON"}',
+      sourcePlugin,
+    })).toBe('{"text":"literal JSON"}');
+    expect(queueItemVisibleText({
+      text: ghostEnvelope,
+      persistedContent: ghostEnvelope,
+      origin: { kind: 'session', senderSessionId: 'caller' },
+    })).toBe(ghostEnvelope);
+    expect(queueItemVisibleText({
+      text: '{"text":',
+      persistedContent: '{"text":',
+      sourcePlugin,
+    })).toBe('{"text":');
   });
 
   it('keeps the agent text for composer and Orca items', () => {

@@ -18,6 +18,8 @@ vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => h.push }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: h.get, setItem: h.set } }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessions: () => h.sessions, getSessionDeviceId: (id: string) => h.sessionDevices.get(id), upsertDeviceSession: h.upsert, rebindCompanionSessionDevice: h.rebind } }));
 import { useTeammateNavigation } from '@/session/useTeammateNavigation';
+import { beginPendingOpen, cancelWaitingOpen, type RowOpen } from '@/session/pendingOpen';
+import { TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 import { homeNavigationOwner, useHomeMode, useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { readHomeNavigationPreferences, saveHomeNavigationPreferences } from '@/session/homeViewPreferenceStore';
 import { teammateIdentity } from '@/session/teammateNavigation';
@@ -39,6 +41,27 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 describe('header/home shared navigation', () => {
+  it('forwards completion acknowledgement to the actual accepted host navigation', async () => {
+    let accept: (() => void) | undefined;
+    const opened = vi.fn();
+    await render((_href, onAccepted) => { accept = onAccepted; });
+    await act(async () => result.openTeammate(teammate, { onOpened: opened }));
+    expect(opened).not.toHaveBeenCalled();
+    expect(accept).toBeTypeOf('function');
+    act(() => accept!());
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+  it('scopes the offline watch to cached session entry and the opening account generation', async () => {
+    const cached = { ...teammate, item: { ...teammate.item,
+      links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 'cached' } }],
+    } };
+    await render();
+    await act(async () => result.openTeammate(cached, { watchForOffline: true }));
+    expect(h.push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      pathname: '/sessions/[sessionId]',
+      params: expect.objectContaining({ sessionId: 'cached', offlineWatchGeneration: String(h.accountGeneration) }),
+    }));
+  });
   it('keeps the startup gate idle while teammate navigation and home preferences change', async () => {
     const releaseSplash = vi.fn();
     let gateRenders = 0;
@@ -266,6 +289,49 @@ describe('header/home shared navigation', () => {
     await act(async () => Promise.all([result.openTeammate(teammate), result.openTeammate(second)]));
     expect(h.push).toHaveBeenCalledTimes(1); expect(result.lastTeammate?.resourceId).toBe('writer');
   });
+  it('lets only the last tapped companion open when an earlier selection resolves later', async () => {
+    h.user = { ...h.user, id: 'latest-companion' };
+    const editor = { ...teammate, key: 'mac:editor', item: { ...teammate.item, ref: { ...teammate.item.ref, id: 'editor' } } };
+    let hydrate!: () => void;
+    h.get.mockImplementationOnce(() => new Promise(resolve => { hydrate = () => resolve(null); }));
+    const push = vi.fn();
+    await render(push);
+    const nextFrame = () => act(async () => { await new Promise(requestAnimationFrame); });
+    const opened = () => push.mock.calls.map(([href]) => href.params.resourceId);
+    let request!: RowOpen;
+    const tap = (row: typeof teammate) => {
+      request = beginPendingOpen({ kind: 'companion', id: row.item.ref.id, deviceId: row.host.deviceId })!;
+      return result.openTeammate(row as never, { request });
+    };
+    const older = tap(teammate), newer = tap(editor);
+    await nextFrame();
+    expect(push).not.toHaveBeenCalled();
+    await act(async () => { hydrate(); await Promise.all([older, newer]); });
+    expect(opened()).toEqual(['editor']);
+    expect(result.lastTeammate).toEqual(teammateIdentity(editor as never));
+    request.cancel();
+  });
+  it.each(['task', 'cancel', 'throw'] as const)('never opens a companion late when its selection ends in: %s', async how => {
+    let hydrate!: (raw: string | null) => void;
+    h.get.mockImplementationOnce(() => new Promise(resolve => { hydrate = resolve; }));
+    const push = vi.fn();
+    await render(push);
+    const request = beginPendingOpen({ kind: 'companion', id: 'writer', deviceId: 'mac' })!;
+    const late = result.openTeammate(teammate as never, { request });
+    const task = how === 'task' ? beginPendingOpen({ kind: 'task', id: 'task' }) : null;
+    if (how === 'cancel') cancelWaitingOpen();
+    if (how === 'throw') push.mockImplementationOnce(() => { throw new Error('boom'); });
+    await act(async () => {
+      await new Promise(requestAnimationFrame);
+      hydrate(null);
+      if (how === 'throw') await expect(late).rejects.toThrow('boom'); else await late;
+      await new Promise(requestAnimationFrame);
+    });
+    expect(push).toHaveBeenCalledTimes(how === 'throw' ? 1 : 0);
+    expect(request.live).toBe(false);
+    if (task) expect(task.live).toBe(true);
+    cancelWaitingOpen();
+  });
   it('keeps the chosen fold for this run when it cannot be saved', async () => {
     await render(); h.set.mockRejectedValueOnce(new Error('storage full'));
     await act(async () => result.setTeammatesCollapsed(true));
@@ -358,4 +424,39 @@ it('rebinds a stale bot session from an old computer when opening the teammate o
     sessionId: 'moved-chat', deviceId: 'new-mini', deviceName: 'New Mini', resourceCollectionId: 'teammates', resourceId: 'writer', resourceKind: 'bot',
   } });
   h.sessionDevices.clear();
+});
+
+it('runs teammate replace handoffs without slide animation, falls back when busy, and fences account switches', async () => {
+  vi.useFakeTimers();
+  let transition!: ReturnType<typeof useTaskListTransition>;
+  function WrappedProbe() {
+    transition = useTaskListTransition();
+    return createElement(TaskListTransitionContext.Provider, { value: transition.run }, createElement(Probe));
+  }
+  root ??= createRoot(document.createElement('div'));
+  await act(async () => root!.render(createElement(WrappedProbe)));
+
+  const opened = vi.fn();
+  await act(async () => result.openTeammate(teammate, { replace: true, onOpened: opened }));
+  expect(transition.instant).toBe(true);
+  expect(h.replace).not.toHaveBeenCalled();
+
+  await act(async () => { vi.advanceTimersByTime(20); });
+  expect(h.replace).toHaveBeenCalledTimes(1);
+  expect(opened).toHaveBeenCalledTimes(1);
+
+  h.replace.mockClear();
+  await act(async () => result.openTeammate(teammate, { replace: true }));
+  expect(h.replace).toHaveBeenCalledTimes(1);
+
+  act(() => transition.finish('state'));
+  expect(transition.instant).toBe(false);
+
+  h.replace.mockClear();
+  await act(async () => result.openTeammate(teammate, { replace: true }));
+  expect(transition.instant).toBe(true);
+  h.accountGeneration += 1;
+  await act(async () => root!.render(createElement(WrappedProbe)));
+  await act(async () => { vi.advanceTimersByTime(20); });
+  expect(h.replace).not.toHaveBeenCalled();
 });

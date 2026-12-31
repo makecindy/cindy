@@ -8,8 +8,10 @@ import type { CurrentDbClientSnapshot } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import { tx as runTx } from '../worker/opHandlers/tx';
 import { navigateAndRehydrateSessionTree, assertSessionTreeOwner } from '../../maker-ipc/sessionTreeNavigation';
+import { createWireNoteMemory } from '../../maker-ipc/wireNoteMemory';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
 import { manageSessionPrs } from '../../git-context/manageSessionPrs';
+import { readShownCardClientIds } from '../../git-context/shownCards';
 import { callGithubHelper, handleGithubReadInvoke } from '../../git-context/githubToolRouting';
 import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
 import { botProfiles, botSessionLinks, ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
@@ -27,13 +29,13 @@ import {
   setPrRefsChangedListener,
 } from '../../git-context/prRefsStore';
 
-const h = vi.hoisted(() => ({ client: null as unknown, owner: null as CurrentDbClientSnapshot | null, changed: vi.fn() }));
+const h = vi.hoisted(() => ({ client: null as unknown, owner: null as CurrentDbClientSnapshot | null, changed: vi.fn(), warn: vi.fn() }));
 vi.mock('../client/current', () => ({
   getDbClient: () => h.client,
   getCurrentDbClientSnapshot: () => h.owner,
   getCurrentDbClientUserId: () => 'test',
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: h.warn, info: vi.fn() }) }));
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
 h.client = { drizzle: db };
@@ -728,6 +730,24 @@ describe('native tree navigation PR projection', () => {
   });
   const navigate = (result: NavigateSessionTreeResult) =>
     navigateAndRehydrateSessionTree('s', h.owner!, async () => result);
+  it('reasserts the next trusted device only after native navigation back to the phone branch', async () => {
+    const memory = createWireNoteMemory();
+    const local = () => memory.plan('s', {}, { confirmedLocal: true });
+    memory.plan('s', { 'client-environment': 'phone' }).commit();
+    local().commit();
+    const phone = branch('phone', 111);
+    const switchBranch = (cancelled: boolean) => navigateAndRehydrateSessionTree('s', h.owner!,
+      async () => ({ ...phone, cancelled }), undefined, memory.markDeviceForReassertion);
+    await switchBranch(true);
+    expect(local().notes).toEqual({});
+    await switchBranch(false);
+    memory.plan('s', {}).commit();
+    const returning = local();
+    expect(returning.notes['client-environment']).toContain('切回本机');
+    returning.commit();
+    expect(local().notes).toEqual({});
+  });
+
   async function seedA() {
     const result = branch('a', 111);
     const message = result.messages[0];
@@ -770,6 +790,21 @@ describe('native tree navigation PR projection', () => {
     expect((await listPrRefs('s')).map(ref => ref.prNumber)).toEqual([333, 111]);
     await navigate({ ...a, messages: [] });
     expect((await listPrRefs('s')).map(ref => ref.prNumber)).toEqual([333]);
+  });
+
+  it('looks for shown cards again when a branch was saved but its reply was lost', async () => {
+    const owner = h.owner!;
+    const shown = () => readShownCardClientIds(owner.client, 's', null, () => true);
+    expect(await shown()).toEqual(new Map());
+    const send = owner.client.tx.bind(owner.client) as (...args: unknown[]) => Promise<unknown>;
+    owner.client.tx = (async (...args: unknown[]) => {
+      await send(...args);
+      throw new Error('reply lost');
+    }) as DbClient['tx'];
+    const b = branch('b', 222);
+    b.messages.push({ clientId: 'tool', role: 'tool_result', createdAt: 224, content: { ok: true, xdt_card_id: 'card-branch' } });
+    await expect(navigate(b)).rejects.toThrow('reply lost');
+    expect(await shown()).toEqual(new Map([['card-branch', new Set(['tool'])]]));
   });
 
   it.each(['native failure', 'transaction failure', 'cancelled'] as const)(
@@ -824,4 +859,66 @@ describe('native tree navigation PR projection', () => {
       expect(() => assertSessionTreeOwner(owner)).toThrow('account changed');
     },
   );
+
+  it('logs unexpected guarded PR ref recompute failures without warning on expected write revocation', async () => {
+    await seedA();
+    const b = branch('b', 222);
+    const client = h.client as {
+      tx(name: string, args: unknown, transfer?: unknown[], preSend?: () => void): Promise<unknown>;
+      exec?: (sql: string, params?: unknown[], preSend?: () => void) => Promise<{ changes: number; lastInsertRowid: number }>;
+    };
+    const originalTx = client.tx.bind(client);
+    client.tx = async (name, args, _transfer, preSend) => {
+      preSend?.();
+      return originalTx(name, args);
+    };
+    client.exec = async (_sql, _params, preSend) => {
+      preSend?.();
+      throw new Error('pr refs write failed');
+    };
+    h.warn.mockClear();
+    const committed = await navigateAndRehydrateSessionTree(
+      's',
+      h.owner!,
+      async () => b,
+      () => {},
+    );
+    expect(committed.result.draftText).toBe('preserved draft');
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn).toHaveBeenCalledWith('recompute pr refs failed', {
+      sessionId: 's',
+      err: 'pr refs write failed',
+    });
+
+    h.warn.mockClear();
+    const degraded = await navigateAndRehydrateSessionTree(
+      's',
+      h.owner!,
+      async () => branch('c', 333),
+      ((committedFlag = false, derivedWrite = false) => {
+        if (committedFlag && derivedWrite) throw new Error('writer held');
+      }) as (committed?: boolean) => void,
+    );
+    expect(degraded.result.draftText).toBe('preserved draft');
+    expect(h.warn).not.toHaveBeenCalled();
+
+    h.warn.mockClear();
+    let deliveryRevoked = false;
+    client.exec = async (_sql, _params, preSend) => {
+      preSend?.();
+      deliveryRevoked = true;
+      throw new Error('pr refs write failed after revoke');
+    };
+    await expect(navigateAndRehydrateSessionTree(
+      's',
+      h.owner!,
+      async () => branch('d', 444),
+      ((committedFlag = false, derivedWrite = false) => {
+        if (committedFlag && !derivedWrite && deliveryRevoked) {
+          throw new Error('delivery revoked');
+        }
+      }) as (committed?: boolean) => void,
+    )).rejects.toThrow('delivery revoked');
+    expect(h.warn).not.toHaveBeenCalled();
+  });
 });

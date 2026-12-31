@@ -188,8 +188,8 @@ const basePortableSettings = portableOverrideSettings(store);
 
 export const pluginEnginePrefsPortableSettings: PortableOverrideSettings = {
   readCustomized: () => basePortableSettings.readCustomized(),
-  async applyPatch(select) {
-    const written = await basePortableSettings.applyPatch(select);
+  async applyPatch(...args) {
+    const written = await basePortableSettings.applyPatch(...args);
     if (written) {
       for (const listener of listeners) {
         try { listener(); } catch { log.warn('plugin engine settings listener failed'); }

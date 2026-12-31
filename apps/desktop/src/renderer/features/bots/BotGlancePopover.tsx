@@ -26,7 +26,7 @@ import { prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-share
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { AutomationTimerIcon } from '@/features/cc-agent/sidebar/AutomationTimerIcon';
-import { matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
+import { isPartnerTaskSession, matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
@@ -44,10 +44,12 @@ import type { BotChatIdentity } from './BotSessionContentHeader';
 import { useBotDelegationRecords } from './botDelegationHistory';
 import { isBotPrimaryGeneratedFile } from './botGeneratedArtifacts';
 import { useBotProfiles, useBotUnreadCounts } from './botStore';
+import { withTopicUnreadCounts } from './botTopicUnread';
 import { cloudRemoteBots, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
 import { cindyDeviceKey, cindyDeviceOptions, isCindyDeviceBot, taskCreatorFilterKey } from './cindyDeviceRoster';
 import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
+import { settleBackgroundSidebarOpen, settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const TASK_PREVIEW = 5;
 const OUTPUT_PREVIEW = 3;
@@ -264,7 +266,7 @@ function useCindyComputerRows(bot: BotChatIdentity, enabled: boolean): ComputerR
   const devices = useDeviceLinkDeviceList();
   const unread = useBotUnreadCounts();
   if (!enabled) return null;
-  const options = cindyDeviceOptions(bots, remoteBots, devices ?? [], unread, t('bots.cloud.thisComputer'));
+  const options = cindyDeviceOptions(bots, remoteBots, devices ?? [], withTopicUnreadCounts(bots, unread), t('bots.cloud.thisComputer'));
   const currentKey = cindyDeviceKey(bot);
   if (options.length < 2 || !options.some((option) => option.key === currentKey)) return null;
   return options.map((option) => ({
@@ -409,7 +411,7 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
     }
   }, [hostsKey]);
   const tasks = useMemo(() => [...local, ...remote]
-    .filter(task => task.id !== bot.sessionId && task.orcaRole !== 'worker'
+    .filter(task => task.id !== bot.sessionId && isPartnerTaskSession(task)
       && (task.status === 'active' || task.status === 'archived')
       && matchesTaskCreators(task, [key], creators))
     .sort((a, b) => sessionActivityMs(b) - sessionActivityMs(a)), [local, remote, creators, key, bot.sessionId]);
@@ -520,11 +522,11 @@ export function BotGlanceButton({
     ensuredSessionRef.current = sessionId;
     const currentBot = botIdentityRef.current;
     const availabilityInput = rightSidebarHost.getTabAvailabilityInput?.(sessionId) ?? undefined;
-    void ensureBotGlanceOverviewTab({
+    void settleBackgroundSidebarOpen(ensureBotGlanceOverviewTab({
       sessionId,
       bot: currentBot,
       ...(availabilityInput ? { availabilityInput } : {}),
-    });
+    }));
   }, [rightSidebarCollapsed, rightSidebarDetached, rightSidebarHost, sessionId]);
   if (!sessionId) return null;
 
@@ -542,13 +544,13 @@ export function BotGlanceButton({
           aria-label={label}
           aria-pressed={panelActive}
           onClick={() => {
-            void toggleBotGlanceTab({
+            void settleUserSidebarOpen(toggleBotGlanceTab({
               sessionId,
               bot,
               cloudHome,
               rightSidebarCollapsed,
               visibleTabId,
-            });
+            }));
           }}
           className={cn(
             'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',

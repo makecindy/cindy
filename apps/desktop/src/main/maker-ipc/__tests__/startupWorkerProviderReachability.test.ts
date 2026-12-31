@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PROVIDER_SHARE_UNAVAILABLE_MESSAGE } from '../../device-link/providerShareGuestCore.js';
 import {
   STARTUP_WORKER_PROVIDER_PROBE_REUSE_MS,
   STARTUP_WORKER_PROVIDER_PROBE_TIMEOUT_MS,
+  classifyStartupWorkerProviderProbeFailure,
   createStartupWorkerProviderReachability,
   type StartupWorkerProviderReachabilityDeps,
 } from '../startupWorkerProviderReachability.js';
@@ -46,6 +48,32 @@ function createHarness(overrides: Partial<StartupWorkerProviderReachabilityDeps>
 }
 
 describe('createStartupWorkerProviderReachability', () => {
+  it.each([
+    ['untyped', new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE), false],
+    ['empty code', { code: '', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, false],
+    ['IPC error', { code: 'IPC_ERROR', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, false],
+    ['share-unavailable code', { code: 'REMOTE_AGENT_SHARE_UNAVAILABLE', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, false],
+    ['revoked access with identical message', { code: 'ACCESS_REVOKED', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, 'ineligible'],
+    ['wrapped provider refusal', { code: 'IPC_ERROR', message: `${PROVIDER_SHARE_UNAVAILABLE_MESSAGE}\n[REMOTE_AGENT_PROVIDER_NOT_ALLOWED]` }, 'ineligible'],
+    ['paused share', new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share'), 'ineligible'],
+    ['removed share', { code: 'REMOTE_AGENT_SHARE_REMOVED', message: 'This shared provider is no longer available' }, 'ineligible'],
+    ['disabled legacy share', new Error('[REMOTE_AGENT_SHARE_LEGACY_DISABLED] encrypted-only connections block this older share'), 'ineligible'],
+    ['unavailable directory connection', new Error('[DEVICE_LINK_NOT_CONNECTED] shared provider service is unavailable'), false],
+    ['different share-unavailable message', { code: 'REMOTE_AGENT_SHARE_UNAVAILABLE', message: `${PROVIDER_SHARE_UNAVAILABLE_MESSAGE}\nNOT_CONNECTED` }, 'ineligible'],
+    ['unapproved code', { code: 'NOT_CONNECTED', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE }, 'ineligible'],
+  ] as const)('classifies the shared-provider probe result: %s', (_label, error, expected) => {
+    expect(classifyStartupWorkerProviderProbeFailure(error)).toBe(expected);
+  });
+
+  it.each([
+    [new Error('[DEVICE_LINK_STANDBY] device-link ownership is not ready'), false],
+    [{ code: 'IPC_ERROR', message: '[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING' }, false],
+    [{ code: 'ACCESS_REVOKED', message: 'Access revoked' }, 'ineligible'],
+    [{ code: 'IPC_ERROR', message: '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED]' }, 'ineligible'],
+  ] as const)('separates transport failures from route refusal: %j', (error, expected) => {
+    expect(classifyStartupWorkerProviderProbeFailure(error)).toBe(expected);
+  });
+
   it('admits a provider already on the presence list without probing it', async () => {
     const { isReachable, probe } = createHarness({ isPeerOnline: (id) => id === 'provider-mac' });
 
@@ -69,6 +97,11 @@ describe('createStartupWorkerProviderReachability', () => {
     const { isReachable } = createHarness({ probe: vi.fn(answer) });
 
     await expect(isReachable(SHARED_PROVIDER)).resolves.toBe(false);
+  });
+
+  it('keeps a permanent provider rejection distinct from a transient failure', async () => {
+    const { isReachable } = createHarness({ probe: async () => 'ineligible' });
+    await expect(isReachable(SHARED_PROVIDER)).resolves.toBe('ineligible');
   });
 
   it('gives up on a provider that does not answer within the probe timeout', async () => {

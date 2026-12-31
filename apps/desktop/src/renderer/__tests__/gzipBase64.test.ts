@@ -6,7 +6,7 @@ import { gzipTextToBase64, gunzipBase64ToText } from '../lib/gzipBase64';
 
 describe('gzipBase64', () => {
   it('roundtrips ASCII and CJK text', async () => {
-    const samples = ['', 'hello world', '# 标题\n中文正文内容。\n'.repeat(1000)];
+    const samples = ['', 'hello world', '\uFEFF带 BOM 的正文', '# 标题\n中文正文内容。\n'.repeat(1000)];
     for (const s of samples) {
       expect(await gunzipBase64ToText(await gzipTextToBase64(s))).toBe(s);
     }

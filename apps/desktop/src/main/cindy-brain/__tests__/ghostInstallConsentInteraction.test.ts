@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
 
 import { ghostPermissionItems, type InstalledGhost, type GhostPermissionItem } from '../../../shared/ghost.js';
 import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
@@ -395,5 +396,45 @@ describe('createTaskInstallConsentPrompt', () => {
         kind: 'permission', behavior: 'deny', reason: 'no_interaction_route',
       }))(INSTALL),
     ).rejects.toThrow();
+  });
+
+  it('attaches Forge always-allow suggestion only when requested and returns alwaysAllowForge or recheck', async () => {
+    const forgeRequest: Omit<GhostInstallConsentRequest, 'requestId'> = {
+      ...INSTALL,
+      origin: 'forge',
+      allowAlwaysForForge: true,
+    };
+    const interaction = buildGhostInstallConsentInteraction('req-1', forgeRequest, (k) => k);
+    expect(interaction.suggestions).toEqual([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE]);
+    expect(buildGhostInstallConsentInteraction('req-2', { ...INSTALL, allowAlwaysForForge: true }, (k) => k).suggestions).toBeUndefined();
+
+    const alwaysAllowPrompt = createTaskInstallConsentPrompt(task, async () => ({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    }));
+    await expect(alwaysAllowPrompt.requestOutcome!(forgeRequest)).resolves.toEqual({
+      approved: true,
+      alwaysAllowForge: true,
+    });
+    await expect(alwaysAllowPrompt.requestOutcome!(INSTALL)).resolves.toBe(true);
+
+    const recheckController = new AbortController();
+    const pendingPrompt = createTaskInstallConsentPrompt(task, (_sid, _iid, _req, combinedSignal) =>
+      new Promise((resolve) => {
+        combinedSignal.addEventListener('abort', () => {
+          resolve({ kind: 'permission', behavior: 'allow', reason: 'forge_always_allow_recheck' });
+        }, { once: true });
+      }));
+    const pendingOutcome = pendingPrompt.requestOutcome!(forgeRequest, recheckController.signal);
+    recheckController.abort('forge_always_allow_recheck');
+    await expect(pendingOutcome).resolves.toBe('recheck');
+
+    const deniedRecheckController = new AbortController();
+    const deniedPrompt = createTaskInstallConsentPrompt(task, async () => {
+      deniedRecheckController.abort('forge_always_allow_recheck');
+      return { kind: 'permission', behavior: 'deny', reason: 'User denied' };
+    });
+    await expect(deniedPrompt.requestOutcome!(forgeRequest, deniedRecheckController.signal)).resolves.toBe(false);
   });
 });

@@ -3,6 +3,7 @@ import { projectHostAuthState } from '../../../../host/src/auth-state.js';
 import {
   bindDelegatedMigrationAttachmentAuth,
   delegatedHostAuth,
+  isRepeatedSignedOutAttachment,
   readDelegatedMigrationScope,
   refreshDelegatedMigrationAuth,
   shouldResetMigrationAttachment,
@@ -33,6 +34,54 @@ function createHostState(overrides: Partial<NonNullable<typeof delegatedHostAuth
 
 afterEach(() => {
   delegatedHostAuth.state = null;
+});
+
+it('suppresses only identical signed-out retries on the same Host instance', () => {
+  delegatedHostAuth.state = createHostState();
+  expect(isRepeatedSignedOutAttachment(createHostState(), 'a', 'a')).toBe(true);
+  expect(isRepeatedSignedOutAttachment(createHostState(), 'a', 'b')).toBe(false);
+  expect(isRepeatedSignedOutAttachment(createHostState({ ownerGeneration: 8 }), 'a', 'a')).toBe(false);
+  expect(isRepeatedSignedOutAttachment(createHostState({ credentialStoreUnavailable: true }), 'a', 'a')).toBe(false);
+  delegatedHostAuth.state = createHostState({ ownerBoundaryPending: true });
+  expect(isRepeatedSignedOutAttachment({ ...delegatedHostAuth.state }, 'a', 'a')).toBe(false);
+});
+
+it('suppresses repeated signed-out attachment after refresh or auth_changed envelope fields', async () => {
+  const hostState = projectHostAuthState({
+    account: { authenticated: false, realm: null },
+    accountUser: null,
+    owner: null,
+    generation: scope.generation,
+    deviceId: 'fixture-device',
+  }) as NonNullable<typeof delegatedHostAuth.state>;
+
+  for (const ok of [false, true]) {
+    const attachment = new AbortController();
+    const client = {
+      instanceId: 'a',
+      request: async () => ({ ok, ...hostState }),
+    };
+    delegatedHostAuth.state = await refreshDelegatedMigrationAuth(client, () => undefined, attachment.signal);
+    expect(isRepeatedSignedOutAttachment({ ...hostState }, 'a', 'a')).toBe(true);
+    expect(isRepeatedSignedOutAttachment({ ...hostState, ownerGeneration: scope.generation + 1 }, 'a', 'a')).toBe(false);
+    expect(isRepeatedSignedOutAttachment({ ...hostState, credentialStoreUnavailable: true }, 'a', 'a')).toBe(false);
+  }
+
+  delegatedHostAuth.state = {
+    type: 'auth_changed',
+    seq: 12,
+    ...hostState,
+  } as NonNullable<typeof delegatedHostAuth.state>;
+  expect(isRepeatedSignedOutAttachment({ ...hostState }, 'a', 'a')).toBe(true);
+  expect(isRepeatedSignedOutAttachment({ ...hostState, hostUnavailable: { reason: 'HOST_START_FAILED' } }, 'a', 'a')).toBe(false);
+  expect(isRepeatedSignedOutAttachment({ ...hostState }, 'a', 'b')).toBe(false);
+
+  delegatedHostAuth.state = {
+    type: 'other_event',
+    seq: 12,
+    ...hostState,
+  } as NonNullable<typeof delegatedHostAuth.state>;
+  expect(isRepeatedSignedOutAttachment({ ...hostState }, 'a', 'a')).toBe(false);
 });
 
 it('keeps a pinned migration attachment through event loss and resets for detached or switched hosts', () => {

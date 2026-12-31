@@ -14,6 +14,7 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const source = path.join(scriptDir, '..', 'native', 'windows-atomic-rename', 'main.rs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-atomic-rename-check-'));
 const binary = path.join(root, 'cindy-windows-atomic-rename.exe');
+const testBinary = path.join(root, 'cindy-windows-atomic-rename-tests.exe');
 let oldHandle;
 
 try {
@@ -24,7 +25,21 @@ try {
     '-C', 'panic=abort',
     '-o', binary,
   ], { encoding: 'utf8', windowsHide: true });
-  assert.equal(compile.status, 0, compile.stderr || compile.stdout);
+  assert.equal(compile.status, 0, compile.stderr || compile.stdout || compile.error?.message);
+
+  const compileTests = spawnSync('rustc', [
+    '--test',
+    source,
+    '--edition=2021',
+    '-o', testBinary,
+  ], { encoding: 'utf8', windowsHide: true });
+  assert.equal(
+    compileTests.status,
+    0,
+    compileTests.stderr || compileTests.stdout || compileTests.error?.message,
+  );
+  const runTests = spawnSync(testBinary, [], { encoding: 'utf8', windowsHide: true });
+  assert.equal(runTests.status, 0, runTests.stderr || runTests.stdout || runTests.error?.message);
 
   const first = path.join(root, 'first');
   const second = path.join(root, 'second');
@@ -59,8 +74,28 @@ try {
   assert.equal(oldBytes.toString(), 'first');
   fs.closeSync(oldHandle);
   oldHandle = undefined;
+
+  let deepDir = root;
+  for (let i = 0; i < 7; i += 1) {
+    deepDir = path.join(deepDir, `long_segment_${String(i).padStart(2, '0')}_${'x'.repeat(34)}`);
+  }
+  const deepDirExtended = `\\\\?\\${deepDir}`;
+  fs.mkdirSync(deepDirExtended, { recursive: true });
+  const longActive = path.join(deepDir, 'active.txt');
+  const longReplacement = path.join(deepDir, 'active.next.txt');
+  assert.ok(longActive.length > 280, 'expected long path exceeding MAX_PATH');
+  fs.writeFileSync(`\\\\?\\${longActive}`, 'before');
+  fs.writeFileSync(`\\\\?\\${longReplacement}`, 'after');
+  const longResult = spawnSync(binary, [longReplacement, longActive], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(longResult.status, 0, longResult.stderr || longResult.stdout);
+  assert.equal(fs.readFileSync(`\\\\?\\${longActive}`, 'utf8'), 'after');
+  assert.equal(fs.existsSync(`\\\\?\\${longReplacement}`), false);
+
   console.log('Windows atomic rename check passed.');
 } finally {
   if (oldHandle !== undefined) fs.closeSync(oldHandle);
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(`\\\\?\\${root}`, { recursive: true, force: true });
 }

@@ -5,6 +5,8 @@ import { parseBlobUrl } from '../cindy-media/blobStore.desktop.js';
 import * as ledger from '../cindy-media/ledger.js';
 import { retainBotGroupOutboxMedia } from './botGroupOutboxCore.js';
 import { createBotGroupOutboxStorage as createCoreStorage } from './botGroupOutboxCore.js';
+import { readChatGroupSendReceipt } from './chatGroupSend.js';
+import { getDesktopChatServerEndpoint } from './chatServerEndpoint.desktop.js';
 import type { BotGroupOutboxChanged, BotGroupOutboxOwner, BotGroupOutboxStoredEntry } from '../../shared/botGroupOutboxStorage.js';
 
 export type { BotGroupOutboxSender } from './botGroupOutboxCore.js';
@@ -30,6 +32,7 @@ const storage = createCoreStorage({
   ownerRoot: () => ownerScopedUserDataPath('bot-group-outbox'),
   retain: retainMedia,
   legacyPolicy: 'adopt',
+  readReceipt: (input, assertCurrent) => readChatGroupSendReceipt(getDesktopChatServerEndpoint(), input, assertCurrent),
   release: async (groupId, clientId) => {
     await ledger.removeRefs({ refKind: 'bot-group-attachment', refId: `outbox:${hash(keyOf(groupId, clientId))}` }, getDbClient().drizzle);
   },

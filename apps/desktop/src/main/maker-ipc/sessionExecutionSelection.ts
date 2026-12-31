@@ -16,6 +16,10 @@ export class SessionModelUnavailableError extends Error {
   override readonly name = 'SessionModelUnavailableError';
 }
 
+export class SessionEffortUnsupportedError extends Error {
+  override readonly name = 'SessionEffortUnsupportedError';
+}
+
 export function resolveSessionExecutionSelection(params: {
   selection: Selection;
   source?: SessionExecutionSelection;
@@ -24,6 +28,7 @@ export function resolveSessionExecutionSelection(params: {
   providerRouting: Admission['providerRouting'];
   hasCindyAiApiKey: boolean;
   locationChanged?: boolean;
+  omitUnsupportedEffort?: boolean;
 }): SessionExecutionSelection {
   const { selection, source, providerRouting } = params;
   if (selection.agentKind === 'acp') throw new Error('插件引擎任务不经内置模型目录选路');
@@ -35,10 +40,16 @@ export function resolveSessionExecutionSelection(params: {
   const sameIdentity = source?.agentKind === agentKind && source.model === model;
   const providerId = selection.providerId ?? (sameIdentity ? source?.providerId : undefined)
     ?? providerRouting.resolveDefaultProviderIdForModel(agentKind, model);
-  const routeModel = providerRouting.availability[agentKind]?.find(p => p.id === providerId)?.effortMetaByModel?.[model];
+  const resolvedProviderId = providerId || providerRouting.resolveDefaultProviderIdForModel(agentKind, model);
+  const routeModel = providerRouting.availability[agentKind]?.find(p => p.id === resolvedProviderId)?.effortMetaByModel?.[model];
   const metadata = routeModel ?? params.availableModels.find(m => m.id === model);
   const defaultEffort = metadata?.defaultEffort;
-  const effort = selection.effort ?? (sameIdentity ? source?.effort : undefined)
+  const requestedEffort = selection.effort ?? (sameIdentity ? source?.effort : undefined);
+  const effortSupported = !requestedEffort
+    || metadata?.effortsUnknown === true
+    || metadata?.efforts?.includes(requestedEffort) === true;
+  const effectiveEffort = params.omitUnsupportedEffort && !effortSupported ? undefined : requestedEffort;
+  const effort = effectiveEffort
     ?? (defaultEffort && metadata?.efforts?.includes(defaultEffort) ? defaultEffort : undefined);
   const candidate: SessionExecutionSelection = {
     agentKind, model, providerId, effort: (effort || undefined) as Effort | undefined,
@@ -51,8 +62,17 @@ export function resolveSessionExecutionSelection(params: {
   });
   if (!result.ok) {
     const message = `${result.message} ${recover}不会自动更换模型或供应商。`;
+    const isUnsupportedEffort = !result.modelMissing
+      && result.errorCode === 'INVALID_ARGS'
+      && candidate.effort !== undefined
+      && metadata !== undefined
+      && metadata.effortsUnknown !== true
+      && !metadata.efforts?.includes(candidate.effort);
     const error = result.modelMissing || result.errorCode === 'PROVIDER_ROUTE_UNAVAILABLE'
-      ? new SessionModelUnavailableError(message) : new Error(message);
+      ? new SessionModelUnavailableError(message)
+      : isUnsupportedEffort
+        ? new SessionEffortUnsupportedError(message)
+        : new Error(message);
     throw Object.assign(error, { code: result.errorCode });
   }
   return result.config;

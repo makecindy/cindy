@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { getSystemErrorMap } from 'node:util';
 import { z } from 'zod';
 import {
   botReadIdentityKey,
@@ -13,10 +14,13 @@ import {
   type BotReadStateChanged,
   type BotReadStateResult,
 } from '../../shared/botReadStateStorage.js';
-import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { AtomicBackupUnrecoverableError, atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
+import { createLogger } from '../logger.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+const log = createLogger('bot-read-state');
 const MAX_RECORD_BYTES = 16 * 1024;
 const PAGE_BYTES = 256 * 1024;
 const identifier = z.string().min(1).max(200);
@@ -58,6 +62,18 @@ function decodePosition(raw: string | null, name: string): BotReadPosition | nul
   const { position } = recordSchema.parse(JSON.parse(raw));
   if (digest(position.identity) !== name) throw new Error('identity mismatch');
   return position;
+}
+
+function readFailureReason(error: unknown): string {
+  if (error instanceof SyntaxError) return describeErrorChain(error);
+  if (error instanceof z.ZodError) return 'INVALID_SCHEMA';
+  if (error instanceof AtomicBackupUnrecoverableError) return error.code;
+  if (!(error instanceof Error)) return 'UNKNOWN';
+  const { errno, message } = error as NodeJS.ErrnoException;
+  if (typeof errno === 'number') return getSystemErrorMap().get(errno)?.[0] ?? 'UNKNOWN';
+  if (message === 'record too large') return 'RECORD_TOO_LARGE';
+  if (message === 'identity mismatch') return 'IDENTITY_MISMATCH';
+  return 'UNKNOWN';
 }
 
 function directoryIdentity(root: string): string | undefined {
@@ -113,7 +129,8 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     let position: BotReadPosition | null;
     try {
       position = decodePosition(readAtomicFileSync(path.join(partition.root, `${name}.json`), { repair: !guarded }), name);
-    } catch {
+    } catch (error) {
+      log.warn('read state record failed', 'code=' + readFailureReason(error));
       throwIpcError('INTERNAL', 'BOT_READ_STATE_READ_FAILED');
     }
     partition.records.set(name, position);

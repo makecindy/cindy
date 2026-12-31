@@ -60,7 +60,7 @@ export function readPublishFile(root: string, file: string, remaining = 50 * 102
   const resolved = fs.realpathSync.native(file);
   if (!isPathWithin(root, resolved)) throw new Error('Skill file moved outside its source');
   const entry = fs.lstatSync(file, { bigint: true });
-  if (!entry.isFile() || entry.ino <= 0n || entry.size > BigInt(remaining)) throw new Error('Invalid Skill file');
+  if (!entry.isFile() || entry.ino === 0n || entry.size > BigInt(remaining)) throw new Error('Invalid Skill file');
   const fd = fs.openSync(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
   try {
     const opened = fs.fstatSync(fd, { bigint: true });

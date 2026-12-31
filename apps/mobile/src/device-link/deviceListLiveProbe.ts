@@ -1,5 +1,6 @@
 import { probeMachineStatuses, type MachineStatusInvoker } from './machineStatusStore';
 import { probeMobilePeerUpdates } from './peerAppUpdateStore';
+import { probeMobileRemoteDesktopSessionsBatch } from './remoteDesktopSessionStore';
 import { probeMobileWolProxies, type MobileWolPeerReader } from './wolStore';
 
 export async function probeDeviceListLive(
@@ -9,6 +10,7 @@ export async function probeDeviceListLive(
   options: {
     force?: boolean;
     shouldContinue?: () => boolean;
+    remoteDesktopSessionTargets?: readonly string[];
     wolProxyTargets?: readonly string[];
     readWolPeer?: MobileWolPeerReader;
   } = {},
@@ -16,6 +18,13 @@ export async function probeDeviceListLive(
   const shouldContinue = options.shouldContinue ?? (() => true);
   await probeMachineStatuses(invoke, statusTargets, { force: options.force, shouldContinue });
   if (!shouldContinue()) return;
+  if (options.remoteDesktopSessionTargets && options.remoteDesktopSessionTargets.length > 0) {
+    await probeMobileRemoteDesktopSessionsBatch(invoke, options.remoteDesktopSessionTargets, {
+      force: options.force,
+      shouldContinue,
+    });
+    if (!shouldContinue()) return;
+  }
   await probeMobilePeerUpdates(invoke, updateTargets, { force: options.force, shouldContinue });
   if (!shouldContinue()) return;
   if (options.wolProxyTargets && options.wolProxyTargets.length > 0) {

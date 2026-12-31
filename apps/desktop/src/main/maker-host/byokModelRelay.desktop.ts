@@ -1,6 +1,6 @@
 import { isByokProviderId, isModelDisabled, isProviderDisabled, isModelSelectableForNewRoute } from '@cindy/model-providers';
 
-import { isPureHostRoutedPluginEngine, pluginEngineHostRoutedProviderId, supportsPluginEngineHostProvider, supportsPluginEngineHostModel } from '../../shared/pluginEngines.js';
+import { byokMessagesEffortOptions, isPureHostRoutedPluginEngine, pluginEngineHostRoutedProviderId, supportsPluginEngineHostProvider, supportsPluginEngineHostModel } from '../../shared/pluginEngines.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { onAuthStateChange } from '../authManager.js';
@@ -25,7 +25,7 @@ const CLAUDE = 'claude-code';
 const MESSAGES = 'anthropic-messages';
 
 export async function openDesktopByokModelRelay(
-  harnessKey: string, route: { providerId: string; model?: string }, sessionId?: string,
+  harnessKey: string, route: NonNullable<import('@cindy/maker-core').AcpEndpointConnectOptions['hostModelRoute']>, sessionId?: string,
 ) {
   const localTaskRequired = 'Enterprise BYOK models for plugin engines require a ready local desktop task.';
   if (!sessionId) throw new Error(localTaskRequired);
@@ -116,6 +116,19 @@ export async function openDesktopByokModelRelay(
   }
   const upstreamUrl = `${upstreamBase}/v1/messages`;
 
+  let selectedEffort = route.effort;
+  let effortOptions = byokMessagesEffortOptions(model);
+  const byokModelEffort: import('@cindy/maker-core').AcpLineTransport['byokModelEffort'] = bound ? {
+    read() {
+      const { efforts, defaultEffort } = effortOptions;
+      return { efforts, effort: efforts.find(effort => effort === selectedEffort) ?? defaultEffort };
+    },
+    set(effort) {
+      if (!effortOptions.efforts.some(offered => offered === effort)) return false;
+      selectedEffort = effort;
+      return true;
+    },
+  } : undefined;
   const relay = await openByokModelRelay({
     metadata: {
       modelId, protocol: MESSAGES,
@@ -123,6 +136,7 @@ export async function openDesktopByokModelRelay(
     },
     current,
     bindingRemoved,
+    ...(byokModelEffort ? { readEffort: () => byokModelEffort.read().effort } : {}),
     resolveUpstream: () => {
       if (readByokInferenceBase(providerId) !== upstreamBase) return null;
       const key = readByokCredential(providerId, bound ? "byok-plugin" : CLAUDE);
@@ -131,7 +145,14 @@ export async function openDesktopByokModelRelay(
     outboundFetch: (url, init, beforeDispatch) => outboundFetch(url, init, beforeDispatch),
     watchAuthority(recheck) {
       const stops = [
-        onAppSessionInvalidated(recheck), onAuthStateChange(recheck), onActiveCatalogChanged(() => queueMicrotask(recheck)),
+        onAppSessionInvalidated(recheck), onAuthStateChange(recheck),
+        onActiveCatalogChanged(() => queueMicrotask(() => {
+          if (bound) {
+            const refreshed = readAllowedModel();
+            effortOptions = byokMessagesEffortOptions(refreshed ?? { efforts: [] });
+          }
+          recheck();
+        })),
         registry.onChange(recheck), onPluginEnginePrefsChanged(recheck),
         getHostModelAccessStore().onChanged(recheck),
       ];
@@ -163,5 +184,5 @@ export async function openDesktopByokModelRelay(
       };
     },
   });
-  return bound ? { ...relay, byokRelay: { ...relay.byokRelay!, administratorAuthorized: () => current() } } : relay;
+  return bound ? { ...relay, byokModelEffort, byokRelay: { ...relay.byokRelay!, administratorAuthorized: () => current() } } : relay;
 }

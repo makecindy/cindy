@@ -1,0 +1,7 @@
+{
+  "discordBot:get-channel-access": "e1aa8e46bfc1bead",
+  "discordBot:list-channels": "a0ec90ae371c3aed",
+  "discordBot:set-channel-access": "097f89c2836afa92",
+  "feishuBot:reconnect": "d9d3571a9d5e1429",
+  "feishuBot:save": "64d649f075b55fd4"
+}

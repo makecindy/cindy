@@ -1,6 +1,7 @@
 import fs, { type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import { createIconSlotCodec, ICON_SLOT_LIMIT, iconDigest } from './iconCacheSlotCore.js';
 
@@ -53,7 +54,7 @@ export function createIconCacheTransactions(options: {
   const codec = createIconSlotCodec(options.owner, options.secret);
   const { profile, directory } = options;
   if (!path.isAbsolute(profile) || !path.isAbsolute(directory) || path.resolve(profile) === path.resolve(directory)) changed();
-  const root = pinDirectory(profile, profile);
+  const root = pinDirectory(profile, profile, { allowChildChanges: true });
   const parent = (() => {
     try { return pinDirectory(profile, directory); }
     catch (error) { root.close(); throw error; }
@@ -62,7 +63,9 @@ export function createIconCacheTransactions(options: {
 
   function check() {
     if (closed) changed();
-    const liveRoot = lookupEntry(profile);
+    const resolution = resolveApprovedUserDataRoot(profile);
+    if (resolution.status === 'invalidated' || resolution.status === 'missing') changed();
+    const liveRoot = resolution.status === 'approved' ? resolution.physicalStat : lookupEntry(profile);
     if (!liveRoot || !same(liveRoot, root.stat)) changed();
     const live = pinDirectory(profile, directory);
     try { if (!same(live.stat, parent.stat)) changed(); }

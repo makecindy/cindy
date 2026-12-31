@@ -13,13 +13,20 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
 vi.mock('@/lib/toast', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: toastMock,
 }));
 
 describe('createDeviceLinkSettingsClient & RemoteSchedulesSection', () => {
   afterEach(() => {
     cleanup();
+    vi.clearAllMocks();
     vi.restoreAllMocks();
   });
 
@@ -152,6 +159,47 @@ describe('createDeviceLinkSettingsClient & RemoteSchedulesSection', () => {
     fireEvent.click(confirmBtn);
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith('dev-linux-1', 'maker:schedule:pause', ['sched-1']);
+    });
+  });
+
+  it('shows runOutcomeUnknown info toast and reloads instead of actionFailed when remote run-now times out', async () => {
+    let listCalls = 0;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        listCalls += 1;
+        return [
+          {
+            id: 'sched-timeout',
+            name: '合并后巡检',
+            status: 'paused',
+            kind: 'cron',
+            cronExpr: '0 0 * * *',
+            nextFireAt: null,
+            lastFiredAt: null,
+          },
+        ];
+      }
+      if (channel === 'maker:schedule:run-now') {
+        throw new Error('[DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms after first socket write');
+      }
+      return {};
+    });
+
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { invoke },
+    };
+
+    render(<RemoteSchedulesSection deviceId="dev-win-1" name="Windows Box" online active />);
+    expect(await screen.findByText('合并后巡检')).toBeTruthy();
+    const listCallsBefore = listCalls;
+
+    fireEvent.click(screen.getByRole('button', { name: /remoteDevice\.schedules\.runNowAria/ }));
+    await waitFor(() => {
+      expect(toastMock.info).toHaveBeenCalledWith('scheduler.toast.runOutcomeUnknown');
+    });
+    expect(toastMock.error).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(listCalls).toBeGreaterThan(listCallsBefore);
     });
   });
 });

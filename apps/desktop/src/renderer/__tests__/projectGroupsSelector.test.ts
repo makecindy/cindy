@@ -144,6 +144,36 @@ function session(id: string, patch: Partial<Session> = {}): Session {
 }
 
 describe('project grouping projection', () => {
+  it.each([
+    { localPlatform: 'darwin', root: '/repo', selectedRoot: '/repo' },
+    { localPlatform: 'win32', root: 'D:/Repo', selectedRoot: 'd:/repo' },
+  ])('keeps sibling projects separate across worktree checkout on $localPlatform', ({ localPlatform, root, selectedRoot }) => {
+    const select = createProjectGroupsSelector();
+    const options = {
+      localPlatform,
+      persistentLocalProjects: [root, `${root}/app`, `${root}/docs`].map(workingDir => ({
+        workingDir, lastUsedAt: '2026-08-01', knownAgentKinds: ['cc'],
+      })),
+    };
+    const tasks = ['app', 'docs'].map(id => {
+      const projectDir = `${selectedRoot}/${id}`;
+      return session(id, { workingDir: projectDir, projectDir });
+    });
+    const checkedOut = tasks.map(task => ({
+      ...task,
+      workingDir: `${root}/.cindy-worktrees/${task.id}`,
+    }));
+
+    for (const rows of [tasks, checkedOut]) {
+      const { projects } = select(rows, options);
+      expect(projects).toHaveLength(3);
+      expect(projects.find(p => p.workingDir === root)?.sessions).toEqual([]);
+      for (const task of rows) {
+        expect(projects.find(p => p.workingDir === `${root}/${task.id}`)?.sessions).toEqual([task]);
+      }
+    }
+  });
+
   it('reuses untouched local and remote projects across device snapshots and reordered groups', () => {
     const select = createProjectGroupsSelector();
     const a = session('task', { deviceLinkDeviceId: 'A', workingDir: '/repo' });
@@ -344,5 +374,15 @@ describe('project grouping projection', () => {
     ).toBe(first);
     const changed = { persistentLocalProjects: [{ ...projects[0], knownAgentKinds: ['cc'] }] };
     expect(select(rows, changed)).toEqual(groupSessions(rows, changed));
+  });
+
+  it('recomputes when includeEmptyLocalProjects changes', () => {
+    const rows = [session('a', { workingDir: '/active', userSendAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' })];
+    const persistent = [{ workingDir: '/empty', lastUsedAt: '2026-09-01T00:00:00Z', knownAgentKinds: ['cc'] }];
+    const select = createProjectGroupsSelector();
+    const shown = select(rows, { persistentLocalProjects: persistent, includeEmptyLocalProjects: true });
+    expect(shown.projects.map((p) => p.workingDir)).toEqual(['/active', '/empty']);
+    const hidden = select(rows, { persistentLocalProjects: persistent, includeEmptyLocalProjects: false });
+    expect(hidden.projects.map((p) => p.workingDir)).toEqual(['/active']);
   });
 });

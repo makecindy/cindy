@@ -96,7 +96,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('suspends availability through a denial or missing row and cleans only on confirmed termination', async () => {
+it('keeps trust while a share is unavailable and clears it on explicit leave', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-share-flow-'));
   const prefs = path.join(dir, 'prefs.json');
   let local: { status: number; shares: ProviderShareReceived[]; authorityIncomplete?: true } = { status: 200, shares: [shared] };
@@ -158,7 +158,7 @@ it('suspends availability through a denial or missing row and cleans only on con
       expect(() => resolveRemoteAgentTarget(device)).toThrow();
       expect(findReceivedShareForExecution(shared.shareId)).toBeNull();
       if (status === 503) expect(findReceivedShare(shared.shareId, { existingLease: true })).toEqual(shared);
-      expect(needsConsent()).toBe(true);
+      expect(needsConsent()).toBe(false);
       expect(view.result.current.items).toEqual([]);
       expect(await savedTrust(shared.shareId)).toBe(true);
       expect(savedFavorites()).toEqual(stored);
@@ -167,7 +167,8 @@ it('suspends availability through a denial or missing row and cleans only on con
       expect(view.result.current.items).toEqual([visible]);
     }
     await poll(401, []);
-    expect(needsConsent()).toBe(true);
+    expect(findReceivedShareForExecution(shared.shareId)).toBeNull();
+    expect(needsConsent()).toBe(false);
     const reapproved = { ...shared };
     await poll(200, [reapproved]);
     expect(await savedTrust(reapproved.shareId)).toBe(true);
@@ -175,18 +176,20 @@ it('suspends availability through a denial or missing row and cleans only on con
     expect(view.result.current.items).toEqual([visible]);
 
     await poll(200, []);
-    expect(await savedTrust(shared.shareId)).toBe(false);
+    expect(findReceivedShareForExecution(shared.shareId)).toBeNull();
+    expect(await savedTrust(shared.shareId)).toBe(true);
     expect(savedFavorites()).toEqual(stored);
     expect(view.result.current.items).toEqual([]);
 
     await poll(200, [shared]);
-    expect(needsConsent()).toBe(true);
+    expect(needsConsent()).toBe(false);
     expect(view.result.current.items).toEqual([visible]);
-    await setProviderShareCredentialConsent(shared.shareId, 'cn', true);
     const unavailableStorage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable'); });
     try {
       await act(() => leaveProviderShare(shared.memberId));
       expect(getReceivedSharesSnapshot().leftMemberIds).toEqual([shared.memberId]);
+      expect(await savedTrust(shared.shareId)).toBe(false);
+      expect(needsConsent()).toBe(true);
       expect(savedFavorites()).toEqual(stored);
       await act(async () => {
         stopProviderShareGuest();
@@ -207,8 +210,8 @@ it('suspends availability through a denial or missing row and cleans only on con
     expect(view.result.current.items).toEqual([expect.objectContaining(favorite)]);
     await setProviderShareCredentialConsent(shared.shareId, 'cn', true);
     await poll(200, [{ ...shared, memberId: 'replacement' }]);
-    expect(await savedTrust(shared.shareId)).toBe(false);
-    expect(needsConsent()).toBe(true);
+    expect(await savedTrust(shared.shareId)).toBe(true);
+    expect(needsConsent()).toBe(false);
     expect(view.result.current.items).toEqual([]);
     expect(savedFavorites()).toEqual([stored[0]]);
     expect(await savedTrust(peer.shareId)).toBe(true);
@@ -256,7 +259,8 @@ it('keeps trust saved under the owner region when the peer region confirms befor
     localShares = [];
     await refreshReceivedShares('poll');
     await flushProviderShareGuestPrefs();
-    expect(await savedTrust()).toBe(false);
+    expect(findReceivedShareForExecution(agentNet.shareId)).toBeNull();
+    expect(await savedTrust()).toBe(true);
   } finally {
     stopProviderShareGuest();
     await flushProviderShareGuestPrefs();

@@ -170,4 +170,39 @@ describe('skillhub/snapshot', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('reads a publish file whose 64-bit NTFS inode overflows signed int64 while still rejecting zero inode', async () => {
+    const { readPublishFile } = await import('../snapshot');
+    const dir = makeTmpDir();
+    const signedHighBitIno = -6597773454096469751n;
+    const originalLstatSync = fs.lstatSync.bind(fs);
+    const originalFstatSync = fs.fstatSync.bind(fs);
+    let overrideIno: bigint = signedHighBitIno;
+    const lstatSync = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatOptions) => {
+      const stat = originalLstatSync(target, options as never);
+      if (options && typeof options === 'object' && 'bigint' in options && options.bigint) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: overrideIno });
+      }
+      return stat;
+    }) as typeof fs.lstatSync);
+    const fstatSync = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: fs.StatOptions) => {
+      const stat = originalFstatSync(fd, options as never);
+      if (options && typeof options === 'object' && 'bigint' in options && options.bigint) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: overrideIno });
+      }
+      return stat;
+    }) as typeof fs.fstatSync);
+    try {
+      writeFile(dir, 'SKILL.md', 'high-bit-ok');
+      const root = fs.realpathSync.native(dir);
+      const file = path.join(root, 'SKILL.md');
+      expect(readPublishFile(root, file).toString('utf-8')).toBe('high-bit-ok');
+      overrideIno = 0n;
+      expect(() => readPublishFile(root, file)).toThrow('Invalid Skill file');
+    } finally {
+      lstatSync.mockRestore();
+      fstatSync.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -9,7 +9,7 @@ import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import { assertBotSkillDirectory, BotSkillStoreError, deleteBotSkill, listBotSkills, listBotSkillsInDirectory, readBotSkill,
   parseBotSkillFile, readCompatibleBotSkillSource, saveBotSkillSettings, setBotProjectSkillsDir, setBotSkillEnabled,
   withBotSkillWrite } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
-import { botSkillSettingsDetail, botSkillSettingsSummary, patchBotSkillForSettings, readBotCoreSkill } from '../../../desktop/src/main/maker-ipc/botSkillSettingsCore.js';
+import { botSkillSettingsDetail, botSkillSettingsList, patchBotSkillForSettings, readBotCoreSkill } from '../../../desktop/src/main/maker-ipc/botSkillSettingsCore.js';
 import { captureWorkspaceResources, WorkspaceResourceError } from '../../../desktop/src/main/workspace-migration/service.js';
 import { botProfileDir, isRealSkillSlot, migrateHostBotSkillHomeExclusively, readLegacyBotSkillHomes } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { BotSkillMigrationAdmissionError } from '../../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
@@ -17,7 +17,7 @@ import { BOT_SKILL_SLOTS, isBotSkillTouched } from '../../../desktop/src/main/ma
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
+import type { BotCoreSkill, BotSkillDetail, BotSkillListItem, BotSkillSaveInput, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import type { HostIpcBinding, ResultFields } from './index.js';
@@ -187,17 +187,18 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     } catch (error) {
       if (!(error instanceof BotSkillStoreError)) throw error;
       if (error.errorCode === 'NOT_FOUND') throwIpcError('NOT_FOUND', 'Skill does not exist');
+      if (error.errorCode === 'READ_FAILED') throwIpcError('PRECONDITION_FAILED', 'Could not list personal skills');
       throwIpcError(write ? 'PRECONDITION_FAILED' : 'INVALID_PARAMS', 'Skill is unavailable; refresh before retrying');
     }
   }
 
-  async function listSkills(root: string, bot: Awaited<ReturnType<typeof readBot>>, requestedSlug?: string) {
+  async function listSkills(root: string, bot: Awaited<ReturnType<typeof readBot>>, requestedSlug?: string, unreadable?: Set<string>) {
     const { homes, pendingOwnerClaim } = await readLegacyBotSkillHomes(root, ports.profileDir, bot.botId);
     const requireKnownOwnership = () => {
       if (pendingOwnerClaim) throwIpcError('PRECONDITION_FAILED', 'Legacy skills are awaiting owner confirmation and migration');
     };
     if (requestedSlug === undefined) requireKnownOwnership();
-    const list = await listBotSkills(root, bot.botId, true, true, bot);
+    const list = await listBotSkills(root, bot.botId, true, true, bot, unreadable);
     const bySlug = new Map(list.map(item => [item.slug, item]));
     for (const legacy of homes) {
       assertBotSkillDirectory(ports.profileDir, legacy);
@@ -206,7 +207,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         if (!isRealSkillSlot(legacy, slot)) continue;
         const dir = path.join(legacy, slot);
         for (const item of await listBotSkillsInDirectory(dir, slot !== 'disabled-skills', true, slug =>
-          !bySlug.has(slug) && !isBotSkillTouched(bot.home, slug, bot.workspace))) {
+          !bySlug.has(slug) && !unreadable?.has(slug) && !isBotSkillTouched(bot.home, slug, bot.workspace), unreadable)) {
           if (!bySlug.has(item.slug)) bySlug.set(item.slug, item);
         }
       }
@@ -242,7 +243,11 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     },
     [base + 'skills:core']: (_args, ctx) => { capture(ctx, false); return readBotCoreSkill(); },
     [base + 'skills:list']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) =>
-      (await listSkills(root, bot)).map(botSkillSettingsSummary)),
+      botSkillSettingsList(await listSkills(root, bot))),
+    [base + 'skills:list-for-sync']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) => {
+      const unreadable = new Set<string>();
+      return botSkillSettingsList(await listSkills(root, bot, undefined, unreadable), unreadable);
+    }),
     [base + 'skills:read']: ([id, slug], ctx) => skills(ctx, id as string, false, async ({ root }, bot) => {
       const name = (slug as string).trim();
       const current = await readBotSkill(root, bot.botId, name, bot);
@@ -287,5 +292,6 @@ export const BOT_RESOURCES_RESULT_FIELDS = {
   },
   [`${base}skills:core`]: { result: { name: 'required', description: 'required', body: 'required' } satisfies ResultFields<BotCoreSkill> },
   [`${base}skills:list`]: { 'result[]': skillFields },
+  [`${base}skills:list-for-sync`]: { 'result[]': { ...skillFields, unreadable: 'optional' } satisfies ResultFields<BotSkillListItem> },
   [`${base}skills:read`]: { result: { ...skillFields, body: 'required' } satisfies ResultFields<BotSkillDetail> },
 } as const;

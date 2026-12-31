@@ -1,0 +1,16 @@
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible: 'Plugin Action Required'
+    timeout: 20000
+- tapOn:
+    id: session.composerRichInput
+- inputText: Review the plugin connection
+- tapOn:
+    id: session.sendButton
+- extendedWaitUntil:
+    visible: 'Fixture Login Engine[:：].*(Link this workspace|请在插件设置中关联).*'
+    timeout: 20000
+- assertNotVisible: 'Open Fixture Login Engine settings|打开 Fixture Login Engine 设置'
+- takeScreenshot:
+    path: acp-action-required

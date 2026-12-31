@@ -3,7 +3,7 @@ import type { OrcaSavedTeamsMutation, OrcaSavedTeamsOwner } from '@cindy/maker-s
 import { createOrcaSavedTeamsIpc } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsIpcCore.js';
 import { createOrcaSavedTeamsJsonService } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsJsonCore.js';
 import { captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
-import type { HostFamilyAssembly } from './context.js';
+import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
 
 const snapshotFields = {
@@ -19,6 +19,26 @@ const snapshotFields = {
   'result|0.snapshot.legacyImport': { importedCount: 'required' },
   'result|1': { ok: 'required', reason: 'required' },
 } as const;
+
+const services = new WeakMap<HostAssemblyContext, ReturnType<typeof createOrcaSavedTeamsJsonService>>();
+
+function ownerFor(ctx: HostAssemblyContext) {
+  const stamp = ctx.localDbAdmission.readOwnerStamp();
+  return ctx.localDbAdmission.isOwnerBoundaryPending() ? { ...stamp, dataOwnerId: null } : stamp;
+}
+
+export function getHostOrcaSavedTeamsService(ctx: HostAssemblyContext) {
+  let service = services.get(ctx);
+  if (!service) {
+    service = createOrcaSavedTeamsJsonService({
+      profileDir: ctx.profileDir, owner: () => ownerFor(ctx), canImport: false,
+      onChange: (revision, ownerStamp) =>
+        ctx.publish({ type: 'plugin_push', channel: ORCA_SAVED_TEAMS_CHANGED, payload: revision, ownerStamp }),
+    });
+    services.set(ctx, service);
+  }
+  return service();
+}
 
 export const orcaSavedTeamsAssembly = {
   family: 'orca-saved-teams',
@@ -36,16 +56,8 @@ export const orcaSavedTeamsAssembly = {
   replyChannels: ['maker:orca-saved-teams:get', 'maker:orca-saved-teams:apply'],
   replyScope: () => captureReplyIdentity(),
   bind(ctx) {
-    const owner = () => {
-      const stamp = ctx.localDbAdmission.readOwnerStamp();
-      return ctx.localDbAdmission.isOwnerBoundaryPending() ? { ...stamp, dataOwnerId: null } : stamp;
-    };
-    const service = createOrcaSavedTeamsJsonService({
-      profileDir: ctx.profileDir, owner, canImport: false,
-      onChange: (revision, ownerStamp) =>
-        ctx.publish({ type: 'plugin_push', channel: ORCA_SAVED_TEAMS_CHANGED, payload: revision, ownerStamp }),
-    });
-    const ipc = createOrcaSavedTeamsIpc({ owner, service, allowImport: false });
+    const owner = () => ownerFor(ctx);
+    const ipc = createOrcaSavedTeamsIpc({ owner, service: () => getHostOrcaSavedTeamsService(ctx), allowImport: false });
     return {
       'maker:orca-saved-teams:get': ([stamp], request) => {
         request.assertCallerAuthorized?.();

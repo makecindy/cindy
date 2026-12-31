@@ -1,6 +1,7 @@
 import { createElement, useEffect } from 'react';
 import type { TFunction } from 'i18next';
 import { toast } from '@/lib/toast';
+import { scheduleAfterNextPaint } from '@/lib/afterNextPaint';
 import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { SessionRebalanceChoices, type RebalanceChoice } from './SessionRebalanceChoices';
 import {
@@ -11,7 +12,7 @@ import {
 } from './sessionRebalanceCache';
 export { applySessionRebalancePreferencePatch } from './sessionRebalanceCache';
 
-import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { PROVIDER_GROUP_REMOTE_CHANNEL, isSharedTaskPeer } from '@cindy/device-link';
 
 import { formatQuotaResetCountdown } from '@/components/status/usageCardModel';
 
@@ -49,7 +50,7 @@ function withTimeout<T>(promise: Promise<T>, fallback: T): Promise<T> {
 async function command(hostDeviceId: string | undefined, request: RebalanceRequest): Promise<unknown> {
   if (hostDeviceId) {
     const deviceLink = window.electronAPI?.deviceLink;
-    if (typeof deviceLink?.invoke !== 'function') return null;
+    if (typeof deviceLink?.invoke !== 'function' || isSharedTaskPeer(hostDeviceId)) return null;
     return deviceLink.invoke(hostDeviceId, PROVIDER_GROUP_REMOTE_CHANNEL, [request]);
   }
   const api = window.electronAPI?.providerGroup;
@@ -77,11 +78,16 @@ export function useSessionRebalancePrefetch(sessionId: string | undefined, hostD
   useEffect(() => {
     if (!sessionId || !idle) return;
     const existing = prefetched.get(cacheKey(sessionId, hostDeviceId));
-    if (!existing || Date.now() - existing.at >= SESSION_REBALANCE_REFRESH_MS) {
-      void prefetchSessionRebalance(sessionId, hostDeviceId);
-    }
+    const cancelInitial = !existing || Date.now() - existing.at >= SESSION_REBALANCE_REFRESH_MS
+      ? scheduleAfterNextPaint(() => {
+          void prefetchSessionRebalance(sessionId, hostDeviceId);
+        })
+      : null;
     const timer = setInterval(() => void prefetchSessionRebalance(sessionId, hostDeviceId), SESSION_REBALANCE_REFRESH_MS);
-    return () => clearInterval(timer);
+    return () => {
+      cancelInitial?.();
+      clearInterval(timer);
+    };
   }, [sessionId, hostDeviceId, idle]);
 }
 

@@ -74,6 +74,9 @@ vi.mock('@/config/env', () => ({
 }));
 vi.mock('@/device-link/selfHostedRelayRouting', () => ({
   getActiveSelfHostedRelay: () => null,
+  getSelfHostedRelayRouteGeneration: () => 0,
+  subscribeSelfHostedRelayRoute: () => () => undefined,
+  waitForSelfHostedRelayRoute: () => Promise.resolve(),
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),

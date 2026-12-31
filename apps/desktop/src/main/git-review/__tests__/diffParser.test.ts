@@ -93,6 +93,48 @@ describe('git-review diffParser', () => {
     });
   });
 
+  it.each(['plan b/notes.txt', 'team b/draft b/notes.txt', '资料 b/概览.md'])(
+    'keeps a repeated unquoted path in a turn patch without raw metadata: %s',
+    (path) => {
+      const patch = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`;
+      const opts = { source: 'turn', idPrefix: 'review' } as const;
+      const diff = parseGitDiff(patch, opts);
+
+      expect(diff).toMatchObject({ path, id: `turn:review:${path}`, additions: 1, deletions: 1, rawPatch: patch });
+      expect(parseGitDiffs(patch, opts)).toEqual([diff]);
+      expect(parseGitDiff(patch, { ...opts, pathHint: 'selected.txt' }).path).toBe('selected.txt');
+    },
+  );
+
+  it('keeps old turn links while reading the corrected paths in a saved multi-file patch', () => {
+    const before = 'diff --git a/readme.txt b/readme.txt\n@@ -1 +1 @@\n-old\n+new\n';
+    const changed = 'diff --git a/plan b/notes.txt b/plan b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n';
+    const raw = before + changed;
+    const opts = { source: 'turn', idPrefix: 'example' } as const;
+    const stats = { oldPath: null, status: 'modified', additions: 1, deletions: 1 } as const;
+    const previous = [
+      { ...stats, path: 'readme.txt', id: 'turn:example:readme.txt' },
+      { ...stats, path: 'notes.txt b/plan b/notes.txt', id: 'turn:example:notes.txt b/plan b/notes.txt' },
+    ];
+    const current = parseGitDiffs(raw, opts);
+    const saved = parseGitDiffs(raw, { ...opts, storedTurnFiles: previous });
+
+    expect(saved[0]).toEqual(current[0]);
+    expect(saved[1]).toEqual({ ...current[1], id: previous[1]!.id });
+    expect(saved.find(diff => diff.id === previous[1]!.id)?.path).toBe('plan b/notes.txt');
+    expect(parseGitDiffs(raw, { ...opts, storedTurnFiles: current })).toEqual(current);
+    expect(parseGitDiffs(raw, { ...opts, storedTurnFiles: previous.slice(1) })).toEqual(current);
+    expect(parseGitDiffs(raw, { ...opts, storedTurnFiles: [...previous].reverse() })).toEqual(current);
+    expect(parseGitDiffs(raw, {
+      ...opts,
+      storedTurnFiles: [previous[0]!, { ...previous[1]!, additions: 2 }],
+    })).toEqual(current);
+    expect(parseGitDiffs(raw, {
+      ...opts,
+      storedTurnFiles: [previous[0]!, { ...previous[1]!, id: 'turn:other:notes.txt b/plan b/notes.txt' }],
+    })).toEqual(current);
+  });
+
   it('uses textual rename paths when an unquoted diff header is ambiguous', () => {
     const diff = parseGitDiff(
       'diff --git a/plan b/old.txt b/plan b/new.txt\n' +
@@ -220,6 +262,73 @@ describe('git-review diffParser', () => {
     expect(c?.rawPatch).not.toContain('+target');
     expect(d?.index.oldOid).toBe('cde0ee9');
     expect(d?.rawPatch).toContain('+d new');
+  });
+
+  it.each([
+    ['a/', 'b/'],
+    ['i/', 'w/'],
+    ['', ''],
+  ])('matches ambiguous paths when -w suppresses a patch with %s and %s prefixes', (src, dst) => {
+    const header = (path: string) => `diff --git ${src}${path} ${dst}${path}\n`;
+    const diffs = parseGitDiffs(
+      ':100644 100644 90be1f3 294186e M\0plan b/normal.txt\0' +
+        ':100644 100644 4a58007 cee543f M\0w-space.txt\0' +
+        ':100644 120000 f73f309 1de5659 T\0z-type\0\0' +
+        header('plan b/normal.txt') + '@@ -1 +1 @@\n-before\n+after\n' +
+        header('z-type') + 'deleted file mode 100644\n@@ -1 +0,0 @@\n-file\n' +
+        header('z-type') + 'new file mode 120000\n@@ -0,0 +1 @@\n+target\n',
+      { source: 'unstaged' },
+    );
+
+    expect(diffs).toMatchObject([
+      { path: 'plan b/normal.txt', status: 'modified', additions: 1, deletions: 1, index: { oldOid: '90be1f3' } },
+      { path: 'z-type', status: 'deleted', deletions: 1 },
+      { path: 'z-type', status: 'added', additions: 1 },
+    ]);
+  });
+
+  it('uses the rename destination before interpreting unprefixed paths as Git prefixes', () => {
+    const diffs = parseGitDiffs(
+      ':100644 100644 90be1f3 294186e M\0foo\0' +
+        ':100644 100644 f73f309 f73f309 R100\0x/foo\0y/foo\0\0' +
+        'diff --git x/foo y/foo\nsimilarity index 100%\nrename from x/foo\nrename to y/foo\n',
+      { source: 'staged' },
+    );
+
+    expect(diffs).toMatchObject([{ path: 'y/foo', oldPath: 'x/foo', status: 'renamed' }]);
+  });
+
+  it('skips a combined conflict record and matches both patches of a typechange', () => {
+    const diffs = parseGitDiffs(
+      '::100644 100644 100644 b19a1e9 950b81b 0000000 MM\0conflict.txt\0' +
+        ':100644 100644 4a9bd81 0000000 M\0plan b/normal.txt\0' +
+        ':100644 120000 968dfb3 0000000 T\0z.txt\0\0' +
+        'diff --git a/plan b/normal.txt b/plan b/normal.txt\n@@ -1 +1 @@\n-before\n+after\n' +
+        'diff --git a/z.txt b/z.txt\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-file\n' +
+        'diff --git a/z.txt b/z.txt\nnew file mode 120000\n@@ -0,0 +1 @@\n+target\n',
+      { source: 'unstaged' },
+    );
+
+    expect(diffs).toMatchObject([
+      { path: 'plan b/normal.txt', status: 'modified', additions: 1, deletions: 1 },
+      { path: 'z.txt', status: 'deleted', deletions: 1 },
+      { path: 'z.txt', status: 'added', additions: 1 },
+    ]);
+  });
+
+  it.each([
+    ['CR', '\r'],
+    ['U+2028', '\u2028'],
+    ['U+2029', '\u2029'],
+  ])('keeps patch headers and conflict notices after %s inside added lines', (_, separator) => {
+    const first = 'after' + separator + '* Unmerged path a.txt';
+    const second = 'more' + separator + 'diff --git a/b.txt b/b.txt';
+    const patch = 'diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n' +
+      '@@ -0,0 +1,2 @@\n+' + first + '\n+' + second + '\n';
+    const diffs = parseGitDiffs(':000000 100644 0000000 2222222 A\0a.txt\0\0' + patch, { source: 'staged' });
+
+    expect(diffs).toMatchObject([{ path: 'a.txt', status: 'added', rawPatch: patch, additions: 2 }]);
+    expect(diffs[0].hunks[0].lines.map((line) => line.content)).toEqual([first, second]);
   });
 
   it('matches bulk raw metadata for git-quoted patch paths', () => {

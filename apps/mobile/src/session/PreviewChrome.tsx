@@ -15,7 +15,10 @@ import {
   type ViewStyle,
 } from "react-native";
 import {
+  ChevronLeft,
+  ChevronRight,
   Ellipsis,
+  Share,
   X,
   type LucideIcon,
 } from "lucide-react-native";
@@ -35,6 +38,7 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { NativePullDownMenu, usesNativePullDownMenu } from "@/platform/chrome";
+import { PreviewNavigationContext, type PreviewNavigation } from "./PreviewNavigation";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { SheetModal } from "./SheetModal";
 import {
@@ -176,7 +180,54 @@ export function PreviewToolbar({ children }: { children: ReactNode }) {
   );
 }
 
+function PreviewPageTitle({ name, pages }: { name?: string; pages: PreviewNavigation }) {
+  const { index, count, select } = pages;
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const button = (previous: boolean) => {
+    const target = index + (previous ? -1 : 1);
+    const disabled = target < 0 || target >= count;
+    const Icon = previous ? ChevronLeft : ChevronRight;
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t(previous ? "message.attachmentPreview.previous" : "message.attachmentPreview.next")}
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        onPress={() => select(target)}
+        testID={previous ? "preview.previous" : "preview.next"}
+        style={({ pressed }) => [styles.pageButton, pressed && styles.pressed]}
+      >
+        <Icon size={iconSize.md} color={disabled ? colors.textPlaceholder : colors.textPrimary} strokeWidth={iconStroke.regular} />
+      </Pressable>
+    );
+  };
+  return (
+    <View testID="preview.pageTitle" style={[styles.glass, styles.pageTitle, !NATIVE_PREVIEW_CHROME && styles.glassFallback]}
+      onTouchStart={({ nativeEvent: e }) => { touch.current = { x: e.pageX, y: e.pageY }; }}
+      onTouchCancel={() => { touch.current = null; }}
+      onTouchEnd={({ nativeEvent: e }) => {
+        const start = touch.current;
+        touch.current = null;
+        if (!start || Math.abs(e.pageX - start.x) < 28 || Math.abs(e.pageY - start.y) > 22) return;
+        select(index + (e.pageX < start.x ? 1 : -1));
+      }}
+    >
+      {button(true)}
+      <View accessible accessibilityLiveRegion="polite" style={styles.pageName}>
+        {name ? <Text numberOfLines={1} ellipsizeMode="middle" style={styles.pageNameText} testID="preview.title">{name}</Text> : null}
+        <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.detail, styles.pageNumber]} testID="preview.position">{index + 1} / {count}</Text>
+      </View>
+      {button(false)}
+    </View>
+  );
+}
+
 export function PreviewHeader({
+  accessory: headerAccessory,
+  quickShare,
   name,
   showTitle = true,
   detail,
@@ -186,8 +237,11 @@ export function PreviewHeader({
   closeTestID = "preview.close",
   standalone = true,
   sheetMenu = false,
+  onMenuOpenChange,
 }: {
   name: string;
+  accessory?: ReactNode;
+  quickShare?: boolean;
   showTitle?: boolean;
   detail?: string;
   onClose: () => void;
@@ -196,12 +250,26 @@ export function PreviewHeader({
   closeTestID?: string;
   standalone?: boolean;
   sheetMenu?: boolean;
+  onMenuOpenChange?: (open: boolean, source?: 'rail') => void;
 }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const chrome = usePreviewChromeFrame();
   const styles = useThemedStyles(makeStyles);
+  const pages = useContext(PreviewNavigationContext);
+  const pageTitle = pages && pages.count > 1 ? <PreviewPageTitle pages={pages} name={showTitle ? name : undefined} /> : null;
+  const share = pageTitle && quickShare ? actions.find(action => action.key === "share") : undefined;
+  const accessory = headerAccessory ?? (share ? (
+    <PreviewGlassGroup>
+      <PreviewIconButton label={share.label} icon={Share} systemImage="square.and.arrow.up" disabled={share.disabled}
+        onPress={share.onPress} testID="preview.share" />
+    </PreviewGlassGroup>
+  ) : null);
   const [menu, setMenu] = useState(false);
+  const changeMenu = (open: boolean) => {
+    setMenu(open);
+    onMenuOpenChange?.(open);
+  };
   const afterClose = useRef<(() => void) | null>(null);
   const menuActions: readonly PreviewAction[] = [
     {
@@ -210,7 +278,13 @@ export function PreviewHeader({
       onPress: () => Alert.alert(name, detail),
     },
     ...actions,
-  ];
+  ].map(action => ({
+    ...action,
+    onPress: () => {
+      onMenuOpenChange?.(false);
+      action.onPress();
+    },
+  }));
   const nativeMenu = !sheetMenu && usesNativePullDownMenu();
   const frame = [
     styles.header,
@@ -227,6 +301,8 @@ export function PreviewHeader({
     return (
       <View testID="preview.header" pointerEvents="box-none" style={frame}>
         <NativePreviewHeader
+          accessory={accessory}
+          pageTitle={pageTitle}
           standalone={standalone}
           name={showTitle ? name : undefined}
           onClose={onClose}
@@ -234,6 +310,8 @@ export function PreviewHeader({
           closeDisabled={closeDisabled}
           closeTestID={closeTestID}
           moreLabel={t("message.attachmentPreview.more")}
+          onMenuTouch={() => onMenuOpenChange?.(true)}
+          onRailMenu={active => onMenuOpenChange?.(active, "rail")}
           actions={menuActions}
         />
       </View>
@@ -256,45 +334,48 @@ export function PreviewHeader({
           />
         </PreviewGlassGroup>
         <View pointerEvents="box-none" style={styles.titleSlot}>
-          {showTitle ? (
+          {pageTitle ?? (showTitle ? (
             <View style={[styles.glass, styles.glassFallback, styles.titleCapsule]}>
               <Text numberOfLines={1} style={[styles.title, styles.titleText]} testID="preview.title">
                 {name}
               </Text>
             </View>
-          ) : null}
+          ) : null)}
         </View>
+        {accessory}
         {menuActions.length ? (
-          <NativePullDownMenu
-            disabled={sheetMenu}
-            accessibilityLabel={t("message.attachmentPreview.more")}
-            actions={menuActions.map((action) => ({
-              id: action.key,
-              title: action.label,
-              icon: action.icon,
-              disabled: action.disabled,
-            }))}
-            onAction={(id) => menuActions.find((action) => action.key === id)?.onPress()}
-            testID="preview.moreMenu"
-          >
-            <PreviewGlassGroup>
-              <PreviewIconButton
-                icon={Ellipsis}
-                systemImage="ellipsis"
-                label={t("message.attachmentPreview.more")}
-                onPress={nativeMenu ? () => {} : () => setMenu(true)}
-                testID="preview.more"
-              />
-            </PreviewGlassGroup>
-          </NativePullDownMenu>
+          <View onTouchStart={() => onMenuOpenChange?.(true)}>
+            <NativePullDownMenu
+              disabled={sheetMenu}
+              accessibilityLabel={t("message.attachmentPreview.more")}
+              actions={menuActions.map((action) => ({
+                id: action.key,
+                title: action.label,
+                icon: action.icon,
+                disabled: action.disabled,
+              }))}
+              onAction={(id) => menuActions.find((action) => action.key === id)?.onPress()}
+              testID="preview.moreMenu"
+            >
+              <PreviewGlassGroup>
+                <PreviewIconButton
+                  icon={Ellipsis}
+                  systemImage="ellipsis"
+                  label={t("message.attachmentPreview.more")}
+                  onPress={nativeMenu ? () => {} : () => changeMenu(true)}
+                  testID="preview.more"
+                />
+              </PreviewGlassGroup>
+            </NativePullDownMenu>
+          </View>
         ) : (
           <View style={styles.button} />
         )}
       </View>
       <SheetModal
         visible={menu}
-        onRequestClose={() => setMenu(false)}
-        onBackdropPress={() => setMenu(false)}
+        onRequestClose={() => changeMenu(false)}
+        onBackdropPress={() => changeMenu(false)}
         onClosed={() => {
           const action = afterClose.current;
           afterClose.current = null;
@@ -320,7 +401,7 @@ export function PreviewHeader({
                 disabled={action.disabled}
                 onPress={() => {
                   afterClose.current = action.onPress;
-                  setMenu(false);
+                  changeMenu(false);
                 }}
                 style={styles.menuRow}
               >
@@ -444,6 +525,11 @@ const makeStyles = (colors: ThemeColors) =>
       borderColor: colors.border,
       borderWidth: StyleSheet.hairlineWidth,
     },
+    pageTitle: { width: 220, maxWidth: "100%", height: 44, justifyContent: "center" },
+    pageButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: radius.pill },
+    pageName: { minWidth: 0, flex: 1, alignItems: "center", justifyContent: "center" },
+    pageNameText: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold },
+    pageNumber: { fontVariant: ["tabular-nums"], fontWeight: fontWeight.medium },
     titleSlot: { flex: 1, minWidth: 0, alignItems: "center" },
     titleCapsule: {
       maxWidth: "100%",

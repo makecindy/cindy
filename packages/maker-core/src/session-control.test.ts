@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { Session } from './session.js';
+import { toSessionDispatchOutcome } from './session-send-outcome.js';
 import { TurnDispatchRejectedError, type AgentSessionHandle } from './agents/base-agent.js';
 import type {
   AgentEvent,
@@ -689,6 +690,24 @@ describe('Session current-generation terminal observation', () => {
     });
     expect(session.getTurnGeneration()).toBe(1);
     expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'done', generation: 1 });
+  });
+
+  it.each([
+    ['pi-retry-context-unavailable', '[PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.'],
+    ['pi-retry-context-compaction-noop', '[PI_RETRY_CONTEXT_COMPACTION_NOOP] Your message was not sent. Pi found no history it could compact to make room. Continue in a new task.'],
+  ] as const)('preserves context recovery guidance through Session rejection (%s)', async (diagnostic, message) => {
+    const stub = createHandle();
+    const session = createSession(stub);
+    stub.handle.send = vi.fn(async () => {
+      throw new TurnDispatchRejectedError('private recovery details', { diagnostic });
+    });
+
+    const result = await session.send('Retry');
+    expect(result).toEqual({ accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic });
+    expect(toSessionDispatchOutcome(result, 'desktop/retry')).toMatchObject({
+      dispatched: false,
+      message,
+    });
   });
 
   it('promotes a prior-generation terminal that arrives while a later send is rejected', async () => {
@@ -1437,5 +1456,26 @@ it('gates Session.send on beforeTurn with abort signal across all callers', asyn
     expect(handleSend).toHaveBeenCalledTimes(1);
   } finally {
     await session.close();
+  }
+});
+
+it('calls onProviderDispatchRejected only for TurnDispatchRejectedError when cancellation coincides with failure', async () => {
+  for (const kind of ['rejected', 'unknown'] as const) {
+    const ac = new AbortController();
+    const onProviderDispatchRejected = vi.fn();
+    const stub = createHandle();
+    stub.handle.send = vi.fn(async () => {
+      ac.abort(new Error('cancelled mid-send'));
+      if (kind === 'rejected') throw new TurnDispatchRejectedError('provider rejected after cancel');
+      throw new Error('transport error after cancel');
+    });
+    const session = createSession(stub, 'pi');
+    try {
+      const result = await session.send('hello', { signal: ac.signal, onProviderDispatchRejected });
+      expect(result).toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      expect(onProviderDispatchRejected).toHaveBeenCalledTimes(kind === 'rejected' ? 1 : 0);
+    } finally {
+      await session.close();
+    }
   }
 });

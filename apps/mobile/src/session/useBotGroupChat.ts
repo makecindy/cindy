@@ -1,6 +1,6 @@
 import { useChatServerGroup } from '@/chat/useChatServer';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { botGroupViewTopic, type RemoteActionInvokeResponse, type RemoteResource } from '@cindy/device-link';
@@ -32,8 +32,18 @@ export type BotGroupChatState =
 const PUSH_COALESCE_MS = 150;
 const READ_RECOVERY_MS = 30_000;
 const NO_PENDING: readonly DurableOutboxRecord[] = [];
+const MAX_CACHED_GROUPS = 32;
 let cacheOwner = getMobileAuthOwner();
 const cachedGroups = new Map<string, BotGroupRemoteChatData>();
+function rememberCachedGroup(key: string, group: BotGroupRemoteChatData): void {
+  cachedGroups.delete(key);
+  cachedGroups.set(key, group);
+  while (cachedGroups.size > MAX_CACHED_GROUPS) {
+    const oldest = cachedGroups.keys().next().value;
+    if (oldest === undefined) break;
+    cachedGroups.delete(oldest);
+  }
+}
 export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string, threadRootId?: string, notificationResponse?: string) {
   const server = useChatServerGroup(groupId, !host.deviceId, threadRootId, notificationResponse);
   const { invoke, openLink, status, connectionEpoch, presenceVersion, getPresenceAvailability, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink();
@@ -78,7 +88,7 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
     }).then(resource => {
       if (!resource || cancelled || !authority.current() || revision !== fresh.current || identityRef.current !== identity) return;
       const group = botGroupChatDataFromResource(resource)!;
-      cachedGroups.set(cacheKey, group); recovery.current.hasGroup = true;
+      rememberCachedGroup(cacheKey, group); recovery.current.hasGroup = true;
       setState({ identity, value: { kind: 'ready', group } });
     });
     return () => { cancelled = true; };
@@ -102,7 +112,7 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       const incoming = botGroupChatDataFromResource(resource);
       if (!incoming || incoming.id !== groupId) throw new Error('INVALID_GROUP_DATA');
       const group = reuseJsonSnapshot(cachedGroups.get(cacheKey), incoming);
-      fresh.current++; cachedGroups.set(cacheKey, group);
+      fresh.current++; rememberCachedGroup(cacheKey, group);
       void writeConversationDisk(authority, resource);
       recovery.current.hasGroup = true;
       setState(previous => previous.identity === owner && previous.verified && previous.verifiedNotification === requestNotification && previous.value.kind === 'ready' && previous.value.group === group
@@ -137,17 +147,17 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       clear: () => { clearTimeout(retryTimer); retryTimer = undefined; },
       schedule: () => {
         control.clear();
-        if (AppState.currentState !== 'active') return;
+        if (getEffectiveAppState() !== 'active') return;
         retryTimer = setTimeout(() => {
           retryTimer = undefined;
-          if (identityRef.current === identity && AppState.currentState === 'active') reload();
+          if (identityRef.current === identity && getEffectiveAppState() === 'active') reload();
         }, READ_RECOVERY_MS);
       },
     };
     recoveryControl.current = control;
     const schedule = () => {
       if (timer) return;
-      timer = setTimeout(() => { timer = undefined; if (AppState.currentState === 'active') reload(); }, PUSH_COALESCE_MS);
+      timer = setTimeout(() => { timer = undefined; if (getEffectiveAppState() === 'active') reload(); }, PUSH_COALESCE_MS);
     };
     const offPush = onRemoteResourceChanged((source, payload) => {
       if (source !== host.deviceId || payload.collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) return;
@@ -161,12 +171,12 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
         topic: botGroupViewTopic(groupId), subscribe, unsubscribe });
       reload();
     };
-    const appState = AppState.addEventListener('change', (value) => {
+    const appState = subscribeAppForegroundState((value) => {
       control.clear();
       if (value === 'active') foreground();
       else { offView?.(); offView = undefined; }
     });
-    if (AppState.currentState === 'active') foreground();
+    if (getEffectiveAppState() === 'active') foreground();
     return () => {
       offPush(); offTopic(); offView?.(); appState.remove(); if (timer) clearTimeout(timer); control.clear();
       if (recoveryControl.current === control) recoveryControl.current = null;
@@ -175,7 +185,7 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
 
   useFocusEffect(useCallback(() => {
     if (!host.deviceId || !groupId || status !== 'online' || !notificationKey) return;
-    if (notificationRef.current.triggeredKey === notificationKey || AppState.currentState !== 'active') return;
+    if (notificationRef.current.triggeredKey === notificationKey || getEffectiveAppState() !== 'active') return;
     notificationRef.current.triggeredKey = notificationKey;
     reload();
   }, [host.deviceId, groupId, status, notificationKey, reload]));

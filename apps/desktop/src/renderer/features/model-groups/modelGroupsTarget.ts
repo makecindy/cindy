@@ -34,7 +34,7 @@ export interface ModelGroupsTarget {
   resolve(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
   useProviders: typeof useProviders;
   usePluginEngines(enabled?: boolean): readonly PluginEngineView[];
-  useAccountPools(providerIds: readonly string[], refreshKey?: unknown): ReadonlyMap<string, SubscriptionPoolView>;
+  useAccountPools(providerIds: readonly string[], refreshKey?: unknown, active?: boolean): ReadonlyMap<string, SubscriptionPoolView>;
   useReceivedShares: typeof useProviderShareReceived;
 }
 
@@ -61,8 +61,8 @@ export function useRoutePluginEngines(enabled = true): readonly PluginEngineView
   return (useModelGroupsTarget()?.usePluginEngines ?? usePluginEngines)(enabled);
 }
 
-export function useRouteAccountPools(providerIds: readonly string[], refreshKey: unknown = null): ReadonlyMap<string, SubscriptionPoolView> {
-  return (useModelGroupsTarget()?.useAccountPools ?? useProviderAccountPools)(providerIds, refreshKey);
+export function useRouteAccountPools(providerIds: readonly string[], refreshKey: unknown = null, active = true): ReadonlyMap<string, SubscriptionPoolView> {
+  return (useModelGroupsTarget()?.useAccountPools ?? useProviderAccountPools)(providerIds, refreshKey, active);
 }
 
 export function useRouteReceivedShares(): ReturnType<typeof useProviderShareReceived> {

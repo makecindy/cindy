@@ -1,4 +1,5 @@
 import type { FileContent } from '../hooks/useFileContent';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 interface CachedText {
   kind: 'text';
@@ -7,6 +8,7 @@ interface CachedText {
   size: number;
   mtimeMs: number;
   truncated: boolean;
+  notUtf8?: boolean;
   resolvedPath?: string;
   byteSize: number;
 }
@@ -16,6 +18,11 @@ const MAX_BYTES = 16 * 1024 * 1024;
 
 const cache = new Map<string, CachedText>();
 let totalBytes = 0;
+
+subscribeDataOwnerGeneration(() => {
+  cache.clear();
+  totalBytes = 0;
+});
 
 export function fileContentScope(workdir: string, remoteHostId: string | null, deviceId: string | null): string {
   if (deviceId) return `dev:${deviceId}|${workdir}`;
@@ -43,6 +50,7 @@ export function getCachedFileContent(
     size: hit.size,
     mtimeMs: hit.mtimeMs,
     truncated: hit.truncated,
+    notUtf8: hit.notUtf8,
     resolvedPath: hit.resolvedPath,
   };
 }
@@ -55,6 +63,7 @@ export function setCachedFileContent(
     size: number;
     mtimeMs: number;
     truncated: boolean;
+    notUtf8?: boolean;
     resolvedPath?: string;
   },
 ): void {
@@ -72,6 +81,7 @@ export function setCachedFileContent(
     size: data.size,
     mtimeMs: data.mtimeMs,
     truncated: data.truncated,
+    notUtf8: data.notUtf8,
     resolvedPath: data.resolvedPath,
     byteSize,
   };

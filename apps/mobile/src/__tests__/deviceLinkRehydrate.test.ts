@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { rehydrateDeviceLinkPeer, rehydrateDeviceLinkTopics } from '@/device-link/rehydrate';
 import type { DeviceLinkRehydrateDeps } from '@/device-link/rehydrate';
+import { DeviceLinkTopicRegistry } from '@/device-link/topicRegistry';
+import type { Topic } from '@cindy/device-link';
 
 function deps() {
   const calls: string[] = [];
@@ -33,6 +35,58 @@ function deps() {
 }
 
 describe('rehydrateDeviceLinkTopics', () => {
+  it.each(['openLink', 'subscribe'] as const)('skips a session released during %s and reseeds the list in the same pass', async (step) => {
+    const { harness } = deps();
+    const registry = new DeviceLinkTopicRegistry();
+    registry.trackSubscribe('home', 'pc', ['sessions']);
+    registry.trackSubscribe('detail', 'pc', ['session:a']);
+    harness.hasTopic = (deviceId, topic) => registry.hasTopic(deviceId, topic);
+    const gate = Promise.withResolvers<void>();
+    if (step === 'openLink') {
+      registry.trackOpenLink('pc');
+      vi.mocked(harness.openLink).mockReturnValueOnce({
+        capturedPresenceEpoch: 0, capturedResponseEvidenceEpoch: 0, request: gate.promise,
+      });
+    } else {
+      vi.mocked(harness.subscribe).mockReturnValueOnce(gate.promise);
+    }
+    vi.mocked(harness.rebuildSessionSnapshot).mockRejectedValueOnce(
+      Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' }),
+    );
+
+    const recovery = rehydrateDeviceLinkPeer(registry.snapshotDevice('pc')!, harness);
+    expect(harness[step]).toHaveBeenCalledOnce();
+    registry.untrackSubscribe('detail', 'pc');
+    gate.resolve();
+
+    expect((await recovery).transientFailures).toBe(0);
+    expect(harness.createDeviceSendCohort).not.toHaveBeenCalled();
+    expect(harness.rebuildSessionSnapshot).not.toHaveBeenCalled();
+    expect(harness.requestSessionsReseed).toHaveBeenCalledExactlyOnceWith('pc');
+  });
+
+  it('checks each queued session against current owners even without a subscription ACK', async () => {
+    const { harness } = deps();
+    const registry = new DeviceLinkTopicRegistry();
+    registry.trackSubscribe('home', 'pc', ['sessions']);
+    registry.trackSubscribe('detail', 'pc', ['session:a', 'session:b', 'session:c', 'session:d']);
+    registry.trackSubscribe('viewer', 'pc', ['session:d']);
+    harness.hasTopic = (deviceId, topic) => registry.hasTopic(deviceId, topic);
+    vi.mocked(harness.subscribe).mockImplementationOnce(async () => {
+      registry.untrackSubscribe('detail', 'pc', ['session:c']);
+      throw new Error('subscribe failed');
+    });
+    vi.mocked(harness.rebuildSessionSnapshot).mockImplementationOnce(async () => {
+      registry.untrackSubscribe('detail', 'pc');
+      registry.trackSubscribe('refocused', 'pc', ['session:c']);
+    });
+
+    await rehydrateDeviceLinkPeer(registry.snapshotDevice('pc')!, harness);
+
+    expect(vi.mocked(harness.rebuildSessionSnapshot).mock.calls.map(([, id]) => id)).toEqual(['a', 'c', 'd']);
+    expect(harness.requestSessionsReseed).toHaveBeenCalledExactlyOnceWith('pc');
+  });
+
   it('restores the visible task before a list registered earlier, without starting background reads while it waits', async () => {
     const { calls, harness } = deps();
     let finish!: () => void;
@@ -443,5 +497,58 @@ describe('rehydrateDeviceLinkTopics', () => {
       { deviceId: 'dev-1', openLink: true, topics: ['session:s1'] },
     ], harness);
     expect(result.transientFailures).toBe(0);
+  });
+});
+
+describe('a recovery round that leads with its subscription', () => {
+  const plan = { deviceId: 'pc', openLink: true, topics: ['sessions', 'session:a'] as Topic[] };
+  function leading() {
+    const { calls, harness } = deps();
+    const earlier = Promise.withResolvers<boolean>();
+    let current = true;
+    Object.assign(harness, {
+      isRoundCurrent: () => current,
+      isCancelled: () => !current,
+      waitForEarlierReads: () => earlier.promise,
+      onDeviceReachable: vi.fn(),
+      onDeviceRemoteDisabled: vi.fn(),
+      onDeviceUnavailable: vi.fn(),
+    } satisfies Partial<DeviceLinkRehydrateDeps>);
+    return { calls, harness, earlier, supersede: () => { current = false; } };
+  }
+  const lead = ['open:pc', 'subscribe:pc:sessions,session:a'];
+
+  it('reads nothing until the earlier round settles', async () => {
+    const { calls, harness, earlier } = leading();
+    const recovery = rehydrateDeviceLinkPeer(plan, harness);
+    await vi.waitFor(() => expect(calls).toEqual(lead));
+    earlier.resolve(true);
+    await recovery;
+    expect(calls).toEqual([...lead, 'rebuild:pc:a', 'reseed:pc']);
+  });
+
+  it.each(['joined', 'superseded'] as const)('leaves every read to the next round when %s while waiting', async (reason) => {
+    const { calls, harness, earlier, supersede } = leading();
+    const recovery = rehydrateDeviceLinkPeer(plan, harness);
+    await vi.waitFor(() => expect(calls).toEqual(lead));
+    if (reason === 'superseded') supersede();
+    earlier.resolve(reason === 'superseded');
+    expect(await recovery).toEqual({ linkOpened: true, transientFailures: 0 });
+    expect(calls).toEqual(lead);
+  });
+
+  it.each(['REMOTE_DISABLED', 'DEVICE_OFFLINE', null])('does not record the late verdict %s of a superseded round', async (code) => {
+    const { harness, supersede } = leading();
+    const request = Promise.withResolvers<void>();
+    vi.mocked(harness.openLink).mockReturnValueOnce({ capturedPresenceEpoch: 0, capturedResponseEvidenceEpoch: 0, request: request.promise });
+    const recovery = rehydrateDeviceLinkPeer(plan, harness);
+    supersede();
+    if (code) request.reject(Object.assign(new Error(code), { code }));
+    else request.resolve();
+    await recovery;
+    expect(harness.onDeviceReachable).not.toHaveBeenCalled();
+    expect(harness.onDeviceRemoteDisabled).not.toHaveBeenCalled();
+    expect(harness.onDeviceUnavailable).not.toHaveBeenCalled();
+    expect(harness.subscribe).not.toHaveBeenCalled();
   });
 });

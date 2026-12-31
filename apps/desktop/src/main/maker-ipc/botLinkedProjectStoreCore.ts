@@ -118,7 +118,7 @@ export function linkedProjectDirectoryKey(directory: string): string {
 
 export async function setBotLinkedProject(
   userDataDir: string, botId: string, project: Pick<BotLinkedProject, 'path' | 'deviceId'>,
-  linked: boolean, guard: () => void,
+  linked: boolean, guard: () => void, assertDelivery: () => void = guard,
 ): Promise<void> {
   if (!normalizeDirectories([project]).length) throw new Error('INVALID_PROJECT');
   await mutate(userDataDir, botId, stored => {
@@ -132,7 +132,7 @@ export async function setBotLinkedProject(
       : stored.directories.filter(entry => !same(entry));
     return { next: { ...stored, directories }, result: undefined };
   }, guard);
-  guard();
+  assertDelivery();
 }
 
 const PORTABLE_TASK = /^(pr|issue|idea):/;

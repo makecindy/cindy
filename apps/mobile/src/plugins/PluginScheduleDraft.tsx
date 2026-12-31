@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   Platform,
   Pressable,
@@ -30,16 +31,20 @@ import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
 } from "@/auth/authOwnerGeneration";
+import { getSelfHostedRelayRouteGeneration } from "@/device-link/selfHostedRelayRouting";
 import {
-  normalizeMobileAgentCapabilities,
-  type MobileAgentCapabilities,
-} from "@/session/agentCapabilities";
+  buildAgentCapabilitiesCacheKey,
+  getCachedAgentCapabilities,
+} from "@/session/agentCapabilitiesCache";
+import { loadMobileAgentCapabilities } from "@/session/loadMobileAgentCapabilities";
+import type { MobileAgentCapabilities } from "@/session/agentCapabilities";
 import { ModelPickerSheet } from "@/session/ModelPickerSheet";
 import {
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
   useHostModelGroupsPayload,
 } from "@/session/hostModelGroups";
+import type { MobileModelConfiguration } from "@/session/unifiedMobileModels";
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   findPluginEngine,
@@ -47,9 +52,11 @@ import {
   pluginEngineModelName,
   useControlledRemotePluginEngines,
   usePluginEngines,
+  type MobilePluginEngineSelection,
 } from "@/session/pluginEngines";
 import { useRemoteAgentCatalogs } from "@/session/useRemoteAgentCatalogs";
 import { SheetModal } from "@/session/SheetModal";
+import { ALL_PLUGIN_PICKER_AGENTS } from "@/plugins/usePluginPickerEngines";
 import {
   fontWeight,
   lineHeight,
@@ -67,6 +74,25 @@ const SCHEDULE_REFUSAL_KEYS = {
   'bound-model-selection': 'plugins.automationBoundModelSelectionUnsupported',
 } as const satisfies Record<ScheduleUnsupportedReason, string>;
 
+const isAgentNotRegisteredError = (error: unknown) =>
+  /Agent '[^']+' is not registered/i.test(error instanceof Error ? error.message : String(error ?? ''));
+
+const readCachedScheduleCapabilities = (deviceId: string): MobileAgentCapabilities | null => {
+  for (const agent of ALL_PLUGIN_PICKER_AGENTS) {
+    const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agent));
+    if (cached) return cached;
+  }
+  return null;
+};
+
+function isSameValueRecord(a: object, b: object): boolean {
+  const left = a as Record<string, unknown>,
+    right = b as Record<string, unknown>;
+  return [...Object.keys(a), ...Object.keys(b)].every((key) =>
+    Object.is(left[key], right[key]),
+  );
+}
+
 export function PluginScheduleDraft({
   intent,
   deviceId,
@@ -83,9 +109,13 @@ export function PluginScheduleDraft({
     styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
+  const [picker, setPicker] = useState(false),
+    [pickerVisible, setPickerVisible] = useState(false),
+    [busy, setBusy] = useState(false),
+    [saveError, setSaveError] = useState<string | null>(null);
   const link = useDeviceLink(),
     maker = useMobileMakerTransport(deviceId),
-    providers = useDeviceProviders(deviceId);
+    providers = useDeviceProviders(deviceId, picker);
   const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>();
   const remoteSupported = capabilities?.supportsScheduleAgentDeviceSelection === true;
   const owner = useRef(getMobileAuthOwner()).current,
@@ -123,25 +153,46 @@ export function PluginScheduleDraft({
     }));
   };
   const [checkEnabled, setCheckEnabled] = useState(true);
-  const [picker, setPicker] = useState(false),
-    [pickerVisible, setPickerVisible] = useState(false),
-    [busy, setBusy] = useState(false),
-    [saveError, setSaveError] = useState<string | null>(null);
+  const [initial] = useState(() => ({
+    draft: { ...draft, intervalMinutesTouched: undefined },
+    frequency,
+    clock,
+  }));
   useEffect(() => {
     let cancelled = false;
-    setCapabilities(undefined);
-    maker
-      .getCapabilities("claude-code")
-      .then((value) => {
-        if (!cancelled) setCapabilities(normalizeMobileAgentCapabilities(value));
-      })
-      .catch(() => {
-        if (!cancelled) setCapabilities(null);
-      });
+    const probeOwner = getMobileAuthOwner();
+    const relayGen = getSelfHostedRelayRouteGeneration();
+    const isProbeCurrent = () =>
+      !cancelled && isMobileAuthOwnerCurrent(probeOwner) && getSelfHostedRelayRouteGeneration() === relayGen;
+    const cached = readCachedScheduleCapabilities(deviceId);
+    setCapabilities(cached ?? undefined);
+    void (async () => {
+      for (const agent of ALL_PLUGIN_PICKER_AGENTS) {
+        if (!isProbeCurrent()) return;
+        try {
+          const value = await loadMobileAgentCapabilities({
+            deviceId,
+            agentKind: agent,
+            openLink: link.openLink,
+            getCapabilities: () => maker.getCapabilities(agent),
+            isCurrent: isProbeCurrent,
+          });
+          if (isProbeCurrent()) setCapabilities(value);
+          return;
+        } catch (error) {
+          if (!isProbeCurrent()) return;
+          if (!isAgentNotRegisteredError(error)) {
+            setCapabilities(readCachedScheduleCapabilities(deviceId));
+            return;
+          }
+        }
+      }
+      if (isProbeCurrent()) setCapabilities(readCachedScheduleCapabilities(deviceId));
+    })();
     return () => {
       cancelled = true;
     };
-  }, [maker]);
+  }, [deviceId, link.openLink, maker]);
   const remoteCatalogs = useRemoteAgentCatalogs({
     enabled: (picker || !!draft.modelAgentDeviceId) && remoteSupported,
     controlledDeviceId: deviceId,
@@ -152,25 +203,29 @@ export function PluginScheduleDraft({
     deviceId,
     picker || draft.agentKind === "acp",
     pushRefreshActive,
+    link.connectionEpoch,
   );
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: (picker || !!draft.modelAgentDeviceId) && remoteSupported,
     pushRefreshActive,
     discoverAll: picker && remoteSupported,
+    refreshOnDiscoveryOpen: true,
     invoke: link.invoke,
     remoteCatalogs,
     keepDeviceIds: draft.modelAgentDeviceId ? [draft.modelAgentDeviceId] : [],
     connectionEpoch: link.connectionEpoch,
   });
-  const allPluginEngines = [
-    ...pluginEngines.engines,
-    ...(remoteSupported ? remotePluginEngines.engines : []),
-  ];
+  const allPluginEngines = useMemo(
+    () => [
+      ...pluginEngines.engines,
+      ...(remoteSupported ? remotePluginEngines.engines : []),
+    ],
+    [pluginEngines.engines, remotePluginEngines.engines, remoteSupported],
+  );
   const onPluginEnginesOpen = useCallback(() => {
     pluginEngines.refresh();
-    if (remoteSupported) remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh, remoteSupported]);
+  }, [pluginEngines.refresh]);
   useEffect(
     () => () => {
       alive.current = false;
@@ -256,8 +311,11 @@ export function PluginScheduleDraft({
     deviceId,
     maker,
     picker || Boolean(draft.modelGroup),
+    link.connectionEpoch,
   );
-  const selectScheduleModelGroup = async (
+  const assertCurrentRef = useRef(assertCurrent);
+  assertCurrentRef.current = assertCurrent;
+  const selectScheduleModelGroup = useCallback(async (
     id: string,
     overrides?: { effort?: string; fastMode?: boolean | "ultrafast" },
   ): Promise<boolean> => {
@@ -267,7 +325,7 @@ export function PluginScheduleDraft({
       overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fastMode } : undefined,
       remoteSupported ? undefined : { agentDeviceId: null },
     );
-    assertCurrent();
+    assertCurrentRef.current();
     if (!resolved || resolved.outcome !== "routed") return false;
     const { route } = resolved;
     const mappedAgent = route.agentKind === "cc" ? "claude-code" : route.agentKind;
@@ -283,33 +341,68 @@ export function PluginScheduleDraft({
       fastMode: route.fastMode ?? overrides?.fastMode ?? false,
       modelGroup: id,
     }));
-    setPicker(false);
+    setPickerVisible(false);
     return true;
-  };
+  }, [maker, remoteSupported]);
+  const scheduleModelGroupExtras = useMemo(
+    () => ({
+      sourceRoutesPayload: hostModelGroupsPayload,
+      activeRouteId: draft.modelGroup ?? null,
+      onPickMerged: (routeId: string, value: MobileModelConfiguration) =>
+        selectScheduleModelGroup(routeId, { effort: value.effort, fastMode: value.fast }),
+    }),
+    [draft.modelGroup, hostModelGroupsPayload, selectScheduleModelGroup],
+  );
   const scheduleModelGroupOptions = useHostModelGroupPickerOptions(
     hostModelGroupsPayload?.groups ?? null,
     draft.modelGroup ?? null,
-    (id) => selectScheduleModelGroup(id),
+    selectScheduleModelGroup,
     t,
-    {
-      sourceRoutesPayload: hostModelGroupsPayload,
-      activeRouteId: draft.modelGroup ?? null,
-      onPickMerged: (routeId, value) =>
-        selectScheduleModelGroup(routeId, { effort: value.effort, fastMode: value.fast }),
-    },
+    scheduleModelGroupExtras,
   );
   const remoteCatalog = draft.modelAgentDeviceId
     ? remoteCatalogs.find((catalog) => catalog.deviceId === draft.modelAgentDeviceId)
     : undefined;
   const draftIsPluginEngine = draft.agentKind === "acp";
-  const activePluginEngine = draftIsPluginEngine && draft.providerId
-    ? {
-        providerId: draft.providerId,
-        ...(draft.modelAgentDeviceId ? { deviceId: draft.modelAgentDeviceId } : {}),
-        modelId: draft.model || PLUGIN_ENGINE_DEFAULT_MODEL,
-        ...(isPluginEngineEffort(draft.effort) ? { effort: draft.effort } : {}),
-      }
-    : null;
+  const activePluginEngine = useMemo(
+    () =>
+      draftIsPluginEngine && draft.providerId
+        ? {
+            providerId: draft.providerId,
+            ...(draft.modelAgentDeviceId ? { deviceId: draft.modelAgentDeviceId } : {}),
+            modelId: draft.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+            ...(isPluginEngineEffort(draft.effort) ? { effort: draft.effort } : {}),
+          }
+        : null,
+    [draft.effort, draft.model, draft.modelAgentDeviceId, draft.providerId, draftIsPluginEngine],
+  );
+  const selectPluginEngine = useCallback(async (selection: MobilePluginEngineSelection) => {
+    assertCurrentRef.current();
+    setDraft((d) => ({
+      ...d,
+      agentKind: "acp",
+      modelAgentKind: "acp",
+      modelAgentDeviceId: selection.deviceId || undefined,
+      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      providerId: selection.providerId,
+      effort: selection.effort || "",
+      fastMode: false,
+      modelGroup: undefined,
+    }));
+    setPickerVisible(false);
+    return true;
+  }, []);
+  const pluginEngineOptions = useMemo(
+    () => (allPluginEngines.length > 0 || activePluginEngine
+      ? {
+          engines: allPluginEngines,
+          active: activePluginEngine,
+          onOpen: onPluginEnginesOpen,
+          onSelect: selectPluginEngine,
+        }
+      : undefined),
+    [activePluginEngine, allPluginEngines, onPluginEnginesOpen, selectPluginEngine],
+  );
   const activeEngine = draftIsPluginEngine
     ? findPluginEngine(allPluginEngines, draft.providerId, draft.modelAgentDeviceId || null)
     : null;
@@ -337,6 +430,22 @@ export function PluginScheduleDraft({
   const modelName = activeRouteLabel
     ? (concreteModelName ? `${activeRouteLabel} (${concreteModelName})` : activeRouteLabel)
     : concreteModelName;
+  const dirty =
+    !isSameValueRecord({ ...draft, intervalMinutesTouched: undefined }, initial.draft) ||
+    frequency !== initial.frequency ||
+    clock !== initial.clock ||
+    !checkEnabled;
+  const requestClose = () => {
+    if (sent.current || !dirty) return onClose();
+    Alert.alert(
+      t("automations.form.unsavedTitle"),
+      t("automations.form.unsavedBody"),
+      [
+        { text: t("automations.form.keepEditing"), style: "cancel" },
+        { text: t("automations.form.discard"), style: "destructive", onPress: onClose },
+      ],
+    );
+  };
   return (
     <>
       <SheetModal
@@ -344,7 +453,7 @@ export function PluginScheduleDraft({
         onClosed={() => { if (picker) setPickerVisible(true); }}
         keyboardAvoiding
         onBackdropPress={() => {}}
-        onRequestClose={onClose}
+        onRequestClose={requestClose}
       >
         <ScrollView
           keyboardShouldPersistTaps="handled"
@@ -545,40 +654,16 @@ export function PluginScheduleDraft({
               }
             : undefined,
           scope: JSON.stringify([owner.accountKey, deviceId]),
-          agents: ["claude-code", "codex", "pi"],
+          agents: ALL_PLUGIN_PICKER_AGENTS,
           ...(scheduleModelGroupOptions ? { modelGroups: scheduleModelGroupOptions } : {}),
-          loadCapabilities: async (kind) => {
-            const caps = normalizeMobileAgentCapabilities(
-              await maker.getCapabilities(kind),
-            );
-            if (!caps) throw new Error("CAPABILITIES_UNAVAILABLE");
-            return caps;
-          },
-          ...(allPluginEngines.length > 0 || activePluginEngine
-            ? {
-                pluginEngines: {
-                  engines: allPluginEngines,
-                  active: activePluginEngine,
-                  onOpen: onPluginEnginesOpen,
-                  onSelect: async (selection) => {
-                    assertCurrent();
-                    setDraft((d) => ({
-                      ...d,
-                      agentKind: "acp",
-                      modelAgentKind: "acp",
-                      modelAgentDeviceId: selection.deviceId || undefined,
-                      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                      providerId: selection.providerId,
-                      effort: selection.effort || "",
-                      fastMode: false,
-                      modelGroup: undefined,
-                    }));
-                    setPickerVisible(false);
-                    return true;
-                  },
-                },
-              }
-            : {}),
+          loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
+            deviceId,
+            isCurrent: isOpen,
+            agentKind: kind,
+            openLink: link.openLink,
+            getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),
+          }),
+          ...(pluginEngineOptions ? { pluginEngines: pluginEngineOptions } : {}),
           onSelect: async (value, source) => {
             assertCurrent();
             setDraft((d) => ({

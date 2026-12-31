@@ -3,8 +3,14 @@ import type { AgentInputSendOpts, AgentInputSendResult } from './agent-input-coo
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import { runAcceptedCallback, runAcceptedRollback, type AcceptedCallbackLogger } from './acceptedCallbackRunner.js';
 
+export interface QueuedAcceptedCallbackContext {
+  recovered?: boolean;
+  permissionMode?: string;
+  planMode?: boolean;
+}
+
 interface QueuedAcceptedCallback {
-  accepted: () => void | Promise<void>;
+  accepted: (context?: QueuedAcceptedCallbackContext) => void | Promise<void>;
   rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>;
   commit?: () => void | Promise<void>;
   didRun: boolean;
@@ -15,7 +21,7 @@ export function createQueuedAcceptedCallbacks(log?: AcceptedCallbackLogger) {
 
   const registerOwned = (
     clientId: string,
-    accepted: () => void | Promise<void>,
+    accepted: (context?: QueuedAcceptedCallbackContext) => void | Promise<void>,
     rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>,
     commit?: () => void | Promise<void>,
   ): (() => void) => {
@@ -27,7 +33,7 @@ export function createQueuedAcceptedCallbacks(log?: AcceptedCallbackLogger) {
   };
 
   const register = (
-    clientId: string, accepted: () => void | Promise<void>,
+    clientId: string, accepted: (context?: QueuedAcceptedCallbackContext) => void | Promise<void>,
     rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>,
     commit?: () => void | Promise<void>,
   ): void => { registerOwned(clientId, accepted, rollback, commit); };
@@ -72,17 +78,25 @@ export function createQueuedAcceptedCallbacks(log?: AcceptedCallbackLogger) {
     item: AgentInputQueuedMessage,
     recoverySourceClientId?: string,
   ): Promise<void> | undefined => {
+    let recoveredFromClientId = false;
     if (!callbacks.has(item.clientId) && recoverySourceClientId) {
       const original = callbacks.get(recoverySourceClientId);
       if (original && !original.didRun) {
         callbacks.delete(recoverySourceClientId);
         callbacks.set(item.clientId, original);
+        recoveredFromClientId = true;
       }
     }
     const callback = callbacks.get(item.clientId);
     if (!callback) return undefined;
     callback.didRun = true;
-    return runAcceptedCallback(callback.accepted, sessionId, item.clientId, log);
+    const recovered = item.autoResume === true || recoveredFromClientId;
+    const context: QueuedAcceptedCallbackContext = {
+      ...(recovered ? { recovered: true } : {}),
+      ...(item.createOpts?.permissionMode !== undefined ? { permissionMode: item.createOpts.permissionMode } : {}),
+      ...(item.createOpts?.planMode !== undefined ? { planMode: item.createOpts.planMode } : {}),
+    };
+    return runAcceptedCallback(() => callback.accepted(context), sessionId, item.clientId, log);
   };
 
   const discard = (clientId: string): void => {

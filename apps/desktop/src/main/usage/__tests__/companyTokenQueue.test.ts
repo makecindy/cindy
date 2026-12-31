@@ -37,16 +37,28 @@ it.each([
   ['claude-opus-5.5', 'claude-opus-5-5'],
   ['google/gemini-4-neon-xhigh', 'gemini-4-neon'],
   ['accounts/fireworks/models/deepseek-v4p1-flash-1017', 'deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo', 'deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo-60', 'deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash:discount', 'deepseek-v4.1-flash'],
   ['x-ai/grok-4.7-fast', 'grok-4.7-fast'],
   ['openai/gpt-5.1-codex-max', 'openai/gpt-5.1-codex-max'],
   ['OPENAI/GPT-5.1-CODEX-MAX[1m]', 'openai/gpt-5.1-codex-max'],
   ['byok-private/claude-opus-5.5', null],
+  ['byok-private/deepseek-v4.1-flash-promo', null],
   ['private-provider/gemini-4-neon', null],
 ] as const)('projects %s to the allowed wire model %s', (raw, canonical) => {
   const policy = new Set(['claude-opus-5-5', 'anthropic/claude-opus-5-5', 'gemini-4-neon',
     'deepseek-v4.1-flash', 'grok-4.7', 'grok-4.7-fast', 'byok-private/claude-opus-5.5',
     'gpt-5.1-codex', 'openai/gpt-5.1-codex-max']);
   expect(projectUsage(policy, day, raw, counts)?.model ?? null).toBe(canonical);
+});
+
+it('does not attribute OpenRouter Auto Router usage to Cindy auto', () => {
+  expect(projectUsage(new Set(['auto']), day, 'openrouter/auto', counts)).toBeNull();
+  expect(projectUsage(new Set(['openrouter/auto']), day, 'openrouter/auto', counts)?.model).toBe('openrouter/auto');
+  expect(projectUsage(new Set(['auto']), day, 'openrouter/auto:online', counts)).toBeNull();
+  expect(projectUsage(new Set(['auto', 'openrouter/auto']), day, 'openrouter/auto:online', counts)?.model).toBe('openrouter/auto');
+  expect(projectUsage(new Set(['auto', 'openrouter/auto']), day, 'openrouter/auto-high', counts)?.model).toBe('openrouter/auto');
 });
 
 it('projects Codex Max to the base model when the allowlist only contains the base model', () => {

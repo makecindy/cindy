@@ -21,7 +21,7 @@ node --import tsx scripts/macos-qualification/diagnostics.mts inspect --run-dir 
 node --import tsx scripts/macos-qualification/verify-candidate.mts "$HOST_ROOT" "$RELEASE_POLICY" "$TRUSTED_POLICY_SHA256"
 ```
 
-策略包含 runId（十进制字符串）、commit、version、region、arch、payloadSha256，以及每个 Mach-O 相对路径的 signers（Team 和 identifier）。macOS 构建从 GitHub Actions 写入 release.json 的 commit 和 runId，验收时逐项比对。Desktop 另填 desktop.app、sha256、main（包内可执行文件相对路径）及其 signers。目录摘要使用导出的 `inventory(root).digest`：对排序后的相对路径、类型、执行位、链接目标和文件 SHA-256 作 JSON 序列化再取 SHA-256。摘要与身份清单由发行方在签名后计算并固定，不能从待验文件反推信任策略。
+策略包含 runId（十进制字符串）、commit、version、region、arch、payloadSha256，以及每个 Mach-O 相对路径的 signers（Team 和 identifier）。GitHub Actions 自动写入 release.json 的 commit 和 runId，其他打包机传入 CINDY_HOST_COMMIT 与 CINDY_HOST_RUN_ID，验收时逐项比对。生成步骤见 [Host 签名交付](../host-signing/README.md)。Desktop 另填 desktop.app、sha256、main（包内可执行文件相对路径）及其 signers。目录摘要使用导出的 `inventory(root).digest`：对排序后的相对路径、类型、执行位、链接目标和文件 SHA-256 作 JSON 序列化再取 SHA-256。摘要与身份清单由发行方在签名后计算并固定，不能从待验文件反推信任策略。
 
 独立 Host 至少具备下面一种材料。两种均提供时均须通过。
 

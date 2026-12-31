@@ -41,6 +41,30 @@ function flatten(obj, prefix, out) {
   return out;
 }
 
+function checkDuplicateKeys(source) {
+  const stack = [];
+  const tokens = source.matchAll(/("(?:[^"\\]|\\[\s\S])*")([ \t\r\n]*:)?|["{}\[\],]/g);
+  for (const [token, quoted, keySeparator] of tokens) {
+    const parent = stack.at(-1);
+    if (keySeparator && parent?.keys) {
+      const key = JSON.parse(quoted);
+      const segment = /^[A-Za-z_$][\w$-]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+      parent.childPath = parent.path + segment;
+      if (parent.keys.has(key)) throw new Error(`同一对象中有重复键: ${parent.childPath}`);
+      parent.keys.add(key);
+    } else if (token === '{' || token === '[') {
+      const path = parent?.keys ? parent.childPath : parent ? `${parent.path}[${parent.index}]` : '$';
+      stack.push(token === '{' ? { path, keys: new Set(), childPath: path } : { path, index: 0 });
+    } else if (token === '}' || token === ']') {
+      stack.pop();
+    } else if (token === ',' && parent?.index !== undefined) {
+      parent.index++;
+    } else if (token === '"') {
+      return;
+    }
+  }
+}
+
 const { locales, defaultLocale } = parseLocaleConfig();
 const flatByLocale = new Map();
 let hasError = false;
@@ -62,7 +86,9 @@ for (const locale of locales) {
       continue;
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const source = fs.readFileSync(file, 'utf8');
+      checkDuplicateKeys(source);
+      const parsed = JSON.parse(source);
       const namespace = path.basename(namespaceFile, '.json');
       flatten(parsed, namespace === 'common' ? '' : namespace, flat);
     } catch (err) {

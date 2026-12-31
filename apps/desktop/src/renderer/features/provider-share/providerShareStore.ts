@@ -4,10 +4,18 @@ import {
   PROVIDER_METADATA_TRUST_MS,
   providerSharePickerState,
   readProviderMetadataContinuity,
+  scrubProviderShareLabel,
+  type ProviderShareInvitation,
   type ProviderShareReceived,
 } from '@cindy/device-link';
 
-import { hasDeviceProvidersInterest, hasSubscriptionShareCatalog, isSubscriptionShareCatalogStale } from '@/hooks/useDeviceProviders';
+import {
+  type DeviceProvidersPayload,
+  hasDeviceProvidersInterest,
+  hasSubscriptionShareCatalog,
+  isCurrentShareCatalog,
+  isSubscriptionShareCatalogStale,
+} from '@/hooks/useDeviceProviders';
 import { hasDeviceCapabilitiesInterest } from '@/hooks/useAgentCapabilities';
 import {
   evictRemotePluginEngines,
@@ -16,6 +24,7 @@ import {
   prefetchRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import { refreshRemoteCatalogSnapshot, wasShareCatalogRecovered } from '@/lib/remoteCatalogSnapshot';
+import { clearRoutedCatalogNegativeCacheForAgentDevice } from '@/lib/routedCatalogAvailability';
 import { createLogger } from '@/lib/logger';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { getProviderShareFavoriteRegions, reconcileProviderShareFavorites } from '@/state/providerShareFavorites';
@@ -34,6 +43,7 @@ import {
   type ProviderSharePendingRequest,
   type ProviderSharePendingReshare,
 } from './providerShareFormat';
+import { notifyProviderShareReceivedRepeat } from './providerShareReceivedRepeat';
 
 const log = createLogger('providerShareStore');
 
@@ -54,11 +64,58 @@ type ShareRegion = ProviderShareReceived['owner']['region'];
 const EMPTY_OWNER_SNAPSHOT: ReceivedSnapshot = { received: [], loaded: false };
 let receivedOwnerId: string | null = null;
 let receivedOwnerGeneration = 0;
+const labelChangedAt = new WeakMap<ProviderShareReceived, number>();
 const retiredReceivedOwnerKeys = new Set<string>();
 let receivedStarted = false;
 let unsubscribeCatalogPush: (() => void) | undefined;
 let receivedPushSeq = 0;
 const receivedSubscribers = new Set<() => void>();
+const EMPTY_INVITATIONS: readonly ProviderShareInvitation[] = [];
+let invitationsOwnerId: string | null = null;
+let invitationsActive = false;
+let invitationsState: readonly ProviderShareInvitation[] = EMPTY_INVITATIONS;
+const invitationSubscribers = new Set<() => void>();
+
+function sameInvitations(a: readonly ProviderShareInvitation[], b: readonly ProviderShareInvitation[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    const left = a[index];
+    const right = b[index];
+    if (
+      left.shareId !== right.shareId
+      || left.memberId !== right.memberId
+      || left.providerId !== right.providerId
+      || left.providerLabel !== right.providerLabel
+      || left.hostDeviceId !== right.hostDeviceId
+      || left.deviceName !== right.deviceName
+      || left.invitedAt !== right.invitedAt
+      || left.ownerPaused !== right.ownerPaused
+      || left.owner.displayName !== right.owner.displayName
+      || left.owner.avatarUrl !== right.owner.avatarUrl
+      || left.owner.region !== right.owner.region
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function setInvitations(
+  next: readonly ProviderShareInvitation[],
+  ownerId: string | null,
+  active = true,
+): void {
+  const normalized = next.length === 0 ? EMPTY_INVITATIONS : next;
+  const unchanged = invitationsOwnerId === ownerId
+    && invitationsActive === active
+    && sameInvitations(invitationsState, normalized);
+  invitationsOwnerId = ownerId;
+  invitationsActive = active;
+  if (unchanged) return;
+  invitationsState = normalized;
+  for (const listener of invitationSubscribers) listener();
+}
 
 type RegionBudget = NonNullable<ProviderShareReceivedSnapshot['regionBudget']>;
 
@@ -284,8 +341,10 @@ function invalidateShareCatalogs(
       continue;
     }
     if (options?.retireShareIds?.has(shareId)) void refreshRemoteCatalogSnapshot(deviceId, revokedCatalog, { retireOnly: true }).catch(() => undefined);
-    else if (mustClear || !recovered(deviceId)) void refreshRemoteCatalogSnapshot(deviceId, mustClear ? revokedCatalog : undefined)
-      .catch(() => undefined);
+    else if (mustClear || !recovered(deviceId)) {
+      if (!mustClear) clearRoutedCatalogNegativeCacheForAgentDevice(deviceId);
+      void refreshRemoteCatalogSnapshot(deviceId, mustClear ? revokedCatalog : undefined).catch(() => undefined);
+    }
   }
   for (const shareId of removed) {
     const deviceId = providerShareAgentDeviceId(shareId);
@@ -296,6 +355,11 @@ function invalidateShareCatalogs(
     void refreshRemoteCatalogSnapshot(deviceId, revokedCatalog, { retireOnly: true }).catch(() => undefined);
   }
   for (const share of next) {
+    const prior = previousById.get(share.shareId);
+    if (prior && prior !== share) {
+      const since = prior.providerLabel === share.providerLabel ? labelChangedAt.get(prior) : performance.now();
+      if (since !== undefined) labelChangedAt.set(share, since);
+    }
     const deviceId = providerShareAgentDeviceId(share.shareId);
     if (pluginEngineKeyFromProviderId(share.providerId)) {
       if (providerSharePickerState(share) === 'available' && share.hostCapable
@@ -321,6 +385,18 @@ function invalidateShareCatalogs(
   }
 }
 
+function sameReceivedShares(a: readonly ProviderShareReceived[], b: readonly ProviderShareReceived[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((share, index) => share === b[index] || JSON.stringify(share) === JSON.stringify(b[index]));
+}
+
+function sameShareIdSet(a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined): boolean {
+  if ((a?.size ?? 0) !== (b?.size ?? 0)) return false;
+  for (const id of a ?? []) if (!b?.has(id)) return false;
+  return true;
+}
+
 function setReceived(
   next: readonly ProviderShareReceived[],
   options?: ReceivedCatalogUpdate & {
@@ -330,9 +406,12 @@ function setReceived(
     retryCatalogShareIds?: ReadonlySet<string>;
   },
 ): void {
-  const previous = receivedSnapshot.received;
+  const previousSnapshot = receivedSnapshot;
+  const previous = previousSnapshot.received;
+  const previousOwnerId = receivedOwnerId;
+  const previousOwnerGeneration = receivedOwnerGeneration;
   const expiredShareIds = new Set<string>();
-  const filtered = next.filter(share => {
+  const live = next.filter(share => {
     if (retentionLive(retentionRegionOf(share))) return true;
     expiredShareIds.add(share.shareId);
     return false;
@@ -340,26 +419,43 @@ function setReceived(
   for (const share of previous) {
     if (!retentionLive(retentionRegionOf(share))) expiredShareIds.add(share.shareId);
   }
+  const filtered = sameReceivedShares(previous, live) ? previous : live;
+  const loaded = options?.loaded ?? true;
+  const retryCatalogShareIds = options?.retryCatalogShareIds?.size ? options.retryCatalogShareIds : undefined;
   receivedOwnerId = options?.ownerId !== undefined ? options.ownerId : getDataOwnerGeneration().dataOwnerId;
   receivedOwnerGeneration = options?.ownerGeneration ?? getDataOwnerGeneration().generation;
-  receivedSnapshot = {
-    received: filtered,
-    loaded: options?.loaded ?? true,
-    ...(options?.retryCatalogShareIds?.size ? { retryCatalogShareIds: options.retryCatalogShareIds } : {}),
-  };
-  expiredReadSource = null;
-  expiredReadSnapshot = null;
-  expiredReadKey = '';
+  const unchanged = filtered === previous
+    && loaded === previousSnapshot.loaded
+    && sameShareIdSet(retryCatalogShareIds, previousSnapshot.retryCatalogShareIds)
+    && receivedOwnerId === previousOwnerId
+    && receivedOwnerGeneration === previousOwnerGeneration;
+  if (!unchanged) {
+    receivedSnapshot = {
+      received: filtered,
+      loaded,
+      ...(retryCatalogShareIds ? { retryCatalogShareIds } : {}),
+    };
+    expiredReadSource = null;
+    expiredReadSnapshot = null;
+    expiredReadKey = '';
+  }
   invalidateShareCatalogs(previous, filtered, expiredShareIds.size > 0
     ? { ...options, retireShareIds: expiredShareIds } : options);
   const activeShareIds = new Set(filtered.map(share => share.shareId));
   for (const id of shareRetentionRegions.keys()) {
     if (!activeShareIds.has(id)) shareRetentionRegions.delete(id);
   }
+  if (unchanged) {
+    notifyProviderShareReceivedRepeat();
+    return;
+  }
   for (const listener of receivedSubscribers) listener();
 }
 
 function clearReceivedIfOwnerChanged(ownerId: string | null = getDataOwnerGeneration().dataOwnerId): void {
+  if (invitationsOwnerId !== ownerId) {
+    setInvitations(EMPTY_INVITATIONS, ownerId, false);
+  }
   if (receivedOwnerId === ownerId) return;
   if (receivedOwnerId !== null) retiredReceivedOwnerKeys.add(receivedOwnerId + ':' + receivedOwnerGeneration);
   const previous = receivedSnapshot.received;
@@ -420,6 +516,7 @@ function readReceivedSnapshot(value: unknown): ProviderShareReceivedSnapshot | n
     ...(typeof row.receivedChangeSequence === 'number' && Number.isSafeInteger(row.receivedChangeSequence)
       ? { receivedChangeSequence: row.receivedChangeSequence } : {}),
     received: row.received,
+    ...(Array.isArray(row.invitations) ? { invitations: row.invitations } : {}),
     ...(Array.isArray(row.unavailableShareIds) ? { unavailableShareIds: row.unavailableShareIds.filter((id): id is string => typeof id === 'string') } : {}),
     ...(typeof row.active === 'boolean' ? { active: row.active } : {}),
     ...(regionBudget ? { regionBudget } : {}),
@@ -434,6 +531,7 @@ function applyReceivedSnapshot(snapshot: ProviderShareReceivedSnapshot, requestS
   if (ownerChanged) clearRegionRetention();
   if (snapshot.active === false && snapshot.received.length === 0) {
     clearRegionRetention();
+    setInvitations(EMPTY_INVITATIONS, ownerId, false);
     setReceived([], { clearEmpty: true, skipCatalogs: ownerChanged, ownerId });
     return;
   }
@@ -486,10 +584,20 @@ function applyReceivedSnapshot(snapshot: ProviderShareReceivedSnapshot, requestS
     ownerGeneration: snapshot.ownerStamp.ownerGeneration, loaded,
     receivedChangeSequence: snapshot.receivedChangeSequence, retryCatalogShareIds,
     ...(refreshCatalogs ? { refreshShareIds: new Set(incoming.map(share => share.shareId)) } : {}) });
+  setInvitations(
+    snapshot.active === false ? EMPTY_INVITATIONS : (snapshot.invitations ?? EMPTY_INVITATIONS),
+    ownerId,
+    snapshot.active !== false,
+  );
   armRegionRetentionTimer();
 }
 
 function applyReceivedSnapshotBudget(snapshot: ProviderShareReceivedSnapshot, requestStart?: BudgetRequestStart): void {
+  setInvitations(
+    snapshot.active === false ? EMPTY_INVITATIONS : (snapshot.invitations ?? EMPTY_INVITATIONS),
+    snapshot.ownerStamp.dataOwnerId,
+    snapshot.active !== false,
+  );
   if (!advanceRegionRetention(snapshot.regionBudget, Date.now(), performance.now(), requestStart)) return;
   const previous = receivedSnapshot.received;
   const next = previous.filter(share => retentionLive(retentionRegionOf(share, snapshot.shareBudgetRegions)));
@@ -714,6 +822,54 @@ export function useProviderShareReceived(): ReceivedSnapshot {
   return useSyncExternalStore(subscribeReceived, getReceivedSnapshot, getReceivedSnapshot);
 }
 
+export function receivedSharesForDisplay(
+  shares: readonly ProviderShareReceived[],
+  catalogs: ReadonlyMap<string, DeviceProvidersPayload | null>,
+): readonly ProviderShareReceived[] {
+  if (shares !== getReceivedSnapshot().received
+    || !isDataOwnerGenerationCurrent({ dataOwnerId: receivedOwnerId, generation: receivedOwnerGeneration })) return shares;
+  return shares.map(share => {
+    if (share.status !== 'active' || !share.hostOnline || !share.hostCapable
+      || pluginEngineKeyFromProviderId(share.providerId)) return share;
+    const deviceId = providerShareAgentDeviceId(share.shareId);
+    const catalog = catalogs.get(deviceId);
+    if (!catalog || !isCurrentShareCatalog(deviceId, catalog, labelChangedAt.get(share) ?? -Infinity)) return share;
+    const provider = catalog.providers.find(entry => entry.id === share.providerId);
+    if (!provider?.name.trim()) return share;
+    const providerLabel = scrubProviderShareLabel(provider.name,
+      [provider.subscriptionAccount?.identity, provider.openAiAccount?.identity], share.providerLabel);
+    return providerLabel === share.providerLabel ? share : { ...share, providerLabel };
+  });
+}
+
+function subscribeInvitations(listener: () => void): () => void {
+  ensureProviderShareReceivedStarted();
+  invitationSubscribers.add(listener);
+  return () => {
+    invitationSubscribers.delete(listener);
+  };
+}
+
+export function getProviderShareInvitations(): readonly ProviderShareInvitation[] {
+  const owner = getDataOwnerGeneration().dataOwnerId;
+  if (invitationsOwnerId !== owner) return EMPTY_INVITATIONS;
+  return invitationsState;
+}
+
+export function useProviderShareInvitations(): readonly ProviderShareInvitation[] {
+  return useSyncExternalStore(subscribeInvitations, getProviderShareInvitations, getProviderShareInvitations);
+}
+
+export function getProviderShareInvitationsActive(): boolean {
+  const owner = getDataOwnerGeneration().dataOwnerId;
+  if (invitationsOwnerId !== owner) return false;
+  return invitationsActive;
+}
+
+export function useProviderShareInvitationsActive(): boolean {
+  return useSyncExternalStore(subscribeInvitations, getProviderShareInvitationsActive, getProviderShareInvitationsActive);
+}
+
 let pendingRequests: readonly ProviderSharePendingRequest[] = [];
 const pendingSubscribers = new Set<() => void>();
 
@@ -860,6 +1016,10 @@ export function resetProviderShareStoreForTests(): void {
   membershipFailures = 0;
   favoriteRegionHints = { dataOwnerId: null, regions: new Set() };
   receivedSubscribers.clear();
+  invitationsOwnerId = null;
+  invitationsActive = false;
+  invitationsState = EMPTY_INVITATIONS;
+  invitationSubscribers.clear();
   pendingRequests = [];
   pendingSubscribers.clear();
   approvalSelection = null;

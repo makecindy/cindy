@@ -5,6 +5,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import Database from 'better-sqlite3';
 
 import * as schema from '../schema.js';
+import { registerUnicodeLower } from '../registerUnicodeLower.js';
 import { isSqliteVecAvailable } from '../sqliteVecLoader.js';
 import type { DbClient } from './DbClient.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
@@ -21,6 +22,7 @@ export interface DbHandleClientDeps {
 }
 
 export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
+  registerUnicodeLower(deps.db);
   let disposed = false;
   const boundary = new DbErrorBoundary({ onCorruption: deps.onCorruption });
   const guarded = new WeakMap<object, object>();
@@ -73,6 +75,9 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
   }
   let guardedDrizzle: BetterSQLite3Database<typeof schema> | undefined;
   return {
+    withMaintenanceRead: operation => run(() => boundary.wrap('maintenanceScan', () => operation(() => {
+      if (!disposed) boundary.observeError(Object.assign(new Error('database scan detected corruption'), { code: 'SQLITE_CORRUPT' }));
+    }))),
     withMemberDatabase: operation => run(() => operation(deps.db)),
     readLocalWorktreeReferences: async (): Promise<LocalWorktreeReference[]> =>
       run(() => readLocalWorktreeReferences(guard(deps.db), Database, deps.nativeBinding)),

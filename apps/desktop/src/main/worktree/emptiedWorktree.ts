@@ -1,11 +1,9 @@
-import originalFs from 'original-fs';
+import nodeFs from 'node:fs/promises';
 import path from 'node:path';
-
-const fs = originalFs.promises;
 
 const MAX_EMPTIED_TREE_DIRECTORIES = 50_000;
 
-export async function isEmptiedWorktree(root: string): Promise<boolean> {
+export async function isEmptiedWorktree(root: string, fs = nodeFs): Promise<boolean> {
   let count = 1;
   const pending = [root];
   try {

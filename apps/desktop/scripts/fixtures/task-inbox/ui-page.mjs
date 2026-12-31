@@ -29,6 +29,10 @@ export default {
     pinned: {
       about: 'Pinned items in inbox mode share inbox display rules without Snooze or Done buttons',
     },
+    'pinned-empty': {
+      about: 'Keep individual pins when an empty project disappears and restore the project on its next active task',
+      storage: { 'sidebar.taskListMode': 'inbox', 'sidebar.cardMode': 'list' },
+    },
     'pinned-icons': {
       about: 'Pinned tasks show project or dialogue icons by default while tasks inside pinned folders follow the checkbox',
       storage: { 'cc-agent.sidebar.filter.taskInfo': '{"version":2,"fields":["time"]}' },
@@ -225,6 +229,24 @@ export default {
       await ui.capture('offline-undo');
       return;
     }
+    if (ui.case === 'pinned-empty') {
+      const pins = page.locator('[data-sortable-scope="pinned"]');
+      const project = pins.locator('[data-project-header]');
+      const child = pins.locator('[data-session-id="pinned-project-child"]');
+      await project.waitFor();
+      assert.equal(await child.count(), 0);
+      await page.evaluate(() => window.__hideEmptyProjects(true));
+      await project.waitFor({ state: 'detached' });
+      assert.equal(await pins.locator('[data-session-id="pinned-ready"]').count(), 1);
+      await ui.capture('empty-project-hidden');
+      await page.evaluate(() => window.__addPinnedChild());
+      await child.waitFor();
+      assert.equal(await project.count(), 1);
+      assert.equal(await pins.locator('[data-session-id="previous-child"]').count(), 0);
+      assert.equal(await pins.locator('[data-session-id="pinned-ready"]').count(), 1);
+      await ui.capture('project-restored');
+      return;
+    }
     if (ui.case === 'pinned' || ui.case === 'pinned-icons') {
       const pinnedScope = page.locator('[data-sortable-scope="pinned"]');
       const pinnedRow = pinnedScope.locator('[data-session-id="pinned-ready"]');
@@ -273,6 +295,8 @@ export default {
       const working = page.locator('section').filter({ has: page.locator('button', { hasText: await ui.t('ccAgent.sidebar.inbox.working') }) });
       await working.locator('> button').click();
       await page.locator('[data-session-id="ready"]').click();
+      const furthest = await scroller.evaluate((node) => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
+      assert.ok(furthest > 0, 'The sidebar must be able to scroll before the reply');
       await scroller.evaluate((node) => { node.scrollTop = 0; });
       await page.locator('[data-session-id="ready"]').hover({ position: { x: 30, y: 10 } });
       await page.evaluate(() => window.__replyToReady());

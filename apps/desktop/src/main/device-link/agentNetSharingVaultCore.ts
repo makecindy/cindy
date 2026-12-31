@@ -30,10 +30,11 @@ function same(a: fs.BigIntStats, b: fs.BigIntStats | undefined) {
 function withParent<T>(root: string, file: string, write: (() => void) | null, use: (dir: string, verify: () => void) => T): T | null {
   const relative = path.relative(root, file);
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw unavailable();
+  const parts = relative.split(path.sep).slice(0, -1);
   let dir = root;
-  let pin = pinDirectory(root, root);
+  let pin = pinDirectory(root, root, parts.length > 0 ? { allowChildChanges: true } : undefined);
   try {
-    for (const part of relative.split(path.sep).slice(0, -1)) {
+    for (const [index, part] of parts.entries()) {
       const entry = path.join(pin.path, part);
       let expected = fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false });
       if (!expected) {
@@ -44,7 +45,7 @@ function withParent<T>(root: string, file: string, write: (() => void) | null, u
       }
       if (!expected.isDirectory()) throw unavailable();
       dir = path.join(dir, part);
-      const child = pinDirectory(root, dir);
+      const child = pinDirectory(root, dir, index < parts.length - 1 ? { allowChildChanges: true } : undefined);
       pin.close();
       pin = child;
       if (!same(expected, pin.stat)) throw unavailable();

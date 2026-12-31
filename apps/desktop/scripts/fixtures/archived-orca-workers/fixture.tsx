@@ -1,5 +1,6 @@
 import { mountPage, AppFrame } from '../../ui-page/harness';
 import { CCAgentSidebarUpper } from '../../../src/renderer/features/cc-agent/CCAgentSidebarUpper';
+import { SessionNotificationProvider } from '../../../src/renderer/features/cc-agent/SessionNotificationProvider';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { ConversationSearchProvider } from '../../../src/renderer/features/cc-agent/sidebar/conversationSearchContext';
@@ -33,4 +34,4 @@ void mountPage({ route: '/cc-agent', host: (ctx) => {
     agentIsland: {onChanged:sub,getState:async()=>({activities:[]})},
     logToMain: noop,
   };
-}, render: () => <WorktreeProvider><ConversationSearchProvider><AppFrame sidebar={<CCAgentSidebarUpper />} sidebarWidth={400}><div>Issue 16627 synthetic fixture</div></AppFrame></ConversationSearchProvider></WorktreeProvider> });
+}, render: () => <WorktreeProvider><ConversationSearchProvider><SessionNotificationProvider><AppFrame sidebar={<CCAgentSidebarUpper />} sidebarWidth={400}><div>Issue 16627 synthetic fixture</div></AppFrame></SessionNotificationProvider></ConversationSearchProvider></WorktreeProvider> });

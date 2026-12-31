@@ -5,12 +5,14 @@ import { dirname, join } from 'node:path';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { acquireWindowsPackagedInstanceBarrier } from '../../../desktop/src/main/windowsPackagedInstanceBarrier.js';
+import { windowsProfileWindow } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { isHeldProfileSingleton, observeProfileSingleton } from './profile-coexistence.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 
 function singletonLockIdentity(profile: string, pid: number) {
-  if (process.platform !== 'darwin') return '';
+  if (process.platform === 'win32') return String(windowsProfileWindow(profile, pid));
+  if (process.platform !== 'darwin') throw new AdmissionError('HANDOVER_UNVERIFIED');
   const lock = join(profile, 'SingletonLock');
   const first = lstatSync(lock, { bigint: true });
   if (!first.isSymbolicLink() || !first.ino || !readlinkSync(lock).endsWith('-' + pid))
@@ -59,13 +61,19 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
   child.once('exit', lost);
   child.on('error', lost);
   const exited = new Promise<void>(resolve => child.once(child.pid ? 'exit' : 'close', () => resolve()));
-  const release = async () => {
+  const exitsWithin = (ms: number) => new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void exited.then(() => { clearTimeout(timer); resolve(true); });
+  });
+  const release = async (patience = 10_000) => {
     if (child.pid && child.connected) child.disconnect();
-    await exited;
+    if (await exitsWithin(patience)) return;
+    child.kill('SIGKILL');
+    await exitsWithin(3000);
   };
   let mutexReleased = false;
   const controller = new AbortController();
-  const deadline = setTimeout(() => controller.abort(), 10_000);
+  const deadline = setTimeout(() => controller.abort(), 60_000);
   try {
     const result = await Promise.race([
       once(child, 'message', { signal: controller.signal }).then(([message]) => message),
@@ -97,18 +105,18 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
         if (name === null || name === 'SingletonLock' || event === 'rename') recheck();
       });
       monitor.on('error', lost);
-      const physicalCheck = setInterval(recheck, 250).unref();
-      lifetime.signal.addEventListener('abort', () => clearInterval(physicalCheck), { once: true });
     }
+    const physicalCheck = setInterval(recheck, 250).unref();
+    lifetime.signal.addEventListener('abort', () => clearInterval(physicalCheck), { once: true });
     const assertCurrent = () => {
       recheck();
       lifetime.signal.throwIfAborted();
     };
     assertCurrent();
-    return { singletonPid: child.pid, signal: lifetime.signal, assertCurrent, release };
+    return { singletonPid: child.pid, signal: lifetime.signal, assertCurrent, release: () => release() };
   } catch (error) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
-    await release();
+    await release(3000);
     throw error;
   } finally {
     if (!mutexReleased) await startupMutex?.release();

@@ -11,6 +11,7 @@ export interface DomesticRuntimeLease extends DomesticInstance {
   readonly holder: DomesticProcess;
   readonly signal: AbortSignal;
   assertCurrent(): void;
+  assertDelivery?(): void;
 }
 
 export interface DomesticImAuthority {
@@ -24,6 +25,7 @@ export interface DomesticImScope extends DomesticInstance {
   readonly profileHoldGeneration: number;
   readonly signal: AbortSignal;
   assertCurrent(): void;
+  assertDelivery?(): void;
 }
 
 export function captureDomesticImOwnership(
@@ -43,9 +45,15 @@ export function captureDomesticImOwnership(
       throw new Error('[PRECONDITION_FAILED] Domestic IM ownership changed');
     lease.assertCurrent();
   };
+  const assertDelivery = () => {
+    if (!lease.assertDelivery) return assertCurrent();
+    if (signal.aborted || authority.owner() !== owner)
+      throw new Error('[PRECONDITION_FAILED] Domestic IM ownership changed');
+    lease.assertDelivery();
+  };
   assertCurrent();
   const scope: DomesticImScope = {
-    ...instance, profileHoldGeneration: generation, signal, assertCurrent,
+    ...instance, profileHoldGeneration: generation, signal, assertCurrent, assertDelivery,
     forBot(target) {
       assertCurrent();
       if (!target || target === bot) return scope;
@@ -56,6 +64,7 @@ export function captureDomesticImOwnership(
         forBot: targetBot => { child.assertCurrent(); return scope.forBot(targetBot); },
         signal: AbortSignal.any([signal, child.signal]),
         assertCurrent() { assertCurrent(); child.assertCurrent(); },
+        assertDelivery() { assertDelivery(); (child.assertDelivery ?? child.assertCurrent)(); },
       };
     },
   };

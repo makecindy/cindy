@@ -157,7 +157,9 @@ it.each(['lead', 'worker'].flatMap(sessionId => (['codex', 'claude-code', 'pi'] 
     await Promise.all([client.connect(ct), server.connect(st)]);
     const call = (spill = false) => client.callTool(name === 'cindy_slack'
       ? { name: 'slack_call_tool', arguments: { name: 'search', ...(spill ? { out_file: 'private.json' } : {}) } }
-      : { name: 'call_tool', arguments: { name: name === 'cindy_memory' ? 'memory_list' : 'schedule_list', args: {} } });
+      : { name: 'call_tool', arguments: name === 'cindy_memory'
+        ? { name: 'memory_list', args: {} }
+        : { name: 'schedule_list', args: { compact: false } } });
     const denied = (result: unknown) => {
       expect(result).toMatchObject({ isError: true });
       expect(JSON.parse((result as {content:Array<{text:string}>}).content[0]!.text)).toMatchObject({ok:false,errorCode:'CAPABILITY_NOT_AVAILABLE'});

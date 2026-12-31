@@ -865,7 +865,7 @@ describe('serverApiFetch', () => {
           },
         }),
       })
-      .mockRejectedValueOnce(new Error('network URL contained private detail'));
+      .mockRejectedValueOnce(new Error('network URL contained private detail', { cause: { code: 'ECONNRESET' } }));
 
     await expect(
       serverApiFetch('/api/billing/orders/order-1', {
@@ -882,7 +882,7 @@ describe('serverApiFetch', () => {
         baseUrl: 'https://model-access.example.com',
         redactErrorDetails: true,
       }),
-    ).rejects.toBeTruthy();
+    ).rejects.toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
 
     const logged = JSON.stringify({
       error: mocks.logger.error.mock.calls,
@@ -903,7 +903,58 @@ describe('serverApiFetch', () => {
       'serverApiFetch.redacted_network_error',
       'path=/api/billing/orders',
       'method=GET',
+      'code=ECONNRESET',
+      expect.stringMatching(/^ms=\d+$/),
     );
+    expect(mocks.logger.error).toHaveBeenCalledOnce();
+    expect(mocks.logger.warn).toHaveBeenCalledOnce();
+  });
+
+  it.each(['bodyFactory', 'serialization'] as const)('classifies %s failures as UNKNOWN before fetch', async failure => {
+    const rejectBody = () => { throw Object.assign(new Error('PRIVATE_REQUEST_BODY'), { code: 'ENOTFOUND' }); };
+    const bodyOptions = failure === 'bodyFactory' ? { bodyFactory: rejectBody } : { body: { toJSON: rejectBody } };
+    await expect(serverApiFetch('/api/private-resource?token=PRIVATE_QUERY', {
+      ...bodyOptions, baseUrl: 'https://api.example.invalid', method: 'POST',
+      logLabel: '/api/resource', redactErrorDetails: true,
+    })).rejects.toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
+
+    expect(mocks.netFetch).not.toHaveBeenCalled();
+    expect(mocks.logger.error.mock.calls).toEqual([[
+      'serverApiFetch.redacted_network_error', 'path=/api/resource', 'method=POST', 'code=UNKNOWN', expect.stringMatching(/^ms=\d+$/),
+    ]]);
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a local timeout from an external cancellation with a private reason', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const reason = Object.assign(new Error('PRIVATE_ABORT_REASON'), { code: 'ETIMEDOUT' });
+      mocks.netFetch.mockImplementationOnce(() => new Promise(() => {}));
+      mocks.netFetch.mockImplementationOnce(() => new Promise(() => {}));
+      const options = { baseUrl: 'https://api.example.invalid', timeoutMs: 25, redactErrorDetails: true };
+
+      const timedOut = expect(serverApiFetch('/api/resource', options)).rejects.toMatchObject({
+        code: 'NETWORK_ERROR', statusCode: 0,
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      await timedOut;
+
+      const aborted = expect(serverApiFetch('/api/resource', { ...options, signal: controller.signal })).rejects.toBe(reason);
+      await vi.advanceTimersByTimeAsync(5);
+      controller.abort(reason);
+      await aborted;
+
+      expect(mocks.logger.error.mock.calls).toEqual([[
+        'serverApiFetch.redacted_network_error', 'path=/api/resource', 'method=GET', 'code=CLIENT_TIMEOUT', 'ms=25',
+      ]]);
+      expect(mocks.logger.debug.mock.calls).toEqual([[
+        'serverApiFetch.redacted_network_error', 'path=/api/resource', 'method=GET', 'code=ABORTED', 'ms=5',
+      ]]);
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('⚠️ logLabel 路由模板代替真实 path 记日志（插件 ID 在浅层、redactedLogPath 挡不住）', async () => {
@@ -1249,6 +1300,48 @@ describe('serverApiFetch', () => {
     },
   );
 
+  it.each([
+    { stage: 'fetch', status: null, random: 0, hopMs: 1500, extra: [] },
+    { stage: 'body', status: null, random: 0, hopMs: 1500, extra: ['headersMs=300'] },
+    { stage: 'fetch', status: 502, random: 0, hopMs: 1000, extra: ['backoffMs=200'] },
+    { stage: 'fetch', status: 504, random: 0.999, hopMs: 601, extra: ['backoffMs=599'] },
+    { stage: 'body', status: 401, random: 0, hopMs: 800, extra: ['headersMs=300', 'refreshMs=400'] },
+  ])('attributes a shared GET deadline at $stage after $status without logging request data', async ({ stage, status, random, hopMs, extra }) => {
+    vi.useFakeTimers();
+    try {
+      const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+      const transport = vi.fn();
+      if (status) transport.mockImplementationOnce(async () => {
+        await wait(300);
+        return new Response('{}', { status });
+      });
+      transport.mockImplementationOnce(async () => {
+        if (stage === 'fetch') return new Promise<Response>(() => {});
+        await wait(300);
+        return { ok: true, status: 200, json: () => new Promise(() => {}) };
+      });
+      const client = createServerApiClient({
+        fetch: transport, locale: () => 'en', log: mocks.logger, random: () => random,
+        auth: { getAccessToken: () => 'private-token', refresh: async () => { await wait(400); return true; },
+          invalidateSession: mocks.invalidateSession },
+      });
+      const pending = client('/api/device-link/provider-shares/received?private-query', {
+        baseUrl: 'https://private.example.invalid', timeoutMs: 1500, transientGatewayRetries: 1, redactErrorDetails: true,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await pending).toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
+      expect(transport).toHaveBeenCalledTimes(status ? 2 : 1);
+      expect(mocks.invalidateSession).not.toHaveBeenCalled();
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+      expect(mocks.logger.error.mock.calls).toEqual([[
+        'serverApiFetch.redacted_network_error', 'path=/api/device-link/provider-shares', 'method=GET',
+        'code=CLIENT_TIMEOUT', 'ms=' + hopMs, 'phase=' + stage, 'budgetMs=1500', 'hopBudgetMs=' + hopMs, ...extra,
+      ]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns timeout without invalidating session when 401 refresh finishes after deadline', async () => {
     vi.useFakeTimers();
     try {
@@ -1281,6 +1374,9 @@ describe('serverApiFetch', () => {
       expect(transport).toHaveBeenCalledTimes(1);
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(invalidateSession).not.toHaveBeenCalled();
+      expect(mocks.logger.warn.mock.calls).toEqual([[
+        'serverApiFetch.redacted_not_ok', 'path=/api/device-link/provider-shares', 'method=GET', 'status=0', 'code=NETWORK_ERROR',
+      ]]);
     } finally {
       vi.useRealTimers();
     }

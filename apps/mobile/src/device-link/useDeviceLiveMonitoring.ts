@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
-import type { DeviceView } from '@cindy/device-link';
+import { AppState, Platform } from 'react-native';
+import type { DeviceView, WolPowerAction } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
 import { useDeviceLink } from './DeviceLinkContext';
 import { probeDeviceListLive } from './deviceListLiveProbe';
@@ -14,17 +14,34 @@ import {
   canProbeMobilePeerUpdate,
   peerAppUpdateStore,
   probeMobilePeerUpdate,
+  saveMobilePeerUpdatePolicy,
+  type MobilePeerUpdatePolicyPatch,
   startMobilePeerUpdate,
+  suspendMobilePeerUpdateVerification,
   syncMobilePeerUpdateVersion,
   type PeerUpdateEntry,
   type StartPeerUpdateResult,
 } from './peerAppUpdateStore';
 import {
+  forceStopMobileRemoteDesktop,
+  lockMobileRemoteDesktopScreen,
+  mobileRemoteDesktopSessionStore,
+  probeMobileRemoteDesktopSessions,
+  syncMobileRemoteDesktopPeers,
+  type MobileRemoteDesktopActionResult,
+  type MobileRemoteDesktopSessionEntry,
+} from './remoteDesktopSessionStore';
+import {
+  deriveMobileRemotePowerActions,
   deriveMobileWolTargets,
   mobileWolStore,
+  probeMobileWolProxies,
+  probeMobileWolProxy,
+  requestMobileRemotePower,
   syncMobileWolOnlineDevices,
   wakeMobileOfflineDevice,
   type MobileWolPeerReader,
+  type MobileWolPowerResult,
   type MobileWolWakeResult,
 } from './wolStore';
 
@@ -32,6 +49,8 @@ const DETAIL_LIVE_STATUS_INTERVAL_MS = 15_000;
 
 const selectMachineStatuses = () => machineStatusStore.getSnapshot().entries;
 const selectPeerUpdates = () => peerAppUpdateStore.getSnapshot().entries;
+const selectPeerPolicies = () => peerAppUpdateStore.getSnapshot().policies;
+const selectRemoteDesktopSessions = () => mobileRemoteDesktopSessionStore.getSnapshot().entries;
 const selectWolSnapshot = () => mobileWolStore.getSnapshot();
 
 function useAppForeground(): boolean {
@@ -53,6 +72,11 @@ export function useMultiDeviceLiveMonitoring(
   const link = useDeviceLink();
   const foreground = useAppForeground();
   const statuses = useSyncExternalStore(machineStatusStore.subscribe, selectMachineStatuses, selectMachineStatuses);
+  const remoteDesktopSessions = useSyncExternalStore(
+    mobileRemoteDesktopSessionStore.subscribe,
+    selectRemoteDesktopSessions,
+    selectRemoteDesktopSessions,
+  );
   const updates = useSyncExternalStore(peerAppUpdateStore.subscribe, selectPeerUpdates, selectPeerUpdates);
   const wolSnapshot = useSyncExternalStore(mobileWolStore.subscribe, selectWolSnapshot, selectWolSnapshot);
 
@@ -103,7 +127,9 @@ export function useMultiDeviceLiveMonitoring(
 
   useEffect(() => {
     for (const row of rows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
-    syncMobileWolOnlineDevices(rows.map((row) => row.device), { loaded: directoryLoaded });
+    const devices = rows.map((row) => row.device);
+    syncMobileWolOnlineDevices(devices, { loaded: directoryLoaded });
+    syncMobileRemoteDesktopPeers(devices, { loaded: directoryLoaded });
   }, [rows, directoryLoaded]);
 
   const canProbeNow = focused && foreground && link.status === 'online';
@@ -115,6 +141,7 @@ export function useMultiDeviceLiveMonitoring(
     let active = true;
     void probeDeviceListLive(link.invoke, statusTargetsRef.current, updateTargetsRef.current, {
       shouldContinue: () => active,
+      remoteDesktopSessionTargets: statusTargetsRef.current,
       wolProxyTargets: wolProxyTargetsRef.current,
       readWolPeer: wolPeerReader(() => rowsRef.current),
     });
@@ -146,6 +173,7 @@ export function useMultiDeviceLiveMonitoring(
     await probeDeviceListLive(link.invoke, nextStatusTargets, nextUpdateTargets, {
       force: true,
       shouldContinue: () => canProbeNowRef.current,
+      remoteDesktopSessionTargets: nextStatusTargets,
       wolProxyTargets: nextWolProxyTargets,
       readWolPeer: wolPeerReader(() => overrideRows ?? rowsRef.current),
     });
@@ -163,18 +191,23 @@ export function useMultiDeviceLiveMonitoring(
   );
 
   const wakeOfflineDevice = useCallback(
-    (deviceId: string, proxyDeviceIds: readonly string[]): Promise<MobileWolWakeResult> =>
-      wakeMobileOfflineDevice(link.invoke, deviceId, proxyDeviceIds),
+    (
+      deviceId: string,
+      proxyDeviceIds: readonly string[],
+      options?: { onTimeout?: () => void },
+    ): Promise<MobileWolWakeResult> =>
+      wakeMobileOfflineDevice(link.invoke, deviceId, proxyDeviceIds, options),
     [link.invoke],
   );
 
   const wolTargets = useMemo(
-    () => deriveMobileWolTargets(rows, wolSnapshot.proxyEntries, wolSnapshot.wakePhases),
-    [rows, wolSnapshot.proxyEntries, wolSnapshot.wakePhases],
+    () => deriveMobileWolTargets(rows, wolSnapshot.proxyEntries, wolSnapshot.wakePhases, wolSnapshot.wakeTimedOutIds),
+    [rows, wolSnapshot.proxyEntries, wolSnapshot.wakePhases, wolSnapshot.wakeTimedOutIds],
   );
 
   return {
     statuses,
+    remoteDesktopSessions,
     updates,
     wolTargets,
     refreshLive,
@@ -187,22 +220,76 @@ export function useSingleDeviceLiveMonitoring(
   device: DeviceView | undefined,
   canOpen: boolean,
   focused: boolean,
+  allRows?: readonly DeviceListItem<DeviceView>[],
 ) {
-  const link = useDeviceLink();
+  const link = useDeviceLink(device?.deviceId);
   const foreground = useAppForeground();
   const statuses = useSyncExternalStore(machineStatusStore.subscribe, selectMachineStatuses, selectMachineStatuses);
+  const remoteDesktopSessions = useSyncExternalStore(
+    mobileRemoteDesktopSessionStore.subscribe,
+    selectRemoteDesktopSessions,
+    selectRemoteDesktopSessions,
+  );
   const updates = useSyncExternalStore(peerAppUpdateStore.subscribe, selectPeerUpdates, selectPeerUpdates);
+  const policies = useSyncExternalStore(peerAppUpdateStore.subscribe, selectPeerPolicies, selectPeerPolicies);
+  const wolSnapshot = useSyncExternalStore(mobileWolStore.subscribe, selectWolSnapshot, selectWolSnapshot);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
   const deviceId = device?.deviceId ?? '';
+  const peerAvailable = !deviceId || link.getPresenceAvailability?.(deviceId) !== false;
+  const peerEpoch = deviceId ? link.getDevicePresenceEpoch?.(deviceId) : undefined;
   const statusEligible = Boolean(device && device.online && canOpen && isDesktopDevicePlatform(device.platform));
-  const updateEligible = Boolean(device && canProbeMobilePeerUpdate(device, canOpen));
+  const updateEligible = Boolean(device && canProbeMobilePeerUpdate(device, canOpen) && peerAvailable);
   const statusEntry: MachineStatusEntry | undefined = deviceId && statusEligible ? statuses.get(deviceId) : undefined;
-  const updateEntry: PeerUpdateEntry | undefined = deviceId && updateEligible ? updates.get(deviceId) : undefined;
+  const remoteSessionEntry: MobileRemoteDesktopSessionEntry | undefined = deviceId && statusEligible
+    ? remoteDesktopSessions.get(deviceId)
+    : undefined;
+  const remoteSessions = remoteSessionEntry?.kind === 'ready' ? remoteSessionEntry.sessions : [];
+  const wolProxyEntry = deviceId && statusEligible ? wolSnapshot.proxyEntries.get(deviceId) : undefined;
+  const remotePowerActions = useMemo(
+    () => (deviceId && statusEligible ? deriveMobileRemotePowerActions(deviceId, wolSnapshot.proxyEntries) : []),
+    [deviceId, statusEligible, wolSnapshot.proxyEntries],
+  );
+  const wolTarget = useMemo(() => {
+    if (!device || device.online || !allRows || allRows.length === 0) return undefined;
+    return deriveMobileWolTargets(
+      allRows,
+      wolSnapshot.proxyEntries,
+      wolSnapshot.wakePhases,
+      wolSnapshot.wakeTimedOutIds,
+    ).get(device.deviceId);
+  }, [allRows, device, wolSnapshot.proxyEntries, wolSnapshot.wakePhases, wolSnapshot.wakeTimedOutIds]);
+  const offlineWolProxyIds = useMemo(() => {
+    if (!device || device.online || !allRows || !isDesktopDevicePlatform(device.platform)) return [];
+    return allRows
+      .filter((row) => row.device.online && row.canOpen && isDesktopDevicePlatform(row.device.platform))
+      .map((row) => row.device.deviceId);
+  }, [allRows, device]);
+  const offlineWolProxyKey = offlineWolProxyIds.join('\u0000');
+  const offlineWolProxyIdsRef = useRef(offlineWolProxyIds);
+  offlineWolProxyIdsRef.current = offlineWolProxyIds;
+  const allRowsRef = useRef(allRows);
+  allRowsRef.current = allRows;
+  const getPeerLinkIdentity = link.getPeerLinkIdentity;
+  const readWolPeer = useCallback<MobileWolPeerReader>((targetId) => ({
+    link: getPeerLinkIdentity?.(targetId) ?? null,
+    appVersion: allRowsRef.current?.find((row) => row.device.deviceId === targetId)?.device.appVersion
+      ?? (targetId === device?.deviceId ? device.appVersion : undefined),
+  }), [device?.appVersion, device?.deviceId, getPeerLinkIdentity]);
+  const updateEntry: PeerUpdateEntry | undefined = deviceId && updateEligible && link.status === 'online'
+    ? updates.get(deviceId) : undefined;
 
   useEffect(() => {
     if (deviceId) syncMobilePeerUpdateVersion(deviceId, device?.appVersion);
   }, [device?.appVersion, deviceId]);
+
+  useEffect(() => {
+    if (allRows && allRows.length > 0) {
+      const devices = allRows.map((row) => row.device);
+      syncMobileWolOnlineDevices(devices, { loaded: true });
+      syncMobileRemoteDesktopPeers(devices, { loaded: true });
+    }
+  }, [allRows]);
 
   const activeOnline = focused && foreground && link.status === 'online';
   const activeOnlineRef = useRef(activeOnline);
@@ -211,21 +298,67 @@ export function useSingleDeviceLiveMonitoring(
   useEffect(() => {
     if (!activeOnline || !statusEligible || !deviceId) return;
     void probeMachineStatus(link.invoke, deviceId);
-  }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, statusEligible]);
+    void probeMobileRemoteDesktopSessions(link.invoke, deviceId);
+    void probeMobileWolProxy(link.invoke, deviceId, { readPeer: readWolPeer });
+  }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, readWolPeer, statusEligible]);
+
+  useEffect(() => {
+    if (!activeOnline || offlineWolProxyIdsRef.current.length === 0) return;
+    let active = true;
+    void probeMobileWolProxies(link.invoke, offlineWolProxyIdsRef.current, {
+      shouldContinue: () => active,
+      readPeer: readWolPeer,
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeOnline, link.connectionEpoch, link.invoke, offlineWolProxyKey, readWolPeer]);
 
   const statusKind = statusEntry?.kind;
+  const remoteSessionKind = remoteSessionEntry?.kind;
   useEffect(() => {
-    if (!activeOnline || !statusEligible || !deviceId || statusKind === 'update-required') return;
+    if (!activeOnline || !statusEligible || !deviceId) return;
+    if (statusKind === 'update-required' && remoteSessionKind === 'unsupported') return;
     const timer = setInterval(() => {
-      void probeMachineStatus(link.invoke, deviceId, { force: true });
+      if (statusKind !== 'update-required') {
+        void probeMachineStatus(link.invoke, deviceId, { force: true });
+      }
+      if (remoteSessionKind !== 'unsupported') {
+        void probeMobileRemoteDesktopSessions(link.invoke, deviceId, { force: true });
+      }
     }, DETAIL_LIVE_STATUS_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, statusEligible, statusKind]);
+  }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, remoteSessionKind, statusEligible, statusKind]);
+
+  const verificationOnline = link.status === 'online' && updateEligible;
+  const lastVerificationConnection = useRef<{
+    deviceId: string;
+    connectionEpoch: number;
+    peerEpoch: number | undefined;
+    online: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || !deviceId) return;
+    const previous = lastVerificationConnection.current;
+    if (previous?.deviceId === deviceId && previous.online && (
+      !verificationOnline || previous.connectionEpoch !== link.connectionEpoch || previous.peerEpoch !== peerEpoch
+    )) {
+      suspendMobilePeerUpdateVerification(deviceId);
+    }
+    lastVerificationConnection.current = {
+      deviceId, connectionEpoch: link.connectionEpoch, peerEpoch, online: verificationOnline,
+    };
+  }, [deviceId, link.connectionEpoch, peerEpoch, verificationOnline]);
 
   useEffect(() => {
     if (!activeOnline || !updateEligible || !deviceId) return;
-    void probeMobilePeerUpdate(link.invoke, deviceId, { observedVersion: device?.appVersion });
-  }, [activeOnline, device?.appVersion, deviceId, link.connectionEpoch, link.invoke, updateEligible]);
+    void probeMobilePeerUpdate(link.invoke, deviceId, {
+      force: Platform.OS === 'ios',
+      silent: true,
+      observedVersion: device?.appVersion,
+    });
+  }, [activeOnline, device?.appVersion, deviceId, link.connectionEpoch, link.invoke, peerEpoch, updateEligible]);
 
   const refreshStatus = useCallback(async () => {
     if (!statusEligible || !deviceId || link.status !== 'online') return;
@@ -256,9 +389,18 @@ export function useSingleDeviceLiveMonitoring(
     const nextStatusEligible = Boolean(
       targetDevice && targetDevice.online && targetCanOpen && isDesktopDevicePlatform(targetDevice.platform),
     );
-    const nextUpdateEligible = Boolean(targetDevice && canProbeMobilePeerUpdate(targetDevice, targetCanOpen));
+    const nextUpdateEligible = Boolean(targetDevice && canProbeMobilePeerUpdate(targetDevice, targetCanOpen)
+      && link.getPresenceAvailability?.(targetDeviceId) !== false);
+    const nextOfflineProxies = targetDevice && !targetDevice.online
+      ? offlineWolProxyIdsRef.current
+      : [];
     await Promise.all([
       nextStatusEligible ? probeMachineStatus(link.invoke, targetDeviceId, { force: true }) : Promise.resolve(),
+      nextStatusEligible ? probeMobileRemoteDesktopSessions(link.invoke, targetDeviceId, { force: true }) : Promise.resolve(),
+      nextStatusEligible ? probeMobileWolProxy(link.invoke, targetDeviceId, { force: true, readPeer: readWolPeer }) : Promise.resolve(),
+      nextOfflineProxies.length > 0
+        ? probeMobileWolProxies(link.invoke, nextOfflineProxies, { force: true, readPeer: readWolPeer })
+        : Promise.resolve(),
       nextUpdateEligible
         ? probeMobilePeerUpdate(link.invoke, targetDeviceId, {
             force: true,
@@ -266,7 +408,7 @@ export function useSingleDeviceLiveMonitoring(
           })
         : Promise.resolve(),
     ]);
-  }, [canOpen, device, deviceId, link.invoke]);
+  }, [canOpen, device, deviceId, link.getPresenceAvailability, link.invoke, readWolPeer]);
 
   const startUpdate = useCallback(
     (
@@ -274,8 +416,56 @@ export function useSingleDeviceLiveMonitoring(
       currentVersion: string,
       onBackgroundError?: (errorCode: string) => void,
     ): Promise<StartPeerUpdateResult> => {
-      if (!deviceId) return Promise.resolve({ ok: false, code: 'UNREACHABLE' });
+      if (!deviceId || !updateEligible || !activeOnlineRef.current) {
+        return Promise.resolve({ ok: false, code: 'UNREACHABLE' });
+      }
       return startMobilePeerUpdate(link.invoke, deviceId, expectedVersion, currentVersion, onBackgroundError);
+    },
+    [deviceId, link.invoke, updateEligible],
+  );
+
+  const saveUpdatePolicy = useCallback((patch: MobilePeerUpdatePolicyPatch) => {
+    if (!deviceId || !updateEligible || !activeOnlineRef.current) return Promise.resolve(false);
+    return saveMobilePeerUpdatePolicy(link.invoke, deviceId, patch);
+  }, [deviceId, link.invoke, updateEligible]);
+
+  const forceStopRemoteDesktop = useCallback(
+    async (options?: { peerDeviceId?: string; lockScreen?: boolean }): Promise<MobileRemoteDesktopActionResult> => {
+      if (!deviceId || !statusEligible || !activeOnlineRef.current) {
+        return { ok: false, code: 'DESKTOP_UNAVAILABLE' };
+      }
+      const result = await forceStopMobileRemoteDesktop(link.invoke, deviceId, options);
+      if (result.ok) {
+        void probeMobileRemoteDesktopSessions(link.invoke, deviceId, { force: true });
+      }
+      return result;
+    },
+    [deviceId, link.invoke, statusEligible],
+  );
+
+  const lockRemoteScreen = useCallback((): Promise<MobileRemoteDesktopActionResult> => {
+    if (!deviceId || !statusEligible || !activeOnlineRef.current) {
+      return Promise.resolve({ ok: false, code: 'DESKTOP_UNAVAILABLE' });
+    }
+    return lockMobileRemoteDesktopScreen(link.invoke, deviceId);
+  }, [deviceId, link.invoke, statusEligible]);
+
+  const triggerRemotePower = useCallback(
+    (action: WolPowerAction): Promise<MobileWolPowerResult> => {
+      if (!deviceId || !statusEligible || !activeOnlineRef.current) {
+        return Promise.resolve({ ok: false, errorCode: 'WOL_UNAVAILABLE' });
+      }
+      return requestMobileRemotePower(link.invoke, deviceId, action);
+    },
+    [deviceId, link.invoke, statusEligible],
+  );
+
+  const wakeOfflineDevice = useCallback(
+    (proxyDeviceIds: readonly string[]): Promise<MobileWolWakeResult> => {
+      if (!deviceId || !activeOnlineRef.current) {
+        return Promise.resolve({ ok: false, errorCode: 'WOL_UNAVAILABLE' });
+      }
+      return wakeMobileOfflineDevice(link.invoke, deviceId, proxyDeviceIds);
     },
     [deviceId, link.invoke],
   );
@@ -283,12 +473,24 @@ export function useSingleDeviceLiveMonitoring(
   return {
     statusEligible,
     updateEligible,
+    peerAvailable,
     statusEntry,
+    remoteSessionEntry,
+    remoteSessions,
+    wolProxyEntry,
+    remotePowerActions,
+    wolTarget,
     updateEntry,
+    updatePolicy: updateEligible && activeOnline ? policies.get(deviceId) : undefined,
+    saveUpdatePolicy,
     refreshingStatus,
     refreshStatus,
     checkUpdate,
     refreshAll,
     startUpdate,
+    forceStopRemoteDesktop,
+    lockRemoteScreen,
+    triggerRemotePower,
+    wakeOfflineDevice,
   };
 }

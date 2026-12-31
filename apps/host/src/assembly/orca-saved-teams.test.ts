@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { ORCA_SAVED_TEAMS_CHANGED } from '@cindy/maker-shared/host-ipc-registry';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
 import type { HostAssemblyContext, HostAssemblyEvent } from './context.js';
-import { orcaSavedTeamsAssembly } from './orca-saved-teams.js';
+import { getHostOrcaSavedTeamsService, orcaSavedTeamsAssembly } from './orca-saved-teams.js';
 
 test('Host bindings persist the active account, publish one scoped invalidation and reject import and held writes', async () => {
   const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-orca-saved-teams-'));
@@ -24,11 +24,15 @@ test('Host bindings persist the active account, publish one scoped invalidation 
       },
     } as HostAssemblyContext;
     const bindings = orcaSavedTeamsAssembly.bind(ctx);
+    const toolService = getHostOrcaSavedTeamsService(ctx)!;
+    assert.equal(toolService, getHostOrcaSavedTeamsService(ctx));
+    const toolWrite = mock.method(toolService, 'apply');
     const add = { kind: 'add', name: 'Release review', members: [{ role: 'reviewer', agent: 'codex', model: '', providerId: null }] };
     const imported = await bindings['maker:orca-saved-teams:apply']([stamp, { kind: 'import', source: { kind: 'missing' } }], request);
     assert.deepEqual(imported, { ok: false, reason: 'import-not-allowed' });
     const saved = await bindings['maker:orca-saved-teams:apply']([stamp, add], request);
     assert.equal((saved as { ok: boolean }).ok, true);
+    assert.equal(toolWrite.mock.callCount(), 1);
     assert.deepEqual(events, [{ type: 'plugin_push', channel: ORCA_SAVED_TEAMS_CHANGED, payload: 1, ownerStamp: owner }]);
     held = true;
     const denied = await bindings['maker:orca-saved-teams:apply']([stamp, add], request);

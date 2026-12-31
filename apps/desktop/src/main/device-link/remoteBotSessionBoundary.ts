@@ -1,6 +1,10 @@
 import { PROJECT_ARCHIVE_CHANNEL } from '../../shared/projectArchive.js';
 import { isPluginObserveTaskStatus, parseSessionStatusIds, SESSION_STATUS_PROJECTION } from '../../shared/pluginObserve.js';
-import { DL_HISTORY_QUERY_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, TASK_ACTIVITY_SNAPSHOT, topicForPush } from '@cindy/device-link';
+import { DL_HISTORY_QUERY_CHANNEL, isScopedPeer, REMOTE_RESOURCE_INVOKE_CHANNEL, TASK_ACTIVITY_SNAPSHOT, topicForPush } from '@cindy/device-link';
+import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { findInterruptedAwaitingAnswerCards } from '../localDb/interruptedResumeCandidates.js';
+import { listInterruptedPendingRows } from '../localDb/sessionActiveTurn.js';
 import { isBotDeletionReceipt } from '../localDb/ipc/botRemoteSettingsResource.js';
 import { TEAMMATES_REMOTE_COLLECTION_ID } from '../localDb/ipc/botRemoteResourceProjection.js';
 import { currentDbRpcAdmissionClass, type DbRpcAdmissionClass } from '../localDb/client/rpcAdmission.js';
@@ -102,6 +106,10 @@ function sessionIds(value: unknown): string[] {
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
 }
 
+function readSingleAccess(single: Lookup, id: string, kind: RemoteSessionLookupKind): Promise<RemoteBotSessionAccess> {
+  return readPushSessionAccess(single, [id], kind).then((rows) => rows[0] ?? 'hidden');
+}
+
 export async function assertRemoteBotInvocationAllowed(args: unknown[], channel = '', response?: unknown): Promise<void> {
   if (channel === 'local-db:bots:dm-thread:list' || channel === 'local-db:bots:dm-thread:ensure') {
     const body = record(args[0]);
@@ -114,7 +122,11 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
       throw new Error('[INVALID_PARAMS] Invalid private topic root');
     }
     if (!lookup) throw new Error('[HOST_NOT_READY] Topic visibility is not ready');
-    if (await lookup(botId, 'bot') !== 'visible' || await lookup(rootSessionId, 'session') === 'hidden') {
+    const [botAccess, rootAccess] = await Promise.all([
+      readSingleAccess(lookup, botId, 'bot'),
+      readSingleAccess(lookup, rootSessionId, 'session'),
+    ]);
+    if (botAccess !== 'visible' || rootAccess === 'hidden') {
       throw new Error('[NOT_FOUND] Topic does not exist');
     }
     return;
@@ -133,7 +145,7 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
         if (typeof teammateId !== 'string' || !teammateId || teammateId.length > 256) {
           throw new Error('[INVALID_PARAMS] Invalid history teammate ID');
         }
-        if (await lookup(teammateId, 'bot') === 'hidden') throw new Error('[NOT_FOUND] History page is no longer available');
+        if (await readSingleAccess(lookup, teammateId, 'bot') === 'hidden') throw new Error('[NOT_FOUND] History page is no longer available');
       }
       const originId = query?.origin_session_id;
       if (originId !== undefined) {
@@ -141,7 +153,7 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
           throw new Error('[INVALID_PARAMS] Invalid history origin session ID');
         }
         if (!originId.includes('::')) {
-          const access = await lookup(originId, 'session');
+          const access = await readSingleAccess(lookup, originId, 'session');
           if (access === 'hidden' || access === 'background') throw new Error('[NOT_FOUND] History page is no longer available');
         }
       }
@@ -153,7 +165,7 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
     if (typeof id !== 'string' || !id.trim() || id.length > 512) {
       throw new Error('[INVALID_PARAMS] Invalid review source session ID');
     }
-    if (lookup && await lookup(id.trim(), 'session') === 'hidden') {
+    if (lookup && await readSingleAccess(lookup, id.trim(), 'session') === 'hidden') {
       throw new Error('[NOT_FOUND] Session does not exist');
     }
     return;
@@ -163,7 +175,7 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
     if (typeof id !== 'string' || !id.trim() || id.length > 256) {
       throw new Error('[INVALID_PARAMS] Invalid review session ID');
     }
-    if (lookup && await lookup(id, 'session') === 'hidden') {
+    if (lookup && await readSingleAccess(lookup, id, 'session') === 'hidden') {
       throw new Error('[NOT_FOUND] Session does not exist');
     }
     return;
@@ -180,8 +192,10 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
       throw new Error('[INVALID_PARAMS] Invalid task tag session IDs');
     }
     if (lookup && Array.isArray(targets)) {
-      for (const id of new Set(targets.map((id: string) => id.trim()))) {
-        if (await lookup(id, 'session') === 'hidden') throw new Error('[NOT_FOUND] Session does not exist');
+      const uniqueTargets = [...new Set(targets.map((id: string) => id.trim()))];
+      const accesses = await readPushSessionAccess(lookup, uniqueTargets, 'session');
+      if (accesses.some((access) => access === 'hidden')) {
+        throw new Error('[NOT_FOUND] Session does not exist');
       }
     }
     return;
@@ -189,29 +203,77 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
   if (!lookup) return;
   if (channel === 'maker:bot-direct-message-thread:get') {
     const viewerBotId = args[1];
-    if (typeof viewerBotId !== 'string' || await lookup(viewerBotId, 'bot') !== 'visible') {
+    if (typeof viewerBotId !== 'string' || await readSingleAccess(lookup, viewerBotId, 'bot') !== 'visible') {
       throw new Error('[NOT_FOUND] Resource does not exist');
     }
     return;
   }
-  const ids = new Set(args.flatMap((arg, index) => [
+  const ids = [...new Set(args.flatMap((arg, index) => [
     ...(index === 0 && typeof arg === 'string' ? [arg] : []), ...sessionIds(arg),
-  ]));
-  for (const id of ids) {
-    if (
-      (await lookup(id, channel.startsWith('local-db:bots:') ? 'bot' : 'session')) === 'hidden') throw new Error('[NOT_FOUND] Session does not exist');
+  ]))];
+  if (ids.length > 0) {
+    const kind: RemoteSessionLookupKind = channel.startsWith('local-db:bots:') ? 'bot' : 'session';
+    const accesses = await readPushSessionAccess(lookup, ids, kind);
+    if (accesses.some((access) => access === 'hidden')) {
+      throw new Error('[NOT_FOUND] Session does not exist');
+    }
   }
+  const botRefIds: string[] = [];
   for (const arg of args) {
     const row = record(arg);
     const ref = record(row?.ref) ?? record(row?.resourceRef);
     if (ref?.kind !== 'bot' || typeof ref.id !== 'string') continue;
     if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL && ref.collectionId === TEAMMATES_REMOTE_COLLECTION_ID
       && isBotDeletionReceipt(response, ref.id)) continue;
-    if (await lookup(ref.id, 'bot') === 'hidden') throw new Error('[NOT_FOUND] Resource does not exist');
+    botRefIds.push(ref.id);
+  }
+  if (botRefIds.length > 0) {
+    const accesses = await readPushSessionAccess(lookup, [...new Set(botRefIds)], 'bot');
+    if (accesses.some((access) => access === 'hidden')) {
+      throw new Error('[NOT_FOUND] Resource does not exist');
+    }
   }
 }
 
-export async function projectRemoteSessionResult(channel: string, value: unknown): Promise<unknown> {
+export async function projectRemoteSessionResult(channel: string, value: unknown, controllerDeviceId?: string): Promise<unknown> {
+  if (!controllerDeviceId || isScopedPeer(controllerDeviceId) || !lookup ||
+      !['local-db:sessions:list', 'local-db:sessions:get', 'local-db:sessions:get-many'].includes(channel)) {
+    return projectVisibleSessionResult(channel, value);
+  }
+  const owner = getCurrentDbClientSnapshot();
+  const visible = await projectVisibleSessionResult(channel, value);
+  const page = channel === 'local-db:sessions:list' ? record(visible) : null;
+  const items = page?.sessions ?? visible;
+  const rows: unknown[] = Array.isArray(items) ? items : [items];
+  const turns = new Map<string, number>();
+  for (const item of rows) {
+    const row = record(item);
+    if (row && typeof row.id === 'string' && typeof row.interruptedTurnStartedAt === 'number' && hasPendingSessionInterruption(row)) {
+      turns.set(row.id, row.interruptedTurnStartedAt);
+    }
+  }
+  if (!turns.size) return visible;
+  const assertCurrent = () => {
+    if (!owner || getCurrentDbClientSnapshot() !== owner) throw new Error('[PRECONDITION_FAILED] Session owner changed');
+  };
+  if (!owner) throw new Error('[HOST_NOT_READY] Session owner is not ready');
+  assertCurrent();
+  const pending = await listInterruptedPendingRows({ client: owner.client, includeBotTasks: true, ids: [...turns.keys()] });
+  assertCurrent();
+  const cards = await findInterruptedAwaitingAnswerCards(
+    pending.filter(row => turns.get(row.sessionId) === row.startedAt), owner.client,
+  );
+  assertCurrent();
+  const projected = rows.map(item => {
+    const row = record(item);
+    if (!row || typeof row.id !== 'string' || !turns.has(row.id)) return item;
+    return { ...row, interruptedAwaitingAnswerAt: cards.has(row.id) ? turns.get(row.id) : null };
+  });
+  if (page) return { ...page, sessions: projected };
+  return Array.isArray(items) ? projected : projected[0];
+}
+
+async function projectVisibleSessionResult(channel: string, value: unknown): Promise<unknown> {
   if (channel === TASK_ACTIVITY_SNAPSHOT) return projectRemoteBotPush(value, channel);
   if (channel === 'local-db:conversations:search') {
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');

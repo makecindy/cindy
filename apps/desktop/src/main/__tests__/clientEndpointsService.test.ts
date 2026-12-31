@@ -52,6 +52,7 @@ vi.mock('../logger', () => ({
 import {
   activateClientEndpointRealm,
   captureNetLogAround,
+  createUnattendedManifestRetry,
   prepareEndpointNetLogFile,
   promptRetryDialog,
   verifyEndpointNetLogCapture,
@@ -110,10 +111,94 @@ const LOCAL_MANIFEST = JSON.stringify({
 });
 
 describe('启动失败系统提示框', () => {
-  it('使用友好警告文案并展示简短错误信息,但不展示地址、网络诊断或本机路径', () => {
+  const recovery = {
+    isBetaRecoveryAvailable: vi.fn(() => true),
+    launchStartupBetaRecovery: vi.fn<() => Promise<boolean>>(),
+  };
+  afterEach(() => {
+    recovery.isBetaRecoveryAvailable.mockReset();
+    recovery.launchStartupBetaRecovery.mockReset();
+  });
+  const configFailure: ManifestPromptContext = {
+    reason: 'invalid-json',
+    kind: 'config',
+    diagnosis: null,
+    logPath: null,
+    offlineSavedAt: null,
+  };
+
+  it('端点初始化失败时把恢复请求交给启动器，成功后停止初始化', async () => {
+    setCindyPersonalRuntime(true);
+    setCindyVersionEndpointOverride({ manifestText: '{', local: true });
+    try {
+      recovery.launchStartupBetaRecovery.mockResolvedValueOnce(true);
+      showMessageBoxSync.mockReturnValueOnce(2);
+      await expect(initClientEndpoints(recovery)).resolves.toBe(false);
+      expect(recovery.launchStartupBetaRecovery).toHaveBeenCalledTimes(1);
+      expect(getResolvedClientEndpoints).toThrow('client endpoints not initialized');
+    } finally {
+      setCindyPersonalRuntime(false);
+      setCindyVersionEndpointOverride(undefined);
+    }
+  });
+
+  it('恢复交接成功后停止启动，不再发请求或按失败退出', async () => {
+    recovery.launchStartupBetaRecovery.mockResolvedValueOnce(true);
+    showMessageBoxSync.mockReturnValueOnce(2);
+    const fetchManifest = vi.fn(async () => ({ ok: true as const, text: '{' }));
+    const exitApp = vi.fn();
+    const result = await resolveClientEndpointsBlocking({
+      fetchManifest,
+      promptRetry: (context) => promptRetryDialog(context, 'endpoint.json', 'zh-CN', recovery),
+      exitApp,
+    });
+    expect(result).toBeNull();
+    expect(fetchManifest).toHaveBeenCalledTimes(1);
+    expect(showMessageBoxSync).toHaveBeenCalledTimes(1);
+    expect(showMessageBoxSync.mock.calls[0][0].buttons[2]).toBe('恢复正式版');
+    expect(recovery.launchStartupBetaRecovery).toHaveBeenCalledTimes(1);
+    expect(exitApp).not.toHaveBeenCalled();
+  });
+
+  it('取消恢复后回到原弹框，保留已复制反馈和重试入口', async () => {
+    recovery.launchStartupBetaRecovery.mockResolvedValueOnce(false);
+    showMessageBoxSync.mockReturnValueOnce(1).mockReturnValueOnce(2).mockReturnValueOnce(0);
+    expect(await promptRetryDialog(configFailure, 'endpoint.json', 'zh-CN', recovery)).toBe('retry');
+    expect(recovery.launchStartupBetaRecovery).toHaveBeenCalledTimes(1);
+    expect(showMessageBoxSync.mock.calls[2][0]).toEqual(showMessageBoxSync.mock.calls[1][0]);
+    expect(showMessageBoxSync.mock.calls[2][0].detail).toContain('诊断信息已复制');
+  });
+
+  it('恢复交接抛错时仍然可以退出', async () => {
+    recovery.launchStartupBetaRecovery.mockRejectedValueOnce(new Error('handoff failed'));
+    showMessageBoxSync.mockReturnValueOnce(2).mockReturnValueOnce(2);
+    expect(await promptRetryDialog(configFailure, 'endpoint.json', 'zh-CN', recovery)).toBe('exit');
+    expect(showMessageBoxSync.mock.calls[1][0].buttons).not.toContain('恢复正式版');
+    expect(recovery.launchStartupBetaRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it('恢复不可用时不增加按钮，退出行为不变', async () => {
+    recovery.isBetaRecoveryAvailable.mockReturnValue(false);
+    showMessageBoxSync.mockReturnValueOnce(2);
+    expect(await promptRetryDialog(configFailure, 'endpoint.json', 'zh-CN', recovery)).toBe('exit');
+    expect(showMessageBoxSync.mock.calls[0][0].buttons).not.toContain('恢复正式版');
+    expect(recovery.launchStartupBetaRecovery).not.toHaveBeenCalled();
+  });
+
+  it('检查恢复状态抛错时保留原有的重试入口', async () => {
+    recovery.isBetaRecoveryAvailable.mockImplementationOnce(() => {
+      throw new Error('recovery unavailable');
+    });
+    showMessageBoxSync.mockReturnValueOnce(0);
+    expect(await promptRetryDialog(configFailure, 'endpoint.json', 'zh-CN', recovery)).toBe('retry');
+    expect(showMessageBoxSync.mock.calls[0][0].buttons).not.toContain('恢复正式版');
+    expect(recovery.launchStartupBetaRecovery).not.toHaveBeenCalled();
+  });
+
+  it('使用友好警告文案并展示简短错误信息,但不展示地址、网络诊断或本机路径', async () => {
     showMessageBoxSync.mockReturnValueOnce(0);
 
-    const choice = promptRetryDialog(
+    const choice = await promptRetryDialog(
       {
         reason: 'fetch-failed:ERR_CONNECTION_RESET',
         kind: 'network',
@@ -139,6 +224,7 @@ describe('启动失败系统提示框', () => {
     expect(visibleText).toContain('请确认设备已联网');
     expect(visibleText).toContain('错误信息：ERR_CONNECTION_RESET');
     expect(visibleText).toContain('复制诊断信息');
+    expect(visibleText).not.toContain('恢复正式版');
     expect(visibleText).not.toContain('截图');
     expect(visibleText).not.toContain('CINDY-NET-');
     expect(visibleText).not.toContain('43.146.61.38');
@@ -146,10 +232,10 @@ describe('启动失败系统提示框', () => {
     expect(visibleText).not.toContain('/Users/example');
   });
 
-  it('复制诊断后保留弹框,不触发重试或退出,并显示已复制反馈', () => {
+  it('复制诊断后保留弹框,不触发重试或退出,并显示已复制反馈', async () => {
     showMessageBoxSync.mockReturnValueOnce(1).mockReturnValueOnce(0);
 
-    const choice = promptRetryDialog(
+    const choice = await promptRetryDialog(
       {
         reason: 'fetch-failed:ERR_CONNECTION_RESET',
         kind: 'network',
@@ -171,13 +257,13 @@ describe('启动失败系统提示框', () => {
     expect(showMessageBoxSync.mock.calls[1]?.[0].detail).toContain('诊断信息已复制');
   });
 
-  it('复制诊断失败时在弹框内明确提示,不误报为已复制', () => {
+  it('复制诊断失败时在弹框内明确提示,不误报为已复制', async () => {
     showMessageBoxSync.mockReturnValueOnce(1).mockReturnValueOnce(0);
     clipboardWriteText.mockImplementationOnce(() => {
       throw new Error('clipboard unavailable');
     });
 
-    const choice = promptRetryDialog(
+    const choice = await promptRetryDialog(
       {
         reason: 'fetch-failed:ERR_CONNECTION_RESET',
         kind: 'network',
@@ -662,6 +748,27 @@ describe('弹框前的自动重试(mac 首装瞬时失败自愈)', () => {
     expect(sleep).toHaveBeenCalledTimes(2);
     expect(promptRetry).toHaveBeenCalledTimes(1);
     expect(result).toBeNull();
+  });
+});
+
+describe('无人值守的云桌面', () => {
+  it('配置类失败不弹框，按递增间隔重试，服务恢复后继续启动', async () => {
+    const sleep = vi.fn(async (_ms: number) => {});
+    const exitApp = vi.fn();
+    let attempts = 0;
+    const endpoints = await resolveClientEndpointsBlocking({
+      fetchManifest: async () => {
+        attempts += 1;
+        return attempts <= 6 ? { ok: false, detail: 'http-404' } : { ok: true, text: FULL_MANIFEST };
+      },
+      promptRetry: createUnattendedManifestRetry(sleep),
+      exitApp,
+    });
+
+    expect(endpoints?.authApiBaseUrl).toBe('https://auth.remote.example.com');
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([15_000, 30_000, 60_000, 120_000, 300_000, 300_000]);
+    expect(showMessageBoxSync).not.toHaveBeenCalled();
+    expect(exitApp).not.toHaveBeenCalled();
   });
 });
 

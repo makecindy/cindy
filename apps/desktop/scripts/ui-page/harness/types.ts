@@ -7,6 +7,7 @@ export interface UiPageContext {
   theme: UiPageTheme;
   locale: SupportedLocale;
   platform: 'darwin' | 'win32' | 'linux';
+  platformExplicit?: boolean;
   viewport: { width: number; height: number };
   data: Record<string, unknown>;
   storage?: Record<string, string>;

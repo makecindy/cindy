@@ -85,7 +85,7 @@ export function readMessageSender(content: unknown, agentMeta: unknown): Message
       kind: 'worker',
       ...(label && !/^(lead|worker)$/i.test(label) ? { role: label } : {}),
       ...target,
-      ...(origin.autoBridge === true ? { auto: true } : {}),
+      ...(origin.autoBridge === true && origin.followUpEvent !== true ? { auto: true } : {}),
     };
   }
 
@@ -101,6 +101,7 @@ export function readMessageSender(content: unknown, agentMeta: unknown): Message
   };
 }
 
+export const ORCA_FOLLOW_UP_EVENT_MARKER = '[Auto-bridged: 跟进事件]';
 export const ORCA_AUTO_BRIDGE_FAILURE_MARKER = '[Auto-bridged: worker 异常终止]';
 const AUTO_REPORT_MARKER = /^\[Auto-bridged: [^\]\n]*\]\n+/;
 

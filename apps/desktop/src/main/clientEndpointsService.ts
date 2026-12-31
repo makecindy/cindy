@@ -37,6 +37,7 @@ import {
 } from './endpointManifestDialogCopy';
 import { resolveDesktopEndpointManifest } from './endpointManifestLoader';
 import { createLogger, getLogDir } from './logger';
+import { isUnattendedCloudGuest } from './unattendedCloudGuest';
 import { ENDPOINT_MANIFEST_BASE_URL, ENDPOINT_MANIFEST_PEER_BASE_URL } from '../shared/endpoints';
 import { resolvePreferredSystemLocale } from '../shared/locale';
 import {
@@ -62,6 +63,8 @@ const DEFAULT_REALM_MANIFEST_BASE_URLS: RealmManifestBaseUrls =
 const ATTEMPT_TIMEOUT_MS = 15_000;
 
 const AUTO_RETRY_DELAYS_MS: readonly number[] = [800, 2400];
+
+const UNATTENDED_RETRY_DELAYS_MS: readonly number[] = [15_000, 30_000, 60_000, 120_000, 300_000];
 
 const DIAGNOSIS_TOTAL_BUDGET_MS = 15_000;
 
@@ -214,10 +217,12 @@ export interface OfflineManifestCandidate {
   savedAt: string;
 }
 
+type ManifestPromptResult = EndpointManifestDialogChoice | 'recovery-started';
+
 export interface BlockingResolveDeps {
   fetchManifest(timeoutMs: number): Promise<ManifestFetchResult>;
   resolveManifest?(): Promise<ResilientEndpointResult>;
-  promptRetry(context: ManifestPromptContext): EndpointManifestDialogChoice;
+  promptRetry(context: ManifestPromptContext): ManifestPromptResult | Promise<ManifestPromptResult>;
   exitApp(): void;
   timeoutMs?: number;
   allowHttp?: boolean;
@@ -341,13 +346,14 @@ export async function resolveClientEndpointsBlocking(
       logPath ?? 'n/a',
       offline ? 'available' : 'none',
     );
-    const choice = deps.promptRetry({
+    const choice = await deps.promptRetry({
       reason,
       kind,
       diagnosis,
       logPath,
       offlineSavedAt: offline?.savedAt ?? null,
     });
+    if (choice === 'recovery-started') return null;
     if (choice === 'exit') {
       deps.exitApp();
       return null;
@@ -363,11 +369,26 @@ export async function resolveClientEndpointsBlocking(
   }
 }
 
-export function promptRetryDialog(
+interface StartupRecovery {
+  isBetaRecoveryAvailable(): boolean;
+  launchStartupBetaRecovery(): Promise<boolean>;
+}
+
+function canRecoverStable(recovery?: StartupRecovery): boolean {
+  try {
+    return recovery?.isBetaRecoveryAvailable() ?? false;
+  } catch {
+    log.warn('Startup recovery unavailable');
+    return false;
+  }
+}
+
+export async function promptRetryDialog(
   context: ManifestPromptContext,
   sourceLabel: string,
   locale: EndpointManifestDialogLocale,
-): EndpointManifestDialogChoice {
+  recovery?: StartupRecovery,
+): Promise<ManifestPromptResult> {
   let copyStatus: EndpointManifestDialogCopyStatus = 'idle';
   for (;;) {
     const content = buildEndpointManifestDialogContent({
@@ -378,6 +399,7 @@ export function promptRetryDialog(
       diagnosis: context.diagnosis,
       logPath: context.logPath,
       copyStatus,
+      recoveryAvailable: canRecoverStable(recovery),
       offlineSavedAt: context.offlineSavedAt,
     });
     const clicked = dialog.showMessageBoxSync({
@@ -391,6 +413,15 @@ export function promptRetryDialog(
       noLink: true,
     });
     const action: EndpointManifestDialogAction = content.choices[clicked] ?? 'exit';
+    if (action === 'recover-stable') {
+      try {
+        if (await recovery?.launchStartupBetaRecovery()) return 'recovery-started';
+      } catch {
+        recovery = undefined;
+        log.warn('Startup recovery handoff failed');
+      }
+      continue;
+    }
     if (action !== 'copy-diagnostics') return action;
     try {
       clipboard.writeText(content.diagnosticsText);
@@ -405,6 +436,19 @@ export function promptRetryDialog(
       );
     }
   }
+}
+
+export function createUnattendedManifestRetry(
+  sleep: (ms: number) => Promise<void> = defaultSleep,
+): (context: ManifestPromptContext) => Promise<ManifestPromptResult> {
+  let round = 0;
+  return async (context) => {
+    const delay = UNATTENDED_RETRY_DELAYS_MS[Math.min(round, UNATTENDED_RETRY_DELAYS_MS.length - 1)];
+    round += 1;
+    log.warn('unattended cloud computer retries the endpoint manifest in %dms (reason=%s)', delay, context.reason);
+    await sleep(delay);
+    return 'retry';
+  };
 }
 
 let resolvedEndpoints: ClientEndpointMap | null = null;
@@ -652,7 +696,7 @@ function getLogDirSafe(): string | null {
   }
 }
 
-export async function initClientEndpoints(): Promise<boolean> {
+export async function initClientEndpoints(recovery?: StartupRecovery): Promise<boolean> {
   const versionSnapshot = getCindyVersionEndpointOverride();
   const source: EndpointSource = versionSnapshot
     ? { kind: 'file', filePath: 'Cindy Make' }
@@ -699,7 +743,9 @@ export async function initClientEndpoints(): Promise<boolean> {
               (url, timeoutMs) => fetchTextViaNet(`${url}?t=${Date.now()}`, timeoutMs),
             )
         : undefined,
-    promptRetry: (context) => promptRetryDialog(context, sourceLabel, dialogLocale),
+    promptRetry: source.kind === 'cdn' && isUnattendedCloudGuest()
+      ? createUnattendedManifestRetry()
+      : (context) => promptRetryDialog(context, sourceLabel, dialogLocale, recovery),
     exitApp: () => app.exit(1),
     allowHttp: source.kind === 'file',
     expectedRegionWhenPresent: BUILD_AUTH_REGION,

@@ -2847,6 +2847,22 @@ describe('PI durable subagent run store', () => {
     ]);
   });
 
+  it('keeps JSONL separators inside a message across transcript pages', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174004';
+    await writeStatus(root, status(runId));
+    const texts = ['one\u2028two\u2029three', 'next'];
+    const transcript = texts.map((message, at) => JSON.stringify({
+      type: 'cindy.subagent.control', at: at + 100, control: { action: 'steer', message },
+    })).join('\r\n');
+    await writeFile(path.join(root, runId, 'transcript.jsonl'), transcript);
+    const first = await readPiSubagentTranscriptPage(root, runId, { limit: 1 });
+    expect(first.entries.map(entry => entry.content)).toEqual([texts[0]]);
+    expect(first.nextCursor).toBeDefined();
+    const next = await readPiSubagentTranscriptPage(root, runId, { cursor: first.nextCursor });
+    expect(next.entries.map(entry => entry.content)).toEqual([texts[1]]);
+  });
+
   it('pages normalized transcript entries from a UUID-contained run', async () => {
     const root = await makeRoot();
     const runId = '123e4567-e89b-42d3-a456-426614174004';
@@ -2885,6 +2901,33 @@ describe('PI durable subagent run store', () => {
       supported: false,
       entries: [],
     });
+  });
+
+  it('preserves ambiguous identical instructions and failed controls across pages', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174004';
+    await writeStatus(root, status(runId));
+    const transcript = [
+      { type: 'cindy.subagent.control', at: 100, control: { action: 'steer', childId: 'child-1', message: 'check again' } },
+      { type: 'cindy.subagent.child_event', at: 101, childId: 'child-1', event: {
+        type: 'response', command: 'steer', success: false, error: 'not delivered',
+      } },
+      { type: 'cindy.subagent.child_event', at: 102, childId: 'child-1', event: {
+        type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: 'check again' }] },
+      } },
+    ].map((record) => JSON.stringify(record)).join('\n') + '\n';
+    await writeFile(path.join(root, runId, 'transcript.jsonl'), transcript);
+
+    const entries = [];
+    let cursor: string | undefined;
+    do {
+      const page = await readPiSubagentTranscriptPage(root, runId, { cursor, limit: 1 });
+      entries.push(...page.entries);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(entries.map((item) => [item.role, item.content])).toEqual([
+      ['parent', 'check again'], ['system', 'not delivered'], ['parent', 'check again'],
+    ]);
   });
 
   it('normalizes tool frames into paired card data instead of raw event JSON', async () => {

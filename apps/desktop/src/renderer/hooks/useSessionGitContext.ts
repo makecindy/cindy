@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import {
   isDeterministicRemoteRefusalError,
   isRemoteDisabledError,
-  isSharedTaskPeer,
+  isScopedPeer,
 } from '@cindy/device-link';
 
 import type { Session } from '@/lib/ccAgent.types';
@@ -24,7 +24,10 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { getNativeWindowHidden, isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { MAX_STATUS_QUERIES, PR_STATUS_REFRESH_INTERVAL_MS, prStatusKey } from '@/lib/prStatus';
+import { isGitPermissionDenied } from '@/lib/remotePrReadGate';
+import { onRepositoryTrusted } from '@/lib/repositoryTrust';
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
@@ -35,11 +38,13 @@ export { MAX_STATUS_QUERIES, PR_STATUS_REFRESH_INTERVAL_MS, prStatusKey } from '
 const DIR_RERESOLVE_INTERVAL_MS = 60_000;
 const MAX_FAILURE_BACKOFF_MS = 15 * 60_000;
 
+const EMPTY_REFS: SessionPrRef[] = [];
 const GET_FOR_SESSION_CHANNEL = 'git-context:get-for-session';
 
 function classifyDeterministicRemoteRefusal(
   err: unknown,
 ): 'local-control' | 'access-revoked' | 'remote-disabled' | null {
+  if (isGitPermissionDenied(err)) return 'access-revoked';
   if (!isDeterministicRemoteRefusalError(err)) return null;
   const code = extractIpcError(err)?.code;
   if (code === 'DEVICE_LINK_CONTROL_DISABLED') return 'local-control';
@@ -66,6 +71,9 @@ interface ResolvedBranch {
 
 const LAST_BRANCH_LIMIT = 64;
 const lastBranchBySession = new Map<string, ResolvedBranch>();
+subscribeDataOwnerGeneration(() => {
+  lastBranchBySession.clear();
+});
 
 function rememberBranch(sessionId: string, value: ResolvedBranch): void {
   lastBranchBySession.delete(sessionId);
@@ -107,6 +115,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
   const deviceLinkDeviceId =
     session.deviceLinkDeviceId ?? getStickySessionDeviceId(sessionId) ?? null;
   const remoteHostId = session.remoteHostId ?? null;
+  const scoped = isScopedPeer(deviceLinkDeviceId);
   const isDeviceLinkSession = Boolean(deviceLinkDeviceId);
   const isSshSession = Boolean(remoteHostId) && !isDeviceLinkSession;
   const isLocalSession = !isDeviceLinkSession && !isSshSession;
@@ -127,7 +136,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
   const { head, branchSource } = current;
 
   useEffect(() => {
-    if (waitingForAssignment) return;
+    if (waitingForAssignment || scoped) return;
     const publish = (next: ResolvedBranch) => {
       rememberBranch(sessionId, next);
       setResolved({ sessionId, ...next });
@@ -139,6 +148,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     let consecutiveFailures = 0;
     let nextRetryAt = 0;
     let hasAttempted = false;
+    let trustChangedInFlight = false;
     let channelUnsupported = false;
     let localControlDisabled = false;
     let accessRevoked = false;
@@ -295,7 +305,9 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         if (gen === resolveGen) {
           inFlight = false;
           if (!cancelled) {
-            if (shouldRetryAfterRecovery && isVisible() && isRemoteReachable()) {
+            const retryAfterTrust = trustChangedInFlight;
+            trustChangedInFlight = false;
+            if ((shouldRetryAfterRecovery || retryAfterTrust) && isVisible() && isRemoteReachable()) {
               void resolveAndWatch({ background: false });
             } else {
               scheduleNext();
@@ -319,32 +331,36 @@ export function useSessionGitContext(session: Session): SessionGitContext {
       void resolveAndWatch({ background: false });
     };
 
+    const onFocus = () => {
+      const remaining = nextRetryAt - Date.now();
+      if (isDeviceLinkSession && remaining > 0) {
+        scheduleNext(remaining);
+        return;
+      }
+      void resolveAndWatch({ background: false });
+    };
+
     let wasVisible = isVisible();
     const handleVisibilityChange = () => {
       const nextVisible = isVisible();
       if (nextVisible === wasVisible) return;
       wasVisible = nextVisible;
-      if (!nextVisible) {
-        clearTimer();
-        return;
-      }
-      if (!isRemoteReachable()) return;
-      if (!hasAttempted || consecutiveFailures === 0 || Date.now() >= nextRetryAt) {
-        void resolveAndWatch({ background: false });
-      } else {
-        scheduleNext(nextRetryAt - Date.now());
-      }
+      if (nextVisible) onFocus();
+      else clearTimer();
     };
 
-    const onFocus = () => {
-      void resolveAndWatch({ background: false });
-    };
     const offHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => {
       nativeWindowHidden = hidden;
       handleVisibilityChange();
     });
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', onFocus);
+    const offTrusted = isLocalSession
+      ? onRepositoryTrusted(() => {
+          if (inFlight) trustChangedInFlight = true;
+          else void resolveAndWatch({ background: false });
+        })
+      : undefined;
 
     const remoteCleanups: Array<(() => void) | undefined> = [];
     if (isDeviceLinkSession && deviceLinkDeviceId) {
@@ -427,7 +443,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
 
       remoteCleanups.push(
         link?.onStatusChanged?.((payload) => {
-          if (cancelled || isSharedTaskPeer(deviceLinkDeviceId)) return;
+          if (cancelled) return;
           const previousStatus = lastRelayStatus;
           lastRelayStatus = payload.status;
           const hasDirect =
@@ -546,6 +562,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
       clearTimer();
       unsubscribe();
       offHidden?.();
+      offTrusted?.();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', onFocus);
       for (const cleanup of remoteCleanups) cleanup?.();
@@ -557,6 +574,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     sessionId,
     watchConsumer,
     waitingForAssignment,
+    scoped,
     isLocalSession,
     isSshSession,
     isDeviceLinkSession,
@@ -566,15 +584,16 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     worktreePath,
   ]);
 
-  const { registerPrConsumer } = usePrActions();
+  const { registerPrConsumer, trackScopedSession } = usePrActions();
   const sharedPrRefs = usePrRefsForSession(sessionId);
   const { statuses: allStatuses } = usePrStatuses(sessionId);
   useEffect(() => {
     if (waitingForAssignment) return undefined;
+    if (scoped) return trackScopedSession(sessionId);
     return registerPrConsumer(sessionId, deviceLinkDeviceId ?? undefined);
-  }, [sessionId, deviceLinkDeviceId, registerPrConsumer, waitingForAssignment]);
+  }, [sessionId, deviceLinkDeviceId, scoped, registerPrConsumer, trackScopedSession, waitingForAssignment]);
 
-  const prRefs = sharedPrRefs;
+  const prRefs = scoped ? EMPTY_REFS : sharedPrRefs;
   const prStatuses = useMemo(() => {
     const map = new Map<string, PrStatusResult>();
     for (const ref of prRefs.slice(0, MAX_STATUS_QUERIES)) {
@@ -585,5 +604,6 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     return map;
   }, [prRefs, allStatuses]);
 
+  if (scoped) return { head: null, branchSource: null, prRefs, prStatuses };
   return { head, branchSource, prRefs, prStatuses };
 }

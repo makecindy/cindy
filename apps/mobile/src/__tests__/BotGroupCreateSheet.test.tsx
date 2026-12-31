@@ -20,6 +20,7 @@ vi.mock('@/device-link/remoteResources', () => ({ invokeRemoteResourceAction: (.
 vi.mock('@/session/useHostTeammates', () => ({ useHostTeammates: () => ({ rows: h.local, loading: false, failed: false }) }));
 vi.mock('@/session/useBotGroupSettingsManagement', () => ({ useCloudGroupCandidates: () => ({ rows: h.cloud, loading: false, failed: false }) }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BOT_GROUP_ROW_AVATAR_SIZE: 32, BotGroupAvatar: () => null }));
+vi.mock('@/session/CompanionChoice', () => ({ CompanionChoice: () => null }));
 vi.mock('@/session/FormSheet', () => ({ FormSheet: ({ children, trailingAction }: any) => { h.submit = trailingAction; return el('div', null, children); } }));
 import { BotGroupCreateSheet } from '@/session/BotGroupCreateSheet';
 

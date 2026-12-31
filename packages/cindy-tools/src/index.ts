@@ -9,6 +9,7 @@ export {
 export {
   buildGhostRosterPrompt,
   formatGhostRoster,
+  formatGhostRosterWithMeta,
   truncateGhostRosterBrief,
   createCindyGhostsMcpServer,
   prepareStartupGhostToolInputSchema,
@@ -27,8 +28,11 @@ export {
 } from './ghost/mcpServer.js';
 export type {
   CindyForgePackErrorCode,
+  CindyForgeAuthoringReview,
   CindyForgePackResult,
   CindyForgeInstallResult,
+  CindyForgeAudienceRequest,
+  CindyForgeAudienceResult,
   CindyForgePublishAudienceHint,
   CindyForgePublishErrorCode,
   CindyForgePublishResult,
@@ -46,6 +50,7 @@ export type {
   CindyGhostManualRequest,
   CindyGhostManualIndexItem,
   CindyGhostManualResult,
+  CindyRemoteGhostSummary,
   CindyGhostSetupAllowedAction,
   CindyGhostSetupAssessment,
   CindyGhostSetupPlan,
@@ -53,6 +58,7 @@ export type {
   CindyGhostSetupRequirementState,
   CindyGhostToolInfo,
   CindyGhostsMcpDeps,
+  GhostRosterFormatResult,
   GhostRosterItem,
   GhostRosterOptions,
   GhostRosterRank,

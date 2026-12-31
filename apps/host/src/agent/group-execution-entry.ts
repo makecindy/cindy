@@ -56,6 +56,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   assistant: string | null;
   projection: Projection;
   controllerRequest: ChatRequest;
+  assertController?(): void;
   outboxReceipt(): BotGroupOutboxSendAuthority['acknowledge'] | undefined;
   rethrowOutboxError(error: unknown): void;
   snapshot(roomId: string): Promise<Snapshot>;
@@ -85,6 +86,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     retirePlanning: (room, sourceId) => send.retirePlanning(room, sourceId),
   });
   const send = createChatGroupSend({
+    preloadJournalRooms: false,
     endpoint, current, self: () => selfId, api: controllerRequest, changed, localBot,
     isCompanion: projection.isCompanion, memberName: projection.memberName, publicMemberName: projection.publicMemberName,
     resolveGroup: async id => chatId.parse(id), resumeSend: async (id, direct) => {
@@ -127,7 +129,8 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   const control = createChatExecutionPlans({
     ...bindings, request: controllerRequest, recentSnapshot: controllerSnapshot,
     groupRoom: controllerRoom, get actors() { return ports.directory.actors; },
-  }, executor.core.cancelLocalRun);
+    replacePlanIntent(room) { ports.assertController?.(); return send.replacePlanIntent(room); },
+  }, (id, epoch) => { ports.assertController?.(); return executor.core.cancelLocalRun(id, epoch); });
   const action = (fn: () => Promise<{ ok: true }>) => fn().catch(error => chatGroupFailure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error));
   const createAssistantSessionIdsLookup = (getRevision?: () => number) => {
     if (!current()) return Object.assign((): string[] => [], { trackedRoomIds: (): string[] => [] });
@@ -197,11 +200,14 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   return {
     current, refreshOwnership: executor.refreshOwnership,
     cleanupDetachedRoom,
+    checkRoomLeases: executor.core.checkRoomLeases,
     collectLocalCloudRoomIds, reconcileRooms,
+    threadMentions: { namesNobody: send.namesNobody, withReplyRecipient: send.withReplyRecipient,
+      resolveMentions: send.resolveMentions, namedBroadcastMentions: send.namedBroadcastMentions },
     sendMessage: send.sendMessage, editMessage: edits.editMessage, cancelMessageEdits: edits.cancelMessage,
     continueRound: (id: string) => action(() => control.continueRound(id)),
     stopRound: (id: string, scope?: unknown) => action(async () => {
-      await edits.beforeStop(id, scope);
+      await edits.beforeStop(id, scope, ports.assertController);
       return control.stopRound(id, scope);
     }),
     actPlan: (input: unknown, name: string) => action(() => control.actPlan(input, name)),
@@ -231,11 +237,12 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     async detail(value: Snapshot): Promise<Partial<BotGroupDetail>> {
       const id = value.room.id;
       const readonly = Boolean(value.room.archived || value.room.dissolved_at);
+      const ownerMembers = value.room.assistant === false ? value.members.filter(member => !projection.isAssistant(member)) : value.members;
       const executionRead = request<RoomExecution[]>(`/conversations/${id}/executions`);
       const [executions, serverPlans, executionFailures] = await Promise.all([
         executionRead,
         request<ServerPlan[]>(`/conversations/${id}/plans`),
-        executor.core.failureSnapshot(id, value.members, value.messages.map(message => message.id), () => executionRead, undefined, false),
+        executor.core.failureSnapshot(id, value.members, value.messages.map(message => message.id), () => executionRead, undefined, false, member => projection.memberName(member, ownerMembers)),
       ]);
       const workspace = local.workspaces().read(id);
       const { mayStopWork, startedHere } = executor.core;
@@ -264,7 +271,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
         speakers.push({
           botId: localBot(execution.bot_id)?.id ?? execution.bot_id, sessionId: null, executionId: execution.id,
           sourceMessageId: execution.source_message_id, isSelfRequested: execution.requester_id === selfId,
-          ...(wait.assistant && requester ? { requesterName: projection.memberName(requester, value.members) } : {}),
+          ...(wait.assistant && requester ? { requesterName: projection.memberName(requester, ownerMembers) } : {}),
           ...(execution.plan_id || source ? { threadRootId: execution.plan_id ? null : source?.threadRootId ?? null } : {}),
           ...(Number.isFinite(timelineAt) ? { timelineAt } : {}),
           ...(run?.started ? { startedAt: run.started } : {}),

@@ -1,4 +1,5 @@
 import { BRAND_NAME } from './branding.js';
+import { captureRemoteAccess } from './remoteAccessScope.js';
 
 export type SessionDeleteTarget = 'side-chat' | 'task';
 
@@ -37,7 +38,7 @@ export interface MobileUsageWidgetSource {
   id: string;
   kind: 'subscription' | 'balance';
   name: string;
-  logo: 'claude' | 'codex' | 'grok' | 'kimi' | 'cindy' | null;
+  logo: 'claude' | 'codex' | 'grok' | 'kimi' | 'cindy' | 'google' | 'route' | null;
   monogram: string;
   value: string | null;
   unit: string | null;
@@ -45,6 +46,8 @@ export interface MobileUsageWidgetSource {
   level: 'normal' | 'warn' | 'error';
   fill: number;
   cycleFill?: number | null;
+  shortFill?: number | null;
+  weekFill?: number | null;
   reserve: boolean;
   emphasized: boolean;
   when: string;
@@ -52,6 +55,19 @@ export interface MobileUsageWidgetSource {
   stale?: boolean;
   unusedAtReset?: boolean;
   detail?: MobileUsageWidgetDetail;
+  accountCount?: number;
+}
+
+export interface MobileUsageWidgetRoute extends MobileUsageWidgetSource {
+  sourceId?: string;
+  title?: string;
+  children?: MobileUsageWidgetRoute[];
+}
+
+export interface MobileUsageWidgetRouting {
+  defaultScope: string;
+  scopes: { id: string; label: string; sources: MobileUsageWidgetRoute[] }[];
+  allModelsLabel?: string;
 }
 
 export interface MobileUsageWidgetDetail {
@@ -76,18 +92,30 @@ export interface MobileUsageWidgetDay {
   modelTokens?: number[];
 }
 
+export interface MobileUsageWidgetProviderBalance {
+  providerId: string;
+  name: string;
+  fetchedAtMs: number;
+  currency: string;
+  totalBalance: string;
+}
+
 export interface MobileUsageWidgetSnapshot {
+  providerBalances?: MobileUsageWidgetProviderBalance[];
   version: 1;
   generatedAtMs: number;
   updatedAtMs: number | null;
   locale: string;
   moneySymbol: string;
   sources: MobileUsageWidgetSource[];
+  routing?: MobileUsageWidgetRouting;
+  localTokens7d?: number | null;
   usage: {
     scope: 'local' | 'all';
     days: string[];
     daily: MobileUsageWidgetDay[];
     models?: { name: string; harness: 'claude-code' | 'codex' | 'pi' | 'auxiliary' | 'acp' }[];
+    otherModelTokens?: { name: string; tokens: number }[];
   };
   strings: Record<string, string>;
 }
@@ -242,6 +270,7 @@ export interface MobileGoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
+  waitingSince?: number | null;
 }
 
 export interface MobileGoalStatusUpdate {
@@ -356,6 +385,9 @@ export interface CreateSessionAndEnqueueModelRoute {
 }
 
 export interface CreateSessionAndEnqueueWorktree {
+  onDemand?: boolean;
+  agentKind?: string;
+  sparseProfile?: string;
   workingDir: string;
   baseRepo?: string;
   sourceBranch?: string;
@@ -422,6 +454,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'local-db:messages:view-intent',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'maker:send',
   'maker:list-active',
   'maker:set-model',
@@ -511,6 +544,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:schedule:mark-schedule-runs-read',
   'maker:schedule:delete-run',
   'notification:clear-session-attention',
+  'notification:mark-session-unread',
   'maker:project-automation:remove-schedule',
   'maker:input:get-projection',
   'maker:input:enqueue',
@@ -554,7 +588,16 @@ const PERMANENT_REMOTE_ERROR_MARKERS = [
   'DEVICE_UNRESPONSIVE',
 ] as const;
 
+export const PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS = [
+  'CINDY_APP_UPGRADING',
+  'CINDY_UPSTREAM_DISCONNECTED',
+  'CINDY_UPSTREAM_SUPERSEDED',
+  'CINDY_DAEMON_UPGRADING',
+  'REMOTE_DAEMON_STOPPED',
+] as const;
+
 const TRANSIENT_REMOTE_ERROR_MARKERS = [
+  ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   'DbClient not ready',
   'NOT_CONNECTED',
   'LINK_NOT_OPEN',
@@ -573,6 +616,7 @@ const DEFAULT_MAX_ATTEMPTS = 6;
 export interface RemoteRetryOptions {
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  shouldRetry?: (error: unknown) => boolean;
 }
 
 export function isMobileRemoteInvokeChannel(channel: string): channel is MobileRemoteInvokeChannel {
@@ -760,6 +804,7 @@ export async function withTransientRemoteRetry<T>(
 ): Promise<T> {
   const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const sleep = opts.sleep ?? realSleep;
+  const accessContinues = captureRemoteAccess();
   let lastError: unknown;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -767,9 +812,13 @@ export async function withTransientRemoteRetry<T>(
       return await operation();
     } catch (err) {
       lastError = err;
-      const canRetry = attempt < maxAttempts - 1 && isTransientRemoteError(err);
+      const canRetry = attempt < maxAttempts - 1
+        && isTransientRemoteError(err)
+        && accessContinues(err)
+        && (opts.shouldRetry ? opts.shouldRetry(err) : true);
       if (!canRetry) throw err;
       await sleep(backoffMs(attempt));
+      if (!accessContinues(err)) throw err;
     }
   }
 

@@ -14,6 +14,12 @@ import {
   type WorkTimelineNode,
 } from '@cindy/maker-shared/work-activity-projection';
 import { formatToolRowText, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
+import { commandStepImages, latestWorkFoldImages, type ProcessMediaRef } from '@cindy/maker-shared/tool-process-media';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
+import { ChatImageView } from './ChatImageView';
+import { UserImageStrip } from './UserImageStrip';
+import { useChatSessionFile } from './ChatSessionFileContext';
 import { narrationHeadline } from './workPhaseHeadline';
 
 import { CHAT_CHEVRON_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_TRANSITION_CLASS } from './chatChrome';
@@ -69,6 +75,7 @@ export type WorkGroupChild =
       key: string;
       toolCalls: ChatMessage[];
       resultMap: Map<string, string>;
+      resultIsErrorMap?: Map<string, boolean>;
       settledIds: Set<string>;
     }
   | { kind: 'thinking'; key: string; message: ChatMessage }
@@ -82,6 +89,7 @@ export type WorkGroupChild =
       startedAtMs?: number;
       childItems: WorkGroupChild[];
       deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork;
+      expandRequestKey?: string;
     }
   | {
       kind: 'rendered';
@@ -126,6 +134,21 @@ function collectDeferredRunningToolLines(
   };
   visit(children);
   return running.length > limit ? running.slice(-limit) : running;
+}
+
+function collectFoldImages(
+  children: readonly WorkGroupChild[],
+  deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork,
+): ProcessMediaRef[] {
+  return [
+    ...(deferred?.images ?? []),
+    ...children.flatMap((child): ProcessMediaRef[] => {
+      if (child.kind === 'group') return collectFoldImages(child.childItems, child.deferred);
+      return child.kind === 'tools'
+        ? child.toolCalls.flatMap((call) => deferred?.imageCallIds?.has(call.clientId)
+          ? [] : commandStepImages(child.resultMap.get(call.clientId))) : [];
+    }),
+  ];
 }
 
 export function collectLiveWorkActivities(
@@ -452,11 +475,19 @@ export function WorkGroupBlock(props: WorkGroupBlockProps) {
 
 const InspectTeammateProcess = createContext<(() => void) | null>(null);
 
-function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, autoExpand = true, expandable = true }: WorkGroupBlockProps) {
+function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, autoExpand = true, expandable = true, expandRequestKey }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const manual = useExpandedBlockMemory(`${blockId}:manual`);
-  const expanded = expandable && (manual.expanded ? memory.expanded : isStreaming && autoExpand);
+  const appliedRevealRef = useRef<string | undefined>(undefined);
+  const reveal = Boolean(expandable && expandRequestKey !== undefined && appliedRevealRef.current !== expandRequestKey);
+  useLayoutEffect(() => {
+    if (!reveal) return;
+    appliedRevealRef.current = expandRequestKey;
+    memory.setExpanded(true);
+    manual.setExpanded(true);
+  }, [reveal, expandRequestKey, memory, manual]);
+  const expanded = expandable && (reveal || (manual.expanded ? memory.expanded : isStreaming && autoExpand));
   const flattened = useMemo(() => {
     const leaves: WorkGroupChild[] = [];
     const loaders: NonNullable<WorkGroupBlockProps['deferred']>[] = [];
@@ -483,22 +514,26 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
     return () => releases.forEach(release => release?.());
   }, [loaderKey, expanded]);
   const segments = useMemo(() => segmentTeammateWork(flattened.leaves, child => child.kind === 'tools' || child.kind === 'thinking'), [flattened.leaves]);
-  const loadingDetails = flattened.loaders.some(loader => loader.loading);
+  const loadingDetails = flattened.loaders.some(isFirstHistoryDetailLoad);
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
+  const heading = <>
+    <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden>
+      {isStreaming || (expandable && loadingDetails) ? <Spinner size={12} /> : <Layers size={12} />}
+    </span>
+    <span className="min-w-0 break-words">{title}</span>
+  </>;
   if (!expandable) return <div className="min-w-0" data-teammate-process="" data-expandable="false">
-    <div className="inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 py-1 text-left text-12 text-[var(--text-tertiary)]">
-      {isStreaming ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : null}
-      <span className="min-w-0 break-words">{title}</span>
+    <div className="flex min-h-7 w-fit max-w-full items-center gap-2 py-1 text-left text-12 text-[var(--text-tertiary)]">
+      {heading}
     </div>
   </div>;
   return <div className="min-w-0" data-teammate-process="">
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
       onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}
-      className="-ml-2 inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring">
-      {isStreaming || loadingDetails ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : null}
-      <span className="min-w-0 break-words">{title}</span>
+      className="-ml-2 flex min-h-7 w-fit max-w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring">
+      {heading}
       <ChevronRight size={13} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
     </button>
     <Collapse open={expanded}>
@@ -837,6 +872,32 @@ function WorkOverviewLine({ total, onBrush, onOpenFailure }: {
   );
 }
 
+export const WorkFoldImagesMounted = createContext(true);
+
+function WorkFoldImages({ images }: { images: ProcessMediaRef[] }) {
+  const mounted = useContext(WorkFoldImagesMounted);
+  const { sessionId } = useChatSessionFile();
+  const tileHeight = userImageTileHeight(images.length);
+  return (
+    <div className="mt-2 flex min-w-0 flex-col" data-work-fold-images="" style={{ height: tileHeight }}>
+      {mounted && (
+        <UserImageStrip tileHeight={tileHeight} align="start">
+          {images.map((image, index) => (
+            <ChatImageView
+              key={image.url}
+              src={image.url}
+              filename={`image-${index + 1}`}
+              variant="user-attached"
+              tileHeight={tileHeight}
+              sessionId={sessionId}
+            />
+          ))}
+        </UserImageStrip>
+      )}
+    </div>
+  );
+}
+
 function ActivityWorkGroupBlock({
   pluginUi,
   compact = false,
@@ -961,6 +1022,12 @@ function ActivityWorkGroupBlock({
     : runningToolLines.length > 0 ? runningToolLines
     : effectiveExpanded ? activityProjection?.activities : undefined;
   const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);
+
+  const foldImages = useMemo(
+    () => compact || isStreaming || effectiveExpanded
+      ? [] : latestWorkFoldImages(collectFoldImages(foldedChildren, deferred)),
+    [compact, isStreaming, effectiveExpanded, foldedChildren, deferred],
+  );
 
   const onToggle = useCallback(() => {
     if (deferred && !deferred.setVisible) {
@@ -1113,7 +1180,7 @@ function ActivityWorkGroupBlock({
     <div className="work-group flex w-full min-w-0 justify-start" data-work-summary={summary || undefined}>
       <div className="w-full min-w-0">
         {hasRhythm ? (
-          <div className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
+          <div data-work-rhythm-header="" className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
             {header}
             <WorkRhythmBar phases={phases} brush={brush} onOpenPhase={onOpenPhase} />
           </div>
@@ -1148,6 +1215,8 @@ function ActivityWorkGroupBlock({
           </div>
         )}
 
+        {foldImages.length > 0 && <WorkFoldImages images={foldImages} />}
+
         <Collapse key={collapseKey} open={effectiveExpanded}>
           <div
             className={cn(
@@ -1167,7 +1236,11 @@ function ActivityWorkGroupBlock({
                     child={child}
                     compact={compact}
                     timeline={timeline}
-                    expandRequestKey={child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined}
+                    expandRequestKey={
+                      child.kind === 'group' && child.expandRequestKey
+                        ? child.expandRequestKey
+                        : (child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined)
+                    }
                     highlightClientId={highlightClientId}
                     toolActivities={
                       child.kind === 'tools'
@@ -1177,7 +1250,7 @@ function ActivityWorkGroupBlock({
                   />
                 </Fragment>
               ))}
-            {deferred?.loading && <Spinner size={14} />}
+            {isFirstHistoryDetailLoad(deferred) && <Spinner size={14} />}
             {deferred?.failed && (
               <Button variant="secondary" disabled={deferred.loading} onClick={deferred.retry}>
                 {t('chat.errorBanner.retry')}

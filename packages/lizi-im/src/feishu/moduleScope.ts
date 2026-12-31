@@ -3,25 +3,31 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IMHost } from '../types.js';
 import { defaultLogger, type Logger } from '../logger.js';
 import { FeishuEventBus } from './events.js';
+import type { FeishuRequestGuard } from './restHttp.js';
 
 export interface FeishuScopeOptions {
   host: IMHost | null;
   log?: Logger;
   secretKeyPrefix?: string;
   ipc?: boolean;
+  directTopics?: () => boolean;
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
+  requestGuard?: FeishuRequestGuard;
 }
 
 export interface FeishuScope {
   host: IMHost | null;
   log: Logger;
+  scheduledTopicUpgrade: boolean;
   readonly secretKeyPrefix: string;
   readonly ipc: boolean;
+  directTopics?: () => boolean;
   guestsFor(chatId: string): boolean;
   readonly shouldAnnounceLifecycle?: () => boolean;
   readonly redactRestErrors?: boolean;
+  readonly requestGuard?: FeishuRequestGuard;
   readonly events: FeishuEventBus;
   readonly slots: Map<symbol, unknown>;
 }
@@ -32,6 +38,7 @@ let defaultScope: FeishuScope | null = null;
 export function createFeishuScope(options: FeishuScopeOptions): FeishuScope {
   return {
     host: options.host,
+    scheduledTopicUpgrade: false,
     log: options.log ?? defaultLogger('im:feishu'),
     secretKeyPrefix: options.secretKeyPrefix ?? '',
     ipc: options.ipc !== false,
@@ -44,8 +51,10 @@ export function createFeishuScope(options: FeishuScopeOptions): FeishuScope {
         return false;
       }
     },
+    directTopics: options.directTopics,
     shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
     redactRestErrors: options.redactRestErrors,
+    requestGuard: options.requestGuard,
     events: new FeishuEventBus(),
     slots: new Map(),
   };

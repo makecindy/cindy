@@ -1,6 +1,7 @@
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import ts from 'typescript';
-import { buildMobileHomePresentation } from '@/session/mobileHome';
+import * as mobileHome from '@/session/mobileHome';
+const { buildMobileHomeFilterIndex, buildMobileHomePresentation } = mobileHome;
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,8 +60,18 @@ function item(
     daysAgo?: number;
     agentKind?: string;
     providerId?: string;
+    source?: string;
+    companion?: { id: string; role: string };
     createdDaysAgo?: number;
-    createdBySession?: { sessionId: string; title?: string };
+    createdBySession?: {
+      kind?: 'session';
+      sessionId: string;
+      title?: string;
+      botId?: string;
+      botName?: string;
+      groupId?: string;
+      groupName?: string;
+    };
   } = {},
 ): RemoteSessionListItem {
   const activity = new Date(NOW - (options.daysAgo ?? 0) * DAY).toISOString();
@@ -70,6 +81,8 @@ function item(
     session: {
       agentKind: options.agentKind ?? 'cc',
       ...(options.providerId ? { providerId: options.providerId } : {}),
+      ...(options.source ? { source: options.source } : {}),
+      ...(options.companion ? { companion: options.companion } : {}),
       ...(options.createdBySession ? { createdBySession: options.createdBySession } : {}),
       createdAt: new Date(NOW - (options.createdDaysAgo ?? options.daysAgo ?? 0) * DAY).toISOString(),
       id,
@@ -369,6 +382,44 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(filterSharedHomeRows(sharedRows, hide, NOW).map(row => row.item)).toEqual([unknownOrigin]);
   });
 
+  it('hides group bot and group Cindy tasks with hideGroupChat while preserving private buddy and shared tasks', () => {
+    const groupBotLane = item('group-bot-lane', {
+      source: 'bot',
+      companion: { id: 'b1', role: 'group' },
+    });
+    const groupBotChild = item('group-bot-child', {
+      createdBySession: { kind: 'session', sessionId: 'group-bot-lane', botId: 'b1', groupName: 'Product' },
+    });
+    const unownedGrandchild = item('group-bot-grandchild', {
+      createdBySession: { kind: 'session', sessionId: 'group-bot-child' },
+    });
+    const groupCindyMain = item('group-cindy-main');
+    const groupCindyChild = item('group-cindy-child', {
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1', groupName: 'Product' },
+    });
+    const groupCindyGrandchild = item('group-cindy-grandchild', {
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-child', groupId: 'group-1' },
+    });
+    const privateBuddyChild = item('private-buddy-child', {
+      createdBySession: { kind: 'session', sessionId: 'dm-1', botId: 'b1', botName: 'Mimi' },
+    });
+    const regular = item('regular');
+    const input = home({
+      chats: [groupCindyMain, regular],
+      projects: [project('p', [groupBotLane, groupBotChild, unownedGrandchild, groupCindyChild, groupCindyGrandchild, privateBuddyChild])],
+    });
+    const filters: HomeContentFilters = {
+      ...NO_FILTERS,
+      hideGroupChat: true,
+      isGroupAssistantSession: (row) => row.session.id === 'group-cindy-main',
+    };
+    const filtered = applyHomeContentFilters(input, filters, NOW);
+    expect(filtered.chats.map((row) => row.session.id)).toEqual(['regular']);
+    expect(filtered.projects[0]?.sessions.map((row) => row.session.id)).toEqual(['group-bot-grandchild', 'private-buddy-child']);
+    expect(activeHideCount({ hideGroupChat: true })).toBe(1);
+    expect(activeNarrowFilterCount(filters)).toBe(0);
+  });
+
   it('normalizes, serializes and toggles multi-select harness filters compatibly', () => {
     expect(normalizeVendorFilter('all')).toBe('all');
     expect(normalizeVendorFilter('codex')).toEqual(['codex']);
@@ -550,11 +601,32 @@ describe('task info and retained Home behavior', () => {
   });
 
   it('counts each dialogue automation run in the actual display-menu input', () => {
-    const projectFilterUniverse = { chats: [item('normal'), { ...item('automation'), automationGroup: { sessionCount: 4 } }], projects: [] };
+    const sessions = Array.from({ length: 5 }, (_, i) => ({
+      ...item(String(i)).session, workspaceKind: 'dialogue' as const, workingDir: '',
+      ...(i ? { scheduleId: 'daily', source: 'automation' as const } : {}),
+    }));
+    const projectFilterUniverse = buildMobileHomeFilterIndex({ sessions });
     const options = surfaceValue('homeDisplayPullDownActions', { useMemo, projectFilterUniverse,
       selectedDeviceId: null, teammateOptions: [], pluginSourceOptions: [], pluginHarnessOptions: [], displayMenuState: {}, t: (key: string) => key,
       buildHomeDisplayPullDownActions: (value: unknown) => value });
     expect(options.dialogueCount).toBe(5);
+  });
+
+  it('names each computer once however many projects it has', async () => {
+    const { i18n } = await import('@/i18n');
+    const lookups = (projects: number) => {
+      const sessions = Array.from({ length: projects }, (_, i) => ({ ...item(String(i)).session, workingDir: `/p${i}`,
+        workspaceKind: 'project' as const, deviceLinkDeviceId: `d${i % 2}`, deviceLinkDeviceName: `Computer ${i % 2}` }));
+      const readLabel = vi.spyOn(i18n, 'getResource');
+      const names = buildMobileHomeFilterIndex({ sessions }).projects.map(project => project.deviceName);
+      const count = readLabel.mock.calls.length;
+      readLabel.mockRestore();
+      expect(names).toHaveLength(projects);
+      expect(new Set(names)).toEqual(new Set(['Computer 0', 'Computer 1']));
+      return count;
+    };
+    expect(lookups(2)).toBeGreaterThan(0);
+    expect(lookups(60)).toBe(lookups(2));
   });
 
   it('keeps hidden project slots when applying the actual host-visible subset', () => {
@@ -566,8 +638,8 @@ describe('task info and retained Home behavior', () => {
     const sessions = ['A', 'B'].map((name) => ({ ...item(name).session, title: name, workingDir: '/' + name,
       workspaceKind: 'project', status: 'active', deviceLinkDeviceId: 'd', deviceLinkDeviceName: 'Computer',
       pinnedAt: name === 'A' ? new Date(NOW).toISOString() : null }));
-    const result = surfaceValue('projectFilterUniverse', { useMemo, buildMobileHomePresentation,
-      deviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
+    const result = surfaceValue('projectFilterUniverse', { useMemo, buildMobileHomeFilterIndex,
+      listDeviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
       projectAliases: new Map([['device:d:/A', 'Customer Portal']]),
       t: (key: string) => key, searchQuery: 'no match', statusFilter: 'running', taskListMode: 'inbox' });
     expect(result.projects.map((project: { workingDir: string }) => project.workingDir).sort()).toEqual(['/A', '/B']);
@@ -581,10 +653,63 @@ describe('task info and retained Home behavior', () => {
         useHomeFilterClock: (active: boolean) => active })).toBe(enabled);
     }
     const input = home({ chats: [item('recent', { daysAgo: 0.5 })] });
-    const scope = { useMemo, sharedGroup: { home: input }, applyHomeContentFilters,
+    const scope = { listVisible: true, useVisibleMemo: (_visible: boolean, create: () => unknown) => create(),
+      sharedGroup: { home: input }, applyHomeContentFilters,
       contentFilters: { ...NO_FILTERS, lastActivity: '1d' } };
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW }).chats).toHaveLength(1);
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW + DAY }).chats).toHaveLength(0);
+  });
+
+  it('keeps new-task primary device current when devices change while Home is hidden', () => {
+    const held = new Map<string, { value: unknown; deps: readonly unknown[] }>();
+    const useVisibleMemo = (visible: boolean, create: () => unknown, deps: readonly unknown[]) => {
+      const prev = held.get('listDeviceModels');
+      const same = prev && prev.deps.length === deps.length && prev.deps.every((v, i) => Object.is(v, deps[i]));
+      if (!prev || (visible && !same)) {
+        const next = { value: create(), deps };
+        held.set('listDeviceModels', next);
+        return next.value;
+      }
+      return prev.value;
+    };
+    const render = (
+      listVisible: boolean,
+      deviceModels: Array<{ deviceId: string; name: string; canOpen: boolean; state: string }>,
+      selectedDeviceId: string | null = null,
+    ) => {
+      const listDeviceModels = surfaceValue('listDeviceModels', { listVisible, useVisibleMemo, deviceModels });
+      const home = buildMobileHomePresentation({ devices: listDeviceModels, sessions: [], selectedDeviceId });
+      const newSessionDeviceOptions = surfaceValue('newSessionDeviceOptions', { useMemo, deviceModels });
+      const ref = surfaceValue('newSessionTargetRef', {
+        useRef: (current: unknown) => ({ current }),
+        home,
+        listVisible,
+        deviceModels,
+        homeSessions: [],
+        newSessionDeviceOptions,
+        selectedDeviceId,
+        resolveMobileHomePrimaryDevice: mobileHome.resolveMobileHomePrimaryDevice,
+      });
+      return ref.current as { primaryDevice: { deviceId: string | null } | null; newSessionDeviceOptions: Array<{ deviceId: string }> };
+    };
+    const initial = render(true, [
+      { deviceId: 'mac-a', name: 'Mac A', canOpen: true, state: 'online' },
+      { deviceId: 'mac-b', name: 'Mac B', canOpen: false, state: 'offline' },
+    ]);
+    expect(initial.primaryDevice?.deviceId).toBe('mac-a');
+    const hiddenUpdated = render(false, [
+      { deviceId: 'mac-a', name: 'Mac A', canOpen: false, state: 'offline' },
+      { deviceId: 'mac-b', name: 'Mac B', canOpen: true, state: 'online' },
+    ]);
+    expect(hiddenUpdated.newSessionDeviceOptions.map((d) => d.deviceId)).toEqual(['mac-b']);
+    expect(hiddenUpdated.primaryDevice?.deviceId).toBe('mac-b');
+    expect(render(false, [
+      { deviceId: 'mac-a', name: 'Mac A', canOpen: false, state: 'offline' },
+      { deviceId: 'mac-b', name: 'Mac B', canOpen: true, state: 'online' },
+    ], 'mac-a').primaryDevice).toBeNull();
+    held.clear();
+    expect(render(true, [{ deviceId: 'mac-b', name: 'Mac B', canOpen: false, state: 'offline' }]).primaryDevice).toBeNull();
+    expect(render(false, [{ deviceId: 'mac-b', name: 'Mac B', canOpen: true, state: 'online' }]).primaryDevice?.deviceId).toBe('mac-b');
   });
 
   it('pauses PR polling under another page and refreshes on resume, with cleanup', () => {
@@ -592,7 +717,7 @@ describe('task info and retained Home behavior', () => {
     const hook = file.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'useHomeSessionPr');
     let callback: ts.Expression | undefined;
     function visit(node: ts.Node) {
-      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect') callback = node.arguments[0];
+      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect' && node.arguments[0]?.getText(file).includes('subscribeHomeSessionPrSchedule')) callback = node.arguments[0];
       ts.forEachChild(node, visit);
     }
     if (!hook) throw new Error('Missing PR hook');
@@ -601,8 +726,9 @@ describe('task info and retained Home behavior', () => {
     let visible = true;
     let poll!: () => void;
     let resume!: () => void;
+    let invalidate!: () => void;
     let foreground!: (state: string) => void;
-    const remove = vi.fn(), stopResume = vi.fn(), clearInterval = vi.fn();
+    const remove = vi.fn(), stopResume = vi.fn(), stopInvalidation = vi.fn(), expireHomeSessionPr = vi.fn(), clearInterval = vi.fn();
     const loadHomeSessionPr = vi.fn();
     const refreshHomeSessionPr = vi.fn((_key: string, load: () => unknown, _options: unknown) => { load(); return 0; });
     const AppState = { currentState: 'active', addEventListener: (_event: string, callback: typeof foreground) => { foreground = callback; return { remove }; } };
@@ -613,13 +739,16 @@ describe('task info and retained Home behavior', () => {
       intervalMs: 90_000,
     });
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
-      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
+      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', refreshKeyRef: { current: 'updated' }, refreshActionRef: { current: null }, scope: '0', userId: 'u1',
       subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(), setTimeout: vi.fn(),
+      subscribeHomeSessionPrInvalidation: (_key: string, fn: () => void) => { invalidate = fn; return stopInvalidation; },
+      expireHomeSessionPr,
       onResume: (fn: () => void) => { resume = fn; return stopResume; } });
     const cleanup = effect();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
-    visible = false; poll(); resume();
+    visible = false; poll(); resume(); invalidate();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
+    expect(expireHomeSessionPr).toHaveBeenCalledWith('cache');
     visible = true; resume();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
     expect(refreshHomeSessionPr.mock.calls[1]?.[2]).toMatchObject({ eventful: true, reuseRecentStatuses: true });
@@ -629,9 +758,10 @@ describe('task info and retained Home behavior', () => {
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(3);
     expect(refreshHomeSessionPr.mock.calls[2]?.[2]).toMatchObject({ eventful: true, reuseRecentStatuses: true });
     poll();
-    expect(loadHomeSessionPr.mock.calls.map(args => args.at(-1))).toEqual([false, false, false, true]);
+    expect(loadHomeSessionPr.mock.calls.map(args => args[6])).toEqual([false, false, false, true]);
+    expect(loadHomeSessionPr.mock.calls.every(args => typeof args[7]?.batchGenerationKey === 'string')).toBe(true);
     cleanup(); expect(clearInterval).toHaveBeenCalledWith(1);
-    expect(remove).toHaveBeenCalledOnce(); expect(stopResume).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledOnce(); expect(stopResume).toHaveBeenCalledOnce(); expect(stopInvalidation).toHaveBeenCalledOnce();
   });
 
   it('preserves eventful=false on delayed refreshKey retries so 60s PR status cache is not bypassed', () => {
@@ -639,7 +769,7 @@ describe('task info and retained Home behavior', () => {
     const hook = file.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'useHomeSessionPr');
     let callback: ts.Expression | undefined;
     function visit(node: ts.Node) {
-      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect') callback = node.arguments[0];
+      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect' && node.arguments[0]?.getText(file).includes('subscribeHomeSessionPrSchedule')) callback = node.arguments[0];
       ts.forEachChild(node, visit);
     }
     if (!hook) throw new Error('Missing PR hook');
@@ -655,9 +785,10 @@ describe('task info and retained Home behavior', () => {
       intervalMs: 90_000,
     });
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
-      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
+      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', refreshKeyRef: { current: 'updated' }, refreshActionRef: { current: null }, scope: '0', userId: 'u1',
       subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(),
       setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
+      subscribeHomeSessionPrInvalidation: () => vi.fn(), expireHomeSessionPr: vi.fn(),
       onResume: () => vi.fn() });
     const cleanup = effect();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);

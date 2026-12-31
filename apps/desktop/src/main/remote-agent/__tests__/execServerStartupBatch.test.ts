@@ -3,17 +3,27 @@ import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { createExecServerShortcut, EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createExecServerStartupBatch } from '../host/execServerStartupBatch';
+import { LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments } from '../workspaceNames';
 
 const base = path.resolve('batch-fixture');
 const uri = (dir: string, marker = '.codex-plugin') => pathToFileURL(path.join(dir, marker, 'plugin.json')).href;
 const query = (id: string | number, target = uri(base), extra = {}) => JSON.stringify({ id, method: 'fs/getMetadata', params: { path: target, ...extra } });
-function fixture(shortcut: (data: string) => string | null = () => null) {
+function fixture(shortcut: (data: string) => string | null = () => null, extra?: { initialActive?: boolean; onProgress?: () => void }) {
   const forwarded: string[] = [];
   const answered: string[] = [];
-  const batch = createExecServerStartupBatch({ shortcut, forward: data => forwarded.push(data), answer: data => answered.push(data) });
+  const batch = createExecServerStartupBatch({
+    shortcut,
+    forward: data => forwarded.push(data),
+    answer: data => answered.push(data),
+    ...extra,
+  });
   const reply = (target: string, value: object) => {
-    const request = forwarded.map(data => JSON.parse(data)).find(rpc => rpc.params.path === target);
+    const request = [...forwarded]
+      .reverse()
+      .map(data => JSON.parse(data))
+      .find(rpc => typeof rpc.id === 'string' && rpc.id.startsWith('cindy-startup-') && rpc.params.path === target);
     expect(request).toBeDefined();
     return batch.response(JSON.stringify({ id: request.id, ...value }));
   };
@@ -123,5 +133,166 @@ describe('native startup manifest batching', () => {
     expect(f.forwarded).toHaveLength(128);
     expect(f.batch.request(query(2, uri(path.parse(base).root)))).toBe(false);
     expect(f.batch.request(query(3, uri(path.join(base, 'unrelated'))))).toBe(false);
+  });
+
+  it('keeps batching active across fs/getMetadataBatch, pipelines multiple roots within budget, and re-arms fresh turn windows', () => {
+    const onProgress = vi.fn();
+    const projectSkill = path.join(base, 'project', '.agents', 'skills', 's1');
+    const homeSkill = path.join(base, 'home', '.agents', 'skills', 'h1');
+    const f = fixture(() => null, { initialActive: false, onProgress });
+    expect(f.batch.request(query(1, uri(projectSkill)))).toBe(false);
+
+    f.batch.beginWindow();
+    expect(f.batch.request(JSON.stringify({ id: 2, method: 'fs/getMetadataBatch', params: { paths: [uri(projectSkill)], sandbox: null } }))).toBe(false);
+    expect(f.batch.request(query(3, uri(projectSkill), { sandbox: null }))).toBe(true);
+    const afterFirstRoot = f.forwarded.length;
+    expect(f.batch.request(query(4, uri(homeSkill), { sandbox: null }))).toBe(true);
+    expect(f.forwarded.length).toBeGreaterThan(afterFirstRoot);
+
+    const staleRequest = f.forwarded.map(data => JSON.parse(data)).find(rpc => rpc.params.path === uri(projectSkill));
+    expect(f.reply(uri(homeSkill), { error: { code: -32004, message: 'missing' } })).toBe(true);
+    expect(onProgress).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(f.answered[0])).toMatchObject({ id: 4, error: { code: -32004 } });
+
+    f.batch.beginWindow();
+    expect(f.batch.response(JSON.stringify({ id: staleRequest.id, error: { code: -32004, message: 'stale' } }))).toBe(true);
+    expect(onProgress).toHaveBeenCalledTimes(2);
+    expect(f.answered).toHaveLength(1);
+    expect(f.batch.request(query(5, uri(homeSkill), { sandbox: null }))).toBe(true);
+    expect(f.reply(uri(homeSkill), { result: { isFile: true } })).toBe(true);
+    expect(JSON.parse(f.answered[1])).toMatchObject({ id: 5, result: { isFile: true } });
+  });
+
+  it('shortcuts fs/getMetadataBatch only when every path in the batch is unreachable on the task computer', () => {
+    const mirrorRoot = path.join(base, 'mirror');
+    const mappedRoot = path.join(mirrorRoot, 'workspace', 'p', 'mapped');
+    const shortcut = createExecServerShortcut({ mirrorRoot, mappedRoot });
+    const paddedA = pathToFileURL(path.join(mirrorRoot, 'workspace', 'p', '.git')).href;
+    const paddedB = pathToFileURL(path.join(mirrorRoot, 'workspace', '.git')).href;
+    const reachable = pathToFileURL(path.join(mappedRoot, '.git')).href;
+
+    const allAbsent = shortcut(JSON.stringify({ id: 10, method: 'fs/getMetadataBatch', params: { paths: [paddedA, paddedB], sandbox: null } }));
+    expect(JSON.parse(allAbsent!)).toEqual({
+      id: 10,
+      result: {
+        results: [
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+        ],
+      },
+    });
+    expect(shortcut(JSON.stringify({ id: 11, method: 'fs/getMetadataBatch', params: { paths: [paddedA, reachable], sandbox: null } }))).toBeNull();
+    expect(shortcut(JSON.stringify({ id: 12, method: 'fs/getMetadataBatch', params: { paths: [], sandbox: null } }))).toBeNull();
+  });
+
+  it('keeps batching active across oversized read-only fs/getMetadataBatch payloads and finishes on oversized writes', () => {
+    const f = fixture();
+    const skillDir = path.join(base, 'repo', '.agents', 'skills', 's1');
+    const primary = uri(skillDir, '.codex-plugin');
+    const sibling = uri(skillDir, '.claude-plugin');
+    const largePaths = Array.from({ length: 300 }, (_, i) => pathToFileURL(path.join(base, 'repo', `long-directory-segment-name-${i}`, '.git')).href);
+    const largeBatch = JSON.stringify({ id: 1, method: 'fs/getMetadataBatch', params: { paths: largePaths, sandbox: null } });
+    expect(largeBatch.length).toBeGreaterThan(16 * 1024);
+    expect(f.batch.request(largeBatch)).toBe(false);
+
+    expect(f.batch.request(query(2, primary))).toBe(true);
+    expect(f.reply(sibling, { error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } })).toBe(true);
+    expect(f.batch.request(query(3, sibling))).toBe(true);
+    expect(JSON.parse(f.answered.at(-1)!)).toMatchObject({ id: 3, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+
+    const largeWrite = JSON.stringify({ id: 4, method: 'fs/writeFile', params: { path: primary, data: 'x'.repeat(20 * 1024) } });
+    expect(f.batch.request(largeWrite)).toBe(false);
+    expect(f.batch.request(query(5, sibling))).toBe(false);
+  });
+
+  it('normalizes percent-encoded manifest URIs to match canonical batch entries', () => {
+    const f = fixture();
+    const skillDir = path.join(base, 'repo', '.agents', 'skills', 'my skill');
+    const canonical = uri(skillDir, '.codex-plugin');
+    const nonCanonical = canonical.replace('plugin.json', '%70lugin.json');
+    expect(nonCanonical).not.toBe(canonical);
+
+    expect(f.batch.request(query(1, nonCanonical))).toBe(true);
+    expect(f.reply(canonical, { error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } })).toBe(true);
+    expect(JSON.parse(f.answered[0])).toMatchObject({ id: 1, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+    expect(f.batch.request(query(2, nonCanonical))).toBe(true);
+    expect(JSON.parse(f.answered[1])).toMatchObject({ id: 2, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+  });
+
+  it.each([
+    { direction: 'upgrade', active: namedWorkspaceSegments('0123456789abcdef'), twin: LEGACY_WORKSPACE_SEGMENTS },
+    { direction: 'downgrade', active: LEGACY_WORKSPACE_SEGMENTS, twin: namedWorkspaceSegments('0123456789abcdef') },
+  ])('forwards twin workspace lookups across $direction while still shortcutting padded ancestors', ({ active, twin }) => {
+    const mirrorRoot = path.join(base, 'workspaces', '0123456789abcdef', 'session-1', 'fs');
+    const activeDir = path.join(mirrorRoot, 'workspace', ...active);
+    const twinDir = path.join(mirrorRoot, 'workspace', ...twin);
+    const activeMappedRoot = path.dirname(path.dirname(activeDir));
+    const twinMappedRoot = path.dirname(path.dirname(twinDir));
+    const twinPadded = path.dirname(twinMappedRoot);
+    const shortcut = createExecServerShortcut({
+      mirrorRoot,
+      mappedRoot: activeMappedRoot,
+      alternateMappedRoots: [twinMappedRoot],
+      ancestorAbsence: [{ dir: path.dirname(activeDir), absent: new Set(['.git']) }],
+    });
+
+    for (const method of ['fs/readFile', 'fs/getMetadata', 'fs/canonicalize', 'fs/readDirectory']) {
+      for (const reachable of [
+        path.join(twinDir, 'src', 'index.ts'),
+        path.join(path.dirname(twinDir), 'shared.md'),
+        path.join(twinMappedRoot, 'entry'),
+        path.join(activeMappedRoot, '..env'),
+      ]) {
+        expect(shortcut(JSON.stringify({ id: 1, method, params: { path: pathToFileURL(reachable).href } }))).toBeNull();
+      }
+      for (const unreachable of [
+        path.join(twinPadded, '.git'),
+        path.join(twinPadded, 'nope.txt'),
+        path.join(mirrorRoot, 'workspace', '.git'),
+        path.join(path.dirname(activeDir), '.git'),
+      ]) {
+        const reply = shortcut(JSON.stringify({ id: 2, method, params: { path: pathToFileURL(unreachable).href } }));
+        expect(JSON.parse(reply!)).toMatchObject({ id: 2, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
+      }
+    }
+
+    expect(shortcut(JSON.stringify({
+      id: 3,
+      method: 'fs/getMetadataBatch',
+      params: {
+        paths: [
+          pathToFileURL(path.join(twinPadded, '.git')).href,
+          pathToFileURL(path.join(twinDir, 'src', 'index.ts')).href,
+        ],
+      },
+    }))).toBeNull();
+
+    const allPadded = shortcut(JSON.stringify({
+      id: 4,
+      method: 'fs/getMetadataBatch',
+      params: {
+        paths: [
+          pathToFileURL(path.join(twinPadded, '.git')).href,
+          pathToFileURL(path.join(mirrorRoot, 'workspace', '.git')).href,
+        ],
+      },
+    }));
+    expect(JSON.parse(allPadded!)).toEqual({
+      id: 4,
+      result: {
+        results: [
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } },
+        ],
+      },
+    });
+
+    const withoutAlternates = createExecServerShortcut({ mirrorRoot, mappedRoot: activeMappedRoot });
+    const rejected = withoutAlternates(JSON.stringify({
+      id: 5,
+      method: 'fs/readFile',
+      params: { path: pathToFileURL(path.join(twinDir, 'src', 'index.ts')).href },
+    }));
+    expect(JSON.parse(rejected!)).toMatchObject({ id: 5, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
   });
 });

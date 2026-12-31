@@ -31,7 +31,7 @@ export interface ListWorkersDeps extends OrcaRosterReceipt, Pick<WorkerBatchCont
 }
 
 const DESCRIPTION =
-  '列出当前 team 所有 worker(role/agent/label/status/focused)。focused=true 是当前 UI 展示的。creation_batches 可找回本 Lead 的慢批次与各项首单回执，完成后保留一小时。';
+  '列出当前 team 所有 worker(role/agent/label/status/focused)。focused=true 是当前 UI 展示的。creation_batches 可找回本 Lead 的批次与各项首单回执，完成后保留一小时。';
 
 export function registerListWorkersTool(
   registry: XdtHelperToolRegistry,

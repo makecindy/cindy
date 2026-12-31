@@ -75,6 +75,23 @@ const EXPIRED_GRACE_MS = 20_000;
 const ANDROID_FCM_TOKEN_PATTERN = /^[\x21-\x7e]{1,512}$/;
 let generation = 0;
 const requests = new Set<Promise<void>>();
+let registeredOnceForGeneration = -1;
+
+function isExpiredJwtToken(token: string): boolean {
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const raw = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = raw + "=".repeat((4 - (raw.length % 4)) % 4);
+    const decoded = typeof atob === "function"
+      ? atob(padded)
+      : Buffer.from(padded, "base64").toString("utf8");
+    const claims = JSON.parse(decoded) as { exp?: unknown };
+    return typeof claims.exp === "number" && Number.isFinite(claims.exp) && claims.exp * 1_000 <= Date.now();
+  } catch {
+    return false;
+  }
+}
 
 function normalizeAndroidFcmToken(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -159,6 +176,7 @@ export function activityAccountScope(accountId: string): string {
 export function startActivityPushSync(options: {
   accountScope: string;
   getAccessToken(): Promise<string | null>;
+  refreshAccessToken?(): Promise<string | null>;
   labels: Record<
     "attention" | "completed" | "error" | "running" | "stale",
     string
@@ -192,6 +210,7 @@ export function startActivityPushSync(options: {
   let last: string | undefined;
   let accepted = options.initiallyRegistered === true;
   let unsupported = false;
+  let rejectedToken: string | undefined;
   let expiry: { activityId: string | null; timer: ReturnType<typeof setTimeout> } | undefined;
   const recovery = options.recovery ?? {};
   const watchExpiry = (activityId: string | null, expired: boolean) => {
@@ -244,12 +263,15 @@ export function startActivityPushSync(options: {
   const attempt = async (refresh: boolean, trigger: Trigger) => {
     try {
       assertCurrent();
-      if (unsupported || (trigger === "retry" && AppState.currentState !== "active")) return;
+      if (trigger === "retry" && AppState.currentState !== "active") return;
       const registration = await native.getPushRegistration!();
       assertCurrent();
       if (registration.accountScope !== options.accountScope) return;
       const isAndroid = Platform.OS === "android" || registration.platform === "android";
       const effectiveEnabled = registration.enabled && !paused;
+      const hasLiveActivity = isAndroid ? registration.active === true : !!registration.updateToken;
+      if (accepted && !isAndroid && effectiveEnabled && !registration.dismissed && !hasLiveActivity) options.onRegistered(false);
+      if (unsupported) return;
       const environment = !isAndroid && effectiveEnabled
         ? await readIosPushEnvironment()
         : null;
@@ -264,7 +286,6 @@ export function startActivityPushSync(options: {
       const { isStale, confirmedAt, staleAt, ...wireRegistration } = registration;
       const normalizedFcmToken = isAndroid ? normalizeAndroidFcmToken(androidChannels?.fcmToken) : null;
       const directStream = isAndroid && androidChannels?.directStream === true;
-      const hasLiveActivity = isAndroid ? registration.active === true : !!registration.updateToken;
       const identity = JSON.stringify([captured, owner.generation, options.accountScope,
         registration.activityId, isAndroid ? `${normalizedFcmToken ?? ""}:${directStream}` : registration.updateToken]);
       if (recovery.identity !== identity) {
@@ -279,7 +300,9 @@ export function startActivityPushSync(options: {
       if (isStale === false && recovery.wasStale)
         mobileDebugLog("info", "lifecycle", "activity-recovered");
       recovery.wasStale = isStale === true;
-      watchExpiry(registration.activityId, effectiveEnabled && isStale === true && hasLiveActivity);
+      const expired = effectiveEnabled && isStale === true && hasLiveActivity;
+      const deferExpiryUntilRegistered = !isAndroid && expired && !accepted;
+      if (!deferExpiryUntilRegistered) watchExpiry(registration.activityId, expired);
       const times = {
         confirmedAt: typeof confirmedAt === "number" && Number.isFinite(confirmedAt) ? confirmedAt : null,
         staleAt: typeof staleAt === "number" && Number.isFinite(staleAt) ? staleAt : null,
@@ -352,7 +375,7 @@ export function startActivityPushSync(options: {
       }
       const token = await options.getAccessToken();
       assertCurrent();
-      if (!token) {
+      if (!token || token === rejectedToken) {
         if (!accepted) options.onRegistered(false);
         return;
       }
@@ -364,10 +387,10 @@ export function startActivityPushSync(options: {
       const refreshStale = shouldRefresh && sendPut && AppState.currentState === "active";
       if (key === last && !refreshStale) return;
       const refreshedAt = Date.now();
-      try {
-        await sendRegistration(
+      const sendWithToken = (accessToken: string) =>
+        sendRegistration(
           baseUrl,
-          token,
+          accessToken,
           sendPut ? "PUT" : "DELETE",
           sendPut ? {
             ...body,
@@ -375,6 +398,26 @@ export function startActivityPushSync(options: {
             ...(refreshStale ? { refreshStale: true } : {}),
           } : undefined,
         );
+      try {
+        try {
+          await sendWithToken(token);
+        } catch (firstError) {
+          const firstStatus = firstError && typeof firstError === "object" && "status" in firstError
+            ? Number(firstError.status)
+            : undefined;
+          if (firstStatus === 401 && options.refreshAccessToken) {
+            assertCurrent();
+            const refreshedToken = await options.refreshAccessToken();
+            assertCurrent();
+            if (!refreshedToken || refreshedToken === token) {
+              rejectedToken = token;
+              throw firstError;
+            }
+            await sendWithToken(refreshedToken);
+          } else {
+            throw firstError;
+          }
+        }
       } catch (error) {
         assertCurrent();
         const delay = Math.min(Math.max((failure?.delay ?? 500) * 2, refreshStale ? 30_000 : 1_000), 60_000);
@@ -384,7 +427,8 @@ export function startActivityPushSync(options: {
         recovery.failure = { enabled: sendPut, until, delay };
         if (refreshStale) recovery.pendingRefreshActivity = registration.activityId;
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : undefined;
-        if ((accepted || deferredRegistration || paused) && key !== last &&
+        const needsUpdateToken = !isAndroid && sendPut && hasLiveActivity;
+        if ((accepted || deferredRegistration || paused || needsUpdateToken) && key !== last &&
             (trigger === "event" || AppState.currentState === "active") &&
             (status === undefined || status === 408 || status === 429 || status >= 500)) {
           backgroundDemand ||= trigger === "event";
@@ -405,6 +449,8 @@ export function startActivityPushSync(options: {
       if (wantsRefresh && recovery.pendingRefreshActivity !== undefined) retryAfter(Math.max(0, refreshAt - Date.now()));
       last = key;
       accepted = sendPut;
+      if (deferExpiryUntilRegistered && accepted) watchExpiry(registration.activityId, true);
+      if (sendPut) registeredOnceForGeneration = captured;
       const registeredWithBackground = sendPut && (isAndroid ? Boolean(normalizedFcmToken || directStream) : !!registration.updateToken);
       mobileDebugLog("info", "lifecycle", "activity-registration", {
         outcome: "accepted", refresh: refreshStale, hasActivity: registeredWithBackground,
@@ -415,7 +461,7 @@ export function startActivityPushSync(options: {
         error &&
         typeof error === "object" &&
         "status" in error &&
-        [404, 405].includes(Number(error.status))
+        [403, 404, 405].includes(Number(error.status))
       )
         unsupported = true;
       try {
@@ -483,7 +529,7 @@ export async function unregisterActivityPush(
   }
   await Promise.allSettled([...requests]);
   const supportedPlatform = Platform.OS === "ios" || (Platform.OS === "android" && agentActivityNative !== null);
-  if (!accessToken || !supportedPlatform || getActiveSelfHostedRelay())
+  if (!accessToken || !supportedPlatform || getActiveSelfHostedRelay() || isExpiredJwtToken(accessToken))
     return;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 3_000);

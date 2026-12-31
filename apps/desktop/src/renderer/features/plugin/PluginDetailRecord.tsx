@@ -1,6 +1,8 @@
 import { ChevronRight, Shield, type LucideIcon } from 'lucide-react';
 import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { PluginReviewsPage } from '@cindy/plugin-protocol';
+import type { DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SettingsCard } from '@/components/ui/settings-rows';
 
 const steps = ['description', 'updates', 'readme', 'permissions', 'facts'] as const;
@@ -15,6 +17,11 @@ type DetailVisit = {
   relaxation?: DetailRelaxation;
   choices: Map<string, boolean>;
 };
+export type PluginDetailMemory = {
+  visit?: DetailVisit;
+  reviews?: { key: string; owner: DataOwnerGeneration; page: PluginReviewsPage; textOnly: boolean; textCount?: number };
+};
+export const PluginDetailMemoryContext = createContext<PluginDetailMemory | undefined>(undefined);
 type DetailTrail = {
   parents: DetailVisit[];
   opening?: { id: string; parent: DetailVisit };
@@ -42,7 +49,9 @@ export function usePluginDetailLayout({
   hasParent?: boolean;
 }) {
   const article = useRef<HTMLElement>(null);
-  const [activeVisit, setVisit] = useState(() => startVisit(id, navigationScope));
+  const memory = useContext(PluginDetailMemoryContext);
+  const [activeVisit, setVisit] = useState(() => memory?.visit?.id === id && memory.visit.navigationScope === navigationScope
+    ? memory.visit : startVisit(id, navigationScope));
   let visit = activeVisit;
   if (visit.id !== id || visit.navigationScope !== navigationScope) {
     visit = startVisit(id, navigationScope);
@@ -53,6 +62,7 @@ export function usePluginDetailLayout({
   const relaxation = visit.relaxation ?? measuringThisVisit ?? compact;
 
   useLayoutEffect(() => {
+    if (memory) memory.visit = visit;
     if (!navigationScope) return;
     const trail = trails.get(navigationScope);
     if (!trail) return;
@@ -64,7 +74,7 @@ export function usePluginDetailLayout({
       trail.parents.push(trail.opening.parent);
       trail.opening = undefined;
     }
-  }, [hasParent, id, navigationScope, visit]);
+  }, [hasParent, id, navigationScope, visit, memory]);
 
   useLayoutEffect(() => {
     if (visit.relaxation || !ready) return;

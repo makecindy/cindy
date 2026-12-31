@@ -353,6 +353,60 @@ describe('import discovery limits', () => {
     }
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)
+  ('keeps the Voight public catalog distinct from %s account inventory', async agent => {
+    const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'voight')!;
+    const runtime = preset.runtimes[agent]!;
+    const request = spec({ agent, ...runtime });
+    for (const ids of [[], ['qwen/public-model']]) {
+      const fetcher = vi.fn(async () => Response.json({
+        object: 'list', data: ids.map(id => ({ id })),
+      }));
+      const result = await fetchProviderModels(request, fetcher);
+      expect(result).toMatchObject({ ok: true, complete: false, models: ids.map(id => ({ id })) });
+      expect(result.models).toHaveLength(ids.length);
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith(runtime.modelsUrl, expect.anything());
+    }
+  });
+
+  it('rejects failed, malformed and filtered Voight listings without accepting an empty account inventory', async () => {
+    const origin = 'https://gateway.voight.xyz';
+    const request = spec({ agent: 'pi', baseUrl: origin + '/v1', modelsUrl: origin + '/v1/models' });
+    for (const body of [
+      { object: 'list', data: [], error: { message: 'unavailable' } },
+      { object: 'list', data: [], error_code: 401 },
+      { object: 'list', data: [{}] },
+      { data: [] },
+    ]) {
+      expect(await fetchProviderModels(request, async () => Response.json(body)))
+        .toMatchObject({ ok: false, status: 200 });
+    }
+    expect(await fetchProviderModels(request, async () => Response.json({ error: 'invalid key' }, { status: 401 })))
+      .toMatchObject({ ok: false, status: 401 });
+    const filteredUrl = origin + '/v1/models?filter=chat';
+    const filtered = vi.fn(async () => Response.json({ object: 'list', data: [] }));
+    expect(await fetchProviderModels({ ...request, modelsUrl: filteredUrl }, filtered)).toMatchObject({ ok: false });
+    expect(filtered).toHaveBeenCalledExactlyOnceWith(filteredUrl, expect.anything());
+  });
+
+  it('applies Voight catalog semantics to the requested origin after rejecting a cross-origin override', async () => {
+    const official = 'https://gateway.voight.xyz/v1/models';
+    const custom = 'https://tenant.gateway.voight.xyz/v1/models';
+    const fetcher = vi.fn(async (_url: unknown) => Response.json({ object: 'list', data: [] }));
+    expect(await fetchProviderModels(spec({
+      agent: 'pi', baseUrl: 'https://gateway.voight.xyz/v1', modelsUrl: custom,
+    }), fetcher)).toMatchObject({ ok: true, complete: false, models: [] });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(official, expect.anything());
+
+    fetcher.mockClear();
+    expect(await fetchProviderModels(spec({
+      agent: 'pi', baseUrl: 'https://tenant.gateway.voight.xyz/v1', modelsUrl: official,
+    }), fetcher)).toMatchObject({ ok: false });
+    expect(fetcher).toHaveBeenNthCalledWith(1, custom, expect.anything());
+    expect(fetcher.mock.calls.every(([url]) => new URL(String(url)).origin === 'https://tenant.gateway.voight.xyz'))
+      .toBe(true);
+  });
+
   it('distinguishes an empty OpenHubs account inventory from HTTP 200 business failures', async () => {
     const request = spec({ agent: 'pi', baseUrl: 'https://openhubs.zhidemai.com/v1',
       modelsUrl: 'https://openhubs.zhidemai.com/v1/models', wireProtocol: 'openai-chat', allowEmpty: true });
@@ -690,6 +744,17 @@ describe('fetchProviderModels', () => {
     ]);
   });
 
+  it('reports a missing Vertex models URL as a catalog endpoint error', async () => {
+    const message = 'The requested URL /models was not found';
+    const result = await fetchProviderModels(spec({
+      agent: 'pi',
+      catalogPresetId: 'google-vertex',
+      wireProtocol: 'google-generative-ai',
+      baseUrl: 'https://aiplatform.googleapis.com',
+    }), async () => fakeResponse(404, message));
+    expect(result).toMatchObject({ ok: false, code: 'ENDPOINT_NOT_FOUND', status: 404, detail: message });
+  });
+
   it('classifies 401 as AUTH_INVALID with status', async () => {
     const r = await fetchProviderModels(spec(), async () =>
       fakeResponse(401, JSON.stringify({ error: { message: 'invalid api key' } })),
@@ -754,6 +819,46 @@ describe('fetchProviderModels', () => {
   });
 });
 
+
+describe('Vertex publisher model discovery', () => {
+  const baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
+  const path = '/v1beta1/publishers/google/models';
+  const google = { wireProtocol: 'google-generative-ai', authMethod: 'apiKey', baseUrl } as const;
+
+  it('reads paged publisherModels at the explicitly configured URL', async () => {
+    const modelsUrl = baseUrl + path + '?pageSize=4';
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+      publisherModels: [
+        { name: 'publishers/google/models/gemini-2.5-pro', displayName: 'Gemini Pro' },
+        { name: 'publishers/google/models/text-embedding-005' },
+        { name: 'publishers/google/models/gemini-embedding-001' },
+        { name: 'publishers/other/models/gemini-invalid' },
+      ], nextPageToken: 'page+2',
+    })).mockResolvedValueOnce(Response.json({ publisherModels: [
+      { name: 'publishers/google/models/gemini-2.5-flash' },
+      { name: 'publishers/google/models/gemini' },
+      { name: 'publishers/google/models/gemma-3', displayName: 'Gemini' },
+      { name: 'publishers/google/models/gemini-invalid/extra' }, null,
+    ] }));
+    const result = await fetchProviderModels(spec({ ...google, modelsUrl }), fetcher);
+    expect(result).toMatchObject({ ok: true, models: [
+      { id: 'gemini-2.5-pro', name: 'Gemini Pro' },
+      { id: 'gemini-2.5-flash', name: 'gemini-2.5-flash' },
+      { id: 'gemini', name: 'gemini' },
+    ] });
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([modelsUrl, modelsUrl + '&pageToken=page%2B2']);
+  });
+
+  it('keeps discovery on the configured origin and honors custom catalogs', () => {
+    const url = (baseUrl: string, modelsUrl?: string) => buildModelsFetchRequest(spec({ ...google, baseUrl, modelsUrl })).url;
+    expect(url('https://aiplatform.googleapis.com/v1')).toBe('https://aiplatform.googleapis.com' + path);
+    expect(url('https://us-central1-aiplatform.googleapis.com/')).toBe('https://us-central1-aiplatform.googleapis.com' + path);
+    expect(url(baseUrl, baseUrl + '/custom')).toBe(baseUrl + '/custom');
+    expect(url(baseUrl, 'https://other.example/models')).toBe(baseUrl + path);
+    expect(url(baseUrl + '.example')).toBe(baseUrl + '.example/models');
+    expect(url(baseUrl + '/proxy')).toBe(baseUrl + '/proxy/models');
+  });
+});
 
 it('discovers native Google models with Google auth and exact declared limits', async () => {
   const result = await fetchProviderModels(spec({ agent: 'pi', wireProtocol: 'google-generative-ai',

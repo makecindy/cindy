@@ -14,19 +14,24 @@ export default {
     'task-info': { about: 'Hide the three row identifiers independently in the task information menu' },
     layout: { about: 'Every submenu of the display settings menu: grouping, sorting, the harness list with a plugin harness, hiding and task information' },
     'inbox-hidden': { about: 'Inbox display settings have no reminder dot while automation tasks are hidden; hidden choices remain checked' },
+    'inbox-empty-projects': { about: 'Hide empty projects in the inbox independently of the task list' },
     'task-status': { about: 'Task status is chosen from its submenu, which stays open; viewing archived tasks no longer marks the menu or its button' },
   },
   async check(page, ui) {
-    if (ui.case === 'inbox-hidden') {
+    if (ui.case === 'inbox-hidden' || ui.case === 'inbox-empty-projects') {
+      const emptyProjects = ui.case === 'inbox-empty-projects';
       await page.evaluate(() => localStorage.setItem('featureIntro.taskInbox.seen', '1'));
       await page.getByRole('radio', { name: await ui.t('ccAgent.sidebar.taskListMode.inbox'), exact: true }).click();
       await page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.hideHeading')}`) }).press('ArrowRight');
-      const hide = page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.hideOptions.automations'), exact: true });
+      const hide = page.getByRole('menuitemcheckbox', {
+        name: await ui.t(emptyProjects ? 'ccAgent.sidebar.hideOptions.emptyProjects' : 'ccAgent.sidebar.hideOptions.automations'), exact: true,
+      });
+      if (emptyProjects) assert.equal(await hide.getAttribute('aria-checked'), 'false');
       await hide.click();
       await page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.hideHeading')}`) }).press('ArrowRight');
       assert.equal(await hide.getAttribute('aria-checked'), 'true');
       assert.equal(await page.locator('[data-filter-reminder]').count(), 0);
-      await ui.capture('inbox-hidden-no-reminder');
+      await ui.capture(emptyProjects ? 'inbox-empty-projects' : 'inbox-hidden-no-reminder');
       return;
     }
     if (ui.case === 'task-info') {

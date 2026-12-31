@@ -1,4 +1,4 @@
-import type { GhostSecretDecl } from '../../../shared/ghost.js';
+import { ghostNetworkTargetMatches, ghostSecretInjections, type GhostSecretDecl } from '../../../shared/ghost.js';
 
 const activeChecks = new Map<string, number>();
 const LIMIT = 64 * 1024;
@@ -66,10 +66,13 @@ export async function checkGhostSecret(args: {
       token = exchanged;
     }
     const check = secret.check;
-    const data = await post(check.url, check.bodyFormat.replace('{value}', () => JSON.stringify(value).slice(1, -1)), {
-      'Content-Type': 'application/json',
-      [secret.inject.header]: secret.inject.format.replace('{value}', () => token),
-    });
+    const checkUrl = new URL(check.url);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    for (const inject of ghostSecretInjections(secret.inject)) {
+      if (inject.hosts && !inject.hosts.some(pattern => ghostNetworkTargetMatches(pattern, checkUrl))) continue;
+      headers[inject.header] = inject.format.replace('{value}', () => token);
+    }
+    const data = await post(check.url, check.bodyFormat.replace('{value}', () => JSON.stringify(value).slice(1, -1)), headers);
     const valid = atPath(data, check.validPath);
     if (typeof valid !== typeof check.validValue) throw new Error('shape');
     const result: { valid: boolean; expiresAt?: string } = { valid: valid === check.validValue };

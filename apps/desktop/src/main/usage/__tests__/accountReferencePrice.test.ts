@@ -2,8 +2,14 @@ import { setActiveLedgerCurrency, __resetActiveLedgerCurrencyForTesting } from '
 import { applyModelPriceOverrides, readModelPriceOverrideView } from '../modelPriceOverrideStore.js';
 import { resolveTurnCost } from '../turnCostCalculator.js';
 import { describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
+import {
+  BUNDLED_CATALOG,
+  buildUserProvider,
+  providerPresetOAuth,
+  providerPresetOAuthRuntimes,
+} from '@cindy/model-providers';
 import { providerReferencePriceQuote, getModelPriceQuote, modelPricingKey } from '../../../shared/modelPriceQuote.js';
+import { resolveSubscriptionPlanPreset } from '../../../shared/subscriptionPlanRoute.js';
 
 const accountCatalog = { ...BUNDLED_CATALOG, providers: [buildUserProvider({
     id: 'openai-account', name: 'Account', auth: { method: 'oauth', native: 'codex' },
@@ -723,4 +729,127 @@ describe('API-key preset reference prices and static cost precedence', () => {
       ).reference,
     ).toBeNull();
   });
+
+  it('indexes subscription plan presets without re-parsing preset URLs per model', () => {
+    const bulkProvider = buildUserProvider({
+      id: 'bulk-custom-relay',
+      name: 'Bulk Custom Relay',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://relay.example.com/v1',
+          wireProtocol: 'openai-chat',
+          models: Array.from({ length: 200 }, (_, index) => ({
+            id: `custom-model-${index}`,
+            name: `Custom Model ${index}`,
+          })),
+        },
+      },
+    });
+    const kimiAltProvider = buildUserProvider({
+      id: 'kimi-alt-endpoint',
+      name: 'Kimi Alt',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://api.kimi.ai/coding/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }],
+        },
+      },
+    });
+    const miniMaxPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const miniMaxOAuthRuntime = providerPresetOAuthRuntimes(miniMaxPreset).pi!;
+    const miniMaxOAuthProvider = buildUserProvider({
+      id: 'minimax-oauth-sub',
+      name: 'MiniMax OAuth',
+      auth: { method: 'oauth', oauth: providerPresetOAuth('minimax-cn')! },
+      runtimes: {
+        pi: {
+          ...miniMaxOAuthRuntime,
+          catalogPresetId: 'minimax-cn',
+          models: [{ id: 'MiniMax-M2.5', name: 'MiniMax M2.5' }],
+        },
+      },
+    });
+    const miniMaxApiKeyProvider = buildUserProvider({
+      id: 'minimax-api-key',
+      name: 'MiniMax API Key',
+      runtimes: {
+        pi: {
+          ...miniMaxOAuthRuntime,
+          catalogPresetId: 'minimax-cn',
+          models: [{ id: 'MiniMax-M2.5', name: 'MiniMax M2.5' }],
+        },
+      },
+    });
+
+    getReferenceModelPricing({ at: '2026-11-20', providers: [bulkProvider, kimiAltProvider] });
+
+    const OriginalURL = globalThis.URL;
+    const parsedUrls: string[] = [];
+    const TrackedURL = new Proxy(OriginalURL, {
+      construct(target, args, newTarget) {
+        parsedUrls.push(String(args[0]));
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    globalThis.URL = TrackedURL;
+    try {
+      getReferenceModelPricing({
+        at: '2026-11-20',
+        providers: [bulkProvider],
+      });
+      expect(parsedUrls).toEqual([]);
+    } finally {
+      globalThis.URL = OriginalURL;
+    }
+
+    const kimiPricing = getReferenceModelPricing({
+      at: '2026-11-20',
+      providers: [kimiAltProvider],
+    });
+    expect(getModelPriceQuote(kimiPricing, kimiAltProvider.id, 'k3.1-pro', 'pi')).toMatchObject({
+      providerId: kimiAltProvider.id,
+      source: 'subscription-reference',
+    });
+
+    expect(
+      resolveSubscriptionPlanPreset(miniMaxOAuthProvider, 'pi', miniMaxOAuthProvider.models.pi![0]!, BUNDLED_CATALOG),
+    ).toMatchObject({ preset: { id: 'minimax-cn' }, miniMax: true });
+    expect(
+      resolveSubscriptionPlanPreset(miniMaxApiKeyProvider, 'pi', miniMaxApiKeyProvider.models.pi![0]!, BUNDLED_CATALOG),
+    ).toBeUndefined();
+    expect(
+      resolveSubscriptionPlanPreset(kimiAltProvider, 'pi', kimiAltProvider.models.pi![0]!, BUNDLED_CATALOG),
+    ).toMatchObject({ preset: { id: 'moonshot-kimi-code' }, miniMax: false });
+  });
+});
+
+it.each([
+  ['zhipu-coding-plan-cn', 'CNY', 8, 28, 2],
+  ['zai-coding-plan-global', 'USD', 1.4, 4.4, 0.26],
+] as const)('uses dated official GLM route prices without a base model for %s', (
+  presetId, currency, inputPerMtok, outputPerMtok, cacheReadPerMtok,
+) => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === presetId)!;
+  const provider = buildUserProvider({
+    id: 'glm-plan-account',
+    name: 'GLM Plan',
+    runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [
+      agent, { ...runtime, catalogPresetId: presetId },
+    ])),
+  });
+  const prices = getReferenceModelPricing({ providers: [provider], at: '2026-12-05' });
+  const earlier = getReferenceModelPricing({ providers: [provider], at: '2026-12-04' });
+  for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+    const modelId = agent === 'claude-code' ? 'glm-5.4[1m]' : 'glm-5.4';
+    const target = { providerId: provider.id, agent, modelId };
+    const expected = {
+      providerId: provider.id, modelId, source: 'subscription-reference',
+      currency, inputPerMtok, outputPerMtok, cacheReadPerMtok,
+    };
+    expect(getModelPriceQuote(earlier, provider.id, modelId, agent)).toBeUndefined();
+    expect(getModelPriceQuote(prices, provider.id, modelId, agent)).toMatchObject(expected);
+    expect(readModelPriceOverrideView(target, BUNDLED_CATALOG.modelRegistry, provider).reference)
+      .toMatchObject(expected);
+  }
 });

@@ -5,11 +5,28 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1 }, revoked: new Set<string>(),
   snapshot: vi.fn(),
+  app: { state: 'active' as 'active' | 'background', listeners: new Set<(state: 'active' | 'background') => void>() },
   translation: { t: (key: string) => key, i18n: { language: 'en' } },
   link: { status: 'online', connectionEpoch: 1, presenceVersion: 1, availabilityVersion: 1, invoke: vi.fn(), openLink: vi.fn(), readDeviceList: vi.fn() },
-  list: { items: [] as import('@/device-link/remoteResources').HostedRemoteCollectionItem[], loading: false, refreshing: false, error: null, isOnline: vi.fn(() => true), refresh: vi.fn() },
+  list: {
+    items: [] as import('@/device-link/remoteResources').HostedRemoteCollectionItem[],
+    loading: false,
+    refreshing: false,
+    error: null,
+    isOnline: vi.fn(() => true),
+    isHostPending: vi.fn(() => false),
+    connectionState: vi.fn(() => null as boolean | null),
+    refresh: vi.fn(),
+  },
 }));
-vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
+vi.mock('react-native', () => ({ AppState: { get currentState() { return h.app.state; }, addEventListener: () => ({ remove() {} }) } }));
+vi.mock('@/platform/appForegroundState', () => ({
+  getEffectiveAppState: () => h.app.state,
+  subscribeAppForegroundState: (listener: (state: 'active' | 'background') => void) => {
+    h.app.listeners.add(listener);
+    return { remove: () => h.app.listeners.delete(listener) };
+  },
+}));
 vi.mock('expo-router', async () => { const { useEffect } = await import('react'); return { useFocusEffect: (effect: any) => useEffect(effect, [effect]) }; });
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => h.translation }));
@@ -20,7 +37,7 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => h
 vi.mock('@/device-link/remoteStatus', async () => ({ ...await vi.importActual<typeof import('@/device-link/remoteStatus')>('@/device-link/remoteStatus'), formatRemoteError: String }));
 vi.mock('@/device-link/remoteResourceCache', () => ({ cacheRemoteResourceHome: vi.fn(), readRemoteResourceSnapshot: h.snapshot }));
 vi.mock('@/session/useRemoteResourceList', () => ({ useRemoteResourceList: () => h.list }));
-import { REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_MANIFEST_REUSE_MS, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResourceAvailability';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -28,8 +45,11 @@ let result: ReturnType<typeof useTeammateRoster>;
 function Probe({ enabled = true }: { enabled?: boolean }) { result = useTeammateRoster(enabled); return null; }
 async function render(enabled = true) { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(Probe, { enabled }))); }
 beforeEach(() => {
+  h.app.state = 'active';
   vi.clearAllMocks(); h.list.items = []; h.revoked.clear(); h.link.openLink.mockResolvedValue(undefined); h.link.status = 'online'; h.link.connectionEpoch = 1; h.link.presenceVersion = 1; h.link.availabilityVersion = 1; h.auth.accountGeneration = 1;
   h.list.isOnline.mockReturnValue(true);
+  h.list.isHostPending.mockReturnValue(false);
+  h.list.connectionState.mockReturnValue(null);
   h.snapshot.mockResolvedValue({ home: [], items: {}, read: {} });
   h.link.readDeviceList.mockResolvedValue({ devices: ['old', 'new'].map(deviceId => ({ device: { deviceId, name: deviceId }, canOpen: true, state: 'online' })) });
   h.link.invoke.mockImplementation(async (deviceId) => ({ protocolVersion: 1, collections: [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope', ...(deviceId === 'new' ? { actions: [{ id: 'open-create', label: 'Create' }] } : {}) }] }));
@@ -82,6 +102,59 @@ it('falls back to the cached roster after a stalled relay startup and recovers o
   await render();
   expect(h.link.readDeviceList).toHaveBeenCalled();
 });
+it('expires reconnect pending after a successful sync and starts a fresh deadline on the next reconnect', async () => {
+  vi.useFakeTimers();
+  const host = { deviceId: 'old', deviceName: 'Old' };
+  await render();
+  expect(result.isOnline(host)).toBe(true);
+
+  h.link.status = 'connecting';
+  h.link.connectionEpoch++;
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(true);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_STARTUP_TIMEOUT_MS - 1));
+  expect(result.isHostPending(host)).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(result.isHostPending(host)).toBe(false);
+
+  h.link.status = 'online';
+  h.list.isOnline.mockReturnValue(true);
+  await render();
+  expect(result.isOnline(host)).toBe(true);
+
+  h.link.status = 'connecting';
+  h.link.connectionEpoch++;
+  h.list.isOnline.mockReturnValue(false);
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+});
+
+it('gives the foreground reconnect a fresh deadline after the relay stops in the background', async () => {
+  vi.useFakeTimers();
+  const host = { deviceId: 'old', deviceName: 'Old' };
+  await render();
+  const setAppState = (state: 'active' | 'background') => act(async () => {
+    h.app.state = state;
+    h.app.listeners.forEach(listener => listener(state));
+  });
+
+  await setAppState('background');
+  h.link.status = 'stopped';
+  h.list.isOnline.mockReturnValue(false);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(2 * REMOTE_RESOURCE_STARTUP_TIMEOUT_MS));
+  expect(result.isHostPending(host)).toBe(true);
+
+  h.link.status = 'connecting';
+  await setAppState('active');
+  expect(result.isHostPending(host)).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_STARTUP_TIMEOUT_MS - 1));
+  expect(result.isHostPending(host)).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(result.isHostPending(host)).toBe(false);
+});
+
 it('drops old account discovery replies', async () => {
   let finish!: (value: unknown) => void;
   h.link.readDeviceList.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -303,7 +376,12 @@ it('reuses discovered hosts through 20 switches, with explicit, expired and reco
   expect(result.groupTargets).toBe(groups);
   await act(async () => result.refresh());
   expect(h.link.invoke).toHaveBeenCalledTimes(4);
+  const directoryReads = h.link.readDeviceList.mock.calls.length;
   await render(false); await act(async () => vi.advanceTimersByTimeAsync(30001)); await render(true);
+  expect(h.link.readDeviceList).toHaveBeenCalledTimes(directoryReads + 1);
+  expect(h.link.invoke).toHaveBeenCalledTimes(4);
+  expect(result.groupTargets).toEqual(groups);
+  await render(false); await act(async () => vi.advanceTimersByTimeAsync(REMOTE_MANIFEST_REUSE_MS)); await render(true);
   expect(h.link.invoke).toHaveBeenCalledTimes(6);
   h.link.connectionEpoch++; await render();
   expect(h.link.invoke).toHaveBeenCalledTimes(8);
@@ -373,4 +451,54 @@ it.each(['unsupported', 'unusable'] as const)('reuses a completed %s manifest wi
   h.link.invoke.mockClear();
   await act(async () => result.refresh());
   expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['old', 'new']);
+});
+
+it('re-queries only the device whose presence epoch changed when per-device presence epochs are available', async () => {
+  const epochs: Record<string, number> = { old: 1, new: 1 };
+  const linkWithEpochs = h.link as typeof h.link & { getDevicePresenceEpoch?: (deviceId: string) => number };
+  linkWithEpochs.getDevicePresenceEpoch = (deviceId: string) => epochs[deviceId] ?? 0;
+  try {
+    await render();
+    expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['old', 'new']);
+    h.link.invoke.mockClear();
+
+    epochs.new = 2;
+    h.link.availabilityVersion += 1;
+    await render();
+    expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['new']);
+  } finally {
+    delete linkWithEpochs.getDevicePresenceEpoch;
+  }
+});
+
+it('reports hosts as pending during discovery unless explicitly offline or already online', async () => {
+  const host = { deviceId: 'old', deviceName: 'Old' };
+  let finishReadDevices!: (value: unknown) => void;
+  h.list.isOnline.mockReturnValue(false);
+  h.list.connectionState.mockReturnValue(null);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockImplementation(() => new Promise(resolve => { finishReadDevices = resolve; }));
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+
+  h.list.connectionState.mockReturnValue(false);
+  await render();
+  expect(result.isHostPending(host)).toBe(false);
+
+  h.list.connectionState.mockReturnValue(true);
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+
+  await act(async () => finishReadDevices({
+    devices: [{ device: { deviceId: 'old', name: 'Old' }, canOpen: true, state: 'online' }],
+  }));
+  expect(result.isHostPending(host)).toBe(false);
+
+  h.list.isHostPending.mockReturnValue(true);
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+
+  h.list.isOnline.mockReturnValue(true);
+  await render();
+  expect(result.isHostPending(host)).toBe(false);
 });

@@ -61,7 +61,8 @@ vi.mock('../runners/_shared', () => ({
 }));
 
 import { MakerScheduleRunner } from '../runner.desktop';
-import { resolveNeutralPreRunHookCwd } from '../runner';
+import { resolveNeutralPreRunHookCwd, type MakerScheduleRunnerDeps } from '../runner';
+import type { PreRunHookInput } from '../pre-run-hook';
 import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
 
 function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
@@ -97,7 +98,10 @@ function createFireContext(): FireContext {
   };
 }
 
-function createRunner(getSessionMeta: Maker['getSessionMeta']) {
+function createRunner(
+  getSessionMeta: Maker['getSessionMeta'],
+  options: Pick<MakerScheduleRunnerDeps, 'onPreRunHookReport' | 'hookEnv'> = {},
+) {
   const notifier: Notifier = { notify: vi.fn(async () => undefined) };
   const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
   const maker = {
@@ -113,6 +117,7 @@ function createRunner(getSessionMeta: Maker['getSessionMeta']) {
     getDb: () => ({}) as never,
     notifier,
     logger,
+    ...options,
   });
   return { runner, maker, notifier };
 }
@@ -459,6 +464,90 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     const payloads = mocks.executePreRunHook.mock.calls.map(([options]) => (options as { stdinPayload: Record<string, unknown> }).stdinPayload);
     expect(payloads[0]).toMatchObject({ trigger });
     expect(payloads[1]).not.toHaveProperty('trigger');
+  });
+
+  it.each(['timer', 'pr-status'] as const)('delivers PR terminal reports during a busy Worker %s fire and defers the agent turn', async (source) => {
+    const sessionId = 'busy-worker';
+    const prUrl = 'https://github.com/o/r/pull/42';
+    const launcher = path.join(os.tmpdir(), 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const schedule = baseSchedule({
+      targetSessionId: sessionId,
+      prTrigger: { url: prUrl, change: 'any' },
+      preRunHook: { command: `node "${launcher}" pr-heartbeat-gate.mjs ${prUrl}` },
+    });
+    const report = { type: 'pr.merged', summary: 'PR #42 merged', occurredAt: 1_700_000_000_100 };
+    const onPreRunHookReport = vi.fn(async () => undefined);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', orcaRole: 'worker' });
+    mocks.executePreRunHook.mockImplementation(async ({ env }: PreRunHookInput) => {
+      await fs.writeFile(env!.CINDY_REPORT_FILE!, JSON.stringify(report));
+      return {
+        status: 'passed', decision: 'run', exitCode: 0, stdout: 'terminal', stderr: '',
+        aborted: false, timedOut: false, durationMs: 5, stdoutTruncated: false, stderrTruncated: false,
+      };
+    });
+    const { runner, maker } = createRunner(vi.fn(), { onPreRunHookReport, hookEnv: () => ({}) });
+    vi.mocked(maker.getSession).mockReturnValue({ isTurnRunning: () => true } as never);
+    const ctx = createFireContext();
+    if (source === 'pr-status') ctx.trigger = { kind: 'watch', source, detail: prUrl };
+
+    await expect(runner.fire(schedule, ctx)).resolves.toMatchObject({
+      deferred: true, sessionId, deferReason: 'session-running',
+    });
+    expect(onPreRunHookReport).toHaveBeenCalledExactlyOnceWith(schedule, ctx, report);
+    expect(ctx.onPreRunHookCompleted).toHaveBeenCalledOnce();
+    expect(maker.createSession).not.toHaveBeenCalled();
+    expect(maker.getSessionMeta).not.toHaveBeenCalled();
+  });
+
+  it('uses the runner hook and target checks for early PR watch admission', async () => {
+    const prUrl = 'https://github.com/o/r/pull/42';
+    const launcher = path.join(os.tmpdir(), 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const schedule = baseSchedule({
+      targetSessionId: 'worker',
+      prTrigger: { url: prUrl, change: 'any' },
+      preRunHook: { command: `node "${launcher}" pr-heartbeat-gate.mjs ${prUrl}` },
+    });
+    const localWorker = { status: 'active', orcaRole: 'worker' };
+    mocks.getSessionRowSnapshot.mockResolvedValue(localWorker);
+    const { runner } = createRunner(vi.fn(), { onPreRunHookReport: vi.fn(async () => undefined), hookEnv: () => ({}) });
+
+    await expect(runner.canPrecheckBusyPrWatch(schedule)).resolves.toBe(true);
+    for (const variant of [
+      { ...schedule, effectiveWorkingDir: '/project' },
+      { ...schedule, workingDir: '/project' },
+      { ...schedule, executionMode: 'script' as const },
+      { ...schedule, preRunHook: { command: 'node custom.mjs' } },
+    ]) {
+      await expect(runner.canPrecheckBusyPrWatch(variant)).resolves.toBe(false);
+    }
+    for (const target of [
+      { ...localWorker, status: 'archived' },
+      { ...localWorker, orcaRole: null },
+      { ...localWorker, remoteHostId: 'remote' },
+    ]) {
+      mocks.getSessionRowSnapshot.mockResolvedValue(target);
+      await expect(runner.canPrecheckBusyPrWatch(schedule)).resolves.toBe(false);
+    }
+  });
+
+  it.each(['ordinary task', 'custom Worker check'] as const)('keeps the existing busy check before the hook for a %s', async (target) => {
+    const sessionId = 'busy-task';
+    const prUrl = 'https://github.com/o/r/pull/42';
+    const launcher = path.join(os.tmpdir(), 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const ordinary = target === 'ordinary task';
+    const schedule = baseSchedule({
+      targetSessionId: sessionId,
+      prTrigger: { url: prUrl, change: 'any' },
+      preRunHook: { command: ordinary ? `node "${launcher}" pr-heartbeat-gate.mjs ${prUrl}` : 'node scripts/custom-check.mjs' },
+    });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', orcaRole: ordinary ? null : 'worker' });
+    const { runner, maker } = createRunner(vi.fn(), { onPreRunHookReport: vi.fn(), hookEnv: () => ({}) });
+    vi.mocked(maker.getSession).mockReturnValue({ isTurnRunning: () => true } as never);
+
+    await expect(runner.fire(schedule, createFireContext())).resolves.toMatchObject({
+      deferred: true, sessionId, deferReason: 'session-running',
+    });
+    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
   });
 
   describe('bound target with permanently gone managed worktree', () => {
@@ -1154,6 +1243,110 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       } finally {
         for (const release of pendingResolvers) release();
         client.dispose();
+      }
+    });
+  });
+
+  describe('delivery preparation ordering relative to pre-run hook', () => {
+    it.each(['skip', 'block', 'slot-deferred'] as const)(
+      'does not resolve Cindy group or Feishu delivery before pre-run hook passes (%s)',
+      async (outcome) => {
+        const cindyDelivery = await import('../cindyGroupDelivery.js');
+        const feishuDelivery = await import('../feishuDelivery.js');
+        const groupTargetSpy = vi.spyOn(cindyDelivery, 'scheduledCindyGroupTarget');
+        const beginGroupSpy = vi.spyOn(cindyDelivery, 'beginScheduledCindyGroupDelivery');
+        const feishuTargetSpy = vi.spyOn(feishuDelivery, 'scheduledFeishuTarget');
+        const beginFeishuSpy = vi.spyOn(feishuDelivery, 'beginScheduledFeishuDelivery');
+        try {
+          mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', workingDir: '/repo' });
+          mocks.executePreRunHook.mockResolvedValueOnce({
+            status: outcome === 'skip' ? 'skipped' : outcome === 'block' ? 'failed' : 'passed',
+            decision: outcome === 'skip' ? 'skip' : outcome === 'block' ? 'block' : 'run',
+            exitCode: outcome === 'skip' ? 2 : outcome === 'block' ? 1 : 0,
+            timedOut: false,
+            spawnError: undefined,
+            durationMs: 5,
+            stdout: '',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            aborted: false,
+          });
+          const { runner } = createRunner(vi.fn(async () => ({ workDir: '/repo' })) as never);
+          runner.attachScheduler({ get: async () => null } as never);
+          const schedule = baseSchedule({ targetSessionId: 'target-session-1', persistentSession: true });
+          const ctx: FireContext = {
+            ...createFireContext(),
+            acquireExecutionSlot: outcome === 'slot-deferred' ? () => false : () => true,
+          };
+
+          if (outcome === 'block') {
+            await expect(runner.fire(schedule, ctx)).rejects.toThrow(/pre-run hook failed/);
+          } else {
+            const result = await runner.fire(schedule, ctx);
+            expect(result).toMatchObject(outcome === 'skip' ? { skipped: true } : { deferred: true, deferReason: 'concurrency-gate' });
+          }
+
+          expect(mocks.executePreRunHook).toHaveBeenCalledTimes(1);
+          expect(groupTargetSpy).not.toHaveBeenCalled();
+          expect(beginGroupSpy).not.toHaveBeenCalled();
+          expect(feishuTargetSpy).not.toHaveBeenCalled();
+          expect(beginFeishuSpy).not.toHaveBeenCalled();
+        } finally {
+          groupTargetSpy.mockRestore();
+          beginGroupSpy.mockRestore();
+          feishuTargetSpy.mockRestore();
+          beginFeishuSpy.mockRestore();
+        }
+      },
+    );
+
+    it('resolves Cindy group delivery after pre-run hook passes and aborts promptly if signal fires while pending', async () => {
+      const cindyDelivery = await import('../cindyGroupDelivery.js');
+      const order: string[] = [];
+      let releaseGroupProbe!: () => void;
+      const probeStarted = new Promise<void>((resolve) => {
+        releaseGroupProbe = resolve;
+      });
+      const groupTargetSpy = vi.spyOn(cindyDelivery, 'scheduledCindyGroupTarget').mockImplementation(async () => {
+        order.push('group-target');
+        releaseGroupProbe();
+        return await new Promise<null>(() => {});
+      });
+      try {
+        mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', workingDir: '/repo' });
+        mocks.executePreRunHook.mockImplementationOnce(async () => {
+          order.push('pre-run-hook');
+          return {
+            status: 'passed',
+            decision: 'run',
+            exitCode: 0,
+            timedOut: false,
+            spawnError: undefined,
+            durationMs: 5,
+            stdout: '',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            aborted: false,
+          };
+        });
+        const { runner } = createRunner(vi.fn(async () => ({ workDir: '/repo' })) as never);
+        runner.attachScheduler({ get: async () => null } as never);
+        const controller = new AbortController();
+        const schedule = baseSchedule({ targetSessionId: 'target-session-2', persistentSession: true });
+        const fire = runner.fire(schedule, {
+          ...createFireContext(),
+          signal: controller.signal,
+          acquireExecutionSlot: () => true,
+        });
+
+        await probeStarted;
+        expect(order).toEqual(['pre-run-hook', 'group-target']);
+        controller.abort();
+        await expect(fire).rejects.toThrow(/aborted before delivery preparation/);
+      } finally {
+        groupTargetSpy.mockRestore();
       }
     });
   });

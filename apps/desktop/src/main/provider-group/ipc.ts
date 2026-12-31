@@ -1,3 +1,5 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
+import { withDesktopSubscriptionWriter } from '../subscription-accounts/quotaWriterCore.js';
 import { ipcMain } from 'electron';
 import { supportsSubscriptionFastPolicy } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -105,12 +107,13 @@ export function registerProviderGroupIpc(options: { reshare?: ProviderGroupIpcRe
   });
 
   const dispatch = createProviderGroupCommandDispatch(deps, {
+    withWriter: withDesktopSubscriptionWriter,
     keyChecks: localOpenAiKeyChecks, captureShareRecovery: captureProviderShareGroupRecovery,
     manage: (id, request) => invokeProviderManagement(remoteInvoke, id, request, remoteBackgroundInvoke),
   });
   ipcMain.handle(PROVIDER_GROUP_IPC.COMMAND, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Provider groups are local only');
     assertTrustedAppRendererEvent(event);
-    return dispatch(raw);
+    return runDesktopProviderWork(() => dispatch(raw));
   });
 }

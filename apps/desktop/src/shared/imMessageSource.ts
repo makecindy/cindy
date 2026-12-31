@@ -21,6 +21,8 @@ export interface ImMessageSource {
   contextSnapshot?: ImContextSnapshot;
   origin?: ImMessageOrigin;
   wecomDirectReply?: { botContextId: string; companionId: string; userId: string };
+  telegramDirectReply?: { botContextId: string; companionId: string; userId: string };
+  imessageDirectReply?: { botContextId: string; companionId: string; userId: string; origin?: string };
   feishuReply?: { botContextId: string; ownerId: string; scopeKey: string; parentMessageId?: string };
 }
 

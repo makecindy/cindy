@@ -1,3 +1,4 @@
+import { createWallpaperPublisher } from './wallpaperSettingsOwnerCore.js';
 import { SsrFBlockedError } from '@cindy/browser-control-runtime/ssrf-runtime';
 import { app } from 'electron';
 import type { WallpaperDownloadProgress } from '../shared/appearanceSettings.js';
@@ -54,14 +55,8 @@ const assets = createWallpaperAssets({
       throw error;
     }
   },
-  publish: (buffer, kind, ext, assertWritable) => withClientWallpaperLock(async () => {
-    assertWritable?.();
-    const input = { buffer, mimeType: kind === 'image' ? 'image/webp' as const : 'video/mp4' as const, ...(assertWritable ? { assertStillValid: assertWritable } : {}) };
-    const media = await ingestClientWallpaper(input);
-    assertWritable?.();
-    await recycleClientWallpapers(readReferencedClientWallpaperUrls(), ext, assertWritable).catch(() => undefined);
-    return media.url;
-  }, assertWritable),
+  publish: createWallpaperPublisher((action, check) => withClientWallpaperLock(action, check), input => ingestClientWallpaper(input),
+    (ext, check) => recycleClientWallpapers(readReferencedClientWallpaperUrls(), ext, check)),
 });
 
 export const ensureWallpaperVideo = (

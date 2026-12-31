@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-contributions:list",
+  "row": "| `plugin-contributions:list` | invoke | contract | — | 0 | `plugin-contributions/registerIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -407,23 +407,27 @@ describe('agent process discovery', () => {
   });
 
   it('discovers Windows ACP harness children through cmd.exe wrappers while skipping conhost and unverified rows', async () => {
-    const harnessPid = 7100;
-    const wrapperHarnessPid = 7200;
+    const selfPid = process.pid;
+    const harnessPid = selfPid + 4;
+    const wrapperHarnessPid = selfPid + 8;
+    const agentPid = selfPid + 12;
+    const wrapperPid = selfPid + 16;
+    const wrappedAgentPid = selfPid + 20;
     cpMock.stdout = [
-      `ACP|8100|${harnessPid}|agy.exe`,
-      `ACP|8101|${harnessPid}|conhost.exe`,
-      `ACP|8200|${wrapperHarnessPid}|cmd.exe`,
-      `ACP|8201|8200|dsh.exe`,
-      `ACP|8202|8200|conhost.exe`,
-      `ACP|8203|8201|cargo.exe`,
-      `ACP|8900|9999|agy.exe`,
-      `ACP|${harnessPid}|${process.pid}|cindy.exe`,
+      `ACP|${agentPid}|${harnessPid}|agy.exe`,
+      `ACP|${selfPid + 24}|${harnessPid}|conhost.exe`,
+      `ACP|${wrapperPid}|${wrapperHarnessPid}|cmd.exe`,
+      `ACP|${wrappedAgentPid}|${wrapperPid}|dsh.exe`,
+      `ACP|${selfPid + 28}|${wrapperPid}|conhost.exe`,
+      `ACP|${selfPid + 32}|${wrappedAgentPid}|cargo.exe`,
+      `ACP|${selfPid + 36}|${selfPid + 40}|agy.exe`,
+      `ACP|${harnessPid}|${selfPid}|cindy.exe`,
     ].join('\r\n');
 
     await expect(__testing.scanWindows([harnessPid, wrapperHarnessPid])).resolves.toEqual([
-      { pid: 8100, kind: 'acp' },
-      { pid: 8200, kind: 'acp' },
-      { pid: 8201, kind: 'acp' },
+      { pid: agentPid, kind: 'acp' },
+      { pid: wrapperPid, kind: 'acp' },
+      { pid: wrappedAgentPid, kind: 'acp' },
     ]);
 
     const argv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
@@ -431,5 +435,41 @@ describe('agent process discovery', () => {
     expect(script).toContain(`ProcessId=${harnessPid} OR ProcessId=${wrapperHarnessPid}`);
     expect(script).toContain(`ParentProcessId -eq ${process.pid}`);
     expect(script).toContain('ParentProcessId=$');
+  });
+
+  it('discovers Windows registered local CLI processes without matching unrelated runs or recycled PIDs', async () => {
+    const selfPid = process.pid;
+    const codexExe = 'D:\\开发 工具\\my-codex.exe';
+    const claudeExe = 'E:\\Tools\\claude.exe';
+    const codexPid = selfPid + 10;
+    const claudePid = selfPid + 11;
+    const recycledPid = selfPid + 12;
+    const unrelatedPid = selfPid + 13;
+    cpMock.stdout = [
+      `${unrelatedPid}|999999|"${codexExe}" app-server`,
+      `LOCAL|${codexPid}|${selfPid}|${codexExe}|"${codexExe}" app-server`,
+      `LOCAL|${claudePid}|${selfPid}||"${claudeExe}" --print`,
+      `LOCAL|${recycledPid}|${selfPid}|C:\\Windows\\System32\\git.exe|git status`,
+      `LOCAL|${unrelatedPid}|999999|${codexExe}|"${codexExe}" app-server`,
+    ].join('\r\n');
+
+    await expect(
+      __testing.scanWindows([], [
+        { pid: codexPid, kind: 'codex', executablePath: codexExe },
+        { pid: claudePid, kind: 'claude', executablePath: claudeExe },
+        { pid: recycledPid, kind: 'codex', executablePath: codexExe },
+      ]),
+    ).resolves.toEqual([
+      { pid: codexPid, kind: 'codex' },
+      { pid: claudePid, kind: 'claude' },
+    ]);
+
+    const argv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
+    const script = String(argv[argv.indexOf('-Command') + 1] ?? '');
+    expect(script.split(/\r?\n/, 1)[0]).toBe('[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)');
+    expect(cpMock.lastArgs[2]).toMatchObject({ encoding: 'utf8' });
+    expect(script).toContain(`ProcessId=${codexPid} OR ProcessId=${claudePid} OR ProcessId=${recycledPid}`);
+    expect(script).not.toContain(codexExe);
+    expect(script).not.toContain(claudeExe);
   });
 });

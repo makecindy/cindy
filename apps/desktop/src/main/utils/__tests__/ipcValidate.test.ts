@@ -7,7 +7,16 @@ import {
   requireNonNegativeInt,
   requireNullableString,
   requireObject,
+  throwIpcError,
 } from '../ipcValidate.js';
+
+it('keeps the IPC error shape and preserves the optional cause', () => {
+  const cause = new Error('diagnostic cause');
+  expect(() => throwIpcError('INTERNAL', 'operation failed', { cause })).toThrow(
+    expect.objectContaining({ code: 'INTERNAL', message: '[INTERNAL] operation failed', cause }),
+  );
+  expect(() => throwIpcError('INVALID_PARAMS', 'invalid input')).toThrow('[INVALID_PARAMS] invalid input');
+});
 
 describe('requireNullableString', () => {
   it('接受显式 null 与非空字符串', () => {

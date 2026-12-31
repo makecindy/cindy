@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { BOT_GROUP_EDIT_TEXT_MAX_CHARS, buildEditedBotGroupContent, type ChatServerApi } from '@cindy/maker-shared/botGroupChat';
+import { groupPluginCaption, readBotGroupPluginCard, BOT_GROUP_EDIT_TEXT_MAX_CHARS, buildEditedBotGroupContent, type ChatServerApi } from '@cindy/maker-shared/botGroupChat';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
 import type { Execution } from './chatExecutionCore.js';
 import { chatId as id, chatOperationId, displayText, type ChatRequest, type Message } from './chatServerGroupCore.js';
@@ -70,13 +70,14 @@ export function createChatMessageEdits(ports: {
     abortMessageReruns(room, messageId);
   };
 
-  async function beforeStop(roomId: unknown, scopeInput?: unknown) {
+  async function beforeStop(roomId: unknown, scopeInput?: unknown, guard?: () => void) {
     if (scopeInput === 'all') return;
     const parsed = id.safeParse(roomId);
     if (!parsed.success) return;
     try {
       const room = await resolveRoomId(parsed.data);
       await validateRoom(room);
+      guard?.();
       cancelRoom(room);
     } catch {
       return;
@@ -147,7 +148,7 @@ export function createChatMessageEdits(ports: {
           ok: false,
           errorCode: 'REVISION_CONFLICT',
           latestRevision: currentRevision,
-          latestText: displayText(source),
+          latestText: groupPluginCaption(displayText(source), readBotGroupPluginCard(source)),
         };
       }
       if (!built.ok) return { ok: false, errorCode: built.errorCode };
@@ -186,7 +187,7 @@ export function createChatMessageEdits(ports: {
               ok: false,
               errorCode: 'REVISION_CONFLICT',
               latestRevision: freshRevision,
-              latestText: displayText(fresh),
+              latestText: groupPluginCaption(displayText(fresh), readBotGroupPluginCard(fresh)),
             };
           }
           ports.history?.()?.invalidate(room);

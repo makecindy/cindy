@@ -2,18 +2,23 @@ import { describe, expect, it } from 'vitest';
 import {
   buildClientDeviceNote,
   buildMessageSourceNote,
+  buildMessageSourceReplyHint,
   describeMessageSourceSender,
   isCrossDeviceSourceSessionId,
+  isPeerSourcePluginId,
+  isRealAutomationOrigin,
   parseSourceSessionTarget,
   messageSourceIdEntries,
   formatSourceRef,
   promptSafeSourceName,
   messageSourceSenderFromMeta,
+  peerSourcePlugin,
   readMessageSourceDevice,
   readMessageSourceGroup,
   readMessageSourceGroupRequest,
   readMessageSourceGroupThread,
   readMessageSourcePlugin,
+  readPeerSource,
   sanitizeSourceMessageClientId,
   sanitizeSourceName,
   shouldShowSourceDevice,
@@ -203,7 +208,7 @@ describe('messageSourceIdEntries', () => {
     const meta = { sourcePlugin: { pluginId: 'mcp-app:reports', name: 'Reports' } };
     expect(messageSourceIdEntries(meta)).toEqual([{ kind: 'mcpApp', id: 'reports' }]);
     expect(describeMessageSourceSender(messageSourceSenderFromMeta(meta)!)).toBe(
-      '由 MCP App「Reports」(mcp_server_id: reports) 发送',
+      '由交互视图「Reports」(mcp_server_id: reports) 发送',
     );
   });
 
@@ -253,6 +258,41 @@ describe('describeMessageSourceSender', () => {
 });
 
 describe('buildMessageSourceNote', () => {
+  it('tells a Cindy message apart from the local user and says where the answer goes', () => {
+    const actor = '00000000-0000-4000-8000-000000000002';
+    const inbound = buildMessageSourceNote(messageSourceSenderFromMeta({ sourcePlugin: peerSourcePlugin(actor, 'Lin') }));
+    expect(inbound).toContain('发言人不是本机用户');
+    expect(inbound).toContain('这一轮最后的回答会原样发回给对方的 Cindy');
+    expect(inbound).toContain('答不了就如实告诉对方');
+    expect(inbound).toContain('整条回答只写 NO_REPLY');
+
+    const reply = buildMessageSourceNote(messageSourceSenderFromMeta({ sourcePlugin: peerSourcePlugin(actor, 'Lin', true) }));
+    expect(reply).toContain('是对本任务之前发出的消息的回复');
+    expect(reply).toContain('不会发给对方');
+    expect(reply).not.toContain('NO_REPLY');
+
+    expect(readPeerSource(peerSourcePlugin(actor, 'Lin', true).pluginId)).toEqual({ actorId: actor, reply: true });
+    expect(readPeerSource('cindy-peer:')).toBeUndefined();
+    expect(isPeerSourcePluginId('feishu')).toBe(false);
+  });
+
+  it('states the dispatch receipt status from the sending task', () => {
+    const meta = (dispatchReceipt: unknown) => ({ origin: { kind: 'session', senderSessionId: 's-1', senderSessionTitle: '执行任务', displayText: 'x', dispatchReceipt } });
+    const doneNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'done' })));
+    const failedNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'failed' })));
+    const blockedNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'blocked' })));
+    const genericNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'unknown' })));
+    expect(doneNote).toContain('这是对方对本任务所派工作的回执，状态：完成。');
+    expect(doneNote).toContain('complete_sessions');
+    expect(doneNote).toContain('"s-1"');
+    expect(failedNote).toContain('状态：失败。');
+    expect(failedNote).not.toContain('complete_sessions');
+    expect(blockedNote).toContain('状态：阻塞，需要本任务决定。');
+    expect(blockedNote).not.toContain('complete_sessions');
+    expect(genericNote).toContain('这是对方对本任务所派工作的回执。');
+    expect(genericNote).toContain('complete_sessions');
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta(undefined)))).not.toContain('回执');
+  });
   it('names the sending task with its id', () => {
     expect(buildMessageSourceNote({ kind: 'session', sessionId: 's-1', title: '发布检查' })).toBe(
       '[消息来源] 本条由任务「发布检查」(session_id: s-1) 发送，按当前任务的权限和约定处理。',
@@ -452,5 +492,52 @@ describe('message source conversation anchors', () => {
     expect(readMessageSourceGroupThread({
       groupThread: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
     })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
+    expect(readMessageSourceGroupThread({
+      groupThread: { groupId: 'g-1', speakerId: 'm-1', threadRootId, replyAsTeammate: true },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1', threadRootId, replyAsTeammate: true });
+    expect(readMessageSourceGroupThread({
+      groupThread: { groupId: 'g-1', speakerId: 'm-1', replyAsTeammate: false },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1' });
+    expect(readMessageSourceGroupRequest({
+      groupRequest: { groupId: 'g-1', speakerId: 'm-1', replyAsTeammate: true },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1' });
+  });
+});
+
+describe('local group task return hints', () => {
+  const hint = { agentKind: 'claude-code' as const, supportsRemote: true };
+  const origin = { kind: 'session', senderSessionId: 'group-b', senderSessionTitle: 'Group B' };
+
+  it('keeps the normal reply route for an unbound local task', () => {
+    const reply = buildMessageSourceReplyHint(messageSourceSenderFromMeta({ origin }), hint);
+    expect(reply).toContain('name="send_to_session"');
+    expect(reply).toContain('target_session_id="group-b"');
+  });
+
+  it('keeps a local group task already bound to another opener in the current task', () => {
+    const sender = messageSourceSenderFromMeta({ origin: { ...origin, groupTaskReturnUnavailable: true } });
+    expect(sender).toMatchObject({ kind: 'session', groupTaskReturnUnavailable: true });
+    const reply = buildMessageSourceReplyHint(sender, hint);
+    expect(reply).toContain('把结果留在当前任务里');
+    expect(reply).not.toContain('send_to_session');
+    expect(reply).not.toContain('target_session_id');
+  });
+
+  it('ignores the local marker on an old payload without it', () => {
+    const sender = messageSourceSenderFromMeta({ origin });
+    expect(sender).not.toHaveProperty('groupTaskReturnUnavailable');
+    expect(buildMessageSourceReplyHint(sender, { ...hint, agentKind: 'pi' })).toContain('cindy_mcp_call_tool');
+  });
+});
+
+describe('isRealAutomationOrigin', () => {
+  it('matches scheduled automation origins while excluding hooks and other origins', () => {
+    expect(isRealAutomationOrigin({ kind: 'scheduler' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'nightly' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'hook:slack-1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'session', senderSessionId: 's1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'orca' })).toBe(false);
+    expect(isRealAutomationOrigin(undefined)).toBe(false);
+    expect(isRealAutomationOrigin(null)).toBe(false);
   });
 });

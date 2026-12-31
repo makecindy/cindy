@@ -2,8 +2,8 @@ import type { LayoutRectangle, ScrollViewInstance, TextInputInstance } from 'rea
 import { ModelSpeedIcon } from "./ModelSpeedIcon";
 import { ModelQuotaBar } from "./ModelQuotaBar";
 import { QuotaLeftPie } from "./QuotaLeftPie";
-import { quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
-import { ErrorNotice } from "@/components/ErrorNotice";
+import { codexEffortDescription, quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
+import { ErrorNotice, ErrorNoticeAction } from "@/components/ErrorNotice";
 import type { ReactNode } from "react";
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
@@ -23,7 +23,7 @@ import {
   X,
   Zap,
 } from "lucide-react-native";
-import { Pressable, FlatList, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Pressable, FlatList, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
@@ -64,6 +64,7 @@ import type {
   UnifiedMobileQuickOptions,
   UnifiedMobileQuota,
   UnifiedMobileRow,
+  UnifiedMobileRowFavorite,
   UnifiedMobileSubTab,
 } from "./UnifiedModelPickerSheet";
 import { MODEL_GROUPS_FILTER_ID } from "./sourceRouteProviders";
@@ -78,12 +79,27 @@ const extractModelItemKey = (item: { key: string }) => item.key;
 
 type PickerStyles = ReturnType<typeof makeStyles>;
 
+const MORE_SETTINGS = "more-settings";
+const TOGGLE_FAVORITE = "toggle-favorite";
+
+function favoriteActions<Row>(
+  favorite: UnifiedMobileRowFavorite<Row> | undefined,
+  row: Row,
+  t: TFunction,
+): NativePullDownAction[] {
+  const saved = favorite?.savedOf(row) ?? null;
+  return saved === null
+    ? []
+    : [{ id: TOGGLE_FAVORITE, title: t(saved ? "models.unified.removeFavorite" : "models.unified.addFavorite") }];
+}
+
 const AndroidModelRow = memo(function AndroidModelRow({
   row,
   mixed,
   showRowQuota,
   separator,
   busy,
+  selecting,
   testIDPrefix,
   rowQuick,
   onSelect,
@@ -97,6 +113,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
   showRowQuota: boolean;
   separator: boolean;
   busy: boolean;
+  selecting: boolean;
   testIDPrefix: string;
   rowQuick?: UnifiedMobilePickerViewProps["rowQuick"];
   onSelect(row: UnifiedMobileRow): void;
@@ -132,12 +149,16 @@ const AndroidModelRow = memo(function AndroidModelRow({
               id: "effort",
               title: t("models.options.reasoningEffort"),
               displayInline: true,
-              subactions: quick.efforts.map((effort) => ({
-                id: `effort:${effort}`,
-                title: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
-                state: effort === row.config.effort ? ("on" as const) : ("off" as const),
-                disabled: busy,
-              })),
+              subactions: quick.efforts.map((effort) => {
+                const subtitle = codexEffortDescription(t, row.config.agent, quick.efforts, effort, { topTiersOnly: true }) ?? undefined;
+                return {
+                  id: `effort:${effort}`,
+                  title: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+                  ...(subtitle ? { subtitle } : {}),
+                  state: effort === row.config.effort ? ("on" as const) : ("off" as const),
+                  disabled: busy,
+                };
+              }),
             }]
           : []),
         ...(quick.speeds.length
@@ -153,6 +174,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
               })),
             }]
           : []),
+        ...favoriteActions(rowQuick?.favorite, row, t),
         { id: MORE_SETTINGS, title: t("models.unified.moreSettings") },
       ]
     : null;
@@ -160,6 +182,10 @@ const AndroidModelRow = memo(function AndroidModelRow({
     if (busy || !quick) return;
     if (id === MORE_SETTINGS) {
       onOptions(row);
+      return;
+    }
+    if (id === TOGGLE_FAVORITE) {
+      rowQuick?.favorite?.onToggle(row);
       return;
     }
     const [kind, value] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
@@ -182,12 +208,12 @@ const AndroidModelRow = memo(function AndroidModelRow({
             row.quotaLabel,
           ].filter(Boolean).join(", ")}
           accessibilityRole="button"
-          accessibilityState={{ selected: row.selected, disabled }}
+          accessibilityState={{ selected: row.selected, disabled, busy: selecting }}
           disabled={disabled}
           onPress={() => onSelect(row)}
           style={({ pressed }) => [
             styles.modelMain,
-            row.disabled && styles.rowDisabled,
+            disabled && styles.rowDisabled,
             pressed && styles.pressed,
           ]}
           testID={testID}
@@ -222,7 +248,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
               </Text>
             ) : null}
             {notice ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
+              <Text numberOfLines={row.windowNotice ? undefined : 2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>
@@ -230,7 +256,9 @@ const AndroidModelRow = memo(function AndroidModelRow({
               </Text>
             ) : null}
           </View>
-          {row.selected ? (
+          {selecting ? (
+            <ActivityIndicator testID={`${testID}.selecting`} color={colors.textSecondary} />
+          ) : row.selected ? (
             <Check color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.medium} />
           ) : null}
         </Pressable>
@@ -306,8 +334,6 @@ type Page = "harness" | null;
 const ROW_END_CHIP = 30;
 const SOURCE_TILE = 44;
 const SOURCE_FILL = 40;
-const MORE_SETTINGS = "more-settings";
-const TOGGLE_FAVORITE = "toggle-favorite";
 
 function Group({
   title,
@@ -547,9 +573,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     [isAndroid, fallbackOption, favoritesGroup, favoritesLayout, filters, otherGroups, otherModels, pluginEngineGroupList, modelGroupList],
   );
   const activeSubTab = p.subTabs?.active;
-  useEffect(() => {
-    modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [p.query, p.filter, activeSubTab]);
   const initialScrollPending = useRef(true);
   const initialScrollCancelled = useRef(false);
   const initialScrollAttempts = useRef(0);
@@ -558,6 +581,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const initialScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectedIndex = modelItems.findIndex(item =>
     (item.kind === "model" || item.kind === "pluginModel" || item.kind === "modelGroup" || item.kind === "favoriteModelGroup") && item.row.selected);
+  const modelItemsLengthRef = useRef(modelItems.length);
+  const selectedIndexRef = useRef(selectedIndex);
+  const visibleRef = useRef(p.visible);
+  modelItemsLengthRef.current = modelItems.length;
+  selectedIndexRef.current = selectedIndex;
+  visibleRef.current = p.visible;
   const cancelInitialScroll = () => {
     initialScrollCancelled.current = true;
     initialScrollPending.current = false;
@@ -567,20 +596,39 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     if (initialScrollTimer.current !== null) clearTimeout(initialScrollTimer.current);
     initialScrollTimer.current = null;
   };
+  useEffect(() => {
+    if (p.query.length > 0) cancelInitialScroll();
+    modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [p.query, p.filter, activeSubTab]);
+  useEffect(() => {
+    if (!p.error || p.errorDisclosure?.expanded) return;
+    cancelInitialScroll();
+    modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [p.error, p.errorDisclosure?.expanded]);
   const scrollToSelected = () => {
-    if (!p.visible || !initialScrollPending.current || selectedIndex < 0 || !modelListRef.current) return;
+    const targetIndex = selectedIndexRef.current;
+    const itemCount = modelItemsLengthRef.current;
+    if (!visibleRef.current || !initialScrollPending.current || targetIndex < 0 || targetIndex >= itemCount || !modelListRef.current) {
+      return;
+    }
     initialScrollPending.current = false;
     if (initialScrollTimer.current !== null) {
       clearTimeout(initialScrollTimer.current);
       initialScrollTimer.current = null;
     }
-    modelListRef.current.scrollToIndex({ index: selectedIndex, viewPosition: 0.5, animated: false });
+    try {
+      modelListRef.current.scrollToIndex({ index: targetIndex, viewPosition: 0.5, animated: false });
+    } catch {
+      initialScrollPending.current = false;
+    }
   };
+  const scrollToSelectedRef = useRef(scrollToSelected);
+  scrollToSelectedRef.current = scrollToSelected;
   const handleContentSizeChange = (_width: number, height: number) => {
     if (!initialScrollPending.current) return;
     if (initialScrollFrame.current !== null) return;
     if (initialScrollTargetOffset.current > 0 && height < initialScrollTargetOffset.current) return;
-    scrollToSelected();
+    scrollToSelectedRef.current();
   };
   useEffect(() => {
     initialScrollCancelled.current = false;
@@ -590,13 +638,13 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     return cancelInitialScroll;
   }, [p.visible]);
   useEffect(() => {
-    if (!p.visible || initialScrollCancelled.current) return;
+    if (!p.visible || initialScrollCancelled.current || p.query.length > 0) return;
     initialScrollPending.current = true;
     initialScrollAttempts.current = 0;
     initialScrollTargetOffset.current = 0;
     const frame = requestAnimationFrame(() => {
       initialScrollFrame.current = null;
-      scrollToSelected();
+      scrollToSelectedRef.current();
     });
     initialScrollFrame.current = frame;
     return () => {
@@ -605,7 +653,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       if (initialScrollTimer.current !== null) clearTimeout(initialScrollTimer.current);
       initialScrollTimer.current = null;
     };
-  }, [p.visible, selectedIndex, p.filter, activeSubTab]);
+  }, [p.visible, selectedIndex, p.query, p.filter, activeSubTab]);
   useEffect(() => {
     setPage(null);
     setEffortExpanded(false);
@@ -934,12 +982,16 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       <View>
         <NativePullDownMenu
           disabled={p.busy}
-          actions={efforts.map((effort) => ({
-            id: effort,
-            title: level(effort),
-            state: effort === config.effort ? "on" : "off",
-            disabled: p.busy,
-          }))}
+          actions={efforts.map((effort) => {
+            const subtitle = codexEffortDescription(t, config.agent, efforts, effort, { topTiersOnly: true }) ?? undefined;
+            return {
+              id: effort,
+              title: level(effort),
+              ...(subtitle ? { subtitle } : {}),
+              state: effort === config.effort ? "on" : "off",
+              disabled: p.busy,
+            };
+          })}
           onAction={(id) => {
             const effort = efforts.find((item) => item === id);
             if (p.busy || !effort) return;
@@ -976,6 +1028,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                   setEffortExpanded(false);
                 }}
                 selected={effort === config.effort}
+                subtitle={codexEffortDescription(t, config.agent, efforts, effort, { topTiersOnly: true })}
+                subtitleLines={2}
                 testID={`${p.testID}.effort.${effort}`}
                 title={level(effort)}
               />
@@ -1386,7 +1440,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           accessibilityState={{ selected: row.selected, disabled: p.busy }}
           disabled={p.busy}
           onPress={() => p.modelGroups?.onSelect(row.id)}
-          style={({ pressed }) => [styles.modelMain, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.modelMain, p.busy && styles.rowDisabled, pressed && styles.pressed]}
           testID={inFavorites ? `${p.testID}.favorite.modelGroup.${row.id}` : `${p.testID}.modelGroup.${row.id}`}
         >
           <View style={styles.leading}>
@@ -1396,7 +1450,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText, row.selected && styles.rowTitleSelected]}>{row.title}</Text>
             {row.subtitle ? <Text numberOfLines={1} style={styles.rowSubtitle}>{row.subtitle}</Text> : null}
           </View>
-          {row.selected ? selectedCheck : null}
+          {p.selectingModelKey === `modelGroup:${row.id}` ? (
+            <ActivityIndicator size="small" color={colors.textSecondary} />
+          ) : row.selected ? selectedCheck : null}
         </Pressable>
         {effortMenu ? (
           <NativePullDownMenu
@@ -1504,7 +1560,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             accessibilityState={{ selected: row.selected, disabled }}
             disabled={disabled}
             onPress={() => p.pluginEngines?.onSelect(row)}
-            style={({ pressed }) => [styles.modelMain, row.disabled && styles.rowDisabled, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.modelMain, disabled && styles.rowDisabled, pressed && styles.pressed]}
             testID={testID}
           >
             <View style={styles.leading}>
@@ -1516,7 +1572,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               {row.quotaLabel ? <Text numberOfLines={1} style={styles.quotaText}>{row.quotaLabel}</Text> : null}
               {row.notice ? <Text numberOfLines={2} style={styles.rowNotice}>{row.notice}</Text> : null}
             </View>
-            {row.selected ? selectedCheck : null}
+            {p.selectingModelKey === `pluginEngine:${row.key}` ? (
+              <ActivityIndicator size="small" color={colors.textSecondary} />
+            ) : row.selected ? selectedCheck : null}
           </Pressable>
           {onQuickEffort ? (
             <NativePullDownMenu
@@ -1534,6 +1592,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     keepPresented: true,
                   })),
                 },
+                ...favoriteActions(p.pluginEngines?.favorite, row, t),
                 ...(onPluginOptions ? [moreSettingsAction] : []),
               ]}
               disabled={disabled}
@@ -1541,6 +1600,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 if (p.busy) return;
                 if (id === MORE_SETTINGS) {
                   onPluginOptions?.(row);
+                  return;
+                }
+                if (id === TOGGLE_FAVORITE) {
+                  p.pluginEngines?.favorite?.onToggle(row);
                   return;
                 }
                 const effort = row.efforts.find((item) => `effort:${item}` === id);
@@ -1615,12 +1678,16 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const quickActions = (row: UnifiedMobileRow, quick: UnifiedMobileQuickOptions): NativePullDownAction[] => [
     ...(quick.efforts.length ? [{
       id: "effort", title: t("models.options.reasoningEffort"), displayInline: true,
-      subactions: quick.efforts.map((effort) => ({
-        id: `effort:${effort}`,
-        title: level(effort),
-        state: effort === row.config.effort ? "on" as const : "off" as const,
-        keepPresented: true,
-      })),
+      subactions: quick.efforts.map((effort) => {
+        const subtitle = codexEffortDescription(t, row.config.agent, quick.efforts, effort, { topTiersOnly: true }) ?? undefined;
+        return {
+          id: `effort:${effort}`,
+          title: level(effort),
+          ...(subtitle ? { subtitle } : {}),
+          state: effort === row.config.effort ? "on" as const : "off" as const,
+          keepPresented: true,
+        };
+      }),
     }] : []),
     ...(quick.speeds.length ? [{
       id: "speed", title: t("models.options.speed.label"), displayInline: true,
@@ -1631,6 +1698,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         keepPresented: true,
       })),
     }] : []),
+    ...favoriteActions(p.rowQuick?.favorite, row, t),
     moreSettingsAction,
   ];
   const quickLabel = (row: UnifiedMobileRow) => [
@@ -1643,6 +1711,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     if (p.busy) return;
     if (id === MORE_SETTINGS) {
       p.onOptions(row);
+      return;
+    }
+    if (id === TOGGLE_FAVORITE) {
+      p.rowQuick?.favorite?.onToggle(row);
       return;
     }
     const [kind, value] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
@@ -1681,12 +1753,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             .filter(Boolean)
             .join(", ")}
           accessibilityRole="button"
-          accessibilityState={{ selected: row.selected, disabled }}
+          accessibilityState={{ selected: row.selected, disabled, busy: p.selectingModelKey === row.key }}
           disabled={disabled}
           onPress={() => p.onSelect(row)}
           style={({ pressed }) => [
             styles.modelMain,
-            row.disabled && styles.rowDisabled,
+            disabled && styles.rowDisabled,
             pressed && styles.pressed,
           ]}
           testID={testID}
@@ -1721,7 +1793,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               </Text>
             ) : null}
             {notice ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
+              <Text numberOfLines={row.windowNotice ? undefined : 2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>
@@ -1729,7 +1801,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               </Text>
             ) : null}
           </View>
-          {row.selected ? selectedCheck : null}
+          {p.selectingModelKey === row.key ? (
+            <ActivityIndicator testID={`${testID}.selecting`} color={colors.textSecondary} />
+          ) : row.selected ? selectedCheck : null}
         </Pressable>
         {quick ? (
           <NativePullDownMenu
@@ -1946,6 +2020,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       />
     </Group>
   ) : null;
+  const failureNotice = p.error ? (
+    <ErrorNotice message={p.error} actions={p.errorDisclosure ? (
+      <ErrorNoticeAction label={p.errorDisclosure.label} onPress={p.errorDisclosure.onPress} testID="picker.errorDetails" />
+    ) : undefined} />
+  ) : null;
   const warningNoticeBanner = p.warningNotice ? (
     <Text style={styles.warningNoticeText} testID={`${p.testID}.warningNotice`}>
       {p.warningNotice}
@@ -2081,6 +2160,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           showRowQuota={item.layout.showRowQuota}
           separator={item.separator}
           busy={p.busy}
+          selecting={p.selectingModelKey === item.row.key}
           testIDPrefix={r.testID}
           rowQuick={p.rowQuick}
           onSelect={p.onSelect}
@@ -2091,7 +2171,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         />
       );
     },
-    [colors, p.busy, p.onOptions, p.onSelect, p.rowQuick, styles, t],
+    [colors, p.busy, p.selectingModelKey, p.onOptions, p.onSelect, p.rowQuick, styles, t],
   );
 
   return (
@@ -2133,13 +2213,13 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     onScrollBeginDrag={cancelInitialScroll}
                     onContentSizeChange={handleContentSizeChange}
                     onScrollToIndexFailed={({ index, averageItemLength }) => {
-                      if (++initialScrollAttempts.current > 5) return;
+                      if (index < 0 || index >= modelItemsLengthRef.current || ++initialScrollAttempts.current > 5) return;
                       const targetOffset = averageItemLength * index;
                       initialScrollPending.current = true;
                       initialScrollTargetOffset.current = targetOffset;
                       modelListRef.current?.scrollToOffset({ offset: targetOffset, animated: false });
                       if (initialScrollTimer.current !== null) clearTimeout(initialScrollTimer.current);
-                      initialScrollTimer.current = setTimeout(scrollToSelected, 50);
+                      initialScrollTimer.current = setTimeout(() => scrollToSelectedRef.current(), 50);
                     }}
                     keyExtractor={extractModelItemKey}
                     initialNumToRender={8}
@@ -2149,7 +2229,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     ListHeaderComponent={
                       p.error || p.warningNotice ? (
                         <View>
-                          {p.error ? <ErrorNotice message={p.error} /> : null}
+                          {failureNotice}
                           {warningNoticeBanner}
                         </View>
                       ) : undefined
@@ -2168,7 +2248,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               : undefined
           }
         >
-          {!showSecondary && p.error ? <ErrorNotice message={p.error} /> : null}
+          {!showSecondary ? failureNotice : null}
           {listPage}
         </SheetSurface>
       </View>
@@ -2190,7 +2270,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             testID={p.testID}
             title={title}
           >
-            {p.error ? <ErrorNotice message={p.error} /> : null}
+            {failureNotice}
             {page === "harness" && options
                 ? harnessPage
                 : options

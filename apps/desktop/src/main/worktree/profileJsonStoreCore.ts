@@ -29,9 +29,9 @@ export class ProfileJsonStore {
     return Object.hasOwn(value, key) ? value[key] : defaultValue;
   }
 
-  setValue(key: string, value: unknown): void {
+  setValue(key: string, value: unknown, beforeWrite?: () => void): void {
     const current = this.read();
     current[key] = value;
-    atomicWriteFileSync(this.file, `${JSON.stringify(current, null, 2)}\n`);
+    atomicWriteFileSync(this.file, `${JSON.stringify(current, null, 2)}\n`, { beforeWrite });
   }
 }

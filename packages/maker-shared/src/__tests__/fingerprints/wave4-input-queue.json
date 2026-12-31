@@ -1,0 +1,8 @@
+{
+  "maker:input:cancel-usage-limit-wait": "bfc634c67e8be8ac",
+  "maker:input:clear-session": "dd9a6ad77b7bfb89",
+  "maker:input:compact": "680b180193f21043",
+  "maker:input:set-edit-lock": "5a550952eaf9c715",
+  "maker:input:set-interaction-lock": "65952c183dc5b701",
+  "maker:input:update-content": "176f74800f50ccf7"
+}

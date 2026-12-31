@@ -606,6 +606,50 @@ describe('createResponsesAnthropicHandler', () => {
     expect(new TextEncoder().encode(body).byteLength).toBe(16 * 1024);
     expect(res.chunks.join('').length).toBeLessThan(17 * 1024);
   });
+
+  it('accepts a Codex collaboration bootstrap request with inline additional_tools and single-part content', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return anthropicStream();
+    }) as unknown as typeof fetch;
+    const handler = createResponsesAnthropicHandler({
+      upstreamBase: 'https://provider.example',
+      buildHeaders: async () => ({}),
+    }, { fetchImpl });
+    const res = new FakeResponse();
+    await handler.handle({
+      parsedBody: {
+        model: 'claude-sonnet-4-6',
+        input: [
+          {
+            type: 'additional_tools',
+            role: 'developer',
+            tools: [{
+              type: 'namespace',
+              name: 'clock',
+              tools: [{ type: 'function', name: 'now', parameters: { type: 'object', properties: {} } }],
+            }],
+          },
+          { type: 'message', role: 'user', content: { type: 'input_text', text: 'welcome' } },
+          { type: 'agent_message', author: 'researcher', content: { type: 'output_text', text: 'ready' } },
+          { type: 'message', role: 'user', content: 'start work' },
+        ],
+      },
+      ctx,
+      res: res as never,
+    });
+
+    expect(res.status).toBe(200);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'welcome' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '[collab researcher]\nready' }] },
+      { role: 'user', content: [{ type: 'text', text: 'start work' }] },
+    ]);
+    expect((bodies[0].tools as Array<{ name: string }>).map((tool) => tool.name)).toEqual(['clock__now']);
+    expect(res.chunks.join('')).toContain('event: response.completed');
+  });
 });
 
 describe('createResponsesAnthropicHandler onUpstreamResponse', () => {

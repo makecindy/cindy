@@ -1,12 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { parseAuthSessionRecord } from '@cindy/auth-client';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
+import { readAuthAccountVaultFromStore, type AuthVaultStore } from '../../../desktop/src/main/authAccountVaultCore.js';
+import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaultsProfile.js';
+import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
+import { resolveApprovedUserDataRoot } from '../../../desktop/src/main/utils/approvedUserDataRoot.js';
 import { openMaintenanceDirectory } from '../../../desktop/src/main/utils/maintenanceDirectory.js';
+import { toUint64StatId } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import { readBoundedFileNoFollowSyncWithStat } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { serializeLocalTransition, setOwnerRecoveryRequired, type OwnerBoundaryStop } from '../agent/owner-boundary.ts';
 
@@ -35,11 +41,49 @@ function validOwner(value: unknown): value is Owner {
 function openProfile(directory: string, lease: Lease, writable = false) {
   lease.assertCurrent();
   if (fs.realpathSync.native(directory) !== lease.profile) unavailable();
+  const initialResolution = resolveApprovedUserDataRoot(directory);
+  if (initialResolution.status === 'invalidated' || initialResolution.status === 'missing') unavailable();
   const pin = openMaintenanceDirectory(directory, writable ? { createTail: 0 } : {});
+  function statIdentity(stat: fs.BigIntStats) {
+    return stat.dev + ':' + toUint64StatId(stat.ino);
+  }
+  let persistedProfileIdentity = pin.identity;
+  if (process.platform !== 'win32') {
+    try {
+      const profileStat = fs.statSync(pin.path, { bigint: true });
+      if (!profileStat.isDirectory() || !profileStat.ino || statIdentity(profileStat) !== pin.identity) unavailable();
+      persistedProfileIdentity = restartStableIdentity(profileStat);
+    } catch (error) {
+      pin.close();
+      throw error;
+    }
+  }
+  function matchesProfileIdentity(recorded: unknown): boolean {
+    if (typeof recorded !== 'string') return false;
+    if (recorded === persistedProfileIdentity) return true;
+    return process.platform !== 'win32' && recorded === pin.identity;
+  }
   function check() {
     lease.assertCurrent();
+    if (initialResolution.status === 'approved') {
+      const live = resolveApprovedUserDataRoot(directory);
+      if (live.status !== 'approved'
+        || live.configuredPath !== initialResolution.configuredPath
+        || live.configuredPhysicalPath !== initialResolution.configuredPhysicalPath
+        || live.configuredPhysicalStat.dev !== initialResolution.configuredPhysicalStat.dev
+        || toUint64StatId(live.configuredPhysicalStat.ino) !== toUint64StatId(initialResolution.configuredPhysicalStat.ino)
+        || live.physicalPath !== initialResolution.physicalPath
+        || live.physicalStat.dev !== initialResolution.physicalStat.dev
+        || toUint64StatId(live.physicalStat.ino) !== toUint64StatId(initialResolution.physicalStat.ino)
+        || live.logicalStat.dev !== initialResolution.logicalStat.dev
+        || toUint64StatId(live.logicalStat.ino) !== toUint64StatId(initialResolution.logicalStat.ino)
+        || statIdentity(live.physicalStat) !== pin.identity
+        || (process.getuid && BigInt(process.getuid()) !== live.physicalStat.uid)
+        || fs.realpathSync.native(directory) !== lease.profile) unavailable();
+      return;
+    }
     const logical = fs.lstatSync(directory, { bigint: true });
-    if (!logical.isDirectory() || logical.dev + ':' + logical.ino !== pin.identity ||
+    if (!logical.isDirectory() || statIdentity(logical) !== pin.identity ||
         (process.getuid && BigInt(process.getuid()) !== logical.uid) ||
         fs.realpathSync.native(directory) !== lease.profile) unavailable();
   }
@@ -106,10 +150,16 @@ function openProfile(directory: string, lease: Lease, writable = false) {
       if (entry && !entry.isDirectory()) unavailable();
     }
     check();
-    return db ? db.dev + ':' + db.ino : null;
+    if (!db) return null;
+    const live = db.dev + ':' + db.ino;
+    return {
+      live,
+      persisted: process.platform === 'win32' ? live : restartStableIdentity(db),
+      legacy: live,
+    };
   }
   try { check(); } catch (error) { pin.close(); throw error; }
-  return { ...pin, check, read, write, mode, verifyLocalFiles, clearIntent() {
+  return { ...pin, persistedProfileIdentity, matchesProfileIdentity, check, read, write, mode, verifyLocalFiles, clearIntent() {
     check();
     fs.unlinkSync(path.join(pin.path, intentFile));
     syncDirectory();
@@ -129,6 +179,113 @@ export function readHostStartupMode(profile: string, lease: Lease) {
   } finally { disk.close(); }
 }
 
+export function hasLocalModeTransition(profile: string) {
+  return fs.lstatSync(path.join(profile, intentFile), { bigint: true, throwIfNoEntry: false }) !== undefined;
+}
+
+export function readsLocalStartup(profile: string, lease: Lease) {
+  try { return readHostStartupMode(profile, lease) === 'local'; } catch { return false; }
+}
+
+export function persistHostSessionMode(
+  profile: string,
+  lease: Lease | null,
+  mode: Mode,
+  assertCurrent: Guard,
+): void {
+  if (lease) {
+    const disk = openProfile(profile, lease, true);
+    try {
+      const existing = disk.read(sessionFile);
+      if (!existing || existing.activeMode === mode) return;
+      disk.write(sessionFile, { ...existing, activeMode: mode }, assertCurrent);
+    } finally {
+      disk.close();
+    }
+    return;
+  }
+  assertCurrent();
+  const file = path.join(profile, sessionFile);
+  const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!before) return;
+  if (!before.isFile() || before.nlink !== 1n || !before.ino) unavailable();
+  const result = readBoundedFileNoFollowSyncWithStat(file, 64 * 1024);
+  if (!result || result.stat.dev !== before.dev || result.stat.ino !== before.ino) unavailable();
+  const parsed: unknown = JSON.parse(result.bytes.toString('utf8'));
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') unavailable();
+  const existing = parsed as Record<string, unknown>;
+  if (existing.activeMode === mode) return;
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  const identity = fs.fstatSync(fd, { bigint: true });
+  try {
+    fs.writeFileSync(fd, JSON.stringify({ ...existing, activeMode: mode }));
+    fs.fsyncSync(fd);
+    const entry = fs.lstatSync(temporary, { bigint: true });
+    if (!entry.isFile() || entry.nlink !== 1n || !entry.ino || entry.dev !== identity.dev || entry.ino !== identity.ino) unavailable();
+    assertCurrent();
+    fs.renameSync(temporary, file);
+    if (process.platform !== 'win32') {
+      const dirFd = fs.openSync(profile, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+    }
+  } finally {
+    fs.closeSync(fd);
+    const entry = fs.lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+    if (entry && entry.dev === identity.dev && entry.ino === identity.ino) fs.unlinkSync(temporary);
+  }
+}
+
+export function isHostOwnerReady(state: {
+  runtimeState: string;
+  runtimeOwner: string | null;
+  activeOwner: string | null;
+  authenticated: boolean;
+  sessionMode: Mode;
+  boundaryPending: boolean;
+}): boolean {
+  if (state.runtimeState !== 'ready' || state.boundaryPending) return false;
+  if (state.sessionMode === 'local') {
+    return !state.authenticated
+      && state.activeOwner === LOCAL_PROFILE_DATA_OWNER_ID
+      && state.runtimeOwner === LOCAL_PROFILE_DATA_OWNER_ID;
+  }
+  return state.authenticated;
+}
+
+export function isHostRuntimeLivenessOpen(state: {
+  localOwner: boolean;
+  authClosed: boolean;
+  shuttingDown: boolean;
+}): boolean {
+  return !state.shuttingDown && (state.localOwner || !state.authClosed);
+}
+
+export async function verifyPersistedCloudOwner(
+  owner: string,
+  ports: {
+    readStore(): Promise<Pick<AuthVaultStore, 'read'>>;
+    resolveAccountUser(owner: string, realm: 'cn' | 'global'): Promise<{ id: string } | null>;
+  },
+): Promise<void> {
+  const store = await ports.readStore();
+  const session = parseAuthSessionRecord(store.read(AUTH_SESSION_KEY));
+  if (!session) throw createIpcError('PRECONDITION_FAILED', 'Signed-in account changed');
+  const vault = readAuthAccountVaultFromStore(store, { allowUnreadable: true });
+  const activeResource = vault.activeAccountKey ? vault.resources[vault.activeAccountKey] : undefined;
+  if (activeResource && activeResource.realm === session.realm && activeResource.refreshToken === session.refreshToken) {
+    if (activeResource.metadata.membershipId === owner) return;
+    throw createIpcError('PRECONDITION_FAILED', 'Signed-in account changed');
+  }
+  let resolved: { id: string } | null = null;
+  try {
+    resolved = await ports.resolveAccountUser(owner, session.realm);
+  } catch {
+    resolved = null;
+  }
+  if (resolved?.id !== owner) throw createIpcError('PRECONDITION_FAILED', 'Signed-in account changed');
+}
+
 interface LocalModePorts<T> {
   profile: string;
   admission(): Lease;
@@ -138,7 +295,7 @@ interface LocalModePorts<T> {
   drain(check: Guard): Promise<void>;
   closeRuntime(check: Guard): Promise<void>;
   prepare(target: Owner, physicalProfile: string, check: Guard): Promise<void>;
-  verifyCloudOwner(owner: string): void;
+  verifyCloudOwner(owner: string, reason?: 'cutover' | 'recover'): void | Promise<void>;
   retireCloudSession(owner: string, check: Guard): Promise<void>;
   confirmNewLocalProfile(physicalProfile: string): boolean;
   publish(target: Owner): void;
@@ -148,10 +305,13 @@ type Disk = ReturnType<typeof openProfile>;
 function journal(disk: Disk) {
   const row = disk.read(intentFile);
   if (!row) return null;
-  if (row.version !== 1 || row.profile !== disk.identity || typeof row.sequence !== 'number' || !Number.isSafeInteger(row.sequence) || row.sequence < 1 || row.phase !== 'pending' ||
+  if (row.version !== 1 || !disk.matchesProfileIdentity(row.profile) || typeof row.sequence !== 'number' || !Number.isSafeInteger(row.sequence) || row.sequence < 1 || row.phase !== 'pending' ||
       !validOwner(row.from) || !validOwner(row.to) || row.from.mode === row.to.mode ||
       !(row.to.mode === 'local' || row.from.mode === 'local' && row.to.mode === 'signed-out')) unavailable();
-  if (row.localDatabase !== null && (typeof row.localDatabase !== 'string' || !/^\d+:\d+$/.test(row.localDatabase))) unavailable();
+  const validLocalDb = process.platform === 'win32'
+    ? typeof row.localDatabase === 'string' && /^\d+:\d+$/.test(row.localDatabase)
+    : typeof row.localDatabase === 'string' && (/^\d+\/\d+$/.test(row.localDatabase) || /^\d+:\d+$/.test(row.localDatabase));
+  if (row.localDatabase !== null && !validLocalDb) unavailable();
   return { from: row.from, to: row.to, localDatabase: row.localDatabase };
 }
 
@@ -186,14 +346,13 @@ export function createHostLocalMode<T>(ports: LocalModePorts<T>) {
           retain = true;
           held ??= await ports.beginHostOwnerHandoff();
         }
-        const persisted = disk.mode();
+        let persisted = disk.mode();
         if (intent && !disk.read(sessionFile)?.activeMode) unavailable();
         if ((intent || held) && action !== 'recover') unavailable();
         if (!intent && action === 'recover') {
           retain = false;
           return ports.state();
         }
-        if (!intent && persisted !== source.mode) unavailable();
         if (action === 'enter' && source.mode === 'local') {
           disk.verifyLocalFiles(true);
           return ports.state();
@@ -207,12 +366,17 @@ export function createHostLocalMode<T>(ports: LocalModePorts<T>) {
           else unavailable();
         } else target = action === 'enter' ? local : signedOut;
         const localDatabase = disk.verifyLocalFiles(source.mode === 'local' || target.mode === 'local' && action === 'recover');
-        if (intent?.localDatabase && localDatabase !== intent.localDatabase) unavailable();
-        if (target.mode === 'cloud') ports.verifyCloudOwner(target.owner!);
-        if (source.mode === 'cloud' && action !== 'recover') ports.verifyCloudOwner(source.owner!);
+        if (intent?.localDatabase) {
+          if (!localDatabase) unavailable();
+          const dbMatches = intent.localDatabase === localDatabase.persisted
+            || (process.platform !== 'win32' && intent.localDatabase === localDatabase.legacy);
+          if (!dbMatches) unavailable();
+        }
+        if (target.mode === 'cloud') await ports.verifyCloudOwner(target.owner!, 'recover');
+        if (source.mode === 'cloud' && action !== 'recover') await ports.verifyCloudOwner(source.owner!, 'cutover');
         function verifyFiles() {
           const db = disk.verifyLocalFiles(!!localDatabase);
-          if (localDatabase && db !== localDatabase) unavailable();
+          if (localDatabase && db?.live !== localDatabase.live) unavailable();
           check();
         }
         held ??= await ports.beginHostOwnerHandoff();
@@ -223,13 +387,24 @@ export function createHostLocalMode<T>(ports: LocalModePorts<T>) {
         if (target.mode === 'local' && !localDatabase && !ports.confirmNewLocalProfile(disk.path)) unavailable();
         if (action !== 'recover') {
           const from: Owner = { mode: source.mode, owner: source.owner };
-          if (!disk.read(sessionFile)?.activeMode)
-            disk.write(sessionFile, { ...disk.read(sessionFile), activeMode: persisted }, original);
+          if (disk.read(sessionFile)?.activeMode !== source.mode) {
+            disk.write(sessionFile, { ...disk.read(sessionFile), activeMode: source.mode }, original);
+            persisted = source.mode;
+          }
           retain = true;
-          disk.write(intentFile, { version: 1, sequence: source.generation + 1, phase: 'pending', from, to: target, profile: disk.identity, localDatabase }, original);
+          disk.write(intentFile, {
+            version: 1,
+            sequence: source.generation + 1,
+            phase: 'pending',
+            from,
+            to: target,
+            profile: disk.persistedProfileIdentity,
+            localDatabase: localDatabase?.persisted ?? null,
+          }, original);
         }
         retain = true;
-        await ports.closeRuntime(verifyFiles);
+        const stop = ports.boundary.begin();
+        try { await ports.closeRuntime(verifyFiles); } finally { stop(); }
         verifyFiles();
         await ports.prepare(target, disk.path, verifyFiles);
         verifyFiles();

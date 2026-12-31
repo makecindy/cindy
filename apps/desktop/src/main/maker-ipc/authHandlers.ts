@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { AgentKind, AgentLoginMode, AuthState, Maker } from '@cindy/maker-core';
 
 import { optionalEnum, requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
@@ -119,7 +120,7 @@ export function registerMakerAuthHandlers(
   const loginOwners = new Map<string, LoginOwner>();
   const senderOwners = new Map<
     RendererSender,
-    { ownerIds: Set<string>; onDestroyed: () => void }
+    { ownerIds: Set<string>; dispose: () => void }
   >();
   const beginMutation = (kind: AgentKind): number => {
     const generation = (mutationGeneration.get(kind) ?? 0) + 1;
@@ -163,7 +164,7 @@ export function registerMakerAuthHandlers(
     const subscription = senderOwners.get(owner.sender);
     subscription?.ownerIds.delete(ownerId);
     if (subscription && subscription.ownerIds.size === 0) {
-      owner.sender.removeListener?.('destroyed', subscription.onDestroyed);
+      subscription.dispose();
       senderOwners.delete(owner.sender);
     }
     return owner;
@@ -208,9 +209,8 @@ export function registerMakerAuthHandlers(
     let subscription = senderOwners.get(sender);
     if (!subscription) {
       const onDestroyed = (): void => handleRendererDestroyed(sender);
-      subscription = { ownerIds: new Set(), onDestroyed };
+      subscription = { ownerIds: new Set(), dispose: onceWebContentsEvent(sender, 'destroyed', onDestroyed) };
       senderOwners.set(sender, subscription);
-      sender.once?.('destroyed', onDestroyed);
     }
     subscription.ownerIds.add(ownerId);
     operation.ownerIds.add(ownerId);

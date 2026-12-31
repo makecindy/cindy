@@ -1,9 +1,14 @@
 import { parseBase64DataUrl } from '@cindy/maker-shared';
-import { summarizeAnnotationRegions } from '@cindy/maker-shared/image-annotation';
+import type { AnnotationRegion } from '@cindy/maker-shared/image-annotation';
+import { annotationCropMark, annotationInkMarks } from '@cindy/maker-shared/image-annotation-marks';
 import {
-  drawStrokesOnCanvas,
-  type AnnotationStroke,
-} from '@/components/chat/lightboxAnnotations';
+  annotationRegionsFor,
+  cropBox,
+  cropRegion,
+  drawAnnotationMarks,
+  loadAnnotationFonts,
+} from '@/components/chat/annotationMarks';
+import type { AnnotationStroke } from '@/components/chat/lightboxAnnotations';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { createLogger } from '@/lib/logger';
 
@@ -108,22 +113,41 @@ export function isImageBytesReachable(src: string): boolean {
   );
 }
 
+export interface BurnedAnnotationImage {
+  blob: Blob;
+  mimeType: string;
+  regions: AnnotationRegion[];
+  crop?: AnnotationRegion;
+}
+
 export async function burnInAnnotations(
   source: { base64: string; mimeType: string },
   strokes: readonly AnnotationStroke[],
   outMimeOverride?: 'image/png' | 'image/jpeg',
-): Promise<{ blob: Blob; mimeType: string }> {
+  options?: { applyCrop?: boolean },
+): Promise<BurnedAnnotationImage> {
   const image = new Image();
   image.src = `data:${source.mimeType};base64,${source.base64}`;
   await image.decode();
+  await loadAnnotationFonts(strokes);
 
+  const size = { width: image.naturalWidth, height: image.naturalHeight };
+  const hasCrop = options?.applyCrop === true && annotationCropMark(strokes) !== undefined;
+  if (hasCrop && (size.width < 1 || size.height < 1)) {
+    throw new Error('invalid image dimensions');
+  }
+  const crop = options?.applyCrop ? cropBox(strokes, size) : null;
+  if (hasCrop && !crop && !isFullFrameCrop(strokes, size)) {
+    throw new Error('invalid crop area');
+  }
   const canvas = document.createElement('canvas');
-  canvas.width = image.naturalWidth;
-  canvas.height = image.naturalHeight;
+  canvas.width = crop?.width ?? size.width;
+  canvas.height = crop?.height ?? size.height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('canvas unavailable');
-  ctx.drawImage(image, 0, 0, image.naturalWidth, image.naturalHeight);
-  drawStrokesOnCanvas(ctx, strokes, image.naturalWidth, image.naturalHeight);
+  if (crop) ctx.translate(-crop.x, -crop.y);
+  ctx.drawImage(image, 0, 0, size.width, size.height);
+  drawAnnotationMarks(ctx, strokes, size);
 
   const outMime =
     outMimeOverride ?? (source.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png');
@@ -131,7 +155,12 @@ export async function burnInAnnotations(
     canvas.toBlob(resolve, outMime, 0.92),
   );
   if (!blob) throw new Error('encode failed');
-  return { blob, mimeType: outMime };
+  return {
+    blob,
+    mimeType: outMime,
+    regions: annotationRegionsFor(strokes, size, crop),
+    ...(crop ? { crop: cropRegion(crop, size) } : {}),
+  };
 }
 
 export function needsAnnotationMaterialize(files?: readonly AttachedFile[]): boolean {
@@ -154,8 +183,8 @@ export async function materializeAnnotatedAttachmentsForSend(
   if (!needsAnnotationMaterialize(files)) {
     return files ? [...files] : undefined;
   }
-  if (opts?.burnFailure === 'abort') {
-    return materializeOrAbort(files!, sessionId, opts);
+  if (opts?.burnFailure === 'abort' || files!.some(hasAnnotationCrop)) {
+    return materializeOrAbort(files!, sessionId, opts ?? {});
   }
   let fallbackCount = 0;
   const materialized = await Promise.all(
@@ -170,8 +199,7 @@ export async function materializeAnnotatedAttachmentsForSend(
       }
       try {
         const burned = await burnAttachment(f, strokes);
-        if (!burned) return f;
-        return await persistBurnedAttachment(f, strokes, burned, sessionId, opts);
+        return await persistBurnedAttachment(f, burned, sessionId, opts);
       } catch (err) {
         log.warn('burn-in failed, sending original image without annotations', {
           name: f.name,
@@ -183,7 +211,9 @@ export async function materializeAnnotatedAttachmentsForSend(
           annotated: undefined,
           annotationSourceUrl: undefined,
           annotationStrokes: undefined,
+          annotationImageSize: undefined,
           annotationRegions: undefined,
+          annotationCrop: undefined,
         };
         if (f.cacheUrlShared && f.url) {
           return (await privatizeSharedAttachment(stripped, sessionId)) ?? stripped;
@@ -208,31 +238,66 @@ function needsBurn(f: AttachedFile): boolean {
   return f.category === 'image' && !f.annotated && (f.annotationStrokes?.length ?? 0) > 0;
 }
 
+function hasAnnotationCrop(f: AttachedFile): boolean {
+  return needsBurn(f) && annotationCropMark(f.annotationStrokes) !== undefined;
+}
+
+function isFullFrameCrop(
+  marks: readonly AnnotationStroke[],
+  size: { width: number; height: number },
+): boolean {
+  const crop = annotationCropMark(marks);
+  if (!crop || crop.points.length < 2 || annotationInkMarks(marks).length === 0) return false;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const point of crop.points) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
+    minX = Math.min(minX, point.x * size.width);
+    minY = Math.min(minY, point.y * size.height);
+    maxX = Math.max(maxX, point.x * size.width);
+    maxY = Math.max(maxY, point.y * size.height);
+  }
+  if (
+    Math.min(size.width, maxX) <= Math.max(0, minX) ||
+    Math.min(size.height, maxY) <= Math.max(0, minY)
+  ) {
+    return false;
+  }
+  const x = Math.max(0, Math.floor(minX));
+  const y = Math.max(0, Math.floor(minY));
+  const width = Math.min(size.width, Math.ceil(maxX)) - x;
+  const height = Math.min(size.height, Math.ceil(maxY)) - y;
+  return x === 0 && y === 0 && width >= size.width && height >= size.height;
+}
+
 async function burnAttachment(
   f: AttachedFile,
   strokes: readonly AnnotationStroke[],
-): Promise<{ blob: Blob; mimeType: string } | null> {
+): Promise<BurnedAnnotationImage> {
   const source = f.url
     ? await loadImageSourceBase64(f.url)
     : f.base64
       ? { base64: f.base64, mimeType: f.mimeType }
       : null;
-  if (!source) return null;
-  return burnInAnnotations(source, strokes);
+  if (!source) throw new Error('annotation source unavailable');
+  return burnInAnnotations(source, strokes, undefined, { applyCrop: true });
 }
 
 async function persistBurnedAttachment(
   f: AttachedFile,
-  strokes: readonly AnnotationStroke[],
-  burned: { blob: Blob; mimeType: string },
+  burned: BurnedAnnotationImage,
   sessionId: string,
   opts: MaterializeAnnotatedOptions | undefined,
 ): Promise<AttachedFile> {
   const { blob, mimeType } = burned;
   const ext = mimeType === 'image/jpeg' ? '.jpg' : '.png';
   const name = annotatedFileName(f.originalName ?? f.name, ext, Date.now());
-  const regions = f.baseAnnotated ? [] : summarizeAnnotationRegions(strokes);
-  const annotationRegions = regions.length > 0 ? { annotationRegions: regions } : {};
+  const annotationRegions = {
+    ...(burned.regions.length > 0 && !f.baseAnnotated ? { annotationRegions: burned.regions } : {}),
+    ...(burned.crop ? { annotationCrop: burned.crop } : {}),
+  };
   if (f.url) {
     const cached = await window.electronAPI.cacheImageFromBuffer({
       sessionId,
@@ -256,7 +321,7 @@ async function persistBurnedAttachment(
       remoteMaterializedSourcePath: undefined,
       ...annotationRegions,
       ...(opts?.stripAnnotationMeta
-        ? { annotationSourceUrl: undefined, annotationStrokes: undefined }
+        ? { annotationSourceUrl: undefined, annotationStrokes: undefined, annotationImageSize: undefined }
         : { annotationSourceUrl: f.url }),
     };
   }
@@ -297,9 +362,8 @@ async function materializeOrAbort(
   }
   const persisted = await Promise.allSettled(
     files.map(async (f, i): Promise<AttachedFile> => {
-      const burned = (burns[i] as PromiseFulfilledResult<{ blob: Blob; mimeType: string } | null>)
-        .value;
-      if (burned) return persistBurnedAttachment(f, f.annotationStrokes!, burned, sessionId, opts);
+      const burned = (burns[i] as PromiseFulfilledResult<BurnedAnnotationImage | null>).value;
+      if (burned) return persistBurnedAttachment(f, burned, sessionId, opts);
       if (
         f.category === 'image' &&
         !f.annotated &&
@@ -348,11 +412,12 @@ async function privatizeSharedAttachment(
       url: f.url,
       sessionId,
     });
+    const preservedName = f.originalName || f.name || meta.name;
     return {
       ...f,
       url: meta.url,
-      name: meta.name,
-      originalName: meta.name,
+      name: preservedName,
+      originalName: preservedName,
       ext: meta.ext,
       mimeType: meta.mimeType,
       size: meta.size,

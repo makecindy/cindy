@@ -1,3 +1,4 @@
+import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
 import { formatCompactionDuration, formatSessionDuration, formatShellDuration } from '@/lib/sessionDurationFormat';
 import { formatCompactTokens } from '@/lib/usageFormat';
 import { IMPORT_SOURCE_NAMES, ImportSourceMark } from '@/components/icons/ImportSourceMark';
@@ -70,6 +71,8 @@ import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { OrcaTeamEnableChatCard } from '@/features/cc-agent/OrcaTeamEnableChatCard';
 
 interface SystemCardProps {
+  catalogDeviceId?: string | null;
+  providers?: readonly TurnModelProvider[];
   cardType:
     | 'plugin-model-route'
     | 'voice-call'
@@ -258,6 +261,9 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
     finiteNumber(usage.rawMaxTokens) || finiteNumber(usage.maxTokens),
     0,
   );
+  const engineUsageUnavailable = rawMaxTokens <= 0 && usage.textEstimate != null
+    && typeof usage.textEstimate === 'object' && 'scope' in usage.textEstimate
+    && usage.textEstimate.scope === 'acp-host';
   const pct =
     rawMaxTokens > 0
       ? Math.min(
@@ -394,7 +400,7 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
           {t('chat.systemCard.context.title')}
         </span>
         <span className="shrink-0 text-12 font-medium tabular-nums text-[var(--msg-tool-text)]">
-          {t('chat.systemCard.context.tokensSummary', {
+          {engineUsageUnavailable ? t('chat.systemCard.context.estimate.engineUsageUnavailable') : t('chat.systemCard.context.tokensSummary', {
             used: fmtContextTokens(totalTokens),
             total: fmtContextTokens(rawMaxTokens),
             pct: Math.round(pct),
@@ -410,27 +416,29 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
         />
       </button>
 
-      <div
-        className="mt-2 flex h-[7px] w-full overflow-hidden rounded-full bg-[var(--msg-tool-card-bg)]"
-        aria-label={t('chat.systemCard.context.barAria')}
-      >
-        {visibleCategories.length === 0 && totalTokens > 0 && (
-          <div className="h-full bg-[var(--msg-tool-text)]" style={{ width: `${pct}%` }} />
-        )}
-        {visibleCategories
-          .filter((cat) => !cat.isDeferred)
-          .map((cat) => (
-            <div
-              key={cat.name}
-              className="h-full shrink-0"
-              style={{
-                width: `${rawMaxTokens > 0 ? Math.max((cat.tokens / rawMaxTokens) * 100, cat.tokens > 0 ? 0.6 : 0) : 0}%`,
-                backgroundColor: contextColor(cat),
-                opacity: cat.name === 'Free space' ? 0.24 : 1,
-              }}
-            />
-          ))}
-      </div>
+      {!engineUsageUnavailable && (
+        <div
+          className="mt-2 flex h-[7px] w-full overflow-hidden rounded-full bg-[var(--msg-tool-card-bg)]"
+          aria-label={t('chat.systemCard.context.barAria')}
+        >
+          {visibleCategories.length === 0 && totalTokens > 0 && (
+            <div className="h-full bg-[var(--msg-tool-text)]" style={{ width: `${pct}%` }} />
+          )}
+          {visibleCategories
+            .filter((cat) => !cat.isDeferred)
+            .map((cat) => (
+              <div
+                key={cat.name}
+                className="h-full shrink-0"
+                style={{
+                  width: `${rawMaxTokens > 0 ? Math.max((cat.tokens / rawMaxTokens) * 100, cat.tokens > 0 ? 0.6 : 0) : 0}%`,
+                  backgroundColor: contextColor(cat),
+                  opacity: cat.name === 'Free space' ? 0.24 : 1,
+                }}
+              />
+            ))}
+        </div>
+      )}
 
       <Collapse open={expanded}>
         <div className="mt-2">
@@ -561,11 +569,11 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
                     [t('chat.systemCard.context.inputTokens'), usage.apiUsage.input_tokens],
                     [
                       t('chat.systemCard.context.cacheCreate'),
-                      usage.apiUsage.cache_creation_input_tokens,
+                      usage.apiUsage.cacheUsageUnavailable ? null : usage.apiUsage.cache_creation_input_tokens,
                     ],
                     [
                       t('chat.systemCard.context.cacheRead'),
-                      usage.apiUsage.cache_read_input_tokens,
+                      usage.apiUsage.cacheUsageUnavailable ? null : usage.apiUsage.cache_read_input_tokens,
                     ],
                     [t('chat.systemCard.context.outputTokens'), usage.apiUsage.output_tokens],
                   ]}
@@ -625,6 +633,7 @@ interface ContextUsageData {
     userMessageTokens: number;
   };
   apiUsage: {
+    cacheUsageUnavailable?: true;
     input_tokens: number;
     output_tokens: number;
     cache_creation_input_tokens: number;
@@ -638,10 +647,10 @@ function ContextDetailSection({
   showZeroRows = false,
 }: {
   title?: string;
-  rows: Array<[string, number]>;
+  rows: Array<[string, number | null]>;
   showZeroRows?: boolean;
 }) {
-  const visibleRows = rows.filter(([, tokens]) => showZeroRows || finiteNumber(tokens) > 0);
+  const visibleRows = rows.filter(([, tokens]) => showZeroRows || tokens === null || finiteNumber(tokens) > 0);
 
   return (
     <div>
@@ -651,7 +660,7 @@ function ContextDetailSection({
           <div key={label} className="flex items-baseline justify-between gap-3 text-12">
             <span className="min-w-0 flex-1 truncate text-[var(--msg-tool-text)]">{label}</span>
             <span className="shrink-0 font-medium tabular-nums text-[var(--msg-tool-text)]">
-              {fmtContextTokens(tokens)}
+              {tokens === null ? '—' : fmtContextTokens(tokens)}
             </span>
           </div>
         ))}
@@ -1026,8 +1035,9 @@ function AutoResumeActionRow({
       : outcome === 'failed'
         ? t('chat.systemCard.autoResume.labelFailed')
         : t('chat.systemCard.autoResume.labelNeutral');
-  const shownError = info.groupSwitchPending || !info.error ? undefined : redactSensitiveText(info.error);
-  const summary = networkRecoveryLabel !== null || (live && info.recoveryAction && !info.agentSwitch)
+  const hideSourceError = Boolean(info.groupSwitchPending || info.agentSwitch);
+  const shownError = hideSourceError || !info.error ? undefined : redactSensitiveText(info.error);
+  const summary = networkRecoveryLabel !== null || hideSourceError || (live && info.recoveryAction && !info.agentSwitch)
     ? undefined
     : info.reconnectStalled && !info.groupSwitchPending
     ? t('logic.errors.codexReconnectStalled')
@@ -1184,7 +1194,7 @@ function handoffCoverageKey(data: Record<string, unknown> | undefined) {
   return null;
 }
 
-function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; sessionId?: string }) {
+function AgentSwitchCard({ data, sessionId, providers, catalogDeviceId }: Pick<SystemCardProps, 'data' | 'sessionId' | 'providers' | 'catalogDeviceId'>) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const engineLabel = (kind: unknown, name: unknown): string =>
@@ -1210,7 +1220,7 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
       ? t('chat.systemCard.agentSwitch.handoffTitleEnglishSource')
       : t('chat.systemCard.agentSwitch.handoffTitle');
   const modelOnly = data?.modelOnly === true;
-  const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` :
+  const label = modelOnly ? formatTurnModelChange(data, providers, catalogDeviceId) :
     agentRelocationLabel(data, sessionId, t) ??
     t('chat.systemCard.agentSwitch.label', { from: fromLabel, to: toLabel });
 
@@ -1312,7 +1322,9 @@ function ContextRebuildCard({ data }: { data?: Record<string, unknown> }) {
         ? 'chat.systemCard.contextRebuild.labelStrip'
         : reason === 'idle'
           ? 'chat.systemCard.contextRebuild.labelIdleGap'
-          : 'chat.systemCard.contextRebuild.labelOverflow',
+          : data?.continuesInNewSession === true
+            ? 'chat.systemCard.contextRebuild.labelNewSession'
+            : 'chat.systemCard.contextRebuild.labelOverflow',
   );
 
   return (
@@ -1411,10 +1423,13 @@ function SessionImportCard({ data }: { data?: Record<string, unknown> }) {
   const { t, i18n } = useTranslation();
   const source = typeof data?.source === 'string' && isImportSourceId(data.source) ? data.source : null;
   const sourceLabel = source ? IMPORT_SOURCE_NAMES[source] : typeof data?.sourceLabel === 'string' ? data.sourceLabel : '';
+  const originalHistory = data?.originalHistory === 'shown' || data?.originalHistory === 'unavailable' ? data.originalHistory : null;
   if (data?.phase === 'end') {
     const customHarness = typeof data.harnessLabel === 'string' && data.harnessLabel.trim() ? data.harnessLabel.trim() : undefined;
     const harness = customHarness ?? (typeof data.harness === 'string' ? IMPORT_HARNESS_LABEL[data.harness] : undefined);
-    const label = data.mode === 'handoff' && harness
+    const label = originalHistory
+      ? t(`settings.sessionImport.original.marker.${originalHistory}`, { source: sourceLabel })
+      : data.mode === 'handoff' && harness
       ? t('settings.sessionImport.marker.endHandoff', { source: sourceLabel, harness })
       : t('settings.sessionImport.marker.end', { source: sourceLabel });
     return (
@@ -1435,7 +1450,7 @@ function SessionImportCard({ data }: { data?: Record<string, unknown> }) {
       <span className="inline-flex items-center gap-2 text-13 font-medium leading-[1.38] text-[var(--text-secondary)]">
         {source && <ImportSourceMark source={source} size={16} />}
         {date
-          ? t('settings.sessionImport.marker.from', { source: sourceLabel, date })
+          ? t(originalHistory ? 'settings.sessionImport.original.marker.from' : 'settings.sessionImport.marker.from', { source: sourceLabel, date })
           : sourceLabel}
       </span>
       {folder && (
@@ -1568,6 +1583,8 @@ function ReviewCard({ data, workingDir }: { data?: Record<string, unknown>; work
 }
 
 export function SystemCard({
+  catalogDeviceId,
+  providers,
   cardType,
   data,
   sessionId,
@@ -1620,7 +1637,7 @@ export function SystemCard({
     case 'auto-resume-pending':
       return <AutoResumeActionRow state="live" info={readAutoResumeInfo(data)} onDiagnose={onDiagnoseError} />;
     case 'agent-switch':
-      return <AgentSwitchCard data={data} sessionId={sessionId} />;
+      return <AgentSwitchCard data={data} sessionId={sessionId} providers={providers} catalogDeviceId={catalogDeviceId} />;
     case 'context-rebuild':
       return <ContextRebuildCard data={data} />;
     case 'session-import':

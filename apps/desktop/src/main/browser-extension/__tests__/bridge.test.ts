@@ -208,7 +208,7 @@ it('cold starts the authenticated Edge installation through the user-browser run
     await settings.writeBrowserBackendKind('user-browser');
     const loader = createUserRecipeLoader(() => dir);
     const runtime = createBrowserRuntime({
-      tempDir: () => dir, settings, secretIo: { readStrict: () => null, write: () => true },
+      tempDir: () => dir, deviceName: () => 'Test Mac', settings, secretIo: { readStrict: () => null, write: () => true },
       recipes: { ...loader, ...createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir, openPath: vi.fn() }) },
       createEmbeddedBackend: () => { throw new Error('unexpected embedded backend'); },
     });
@@ -450,7 +450,80 @@ describe('bridge · 连接与身份', () => {
     await browser.health();
     expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false }] });
     now += 1_500;
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false }] });
+    now += 3_500;
     expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: false, trusted: false }] });
+  });
+
+  it('keeps official and paired extensions authenticationPending during the initial keyless /health probe', async () => {
+    let now = Date.now();
+    const { bridge, url, client } = await fixture({ now: () => now });
+    const official = await client();
+    const keylessHeaders = (c: { id: string; extensionId: string; origin: string }) => ({
+      'X-My-Browser-Extension': c.extensionId,
+      'X-My-Browser-Origin': c.origin,
+      'X-My-Browser-Client': c.id,
+      'X-My-Browser-Version': WIRE,
+      'X-My-Browser-Family': 'chrome',
+    });
+
+    const probe = await fetch(url + '/health', { headers: keylessHeaders(official) });
+    expect(probe.status).toBe(200);
+    expect(await bridge.status()).toMatchObject({
+      clients: [{ id: official.id, authenticationPending: true, connected: false, trusted: false }],
+    });
+    await official.health();
+    expect(bridge.connectedClients()).toMatchObject([{ id: official.id, authenticationPending: false, connected: true }]);
+
+    const paired = await client({ paired: true });
+    await fetch(url + '/health', { headers: keylessHeaders(paired) });
+    expect(await bridge.status()).toMatchObject({
+      clients: expect.arrayContaining([
+        expect.objectContaining({ id: paired.id, authenticationPending: true, connected: false, trusted: false }),
+      ]),
+    });
+
+    const stalled = await client({ native: false });
+    await fetch(url + '/health', { headers: keylessHeaders(stalled) });
+    expect(await bridge.status()).toMatchObject({
+      clients: expect.arrayContaining([
+        expect.objectContaining({ id: stalled.id, authenticationPending: true, trusted: false }),
+      ]),
+    });
+    now += 5_000;
+    expect(await bridge.status()).toMatchObject({
+      clients: expect.arrayContaining([
+        expect.objectContaining({ id: stalled.id, authenticationPending: false, trusted: false }),
+      ]),
+    });
+
+    const unapprovedId = 'z'.repeat(32);
+    const unapproved = await client({
+      extensionId: unapprovedId,
+      origin: 'chrome-extension://' + unapprovedId,
+      native: false,
+    });
+    await fetch(url + '/health', { headers: keylessHeaders(unapproved) });
+    expect(await bridge.status()).toMatchObject({
+      clients: expect.arrayContaining([
+        expect.objectContaining({ id: unapproved.id, authenticationPending: false, trusted: false }),
+      ]),
+    });
+
+    const noNative = await fixture({ nativeToken: undefined });
+    const officialNoNative = await noNative.client({ native: false });
+    await fetch(noNative.url + '/health', { headers: keylessHeaders(officialNoNative) });
+    expect(await noNative.bridge.status()).toMatchObject({
+      clients: [{ id: officialNoNative.id, authenticationPending: false, trusted: false }],
+    });
+
+    const pairedNoNative = await noNative.client({ paired: true, native: false });
+    await fetch(noNative.url + '/health', { headers: keylessHeaders(pairedNoNative) });
+    expect(await noNative.bridge.status()).toMatchObject({
+      clients: expect.arrayContaining([
+        expect.objectContaining({ id: pairedNoNative.id, authenticationPending: true, connected: false, trusted: false }),
+      ]),
+    });
   });
 
   it('allows native rebinding when a connected browser changes keys within its heartbeat window', async () => {

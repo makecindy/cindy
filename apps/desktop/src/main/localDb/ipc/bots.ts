@@ -1,7 +1,9 @@
-import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
+import { ensureDmThread, listDmThreads, type EnsureBotDmThreadResult } from '../botDmThreadOperationsCore.js';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
-import { loadBotReadState, loadAcknowledgedBotReadState, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
+import { loadBotReadState, loadAcknowledgedBotReadState, readBotReadPosition, seedBotReadPositions } from '../../maker-ipc/botReadStateStore.js';
+import { seedTopicReadPositions } from '../../maker-ipc/botReadStateStoreCore.js';
 import { registerBotReadStateIpc } from '../../maker-ipc/botReadStateIpc.js';
 import { botLinkedProjectAccess } from '../../maker-ipc/botLinkedProjects.js';
 import { listBotSkillsForBot } from '../../maker-ipc/botSkillService.js';
@@ -10,28 +12,25 @@ import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../sh
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
 import { watchCompanionRemoteSessionProjection } from '../../companion-cloud/remoteSessionProjection.js';
 import fs from 'node:fs/promises';
-import { chooseAvatarSource } from '../../profileEdit.js';
+import { chooseAvatarSource, COMPANION_AVATAR_FILE_EXTENSIONS } from '../../profileEdit.js';
 import { toSdrAvatarImage } from '../../hdrAvatarToSdr.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import type { OpenDialogOptions } from 'electron';
-import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
 
 import type { AccountRecordPorts } from './accountRecordActionsCore.js';
 import { isHostClientMode } from '../../host-client-mode.js';
 import { getDbClient, tryGetDbClient } from '../client/current';
-import { flushAssistantSamplingMetadata } from '../../messagePersistBroadcaster.desktop.js';
+import { flushAssistantSamplingMetadata, getPendingAssistantSamplingItemIds } from '../../messagePersistBroadcaster.desktop.js';
+import { assistantSamplingSettlements } from '../../assistantSamplingSettlement.js';
 import { notifyAgentIslandCompanionChanged } from '../agentIslandSessionPatch.js';
-import type {
-  BotGroupsCreateLaneResult,
-} from '../client/tx/types.js';
 import {
   botProfileVersions,
   botProfiles,
   botSessionLinks,
-  messages,
   sessions,
 } from '../schema';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
@@ -42,12 +41,12 @@ import { createBotChannelLanes } from './botChannelLaneCore.js';
 import { isBotVisibleRemotely } from './botRemoteVisibility.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from './botRemoteSessionAccess.js';
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
-import { openSession } from '../sessionOpening.js';
+import { writeImportedBotInvitation } from './botImportedInvitationCore.js';
 import { createBotProfileWriter, findExistingCindyRow, botUserContextSource, readText, readBotAvatar, parseJson, safeJson, normalizeBotModelCapabilitiesOrThrow } from './botProfileWriterCore.js';
-import { botSessionPayload, botSessionPermissionMode, botSessionRouteFields } from './botSessionCore.js';
 import {
-  botInboxSnooze, canonicalReplyCompleted, canonicalReplyVisibility, hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions,
-  readBotDirectoryChatPreview, readBotProfileProjection, readLastReadAtMap, type BotChatRole, type BotInboxSnooze,
+  botInboxSnooze, botTopicReadKey, clampBotTopicReadAt, countCanonicalUnread, hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions,
+  readBotDirectoryChatPreview, readBotProfileProjection, readBotTopicActivity, readLastReadAtMap,
+  type BotChatRole, type BotInboxSnooze, type BotTopicActivity,
 } from './botDirectoryCore.js';
 export type { BotInboxSnooze } from './botDirectoryCore.js';
 import {
@@ -55,7 +54,6 @@ import {
   type CreateBotCanonicalSessionInput, type CreateBotCanonicalSessionResult, type CreateBotCanonicalSessionHostOptions,
 } from './botCanonicalSessionCore.js';
 export type { CreateBotCanonicalSessionInput } from './botCanonicalSessionCore.js';
-import { resolveBusinessSessionId } from '../../sessionIds.js';
 import {
   readBotModelChainSettingsState,
   resetBotModelChainSettings,
@@ -63,7 +61,7 @@ import {
   readEffectiveBotPrimaryRoute,
   writeBotModelChainSettings,
 } from '../../maker-host/bot-model-chain-settings-store.js';
-import { extractMessagePreview, sessionToCamel } from '../mapper.js';
+import { sessionToCamel } from '../mapper.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import {
   normalizeBotProfileModelChain,
@@ -110,7 +108,7 @@ import { broadcastSessionPatched } from './sessions.js';
 import { generateBotCreationDraft, readBotCreationDraft, generateBotCreationAvatar } from '../../maker-ipc/botCreationDraft.js';
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation.js';
 import type { BotPackageOpening } from '../../../shared/botMarket.js';
-import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
+import { parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
 import { ensureBotGroupLane, type BotGroupLaneInput } from './botGroupLaneCore.js';
 import { queueBotInvitation as enqueueBotInvitation } from '../../maker-ipc/botInvitation.js';
 import { getAuthState, isPassiveSharedUserDataInstance } from '../../authManager.js';
@@ -122,7 +120,6 @@ import { hasCurrentPendingChoice } from '../../maker-ipc/pendingInteractionRegis
 import { broadcastBotRemoteResourceChanged } from '../../maker-ipc/botRemoteResourceInvalidation.js';
 import { createBotMemoryCommands } from '../../maker-ipc/botMemoryCommandsCore.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
-import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
 import { readBotMemoryOwner } from '../../maker-ipc/botMemoryOwnerCore.js';
 
 const log = createLogger('bots');
@@ -223,9 +220,7 @@ const channelLanes = createBotChannelLanes({
 });
 export const ensureBotChannelLaneSession = channelLanes.ensure;
 
-export type EnsureBotDmThreadResult =
-  | { ok: true; sessionId: string; created: boolean }
-  | { ok: false; errorCode: 'BOT_UNAVAILABLE' | 'NO_MODEL' | 'ROOT_UNAVAILABLE'; message: string };
+export type { EnsureBotDmThreadResult } from '../botDmThreadOperationsCore.js';
 
 function scopedBotPermissionSync(guard: () => void) {
   return createBotPermissionSync({ getMakerIfReady, broadcastSessionPatched }, {
@@ -252,154 +247,24 @@ export async function ensureBotDmThreadSession(input: {
 }, onCreated?: (id: string, subject: string, initialTitle: string) => void, guard?: () => void): Promise<EnsureBotDmThreadResult> {
   const owner = captureBotOperationOwner(undefined, guard);
   const permission = guard ? scopedBotPermissionSync(guard) : { syncBotLanePermission, syncBotLinkedLanePermissions };
-  const client = getDbClient();
-  const db = client.drizzle;
-  const routeKey = botDmThreadRouteKey(input.rootSessionId, input.rootClientId);
-  const [existing] = await db
-    .select({ sessionId: botSessionLinks.sessionId })
-    .from(botSessionLinks)
-    .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-    .where(and(
-      eq(botSessionLinks.botId, input.botId),
-      eq(botSessionLinks.role, 'thread'),
-      eq(botSessionLinks.routeKey, routeKey),
-      isNull(botSessionLinks.archivedAt),
-      eq(sessions.source, 'bot'),
-      eq(sessions.status, 'active'),
-    ))
-    .limit(1);
-  if (existing) {
-    await permission.syncBotLanePermission(existing.sessionId);
-    owner.assertCurrent();
-    return { ok: true, sessionId: existing.sessionId, created: false };
+  const result = await ensureDmThread({
+    ...owner, ...permission, client: getDbClient(), guard, onCreated,
+    assertDeliveryCurrent: owner.assertCurrent,
+    readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
+  }, input);
+  if (result.ok && result.created) {
+    emitSessionCreated(result.sessionId);
+    broadcastBotTaskListChanged(input.botId);
   }
-  const [profile] = await db.select().from(botProfiles).where(eq(botProfiles.id, input.botId)).limit(1);
-  if (!profile || profile.status !== 'active') {
-    return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴当前不可用' };
-  }
-  const [profileVersion] = await db
-    .select()
-    .from(botProfileVersions)
-    .where(and(
-      eq(botProfileVersions.botId, input.botId),
-      eq(botProfileVersions.version, profile.currentVersion),
-    ))
-    .limit(1);
-  if (!profileVersion) return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴资料版本不存在' };
-  const config = parseJson(profileVersion.capabilitiesJson);
-  const primaryRoute = await readEffectiveBotPrimaryRoute(config);
-  if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
-  const [canonical] = await db
-    .select({ permissionMode: sessions.permissionMode })
-    .from(sessions)
-    .where(eq(sessions.id, input.rootSessionId))
-    .limit(1);
-  const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertCurrent });
-  const now = Date.now();
-  const [root] = await db.select({ role: messages.role, content: messages.content })
-    .from(messages).where(and(eq(messages.sessionId, input.rootSessionId),
-      eq(messages.clientId, input.rootClientId), isNull(messages.rewindAt))).limit(1);
-  const subject = root ? extractMessagePreview(root.content, root.role) ?? '' : '';
-  const title = normalizeAutoTitle(subject) || DEFAULT_DRAFT_SESSION_TITLE;
-  owner.assertCurrent();
-  const sessionId = resolveBusinessSessionId(undefined);
-  let result: BotGroupsCreateLaneResult;
-  try {
-    ({ value: result } = await openSession({
-      id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
-      body: { title, ...workspace, ...botSessionRouteFields(config, primaryRoute) },
-    }, row => client.tx<BotGroupsCreateLaneResult>('bots.createThreadLane', {
-      botId: input.botId,
-      routeKey,
-      rootSessionId: input.rootSessionId,
-      rootClientId: input.rootClientId,
-      session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },
-    }, undefined, guard)));
-  } catch (cause) {
-    const code = (cause as { code?: unknown } | null)?.code;
-    const message = cause instanceof Error ? cause.message : '';
-    if (code === 'ROOT_UNAVAILABLE' || message.includes('原消息已不在私聊里')) {
-      return { ok: false, errorCode: 'ROOT_UNAVAILABLE', message: '原消息已不在私聊里' };
-    }
-    if (code === 'BOT_UNAVAILABLE' || message.includes('伙伴当前不可用')) {
-      return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴当前不可用' };
-    }
-    throw cause;
-  }
-  owner.assertCurrent();
-  if (result.permissionRepairCanonicalSessionId) {
-    await permission.syncBotLinkedLanePermissions(result.permissionRepairCanonicalSessionId);
-    owner.assertCurrent();
-  }
-  if (result.created && subject) onCreated?.(result.sessionId, subject, title);
-  return { ok: true, sessionId: result.sessionId, created: result.created };
+  return result;
 }
-
-const DM_THREAD_STATS_SCAN = 500;
 
 export async function listBotDmThreads(botId: string, rootSessionId: string, guard?: () => void): Promise<BotDmThreadSummary[]> {
   const owner = captureBotOperationOwner(undefined, guard);
-  const db = getDbClient().drizzle;
-  const links = await db
-    .select({
-      sessionId: botSessionLinks.sessionId,
-      routeKey: botSessionLinks.routeKey,
-      createdAt: botSessionLinks.createdAt,
-      clearedAt: sessions.clearedAt,
-    })
-    .from(botSessionLinks)
-    .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-    .where(and(
-      eq(botSessionLinks.botId, botId),
-      eq(botSessionLinks.role, 'thread'),
-      isNull(botSessionLinks.archivedAt),
-      eq(sessions.source, 'bot'),
-      eq(sessions.status, 'active'),
-    ));
-  const result: BotDmThreadSummary[] = [];
-  for (const link of links) {
-    const root = parseBotDmThreadRouteKey(link.routeKey);
-    if (!root || root.rootSessionId !== rootSessionId) continue;
-    owner.assertCurrent();
-    await flushAssistantSamplingMetadata(link.sessionId, guard && owner.assertCurrent);
-    owner.assertCurrent();
-    const running = getMakerIfReady()?.getSession(link.sessionId)?.isTurnRunning?.() === true;
-    const rows = await db
-      .select({ role: messages.role, content: messages.content, createdAt: messages.createdAt })
-      .from(messages)
-      .where(and(
-        eq(messages.sessionId, link.sessionId),
-        inArray(messages.role, ['user', 'assistant']),
-        or(eq(messages.role, 'user'), and(...canonicalReplyVisibility())),
-        ...(running ? [sql`(${messages.role} != 'assistant' OR ${canonicalReplyCompleted()})`] : []),
-        isNull(messages.rewindAt),
-        sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.autoResume') IS NOT 1)`,
-        ...(link.clearedAt !== null ? [gt(messages.createdAt, link.clearedAt)] : []),
-      ))
-      .orderBy(desc(messages.createdAt))
-      .limit(DM_THREAD_STATS_SCAN);
-    let replyCount = 0;
-    let lastReplyAt: number | null = null;
-    let lastAssistantAt: number | null = null;
-    for (const row of rows) {
-      if (!extractMessagePreview(row.content, row.role)) continue;
-      replyCount += 1;
-      lastReplyAt ??= row.createdAt;
-      if (row.role === 'assistant') lastAssistantAt ??= row.createdAt;
-    }
-    if (replyCount === 0) continue;
-    result.push({
-      sessionId: link.sessionId,
-      rootSessionId: root.rootSessionId,
-      rootClientId: root.rootClientId,
-      replyCount,
-      lastReplyAt,
-      lastAssistantAt,
-      createdAt: link.createdAt,
-    });
-  }
-  owner.assertCurrent();
-  return result;
+  return listDmThreads({
+    ...owner, client: getDbClient(), guard, assertDeliveryCurrent: owner.assertCurrent,
+    flushAssistantSamplingMetadata, isTurnRunning: isBotTurnRunning,
+  }, botId, rootSessionId);
 }
 
 export async function archiveBotChannelLanes(input: {
@@ -433,6 +298,7 @@ async function readProfile(
   client: ReturnType<typeof getDbClient>,
   botId: string,
   lastReadAt: number | null = null,
+  topics = createTopicActivityReader(client),
 ) {
   const owner = captureBotOperationOwner();
   const db = client.drizzle;
@@ -448,6 +314,7 @@ async function readProfile(
   owner.assertCurrent();
   const projected = await readBotProfileProjection({ ...owner, client }, profile, canonicalSessionId, lastReadAt, {
     isTurnRunning: isBotTurnRunning,
+    readTopicActivity: ids => topics.read(ids, owner.assertCurrent),
     readModelChain(config) {
       setBotProjectSkillsDir(owner.userDataDir, botId, readBotProjectMode(config));
       return readEffectiveBotModelChain(config);
@@ -465,14 +332,54 @@ function isBotTurnRunning(id: string): boolean {
   return getMakerIfReady()?.getSession(id)?.isTurnRunning?.() === true;
 }
 
+function createTopicActivityReader(
+  client: ReturnType<typeof getDbClient>,
+  knownPositions?: ReadonlyMap<string, number>,
+  rosterSeeds?: Record<string, number>,
+) {
+  let positions = knownPositions;
+  const readPositions = () => positions ??= mergeHostReadPositions(new Map());
+  return {
+    readPositions,
+    async read(topicSessionIds: readonly string[], assertCurrent: () => void): Promise<ReadonlyMap<string, BotTopicActivity>> {
+      if (!topicSessionIds.length) return new Map();
+      const positionSnapshot = readPositions();
+      const pendingItemIdsByTopic = Object.fromEntries(
+        topicSessionIds.map(id => [id, getPendingAssistantSamplingItemIds(id)]),
+      );
+      const topicIds = new Set(topicSessionIds);
+      const settlements = assistantSamplingSettlements.list().filter(entry => topicIds.has(entry.sessionId));
+      const unsettledClientIdsByTopic: Record<string, string[]> = {};
+      for (const entry of settlements) (unsettledClientIdsByTopic[entry.sessionId] ??= []).push(entry.persistId);
+      for (const id of new Set(settlements.map(entry => entry.sessionId))) {
+        if (await flushAssistantSamplingMetadata(id)) delete unsettledClientIdsByTopic[id];
+      }
+      assertCurrent();
+      const missingReadPositions = rosterSeeds ?? {};
+      const activity = await readBotTopicActivity(client.drizzle, topicSessionIds, {
+        readPositions: positionSnapshot, isTurnRunning: isBotTurnRunning,
+        pendingItemIds: id => pendingItemIdsByTopic[id] ?? [],
+        unsettledClientIdsByTopic,
+        assertCurrent, missingReadPositions,
+      });
+      if (!rosterSeeds) {
+        assertCurrent();
+        seedTopicReadPositions(missingReadPositions, seedBotReadPositions);
+      }
+      return activity;
+    },
+  };
+}
+
 function readCanonicalChatPreview(
   db: ReturnType<typeof getDbClient>['drizzle'],
   canonicalSessionId: string | null,
   clearedAt: number | null,
+  assertCurrent: () => void,
   repliesOnly = false,
 ) {
   return readBotDirectoryChatPreview(db, canonicalSessionId, clearedAt,
-    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly);
+    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly, assertCurrent);
 }
 
 export async function readBotSettingsProfile(botId: string) {
@@ -500,7 +407,7 @@ export async function botProjectRepository(botId: string, retry: boolean, assert
   return status;
 }
 
-async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botId: string) {
+async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botId: string, topics = createTopicActivityReader(client)) {
   const owner = captureBotOperationOwner();
   const db = client.drizzle;
   const [stored] = await db.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
@@ -538,16 +445,20 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
       inArray(botSessionLinks.role, ['canonical', 'history', 'thread']),
       or(ne(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt)),
       ne(sessions.status, 'deleted'),
-    ));
+    )).orderBy(desc(sessions.updatedAt));
+  const activeTopics = new Set(personalSessions.some(session => session.role === 'thread' && session.status === 'active')
+    ? (await client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId])).map(topic => topic.sessionId) : []);
   owner.assertCurrent();
+  const topicActivity = await topics.read([...activeTopics], owner.assertCurrent);
   const { hiddenAt: _hiddenAt, ...visibleProfile } = profile;
   return {
     ...visibleProfile,
     canonicalSessionId: canonicalResolution.canonicalSessionId ?? undefined,
     dmThreadsSupported: true,
-    sessions: personalSessions.map(({ routeKey, ...row }) => ({ ...row,
-      ...(row.role === 'thread' ? { threadRoot: parseBotDmThreadRouteKey(routeKey) } : {}),
-    })),
+    sessions: personalSessions.filter(session => session.role !== 'thread' || session.status !== 'active' || activeTopics.has(session.id))
+      .map(({ routeKey, ...row }) => ({ ...row,
+        ...(row.role === 'thread' ? { threadRoot: parseBotDmThreadRouteKey(routeKey), ...topicActivity.get(row.id) } : {}),
+      })),
   };
 }
 
@@ -566,6 +477,10 @@ export interface BotRemoteResourceSource {
   lastMessageRole: BotChatRole | null;
   lastReplyAt?: number;
   lastReadAt?: number;
+  unreadCount?: number;
+  topicUnreadCount?: number;
+  topicPreview?: string | null;
+  topicTimestamp?: number | null;
   inboxSnooze?: BotInboxSnooze;
   needsAttention: boolean;
   hiddenAt: number | null;
@@ -610,6 +525,7 @@ async function readFollowedTaskIds(
 async function readBotRemoteResourceSource(
   client: ReturnType<typeof getDbClient>,
   botId: string,
+  topicReader = createTopicActivityReader(client),
 ): Promise<BotRemoteResourceSource> {
   const owner = captureBotOperationOwner();
   const db = client.drizzle;
@@ -625,11 +541,19 @@ async function readBotRemoteResourceSource(
   owner.assertCurrent();
   if (canonicalSessionId) await flushAssistantSamplingMetadata(canonicalSessionId);
   owner.assertCurrent();
-  const latest = await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null);
+  const latest = await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, owner.assertCurrent);
   const [version] = await db.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
     .from(botProfileVersions).where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion))).limit(1);
   const invitation = botInvitationProgress(parseJson(version?.capabilitiesJson ?? '{}').invitation);
-  const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, true);
+  const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, owner.assertCurrent, true);
+  const mainReadAt = topicReader.readPositions().get(profile.id) ?? 0;
+  const unreadCount = await countCanonicalUnread(db, canonicalSessionId, canonical?.clearedAt ?? null, mainReadAt || null,
+    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), owner.assertCurrent);
+  const activeTopics = await client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId]);
+  owner.assertCurrent();
+  const topics = [...(await topicReader.read(activeTopics.map(topic => topic.sessionId), owner.assertCurrent)).values()];
+  const newerTopic = topics.reduce<BotTopicActivity | null>((newest, topic) =>
+    (topic.lastMessageAt ?? 0) > (newest?.lastMessageAt ?? latest.createdAt ?? 0) ? topic : newest, null);
   const followingSessionIds = profile.status === 'active' ? await readFollowedTaskIds(db, owner.userDataDir, botId) : [];
   owner.assertCurrent();
   return {
@@ -646,7 +570,11 @@ async function readBotRemoteResourceSource(
     lastMessageAt: latest.createdAt,
     lastMessageRole: latest.role,
     lastReplyAt: reply.createdAt ?? 0,
-    lastReadAt: hostReadPosition(profile.id),
+    lastReadAt: mainReadAt,
+    unreadCount,
+    topicUnreadCount: topics.reduce((total, topic) => total + topic.unreadCount, 0),
+    topicPreview: newerTopic?.lastMessagePreview ?? null,
+    topicTimestamp: newerTopic?.lastMessageAt ?? null,
     ...(canonical ? { inboxSnooze: botInboxSnooze(canonical, latest) } : {}),
     needsAttention: profile.attentionAt !== null &&
       BOT_FAILURE_REASONS.includes(profile.attentionReason as BotFailureReason) &&
@@ -697,12 +625,15 @@ export async function listBotRemoteResourceSources(): Promise<BotRemoteResourceS
   const profiles = await client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
     .where(isNull(botProfiles.hiddenAt)).orderBy(desc(botProfiles.updatedAt));
   owner.assertCurrent();
+  const rosterSeeds = {};
+  const topicReader = createTopicActivityReader(client, undefined, rosterSeeds);
   const sources = await collectPresentBotRemoteResourceSources(
     profiles.map((profile) => profile.id),
-    (id) => readBotRemoteResourceSource(client, id),
+    (id) => readBotRemoteResourceSource(client, id, topicReader),
     () => owner.assertCurrent(),
   );
   owner.assertCurrent();
+  seedTopicReadPositions(rosterSeeds, seedBotReadPositions);
   return sources;
 }
 
@@ -743,6 +674,14 @@ export async function getBotRemoteSettingsSource(botId: string) {
 
 function hostReadPosition(botId: string): number {
   try { return readBotReadPosition(botId) ?? 0; } catch { return 0; }
+}
+
+export async function resolveBotTopicReadAt(topicSessionId: string, at: number): Promise<number> {
+  const lastReadAt = hostReadPosition(botTopicReadKey(topicSessionId));
+  const pendingItemIds = getPendingAssistantSamplingItemIds(topicSessionId);
+  if (!await flushAssistantSamplingMetadata(topicSessionId)) return 0;
+  return clampBotTopicReadAt(getDbClient().drizzle, topicSessionId, at, lastReadAt,
+    { running: isBotTurnRunning(topicSessionId), pendingItemIds });
 }
 
 export function mergeHostReadPositions(fromRenderer: Map<string, number>): Map<string, number> {
@@ -929,25 +868,9 @@ export async function createBotProfile(...args: Parameters<typeof profileWriter.
 export async function prepareImportedBotInvitation(botId: string, requestId: string, locale?: string,
   opening?: BotPackageOpening): Promise<void> {
   const owner = captureBotOperationOwner();
-  const client = getDbClient();
-  const [profile] = await client.drizzle.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-  owner.assertCurrent();
-  if (!profile || profile.status === 'deleting' || profile.status === 'archived') throwIpcError('NOT_FOUND', 'Bot 不存在');
-  const [version] = await client.drizzle.select().from(botProfileVersions).where(and(
-    eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion),
-  )).limit(1);
-  owner.assertCurrent();
-  if (!version) throwIpcError('NOT_FOUND', 'Bot 不存在');
-  const config = parseJson(version.capabilitiesJson);
-  if (config.invitation) return;
-  await client.tx('bots.updateProfile', { id: botId, expectedCurrentVersion: profile.currentVersion,
-    identitySource: version.identitySource,
-    capabilitiesJson: JSON.stringify({ ...config, invitation: { id: `import-welcome:${requestId}`,
-      stage: 'welcome', locale: readBotInvitationLocale(locale), avatarRequested: false,
-      ...(opening ? { opening } : {}) } }),
-    profileContentChanged: true, now: Date.now(),
-  });
-  owner.assertCurrent();
+  const prepared = await writeImportedBotInvitation({ client: getDbClient(), assertCurrent: () => owner.assertCurrent() },
+    { botId, requestId, locale: readBotInvitationLocale(locale), opening });
+  if (!prepared) return;
   broadcastBotProfileChanged({ botId, change: 'updated' });
   queueBotInvitation(botId);
 }
@@ -1079,13 +1002,16 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       }
     }
     const results = [];
+    const rosterSeeds = {};
+    const topics = createTopicActivityReader(client, remote ? undefined : lastReadAtByBotId, rosterSeeds);
     for (const { id } of profiles) {
       owner.assertCurrent();
       results.push(await (remote
-        ? readRemoteBotProfile(client, id)
-        : readProfile(client, id, lastReadAtByBotId.get(id) ?? null)));
+        ? readRemoteBotProfile(client, id, topics)
+        : readProfile(client, id, lastReadAtByBotId.get(id) ?? null, topics)));
     }
     owner.assertCurrent();
+    seedTopicReadPositions(rosterSeeds, seedBotReadPositions);
     return results.filter((profile) => profile !== null);
   });
 
@@ -1114,7 +1040,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       showAvatarOpenDialog: async () => {
         const options: OpenDialogOptions = {
           properties: ['openFile'],
-          filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+          filters: [{ name: 'Images', extensions: COMPANION_AVATAR_FILE_EXTENSIONS }],
         };
         const selection = owner
           ? await dialog.showOpenDialog(owner, options)
@@ -1123,7 +1049,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       },
       readFile: (filePath) => fs.readFile(filePath),
       toSdrAvatar: toSdrAvatarImage,
-    });
+    }, undefined, { allowGif: true });
     boundary.assertCurrent();
     return source;
   });
@@ -1133,6 +1059,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     const body =
       raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
     const botId = readText(body.botId, 'botId', 128, true);
+    const expectedAvatar = body.expectedAvatar === undefined ? undefined : readBotAvatar(body.expectedAvatar, true);
     const ownerBoundary = captureBotOperationOwner();
     const client = getDbClient();
     const db = client.drizzle;
@@ -1150,7 +1077,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       const owner = BrowserWindow.fromWebContents(event.sender);
       const options: OpenDialogOptions = {
         properties: ['openFile'],
-        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+        filters: [{ name: 'Images', extensions: COMPANION_AVATAR_FILE_EXTENSIONS }],
       };
       const selection = owner
         ? await dialog.showOpenDialog(owner, options)
@@ -1168,7 +1095,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     }
     ownerBoundary.assertCurrent();
 
-    return { canceled: false, profile: await setBotProfileAvatar(botId, image) };
+    return { canceled: false, profile: await setBotProfileAvatar(botId, image, undefined, expectedAvatar) };
   });
 
   ipcMain.handle('local-db:bots:search-history', async (event, raw: unknown) => {
@@ -1262,16 +1189,18 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     const owner = captureBotOperationOwner();
     return listBotFollowScopes({ ...owner, client: getDbClient() });
   });
-  ipcMain.handle('local-db:bots:skills:list', async (event, rawBotId: unknown) => {
+  const listSkills = (forConfigSync: boolean) => async (event: Electron.IpcMainInvokeEvent, rawBotId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const botId = readText(rawBotId, 'botId', 128, true);
     const owner = captureBotOperationOwner();
     await getBotRemoteSettingsSource(botId);
     owner.assertCurrent();
-    const skills = await listBotSkillsForBot(botId);
+    const skills = await listBotSkillsForBot(botId, { forConfigSync });
     owner.assertCurrent();
     return skills;
-  });
+  };
+  ipcMain.handle('local-db:bots:skills:list', listSkills(false));
+  ipcMain.handle('local-db:bots:skills:list-for-sync', listSkills(true));
   ipcMain.handle('local-db:bots:memory:list', (event, id, query) => {
     assertTrustedAppRendererEvent(event);
     return memory.list(id, query);

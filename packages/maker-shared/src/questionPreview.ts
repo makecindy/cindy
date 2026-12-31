@@ -1,6 +1,7 @@
 import { mailTextParagraphs } from './mailTextEdit.js';
 import { forwardedRequestDisplayText, isHookSchedulerOrigin } from './messageSource.js';
 import { stripChatQuoteMarkerLines } from './chatQuotes.js';
+import type { AskUserCardClassification } from './interaction.js';
 
 export interface OrcaCommunicationContent {
   orcaSource: 'lead' | 'worker';
@@ -13,6 +14,7 @@ export function isOwnImSender(origin?: { sender?: { isOwner: boolean } }): boole
 
 export function parseOrcaCommunicationContent(content: string): OrcaCommunicationContent | null {
   try {
+    if (typeof content === 'string' && !content.trimStart().startsWith('{')) return null;
     const parsed = JSON.parse(content) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
@@ -119,14 +121,43 @@ export function isOwnQuestion(source: {
 }
 
 export const NAV_RAIL_PROMPT_MAX_CHARS = 160;
-const previewWord = new RegExp(`\\S{1,${NAV_RAIL_PROMPT_MAX_CHARS}}`, 'g');
 
-function appendPreviewWords(preview: string, line: string): string {
+export function clipPreviewText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = Math.max(0, maxChars);
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+export function answeredQuestionPreview(classification: AskUserCardClassification, imageCount: number) {
+  if (classification.withdrawalReason || (!classification.answeredCount && !imageCount)) return null;
+  const preview = clipPreviewText(
+    classification.items
+      .filter((item) => item.status === 'answered')
+      .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
+      .join(' · '),
+    NAV_RAIL_PROMPT_MAX_CHARS,
+  );
+  const isOwn = !classification.answeredBy || classification.answeredBy.kind === 'owner';
+  return {
+    preview,
+    isOwn,
+    attachmentsOnly: preview ? undefined : imageCount,
+    responderName: isOwn ? undefined : classification.answeredBy?.displayName,
+  };
+}
+
+const previewWord = new RegExp(`\\S{1,${NAV_RAIL_PROMPT_MAX_CHARS}}`, 'gu');
+
+function appendPreviewWords(preview: string, line: string): { text: string; full: boolean } {
   for (const [word] of line.matchAll(previewWord)) {
     preview += (preview ? ' ' : '') + word;
-    if (preview.length >= NAV_RAIL_PROMPT_MAX_CHARS) return preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+    if (preview.length >= NAV_RAIL_PROMPT_MAX_CHARS) {
+      return { text: clipPreviewText(preview, NAV_RAIL_PROMPT_MAX_CHARS), full: true };
+    }
   }
-  return preview;
+  return { text: preview, full: false };
 }
 
 export function promptPreviewLine(visibleText: string, isOwn = false): string {
@@ -143,9 +174,10 @@ export function promptPreviewLine(visibleText: string, isOwn = false): string {
       continue;
     }
     if (!isOwn) return line;
-    preview = appendPreviewWords(preview, line);
-    if (preview.length === NAV_RAIL_PROMPT_MAX_CHARS) return preview;
+    const result = appendPreviewWords(preview, line);
+    preview = result.text;
+    if (result.full) return preview;
   }
   if (preview || !firstQuote) return preview;
-  return isOwn ? appendPreviewWords('', firstQuote) : firstQuote;
+  return isOwn ? appendPreviewWords('', firstQuote).text : firstQuote;
 }

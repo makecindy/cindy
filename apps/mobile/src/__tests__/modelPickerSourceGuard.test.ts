@@ -38,6 +38,10 @@ describe('手机模型选择器的来源声明', () => {
     expect(callers.map(({ file }) => file).sort()).toEqual(Object.keys(ENTRIES).sort());
   });
 
+  it.each(callers)('$file 将能力请求去重交给传输层，避免等待自身', ({ text }) => {
+    expect(text).not.toMatch(/\bfetchAgentCapabilities\s*\(/);
+  });
+
   it.each(callers)('$file 声明来源', ({ file, text }) => {
     expect(ENTRIES[file]).toBe('remote');
     expect(text).toMatch(/remote: \{|remote: remoteSupported|remote: undefined/);

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight } from 'lucide-react-native';
 import type { ChatMaskIdentity, ChatMaskMention, ChatMaskOriginal } from '@cindy/maker-shared/botGroupChat';
+import { formatBotGroupMentionPreview } from '@cindy/maker-shared/botGroupMentions';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
@@ -169,11 +170,11 @@ function MentionRows({ entries, onLocate }: { entries: ChatMaskMention[]; onLoca
           </Pressable> : null}
         </View>
         <Pressable testID={`botGroup.mention.${mention.messageId}`} accessibilityRole="button" onPress={() => onLocate(mention)} style={styles.question}>
-          <Text style={styles.body}>{mention.text}</Text><ChevronRight size={iconSize.lg} color={colors.textSecondary} />
+          <Text numberOfLines={2} ellipsizeMode="tail" style={styles.body}>{formatBotGroupMentionPreview(mention.text)}</Text><ChevronRight size={iconSize.lg} color={colors.textSecondary} />
         </Pressable>
         {expanded === mention.messageId && mention.reply ? <View style={styles.reply}>
           <BotGroupAvatar deviceId="" identity={maskIdentity(mention.reply.companion)} size={avatarSizes.reply} online />
-          <Text style={[styles.body, { color: colors.textSecondary }]}>{mention.reply.text}</Text>
+          <Text numberOfLines={4} ellipsizeMode="tail" style={[styles.body, { color: colors.textSecondary }]}>{formatBotGroupMentionPreview(mention.reply.text)}</Text>
         </View> : null}
       </View>)}
   </>;

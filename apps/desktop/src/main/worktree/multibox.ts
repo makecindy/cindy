@@ -288,6 +288,7 @@ export async function probeMultiboxVersion(
       timeoutMs: MULTIBOX_PROBE_TIMEOUT_MS,
       repairSafeDirectory: false,
       spawnEnoentDiagnosticLevel: 'silent',
+      avoidMacGitInstallPrompt: true,
     });
     const result: MultiboxProbeResult = {
       available: true,
@@ -457,11 +458,15 @@ export function parseMultiboxProgressLine(rawLine: string): MultiboxProgressUpda
     };
   }
 
-  if (/^checking out|^checked out/i.test(body)) {
+  if (/^scanning\b/i.test(body)) {
+    return { phase: 'cloning' };
+  }
+
+  if (/^checking out|^checked out|^running post-checkout/i.test(body)) {
     return { phase: 'checkout' };
   }
 
-  if (/^refreshing index/i.test(body)) {
+  if (/^refreshing index|^checking untracked/i.test(body)) {
     return { phase: 'refreshing' };
   }
 

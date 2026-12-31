@@ -142,6 +142,7 @@ async function convertOne(
   sourcePath: string,
   targetPath: string,
   direction: MigrationItem['direction'],
+  assertBeforeWrite?: () => void,
 ): Promise<MigrationStepStatus> {
   try {
     await fs.access(targetPath);
@@ -164,7 +165,9 @@ async function convertOne(
     outContent = renderClaudeMd(parsed, 'to-claude');
   }
 
+  assertBeforeWrite?.();
   await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  assertBeforeWrite?.();
   try {
     await fs.writeFile(targetPath, outContent, { encoding: 'utf8', flag: 'wx' });
   } catch (err) {
@@ -175,7 +178,7 @@ async function convertOne(
   return 'success';
 }
 
-export async function convertAgents(item: MigrationItem): Promise<ConvertOutcome> {
+export async function convertAgents(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
   const subItems = item.subItems ?? [];
   if (subItems.length === 0) return { status: 'skipped', detail: '无新增子项' };
 
@@ -184,12 +187,18 @@ export async function convertAgents(item: MigrationItem): Promise<ConvertOutcome
   let failed = 0;
   const failures: string[] = [];
 
+  let denied = false;
+  const check = () => {
+    try { assertBeforeWrite?.(); }
+    catch (error) { denied = true; throw error; }
+  };
   for (const sub of subItems) {
     try {
-      const st = await convertOne(sub.sourcePath, sub.targetPath, item.direction);
+      const st = await convertOne(sub.sourcePath, sub.targetPath, item.direction, check);
       if (st === 'success') success += 1;
       else if (st === 'skipped') skipped += 1;
     } catch (err) {
+      if (denied) throw err;
       failed += 1;
       failures.push(`${sub.name}: ${err instanceof Error ? err.message : String(err)}`);
     }

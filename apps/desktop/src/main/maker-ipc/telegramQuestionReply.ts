@@ -13,6 +13,8 @@ interface QuestionRoute {
   answerOrigin: SendOrigin;
   permissions?: { session: Session; policy: TurnPermissionPolicy };
   guest?: boolean;
+  owner?: boolean;
+  group?: boolean;
 }
 const routes = new WeakMap<SendOrigin, QuestionRoute>();
 export const TELEGRAM_QUESTION_ORIGIN = Symbol('telegram-question-origin');
@@ -20,7 +22,7 @@ export const TELEGRAM_QUESTION_ORIGIN = Symbol('telegram-question-origin');
 export function telegramQuestionOrigin(
   activate: (session: object) => void,
   permissions?: QuestionRoute['permissions'],
-  options?: { guest?: boolean },
+  options?: { guest?: boolean; group?: boolean },
 ): SendOrigin {
   const origin: SendOrigin = { kind: 'user', surface: 'im' };
   const route: QuestionRoute = {
@@ -29,6 +31,7 @@ export function telegramQuestionOrigin(
     answerOrigin: { kind: 'user' },
     permissions,
     ...(options?.guest ? { guest: true } : {}),
+    ...(options?.group ? { group: true } : {}),
   };
   routes.set(origin, route);
   routes.set(route.answerOrigin, route);
@@ -51,10 +54,19 @@ export function guestImQuestionOrigin(
   return origin;
 }
 
-export function channelQuestionAnswerOrigin(source: SendOrigin, activate: QuestionRoute['activate']): SendOrigin {
+export function channelQuestionAnswerOrigin(source: SendOrigin, activate: QuestionRoute['activate'], owner = false): SendOrigin {
   const answerOrigin: SendOrigin = { kind: 'user' };
-  routes.set(answerOrigin, { kind: 'channel', activate, answerOrigin, source });
+  routes.set(answerOrigin, { kind: 'channel', activate, answerOrigin, source, ...(owner ? { owner: true } : {}) });
   return answerOrigin;
+}
+
+const ownerDirectImOrigins = new WeakSet<SendOrigin>();
+export function ownerDirectImOrigin<T extends SendOrigin>(origin: T): T { ownerDirectImOrigins.add(origin); return origin; }
+export function isOwnerDirectImOrigin(origin: SendOrigin | null | undefined): boolean { return !!origin && ownerDirectImOrigins.has(origin); }
+
+export function isOwnerChannelQuestionAnswer(origin: SendOrigin | null | undefined): boolean {
+  const route = origin ? routes.get(origin) : undefined;
+  return route?.kind === 'telegram' ? route.guest !== true && route.group !== true : route?.owner === true;
 }
 
 export function questionSourceTurn(origin: SendOrigin): SendOrigin {
@@ -114,10 +126,10 @@ export async function withTelegramQuestionPolicy(
   return withImTurnPermissions(permissions, send);
 }
 
-export async function withImTurnPermissions(
+export async function withImTurnPermissions<Result extends SessionSendResult>(
   permissions: { session: Session; policy: TurnPermissionPolicy },
-  send: (options: Partial<SessionSendOptions>) => Promise<SessionSendResult>,
-): Promise<SessionSendResult> {
+  send: (options: Partial<SessionSendOptions>) => Promise<Result>,
+): Promise<Result> {
   let restore = () => {};
   let unsubscribe = () => {};
   let unsubscribeStatus = () => {};

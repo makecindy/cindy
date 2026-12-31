@@ -49,14 +49,12 @@ export async function readWorkerProjectContextCore(
   remote = false,
 ): Promise<WorkerProjectContext> {
   const [inherited, recent] = await Promise.all([deps.inherit(lead), deps.recentDirectories(remote ? 50 : undefined)]);
-  const current = inherited.baseRepo ?? lead.workingDir ?? '';
-  const aliases = [
-    current,
-    lead.workingDir,
-    lead.worktreePath,
-    inherited.directory,
-    inherited.checkoutRoot,
-  ].filter((directory): directory is string => !!directory);
+  const dialogue = lead.workspaceKind === 'dialogue';
+  const current = (dialogue ? lead.workingDir : inherited.baseRepo ?? lead.workingDir) ?? '';
+  const aliases = (dialogue
+    ? [lead.workingDir, inherited.directory, inherited.realDirectory]
+    : [current, lead.workingDir, lead.worktreePath, inherited.directory, inherited.checkoutRoot]
+  ).filter((directory): directory is string => !!directory);
   const paths = [
     ...new Map(
       [...aliases, ...recent].filter(Boolean).map((value) => [normalizedProjectPath(value), value]),
@@ -72,10 +70,12 @@ export async function readWorkerProjectContextCore(
   for (const value of [current, ...recent]) {
     if (!value) continue;
     const key = identities.get(normalizedProjectPath(value))!;
-    const projectKey = currentAliases.has(key) ? identities.get(normalizedProjectPath(current))! : key;
+    const isCurrent = currentAliases.has(key);
+    if (dialogue && isCurrent) continue;
+    const projectKey = isCurrent && current ? identities.get(normalizedProjectPath(current))! : key;
     if (seen.has(projectKey)) continue;
     seen.add(projectKey);
-    directories.push(currentAliases.has(key) ? current : value);
+    directories.push(isCurrent && current ? current : value);
   }
   const projects = await mapProjectDirectories(directories, async (directory) => ({
     path: directory,
@@ -88,7 +88,7 @@ export async function readWorkerProjectContextCore(
     recordedDirectory: lead.workingDir ?? '',
     inherited,
     selected: inherited,
-    dialogue: lead.workspaceKind === 'dialogue',
+    dialogue,
     projects,
   };
 }

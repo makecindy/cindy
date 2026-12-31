@@ -1,0 +1,7 @@
+<project name="cindy-codeql-jvm" default="build" basedir="..">
+  <target name="build">
+    <exec executable="node" dir="${basedir}" failonerror="true">
+      <arg value="codeql/build-jvm.mjs" />
+    </exec>
+  </target>
+</project>

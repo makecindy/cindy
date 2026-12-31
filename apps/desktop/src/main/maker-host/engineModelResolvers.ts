@@ -1,10 +1,12 @@
 import type { AgentDeps } from '@cindy/maker-core';
 import type { Catalog } from '@cindy/model-providers';
+import { resolveRouteContextWindowBounds, resolveShareClientDefaultWindow } from '../../shared/sessionContextWindow.js';
 
 import { readModelContextLimit, resolveModelCompactionPct } from './model-context-limit-store.js';
 import {
   resolveModelDefaultContextWindow,
   resolveModelMaxOutputTokens,
+  resolveModelSupportsAudioInput,
   resolveVerifiedContextWindow,
 } from './catalog-to-descriptors.js';
 import { readCodexContextWindowInfo } from './codex-context-window.js';
@@ -68,6 +70,7 @@ export type CodexModelResolvers = Required<Pick<AgentDeps,
   | 'prepareCodexNativeRequestCatalog'
   | 'supportsCodexNativeRequestTier'
   | 'resolveCodexThreadContextWindow'
+  | 'resolveCodexModelSupportsAudioInput'
   | 'needsCodexFastCatalog'
 >>;
 
@@ -95,6 +98,11 @@ export function createCodexModelResolvers(ports: CodexModelResolverPorts): Codex
       const source = resolveContextProviderId(catalog, 'codex', providerId, modelId);
       return needsOpenAiApiCodexFastDeclaration(catalog.providers.find(provider => provider.id === source), modelId);
     },
+    resolveCodexModelSupportsAudioInput: (providerId, modelId) => {
+      const catalog = getCatalog();
+      const source = resolveContextProviderId(catalog, 'codex', providerId, modelId);
+      return resolveModelSupportsAudioInput(catalog, 'codex', source, modelId);
+    },
     resolveCodexThreadContextWindow: (providerId, modelId) => {
       const source = resolveContextProviderId(getCatalog(), 'codex', providerId, modelId);
       const override = source ? readModelContextLimit('codex', source, modelId) : null;
@@ -110,11 +118,16 @@ export type PiModelResolvers = Required<Pick<AgentDeps, 'resolveModelContextLimi
 export function createPiModelResolvers(ports: EngineModelResolverPorts): PiModelResolvers {
   const { getCatalog, resolveContextProviderId } = ports;
   return {
-    resolveModelContextLimit: (providerId, modelId) => {
+    resolveModelContextLimit: (providerId, modelId, options) => {
       const catalog = getCatalog();
       const source = resolveContextProviderId(catalog, 'pi', providerId, modelId);
-      return source ? readModelContextLimit('pi', source, modelId)
-        ?? resolveModelDefaultContextWindow(catalog, 'pi', source, modelId) : null;
+      if (!source) return null;
+      const limit = readModelContextLimit('pi', source, modelId);
+      if (options?.hostedGuest) {
+        const bounds = resolveRouteContextWindowBounds(catalog, 'pi', source, modelId, 'share');
+        if (bounds) return resolveShareClientDefaultWindow(limit, bounds.defaultWindow, bounds.maxWindow);
+      }
+      return limit ?? resolveModelDefaultContextWindow(catalog, 'pi', source, modelId);
     },
     resolveModelCompactionPct: (providerId, modelId) => {
       const source = resolveContextProviderId(getCatalog(), 'pi', providerId, modelId);

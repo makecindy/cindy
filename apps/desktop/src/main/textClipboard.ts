@@ -1,6 +1,10 @@
 import type { IpcMainInvokeEvent } from 'electron';
 
 import { MAX_CLIPBOARD_TEXT_CHARS } from '../shared/textClipboard.js';
+import {
+  clearHostIssuedShareUrls,
+  isHostIssuedShareUrlForEvent,
+} from './host-window-adapters/hostShareClipboardCore.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 
 interface TextClipboardDependencies {
@@ -20,6 +24,7 @@ export function rememberIssuedClipboardText(text: string, expiresAt?: string): v
 
 export function clearIssuedClipboardText(): void {
   issuedClipboardText.clear();
+  clearHostIssuedShareUrls();
 }
 
 function isLiveIssuedClipboardText(text: string): boolean {
@@ -43,7 +48,7 @@ export async function copyTextToClipboard(
   if (typeof text !== 'string' || !text || text.length > MAX_CLIPBOARD_TEXT_CHARS) {
     throwIpcError('INVALID_PARAMS', 'Invalid clipboard text');
   }
-  if (!isLiveIssuedClipboardText(text)) {
+  if (!isLiveIssuedClipboardText(text) && !isHostIssuedShareUrlForEvent(event, text)) {
     throwIpcError('PERMISSION_DENIED', 'Clipboard text was not issued by Main');
   }
   let actual: string | undefined;

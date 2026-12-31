@@ -1,15 +1,16 @@
 import { getUserDataDir } from '../userDataPath.js';
-import { bindHistoryDirectory, claimSideChat } from './sessionBranchCreationCore.js';
+import { bindHistoryDirectory, canRecoverAcpRewind, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
-import { randomUUID } from 'node:crypto';
+import { randomFillSync } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
-import { eq, and, lt, gt, asc, desc, isNull, or, sql, count } from 'drizzle-orm';
+import { eq, and, lt, gt, asc, desc, isNull, or, sql, count, type SQL } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { CodexResumePreparationBlockedError, NotSupportedError, isCodexHistoryRecoveryRequired, type Maker } from '@cindy/maker-core';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
+import { isClaudeSessionOwnerRefusedError } from '@cindy/maker-shared/error-redaction';
 
+import { isCompanionShadowed } from '../companion-cloud/homes.js';
 import { assertCindyMakeSessionAvailable } from '../cindy-make/featureGate.js';
-import { parseProviderShareAgentDeviceId } from '../device-link/providerShareGuestCore.js';
 import type { remoteBackgroundInvoke } from '../device-link/index.js';
 import { forkRemoteAgentSession } from '../remote-agent/controller/fork.js';
 import { remoteAgentInvoker } from '../remote-agent/controller/runClient.js';
@@ -21,15 +22,20 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { ForkSessionArgs } from '../localDb/client/tx/types.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
-import { sessions, messages } from '../localDb/schema';
+import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
+import { botProfiles, botSessionLinks, sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
+import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
+import { DELETED_USER_HEAD_TOMBSTONE_SQL, isValidDeletedMessageTombstone } from '../localDb/messageTombstoneEvidence.js';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
 import { createBusinessSessionId } from '../sessionIds.js';
-import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerAgentKind, dbToMakerEngineKind, normalizeDbAgentKind } from '../../shared/agentKindConversion.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { copySessionContextWindowBudget, inheritForkBudget, pruneSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
+import type { TaskAccountSession } from '../subscription-accounts/taskAccount.js';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
 import type { Session } from '../../renderer/lib/ccAgent.types';
 import { buildHandoff, handoffPreviewText, isHandoffSafetyRefusal } from '../maker-ipc/agentHandoff.js';
@@ -41,12 +47,15 @@ import {
   resolveClaudeForkAssistantAnchor,
 } from './claudeTranscriptAnchors';
 import { createLogger } from '../logger';
+import { assertCompanionMainChatEligible } from './sideChatEligibilityCore.js';
 
 const log = createLogger('maker-orchestration/fork');
 
 export interface ForkOrchestrationPorts {
   getMaker(): Pick<Maker, 'forkSdkSession'>;
   resolveHandoffWindow: typeof resolveDesktopHandoffWindow;
+  inheritTaskAccount?(source: TaskAccountSession & { id: string }, forkPoint: Pick<TaskAccountSession, 'providerId' | 'agentKind' | 'sdkSessionId'>,
+    childId: string, assertCurrent?: () => void): Promise<void>;
   sharedTask: {
     authorizeHistory: typeof authorizeSharedTaskHistory;
     authorizeExecutor: typeof authorizeSharedTaskExecutor;
@@ -55,22 +64,103 @@ export interface ForkOrchestrationPorts {
   };
 }
 
-export type ForkErrorCode =
-  | 'SOURCE_NOT_FOUND'
-  | 'MESSAGE_NOT_FOUND'
-  | 'NOT_USER_MESSAGE'
-  | 'NOT_CODEX_SESSION'
-  | 'REMOTE_NOT_SUPPORTED'
-  | 'SOURCE_NEVER_RAN'
-  | 'NO_PRIOR_ASSISTANT'
-  | 'CODEX_FORK_STATE_UNAVAILABLE'
-  | 'UNSUPPORTED_HISTORY';
+export type { ForkErrorCode };
 
 const STRIP_FORK_TITLE_PREFIX = '[Fork·已剥离]';
+
+const UUID_V7_HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'));
+const UUID_V7_RANDOM_POOL_BYTES = 8192;
+const uuidV7RandomPool = Buffer.allocUnsafe(UUID_V7_RANDOM_POOL_BYTES);
+let uuidV7RandomOffset = UUID_V7_RANDOM_POOL_BYTES;
+let lastUuidV7Ms = -1;
+let lastUuidV7Seq = 0;
+
+export function createMonotonicUuidV7(nowMs: number = Date.now()): string {
+  if (uuidV7RandomOffset + 10 > UUID_V7_RANDOM_POOL_BYTES) {
+    randomFillSync(uuidV7RandomPool);
+    uuidV7RandomOffset = 0;
+  }
+  const ms = Number.isFinite(nowMs) && nowMs >= 0 ? Math.floor(nowMs) : Date.now();
+  if (ms > lastUuidV7Ms) {
+    lastUuidV7Ms = ms;
+    lastUuidV7Seq =
+      ((uuidV7RandomPool[uuidV7RandomOffset]! & 0x07) << 8) |
+      uuidV7RandomPool[uuidV7RandomOffset + 1]!;
+    uuidV7RandomOffset += 2;
+  } else {
+    lastUuidV7Seq += 1;
+    if (lastUuidV7Seq > 0xfff) {
+      lastUuidV7Ms += 1;
+      lastUuidV7Seq = 0;
+    }
+  }
+  const ts = lastUuidV7Ms;
+  const seq = lastUuidV7Seq;
+  const off = uuidV7RandomOffset;
+  uuidV7RandomOffset += 8;
+  const b0 = Math.floor(ts / 0x10000000000) & 0xff;
+  const b1 = Math.floor(ts / 0x100000000) & 0xff;
+  const b2 = (ts >>> 24) & 0xff;
+  const b3 = (ts >>> 16) & 0xff;
+  const b4 = (ts >>> 8) & 0xff;
+  const b5 = ts & 0xff;
+  const b6 = 0x70 | ((seq >>> 8) & 0x0f);
+  const b7 = seq & 0xff;
+  const b8 = (uuidV7RandomPool[off]! & 0x3f) | 0x80;
+  return (
+    UUID_V7_HEX[b0]! +
+    UUID_V7_HEX[b1]! +
+    UUID_V7_HEX[b2]! +
+    UUID_V7_HEX[b3]! +
+    '-' +
+    UUID_V7_HEX[b4]! +
+    UUID_V7_HEX[b5]! +
+    '-' +
+    UUID_V7_HEX[b6]! +
+    UUID_V7_HEX[b7]! +
+    '-' +
+    UUID_V7_HEX[b8]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 1]!]! +
+    '-' +
+    UUID_V7_HEX[uuidV7RandomPool[off + 2]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 3]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 4]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 5]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 6]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 7]!]!
+  );
+}
 
 export { listSideChats } from './side-chat-list.js';
 
 const sideChatsInFlight = new Set<string>();
+
+async function findCodexSideChatAnchor(db: DbClient['drizzle'], eligible: SQL | undefined) {
+  const pageSize = 16;
+  let before: MessagePosition | undefined;
+  for (;;) {
+    const rows = await db.select({
+      clientId: messages.clientId,
+      createdAt: messages.createdAt,
+      rowid: messageRowid,
+      content: messages.content,
+      agentMeta: messages.agentMeta,
+    }).from(messages)
+      .where(and(eligible, before ? beforePosition(before) : undefined))
+      .orderBy(desc(messages.createdAt), desc(messageRowid))
+      .limit(pageSize);
+    const anchor = rows.find(row => {
+      if (!row.clientId || isSyntheticAssistantRow(row)) return false;
+      const meta = parseAgentMetaRecord(row.agentMeta);
+      const pending = meta?.samplingAttemptPending;
+      if (meta?.failedSamplingAttempt || (pending !== undefined && pending !== false)) return false;
+      return meta?.turnCompleted === true ||
+        (meta?.turnCompleted !== false && meta?.assistantPhase !== 'commentary');
+    });
+    if (anchor || rows.length < pageSize) return anchor;
+    before = rows.at(-1);
+  }
+}
 
 async function createSideChat(ports: ForkOrchestrationPorts, sourceSessionId: string, childId?: string, writer?: () => void): Promise<Session> {
   writer?.();
@@ -105,9 +195,17 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
   if (!source || source.status !== 'active') {
     throw forkError('SOURCE_NOT_FOUND', 'Source task is unavailable');
   }
-  if ((source.source === 'side-chat' && !source.sideChatPromoted) || source.source === 'review' || source.source === 'bot') {
+  if ((source.source === 'side-chat' && !source.sideChatPromoted) || source.source === 'review') {
     throw forkError('UNSUPPORTED_HISTORY', 'Open a side chat from the main task');
   }
+  const assertCompanionMainChat = () => assertCompanionMainChatEligible({
+    db,
+    schema: { botProfiles, botSessionLinks, sessions },
+    owner,
+    isShadowed: isCompanionShadowed,
+    assertCurrent: check,
+  }, sourceSessionId);
+  if (source.source === 'bot') await assertCompanionMainChat();
   if (childId) {
     const [existing] = await db.select().from(sessions).where(eq(sessions.id, childId)).limit(1);
     if (existing) {
@@ -116,6 +214,7 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
       }
       const [history] = await db.select({ total: count() }).from(messages).where(eq(messages.sessionId, childId));
       await assertTaskActionCurrent();
+      if (source.source === 'bot') await assertCompanionMainChat();
       check();
       return sessionToCamel({ ...existing, messageCount: history.total });
     }
@@ -124,13 +223,18 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
   const completedBefore = source.lastTurnEndedAt
     ? source.lastTurnEndedAt + 1
     : inFlight ? source.activeTurnStartedAt : undefined;
-  const [anchor] = await db.select({ clientId: messages.clientId }).from(messages).where(and(
+  const eligibleAnchors = and(
     eq(messages.sessionId, sourceSessionId),
     eq(messages.role, 'assistant'),
     isNull(messages.rewindAt),
     source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt),
     completedBefore ? lt(messages.createdAt, completedBefore) : undefined,
-  )).orderBy(desc(messages.createdAt), desc(messageRowid)).limit(1);
+  );
+  const anchor = source.agentKind === 'codex'
+    ? await findCodexSideChatAnchor(db, eligibleAnchors)
+    : (await db.select({ clientId: messages.clientId }).from(messages).where(and(eligibleAnchors, sql`CASE WHEN json_valid(${messages.agentMeta})
+      THEN json_type(${messages.agentMeta}, '$.sessionImport') IS NOT 'object' ELSE 1 END`))
+      .orderBy(desc(messages.createdAt), desc(messageRowid)).limit(1))[0];
   if (!anchor?.clientId) throw forkError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
   let claim: ReturnType<typeof claimSideChat> | undefined;
   let canRetry = true;
@@ -142,7 +246,11 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
         claim = claimSideChat(profile, directory, childId, sourceSessionId, anchor.clientId!, snapshot, check);
       } : undefined,
       ...(childId ? { setSideChatRetryable: (value: boolean) => { canRetry = value; } } : {}),
-      beforeEffect, assertCurrent: async () => beforeEffect(),
+      beforeEffect,
+      assertCurrent: async () => {
+        if (source.source === 'bot') await assertCompanionMainChat();
+        beforeEffect();
+      },
     });
   } catch (error) {
     if (childId && claim && canRetry) {
@@ -160,10 +268,46 @@ function isRemoteNativeForkFailure(error: unknown): boolean {
     || (error as { code?: unknown }).code === 'REMOTE_AGENT_FORK_FAILED';
 }
 
-function forkError(code: ForkErrorCode, message: string): Error {
-  const err = new Error(message);
-  (err as { code?: string }).code = code;
-  return err;
+async function isCodexThreadArchivedInDb(
+  dbClient: DbClient,
+  sdkSessionId: string,
+  remoteHostId: string | null,
+  sourceSessionId: string,
+  assertCurrent?: () => void | Promise<void>,
+): Promise<boolean> {
+  await assertCurrent?.();
+  const rows = await dbClient.drizzle
+    .select({ status: sessions.status, agentDeviceId: sessions.agentDeviceId })
+    .from(sessions)
+    .where(
+      and(
+        eq(sessions.agentKind, 'codex'),
+        eq(sessions.sdkSessionId, sdkSessionId),
+        remoteHostId === null ? isNull(sessions.remoteHostId) : eq(sessions.remoteHostId, remoteHostId),
+        or(eq(sessions.status, 'active'), eq(sessions.status, 'archived')),
+      ),
+    );
+  await assertCurrent?.();
+  const localRows = rows.filter((row) => !row.agentDeviceId || row.agentDeviceId.trim() === '');
+  if (localRows.length > 0) {
+    return localRows.every((row) => row.status === 'archived');
+  }
+  const [sourceRow] = await dbClient.drizzle
+    .select({ status: sessions.status, agentDeviceId: sessions.agentDeviceId })
+    .from(sessions)
+    .where(
+      and(
+        eq(sessions.id, sourceSessionId),
+        or(eq(sessions.status, 'active'), eq(sessions.status, 'archived')),
+      ),
+    )
+    .limit(1);
+  await assertCurrent?.();
+  return Boolean(
+    sourceRow
+    && (!sourceRow.agentDeviceId || sourceRow.agentDeviceId.trim() === '')
+    && sourceRow.status === 'archived',
+  );
 }
 
 function codexForkFailureDetail(err: unknown): string {
@@ -198,6 +342,8 @@ interface ForkNativeSource {
   model: string;
   providerId: string | null;
   nextSwitch: MessagePosition | null;
+  rewindBoundary?: MessagePosition;
+  rebuildCutoff?: MessagePosition;
   reuseVendorSession: boolean;
   rebuildReason?: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
 }
@@ -224,6 +370,7 @@ interface ParsedAgentSwitchBoundary {
   fromSdkSessionId: string | null;
   handoff?: string;
   handoffCompacted: boolean;
+  nativeHistoryRestored: boolean;
 }
 
 function parseJsonContent(content: string): unknown {
@@ -234,12 +381,29 @@ function parseJsonContent(content: string): unknown {
   }
 }
 
+type ForkDeliveryRow = Pick<ForkTimelineMessage, 'role' | 'content' | 'agentMeta'>;
+
+function isClaudeSessionOwnerRefusal(row: ForkDeliveryRow): boolean {
+  if (row.role !== 'error') return false;
+  const content = parseJsonContent(row.content);
+  const error = (content && typeof content === 'object' ? content : {}) as { message?: unknown; reason?: unknown };
+  const text = typeof content === 'string' ? content : typeof error.message === 'string' ? error.message : '';
+  return isClaudeSessionOwnerRefusedError(text, error.reason);
+}
+
+function withoutInputsClaudeNeverReceived<T extends ForkDeliveryRow>(rows: T[]): T[] {
+  const delivered = rows.findLastIndex((row) => row.role !== 'user' && !isClaudeSessionOwnerRefusal(row)
+    && !(row.role === 'assistant' && isSyntheticAssistantRow(row))) + 1;
+  return rows.slice(delivered).some(isClaudeSessionOwnerRefusal) ? rows.slice(0, delivered) : rows;
+}
+
 function buildForkRecoveryMarker(opts: {
   source: { model: string; providerId: string | null; sdkSessionId: string | null };
   agentKind: ForkEngineKind;
   reason: NonNullable<ForkNativeSource['rebuildReason']>;
   rows: Array<Pick<ForkTimelineMessage, 'clientId' | 'role' | 'content' | 'createdAt' | 'toolUseId' | 'agentMeta' | 'agentKind'>>;
   targetContextWindow?: number | null;
+  sourceMessagesDigest?: string;
   newMessageIds: Array<{ clientId: string }>;
   sessionId: string;
   now: number;
@@ -247,10 +411,14 @@ function buildForkRecoveryMarker(opts: {
 }) {
   const label = opts.agentKind === 'codex' ? 'Codex' : opts.agentKind === 'pi' ? 'Pi'
     : opts.agentKind === 'acp' ? 'plugin' : 'Claude Code';
-  const nativeCodexRecovery = !opts.chatHistoryOnly && opts.agentKind === 'codex' && opts.reason === 'native-session-recovery';
+  const nativeCodexRecovery = !opts.chatHistoryOnly
+    && opts.agentKind === 'codex'
+    && opts.reason === 'native-session-recovery'
+    && Boolean(opts.source.sdkSessionId);
   const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
-  const replayRows = handoffRows.map((row) => ({
+  const deliveredRows = opts.agentKind === 'cc' ? withoutInputsClaudeNeverReceived(handoffRows) : handoffRows;
+  const replayRows = deliveredRows.map((row) => ({
     clientId: row.clientId,
     role: row.role,
     content: parseJsonContent(row.content),
@@ -261,6 +429,7 @@ function buildForkRecoveryMarker(opts: {
   const replay = buildHandoff(replayRows, {
     fromLabel: label,
     toLabel: label,
+    fromAgentKind: dbToMakerEngineKind(opts.agentKind),
     targetContextWindow: opts.targetContextWindow,
     sessionId: opts.sessionId,
     reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
@@ -268,7 +437,7 @@ function buildForkRecoveryMarker(opts: {
   return {
     id: createId(),
     clientId: createId(),
-    sourceMessagesDigest: computeForkSourceMessagesDigest(opts.rows),
+    sourceMessagesDigest: opts.sourceMessagesDigest ?? computeForkSourceMessagesDigest(opts.rows),
     createdAt: opts.now,
     content: JSON.stringify({
       reason: opts.reason,
@@ -286,6 +455,8 @@ function buildForkRecoveryMarker(opts: {
 
 interface ParsedContextRebuildBoundary {
   reason: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
+  rewound: boolean;
+  handoffOnly: boolean;
   sourceAgentKind?: ForkEngineKind;
   sourceModel?: string | null;
   sourceProviderId?: string | null;
@@ -294,17 +465,23 @@ interface ParsedContextRebuildBoundary {
 function parseContextRebuildBoundary(content: string): ParsedContextRebuildBoundary | null {
   try {
     const parsed = JSON.parse(content) as Record<string, unknown>;
+    const handoffOnly = parsed.reason === 'message-deletion' || parsed.reason === 'session-import'
+      || parsed.reason === 'canonical-rotation';
+    if (handoffOnly && (typeof parsed.handoff !== 'string' || typeof parsed.consumed !== 'boolean')) return null;
+    const reason = handoffOnly || parsed.reason === 'message-rewind' ? 'native-session-recovery' : parsed.reason;
     if (
-      parsed.reason !== 'context-overflow' &&
-      parsed.reason !== 'model-window-switch' &&
-      parsed.reason !== 'pi-prompt-timeout' &&
-      parsed.reason !== 'native-session-recovery' &&
-      parsed.reason !== 'idle-gap'
+      reason !== 'context-overflow' &&
+      reason !== 'model-window-switch' &&
+      reason !== 'pi-prompt-timeout' &&
+      reason !== 'native-session-recovery' &&
+      reason !== 'idle-gap'
     ) {
       return null;
     }
     return {
-      reason: parsed.reason,
+      reason,
+      rewound: parsed.reason === 'message-rewind',
+      handoffOnly,
       ...(parsed.sourceAgentKind === 'cc' ||
       parsed.sourceAgentKind === 'codex' ||
       parsed.sourceAgentKind === 'pi' ||
@@ -372,6 +549,7 @@ function parseAgentSwitchBoundary(content: string): ParsedAgentSwitchBoundary | 
       handoff: typeof parsed.handoff === 'string' && parsed.handoff ? parsed.handoff : undefined,
       handoffCompacted: typeof parsed.handoff === 'string' && typeof parsed.handoffChars === 'number'
         && parsed.handoff.length < parsed.handoffChars,
+      nativeHistoryRestored: parsed.nativeHistory === 'restored',
     };
   } catch {
     return null;
@@ -454,10 +632,11 @@ async function resolveForkNativeSource(
   const invalidated = await client.queryOne<{
     id: string;
     content: string;
+    rewind_at: number | null;
     created_at: number;
     rowid: number;
   }>(
-    `SELECT id, content, created_at, rowid FROM messages
+    `SELECT id, content, rewind_at, created_at, rowid FROM messages
       WHERE session_id = ?
         AND role = 'context_rebuild'
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
@@ -470,6 +649,9 @@ async function resolveForkNativeSource(
   if (!historyTarget && invalidated && !rebuildBoundary) {
     throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
   }
+  const rebuildCutoff = !historyTarget && invalidated && rebuildBoundary?.handoffOnly
+    ? { createdAt: invalidated.created_at, rowid: invalidated.rowid }
+    : undefined;
   const nextSwitch = await client.queryOne<{
     content: string;
     created_at: number;
@@ -478,18 +660,65 @@ async function resolveForkNativeSource(
     `SELECT content, created_at, rowid FROM messages
       WHERE session_id = ?
         AND role = 'agent_switch'
-        AND rewind_at IS NULL
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
+        AND (rewind_at IS NULL OR ?)
       ORDER BY created_at ASC, rowid ASC
       LIMIT 1`,
-    positionParams,
+    [...positionParams, rebuildCutoff ? 1 : 0],
   );
+  if (rebuildCutoff && nextSwitch) {
+    throw forkError('UNSUPPORTED_HISTORY', '无法确认目标消息对应的历史引擎');
+  }
+  const rewindMarker = !invalidated || rebuildBoundary?.rewound
+    ? invalidated
+    : await client.queryOne<{
+      id: string;
+      content: string;
+      rewind_at: number | null;
+      created_at: number;
+      rowid: number;
+    }>(
+      `SELECT id, content, rewind_at, created_at, rowid FROM messages
+        WHERE session_id = ?
+          AND role = 'context_rebuild'
+          AND (created_at > ? OR (created_at = ? AND rowid > ?))
+          AND json_valid(content)
+          AND json_extract(content, '$.reason') = 'message-rewind'
+        ORDER BY created_at ASC, rowid ASC
+        LIMIT 1`,
+      positionParams,
+    );
+  const rewindMarkerBoundary = rewindMarker
+    ? (rewindMarker === invalidated ? rebuildBoundary : parseContextRebuildBoundary(rewindMarker.content))
+    : null;
+  if (!historyTarget && rewindMarker && rewindMarkerBoundary?.rewound) {
+    const firstSwitchBeforeMarker = await client.queryOne<{ rewind_at: number | null }>(
+      `SELECT rewind_at FROM messages
+        WHERE session_id = ?
+          AND role = 'agent_switch'
+          AND (created_at > ? OR (created_at = ? AND rowid > ?))
+          AND (created_at < ? OR (created_at = ? AND rowid < ?))
+        ORDER BY created_at ASC, rowid ASC
+        LIMIT 1`,
+      [...positionParams, rewindMarker.created_at, rewindMarker.created_at, rewindMarker.rowid],
+    );
+    const rewoundAcpHistory = source.agentKind === 'acp' || rewindMarkerBoundary.sourceAgentKind === 'acp';
+    if (firstSwitchBeforeMarker
+      ? firstSwitchBeforeMarker.rewind_at !== null
+      : rewoundAcpHistory && !canRecoverAcpRewind(rewindMarker)) {
+      throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
+    }
+  }
+  const rewindBoundary: MessagePosition | undefined = rewindMarker
+    ? { createdAt: rewindMarker.created_at, rowid: rewindMarker.rowid }
+    : undefined;
   if (historyTarget) {
     return {
       ...historyTarget,
       agentKind: historyTarget.agentKind === 'claude-code' ? 'cc' : historyTarget.agentKind,
       sdkSessionId: null,
       nextSwitch: nextSwitch ? { createdAt: nextSwitch.created_at, rowid: nextSwitch.rowid } : null,
+      rewindBoundary,
       reuseVendorSession: false,
       rebuildReason: 'native-session-recovery',
     };
@@ -499,8 +728,9 @@ async function resolveForkNativeSource(
     ? parsePluginEngineSwitchExit(nextSwitch.content)
     : null;
   const exitBoundary = parsedNextSwitch ?? pluginEngineExit;
-  const agentDeviceId = exitBoundary && Object.hasOwn(exitBoundary, 'fromAgentDeviceId')
+  const rawAgentDeviceId = exitBoundary && Object.hasOwn(exitBoundary, 'fromAgentDeviceId')
     ? exitBoundary.fromAgentDeviceId ?? null : source.agentDeviceId ?? null;
+  const agentDeviceId = rawAgentDeviceId === '' ? null : rawAgentDeviceId;
   if (
     nextSwitch &&
     (!invalidated ||
@@ -611,15 +841,33 @@ async function resolveForkNativeSource(
   }
   if (rebuildReason) {
     if (rebuildBoundary?.sourceAgentKind) {
+      const switchedAfterRebuild = Boolean(nextSwitch);
+      const exitMatchesRebuild = switchedAfterRebuild && (
+        (Boolean(pluginEngineExit) && rebuildBoundary.sourceAgentKind === 'acp')
+        || parsedNextSwitch?.fromAgentKind === rebuildBoundary.sourceAgentKind
+      );
+      const model = rebuildBoundary.sourceModel
+        ?? (switchedAfterRebuild ? (exitMatchesRebuild ? exitBoundary?.fromModel ?? null : null) : source.model);
+      const hasProvider = Object.hasOwn(rebuildBoundary, 'sourceProviderId');
+      const providerId = hasProvider
+        ? (rebuildBoundary.sourceProviderId ?? null)
+        : switchedAfterRebuild
+          ? (exitMatchesRebuild && exitBoundary && Object.hasOwn(exitBoundary, 'fromProviderId')
+            ? (exitBoundary.fromProviderId ?? null)
+            : undefined)
+          : source.providerId;
+      if (switchedAfterRebuild && (!model || providerId === undefined)) {
+        throw forkError('UNSUPPORTED_HISTORY', '无法确认目标消息对应的历史引擎');
+      }
       return {
         agentKind: rebuildBoundary.sourceAgentKind,
         agentDeviceId,
         sdkSessionId: null,
-        model: rebuildBoundary.sourceModel ?? source.model,
-        providerId: Object.hasOwn(rebuildBoundary, 'sourceProviderId')
-          ? (rebuildBoundary.sourceProviderId ?? null)
-          : source.providerId,
-        nextSwitch: null,
+        model: model ?? source.model,
+        providerId: providerId === undefined ? source.providerId : providerId,
+        nextSwitch: nextSwitch ? { createdAt: nextSwitch.created_at, rowid: nextSwitch.rowid } : null,
+        rewindBoundary,
+        rebuildCutoff,
         reuseVendorSession: false,
         rebuildReason,
       };
@@ -634,6 +882,8 @@ async function resolveForkNativeSource(
       model: source.model,
       providerId: source.providerId,
       nextSwitch: null,
+      rewindBoundary,
+      rebuildCutoff,
       reuseVendorSession: false,
       rebuildReason,
     };
@@ -689,7 +939,7 @@ function findFirstUserAfterSwitchBoundary(
   rows: ForkTimelineMessage[],
   targetRole: string,
   targetAgentKind: ForkEngineKind,
-): { clientId: string; handoffCompacted: boolean } | null {
+): { clientId: string; handoffCompacted: boolean; nativeHistoryRestored: boolean } | null {
   if (targetRole !== 'user' || targetAgentKind === 'acp') return null;
   let boundaryIndex = -1;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -703,7 +953,11 @@ function findFirstUserAfterSwitchBoundary(
   }
   const boundary = parseAgentSwitchBoundary(rows[boundaryIndex].content);
   return boundary?.toAgentKind === targetAgentKind && boundary.handoff
-    ? { clientId: rows[boundaryIndex].clientId, handoffCompacted: boundary.handoffCompacted }
+    ? {
+        clientId: rows[boundaryIndex].clientId,
+        handoffCompacted: boundary.handoffCompacted,
+        nativeHistoryRestored: boundary.nativeHistoryRestored,
+      }
     : null;
 }
 
@@ -720,7 +974,8 @@ function resolveClaudeAssistantAnchor(
       continue;
     }
     if (row.role === 'agent_switch') {
-      timelineSdkSessionId = parseAgentSwitchBoundary(row.content)?.fromSdkSessionId ?? null;
+      const boundary = parseAgentSwitchBoundary(row.content);
+      if (!boundary?.nativeHistoryRestored) timelineSdkSessionId = boundary?.fromSdkSessionId ?? null;
       continue;
     }
     if (row.role !== 'assistant' || timelineSdkSessionId !== sourceSdkSessionId) continue;
@@ -732,7 +987,7 @@ function resolveClaudeAssistantAnchor(
 
 export type CodexNativeBoundaryRow = Pick<ForkTimelineMessage, 'role' | 'content' | 'agentMeta' | 'createdAt'>;
 
-function isSyntheticCodexAssistantRow(
+export function isSyntheticAssistantRow(
   row: Pick<CodexNativeBoundaryRow, 'content' | 'agentMeta'>,
 ): boolean {
   if (row.agentMeta) {
@@ -798,7 +1053,7 @@ export function resolveCodexTurnAnchor(
     if (
       row.role !== 'assistant' ||
       timelineSdkSessionId !== sourceSdkSessionId ||
-      isSyntheticCodexAssistantRow(row)
+      isSyntheticAssistantRow(row)
     ) {
       continue;
     }
@@ -812,7 +1067,7 @@ export function resolveCodexForkEventTimestamp(rows: CodexNativeBoundaryRow[]): 
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i]!;
     if (row.role === 'agent_switch' || row.role === 'context_rebuild' || row.role === 'user') return undefined;
-    if (row.role === 'assistant' && isSyntheticCodexAssistantRow(row)) continue;
+    if (row.role === 'assistant' && isSyntheticAssistantRow(row)) continue;
     if (['assistant', 'tool_use', 'tool_result', 'thinking'].includes(row.role)) {
       return row.createdAt;
     }
@@ -846,6 +1101,13 @@ export function isCodexNativeThreadStart(
   return true;
 }
 
+export function readQueuedBatchHead(agentMeta: string | null | undefined): string | undefined {
+  try {
+    const value: unknown = JSON.parse(agentMeta ?? 'null')?.queuedBatchHeadClientId;
+    return typeof value === 'string' && value.length > 0 ? value : undefined;
+  } catch { return undefined; }
+}
+
 async function countCodexTailTurns(
   sourceSessionId: string,
   sourceCurrentSdkSessionId: string | null,
@@ -864,8 +1126,9 @@ async function countCodexTailTurns(
   const rows = await getDbClient().query<{
     role: string;
     content: string;
+    agent_meta?: string | null;
   }>(
-    `SELECT role, content FROM messages
+    `SELECT role, content, agent_meta FROM messages
       WHERE session_id = ?
         AND (? IS NULL OR created_at > ?)
         AND ${rowPredicate}
@@ -876,12 +1139,18 @@ async function countCodexTailTurns(
   );
   let timelineSdkSessionId = sourceCurrentSdkSessionId;
   let count = 0;
+  const countedBatches = new Set<string>();
   for (const row of rows) {
     if (row.role === 'context_rebuild') {
       timelineSdkSessionId = null;
     } else if (row.role === 'agent_switch') {
       timelineSdkSessionId = parseAgentSwitchBoundary(row.content)?.fromSdkSessionId ?? null;
     } else if (timelineSdkSessionId === forkSourceSdkSessionId) {
+      const batchHead = readQueuedBatchHead(row.agent_meta);
+      if (batchHead) {
+        if (countedBatches.has(batchHead)) continue;
+        countedBatches.add(batchHead);
+      }
       count += 1;
     }
   }
@@ -1080,7 +1349,11 @@ async function forkSessionAtMessage(
     }
     if (
       forkSource.agentDeviceId
-      && (isSharedTaskPeer(forkSource.agentDeviceId) || Boolean(parseProviderSharePeer(forkSource.agentDeviceId)))
+      && (
+        isSharedTaskPeer(forkSource.agentDeviceId)
+        || Boolean(parseProviderSharePeer(forkSource.agentDeviceId))
+        || !/^[A-Za-z0-9_.:-]{1,128}$/.test(forkSource.agentDeviceId)
+      )
     ) {
       throw forkError('UNSUPPORTED_HISTORY', 'Invalid plugin engine target device');
     }
@@ -1090,31 +1363,51 @@ async function forkSessionAtMessage(
   if (target.role === 'user') {
     copyBoundary = { createdAt: target.createdAt, rowid: target.rowid };
   } else {
-    const [nextUser] = await db
+    let historyBoundary: MessagePosition | undefined;
+    for (const boundary of [forkSource.nextSwitch, forkSource.rewindBoundary, forkSource.rebuildCutoff]) {
+      if (boundary && (!historyBoundary || isBefore(boundary, historyBoundary))) historyBoundary = boundary;
+    }
+    const [nextBoundary] = await db
       .select({ createdAt: messages.createdAt, rowid: messageRowid })
       .from(messages)
       .where(
         and(
           eq(messages.sessionId, sourceSessionId),
-          eq(messages.role, 'user'),
+          or(
+            and(eq(messages.role, 'user'), isNull(messages.rewindAt)),
+            and(eq(messages.role, 'message_tombstone'), sql.raw(DELETED_USER_HEAD_TOMBSTONE_SQL)),
+          ),
           or(
             gt(messages.createdAt, target.createdAt),
             and(eq(messages.createdAt, target.createdAt), gt(messageRowid, target.rowid)),
           ),
-          isNull(messages.rewindAt),
+          historyBoundary ? beforePosition(historyBoundary) : undefined,
         ),
       )
       .orderBy(asc(messages.createdAt), asc(messageRowid))
       .limit(1);
-    copyBoundary = nextUser
-      ? { createdAt: nextUser.createdAt, rowid: nextUser.rowid }
+    copyBoundary = nextBoundary
+      ? { createdAt: nextBoundary.createdAt, rowid: nextBoundary.rowid }
       : { createdAt: Number.MAX_SAFE_INTEGER, rowid: null };
+    if (historyBoundary && isBefore(historyBoundary, copyBoundary)) copyBoundary = historyBoundary;
   }
-  if (forkSource.nextSwitch && isBefore(forkSource.nextSwitch, copyBoundary)) {
-    copyBoundary = forkSource.nextSwitch;
+  const afterClear = source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt);
+  if (forkSource.rebuildCutoff) {
+    const tombstoneRows = await db
+      .select({ id: messages.id, agentMeta: messages.agentMeta })
+      .from(messages)
+      .where(and(
+        eq(messages.sessionId, sourceSessionId),
+        eq(messages.role, 'message_tombstone'),
+        afterClear,
+        beforePosition(copyBoundary),
+      ));
+    if (tombstoneRows.some(row => !isValidDeletedMessageTombstone(row.id, row.agentMeta))) {
+      throw forkError('UNSUPPORTED_HISTORY', '无法确认已删除消息对应的历史轮次');
+    }
   }
 
-  const sourceMessages = await db
+  const copyRows = await db
     .select({
       id: messages.id,
       clientId: messages.clientId,
@@ -1125,19 +1418,27 @@ async function forkSessionAtMessage(
       agentKind: messages.agentKind,
       createdAt: messages.createdAt,
       rowid: messageRowid,
+      rewindAt: messages.rewindAt,
     })
     .from(messages)
     .where(
       and(
         eq(messages.sessionId, sourceSessionId),
-        source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt),
+        afterClear,
         beforePosition(copyBoundary),
-        isNull(messages.rewindAt),
+        or(isNull(messages.rewindAt), and(
+          eq(messages.role, 'message_tombstone'),
+          eq(messages.content, 'null'),
+          isNull(messages.toolUseId),
+          isNull(messages.agentKind),
+          sql.raw(DELETED_USER_HEAD_TOMBSTONE_SQL),
+        )),
       ),
     )
     .orderBy(asc(messages.createdAt), asc(messageRowid));
 
-  const sourceMessagesDigest = computeForkSourceMessagesDigest(sourceMessages);
+  const sourceMessages = copyRows.filter(row => row.rewindAt == null);
+  const sourceMessagesDigest = computeForkSourceMessagesDigest(copyRows);
   if (options.onPrepared || options.reserveSideChat) {
     const snapshot = JSON.stringify([source.clearedAt, target.id, sourceMessagesDigest, nativeSource]);
     options.reserveSideChat?.(snapshot);
@@ -1169,8 +1470,8 @@ async function forkSessionAtMessage(
       forkSource.sdkSessionId,
       claudeAnchorIndex,
     );
-    if (!assistantUuid && !firstUserSwitchBoundary) {
-      if (!sourceMessages.some((row) => row.role === 'assistant')) {
+    if (!assistantUuid && (!firstUserSwitchBoundary || firstUserSwitchBoundary.nativeHistoryRestored)) {
+      if (!firstUserSwitchBoundary && !sourceMessages.some((row) => row.role === 'assistant')) {
         throw forkError('NO_PRIOR_ASSISTANT', '请在 AI 回复之后的提问上 fork');
       }
       claudeHistoryHandoff = true;
@@ -1221,7 +1522,6 @@ async function forkSessionAtMessage(
     const forkRemote = async () => {
       const ownerRoute = forkSource.agentDeviceId!;
       options.beforeEffect?.();
-      if (parseProviderShareAgentDeviceId(ownerRoute)) options.setSideChatRetryable?.(false);
       const location = await ports.sharedTask.authorizeHistory(ownerRoute, sourceSessionId, agentKind, forkSource.model,
         undefined, undefined, undefined, options.beforeEffect);
       let childGeneration: string | undefined;
@@ -1229,6 +1529,7 @@ async function forkSessionAtMessage(
         const deviceId = parseProviderSharePeer(location.target)?.deviceId;
         if (!deviceId) throw new Error('[REMOTE_AGENT_INVALID] invalid shared history executor');
         options.beforeEffect?.();
+        options.setSideChatRetryable?.(false);
         const child = await ports.sharedTask.authorizeExecutor(ownerRoute, newSessionId, agentKind, forkSource.model, deviceId, options.beforeEffect ?? true);
         childGeneration = child.generation;
       }
@@ -1256,34 +1557,40 @@ async function forkSessionAtMessage(
         throw error;
       }
     };
-    const forkResult = await (forkSource.agentDeviceId
-      ? forkRemote()
-      : (async () => {
-          await options.beforeNativeWrite?.('local');
-          await options.assertCurrent?.();
-          options.beforeEffect?.();
-          const maker = ports.getMaker();
-          options.setSideChatRetryable?.(false);
-          try { return await maker.forkSdkSession(agentKind, forkOptions); }
-          catch (error) {
-            if (error instanceof NotSupportedError || error instanceof CodexResumePreparationBlockedError ||
-                (error instanceof Error && agentKind === 'pi' && /^(pi fork: session load failed:|pi get_fork_messages failed:)/.test(error.message)))
-              options.setSideChatRetryable?.(true);
-            throw error;
-          }
-        })())
-      .catch((err: unknown) => {
-        if (forkSource.agentDeviceId && forkSource.agentKind === 'cc' && isRemoteNativeForkFailure(err)) {
-          claudeHistoryHandoff = true;
-          return {
-            newSdkSessionId: null,
-            uuidMap: new Map<string, string>(),
-            initialContextTokens: undefined,
-            usedNativeForkAnchor: false,
-          };
+    const localCodexFork = isCodex && !forkSource.agentDeviceId;
+    const preserveArchivedCodexSource = localCodexFork && source.status === 'archived';
+    const localForkOptions = localCodexFork
+      ? {
+          ...forkOptions,
+          shouldRestoreArchivedSource: () => isCodexThreadArchivedInDb(
+            dbClient,
+            sourceSdkSessionId,
+            source.remoteHostId ?? null,
+            sourceSessionId,
+            async () => {
+              await assertTaskActionCurrent();
+              await options.assertCurrent?.();
+            },
+          ),
         }
-        if (!isCodex || forkSource.agentDeviceId) throw err;
-        if (isCodexHistoryRecoveryRequired(err) && (sourceMessages.length > 0 || target.role === 'user')) {
+      : forkOptions;
+    const runLocalFork = async () => {
+      await options.beforeNativeWrite?.('local');
+      await options.assertCurrent?.();
+      options.beforeEffect?.();
+      const maker = ports.getMaker();
+      options.setSideChatRetryable?.(false);
+      try {
+        return await maker.forkSdkSession(agentKind, localForkOptions);
+      } catch (error) {
+        if (error instanceof NotSupportedError || error instanceof CodexResumePreparationBlockedError ||
+            (error instanceof Error && agentKind === 'pi' && /^(pi fork: session load failed:|pi get_fork_messages failed:|pi get_tree failed:|pi fork target unavailable )/.test(error.message)))
+          options.setSideChatRetryable?.(true);
+        if (!isCodex) throw error;
+        await assertTaskActionCurrent();
+        await options.assertCurrent?.();
+        if (isIpcError(error)) throw error;
+        if (isCodexHistoryRecoveryRequired(error) && (sourceMessages.length > 0 || target.role === 'user')) {
           needsHistoryRecovery = true;
           return {
             newSdkSessionId: null,
@@ -1292,13 +1599,30 @@ async function forkSessionAtMessage(
             usedNativeForkAnchor: false,
           };
         }
-        const detail = codexForkFailureDetail(err);
+        const detail = codexForkFailureDetail(error);
         throw forkError('CODEX_FORK_STATE_UNAVAILABLE', detail);
-      });
+      }
+    };
+    const forkResult = await (forkSource.agentDeviceId
+      ? forkRemote().catch((err: unknown) => {
+          if (forkSource.agentKind === 'cc' && isRemoteNativeForkFailure(err)) {
+            claudeHistoryHandoff = true;
+            return {
+              newSdkSessionId: null,
+              uuidMap: new Map<string, string>(),
+              initialContextTokens: undefined,
+              usedNativeForkAnchor: false,
+            };
+          }
+          throw err;
+        })
+      : preserveArchivedCodexSource
+        ? withSessionRouteLock(sourceSessionId, runLocalFork)
+        : runLocalFork());
     ({ newSdkSessionId, uuidMap, initialContextTokens, usedNativeForkAnchor = false } = forkResult);
   }
   const canCopyFrozenPrefix = !newSdkSessionId || !usesTailTurnFork || usedNativeForkAnchor;
-  const lastSourceMessage = sourceMessages.at(-1);
+  const lastSourceMessage = copyRows.at(-1);
   const snapshotBoundary = canCopyFrozenPrefix
     && copyBoundary.createdAt === Number.MAX_SAFE_INTEGER && lastSourceMessage
     ? { createdAt: lastSourceMessage.createdAt, rowid: lastSourceMessage.rowid + 1 }
@@ -1316,9 +1640,13 @@ async function forkSessionAtMessage(
 
   const now = Date.now();
 
-  const newMessageIds = sourceMessages.map(() => ({ id: randomUUID(), clientId: randomUUID() }));
+  const newMessageIds = copyRows.map(() => ({
+    id: createMonotonicUuidV7(now),
+    clientId: createMonotonicUuidV7(now),
+  }));
   const recoveryMarker = needsHandoff ? buildForkRecoveryMarker({
-    source: forkSource, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
+    source: forkSource, rows: sourceMessages, sessionId: newSessionId, now, sourceMessagesDigest,
+    newMessageIds: newMessageIds.filter((_, index) => copyRows[index].rewindAt == null),
     agentKind: forkSource.agentKind,
     chatHistoryOnly: Boolean(selectedTarget) || rebuildCompactedHandoff,
     reason: handoffReason,
@@ -1345,6 +1673,7 @@ async function forkSessionAtMessage(
   const inheritedBudget = options.beforeEffect
     ? await inheritForkBudget(sourceSessionId, newSessionId, options.beforeEffect)
     : copySessionContextWindowBudget(sourceSessionId, newSessionId);
+  await ports.inheritTaskAccount?.(source, forkSource, newSessionId, options.beforeEffect);
   const row = await commitForkSession(
     dbClient,
     inheritedBudget,
@@ -1355,6 +1684,7 @@ async function forkSessionAtMessage(
       targetCreatedAt: snapshotBoundary.createdAt,
       targetRowid: snapshotBoundary.rowid,
       sourceMessagesDigest,
+      copyDeletedUserHeads: true,
       newSession: {
         id: newSessionId,
         ...(options.sideChat ? { source: 'side-chat' as const } : {}),
@@ -1393,7 +1723,9 @@ async function forkSessionAtMessage(
       ...(legacyTranscriptParentUuids.length > 0 ? { legacyTranscriptParentUuids } : {}),
       ...(toolParentUuids.length > 0 ? { toolParentUuids } : {}),
       detachAgentSwitchSessions: true,
-      resetHandoffBoundaryClientId: rebuildCompactedHandoff ? null : firstUserSwitchBoundary?.clientId ?? null,
+      resetHandoffBoundaryClientId: rebuildCompactedHandoff || claudeHistoryHandoff
+        ? null
+        : firstUserSwitchBoundary?.clientId ?? null,
       newMessageIds,
       recoveryMarker,
     },
@@ -1535,33 +1867,50 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
   const newTitle = source.title.startsWith(STRIP_FORK_TITLE_PREFIX)
     ? source.title
     : `${STRIP_FORK_TITLE_PREFIX} ${source.title}`;
-  writer?.assertCurrent();
-  const { newSdkSessionId, uuidMap } = await ports.getMaker()
-    .forkSdkSession('codex', {
-      sourceSdkSessionId: source.sdkSessionId,
-      model: source.model,
-      providerId: source.providerId,
-      upToMessageId: undefined,
-      title: newTitle,
-      workingDir: source.workingDir ?? undefined,
-      stripEncryptedReasoning: true,
-      ...(writer && { localStripWriter: writer }),
-      remoteHostId: source.remoteHostId ?? null,
-    })
-    .catch((err: unknown) => {
+  const preserveArchivedCodexSource = source.status === 'archived';
+  const runStripFork = async () => {
+    writer?.assertCurrent();
+    try {
+      return await ports.getMaker().forkSdkSession('codex', {
+        sourceSdkSessionId: source.sdkSessionId!,
+        model: source.model,
+        providerId: source.providerId,
+        upToMessageId: undefined,
+        title: newTitle,
+        workingDir: source.workingDir ?? undefined,
+        stripEncryptedReasoning: true,
+        ...(writer && { localStripWriter: writer }),
+        remoteHostId: source.remoteHostId ?? null,
+        shouldRestoreArchivedSource: () => isCodexThreadArchivedInDb(
+          dbClient,
+          source.sdkSessionId!,
+          source.remoteHostId ?? null,
+          sourceSessionId,
+          () => writer?.assertCurrent(),
+        ),
+      });
+    } catch (err) {
       writer?.assertCurrent();
+      if (isIpcError(err)) throw err;
       if (isCodexHistoryRecoveryRequired(err) && (sourceMessages.length > 0 || source.contextTokens === 0)) {
         writer?.discard();
         return { newSdkSessionId: null, uuidMap: new Map<string, string>() };
       }
       const detail = codexForkFailureDetail(err);
       throw forkError('CODEX_FORK_STATE_UNAVAILABLE', detail);
-    });
+    }
+  };
+  const { newSdkSessionId, uuidMap } = await (preserveArchivedCodexSource
+    ? withSessionRouteLock(sourceSessionId, runStripFork)
+    : runStripFork());
 
   if (newSdkSessionId) writer?.assertBound();
   const now = Date.now();
   const newSessionId = createBusinessSessionId();
-  const newMessageIds = sourceMessages.map(() => ({ id: createId(), clientId: createId() }));
+  const newMessageIds = sourceMessages.map(() => ({
+    id: createMonotonicUuidV7(now),
+    clientId: createMonotonicUuidV7(now),
+  }));
   const recoveryMarker = newSdkSessionId === null ? buildForkRecoveryMarker({
     source, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
     agentKind: 'codex', reason: 'native-session-recovery',
@@ -1570,6 +1919,7 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
   writer?.assertCurrent();
   const inheritedBudget = writer ? await inheritForkBudget(sourceSessionId, newSessionId, writer.assertCurrent)
     : copySessionContextWindowBudget(sourceSessionId, newSessionId);
+  await ports.inheritTaskAccount?.(source, source, newSessionId, writer?.assertCurrent);
   const row = await commitForkSession(
     dbClient,
     inheritedBudget,

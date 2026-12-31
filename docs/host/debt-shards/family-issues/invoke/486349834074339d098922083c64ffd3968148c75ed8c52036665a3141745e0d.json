@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:issues:snapshot-mine",
+  "row": "| `maker:issues:snapshot-mine` | invoke | contract | — | 1 | `maker-ipc/my-issues.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

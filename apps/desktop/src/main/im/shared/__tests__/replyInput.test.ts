@@ -16,7 +16,7 @@ vi.mock('../../../localDb/client/current', () => ({
   } }) }) } }),
 }));
 import { activateImAccountBoundary, deactivateImAccountBoundary, ImAccountScopeClosedError } from '../../accountBoundary';
-import { verifiedReplyInput } from '../replyInput';
+import { readChannelReplyInput, verifiedReplyInput } from '../replyInput';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -54,5 +54,33 @@ describe('verified reply input', () => {
     deactivateImAccountBoundary();
     await expect(verifiedReplyInput({ sessionId: 'task', clientId: 'input' }))
       .rejects.toThrow(ImAccountScopeClosedError);
+  });
+});
+
+describe('readChannelReplyInput', () => {
+  it('returns stored telegram, wecom, feishu, and lark sources and ignores unsupported channels', async () => {
+    const telegramSource = {
+      im: 'telegram',
+      telegramDirectReply: { botContextId: 'tg-bot-1', companionId: 'bot-mimi', userId: '4242' },
+    };
+    mocks.input = { agentMeta: JSON.stringify({ imSource: telegramSource }) };
+    expect(await readChannelReplyInput('task', 'tg-input')).toEqual(telegramSource);
+
+    for (const im of ['wecom', 'feishu', 'lark'] as const) {
+      mocks.input = { agentMeta: JSON.stringify({ imSource: { im } }) };
+      expect(await readChannelReplyInput('task', `${im}-input`)).toEqual({ im });
+    }
+
+    for (const agentMeta of [null, '', '{}', JSON.stringify({ imSource: { im: 'discord' } })]) {
+      mocks.input = { agentMeta };
+      expect(await readChannelReplyInput('task', 'other-input')).toBeNull();
+    }
+  });
+
+  it('rejects missing or rewound inputs and closed account scopes', async () => {
+    mocks.input = null;
+    await expect(readChannelReplyInput('task', 'rewound')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    deactivateImAccountBoundary();
+    await expect(readChannelReplyInput('task', 'input')).rejects.toThrow(ImAccountScopeClosedError);
   });
 });

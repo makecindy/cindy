@@ -30,8 +30,10 @@ export interface PrFollowWatchDeps {
   autoRunAllowed(): boolean;
   hasCapacity(schedule?: Schedule): boolean;
   isSessionBusy?(sessionId: string): boolean;
+  canPrecheckBusyPrWatch?(schedule: Schedule): Promise<boolean>;
   refreshSiblingOpenPrs?(event: { owner: string; repo: string; mergedNumber: number }): Promise<void>;
   siblingConflictDebounceMs?: number;
+  catchUpGraceMs?: number;
   runNow(id: string, trigger: ScheduleRunTrigger, expected: Schedule, observation?: MrRunObservation): Promise<{ runId: string; deferred?: boolean } | null>;
   now?: () => number;
   log?: { info?: (msg: string, meta?: unknown) => void; warn?: (msg: string, meta?: unknown) => void };
@@ -176,6 +178,14 @@ function hasNewMrWork(previous: string, current: string): boolean {
   return (!oldChecks && Number(checks?.split(',')[1]) > 0) || (!oldThreads && Number(threads) > 0);
 }
 
+function openPrWork(result: OkStatus): PrChange[] {
+  if (result.status !== 'open') return [];
+  const changes: PrChange[] = [];
+  if (result.checks?.failed) changes.push('ci');
+  if (result.unresolvedCount || result.reviewDecision === 'CHANGES_REQUESTED') changes.push('review');
+  return changes.length || result.conflicts ? ['any', ...changes] : [];
+}
+
 function watchesChange(schedule: Schedule, url: string, changes: readonly WatchChange[]): boolean {
   if (schedulePrTriggers(schedule).some(rule => rule.url.toLowerCase() === url.toLowerCase() && (changes.includes(rule.change)
     || (changes.includes('reconcile') && rule.change === 'any' && !!schedule.preRunHook?.command)))) return true;
@@ -210,6 +220,8 @@ export class PrFollowWatch {
   private readonly lastTriggered = new Map<string, number>();
   private readonly consecutiveDeferrals = new Map<string, number>();
   private readonly pending = new Map<string, PendingWakeup>();
+  private readonly caughtUp = new Map<string, { key: string; updatedAt: string }>();
+  private openedAt: number | undefined;
   private readonly siblingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimerAt: number | undefined;
@@ -229,6 +241,8 @@ export class PrFollowWatch {
     this.lastTriggered.clear();
     this.consecutiveDeferrals.clear();
     this.pending.clear();
+    this.caughtUp.clear();
+    this.openedAt = undefined;
     for (const timer of this.siblingRefreshTimers.values()) clearTimeout(timer);
     this.siblingRefreshTimers.clear();
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -240,6 +254,10 @@ export class PrFollowWatch {
   }
 
   private generation = 0;
+
+  open(): void {
+    this.openedAt = this.now();
+  }
 
   notifySessionIdle(sessionId: string): void {
     if (!sessionId || this.pending.size === 0) return;
@@ -292,6 +310,9 @@ export class PrFollowWatch {
     this.signatures.delete(key);
     this.signatures.set(key, signature);
     if (this.signatures.size > MAX_TRACKED) this.signatures.delete(this.signatures.keys().next().value!);
+    for (const [id, seen] of this.caughtUp) {
+      if (seen.key === key && result.ok && seen.updatedAt !== result.metadata?.updated_at) this.caughtUp.delete(id);
+    }
     const changes = changesBetween(previous, signature, query.provider);
     if (query.provider === 'github' && (changes.includes('merged') ||
       (previous === undefined && result.ok && result.status === 'merged'))) {
@@ -308,6 +329,10 @@ export class PrFollowWatch {
         this.markCommentReconciled(query, result.metadata.updated_at);
       }
       this.retryPending();
+      if (previous === undefined && result.ok && this.deps.catchUpGraceMs !== undefined) {
+        void this.catchUp(query, result, this.deps.catchUpGraceMs).catch(error =>
+          this.deps.log?.warn?.('PR start comparison failed', { error: String(error) }));
+      }
       if (previous === undefined && result.ok && (result.status === 'merged' || (query.provider === 'gitlab' && result.status === 'closed'))) {
         const mergedAt = Date.parse(String((result.status === 'merged' ? result.metadata?.merged_at : result.metadata?.closed_at) ?? ''));
         if (Number.isFinite(mergedAt)) {
@@ -364,6 +389,35 @@ export class PrFollowWatch {
     await this.trigger(rule.url, ['any'], isCurrent, schedule.id, undefined, { signature, actionable });
   }
 
+  private async catchUp(query: PrStatusQuery, result: OkStatus, graceMs: number): Promise<void> {
+    const url = sessionPrUrl(query);
+    const signature = this.observedSignature(query)!;
+    const generation = this.generation;
+    const isCurrent = () => generation === this.generation;
+    const openedAt = this.openedAt ??= this.now();
+    const updatedAt = result.metadata?.updated_at;
+    for (const schedule of await this.deps.listActive()) {
+      const rule = schedule.prTrigger;
+      if (!rule || rule.url.toLowerCase() !== url.toLowerCase() || schedule.createdAt >= openedAt || rule.change === 'merged') continue;
+      let changes: readonly WatchChange[];
+      if (rule.change === 'any' && (query.provider === 'gitlab' || schedule.preRunHook?.command)) {
+        if (query.provider === 'gitlab' || !schedule.manual) continue;
+        changes = ['reconcile'];
+      } else {
+        const last = await this.deps.lastSuccessfulMrObservation?.(schedule.id);
+        const missed = last?.url === url.toLowerCase() ? changesBetween(last.signature, signature, query.provider) : openPrWork(result);
+        if (!missed.includes(rule.change)) continue;
+        changes = [rule.change];
+      }
+      if (!isCurrent()) return;
+      if (this.pending.has(schedule.id) || this.lastTriggered.has(schedule.id)) continue;
+      this.defer(schedule.id, () => {
+        if (typeof updatedAt === 'string' && updatedAt) this.caughtUp.set(schedule.id, { key: prStatusKey(query), updatedAt });
+        return this.trigger(url, changes, isCurrent, schedule.id);
+      }, { notBefore: this.now() + graceMs, schedule });
+    }
+  }
+
   observedSignature(query: PrStatusQuery): string | undefined {
     return this.signatures.get(prStatusKey(query));
   }
@@ -393,11 +447,11 @@ export class PrFollowWatch {
   }
 
   async notify(url: string, isCurrent: () => boolean = () => true): Promise<void> {
-    await this.trigger(url, ['any'], isCurrent);
+    await this.trigger(url, ['any'], isCurrent, undefined, undefined, undefined, this.caughtUp);
   }
 
   async notifyChange(url: string, change: WatchChange, isCurrent: () => boolean): Promise<void> {
-    await this.trigger(url, [change], isCurrent);
+    await this.trigger(url, [change], isCurrent, undefined, undefined, undefined, this.caughtUp);
   }
 
   private scheduleRetryTimer(minDelayMs = 0): void {
@@ -482,10 +536,10 @@ export class PrFollowWatch {
     this.scheduleRetryTimer();
   }
 
-  private async trigger(url: string, changes: readonly WatchChange[], isCurrent: () => boolean = () => true, onlyScheduleId?: string, mergedAt?: number, mrRecovery?: MrRecovery): Promise<void> {
+  private async trigger(url: string, changes: readonly WatchChange[], isCurrent: () => boolean = () => true, onlyScheduleId?: string, mergedAt?: number, mrRecovery?: MrRecovery, handled?: ReadonlyMap<string, { key: string }>): Promise<void> {
     if (!url || !isCurrent() || !this.deps.autoRunAllowed()) return;
     const ref = parseSessionPrUrl(url);
-    const signature = mrRecovery?.signature ?? (ref?.provider === 'gitlab' ? this.observedSignature(ref) : undefined);
+    const signature = mrRecovery?.signature ?? (ref ? this.observedSignature(ref) : undefined);
     const generation = this.generation;
     const observation = signature ? { url: url.toLowerCase(), signature } : undefined;
     if (mrRecovery && onlyScheduleId && observation) {
@@ -497,7 +551,7 @@ export class PrFollowWatch {
       } else if (!mrRecovery.actionable) return;
     }
     const schedules = (await this.deps.listActive()).filter((schedule) =>
-      (!onlyScheduleId || schedule.id === onlyScheduleId) && watchesChange(schedule, url, changes));
+      (!onlyScheduleId || schedule.id === onlyScheduleId) && !(ref && handled?.get(schedule.id)?.key === prStatusKey(ref)) && watchesChange(schedule, url, changes));
     const now = this.now();
     const knownMerge =
       mergedAt !== undefined
@@ -534,7 +588,10 @@ export class PrFollowWatch {
       if (schedule.webhookTrigger?.source?.preset === 'github-app') continue;
       const retry = () => this.trigger(url, changes, isCurrent, schedule.id, mergedAt, mrRecovery);
       const targetSessionId = schedule.targetSessionId;
-      if (targetSessionId && this.deps.isSessionBusy?.(targetSessionId)) {
+      const busy = targetSessionId && this.deps.isSessionBusy?.(targetSessionId);
+      const canPrecheck = busy && await this.deps.canPrecheckBusyPrWatch?.(schedule);
+      if (!isCurrent() || this.generation !== generation) return;
+      if (busy && !canPrecheck && this.deps.isSessionBusy?.(targetSessionId)) {
         const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
         this.consecutiveDeferrals.set(schedule.id, deferCount);
         this.defer(schedule.id, retry, {

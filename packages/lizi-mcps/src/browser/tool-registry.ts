@@ -41,7 +41,21 @@ export class BrowserToolRegistry {
   private readonly invalidArgs = new InvalidArgsFeedback();
   private readonly tools = new Map<string, BrowserToolDef>();
   private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
+  private readonly clearHooks: Array<() => void> = [];
   rulesBackend?: string;
+
+  onClear(hook: () => void): void {
+    this.clearHooks.push(hook);
+  }
+
+  clear(): void {
+    for (const hook of this.clearHooks) {
+      try { hook(); } catch { }
+    }
+    this.clearHooks.length = 0;
+    this.tools.clear();
+    this.compiledSchemas.clear();
+  }
 
   private schemaFor(def: BrowserToolDef): z.ZodObject<z.ZodRawShape> {
     let schema = this.compiledSchemas.get(def.name);

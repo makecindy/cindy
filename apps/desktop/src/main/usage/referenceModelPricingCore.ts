@@ -9,6 +9,7 @@ import {
   subscriptionDirectPriceQuote,
 } from '../../shared/modelPriceQuote.js';
 import type { ModelPriceQuote, ModelPricingCatalog } from '../../shared/regionalMoney.js';
+import { resolveSubscriptionPlanPreset } from '../../shared/subscriptionPlanRoute.js';
 import { getByokPricing } from '../model-access/byokPricing.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import {
@@ -93,11 +94,19 @@ export function getReferenceModelPricing(
       for (const [agent, models] of Object.entries(provider.models)) {
         const agentKind = agent as AgentKind;
         for (const model of models ?? []) {
+          const subscriptionPlan = resolveSubscriptionPlanPreset(provider, agentKind, model, catalog);
           const registryQuote = providerSnapshotReferencePriceQuote(
             provider,
             model.id,
             registry,
-            { agent: agentKind, at, ...(nativeOAuth ? { officialOnly: true } : {}) },
+            {
+              agent: agentKind,
+              at,
+              model,
+              subscriptionPlan,
+              hasSubscriptionPlan: true,
+              ...(nativeOAuth ? { officialOnly: true } : {}),
+            },
           );
           if (registryQuote) {
             (pricing[provider.id] ??= {})[modelPricingKey(model.id, agentKind)] = registryQuote;
@@ -105,7 +114,14 @@ export function getReferenceModelPricing(
           }
           if (
             !registryQuote &&
-            (blocksStaticModelCostFallback(provider, model, registry, agentKind, at) ||
+            (blocksStaticModelCostFallback(
+              provider,
+              model,
+              registry,
+              agentKind,
+              at,
+              subscriptionPlan !== undefined,
+            ) ||
               providerRegistryTariffEndedAt(provider, provider.id, model.id, registry, at, agentKind))
           ) {
             continue;
@@ -120,14 +136,20 @@ export function getReferenceModelPricing(
     }
     if (provider.auth?.method !== 'oauth' || !provider.auth.native) continue;
     for (const [agent, models] of Object.entries(provider.models)) {
+      const agentKind = agent as AgentKind;
       for (const model of models ?? []) {
-        const quote = providerSnapshotReferencePriceQuote(provider, model.id, registry, { agent: agent as AgentKind, at, officialOnly: true });
-        if (quote) (pricing[provider.id] ??= {})[modelPricingKey(model.id, agent as AgentKind)] = quote;
+        const quote = providerSnapshotReferencePriceQuote(provider, model.id, registry, {
+          agent: agentKind,
+          at,
+          officialOnly: true,
+          model,
+        });
+        if (quote) (pricing[provider.id] ??= {})[modelPricingKey(model.id, agentKind)] = quote;
       }
     }
   }
   return {
-    ...applyModelPriceOverrides(pricing, registry, { at, entries: options.overrides }),
+    ...applyModelPriceOverrides(pricing, registry, { at, entries: options.overrides, providers: options.providers }),
     ...getByokPricing(),
   };
 }

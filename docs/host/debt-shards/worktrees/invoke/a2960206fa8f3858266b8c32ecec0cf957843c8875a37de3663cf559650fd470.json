@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "worktree:current-size:v1",
+  "row": "| `worktree:current-size:v1` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

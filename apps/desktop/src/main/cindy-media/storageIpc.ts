@@ -15,6 +15,14 @@ import { beginRemoteMediaCacheCleanup, captureRemoteMediaOwner } from '../device
 
 const log = createLogger('cindy-media-storage-ipc');
 
+export async function clearLegacyImagesFromWindow(attachedToHost: boolean, confirm: () => Promise<boolean>,
+  clear: () => Promise<void>): Promise<{ cleared: boolean }> {
+  if (attachedToHost) throwIpcError('UNSUPPORTED_CAPABILITY', 'Legacy image cleanup is unavailable while attached to Host');
+  if (!await confirm()) return { cleared: false };
+  await clear();
+  return { cleared: true };
+}
+
 export interface StorageIpcDeps {
   getQueueScanTexts: () => string[];
   loadSnapshotPayloads: () => Promise<string[]>;
@@ -28,7 +36,7 @@ export interface StorageIpcDeps {
   clearChatAttachmentsDir?: () => Promise<void>;
   getLegacyImagesDirStats?: () => Promise<FixedDirectoryStats>;
   getChatAttachmentsDirStats?: () => Promise<FixedDirectoryStats>;
-  clearRemoteMediaMemory?: () => void;
+  clearRemoteMediaMemory?: () => void | (() => void);
 }
 
 export interface StorageScanParams {
@@ -189,11 +197,11 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
       try {
         const report = await recycler.reconcile(deps.db);
         if (report.orphanFiles.length || report.missingFiles.length || report.strayPaths.length) {
-          log.warn('reconcile found inconsistencies', {
+          log.warn('reconcile found inconsistencies', JSON.stringify({
             orphans: report.orphanFiles.map((o) => o.absPath),
             missing: report.missingFiles.map((m) => `${m.hash}${m.ext}`),
             stray: report.strayPaths,
-          });
+          }));
         }
         return summarizeReconciliation(report, orphan => orphan.absPath);
       } catch (err) {

@@ -1,6 +1,7 @@
 import { createAccountRecordActions, editAccountMessage, restoreAccountSession, type AccountOperationScope,
   type AccountRecordPorts } from '../../../desktop/src/main/localDb/ipc/accountRecordActionsCore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { trackShownCardWrite } from '../../../desktop/src/main/git-context/shownCards.js';
 import { safeStringify } from '../../../desktop/src/main/localDb/mapper.js';
 import { assertGenericSessionLifecycleAllowed } from '../../../desktop/src/main/localDb/archivedTaskRestore.js';
 import { invalidateSessionGetFlight } from '../../../desktop/src/main/localDb/ipc/sessionGetSingleFlight.js';
@@ -23,7 +24,7 @@ export interface RecordOwner {
   accountDirectory: string;
   db: DbClient;
   holdGeneration: number;
-  lease: DomainAdmissionLease | null;
+  lease: (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
 }
 
 export interface RecordCaller {
@@ -74,9 +75,14 @@ export function assembleAccountRecordOperations(
       finally { invalidateSessionGetFlight(id); }
     },
     async editMessage(id, clientId, content, guard) {
-      if (!db.withMemberDatabase) throwIpcError('UNSUPPORTED_CAPABILITY', 'Atomic message writer unavailable');
+      const { withMemberDatabase } = db;
+      if (!withMemberDatabase) throwIpcError('UNSUPPORTED_CAPABILITY', 'Atomic message writer unavailable');
       invalidateSessionGetFlight(id);
-      try { return db.withMemberDatabase(handle => editAccountMessage(handle, id, clientId, safeStringify(content), guard)); }
+      const serialized = safeStringify(content);
+      try {
+        return await trackShownCardWrite(db, { sessionId: id, clientId, content: serialized }, () =>
+          withMemberDatabase(handle => editAccountMessage(handle, id, clientId, content, guard)));
+      }
       finally { invalidateSessionGetFlight(id); }
     },
   };
@@ -84,23 +90,30 @@ export function assembleAccountRecordOperations(
     const { lease, holdGeneration } = owner();
     const { document, origin } = caller;
     if (!document || (origin !== 'document' && origin !== 'device')) throwIpcError('PERMISSION_DENIED', 'Missing caller identity');
-    const read = () => {
+    const authorize = () => {
       owner();
       if (caller.document !== document || caller.origin !== origin || caller.sharedTask)
         throwIpcError('PERMISSION_DENIED', 'Caller changed');
       caller.assertAuthorized(channel);
     };
-    read();
+    authorize();
+    const delivery = lease?.assertDeliveryCurrent
+      ? { profile: lease.profile, assertCurrent: lease.assertDeliveryCurrent.bind(lease) }
+      : lease;
     let checkLease: (() => void) | undefined;
-    const write = () => {
-      read();
-      const next = owner();
-      if (next.lease !== lease || next.holdGeneration !== holdGeneration)
-        throwIpcError('PRECONDITION_FAILED', 'Write admission changed');
-      checkLease ??= captureDomainAdmission(profile, lease);
+    const read = () => {
+      authorize();
+      if (owner().lease !== lease) throwIpcError('PRECONDITION_FAILED', 'Profile lease changed');
+      checkLease ??= captureDomainAdmission(profile, delivery);
       checkLease();
     };
-    return { document, origin, read, write };
+    const write = () => {
+      read();
+      if (lease && delivery !== lease) lease.assertCurrent();
+      if (owner().holdGeneration !== holdGeneration)
+        throwIpcError('PRECONDITION_FAILED', 'Write admission changed');
+    };
+    return { document, origin, read, write: Object.assign(write, { assertDelivery: read }) };
   }
   function attach(source: RecordCaller) {
     const { document, origin, sharedTask } = source;

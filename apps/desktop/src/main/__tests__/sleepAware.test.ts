@@ -30,6 +30,7 @@ function sleepEvents(now = 0) {
       return () => { events.off(event, listener); };
     },
     now: () => now,
+    monotonicNow: () => now,
     getSystemIdleTime: () => idleSeconds,
     startSampling(listener) {
       sample = listener;
@@ -59,6 +60,154 @@ function harness(platform: NodeJS.Platform = 'darwin', mode?: SleepAwareMode) {
   const tracker = createSleepAware({ ...h.deps, platform, mode });
   return { ...h, tracker };
 }
+
+describe('system presence', () => {
+  it('reports sleep until the wake is confirmed and reads the lock state on demand', () => {
+    const h = sleepEvents();
+    let locked = false;
+    const tracker = createSleepAware({ ...h.deps, platform: 'darwin', isScreenLocked: () => locked });
+    expect(tracker.getPresence()).toBe('active');
+    locked = true;
+    expect(tracker.getPresence()).toBe('locked');
+    h.emit('suspend');
+    expect(tracker.getPresence()).toBe('asleep');
+    h.emit('resume');
+    expect(tracker.getPresence()).toBe('asleep');
+    h.advance(SLEEP_WAKE_STABLE_MS);
+    expect(tracker.getPresence()).toBe('locked');
+    locked = false;
+    expect(tracker.getPresence()).toBe('active');
+  });
+
+  it('keeps lock detection where sleep tracking is off and falls back to lock events when the probe fails', () => {
+    const windows = createSleepAware({ ...sleepEvents().deps, platform: 'win32', isScreenLocked: () => true });
+    expect(windows.getPresence()).toBe('locked');
+
+    const h = sleepEvents();
+    const mac = createSleepAware({ ...h.deps, platform: 'darwin', isScreenLocked: () => { throw new Error('unavailable'); } });
+    expect(mac.getPresence()).toBe('active');
+    h.emit('lock-screen');
+    expect(mac.getPresence()).toBe('locked');
+  });
+});
+
+describe('power-event awake clock', () => {
+  it.each(['shadow', 'enforce', 'off'] as const)('records paired power events in %s mode', mode => {
+    const h = harness('darwin', mode);
+    h.emit('suspend');
+    h.jump(180_000);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: mode !== 'off', suspendedMs: mode === 'off' ? 0 : 180_000 });
+    h.emit('resume');
+    h.advance(5_000);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: mode === 'off' ? 0 : 180_000 });
+  });
+
+  it('continues ticking after unlock without a resume event', () => {
+    const h = harness();
+    h.emit('suspend');
+    h.jump(180_000);
+    h.emit('unlock-screen');
+    h.advance(5_000);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 180_000 });
+  });
+
+  it('counts the stable awake interval on the missing-resume fallback', () => {
+    const h = harness();
+    h.emit('suspend');
+    h.jump(180_000);
+    h.advance(SLEEP_CLOCK_FALLBACK_MS);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 180_000 });
+  });
+});
+
+describe('remote wake confirmation', () => {
+  it('waits through short resume segments and releases after 20 stable seconds without unlock', () => {
+    const h = harness();
+    const wake = vi.fn();
+    h.tracker.subscribeRemoteWake(wake);
+    h.emit('lock-screen');
+    h.emit('suspend');
+    h.jump(12 * 60_000);
+    h.emit('resume');
+    h.setIdle(0);
+    h.advance(10_000);
+    expect(h.tracker.isRemoteWakeHeld()).toBe(true);
+    expect(h.tracker.isHeld()).toBe(false);
+    h.emit('suspend');
+    h.jump(400_000);
+    h.emit('resume');
+    h.advance(SLEEP_WAKE_STABLE_MS - 1_000);
+    expect(wake).not.toHaveBeenCalled();
+    h.advance(1_000);
+    expect(wake).toHaveBeenCalledOnce();
+    expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+    expect(h.tracker.isSchedulerHeld()).toBe(true);
+  });
+
+  it('rejects a single HID input without resume and accepts sustained unlocked input', () => {
+    const h = harness();
+    h.emit('suspend');
+    h.jump(150_000);
+    h.setIdle(0);
+    h.advance(3_000);
+    h.setIdle(2);
+    h.advance(1_000);
+    expect(h.tracker.isRemoteWakeHeld()).toBe(true);
+    h.setIdle(0);
+    h.advance(SLEEP_INPUT_CONFIRMATION_MS + 1_000);
+    expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+  });
+
+  it('releases after the clock fallback if resume and unlock are both lost', () => {
+    const h = harness();
+    const start = h.tracker.remoteWakeNow();
+    h.emit('suspend');
+    h.jump(150_000);
+    h.advance(SLEEP_CLOCK_FALLBACK_MS);
+    expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+    expect(h.tracker.remoteWakeNow()).toBe(start + SLEEP_CLOCK_FALLBACK_MS);
+  });
+
+  it('freezes remoteWakeNow and restores powerSleepTime across a locked shadow user-input false wake', () => {
+    const h = harness();
+    const wake = vi.fn();
+    h.tracker.subscribeRemoteWake(wake);
+    h.emit('lock-screen');
+    h.emit('suspend');
+    const frozenAt = h.tracker.remoteWakeNow();
+    h.jump(143_000);
+    h.setIdle(8);
+    h.advance(10_000);
+    expect(h.tracker.getState()).toBe('awake');
+    expect(h.tracker.isRemoteWakeHeld()).toBe(true);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt);
+    h.setIdle(Number.POSITIVE_INFINITY);
+    h.jump(55_000);
+    expect(h.tracker.getState()).toBe('asleep');
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: true, suspendedMs: 208_000 });
+    h.jump(300_000);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt);
+    h.emit('resume');
+    h.advance(2_500);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt);
+    expect(wake).not.toHaveBeenCalled();
+    h.emit('unlock-screen');
+    expect(wake).toHaveBeenCalledOnce();
+    expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 508_000 });
+    h.advance(24_000);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt + 24_000);
+  });
+
+  it.each([{ platform: 'darwin', mode: 'off' }, { platform: 'linux', mode: 'enforce' }] as const)(
+    'does not hold on $platform with $mode', ({ platform, mode }) => {
+      const h = harness(platform, mode);
+      h.emit('suspend');
+      expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+    },
+  );
+});
 
 describe('sleep-aware shadow state', () => {
   it('wakes on screen unlock after a system resume, never on screen lock alone', () => {
@@ -508,7 +657,7 @@ describe('sleep-aware scheduler gate', () => {
       await h.advance(SLEEP_SCHEDULER_NETWORK_WAIT_MS - 1);
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(1);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(probe).toHaveBeenCalledOnce();
       expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ reason: 'network-timeout' }));
     } finally { h.dispose(); }
@@ -521,10 +670,10 @@ describe('sleep-aware scheduler gate', () => {
       h.wake();
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.canTick({ ...h.due, scheduleId: 'two' })).toBe(false);
       await h.advance(3_000);
-      expect(h.canTick({ ...h.due, scheduleId: 'two' })).toBe(true);
+      expect(h.canTick({ ...h.due, scheduleId: 'two' })).toBe('sleep-catch-up');
       expect(probe).toHaveBeenCalledOnce();
     } finally { h.dispose(); }
   });
@@ -551,7 +700,7 @@ describe('sleep-aware scheduler gate', () => {
       expect(h.canTick()).toBe(true);
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: 'unlock' }));
     } finally { h.dispose(); }
   });
@@ -610,7 +759,7 @@ describe('sleep-aware scheduler gate', () => {
       h.emit('unlock-screen');
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.probeConnectivity).toHaveBeenCalledOnce();
     } finally { h.dispose(); }
   });
@@ -633,7 +782,7 @@ describe('sleep-aware scheduler gate', () => {
       expect(h.canTick()).toBe(true);
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: 'resume-fallback' }));
     } finally { h.dispose(); }
   });
@@ -672,7 +821,7 @@ describe('sleep-aware scheduler gate', () => {
       expect(h.canTick()).toBe(true);
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: reason }));
     } finally { h.dispose(); }
   });
@@ -730,6 +879,25 @@ describe('sleep-aware scheduler gate', () => {
       h.emit('unlock-screen');
       expect(h.canTick(h.due)).toBe(true);
       expect(h.probeConnectivity).not.toHaveBeenCalled();
+    } finally { h.dispose(); }
+  });
+
+  it.each([
+    { plannedOffset: -1, catchUp: false },
+    { plannedOffset: 0, catchUp: true },
+    { plannedOffset: 1, catchUp: false },
+  ])('requires a due time within the observed sleep and at least 60 seconds late ($plannedOffset)', async ({ plannedOffset, catchUp }) => {
+    const h = schedulerGate();
+    try {
+      const suspendedAt = h.getNow();
+      const due = { ...h.due, plannedFireAt: suspendedAt + plannedOffset };
+      h.emit('suspend');
+      h.jump(60_000);
+      h.emit('resume');
+      h.emit('unlock-screen');
+      expect(h.canTick(due)).toBe(false);
+      await h.advance(0);
+      expect(h.canTick(due)).toBe(catchUp ? 'sleep-catch-up' : true);
     } finally { h.dispose(); }
   });
 
@@ -796,5 +964,49 @@ describe('sleep-aware chronological replay', () => {
     expect(unlockBeforeResume).toBe(2);
     expect(bounces).toBe(147);
     expect(h.log.mock.calls.filter(([message, fields]) => message === 'state changed' && fields.reason === 'unlock').length).toBeGreaterThan(0);
+  });
+
+  it.each(['linux', 'win32'] as const)('tracks real OS suspend and resume timestamps on %s even when sleep work gating is off', (platform) => {
+    const off = harness(platform);
+    expect(off.tracker.getMode()).toBe('off');
+    expect(off.tracker.didSystemSuspendSince(0)).toBe(false);
+
+    const beforeSuspend = off.getNow();
+    off.jump(45_000);
+    expect(off.tracker.didSystemSuspendSince(beforeSuspend)).toBe(false);
+
+    const suspendedAt = off.getNow();
+    off.emit('suspend');
+    expect(off.tracker.didSystemSuspendSince(suspendedAt)).toBe(true);
+
+    off.jump(60_000);
+    off.emit('resume');
+    const resumedAt = off.getNow();
+    expect(off.tracker.didSystemSuspendSince(suspendedAt)).toBe(true);
+    expect(off.tracker.didSystemSuspendSince(resumedAt + 1)).toBe(false);
+    expect(off.tracker.isHeld()).toBe(false);
+    expect(off.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 0 });
+  });
+
+  it('tracks real OS suspend and resume timestamps independently of shadow mode for gap classification', () => {
+    const h = harness('darwin', 'shadow');
+    const t0 = h.getNow();
+    expect(h.tracker.didSystemSuspendSince(t0)).toBe(false);
+
+    h.jump(45_000);
+    expect(h.tracker.didSystemSuspendSince(t0)).toBe(false);
+
+    const beforeSuspend = h.getNow();
+    h.emit('suspend');
+    expect(h.tracker.didSystemSuspendSince(beforeSuspend)).toBe(true);
+
+    h.jump(60_000);
+    h.emit('resume');
+    const afterResume = h.getNow();
+    expect(h.tracker.didSystemSuspendSince(beforeSuspend)).toBe(true);
+
+    h.advance(SLEEP_WAKE_STABLE_MS);
+    expect(h.tracker.getState()).toBe('awake');
+    expect(h.tracker.didSystemSuspendSince(afterResume + 1)).toBe(false);
   });
 });

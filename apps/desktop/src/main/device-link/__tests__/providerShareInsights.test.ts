@@ -95,15 +95,61 @@ function fixture() {
 const request = { version: 1, includeUsage: true };
 describe('provider share insights', () => {
   afterEach(() => vi.restoreAllMocks());
+  it('binds group quota to the authenticated viewer and limits approved reshares to local quota only', async () => {
+    const { deps, state } = fixture();
+    const key = 'a'.repeat(32);
+    let approved = true;
+    const budget = vi.fn(async () => null);
+    const reshareQuota = vi.fn(async () => ({ group: true, partial: false, accounts: [] }));
+    const read = createProviderShareInsightsReader({
+      ...deps, budget, tokenLimit: budget, reshareQuota,
+      reshareAllows: (peer, candidate) => approved && peer === 'upstream-guest' && candidate === key,
+    });
+    const direct = { version: 1, includeUsage: false };
+    await read('direct-guest', direct);
+    expect(deps.quota).toHaveBeenCalledWith('provider', { shareId: 'share', memberId: 'member' });
+    budget.mockClear();
+    const relay = { ...direct, reshareKey: key };
+    await expect(read('other', relay)).rejects.toThrow('PERMISSION_DENIED');
+    await expect(read('upstream-guest', { ...relay, includeUsage: true })).rejects.toThrow('INVALID_PARAMS');
+    await expect(read('upstream-guest', { ...relay, reshareKey: '' })).rejects.toThrow('INVALID_PARAMS');
+    const result = await read('upstream-guest', relay);
+    expect(reshareQuota).toHaveBeenCalledWith('provider');
+    expect(deps.quota).toHaveBeenCalledTimes(1);
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(budget).not.toHaveBeenCalled();
+    expect(result).not.toHaveProperty('memberBudget');
+    expect(result).not.toHaveProperty('memberTokenLimit');
+    expect(read.isCurrent('upstream-guest', result)).toBe(true);
+    approved = false;
+    expect(read.isCurrent('upstream-guest', result)).toBe(false);
+    approved = true;
+    state.visibility.quota = false;
+    expect((await read('upstream-guest', relay)).quota).toBeNull();
+    expect(reshareQuota).toHaveBeenCalledTimes(1);
+  });
   it('projects only the authenticated member budget independently of quota visibility', async () => {
     const { state, deps } = fixture();
     state.visibility = { quota: false, usage: false, revision: 0 };
     const budget = vi.fn(async () => ({ state: 'recorded' as const, enabled: true, windowStart: '2026-10-22', windowEnd: '2026-10-28', nextWindowAt: 2000, totalTokens: 100, recommendedModel: 'terra',
       rules: [{ id: 'premium', models: ['provider-model'], tokens: 20, usedPercent: 20, limitPercent: 30, wouldBlock: false, blocked: false }] }));
-    const read = createProviderShareInsightsReader({ ...deps, budget });
+    const tokenLimit = vi.fn(async () => ({
+      state: 'recorded' as const,
+      enabled: true,
+      windowStart: '2026-09-29',
+      windowEnd: '2026-10-28',
+      nextWindowAt: 2000,
+      usedTokens: 120_000,
+      limitTokens: 100_000,
+      wouldBlock: true,
+      blocked: true,
+    }));
+    const read = createProviderShareInsightsReader({ ...deps, budget, tokenLimit });
     const result = parseProviderShareInsights(await read('peer', { version: 1, includeUsage: false }));
     expect(budget).toHaveBeenCalledWith('provider', 'member');
+    expect(tokenLimit).toHaveBeenCalledWith('provider', 'member');
     expect(result?.memberBudget?.rules[0].usedPercent).toBe(20);
+    expect(result?.memberTokenLimit).toMatchObject({ enabled: true, usedTokens: 120_000, limitTokens: 100_000, blocked: true });
     expect(result?.quota).toBeNull();
     expect(result?.usage).toBeNull();
     expect(deps.quota).not.toHaveBeenCalled();

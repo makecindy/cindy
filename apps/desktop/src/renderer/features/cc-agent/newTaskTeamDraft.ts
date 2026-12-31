@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ORCA_WORKER_PERMISSION_MODES } from '../../../shared/orca-worker-permission-mode';
 import { PLUGIN_ENGINE_EFFORTS, PLUGIN_ENGINE_PERMISSION_MODE_IDS } from '../../../shared/pluginEngines';
+import { workingDirEquals } from '../../../shared/workingDir';
 import type { OrcaQueuedMember } from './orcaMemberCreationQueue';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from './workerTeamDraft';
 
@@ -36,6 +37,7 @@ const editorMember = z.object({
     agentDeviceId: locationId,
     modelGroup: locationId,
     modelGroupOrigin: modelOrigin,
+    routeTaskEffort: z.string().nullable().optional(),
     pluginEngine: z.object({
       providerId: z.string().min(1),
       modelId: z.string().min(1),
@@ -56,6 +58,7 @@ const queuedMember = z.object({
     agent: z.enum(['claude-code', 'codex', 'pi', 'acp']),
     model: z.string(),
     modelGroup: z.string().min(1).optional(),
+    routeTaskEffort: z.string().nullable().optional(),
     effort: z.string().optional(),
     fast: fastMode.optional(),
     providerId: locationId,
@@ -75,6 +78,10 @@ const canvasSchema = z.object({
   lead: z.object({
     name: z.string(),
     agent: z.enum(['claude-code', 'codex', 'pi', 'acp']).optional(),
+    providerId: locationId.optional(),
+    modelId: z.string().optional(),
+    agentDeviceId: locationId.optional(),
+    modelGroup: locationId.optional(),
     modelLabel: z.string().optional(),
     engineName: z.string().optional(),
     computer: z.object({ name: z.string(), platform: z.string().nullable(), isCurrent: z.boolean() }).optional(),
@@ -91,6 +98,8 @@ const canvasSchema = z.object({
     name: z.string(),
     model: z.string().optional(),
     engineName: z.string().optional(),
+    projectName: z.string().optional(),
+    worktreeBranch: z.string().optional(),
     followsCompanionModel: z.boolean(),
     avatar: z.object({
       name: z.string(),
@@ -143,6 +152,22 @@ export function getNewTaskTeamMembersToRecheck(team: NewTaskTeamDraft, deviceId:
   });
 }
 
+export function getNewTaskTeamMembersWithStaleLeadProject(
+  team: NewTaskTeamDraft,
+  deviceId: string | null,
+  leadDirectory: string | null | undefined,
+  windows = false,
+): string[] {
+  if (deviceId !== null || (team.hostDeviceId ?? null) !== null) return [];
+  const currentLead = leadDirectory ?? '';
+  return team.members.flatMap(({ id, form }, index) => {
+    const project = team.draft.members[index]?.values.project;
+    if (!project || project.target !== undefined) return [];
+    if (!form.workingDir || !form.worktree) return [];
+    return workingDirEquals(form.workingDir, currentLead, { windows }) ? [] : [id];
+  });
+}
+
 export function followNewTaskTeamHost(team: NewTaskTeamDraft, deviceId: string | null): NewTaskTeamDraft {
   if ((team.hostDeviceId ?? null) === deviceId) return team;
   return {
@@ -164,6 +189,7 @@ export function followNewTaskTeamHost(team: NewTaskTeamDraft, deviceId: string |
         fast: undefined,
         agentDeviceId: undefined,
         modelGroup: undefined,
+        routeTaskEffort: undefined,
       },
     })),
   };

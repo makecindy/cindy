@@ -27,7 +27,9 @@ vi.mock('../createDesktopProviderService.js', async () => {
 vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: async () => null }));
 
 import { desktopMakerLogger } from '../logger-adapter.js';
+import { createMainI18n } from '../../i18n.js';
 import { createAutoPermissionReviewer } from '../auto-permission-reviewer.js';
+import { createAutoReviewAskText } from '../autoReviewAskText.js';
 import { createToolLoopReviewer } from '../tool-loop-reviewer.js';
 import { AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS, createAutoReviewModelRouter } from '../auto-review-model-router.js';
 import { createCustomAutoReviewFallback, requestUtilityText } from '../../utility-model/oneShotCandidates.js';
@@ -39,6 +41,7 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const fakeMaker = { listAvailableAgents: () => [] } as unknown as Maker;
 const getMaker = () => fakeMaker;
+const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
 
 const requestAutoReviewText = createAutoReviewModelRouter({
   logger: desktopMakerLogger,
@@ -50,6 +53,7 @@ export const reviewAutoPermissionAction: AutoReviewDelegate = createAutoPermissi
   managesRetries: true,
   resolveRequestTimeoutMs: () => AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   requestText: (request, prompt, { signal }) => requestAutoReviewText(prompt, signal, request.sessionId),
+  hostAskText: createAutoReviewAskText(t),
 });
 const reviewToolLoop = createToolLoopReviewer({
   requestText: (prompt, opts) => requestUtilityText(getMaker(), prompt, { ...opts, source: 'tool-loop-review' }),
@@ -161,6 +165,35 @@ describe('the Host reviews as the desktop reviews', () => {
     const { result, requests } = await both(side => side.auto(request()));
     expect(result).toMatchObject({ verdict: 'block', reason: 'remote script' });
     expect(requests.some(r => r.model === 'deepseek/deepseek-v4-flash')).toBe(true);
+  });
+
+  it('retries a rejected single auxiliary decision on both launchers', async () => {
+    setChain(['litellm-deepseek-v4-flash']);
+    answer = body => body?.model === 'cindy/auto-review' ? { status: 403 } : {
+      status: 200,
+      content: recorded.filter(r => r.model === body?.model).length === 1 ? 'invalid' : '{"verdict":"block","reason":"fixture"}',
+    };
+    const { result, requests } = await both(side => side.auto(request()));
+    expect(result).toMatchObject({ verdict: 'block' });
+    expect(requests.filter(r => r.model === 'deepseek/deepseek-v4-flash')).toHaveLength(2);
+  });
+
+  it('explains a confirmation raised without a model in the same words', async () => {
+    setChain(null);
+    const guest = { requesterAuthority: 'guest', source: 'group' } as const;
+    const memoryRead = { kind: 'other', description: JSON.stringify({
+      toolName: 'mcp__cindy_memory__call_tool', input: { name: 'memory_read', args: { filename: 'tone.md' } },
+    }) } as const;
+    for (const [overrides, reason] of [
+      [{ userIntent: '' }, t('logic.autoReviewAsk.noRequest')],
+      [{ userIntent: '', authorizationContext: guest }, t('logic.autoReviewAsk.guestNoRequest')],
+      [{ authorizationContext: guest, action: memoryRead }, t('logic.autoReviewAsk.guestMemory')],
+    ] as const) {
+      const { result, requests } = await both(side => side.auto({ ...request(), ...overrides }));
+      expect(result).toMatchObject({ verdict: 'ask', reason });
+      expect(reason).not.toContain('logic.');
+      expect(requests).toEqual([]);
+    }
   });
 
   it('tool-loop review over the automatic chain', async () => {

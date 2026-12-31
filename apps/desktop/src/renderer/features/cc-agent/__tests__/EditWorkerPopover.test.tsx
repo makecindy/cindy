@@ -6,6 +6,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditWorkerPopover } from '../EditWorkerPopover';
 import type { WorkerInfo } from '../hooks/useWorkers';
 
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string) => {
+      if (key === 'orca.createWorker.templates.developer.name') return '开发';
+      if (key === 'orca.createWorker.templates.reviewer.name') return '审查';
+      return key;
+    },
+  }),
+}));
+
 function worker(overrides: Partial<WorkerInfo> = {}): WorkerInfo {
   return {
     workerId: 'worker-1',
@@ -48,7 +58,7 @@ describe('EditWorkerPopover', () => {
       <EditWorkerPopover open worker={worker()} onClose={vi.fn()} onSave={onSave} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'reviewer' }));
+    fireEvent.click(screen.getByRole('button', { name: '审查' }));
     rerender(
       <EditWorkerPopover
         open
@@ -61,6 +71,46 @@ describe('EditWorkerPopover', () => {
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledWith({ role: 'reviewer' });
     });
+  });
+
+  it('shows localized names for built-in role buttons', () => {
+    render(<EditWorkerPopover open worker={worker()} onClose={vi.fn()} onSave={vi.fn(async () => true)} />);
+    expect(screen.getByRole('button', { name: '开发' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '审查' })).toBeTruthy();
+  });
+
+  it.each(['', '   '])('omits a blank label (%j) when changing roles', async (label) => {
+    const onSave = vi.fn(async () => true);
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <EditWorkerPopover open worker={worker()} onClose={onClose} onSave={onSave} />,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('orca.editWorker.labelPlaceholder'), {
+      target: { value: label },
+    });
+    expect(screen.queryByText('orca.editWorker.labelInvalid')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '审查' }));
+    rerender(
+      <EditWorkerPopover open worker={worker({ label: 'lead-renamed' })} onClose={onClose} onSave={onSave} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'orca.editWorker.submit' }));
+
+    await waitFor(() => expect(onSave.mock.calls).toStrictEqual([[{ role: 'reviewer' }]]));
+  });
+
+  it('closes without submitting when only the label was cleared', () => {
+    const onSave = vi.fn(async () => true);
+    const onClose = vi.fn();
+    render(<EditWorkerPopover open worker={worker()} onClose={onClose} onSave={onSave} />);
+
+    fireEvent.change(screen.getByPlaceholderText('orca.editWorker.labelPlaceholder'), {
+      target: { value: '' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'orca.editWorker.submit' }));
+
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('accepts a custom role', async () => {
@@ -119,7 +169,7 @@ describe('EditWorkerPopover', () => {
       <EditWorkerPopover open worker={worker()} onClose={vi.fn()} onSave={onSave} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'reviewer' }));
+    fireEvent.click(screen.getByRole('button', { name: '审查' }));
     fireEvent.click(screen.getByRole('button', { name: 'orca.editWorker.submit' }));
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledTimes(1);

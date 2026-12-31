@@ -2,10 +2,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PluginReviewEditor } from '../PluginReviewEditor';
+import { PluginReviewEditorForm } from '../PluginReviewEditor';
+import { usePluginReviews } from '../lib/usePluginReviews';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { PluginReviewTarget } from '../../../../shared/pluginMarket';
-const motion = vi.hoisted(() => ({ reduced: false }));
+const motion = vi.hoisted(() => {
+  if (!('AnimationEvent' in globalThis)) Object.assign(globalThis, { AnimationEvent: class AnimationEvent extends Event {} });
+  return { reduced: false };
+});
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { count?: number; name?: string }) => values?.count ? `star ${values.count}` : values?.name ? `${key}: ${values.name}` : key }) }));
@@ -14,6 +18,11 @@ const saved = { id: 'review-1', anonymous: true, stars: 3 as const, text: 'Old r
 const myReview = vi.fn();
 const putMyReview = vi.fn();
 let owner = 0;
+
+function PluginReviewEditor({ request, name, onSaved }: { request: PluginReviewTarget; name: string; onSaved?: () => void }) {
+  const state = usePluginReviews(request);
+  return <PluginReviewEditorForm state={state} name={name} onSaved={onSaved} detail={{ focusText: false }} />;
+}
 beforeEach(() => {
   motion.reduced = false;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -59,29 +68,41 @@ describe('PluginReviewEditor', () => {
     await waitFor(() => expect(putMyReview).toHaveBeenCalledExactlyOnceWith(target, { anonymous: true, stars: 3, text: 'Changed' }));
   });
 
-  it.each([false, true])('keeps five stars colored and animates only a new selection (reduced motion=%s)', async reduced => {
+  it.each([false, true])('shows mood copy, placeholder prompts, and sparks only on a new five-star selection (reduced motion=%s)', async reduced => {
     motion.reduced = reduced;
     myReview.mockResolvedValueOnce({ review: { ...saved, stars: 5 }, authorPreview: { label: 'Example User', avatarUrl: null } });
     render(<PluginReviewEditor request={target} name="Example" />);
-    await screen.findByDisplayValue('Old review');
+    const input = await screen.findByDisplayValue('Old review');
     const row = screen.getByRole('radiogroup');
+    const four = screen.getByRole('radio', { name: 'star 4' });
     const five = screen.getByRole('radio', { name: 'star 5' });
     expect(row.dataset.fiveStars).toBe('true');
     expect(row.dataset.fiveEntered).toBeUndefined();
+    expect(screen.getByText('settings.ghosts.reviews.mood5')).toBeTruthy();
+    expect(input.getAttribute('placeholder')).toBe('settings.ghosts.reviews.prompt5');
+    expect(five.querySelector('.plugin-review-sparks')).toBeNull();
     fireEvent.click(five);
     expect(row.dataset.fiveEntered).toBeUndefined();
-    fireEvent.click(screen.getByRole('radio', { name: 'star 4' }));
+    fireEvent.click(four);
     expect(row.dataset.fiveStars).toBeUndefined();
+    expect(screen.getByText('settings.ghosts.reviews.mood4')).toBeTruthy();
+    expect(input.getAttribute('placeholder')).toBe('settings.ghosts.reviews.prompt4');
+    expect(row.querySelectorAll('.plugin-review-star[data-pop]')).toHaveLength(0);
+    expect(four.querySelector('.plugin-review-star[data-settle]')).toBeTruthy();
     fireEvent.click(five);
-    const effects = [...row.querySelectorAll('.plugin-review-color')];
-    expect(effects).toHaveLength(5);
+    expect(row.querySelectorAll('.plugin-review-glyph[data-filled="true"]')).toHaveLength(5);
     expect(row.dataset.fiveStars).toBe('true');
     expect(row.dataset.fiveEntered).toBe(reduced ? undefined : 'true');
-    const echo = five.querySelector('.plugin-review-five-echo circle');
-    expect(Boolean(echo)).toBe(!reduced);
+    expect(five.querySelector('.plugin-review-star[data-pop]')).toBeTruthy();
+    const sparks = five.querySelector('.plugin-review-sparks');
+    expect(Boolean(sparks)).toBe(!reduced);
+    if (sparks) expect(sparks.querySelectorAll('i')).toHaveLength(8);
     fireEvent.click(five);
-    expect(five.querySelector('.plugin-review-five-echo circle')).toBe(echo);
-    expect([...row.querySelectorAll('.plugin-review-color')]).toEqual(effects);
+    expect(five.querySelector('.plugin-review-sparks')).toBe(sparks);
+    if (sparks) {
+      fireEvent.animationEnd(sparks.lastElementChild!);
+      expect(five.querySelector('.plugin-review-sparks')).toBeNull();
+    }
     expect(putMyReview).not.toHaveBeenCalled();
   });
 
@@ -160,10 +181,11 @@ describe('PluginReviewEditor', () => {
     const onSaved = vi.fn();
     render(<PluginReviewEditor request={target} name="Example" onSaved={onSaved} />);
     await waitFor(() => expect(myReview).toHaveBeenCalledTimes(2));
+    myReview.mockResolvedValueOnce({ review: null, authorPreview: { label: 'New User', avatarUrl: null } });
     setDataOwnerGeneration('different-owner', ++owner);
+    await waitFor(() => expect(myReview).toHaveBeenCalledTimes(3));
     await act(async () => resolve({ review: saved, authorPreview: { label: 'Example User', avatarUrl: null } }));
     expect(screen.queryByDisplayValue('Old review')).toBeNull();
-    expect(myReview).toHaveBeenCalledTimes(2);
     expect(onSaved).not.toHaveBeenCalled();
   });
 });

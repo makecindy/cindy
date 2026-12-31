@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { isSameOrInside, isStrictlyInside } from '../git-snapshot/pathContainment.js';
 import { convertAll, type ConvertSummary } from './converter.js';
 import { detect as detectProject } from './detector.js';
 import type { AgentKind, DetectResult, MigrationItem, MigrationStepEvent } from './types.js';
@@ -12,13 +13,14 @@ const MAX_PLAN_CALLERS = 128;
 export interface CrossAgentCall {
   readonly caller: string;
   assertCurrent(): void;
+  assertDeliveryCurrent?(): void;
 }
 
 export interface CrossAgentOperationPorts {
   emitStep(caller: string, event: MigrationStepEvent): void;
   now?(): number;
   detect?(input: { workingDir: string; agentKind: AgentKind }): Promise<DetectResult>;
-  convert?(items: MigrationItem[], onStep: (event: MigrationStepEvent) => void): Promise<ConvertSummary>;
+  convert?: typeof convertAll;
 }
 
 interface IssuedPlan {
@@ -65,9 +67,9 @@ async function assertInsideProject(workingDir: string, item: MigrationItem): Pro
   const realRoot = await fs.realpath(root);
   for (const candidate of projectPaths(workingDir, item)) {
     const resolved = path.resolve(candidate);
-    if (!resolved.startsWith(root + path.sep)) throw new Error('[OUTSIDE_PROJECT]');
+    if (!isStrictlyInside(root, resolved)) throw new Error('[OUTSIDE_PROJECT]');
     const real = await fs.realpath(await existingAncestor(resolved));
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error('[OUTSIDE_PROJECT]');
+    if (!isSameOrInside(realRoot, real)) throw new Error('[OUTSIDE_PROJECT]');
   }
 }
 
@@ -119,9 +121,13 @@ export function createCrossAgentOperations(ports: CrossAgentOperationPorts) {
       if (!plan) throw new Error('[UNKNOWN_ITEMS]');
       const current = new Set((await detect({ workingDir: plan.workingDir, agentKind: plan.agentKind })).items.map(itemFingerprint));
       call.assertCurrent();
+      const write = () => call.assertCurrent();
+      const deliver = () => (call.assertDeliveryCurrent ?? call.assertCurrent).call(call);
       const emit = (event: MigrationStepEvent) => {
-        call.assertCurrent();
+        const check = event.status === 'success' ? deliver : write;
+        check();
         ports.emitStep(call.caller, event);
+        check();
       };
       const accepted: MigrationItem[] = [];
       let skippedCount = 0;
@@ -141,8 +147,8 @@ export function createCrossAgentOperations(ports: CrossAgentOperationPorts) {
         }
       }
       call.assertCurrent();
-      const summary = await convert(accepted, emit);
-      call.assertCurrent();
+      const summary = await convert(accepted, emit, write, deliver);
+      deliver();
       return {
         total: requested.length,
         successCount: summary.successCount,

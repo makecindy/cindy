@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { isRendererSafeStorageOperationAllowed, providerSecretStorageKey } from '../shared/providerSecrets.js';
 
 export interface CredentialLease {
+  prepareIntent?(): Promise<() => Promise<void>>;
+  assertDelivery?(): void;
   assertCurrent(): void;
   signal: AbortSignal;
   caller: 'window' | 'management';
@@ -80,16 +82,20 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
       return { success: false, error: 'invalid key' };
     }
     const scoped = ports.storageKey(key);
-    if (!scoped) return { success: value === null };
+    if (!scoped) return { success: !lease.prepareIntent && value === null };
     if (path.basename(scoped) !== scoped || /[/\\\0]/.test(scoped)) return { success: false, error: 'invalid key' };
     const root = fs.realpathSync(ports.root);
     const parent = directoryId(root);
     const dir = path.join(root, 'safe-storage');
     const file = path.join(dir, scoped + '.enc');
-    function assertRoot() {
-      check();
+    function verifyRoot(delivery: boolean) {
+      if (delivery && lease.assertDelivery) {
+        lease.signal.throwIfAborted();
+        lease.assertDelivery();
+      } else check();
       if (directoryId(root) !== parent || fs.realpathSync(ports.root) !== root) throw new Error('Credential profile changed');
     }
+    const assertRoot = () => verifyRoot(false);
     const bytes = value === null ? null : Buffer.from(ports.encrypt(value).toString('base64'));
     const token = Symbol();
     const state = writers.get(file) ?? { users: 0, version: undefined };
@@ -106,11 +112,15 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
       return currentDirectory() === expected &&
         (initialization?.fd === undefined || matchesPinnedDirectory(initialization.fd, expected));
     }
+    let began = false;
     state.users++;
     writers.set(file, state);
     try {
+      const consume = lease.prepareIntent && await lease.prepareIntent();
+      began = true;
       if (!(await ports.prepare(key, assertRoot)).ok) return { success: false, error: 'codex_restart_failed' };
-      const write = await ports.withWriter(file, () => {
+      const write = await ports.withWriter(file, async () => {
+        if (consume) await consume();
         assertRoot();
         let directory = currentDirectory();
         const sameDirectory = initialization?.fd === undefined ? directory === originalDirectory :
@@ -144,18 +154,26 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
       assertPublication();
       const finalized = await ports.finalize(key, assertPublication).catch(() => ({ ok: false }));
       return await ports.withWriter(file, () => {
-        assertRoot();
+        verifyRoot(finalized.ok);
         if (state.version !== token || !directoryMatches(write.directory) ||
           identity(file) !== write.current) return { success: false, error: 'superseded' };
         if (!finalized.ok) {
           replace(file, write.previous);
           return { success: false, error: 'codex_restart_failed' };
         }
-        if (key === 'api_key') ports.notifyXd(value, write.previousXd);
+        if (key === 'api_key') {
+          if (lease.assertDelivery) {
+            try { check(); } catch {
+              verifyRoot(true);
+              return { success: true };
+            }
+          }
+          ports.notifyXd(value, write.previousXd);
+        }
         return { success: true };
       });
     } catch {
-      ports.cancel(key);
+      if (began) ports.cancel(key);
       return { success: false, error: operation + '_failed' };
     } finally {
       if (--state.users === 0) writers.delete(file);
@@ -178,6 +196,7 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
 }
 
 export interface NativeLoginContext {
+  beforeCommit?(): Promise<void>;
   signal: AbortSignal;
   assertCurrent(): void;
 }
@@ -213,13 +232,13 @@ const nativeAuthEffects = {
 
 export function createNativeOAuthCommands(ports: NativeOAuthPorts) {
   const active = new Map<NativeProvider, { document: object; key?: string; cancel(): void; done: Promise<unknown> }>();
-  function run(provider: NativeProvider, lease: CredentialLease, key: string | undefined, logout: boolean, method?: 'browser' | 'device') {
+  function run(provider: NativeProvider, lease: CredentialLease & Pick<NativeLoginContext, 'beforeCommit'>, key: string | undefined, logout: boolean, method?: 'browser' | 'device') {
     checkCredentialLease(lease);
     const previous = active.get(provider);
     previous?.cancel();
     const controller = new AbortController();
     const signal = AbortSignal.any([lease.signal, controller.signal]);
-    const context = { signal, assertCurrent() {
+    const context = { signal, beforeCommit: lease.beforeCommit, assertCurrent() {
       signal.throwIfAborted();
       lease.assertCurrent();
     } };
@@ -229,11 +248,18 @@ export function createNativeOAuthCommands(ports: NativeOAuthPorts) {
       const result = logout ? undefined : await ports.login(provider, context, lease.document, method);
       context.assertCurrent();
       if (result && !result.ok) return { ok: false, reason: result.reason ?? 'unknown', authorized: provider === 'xai' && ports.authorized(provider) };
+      if (lease.beforeCommit && (provider === 'claude' || logout)) {
+        await lease.beforeCommit();
+        context.assertCurrent();
+      }
       for (const effect of nativeAuthEffects[provider][logout ? 'logout' : 'login']) {
         context.assertCurrent();
         await ports.effect(provider, effect, context);
       }
-      context.assertCurrent();
+      if (provider === 'claude' && lease.assertDelivery) {
+        signal.throwIfAborted();
+        lease.assertDelivery();
+      } else context.assertCurrent();
       return logout ? { authorized: ports.authorized(provider) } : { ok: true, authorized: ports.authorized(provider) };
     })().finally(() => {
       if (active.get(provider)?.done === done) active.delete(provider);
@@ -242,6 +268,10 @@ export function createNativeOAuthCommands(ports: NativeOAuthPorts) {
     return done;
   }
   return {
+    status: (provider: NativeProvider, lease: CredentialLease) => {
+      checkCredentialLease(lease);
+      return { authorized: ports.authorized(provider) };
+    },
     login: (provider: NativeProvider, lease: CredentialLease, key?: string, method?: 'browser' | 'device') =>
       run(provider, lease, key, false, method),
     logout: (provider: NativeProvider, lease: CredentialLease) => run(provider, lease, undefined, true),

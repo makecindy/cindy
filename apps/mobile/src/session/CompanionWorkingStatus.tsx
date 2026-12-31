@@ -37,8 +37,8 @@ function useCompanionRosterCache(needed: boolean): string {
   return userId;
 }
 
-function useCompanionBotId(deviceId: string, sessionId: string, resourceBotId: string): string {
-  const userId = useCompanionRosterCache(!resourceBotId);
+function useCompanionBotId(deviceId: string, sessionId: string, resourceBotId: string, needed: boolean): string {
+  const userId = useCompanionRosterCache(needed && !resourceBotId);
   return resourceBotId || cachedBotIdForSession(userId, TEAMMATE_COLLECTION_ID, deviceId, sessionId);
 }
 
@@ -51,16 +51,18 @@ export function useCompanionDisplayResource(deviceId: string, sessionId: string,
   return botId ? cachedBotItem(userId, TEAMMATE_COLLECTION_ID, deviceId, botId) : null;
 }
 
+const IDLE_PHASE = { phase: null, turnId: '' } as const;
+
 export function useCompanionWorkingLabel({ sessionId, deviceId, botId, active, messages, reconnectAttempt, recoveryLabel }: {
   sessionId: string; deviceId: string; botId: string; active: boolean;
   messages: readonly RemoteMessage[]; reconnectAttempt: RemoteSessionRunStatus['reconnectAttempt']; recoveryLabel?: string;
 }) {
   const { t } = useTranslation();
   const activity = useSyncExternalStore(remoteSessionStore.subscribe, () => remoteSessionStore.getSessionLiveActivity(sessionId));
-  const { phase: fallbackPhase, turnId } = useMemo(() => companionWorkingPhase(messages), [messages]);
+  const { phase: fallbackPhase, turnId } = useMemo(() => (active ? companionWorkingPhase(messages) : IDLE_PHASE), [active, messages]);
   const phase = readWorkingPhase(activity?.workingPhase) ?? (isCompactingWorkingStatus(activity?.compactDetail) ? 'compacting' : fallbackPhase);
   const shown = active && activity?.phase !== 'needs-interaction' && activity?.phase !== 'error' && activity?.phase !== 'completed' && (!!recoveryLabel || !!reconnectAttempt || phase !== null);
-  const companionBotId = useCompanionBotId(deviceId, sessionId, botId);
+  const companionBotId = useCompanionBotId(deviceId, sessionId, botId, active);
   const copy = useCompanionGenerationCopy({ deviceId, botId: companionBotId, phase, active: shown && !recoveryLabel && !reconnectAttempt, turnId });
   if (!shown) return null;
   if (recoveryLabel) return recoveryLabel;

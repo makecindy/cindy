@@ -10,6 +10,8 @@ import { explicitPorts } from './explicit-ports.ts';
 export interface HostSharedGlobalSkills {
   ensureSharedGlobalSkills(): Promise<void>;
   beforeClaudeLaunch(): Promise<void>;
+  open(): void;
+  drain(): Promise<void>;
 }
 
 export function createHostSharedGlobalSkills(ports: {
@@ -22,12 +24,27 @@ export function createHostSharedGlobalSkills(ports: {
     userDataDir: () => getUserDataDir(),
     appDataDir: () => getAppDataDir(),
   }));
+  let sealed = false;
+  const inFlight = new Set<Promise<void>>();
   const ensureSharedGlobalSkills = async () => {
-    if (ports.isProfileHeld()) return;
-    await preparation.ensureSharedGlobalSkills();
+    if (sealed || ports.isProfileHeld()) return;
+    const work = preparation.ensureSharedGlobalSkills();
+    inFlight.add(work);
+    try {
+      await work;
+    } finally {
+      inFlight.delete(work);
+    }
   };
   return {
     ensureSharedGlobalSkills,
+    open() {
+      sealed = false;
+    },
+    async drain() {
+      sealed = true;
+      while (inFlight.size) await Promise.allSettled([...inFlight]);
+    },
     async beforeClaudeLaunch() {
       markClaudeSessionObserved();
       await ensureSharedGlobalSkills();

@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe('debug identity confirmation of a Forge copy', () => {
-  it('binds the typed confirmation to the approval, package, manifest bytes and sorted identity hosts', () => {
+  it('binds the debug identity confirmation to the approval, package, manifest bytes and sorted identity hosts', () => {
     expect(debugIdentityConfirmationFor({
       approval: APPROVAL,
       packageSha256: PACKAGE,

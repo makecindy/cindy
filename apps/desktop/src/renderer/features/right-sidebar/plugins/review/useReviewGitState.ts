@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { createLogger } from '@/lib/logger';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { gitReviewApiFor } from '@/lib/gitReviewTransport';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { onRepositoryTrusted } from '@/lib/repositoryTrust';
 import type {
   ReviewBranchDiffData,
   ReviewCommitDiffData,
@@ -13,12 +15,11 @@ import type {
   ReviewFileDiffRequest,
 } from '@/lib/gitReview.types';
 import { extractIpcError } from '@/utils/ipcError';
-import { LruCache } from './DiffViewer/highlight';
 
 const log = createLogger('rightSidebar.review.git');
 const REFRESH_DEBOUNCE_MS = 350;
 const FILE_DIFF_BATCH_CONCURRENCY = 6;
-const reviewLoadCache = new LruCache<string, unknown>(20);
+const reviewLoadCache = createOwnerScopedLruCache<string, unknown>(48);
 
 type ReviewTurnActivityStore = Pick<typeof makerChatStore, 'getRunningSnapshot' | 'subscribe'>;
 
@@ -249,6 +250,14 @@ function useGitReviewLoad<T>(
     };
   }, [sessionId, enabled, debouncedLoad, scheduleDebouncedRefresh, cancelTurnStartRefresh]);
 
+  useEffect(() => {
+    if (!sessionId) return;
+    return onRepositoryTrusted(() => {
+      if (enabled) load();
+      else dirtyWhileHiddenRef.current = true;
+    });
+  }, [sessionId, enabled, load]);
+
   return { data, loading, error, errorCode, refresh: load, setData };
 }
 
@@ -283,6 +292,7 @@ export function useReviewDirtySummary(
     [deviceId],
   );
   return useGitReviewLoad(sessionId, fetchReviewSummary, 'git review summary failed', {
+    cacheKey: sessionId ? `${deviceId ?? 'local'}:summary:${sessionId}` : null,
     scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}` : null,
   });
 }
@@ -300,6 +310,9 @@ export function useReviewCommits(
     [baseRef, deviceId, workdir],
   );
   return useGitReviewLoad(sessionId, fetchReviewCommits, 'git review commits failed', {
+    cacheKey: sessionId
+      ? `${deviceId ?? 'local'}:commits:${sessionId}:${workdir ?? ''}:${baseRef ?? 'default'}`
+      : null,
     scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
     enabled,
   });
@@ -402,7 +415,7 @@ export function useReviewFileDiff(
   );
   const cacheKey =
     sessionId && source && path
-      ? `${deviceId ?? 'local'}:file:${sessionId}:${workdir ?? ''}:${source}:${commitOid ?? branchBaseRef ?? 'worktree'}:${oldPath ?? ''}:${path}:${ignoreWhitespace ? 'w' : 'plain'}:${refreshVersion}`
+      ? `${deviceId ?? 'local'}:file:${sessionId}:${workdir ?? ''}:${source}:${commitOid ?? branchBaseRef ?? 'worktree'}:${oldPath ?? ''}:${path}:${ignoreWhitespace ? 'w' : 'plain'}`
       : null;
   return useGitReviewLoad(
     sessionId && source && path ? sessionId : null,

@@ -4,8 +4,16 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
 
+import { isSvgPreviewUrl } from '../shared/svgPreviewUrl';
+import { isVideoCoverUrl } from '../shared/videoCoverUrl';
+import { svgPreviewResponder } from './cindy-media/svgPreview.desktop';
+import { videoCoverResponse } from './cindy-media/videoCover';
+import { loadVideoCover } from './cindy-media/videoCover.desktop';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from './filePathPolicy';
 import { createLogger } from './logger';
+import { isUnkeyedNetworkFile } from './networkFileKey';
+import { localMediaUrlPaths } from '../shared/localMediaUrl';
+import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
 
 const log = createLogger('localFileProtocol');
 
@@ -89,16 +97,16 @@ export const localFileSchemePrivilege: CustomScheme = {
   },
 };
 
-export function registerLocalFileProtocolHandler(): void {
+export function registerLocalFileProtocolHandler(svgPreviews = svgPreviewResponder): void {
   protocol.handle(SCHEME, async (request) => {
     try {
       const url = new URL(request.url);
-      const decoded = url.searchParams.get('path');
-      if (!decoded) return new Response(null, { status: 400 });
+      const [decoded, conflicting] = localMediaUrlPaths(request.url);
+      if (!decoded || conflicting) return new Response(null, { status: 400 });
 
       const isAbsolute =
         decoded.startsWith('/') || WIN_ABS_RE.test(decoded);
-      if (!isAbsolute) return new Response(null, { status: 403 });
+      if (!isAbsolute || isUnkeyedNetworkFile(url, decoded)) return new Response(null, { status: 403 });
 
       const resolved = path.resolve(decoded);
       const normalizedInput = path.normalize(decoded);
@@ -110,32 +118,43 @@ export function registerLocalFileProtocolHandler(): void {
         if (!eq) return new Response(null, { status: 403 });
       }
 
-      const ext = path.extname(resolved).toLowerCase();
+      let ext = path.extname(resolved).toLowerCase();
       if (!MEDIA_EXT_WHITELIST.has(ext)) {
         return new Response(null, { status: 415 });
       }
 
-      if (!isPathAllowedAgainst(resolved, getSensitiveMediaBlocklist())) {
-        return new Response(null, { status: 403 });
-      }
-
-      let realPath: string;
-      try {
-        realPath = await fs.realpath(resolved);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException)?.code;
+      const blocklist = getSensitiveMediaBlocklist();
+      const target = await resolveRealpathWithPercentFallback(resolved, {
+        isAllowed: (candidate) => isPathAllowedAgainst(candidate, blocklist),
+        validateFallback: (candidate) => MEDIA_EXT_WHITELIST.has(path.extname(candidate).toLowerCase()),
+        realpathFn: fs.realpath,
+      });
+      if (!target.ok) {
+        if (target.reason === 'denied') return new Response(null, { status: 403 });
+        if (target.reason === 'invalid') return new Response(null, { status: 415 });
+        const code = (target.error as NodeJS.ErrnoException)?.code;
         if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') {
           return new Response(null, { status: 404 });
         }
         if (code === 'EACCES' || code === 'EPERM') return new Response(null, { status: 403 });
-        throw err;
+        throw target.error;
       }
-      if (!isPathAllowedAgainst(realPath, getSensitiveMediaBlocklist())) {
+      const realPath = target.realPath;
+      ext = path.extname(target.absPath).toLowerCase();
+      if (!isPathAllowedAgainst(realPath, blocklist)) {
         return new Response(null, { status: 403 });
       }
 
       const stat = await fs.stat(realPath);
       if (!stat.isFile()) return new Response(null, { status: 404 });
+
+      if (ext === '.svg' && isSvgPreviewUrl(request.url)) {
+        return await svgPreviews.fromFile(realPath, `${stat.mtimeMs}:${stat.size}`);
+      }
+
+      if (isVideoCoverUrl(request.url)) {
+        return await videoCoverResponse(() => loadVideoCover(realPath));
+      }
 
       const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream';
       const range = parseRangeHeader(request.headers.get('Range'), stat.size);

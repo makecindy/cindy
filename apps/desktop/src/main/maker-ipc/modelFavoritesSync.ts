@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { randomUUID } from 'node:crypto';
 import { ipcMain, type WebContents } from 'electron';
 import {
@@ -70,7 +71,7 @@ export function registerModelFavoritesSync(
     if (hosts.has(event.sender.id)) return;
     const id = event.sender.id;
     hosts.set(id, event.sender);
-    event.sender.once('destroyed', () => {
+    onceWebContentsEvent(event.sender, 'destroyed', () => {
       hosts.delete(id);
       for (const request of pending.values()) if (request.sender === id) request.settle();
     });

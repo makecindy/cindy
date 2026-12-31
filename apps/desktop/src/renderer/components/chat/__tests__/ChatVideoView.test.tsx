@@ -6,6 +6,12 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { ChatVideoView } from '../ChatVideoView';
 import { VideoLightbox } from '../VideoLightbox';
 import { registerMedia, __resetMediaBusForTests } from '@/lib/mediaPlaybackBus';
+import { stripMediaReloadMark } from '../../../../shared/mediaReload';
+import {
+  buildRemoteMediaUrl,
+  parseRemoteMediaManualRetry,
+  stripRemoteMediaRetry,
+} from '../../../../shared/remoteMediaUrl';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/hooks/useRemoteMediaUrl', () => ({ useRemoteMediaUrl: (url: string) => url }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -139,7 +145,9 @@ it('retries a failed source when the network returns', () => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
   fireEvent.error(view.container.querySelector('video')!);
   fireEvent(window, new Event('online'));
-  expect(view.container.querySelector('video')?.src).toBe(props.src);
+  const src = view.container.querySelector('video')!.src;
+  expect(src).not.toBe(props.src);
+  expect(stripMediaReloadMark(src)).toBe(props.src);
 });
 it('reports a playback failure without claiming the file is missing and lets the user retry', () => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
@@ -147,7 +155,9 @@ it('reports a playback failure without claiming the file is missing and lets the
   expect(view.getByText('chat.media.videoUnavailable')).toBeTruthy();
   expect(view.queryByText('chat.media.videoMissing')).toBeNull();
   fireEvent.click(view.getByRole('button', { name: 'chat.errorBanner.retry' }));
-  expect(view.container.querySelector('video')?.src).toBe(props.src);
+  const src = view.container.querySelector('video')!.src;
+  expect(src).not.toBe(props.src);
+  expect(stripMediaReloadMark(src)).toBe(props.src);
 });
 it('offers reveal-in-folder on the failure placeholder for local media', async () => {
   const reveal = vi.fn().mockResolvedValue({ success: true });
@@ -350,4 +360,26 @@ it('restores the source when React replays the release effect', () => {
   expect(video.getAttribute('src')).toBe(props.src);
   view.unmount();
   expect(video.getAttribute('src')).toBeNull();
+});
+
+it('appends a fresh manual retry token in VideoLightbox for remote media while keeping canonical save URL', async () => {
+  const saveMediaAs = vi.fn().mockResolvedValue({ canceled: false });
+  vi.stubGlobal('electronAPI', { saveMediaAs });
+  const remoteSrc = buildRemoteMediaUrl(
+    { kind: 'device', deviceId: 'dev-1' },
+    `cindy-media://blobs/${'b'.repeat(64)}.mp4`,
+  );
+  const view = render(<VideoLightbox src={remoteSrc} onClose={vi.fn()} />, {
+    wrapper: Tooltip.Provider,
+  });
+  const video = document.querySelector('video')!;
+  expect(video.getAttribute('src')).toBe(remoteSrc);
+  fireEvent.error(video);
+  fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.retry' }));
+  const retriedSrc = document.querySelector('video')?.getAttribute('src') ?? '';
+  expect(parseRemoteMediaManualRetry(retriedSrc)).toBeTruthy();
+  expect(stripRemoteMediaRetry(retriedSrc)).toBe(remoteSrc);
+  fireEvent.click(view.getByRole('button', { name: 'chat.media.saveAs' }));
+  await vi.waitFor(() => expect(saveMediaAs).toHaveBeenCalledWith({ url: remoteSrc }));
+  view.unmount();
 });

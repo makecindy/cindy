@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../../shared/tool-lifecycle.js';
 
 import type { AgentEvent, AgentTaskUpdateEventData } from '../../../types/events.js';
 import { createAsyncQueue } from '../../shared/async-queue.js';
@@ -1688,6 +1689,16 @@ describe('Claude Code translator subagent model attribution', () => {
 
     const events = await collect(queue);
     const done = events.find((event) => event.type === 'done');
+    const { usageSegments } = done?.data as {
+      usageSegments: { [MODEL_REQUEST_SOURCE]?: unknown; [MODEL_SUBAGENT_USAGE]?: unknown }[];
+    };
+    expect(usageSegments.map(row => row[MODEL_REQUEST_SOURCE])).toEqual([
+      { agent: 'claude-code', messageId: 'msg_root_1' }, { agent: 'claude-code', messageId: 'msg_sub_1' },
+    ]);
+    expect(usageSegments.map(row => row[MODEL_SUBAGENT_USAGE])).toEqual([
+      undefined, { childId: 'toolu_agent_sub', includedInTurnTotal: true },
+    ]);
+    expect(JSON.stringify(usageSegments)).not.toContain('msg_root_1');
     expect(done?.data).toMatchObject({
       usageSegmentsComplete: true,
       usageSegments: [

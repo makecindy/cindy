@@ -27,7 +27,10 @@ vi.mock('../../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../client/current', () => {
-  const client = { get drizzle() { return h.db; } };
+  const client = {
+    get drizzle() { return h.db; },
+    exec: async (sql: string, params: unknown[] = []) => { h.sqlite!.prepare(sql).run(...params); },
+  };
   return {
     getDbClient: () => client,
     getCurrentDbClientUserId: () => 'test-user',
@@ -137,6 +140,7 @@ function createDb(): void {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER
@@ -343,5 +347,48 @@ describe('persisted IM channel provenance (sessions.im_channel)', () => {
     ).run();
     expect(await persistPluginSessionImChannelInDb('plugin-visible', 'wechat')).toBe(false);
     expect(readImChannel('plugin-visible')).toBeNull();
+  });
+
+  it('marks verified non-IM tasks once so later list reads skip the message lookup, and IM writers still win', async () => {
+    const insertMessage = h.sqlite!.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    insertMessage.run('m-visible', 'c-visible', 'visible', 'user', '"hello"', null, 10);
+    insertMessage.run('m-plugin', 'c-plugin', 'plugin-visible', 'user', '"review"', '{"sourcePlugin":{"pluginId":"reviewer"}}', 10);
+    h.sqlite!.prepare("INSERT INTO plugin_task_requests (id, plugin_id, operation, payload) VALUES ('plugin-visible', 'reviewer', 'create', '{}')").run();
+    h.sqlite!.exec(`
+      INSERT INTO sessions (id, title, status, source, created_at, updated_at) VALUES
+        ('assistant-only', 'Assistant only', 'active', 'desktop', 1, 29),
+        ('legacy-slack', 'Legacy Slack', 'active', 'desktop', 1, 28),
+        ('plugin-im', 'Plugin IM', 'active', 'plugin', 1, 27);
+      INSERT INTO plugin_task_requests (id, plugin_id, operation, payload) VALUES ('plugin-im', 'relay', 'create', '{"imProject":"chat"}');
+    `);
+    insertMessage.run('m-assistant', 'c-assistant', 'assistant-only', 'assistant', '"opening"', null, 10);
+    insertMessage.run('m-slack', 'c-slack', 'legacy-slack', 'user', '"deploy"', '{"hookSource":{"im":"slack"}}', 10);
+    insertMessage.run('m-plugin-im', 'c-plugin-im', 'plugin-im', 'user', '"ping"', null, 10);
+    const listChannels = async () => {
+      const rows = await h.handlers.get('local-db:sessions:list')!({}, 100, 'active', { fresh: true }) as Array<{ id: string; imChannel?: string }>;
+      return Object.fromEntries(rows.map((row) => [row.id, row.imChannel ?? null]));
+    };
+    const expected = { visible: null, 'plugin-visible': null, 'assistant-only': null, 'legacy-slack': 'slack', 'plugin-im': 'im' };
+
+    expect(await listChannels()).toEqual(expected);
+    await vi.waitFor(() => expect(readImChannel('visible')).toBe(''));
+    expect(readImChannel('plugin-visible')).toBe('');
+    expect(readImChannel('assistant-only')).toBeNull();
+    expect(readImChannel('legacy-slack')).toBeNull();
+    expect(readImChannel('plugin-im')).toBeNull();
+
+    h.sqlite!.prepare('UPDATE messages SET agent_meta = ? WHERE id = ?').run('{"hookSource":{"im":"slack"}}', 'm-visible');
+    expect(await listChannels()).toEqual(expected);
+
+    expect(await persistPluginSessionImChannelInDb('plugin-visible', 'wechat')).toBe(false);
+    expect(readImChannel('plugin-visible')).toBe('');
+    await setSessionImChannelInDb('visible', 'telegram');
+    expect(await listChannels()).toEqual({ ...expected, visible: 'telegram' });
+
+    h.sqlite!.prepare("UPDATE plugin_task_requests SET payload = ? WHERE id = 'plugin-visible'").run('{"imProject":"chat"}');
+    expect(await listChannels()).toEqual({ ...expected, visible: 'telegram', 'plugin-visible': 'im' });
+    expect(readImChannel('plugin-visible')).toBe('');
   });
 });

@@ -36,6 +36,26 @@ export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   {
+    owner: 'B', kind: 'invoke', onlyModule: 'git-review/ipc.ts',
+    channel: /^git-review:(preview-local-merge|local-merge)$/,
+    reason: '本机桌面任务工作树与本地分支间的快进预览与执行，Host 客户端明确拒绝，设备链路不转发',
+  },
+  {
+    owner: 'B', kind: 'invoke', onlyModule: 'worktree/index.ts',
+    channel: /^worktree:repository-trust$/,
+    reason: '信任其他系统账号的仓库须由本机窗口里的用户当面确认',
+  },
+  {
+    owner: 'B', reason: '可信桌面窗口撤销本机失败的待切换意图，不改生效路由或输入队列',
+    kind: 'invoke', onlyModule: 'maker-ipc/register.ts',
+    channel: /^maker:withdraw-failed-agent-switch$/,
+  },
+  {
+    owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',
+    kind: 'invoke', onlyModule: 'maker-ipc/orcaWorkerLabelIpc.desktop.ts',
+    channel: /^orca:suggest-worker-labels$/,
+  },
+  {
     owner: 'W', reason: '可信窗口回执会话模型偏好的准备与保存结果', kind: 'event',
     onlyModule: 'host-platform/session-model-preference.desktop.ts', channel: /^maker:sync-session-model-pref$/,
   },
@@ -55,20 +75,37 @@ export const OWNERSHIP_RULES = [
     owner: 'B', reason: '未打包的 Desktop 注册本机插件开发调试入口', kind: 'invoke',
     onlyModule: 'cindy-brain/index.ts', developmentOnly: true, channel: /^ghosts:dev-runtime$/,
   },
-  { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
+  {
+    owner: 'B',
+    reason: '桌面内嵌插件逻辑页（ghostPreload）内部探活与消息管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping/send) 承担',
+    kind: 'invoke', onlyModule: 'cindy-brain/index.ts', embeddedPluginPipeOnly: true, channel: /^ghost-pipe:(ping|send)$/,
+  },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
   { owner: 'W', reason: '受信任桌面窗口打开本机设置，不经 Host', channel: /^maker:settings:open-local$/ },
+  { owner: 'W', kind: 'invoke', reason: '仅桌面本机选择和保存托管引擎目录，连接 Host 时不注册', channel: /^engine-root:(get|choose|reset)$/ },
+  { owner: 'W', kind: 'invoke', reason: '仅 Windows 桌面本机选择引擎来源，连接 Host 时不注册', channel: /^engine-root:source$/ },
+  { owner: 'W', kind: 'invoke', reason: '仅桌面本机卸载或安装托管 CLI 引擎，连接 Host 时不注册', channel: /^engine-root:managed-cli$/ },
   { owner: 'W', reason: '客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理', channel: /^check-environment$/ },
   { owner: 'W', reason: '窗口读取 Desktop 存量迁移执行进程的阶段和进度', channel: /^legacy-migration:get-state$/ },
   { owner: 'W', reason: '窗口刷新选中的本机主题，与桌面主题目录监视共用刷新器', channel: /^local-themes:list$/ },
   { owner: 'W', reason: '可信窗口发出就绪信号，由桌面启动编排接收', channel: /^app:ready-for-bot$/ },
   { owner: 'W', reason: '可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口', channel: /^safe-storage-read$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口', channel: /^setup-migration:state$/ },
+  {
+    owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',
+    reason: '原窗确认插件安装、接收进度并把迁移交给 Host（setup-migration:host-execute）；技能、插件、SSH、密钥和 Host 读取的设置由 Host 写，本窗只留本机设备设置、界面自有项和旧版 Host 的回退',
+    channel: /^setup-migration:apply$/,
+  },
   { owner: 'W', reason: '可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储', channel: /^setup-migration:reload-resume$/ },
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
+  {
+    owner: 'C', sub: 'device-link',
+    reason: '仅配对控制器通过 Device Link 调用，device-link.ts 注册后由 workerCollaborationCore.ts 校验并执行，无普通渲染器调用方',
+    channel: /^desktop-cmd:run$/,
+  },
   {
     owner: 'C', sub: 'device-link',
     reason: '远端调用由 Host 的 device-link 注册并执行',
@@ -100,9 +137,9 @@ export const OWNERSHIP_RULES = [
     channel: /^(cloud-login-window:(state|presented)|device-terminal:(state|ready|presented))$/,
   },
   { owner: 'W', kind: 'invoke', reason: '窗口确认存量迁移对话框，只解开本进程等待中的迁移或清空阶段，与 get-state 同属桌面启动状态', channel: /^legacy-migration:confirm$/ },
-  { owner: 'W', kind: 'invoke', reason: '启动页读取 Desktop 打开本机库时自身瘦身作业的内存进度；Host 不跑这项作业', channel: /^local-db:maintenance:startup-progress$/ },
 
   { owner: 'W', kind: 'invoke', reason: '外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读', channel: /^local-themes:write$/ },
+  { owner: 'W', kind: 'invoke', reason: '外观设置页移除一套已导入的本机主题包主题，更新安装索引并仅清理无引用的包目录；主题目录只由桌面加载，Host 不读', channel: /^local-themes:remove$/ },
   { owner: 'W', kind: 'invoke', reason: '添加 SSH 主机时按窗口填写的用户、主机名与公钥路径拼出安装命令，不读写本机或 Host 状态；客户端模式也由本机窗口注册', channel: /^maker:remote-ssh:build-install-cmd-inline$/ },
   {
     owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',
@@ -121,6 +158,11 @@ export const OWNERSHIP_RULES = [
     channel: /^ghosts:defer-ui-prompt$/,
   },
   {
+    owner: 'B', kind: 'event',
+    reason: '本机连接确认宿主在渲染进程挂载就绪的窗口本地信号，仅解除当前窗口等待中的弹窗投递，不写业务状态',
+    channel: /^local-agent:confirmation:ready$/,
+  },
+  {
     owner: 'B',
     reason: '窗口外壳、窗口布局与多窗口',
     channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|get-window-maximized-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:secondary-window:|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,
@@ -129,7 +171,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '窗口快捷键的本机注册、设置与通知',
-    channel: /^app-shortcuts:(set-override|clear-override|reset-all)$/,
+    channel: /^app-shortcuts:(set-override|clear-override|reset-all|configure-wayland-global)$/,
   },
   {
     owner: 'B',
@@ -160,8 +202,8 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '本机屏幕截取、录制、远程桌面与本机隐私权限',
-    channel: /^(region-screenshot|recording-preview|recording-audio|remote-desktop|away-guard|local-network:)/,
-    module: /^(region-screenshot|remote-desktop|remote-desktop-viewer|local-network)\b/,
+    channel: /^(region-screenshot|recording-preview|recording-audio|remote-desktop|ai-virtual-display:|away-guard|local-network:)/,
+    module: /^(region-screenshot|remote-desktop|remote-desktop-viewer|ai-virtual-display|local-network)\b/,
   },
   {
     owner: 'B',
@@ -229,6 +271,11 @@ export const OWNERSHIP_RULES = [
   },
   {
     owner: 'C', sub: 'window',
+    reason: '在本机打开用户装好的另一个应用：窗口直接处理，客户端模式下照常注册',
+    channel: /^companion-import:open-grok-bot$/,
+  },
+  {
+    owner: 'C', sub: 'window',
     reason: '用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册',
     channel: /^(fs:|read-file-bytes|read-file-for-attachment|peek-file-header|text-file:|file:thumbnail|process-monitor:(?:subscribe|unsubscribe)$)/,
     module: /^fsBrowse\b/,
@@ -271,6 +318,10 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'C', sub: 'two-phase-connected', channel: /^auth:initialize$/,
     reason: 'Desktop 完成窗口启动并调用 Host 的 /api/auth/refresh，账号权威在 Host；两半已接通，不再执行一次 initialize',
+  },
+  {
+    owner: 'C', sub: 'two-phase-connected', channel: /^auth:(enter|exit)-local$/,
+    reason: 'Desktop 原窗换一次性票据后调用 Host 专用回环 /api/auth/{enter,exit}-local，本地模式切换由 Host 执行；两半已接通',
   },
   { owner: 'A', reason: '账号与凭据', channel: /^(auth:|safe-storage|builtin-api-key|plugin-oauth|maker:(api-key|claude-oauth|xai-oauth|auth:|subscription))/ },
   { owner: 'A', reason: '供应商与模型', channel: /^(maker:(provider|model|usage|local-model|llamacpp|sync-provider|auxiliary-model|subagent-model|claude-session-route)|provider-group|provider-share|model-favorites|model-access)/ },
@@ -1110,6 +1161,182 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
     return false;
   }
 
+  function hasEmbeddedPluginPipeGuard(handlerArg) {
+    const fn = functionBody(handlerArg);
+    if (!fn || !ts.isBlock(fn.body) || fn.body.statements.length === 0) return false;
+    const first = fn.body.statements[0];
+    if (!ts.isExpressionStatement(first) || !ts.isCallExpression(first.expression)) return false;
+    const guardCall = first.expression;
+    if (guardCall.arguments.length !== 1 || !ts.isIdentifier(guardCall.expression)) return false;
+    const guardDecl = checker.getSymbolAtLocation(guardCall.expression)?.declarations?.[0];
+    if (!guardDecl || !ts.isImportSpecifier(guardDecl)
+      || (guardDecl.propertyName ?? guardDecl.name).text !== 'assertEmbeddedPluginPipeOwner'
+      || !/^\.\/pluginPipeOwnershipCore(?:\.js)?$/.test(guardDecl.parent.parent.parent.moduleSpecifier.text)) return false;
+    const arg = guardCall.arguments[0];
+    if (!ts.isCallExpression(arg) || arg.arguments.length !== 0 || !ts.isIdentifier(arg.expression)) return false;
+    const modeDecl = checker.getSymbolAtLocation(arg.expression)?.declarations?.[0];
+    return Boolean(modeDecl && ts.isImportSpecifier(modeDecl)
+      && (modeDecl.propertyName ?? modeDecl.name).text === 'isHostClientMode'
+      && /^\.\.\/host-client-mode(?:\.js)?$/.test(modeDecl.parent.parent.parent.moduleSpecifier.text));
+  }
+
+  function hasReassignment(rootNode, paramSymbol) {
+    let reassigned = false;
+    const visit = (node) => {
+      if (reassigned) return;
+      if (ts.isBinaryExpression(node)
+        && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+        && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        && ts.isIdentifier(node.left)
+        && checker.getSymbolAtLocation(node.left) === paramSymbol) {
+        reassigned = true;
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(rootNode);
+    return reassigned;
+  }
+
+  function isDirectCallToSymbol(expr, sym) {
+    const unwrapped = unwrapExpr(expr);
+    return Boolean(unwrapped && ts.isCallExpression(unwrapped) && ts.isIdentifier(unwrapped.expression)
+      && checker.getSymbolAtLocation(unwrapped.expression) === sym);
+  }
+
+  function isUnconditionalCommandExpr(expr, commandSymbol) {
+    const unwrapped = unwrapExpr(expr);
+    if (!unwrapped) return false;
+    if (isDirectCallToSymbol(unwrapped, commandSymbol)) return true;
+    if (!ts.isCallExpression(unwrapped) || !ts.isIdentifier(unwrapped.expression) || unwrapped.arguments.length < 2) {
+      return false;
+    }
+    const runnerDecl = checker.getSymbolAtLocation(unwrapped.expression)?.declarations?.[0];
+    if (!runnerDecl || !ts.isImportSpecifier(runnerDecl)
+      || (runnerDecl.propertyName ?? runnerDecl.name).text !== 'runPluginInteraction'
+      || !/^\.\/pluginInteractionCommandsCore(?:\.js)?$/.test(runnerDecl.parent.parent.parent.moduleSpecifier.text)) {
+      return false;
+    }
+    const thunk = functionBody(unwrapped.arguments[1]);
+    if (!thunk) return false;
+    return isUnconditionalCommandBody(thunk.body, commandSymbol);
+  }
+
+  function isUnconditionalCommandBody(body, commandSymbol) {
+    if (!ts.isBlock(body)) return isUnconditionalCommandExpr(body, commandSymbol);
+    if (body.statements.length === 0) return false;
+    const returns = [];
+    const collectReturns = (node) => {
+      if (ts.isFunctionLike(node)) return;
+      if (ts.isReturnStatement(node)) returns.push(node);
+      ts.forEachChild(node, collectReturns);
+    };
+    collectReturns(body);
+    const last = body.statements[body.statements.length - 1];
+    if (returns.length !== 1 || returns[0] !== last || !last.expression) return false;
+    return isUnconditionalCommandExpr(last.expression, commandSymbol);
+  }
+
+  function pluginCommandInvokesCallback(calleeIdent) {
+    const decl = checker.getSymbolAtLocation(calleeIdent)?.valueDeclaration;
+    if (!decl || !ts.isFunctionDeclaration(decl) || !decl.body || decl.parameters.length < 2) return false;
+    if (decl.getSourceFile() !== calleeIdent.getSourceFile()) return false;
+    const commandParam = decl.parameters[1];
+    if (!ts.isIdentifier(commandParam.name)) return false;
+    const commandSymbol = checker.getSymbolAtLocation(commandParam.name);
+    if (!commandSymbol || hasReassignment(decl.body, commandSymbol)) return false;
+    const returns = [];
+    const collectReturns = (node) => {
+      if (ts.isFunctionLike(node) && node !== decl) return;
+      if (ts.isReturnStatement(node)) returns.push(node);
+      ts.forEachChild(node, collectReturns);
+    };
+    collectReturns(decl.body);
+    const last = decl.body.statements[decl.body.statements.length - 1];
+    if (returns.length !== 1 || returns[0] !== last || !last.expression) return false;
+    const returnedFn = functionBody(last.expression);
+    if (!returnedFn) return false;
+    return isUnconditionalCommandBody(returnedFn.body, commandSymbol);
+  }
+
+  function forwardsEmbeddedPluginPipeHandler(call, channel) {
+    const keyParam = parameterOf(call.arguments[0]);
+    const wrapperFn = keyParam?.parent;
+    if (!wrapperFn || !ts.isArrowFunction(wrapperFn) || ts.isBlock(wrapperFn.body)
+      || wrapperFn.parameters[0] !== keyParam || wrapperFn.parameters.length < 2) {
+      return false;
+    }
+    const listenerParam = wrapperFn.parameters[1];
+    if (!ts.isIdentifier(listenerParam.name)) return false;
+    const listenerSymbol = checker.getSymbolAtLocation(listenerParam.name);
+    if (!listenerSymbol) return false;
+    const handlerExpr = unwrapExpr(call.arguments[1]);
+    if (!ts.isCallExpression(handlerExpr) || !ts.isIdentifier(handlerExpr.expression)
+      || handlerExpr.expression.text !== 'pluginCommand' || handlerExpr.arguments.length < 2) {
+      return false;
+    }
+    if (!pluginCommandInvokesCallback(handlerExpr.expression)) return false;
+    const innerFn = functionBody(handlerExpr.arguments[1]);
+    if (!innerFn) return false;
+    let bodyExpr = innerFn.body;
+    if (ts.isBlock(bodyExpr)) {
+      if (bodyExpr.statements.length !== 1 || !ts.isReturnStatement(bodyExpr.statements[0]) || !bodyExpr.statements[0].expression) {
+        return false;
+      }
+      bodyExpr = bodyExpr.statements[0].expression;
+    }
+    const forwarded = unwrapExpr(bodyExpr);
+    if (!ts.isCallExpression(forwarded) || !ts.isIdentifier(forwarded.expression)
+      || checker.getSymbolAtLocation(forwarded.expression) !== listenerSymbol) {
+      return false;
+    }
+    if (hasReassignment(wrapperFn.body, listenerSymbol)) return false;
+    const prop = wrapperFn.parent;
+    if (!prop || !ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) return false;
+    const handleMethodName = prop.name.text;
+    const obj = prop.parent;
+    if (!obj || !ts.isObjectLiteralExpression(obj) || !obj.parent || !ts.isCallExpression(obj.parent)
+      || obj.parent.arguments[0] !== obj) return false;
+    const registerParam = parameterOf(obj.parent.expression);
+    if (!registerParam) return false;
+    const callbacks = wrapperArguments(registerParam);
+    if (!callbacks || callbacks.length === 0) return false;
+    let matched = 0;
+    for (const cbArg of callbacks) {
+      const cb = functionBody(cbArg);
+      if (!cb || cb.parameters.length < 1 || !ts.isIdentifier(cb.parameters[0].name)) return false;
+      const regParam = cb.parameters[0].name;
+      const sf = regParam.getSourceFile();
+      const refs = service.getReferencesAtPosition(sf.fileName, regParam.getStart()) ?? [];
+      for (const ref of refs) {
+        if (ref.fileName === sf.fileName && ref.textSpan.start === regParam.getStart()) continue;
+        const refFile = program.getSourceFile(ref.fileName);
+        if (!refFile || isTestFile(ref.fileName)) continue;
+        const node = findNode(refFile, ref.textSpan.start);
+        const access = node?.parent;
+        const invoke = access?.parent;
+        if (!access || !ts.isPropertyAccessExpression(access) || access.expression !== node
+          || access.name.text !== handleMethodName || !invoke || !ts.isCallExpression(invoke)
+          || invoke.expression !== access || invoke.arguments.length < 2) {
+          return false;
+        }
+        const channels = constValues(invoke.arguments[0]);
+        if (!channels) return false;
+        if (!channels.includes(channel)) continue;
+        if (!hasEmbeddedPluginPipeGuard(invoke.arguments[1])) return false;
+        matched += 1;
+      }
+    }
+    return matched > 0;
+  }
+
+  function guardedForEmbeddedPluginPipe(call, site, channel) {
+    if (site.parent === call && call.arguments.length >= 2 && hasEmbeddedPluginPipeGuard(call.arguments[1])) {
+      return true;
+    }
+    return forwardsEmbeddedPluginPipeHandler(call, channel);
+  }
+
   function register(call, method, scope, bound = false, receiver) {
     const kind = REGISTER_METHODS.get(method);
     if (call.arguments.length < 2) return unsupported(call);
@@ -1135,6 +1362,7 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
       for (const channel of values) registrations.push({
         gui, sync, channel, kind, ...at, enclosing, perWebContents: atWindow,
         ...(channel === 'ghosts:dev-runtime' && registeredInUnpackagedApp(call) && { developmentOnly: true }),
+        ...((channel === 'ghost-pipe:ping' || channel === 'ghost-pipe:send') && guardedForEmbeddedPluginPipe(call, site, channel) && { embeddedPluginPipeOnly: true }),
         registeredAt: at.file === registeredAt.file && at.line === registeredAt.line ? undefined : `${registeredAt.file}:${registeredAt.line}`,
       });
     }
@@ -1622,9 +1850,6 @@ function contractKey({ kind = 'invoke', channel, sync }) {
 }
 
 export function classify(registration, contract) {
-  if (contractKey(registration) === 'invoke:plugin-market:cached-server-icon' && contract.has(contractKey(registration))) {
-    return { category: 'A', domain: '插件、技能与 MCP', reason: '缩略图已代理，等待同一 profile 的写权交接', basis: 'dependency' };
-  }
   if (contract.has(contractKey(registration))) return { category: 'contract' };
   if (!registration.proxyInput && registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };
@@ -1632,6 +1857,7 @@ export function classify(registration, contract) {
   const rule = OWNERSHIP_RULES.find((r) => (!r.kind || r.kind === (registration.sync ? 'sync' : registration.kind ?? 'invoke'))
     && (!r.onlyModule || (!registration.multipleModules && owningFile(registration) === MAIN_PREFIX + r.onlyModule))
     && (!r.developmentOnly || registration.developmentOnly)
+    && (!r.embeddedPluginPipeOnly || registration.embeddedPluginPipeOnly)
     && (r.channel?.test(registration.channel) || r.module?.test(module)));
   if (rule?.owner === 'B') return { category: 'B', reason: rule.reason, basis: 'rule' };
   if (registration.sync) {
@@ -1815,11 +2041,13 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
     const existing = channels.get(key);
     if (existing) {
       const developmentOnly = existing.developmentOnly && registration.developmentOnly;
+      const embeddedPluginPipeOnly = existing.embeddedPluginPipeOnly && registration.embeddedPluginPipeOnly;
       if (owningFile(existing) !== owningFile(registration)) existing.multipleModules = true;
       if (existing.perWebContents && !registration.perWebContents) {
         Object.assign(existing, registration, { perWebContents: false, group: moduleGroup(owningFile(registration)) });
       }
       if (!developmentOnly) delete existing.developmentOnly;
+      if (!embeddedPluginPipeOnly) delete existing.embeddedPluginPipeOnly;
       existing.sites.push(`${registration.file}:${registration.line}`);
       existing.gui = [...new Set([...existing.gui, ...(registration.gui ?? [])])].sort();
       existing.sync ||= Boolean(registration.sync);

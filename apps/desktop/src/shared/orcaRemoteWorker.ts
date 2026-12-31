@@ -7,6 +7,7 @@ export interface OrcaRemoteLead {
   releasedAt?: number;
   previousProviderDevices?: string[];
   runtimeClosed?: true;
+  ownedWorktree?: 1;
 }
 
 export interface OrcaRemoteReportDelivery {
@@ -59,6 +60,7 @@ export function parseOrcaRemoteLead(raw: unknown): OrcaRemoteLead | null {
     leadSessionId,
     leadTitle: text(record.leadTitle) ?? '',
     workerLabel,
+    ...(record.ownedWorktree === 1 ? { ownedWorktree: 1 as const } : {}),
     ...(releasedAt !== undefined && record.runtimeClosed === true ? { runtimeClosed: true as const } : {}),
     ...(releasedAt !== undefined ? { releasedAt } : {}),
   };

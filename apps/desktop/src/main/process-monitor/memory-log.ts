@@ -1,5 +1,7 @@
 import { getHeapStatistics } from 'node:v8';
+import { readV8CodeSpace, readV8HeapCodeStatistics } from './v8-code-space.js';
 import { sampleWorkerMemory } from './worker-memory.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 
 export interface MemoryLogMetric {
   type: string;
@@ -86,18 +88,36 @@ export function startMemoryLog(deps: MemoryLogDeps): () => void {
   let busy = false;
   const timer = setInterval(async () => {
     if (stopped || busy) return;
+    markMainLoopOperation('timer:memory-log');
     busy = true;
     try {
       const main = deps.memoryUsage();
       const metrics = deps.getMetrics?.();
       const heap = getHeapStatistics();
       const counters = deps.counters?.();
+      const codeSpace = readV8CodeSpace();
+      let codeStatistics: ReturnType<typeof readV8HeapCodeStatistics> = {};
+      try {
+        codeStatistics = readV8HeapCodeStatistics();
+      } catch (err) {
+        deps.log.warn('memory sample code statistics failed', { error: err instanceof Error ? err.message : String(err) });
+      }
       const workers = await sampleWorkerMemory(deps.getProcessMemoryInfo);
       if (stopped) return;
       deps.log.info(formatMemorySample(main, metrics, {
         ...counters,
         mainHeapPhysicalBytes: heap.total_physical_size,
         mainV8MallocBytes: heap.malloced_memory,
+        mainCodeSpaceUsedBytes: codeSpace.usedBytes,
+        mainCodeSpaceCommittedBytes: codeSpace.committedBytes,
+        ...(codeStatistics.codeAndMetadataBytes !== undefined
+          ? { mainV8CodeAndMetadataBytes: codeStatistics.codeAndMetadataBytes } : {}),
+        ...(codeStatistics.bytecodeAndMetadataBytes !== undefined
+          ? { mainV8BytecodeAndMetadataBytes: codeStatistics.bytecodeAndMetadataBytes } : {}),
+        ...(codeStatistics.externalScriptSourceBytes !== undefined
+          ? { mainV8ExternalScriptSourceBytes: codeStatistics.externalScriptSourceBytes } : {}),
+        ...(codeStatistics.cpuProfilerMetadataBytes !== undefined
+          ? { mainV8CpuProfilerMetadataBytes: codeStatistics.cpuProfilerMetadataBytes } : {}),
         ...workers,
       }));
     } catch (err) {

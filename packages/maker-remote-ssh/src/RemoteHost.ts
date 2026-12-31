@@ -3,12 +3,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { Client, type ConnectConfig, type ClientChannel, type TcpConnectionDetails } from 'ssh2';
+import type { Client, ConnectConfig, ClientChannel, TcpConnectionDetails } from 'ssh2';
+import { loadSsh2 } from './loadSsh2.js';
 
 import type { AuthFailureDetail, HostConfig, HostSnapshot, RemoteStatus } from './types.js';
 import { resolveAuth, type AgentAuthOutcome, type ResolvedAuth } from './credentials.js';
 import type { AgentUnavailableReason } from './sshAuthentication.js';
 import { type HostKeyStore, hostKeyFingerprint, hostKeyId, decideHostKey } from './hostKeys.js';
+import { dialTimeoutError } from './dialTimeout.js';
 
 export interface RemoteHostDeps {
   logger: {
@@ -334,37 +336,37 @@ function wrapChannel(channel: ClientChannel): ExecStreamHandle {
 
   channel.on('data', (chunk: Buffer) => {
     if (stdoutBytesListeners.size > 0) {
-      for (const cb of stdoutBytesListeners) cb(chunk);
+      for (const cb of [...stdoutBytesListeners]) cb(chunk);
     }
     if (stdoutListeners.size > 0) {
       const s = stdoutDecoder.write(chunk);
       if (s.length > 0) {
-        for (const cb of stdoutListeners) cb(s);
+        for (const cb of [...stdoutListeners]) cb(s);
       }
     }
   });
   channel.stderr.on('data', (chunk: Buffer) => {
     const s = stderrDecoder.write(chunk);
     if (s.length > 0) {
-      for (const cb of stderrListeners) cb(s);
+      for (const cb of [...stderrListeners]) cb(s);
     }
   });
   channel.on('close', (code: number | null, signal: string | null) => {
     const tail = stdoutDecoder.end();
     if (tail.length > 0) {
-      for (const cb of stdoutListeners) cb(tail);
+      for (const cb of [...stdoutListeners]) cb(tail);
     }
     const tailErr = stderrDecoder.end();
     if (tailErr.length > 0) {
-      for (const cb of stderrListeners) cb(tailErr);
+      for (const cb of [...stderrListeners]) cb(tailErr);
     }
-    for (const cb of closeListeners) cb({ code, signal });
+    for (const cb of [...closeListeners]) cb({ code, signal });
   });
   channel.on('error', (err: Error) => {
-    for (const cb of errorListeners) cb(err);
+    for (const cb of [...errorListeners]) cb(err);
   });
   channel.on('drain', () => {
-    for (const cb of drainListeners) cb();
+    for (const cb of [...drainListeners]) cb();
   });
 
   return {
@@ -576,30 +578,64 @@ export class RemoteHost {
       let active: ClientChannel | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
-      const complete = () => {
+      let activeStopped = false;
+      let removeChannelListeners: (() => void) | undefined;
+      const guardedChannels = new WeakSet<ClientChannel>();
+      const swallowTeardownError = () => undefined;
+      const guardClosingChannel = (channel: ClientChannel | undefined) => {
+        if (!channel || guardedChannels.has(channel)) return;
+        guardedChannels.add(channel);
+        const onTeardownClose = () => {
+          channel.off('error', swallowTeardownError);
+          channel.off('close', onTeardownClose);
+        };
+        channel.on('error', swallowTeardownError);
+        channel.once('close', onTeardownClose);
+      };
+      const complete = (channelClosed = false) => {
         if (settled) return false;
         settled = true;
         clearTimeout(timer);
         opts?.signal?.removeEventListener('abort', abort);
+        if (active && !channelClosed) {
+          guardClosingChannel(active);
+        }
+        removeChannelListeners?.();
         return true;
       };
       const close = (channel: ClientChannel | undefined) => {
-        try { channel?.signal('TERM'); } catch { }
-        try { channel?.close(); } catch { }
+        guardClosingChannel(channel);
+        try {
+          channel?.signal('TERM');
+        } catch {
+          swallowTeardownError();
+        }
+        try {
+          channel?.close();
+        } catch {
+          swallowTeardownError();
+        }
+      };
+      const stopActive = () => {
+        if (!active || activeStopped) return;
+        activeStopped = true;
+        close(active);
       };
       const fail = (error: unknown, stop = false) => {
         if (!complete()) return;
-        if (stop) close(active);
+        if (stop) stopActive();
         reject(error);
       };
       const abort = () => fail(opts?.signal?.reason, true);
       const timeOut = () => fail(new Error(`${label} timed out after ${timeoutMs}ms`), true);
 
       const onChannel = (err: Error | undefined, channel: ClientChannel) => {
-        if (settled) { close(channel); return; }
+        if (settled || active) {
+          if (channel !== active) close(channel);
+          return;
+        }
         if (err) { fail(err); return; }
         active = channel;
-        timer ??= setTimeout(timeOut, timeoutMs);
 
         let stdout = '';
         let stderr = '';
@@ -610,8 +646,7 @@ export class RemoteHost {
         const teardownOnCap = (): void => {
           if (truncated) return;
           truncated = true;
-          try { channel.signal('TERM'); } catch { }
-          try { channel.close(); } catch { }
+          stopActive();
         };
         const takeCapped = (chunk: Buffer, usedBytes: number): Buffer | null => {
           if (!capActive) return chunk;
@@ -623,43 +658,53 @@ export class RemoteHost {
 
         const stdoutDecoder = new StringDecoder('utf8');
         const stderrDecoder = new StringDecoder('utf8');
-        channel.on('data', (chunk: Buffer) => {
+        const onStdout = (chunk: Buffer) => {
           const kept = takeCapped(chunk, stdoutBytes);
           if (!kept) return;
           stdoutBytes += kept.length;
           stdout += stdoutDecoder.write(kept);
-        });
-        channel.stderr.on('data', (chunk: Buffer) => {
+        };
+        const onStderr = (chunk: Buffer) => {
           const kept = takeCapped(chunk, stderrBytes);
           if (!kept) return;
           stderrBytes += kept.length;
           stderr += stderrDecoder.write(kept);
-        });
-        channel.on('close', (exitCode: number | null, signal: string | null) => {
-          if (!complete()) return;
+        };
+        const onClose = (exitCode: number | null, signal: string | null) => {
+          if (!complete(true)) return;
           stdout += stdoutDecoder.end();
           stderr += stderrDecoder.end();
           resolve({ stdout, stderr, exitCode, signal, ...(truncated ? { truncated: true } : {}) });
-        });
-        channel.on('error', (error: Error) => fail(error));
+        };
+        const onError = (error: Error) => fail(error);
+        removeChannelListeners = () => {
+          channel.off('data', onStdout);
+          channel.stderr.off('data', onStderr);
+          channel.off('close', onClose);
+          channel.off('error', onError);
+        };
+        channel.on('data', onStdout);
+        channel.stderr.on('data', onStderr);
+        channel.on('close', onClose);
+        channel.on('error', onError);
 
         if (opts?.input != null) {
           try {
             opts.signal?.throwIfAborted();
             opts.beforeInput?.();
+            if (settled) return;
             channel.write(opts.input);
-            channel.end();
+            if (!settled) channel.end();
           } catch (error) {
             fail(error, true);
           }
         }
       };
       try {
-        if (opts?.signal) {
-          opts.signal.addEventListener('abort', abort, { once: true });
-          timer = setTimeout(timeOut, timeoutMs);
-        }
+        opts?.signal?.addEventListener('abort', abort, { once: true });
+        timer = setTimeout(timeOut, timeoutMs);
         opts?.beforeDispatch?.();
+        if (settled) return;
         client.exec(cmd, { env: opts?.env }, onChannel);
       } catch (error) {
         fail(error);
@@ -1304,6 +1349,7 @@ export class RemoteHost {
     this.lastAuthError = null;
 
     let auth: ResolvedAuth;
+    let ssh2: typeof import('ssh2');
     let assertReconnectCurrent: (() => void) | undefined;
     try {
       if (!options && this.captureReconnectTarget) {
@@ -1318,6 +1364,8 @@ export class RemoteHost {
         if (!isCurrentAttempt()) throw cancelledError();
         return passphrase ?? null;
       } : undefined);
+      if (!isCurrentAttempt()) throw cancelledError();
+      ssh2 = await loadSsh2();
     } catch (err) {
       if (!isCurrentAttempt()) throw cancelledError();
       const authError = (err as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
@@ -1342,10 +1390,13 @@ export class RemoteHost {
       attemptConfig.hostKeyAlias,
     );
     const strictHostKey = attemptConfig.strictHostKeyChecking === true;
-    const client = new Client();
+    const client = new ssh2.Client();
     this.client = client;
     const handshake = new AbortController();
     let accepted = false;
+    let tcpConnected = false;
+    let handshakeCompleted = false;
+    const isActiveAccepted = (): boolean => accepted && isCurrentAttempt() && this.client === client;
     const canVerify = () => {
       if (!isCurrentAttempt() || this.client !== client) return false;
       if (accepted) return true;
@@ -1386,13 +1437,27 @@ export class RemoteHost {
     let detachAbort: (() => void) | undefined;
     await new Promise<void>((resolve, reject) => {
       let settled = false;
-      let agentError: Error | undefined;
+      let refusedBeforeDial = true;
+
+      const teardownUnacceptedClient = () => {
+        if (this.client === client) this.client = null;
+        if (refusedBeforeDial) return;
+        try {
+          if (typeof client.destroy === 'function') client.destroy();
+          else client.end();
+        } catch {
+        }
+      };
 
       const onAbort = () => {
         if (settled) return;
         settled = true;
         handshake.abort();
-        if (isCurrentAttempt()) void this.disconnect();
+        if (isCurrentAttempt()) {
+          void this.disconnect();
+        } else {
+          teardownUnacceptedClient();
+        }
         reject(cancelledError());
       };
       const onReady = () => {
@@ -1412,22 +1477,31 @@ export class RemoteHost {
         resolve();
       };
 
-      const onError = (err: Error, refusedBeforeDial = false) => {
-        handshake.abort();
+      const onError = (err: Error, preDialRefusal = false) => {
         if (!isCurrentAttempt()) {
           if (!settled) {
             settled = true;
+            handshake.abort();
+            teardownUnacceptedClient();
             reject(cancelledError());
           }
           return;
         }
         if (settled) {
-          if (agentError) return;
+          if (!isActiveAccepted()) return;
           this.handlePostReadyError(err);
           return;
         }
         settled = true;
-        agentError = !this.hostKeyError && (err as Error & { level?: string }).level === 'agent'
+        handshake.abort();
+        const dialTimeout = dialTimeoutError({
+          cause: err,
+          tcpConnected,
+          handshakeCompleted,
+          host: attemptConfig.hostname,
+          port: attemptConfig.port,
+        });
+        const agentError = !this.hostKeyError && (err as Error & { level?: string }).level === 'agent'
           ? agentUnavailableError(err, this.formatAgentUnavailableError,
             attemptConfig.sshAuthentication?.identityAgent !== undefined ? 'endpoint-unavailable' : undefined)
           : undefined;
@@ -1444,51 +1518,64 @@ export class RemoteHost {
             ? agentError.message
             : this.lastAuthFailure
               ? formatAuthFailureHint(this.lastAuthFailure)
-              : err.message;
-        this.client = null;
+              : dialTimeout
+                ? dialTimeout.message
+                : err.message;
+        teardownUnacceptedClient();
         this.setStatus('failed');
-        this.log.warn('ssh connect failed', { id: this.id, error: err.message, ...connectFailureHint(err) });
-        if (refusedBeforeDial) {
+        this.log.warn('ssh connect failed', {
+          id: this.id,
+          error: err.message,
+          ...(dialTimeout ? { dialStage: dialTimeout.code } : {}),
+          ...connectFailureHint(err),
+        });
+        if (preDialRefusal) {
           reject(err);
           return;
         }
-        const rejectErr = agentError ?? this.hostKeyRejection() ?? new Error(this.lastError);
+        const rejectErr = agentError ?? this.hostKeyRejection() ?? dialTimeout ?? new Error(this.lastError);
         (rejectErr as Error & { cause?: unknown }).cause = err;
         reject(rejectErr);
       };
 
       const onClose = () => {
-        handshake.abort();
         if (!isCurrentAttempt()) {
           if (!settled) {
             settled = true;
+            handshake.abort();
+            teardownUnacceptedClient();
             reject(cancelledError());
           }
           return;
         }
         if (!settled) {
           settled = true;
-          const msg = this.lastError ?? 'connection closed before ready';
+          handshake.abort();
+          const msg = this.hostKeyError ?? 'connection closed before ready';
           this.lastError = msg;
-          this.client = null;
+          this.lastAuthFailure = undefined;
+          if (this.client === client) this.client = null;
           this.setStatus('failed');
-          reject(new Error(msg));
+          reject(this.hostKeyRejection() ?? new Error(msg));
           return;
         }
-        if (agentError) return;
+        if (!isActiveAccepted()) return;
         this.handlePostReadyClose();
       };
 
+      client.on('connect', () => {
+        tcpConnected = true;
+      });
       client.on('handshake', () => {
+        handshakeCompleted = true;
         if (!settled && isCurrentAttempt()) this.setStatus('authenticating');
       });
       client.on('ready', onReady);
-      client.on('error', onError);
+      client.on('error', (err: Error) => onError(err, false));
       client.on('close', onClose);
       signal.addEventListener('abort', onAbort, { once: true });
       detachAbort = () => signal.removeEventListener('abort', onAbort);
 
-      let refusedBeforeDial = true;
       try {
         assertReconnectCurrent?.();
         assertAdmitted();
@@ -1562,6 +1649,7 @@ export class RemoteHost {
       30_000,
     );
     this.setStatus('reconnecting');
+    if (this.disposed || this.userDisconnected) return;
     this.log.info('ssh scheduling reconnect', {
       id: this.id,
       attempt: this.reconnectAttempts,
@@ -1569,25 +1657,35 @@ export class RemoteHost {
     });
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      void this.startConnectAttempt().catch((err) => {
-        if (this.userDisconnected || this.hostKeyError) return;
+      const attempt = this.startConnectAttempt();
+      const attemptEpoch = this.connectionEpoch;
+      void attempt.catch((err) => {
+        if (this.disposed || this.connectionEpoch !== attemptEpoch || this.userDisconnected || this.hostKeyError) {
+          return;
+        }
         const code = (err as { code?: unknown } | null)?.code;
         if (this.captureDialAdmission && (code === 'PRECONDITION_FAILED' || code === 'OWNER_CHANGED'
           || code === 'SSH_PASSPHRASE_REQUIRED')) {
           this.setStatus('failed');
           return;
         }
+        if (this.lastError && isAuthFailure(this.lastError)) {
+          this.log.info('ssh skipping reconnect (auth failure is deterministic)', {
+            id: this.id,
+          });
+          this.setStatus('failed');
+          return;
+        }
         if (this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
           this.scheduleReconnect();
-        } else if (!(this.lastError && isAuthFailure(this.lastError))) {
+        } else {
           this.networkRecoveryArmed = this.readySinceConnect;
+          this.setStatus('failed');
           this.log.warn('ssh reconnect exhausted', {
             id: this.id,
             error: (err as Error).message,
             ...connectFailureHint(err),
           });
-        } else {
-          this.log.warn('ssh reconnect exhausted', { id: this.id, error: (err as Error).message });
         }
       });
     }, delay);

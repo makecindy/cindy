@@ -22,7 +22,7 @@ describe('turn model attribution', () => {
     `);
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
     const insert = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
-    insert.run('m1', 'first', 's1', 'user', 'hello', JSON.stringify({ executionModel: { agentKind: 'codex', model: 'gpt-a', providerId: 'p' } }), 1);
+    insert.run('m1', 'first', 's1', 'user', 'hello', JSON.stringify({ executionModel: { agentKind: 'codex', model: 'gpt-a', providerId: 'previous-provider' } }), 1);
     insert.run('m2', 'second', 's1', 'user', 'again', null, 2);
     state.db = drizzle(sqlite, { schema: { messages, sessions } });
     let current = true;
@@ -33,6 +33,7 @@ describe('turn model attribution', () => {
     const attribute = createTurnModelAttribution({
       maker: { getSession: () => live },
       captureModelChoice: (model, harness) => async (automatic = false) => { choices.push({ model, harness, automatic }); },
+      getLocalDeviceId: () => 'local-device',
       getSessionProvider: () => live.providerId,
       captureDataOwnerBroadcastScope: () => 'owner',
       isDataOwnerBroadcastScopeCurrent: () => current,
@@ -53,10 +54,10 @@ describe('turn model attribution', () => {
     f.attribute('s1', 'second');
     await f.settle();
     expect(f.choices).toEqual([{ model: 'gpt-b', harness: 'codex', automatic: false }]);
-    expect(f.patches).toEqual([{ clientId: 'second', executionModel: { agentKind: 'codex', model: 'gpt-b', providerId: 'p' } }]);
+    expect(f.patches).toEqual([{ clientId: 'second', executionModel: { providerDeviceId: 'local-device', agentKind: 'codex', model: 'gpt-b', providerId: 'p' } }]);
     expect(f.cards).toEqual([expect.objectContaining({
       clientId: 'model-change:second', role: 'assistant', agentKind: 'codex',
-      agentMeta: { modelChange: { fromModel: 'gpt-a', toModel: 'gpt-b', modelOnly: true } },
+      agentMeta: { modelChange: { fromModel: 'gpt-a', toModel: 'gpt-b', fromProviderId: 'previous-provider', toProviderId: 'p', toProviderDeviceId: 'local-device', modelOnly: true } },
     })]);
   });
 
@@ -72,11 +73,11 @@ describe('turn model attribution', () => {
         f.insert.run(clientId, clientId, 's1', 'user', 'hello', null, turn);
         f.attribute('s1', clientId);
         await f.settle();
-        expect(f.patches[turn]).toEqual({ clientId, executionModel: { ...live } });
+        expect(f.patches[turn]).toEqual({ clientId, executionModel: { ...live, providerDeviceId: 'local-device' } });
       }
       expect(f.cards).toEqual([expect.objectContaining({
         clientId: 'model-change:1', agentKind: 'acp',
-        agentMeta: { modelChange: { fromModel: 'A', toModel: 'B', modelOnly: true } },
+        agentMeta: { modelChange: { fromModel: 'A', toModel: 'B', fromProviderId: 'plugin-one', toProviderId: 'plugin-one', fromProviderDeviceId: 'local-device', toProviderDeviceId: 'local-device', modelOnly: true } },
       })]);
       expect(f.choices).toEqual(['A', 'B', 'B', 'C'].map(model => ({
         model, harness: 'plugin:other', automatic: false,
@@ -89,12 +90,20 @@ describe('turn model attribution', () => {
   it.each([
     [{ remoteHostId: 'ssh-host' }, [{ model: 'gpt-b', harness: 'codex', automatic: false }]],
     [{ agentDeviceId: 'peer-device' }, []],
+    [{ agentDeviceId: 'share:borrowed' }, []],
   ] as const)('reports SSH model choices and excludes peer-device choices (%j)', async (location, choices) => {
     const f = fixture({ agentKind: 'codex', model: 'gpt-b', providerId: 'p', ...location });
     try {
       f.attribute('s1', 'second');
       await f.settle();
       expect(f.choices).toEqual(choices);
+      const deviceId = 'agentDeviceId' in location && location.agentDeviceId === 'peer-device' ? location.agentDeviceId : undefined;
+      expect(f.cards).toEqual([expect.objectContaining({
+        agentMeta: { modelChange: {
+          fromModel: 'gpt-a', toModel: 'gpt-b', fromProviderId: 'previous-provider', toProviderId: 'p', modelOnly: true,
+          ...(deviceId && { toProviderDeviceId: deviceId }),
+        } },
+      })]);
     } finally {
       f.sqlite.close();
     }

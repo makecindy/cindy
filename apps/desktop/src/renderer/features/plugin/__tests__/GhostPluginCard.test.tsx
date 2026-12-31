@@ -157,14 +157,12 @@ describe('GhostPluginCard', () => {
     const view = render(card(toGhostPluginListItem({ ...ghost, byokManagedBy: [] })));
     expect(screen.getByText('newChat.pluginEngines.byokEnterpriseManaged').closest('.sr-only')).toBeNull();
     expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
-    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
 
     view.rerender(card(toGhostPluginListItem({ ...ghost, manifest: { ...manifest,
       tools: [{ name: 'lookup', description: 'Look up a record.' }],
     } })));
     expect(screen.queryByText('newChat.pluginEngines.byokEnterpriseManaged')).toBeNull();
     expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
-    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
   });
 
   it('opens plugin details from the whole card for a command plugin', () => {
@@ -257,7 +255,7 @@ describe('GhostPluginCard', () => {
       />,
     );
 
-    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.page.openAria' })).toBeNull();
   });
 
@@ -290,6 +288,26 @@ describe('GhostPluginCard', () => {
     expect(onPrimary).not.toHaveBeenCalled();
     expect(onManage).not.toHaveBeenCalled();
     expect(screen.queryByText(/upToDate/)).toBeNull();
+  });
+
+  it.each([
+    [{}, 'settings.ghosts.page.oauthReconnectSuggested'],
+    [{ sourcePluginName: 'Jira' }, 'settings.ghosts.page.oauthReconnectSuggestedInSource'],
+  ])('suggests reconnecting for %o while the plugin stays usable', (oauthReauthorizationSuggested, text) => {
+    const onPrimary = vi.fn();
+    const { rerender } = render(<GhostPluginCard item={{ ...commandPlugin, oauthReauthorizationSuggested }} onPrimary={onPrimary} onManage={vi.fn()} />);
+    expect(screen.getByText(text)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.page.chatAria' }));
+    expect(onPrimary).toHaveBeenCalledOnce();
+    rerender(<GhostPluginCard item={commandPlugin} onPrimary={onPrimary} onManage={vi.fn()} />);
+    expect(screen.queryByText(text)).toBeNull();
+  });
+
+  it('shows where a remote account may need to be reconnected', () => {
+    const { rerender } = render(<GhostPluginCard item={commandPlugin} accountNotice="Reconnect on Study Mac" onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.getByText('Reconnect on Study Mac')).toBeTruthy();
+    rerender(<GhostPluginCard item={commandPlugin} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.queryByText('Reconnect on Study Mac')).toBeNull();
   });
 
   it('keeps the expired OAuth status and unread dot on the same row with a reconnect entry', () => {
@@ -451,23 +469,16 @@ describe('GhostPluginCard', () => {
     act(() => __resetPluginInstallProgressForTest());
   });
 
-  it('sends a tool-only plugin to manage and renders no primary button', () => {
+  it('sends a tool-only plugin to manage without an agent-invoked label or primary button', () => {
     const onPrimary = vi.fn();
     const onManage = vi.fn();
-    render(<GhostPluginCard item={toolPlugin} onPrimary={onPrimary} onManage={onManage} />);
+    const { container } = render(<GhostPluginCard item={toolPlugin} onPrimary={onPrimary} onManage={onManage} />);
 
-    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
+    expect(screen.queryByRole('button', { name: /chatAria|useAria/ })).toBeNull();
+    expect(container.querySelector('.plugin-installed-name-group')?.className).not.toContain('flex-wrap');
+    expect(container.querySelector('.plugin-installed-row-badges')?.className).toContain('shrink-0');
     fireEvent.click(screen.getByRole('button', { name: 'Pure Tool' }));
-    expect(onManage).toHaveBeenCalledTimes(1);
-    expect(onPrimary).not.toHaveBeenCalled();
-  });
-
-  it('opens details from the non-interactive agent-invoked hint', () => {
-    const onPrimary = vi.fn();
-    const onManage = vi.fn();
-    render(<GhostPluginCard item={toolPlugin} onPrimary={onPrimary} onManage={onManage} />);
-
-    fireEvent.click(screen.getByText('settings.ghosts.page.agentInvoked'));
     expect(onManage).toHaveBeenCalledTimes(1);
     expect(onPrimary).not.toHaveBeenCalled();
   });
@@ -536,6 +547,41 @@ describe('GhostPluginCard', () => {
 
     expect(container.querySelector('.lucide-image')).toBeTruthy();
     expect(screen.queryByText('M')).toBeNull();
+  });
+
+  it('clears the retained local icon when an installed plugin updates to a version without an icon', () => {
+    const localDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    const { container, rerender } = render(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.0.0',
+          iconDataUrl: localDataUrl,
+          localIconDataUrl: localDataUrl,
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(localDataUrl);
+
+    rerender(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.1.0',
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('svg')).not.toBeNull();
   });
 
   it('renders the Mermaid fallback symbol on the theme elevated surface', () => {
@@ -859,6 +905,31 @@ describe('MarketPluginCard', () => {
     expect(container.querySelector('button button')).toBeNull();
   });
 
+  it('keeps the original sort metric or search downloads without adding weekly calls', () => {
+    const usageStatistics = { usageCountLast7Days: '1113', asOf: '2026-12-25T08:30:00.000Z' };
+    const item = { ...marketPlugin, usageStatistics, downloadStatistics: { requestCount: '12480' },
+      sortValue: '2026-11-20T02:41:00.000Z' };
+    const props = { busy: false, onSelect: vi.fn(), onIconLoadError: vi.fn() };
+    const metric = { kind: 'date', label: 'Updated' } as const;
+    const view = render(<MarketPluginCard {...props} item={item} metric={metric} />);
+    const weekly = () => screen.queryByRole('group', { name: 'settings.ghosts.detail.heroWeeklyUsage 1,113' });
+    expect(screen.getByRole('group', { name: /Updated/ })).toBeTruthy();
+    expect(weekly()).toBeNull();
+    expect(screen.queryByText('1.1k')).toBeNull();
+    view.rerender(<MarketPluginCard {...props} item={item} />);
+    expect(screen.getByText('12.4k')).toBeTruthy();
+    expect(weekly()).toBeNull();
+    expect(screen.queryByText('1.1k')).toBeNull();
+    view.rerender(<MarketPluginCard {...props} item={{ ...item, sortValue: 1113 }}
+      metric={{ kind: 'count', label: '最近热门' }} />);
+    expect(screen.getByRole('group', { name: '最近热门 1,113' }).textContent).toBe('1.1k');
+    expect(screen.getAllByText('1.1k')).toHaveLength(1);
+    view.rerender(<MarketPluginCard {...props} item={{ ...item, scope: 'personal' }} />);
+    expect(weekly()).toBeNull();
+    view.rerender(<MarketPluginCard {...props} item={marketPlugin} metric={metric} />);
+    expect(view.container.textContent).not.toContain('1.1k');
+  });
+
   it('uses server metric labels for sorted rows and hides missing or invalid values', async () => {
     const item = { ...marketPlugin, downloadStatistics: { requestCount: '12480' }, sortValue: 286849 };
     const props = { busy: false, onSelect: vi.fn(), onIconLoadError: vi.fn() };
@@ -1023,6 +1094,42 @@ describe('installed Plugin disclosure', () => {
         .getAttribute('aria-expanded'),
     ).toBe('true');
     expect(container.querySelector('.plugin-installed-preview-stack')).toBeNull();
+  });
+
+  it('clears the retained preview icon when an installed plugin icon is removed', () => {
+    const iconUrl = 'https://plugins.example.invalid/preview-v1.png';
+    const item = {
+      ...commandPlugin,
+      id: 'preview-removal',
+      name: 'Preview Removal',
+      origin: 'public' as const,
+      marketUpdate: null,
+      iconDataUrl: iconUrl,
+    };
+    const { container, rerender } = render(
+      <InstalledPluginDisclosure
+        expanded={false}
+        controlsId="installed-overflow"
+        totalCount={4}
+        previewItems={[item]}
+        onToggle={vi.fn()}
+      />,
+    );
+    const previewImg = container.querySelector('.plugin-installed-preview-card img');
+    expect(previewImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(previewImg!);
+
+    rerender(
+      <InstalledPluginDisclosure
+        expanded={false}
+        controlsId="installed-overflow"
+        totalCount={4}
+        previewItems={[{ ...item, iconDataUrl: undefined }]}
+        onToggle={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('.plugin-installed-preview-card img')).toBeNull();
+    expect(container.querySelector('.plugin-installed-preview-card svg')).not.toBeNull();
   });
 
   it('keeps collapsed overflow hidden and inert until expanded', () => {

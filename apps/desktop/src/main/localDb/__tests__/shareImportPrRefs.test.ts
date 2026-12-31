@@ -15,7 +15,7 @@ import type { DbClient } from '../client/DbClient';
 import * as currentDb from '../client/current.js';
 import { reconcileUpdatedMessagePrRefs } from '../messagePrRefs';
 import { tx } from '../worker/opHandlers/tx';
-import { ghostCards, mcpAppViewStates, messages, migrationMeta, orcaTeams, orcaWorkers, sessionPrRefs, sessions, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests } from '../schema';
+import { ghostCards, mcpAppViewStates, messages, migrationMeta, orcaTeams, orcaWorkers, sessionImports, sessionPrRefs, sessions, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests } from '../schema';
 import { createShareDraftAuthority } from '../../session-share/shareDraftAuthorityCore';
 import { DB_TRANSPORT_OUTCOME_UNKNOWN } from '../client/DbTransport';
 import { commitShareImport, createShareImportExecutors, inspectShareFile } from '../../session-share/sessionShareImport';
@@ -60,13 +60,14 @@ vi.mock('../dialogueWorkspace.js', () => ({ ensureDialogueWorkspaceDir: vi.fn() 
 const root = mkdtempSync(path.join(os.tmpdir(), 'share-pr-refs-'));
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers, ghostCards, mcpAppViewStates, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests] as SQLiteTable[]) {
+for (const table of [sessions, messages, sessionImports, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers, ghostCards, mcpAppViewStates, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(c => `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
 }
 sqlite.exec(
   'CREATE UNIQUE INDEX pr_identity ON session_pr_refs(session_id,provider,host,owner,repo,pr_number)',
 );
+sqlite.exec('CREATE UNIQUE INDEX uniq_session_imports_source ON session_imports(source,source_session_id)');
 sqlite.exec('CREATE UNIQUE INDEX shared_identity ON shared_task_events(shared_task_id,kind,revision)');
 sqlite.exec('CREATE UNIQUE INDEX message_identity ON messages(session_id,client_id)');
 const client = {
@@ -140,7 +141,7 @@ function commit(draftId: string) {
 const numbers = async (id: string) => (await listPrRefs(id)).map(r => r.prNumber).sort((a, b) => a - b);
 
 beforeEach(() => {
-  sqlite.exec('DELETE FROM sessions; DELETE FROM messages; DELETE FROM session_pr_refs; DELETE FROM migration_meta; DELETE FROM orca_teams; DELETE FROM orca_workers;');
+  sqlite.exec('DELETE FROM session_imports; DELETE FROM sessions; DELETE FROM messages; DELETE FROM session_pr_refs; DELETE FROM migration_meta; DELETE FROM orca_teams; DELETE FROM orca_workers;');
   db.insert(migrationMeta).values({ key: 'git_context_pr_refs_backfill_v2', value: 'done' }).run();
   h.client = client;
   h.afterCommit = null;
@@ -234,6 +235,9 @@ describe('share import PR associations', () => {
     expect(receipt.orcaWorkers).toBe(1);
     expect('replacedSessions' in receipt).toBe(false);
     expect(finalizeHost).toHaveBeenCalledTimes(2);
+    expect(db.select().from(sessionImports).all()).toMatchObject([
+      { sessionId: receipt.sessionId, source: 'shared', mode: 'handoff', status: 'ready' },
+    ]);
     expect(db.select().from(sessionPrRefs).all()).toHaveLength(6);
     const activeSessions = db.select().from(sessions).all().filter((row) => row.status !== 'deleted');
     expect(activeSessions.map((row) => row.id)).toContain(receipt.sessionId);

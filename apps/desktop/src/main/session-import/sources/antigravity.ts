@@ -2,6 +2,8 @@ import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+
 import { parseJsonLine, readLines } from '../lineReader.js';
 import type {
   NormalizedImage,
@@ -355,7 +357,7 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
 export const antigravityAdapter: SourceAdapter = {
   id: 'antigravity',
   label: 'Antigravity',
-  preferredPluginEngine: 'antigravity',
+  preferredPluginEngine: isAntigravityEngine,
   list,
   read,
 };

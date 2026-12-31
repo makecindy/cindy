@@ -22,6 +22,9 @@ import { markAppContentWindow } from '../../windowFocusClassifier';
 import { configureOwnerContext } from '../../ownerContext';
 import { registerMakerForkIpc } from '../fork';
 import { MAKER_INVOKE } from '../channels';
+import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
+import { forkError } from '../../maker-orchestration/sessionBranchCreationCore';
+import { extractIpcError } from '../../../shared/ipcError';
 
 describe('side chat IPC caller boundary', () => {
   const channels = [MAKER_INVOKE.SIDE_CHAT, MAKER_INVOKE.SIDE_CHAT_LIST];
@@ -100,6 +103,56 @@ describe('side chat IPC caller boundary', () => {
       await expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () => invoke(channel, {})))
         .resolves.toEqual(channel === channels[0] ? { id: 'child', source: 'side-chat' } : [{ id: 'child', source: 'side-chat' }]);
     }
+  });
+
+  it('preserves wire IPC prefixes when side chat creation fails with forkError codes', async () => {
+    const invokeFailure = async (): Promise<Error> => {
+      try {
+        await invoke(channels[0], event());
+      } catch (err) {
+        expect(err).toBeInstanceOf(Error);
+        return err as Error;
+      }
+      throw new Error('Expected side chat invocation to reject');
+    };
+
+    mocks.create.mockRejectedValueOnce(forkError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply'));
+    const noAssistant = await invokeFailure();
+    expect(extractIpcError(new Error(noAssistant.message))).toEqual({
+      code: 'NO_PRIOR_ASSISTANT',
+      message: 'Wait for the first completed reply',
+    });
+
+    mocks.create.mockRejectedValueOnce(forkError('CODEX_FORK_STATE_UNAVAILABLE', 'codex archived at /private/path'));
+    const codexFailed = await invokeFailure();
+    expect(extractIpcError(new Error(codexFailed.message))).toEqual({
+      code: 'CODEX_FORK_STATE_UNAVAILABLE',
+      message: 'Native history state is unavailable',
+    });
+    expect(codexFailed.message).not.toContain('/private/path');
+
+    mocks.create.mockRejectedValueOnce(forkError('CODEX_FORK_STATE_UNAVAILABLE', CODEX_RESUME_NOT_READY_WIRE_MESSAGE));
+    const codexNotReady = await invokeFailure();
+    expect(extractIpcError(new Error(codexNotReady.message))).toEqual({
+      code: 'CODEX_FORK_STATE_UNAVAILABLE',
+      message: CODEX_RESUME_NOT_READY_WIRE_MESSAGE,
+    });
+
+    mocks.create.mockRejectedValueOnce(forkError('UNSUPPORTED_HISTORY', 'internal legacy boundary detail'));
+    const unsupportedHistory = await invokeFailure();
+    expect(extractIpcError(new Error(unsupportedHistory.message))).toEqual({
+      code: 'FORK_UNSUPPORTED_HISTORY',
+      message: 'Could not create a side chat from this history',
+    });
+    expect(unsupportedHistory.message).not.toContain('internal legacy boundary detail');
+
+    mocks.create.mockRejectedValueOnce(new Error('unexpected failure'));
+    const genericFailed = await invokeFailure();
+    expect(extractIpcError(new Error(genericFailed.message))).toEqual({
+      code: 'PRECONDITION_FAILED',
+      message: 'Could not create a side chat from this history',
+    });
+    expect(mocks.broadcast).not.toHaveBeenCalled();
   });
 
   it.each(['wrong-channel', 'shared-task'])('rejects %s remote context on both routes', async kind => {

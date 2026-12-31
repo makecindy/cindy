@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "cloud-settings-client:read",
+  "row": "| `cloud-settings-client:read` | invoke | contract | — | 0 | `cloud-settings-client/runtime.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

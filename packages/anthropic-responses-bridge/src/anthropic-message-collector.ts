@@ -1,3 +1,5 @@
+import type { AnthropicSseEvent } from './translate-sse.js';
+
 interface ContentBlockState {
   index: number;
   block: Record<string, unknown>;
@@ -20,9 +22,10 @@ export class AnthropicMessageCollector {
   private message: Record<string, unknown> | null = null;
   private readonly blocks = new Map<number, ContentBlockState>();
   private stopped = false;
+  private explicitEmptyRefusal = false;
   private error: { type: string; message: string } | null = null;
 
-  push(event: { event: string; data: Record<string, unknown> }): void {
+  push(event: AnthropicSseEvent): void {
     if (this.error || this.stopped) return;
 
     switch (event.event) {
@@ -43,6 +46,7 @@ export class AnthropicMessageCollector {
         break;
       case 'message_stop':
         this.stopped = true;
+        this.explicitEmptyRefusal = event.explicitEmptyRefusal === true;
         break;
       case 'error': {
         const error = isRecord(event.data.error) ? event.data.error : {};
@@ -72,7 +76,7 @@ export class AnthropicMessageCollector {
     const content = [...this.blocks.values()]
       .sort((a, b) => a.index - b.index)
       .map((state) => state.block);
-    if (content.length === 0) {
+    if (content.length === 0 && !(this.explicitEmptyRefusal && this.message.stop_reason === 'refusal')) {
       return {
         ok: false,
         error: { type: 'api_error', message: 'upstream response contained no content blocks' },

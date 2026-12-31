@@ -1,3 +1,5 @@
+import type { FeishuReplySettingInput } from '../../../desktop/src/shared/botImConnection.js';
+import { setBotImConnectionFeishuReplySetting } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { readImTaskDefaultsSnapshot } from '../../../desktop/src/shared/imTaskDefaultsCore.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -63,12 +65,34 @@ declare module './family-ports.js' {
 export const imBindingsAssembly = {
   ports: { imBindings: 'eager' },
   family: 'im-bindings',
-  resultFields: IM_BINDINGS_RESULT_FIELDS,
-  bind: ctx => imBindingsIpcBindings({
-    getImBindingReads: () => imBindingReadsFor(ctx),
-    getImBindingWrites: () => ctx.imBindings?.getImBindingWrites?.(),
+  resultFields: {
+    ...IM_BINDINGS_RESULT_FIELDS,
+    'botImConnection:set-feishu-reply-setting': { result: { enabled: 'required' } },
+  },
+  bind: ctx => ({
+    ...imBindingsIpcBindings({
+      getImBindingReads: () => imBindingReadsFor(ctx),
+      getImBindingWrites: () => ctx.imBindings?.getImBindingWrites?.(),
+    }),
+    'botImConnection:set-feishu-reply-setting': async ([payload], request) => {
+      const hold = ctx.profileHoldGeneration();
+      const check = () => {
+        request.signal.throwIfAborted();
+        ctx.assertWritable();
+        const owner = ctx.imBindings?.readOwner();
+        if (!owner?.dataOwnerId || !matchesHostIpcOwnerStamp(owner, request.owner)
+          || ctx.ownerId() !== owner.dataOwnerId || ctx.localDbAdmission.isOwnerBoundaryPending()
+          || ctx.profileHoldGeneration() !== hold) throwIpcError('OWNER_CHANGED', 'Active account changed');
+      };
+      check();
+      const input = payload as FeishuReplySettingInput;
+      const updated = await setBotImConnectionFeishuReplySetting(input, check);
+      check();
+      if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+      return { enabled: input.enabled };
+    },
   }),
-  replyChannels: [IM_BINDING_LIST, IM_BINDING_RESOLVE, IM_BINDING_REVOKE],
+  replyChannels: [IM_BINDING_LIST, IM_BINDING_RESOLVE, IM_BINDING_REVOKE, 'botImConnection:set-feishu-reply-setting'],
   replyScope: ctx => imBindingReadsFor(ctx)?.captureReplyScope() ?? (() => true),
   nativeOwnerPushChannels: [IM_BINDING_CHANGED],
 } satisfies HostFamilyAssembly;

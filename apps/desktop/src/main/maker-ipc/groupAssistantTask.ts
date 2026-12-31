@@ -1,9 +1,8 @@
 import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
 import { BOT_GROUP_ASSISTANT_NAME } from '../../shared/botGroupChat.js';
 import { formatGroupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
-import type { GroupRepository } from '../../shared/botGroupChat.js';
 import type { ChatAssistantSessionRecord } from './chatServerWorkspaces.js';
-import type { GroupProjectFolders, GroupProjectRoom } from './groupProjectFolder.js';
+import type { GroupProjectFolders, GroupProjectRequest, GroupProjectRoom } from './groupProjectFolder.js';
 
 export interface GroupAssistantTask {
   sessionId: string;
@@ -11,6 +10,16 @@ export interface GroupAssistantTask {
   topicName?: { initialTitle?: string; topic: GroupTaskTopic };
   delivered: Record<string, string>;
   modelFallback?: { name?: string };
+}
+
+export class GroupAssistantTaskStartError extends Error {
+  readonly unsupportedEffort: boolean;
+
+  constructor(failure: { code: string; message: string }) {
+    super(botGroupRuntimeFailureCode(failure));
+    this.unsupportedEffort = failure.code === 'LANE_UNAVAILABLE'
+      && /^(?:\[INVALID_PARAMS\] )?effort "(?:minimal|low|medium|high|xhigh|max|ultra|persistent)" not supported by model "[^\r\n]+"[.:] valid: /.test(failure.message);
+  }
 }
 
 const MAX_PREVIOUS_ASSISTANT_SESSION_IDS = 50;
@@ -33,7 +42,7 @@ export function createGroupAssistantTasks(deps: {
 }) {
   const lookups = new Map<string, Promise<GroupAssistantTask>>();
 
-  async function find(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
+  async function find(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupProjectRequest, subject?: string): Promise<GroupAssistantTask> {
     if (!deps.ensureSession) throw new Error('MEMBER_UNAVAILABLE');
     const key = taskKey(room.id, threadRootId);
     const saved = deps.store().read()[key];
@@ -45,7 +54,7 @@ export function createGroupAssistantTasks(deps: {
     const name = formatGroupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, deps.groupChannel(), subject ?? '');
     const ensured = await deps.ensureSession({ ...(saved?.projectDir === folder.dir ? { sessionId: saved.sessionId } : {}),
       title: name.title, projectDir: folder.dir });
-    if (!ensured.ok) throw new Error(botGroupRuntimeFailureCode({ code: ensured.errorCode, message: ensured.message }));
+    if (!ensured.ok) throw new GroupAssistantTaskStartError({ code: ensured.errorCode, message: ensured.message });
     if (!deps.current()) throw new Error('OWNER_CHANGED');
     const all = deps.store().read();
     const existing = all[key];
@@ -75,7 +84,7 @@ export function createGroupAssistantTasks(deps: {
   }
 
   return {
-    forRequest(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
+    forRequest(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupProjectRequest, subject?: string): Promise<GroupAssistantTask> {
       const key = taskKey(room.id, threadRootId);
       const lookup = (lookups.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => find(room, isCurrent, threadRootId, request, subject));
       lookups.set(key, lookup);

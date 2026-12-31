@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:project-automation:pending-imports",
+  "row": "| `maker:project-automation:pending-imports` | invoke | contract | — | 1 | `maker-ipc/project-automation.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -33,13 +33,27 @@ describe('remoteCcQueryFactory cleanup wiring', () => {
     expect(rethrow).toBeGreaterThan(cleanup);
   });
 
-  it('runs mcpCleanup before dispose on remoteQuery.close', () => {
+  it('runs mcpCleanup before dispose on remoteQuery.close and remoteQuery.detach', () => {
+    const cleanupHelper = source.indexOf('const cleanupMcpOnce = (): void =>');
     const disposeFn = source.indexOf('const disposeWithMcpCleanup = async');
-    expect(disposeFn).toBeGreaterThan(-1);
-    const cleanup = source.indexOf('mcpCleanup();', disposeFn);
+    const detachFn = source.indexOf('const detachWithMcpCleanup = async');
+    expect(cleanupHelper).toBeGreaterThan(-1);
+    expect(disposeFn).toBeGreaterThan(cleanupHelper);
+    expect(detachFn).toBeGreaterThan(disposeFn);
+
+    const rawCleanup = source.indexOf('mcpCleanup();', cleanupHelper);
+    expect(rawCleanup).toBeGreaterThan(cleanupHelper);
+    expect(rawCleanup).toBeLessThan(disposeFn);
+
+    const disposeCleanup = source.indexOf('cleanupMcpOnce();', disposeFn);
     const dispose = source.indexOf('await dispose();', disposeFn);
-    expect(cleanup).toBeGreaterThan(disposeFn);
-    expect(dispose).toBeGreaterThan(cleanup);
+    expect(disposeCleanup).toBeGreaterThan(disposeFn);
+    expect(dispose).toBeGreaterThan(disposeCleanup);
+
+    const detachCleanup = source.indexOf('cleanupMcpOnce();', detachFn);
+    const detach = source.indexOf('await detach();', detachFn);
+    expect(detachCleanup).toBeGreaterThan(detachFn);
+    expect(detach).toBeGreaterThan(detachCleanup);
   });
 
   it('threads session vendorOptions into buildCcRemoteHttpMcpServers (worker bootstrap race)', () => {

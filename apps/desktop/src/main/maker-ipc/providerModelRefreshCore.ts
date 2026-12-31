@@ -18,6 +18,42 @@ export interface ProviderModelRefreshPorts {
   rediscoverModels(providerId: string): Promise<ProviderModelDiscoveryFailure | null>;
 }
 
+export function createSubscriptionModelRediscovery(deps: {
+  resolvePoolProvider(providerId: string): { kind: 'anthropic' | 'openai' } | null;
+  isCodexAccountProvider(providerId: string): boolean;
+  codexAccountState(providerId: string): { authenticated: boolean };
+  getScopeKey(): unknown;
+  refreshAgentLocalModels(agent: 'claude-code' | 'codex', options: {
+    providerId: string;
+    credentialMode: 'oauth-bearer';
+    assertCurrent?: () => void;
+  }): Promise<boolean>;
+}): ProviderModelRefreshPorts['rediscoverModels'] {
+  return async (providerId) => {
+    const ref = deps.resolvePoolProvider(providerId);
+    let assertCurrent: (() => void) | undefined;
+    if (!ref) {
+      if (!deps.isCodexAccountProvider(providerId)) return null;
+      if (!deps.codexAccountState(providerId).authenticated) {
+        return { kind: 'unauthorized', at: new Date().toISOString() };
+      }
+      const scope = deps.getScopeKey();
+      assertCurrent = () => {
+        if (scope !== deps.getScopeKey() || !deps.isCodexAccountProvider(providerId)) {
+          throw new Error('Account changed during model discovery');
+        }
+      };
+    }
+    const applied = await deps.refreshAgentLocalModels(ref?.kind === 'anthropic' ? 'claude-code' : 'codex', {
+      providerId, credentialMode: 'oauth-bearer',
+      ...(assertCurrent && { assertCurrent }),
+    });
+    assertCurrent?.();
+    if (!applied) throw new Error('Subscription model discovery did not produce a current snapshot');
+    return null;
+  };
+}
+
 export function createProviderModelRefreshCore(deps: ProviderModelRefreshPorts, log: {
   warn(message: string, meta: { providerId: string; error: string }): void;
 }) {

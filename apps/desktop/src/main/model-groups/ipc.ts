@@ -1,27 +1,41 @@
 import { applyModelGroupSwitchOffer, type SwitchOfferApplier } from './switchOfferCore.js';
 import { and, asc, eq } from 'drizzle-orm';
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 
 import { MODEL_GROUPS_IPC, type ModelGroupApplySwitchOfferResult } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
 import { messages } from '../localDb/schema.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
+import { createLogger } from '../logger.js';
+import { selectMakerBroadcastTargets } from '../maker-ipc/broadcastTargets.js';
+import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
 import { markProviderGroupReleased } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { bindSessionSubscriptionAccount } from '../subscription-accounts/runtime.js';
-import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, warmDesktopAutoUsageProfile } from './desktopResolver.js';
-import { createModelGroupHandlers, type ModelGroupHandlersPorts } from './handlersCore.js';
+import {
+  desktopModelGroupRuntime,
+  readDesktopModelGroupTaskAccount,
+  readSharedRouteQuota,
+  registerDesktopModelGroupRemoteCatalogUpdatedNotifier,
+  warmDesktopAutoUsageProfile,
+} from './desktopResolver.js';
+import { createModelGroupHandlers, type ModelGroupAccountRecovery, type ModelGroupHandlersPorts } from './handlersCore.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
 
-let pendingSelectionPorts: Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick' | 'withSelectionLock' | 'readSessionModelChoice' | 'saveDeferredRouteChoice' | 'cancelDeferredRouteChoice'> = {};
+const log = createLogger('model-groups:ipc');
 
-export function registerModelGroupPendingSelection(ports: typeof pendingSelectionPorts): void {
-  pendingSelectionPorts = ports;
+type PendingSelectionPorts = ModelGroupAccountRecovery & Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick'
+  | 'withSelectionLock' | 'readSessionModelChoice' | 'saveDeferredRouteChoice' | 'cancelDeferredRouteChoice'>;
+let pendingSelectionPorts: Partial<PendingSelectionPorts> = {};
+
+export function registerModelGroupPendingSelection(ports: PendingSelectionPorts | null): void {
+  pendingSelectionPorts = ports ?? {};
 }
 
 let switchOfferApplier: SwitchOfferApplier | null = null;
@@ -59,7 +73,8 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
   isDeviceLink: () => isDeviceLinkInvoke(),
   deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
   readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
-  readTaskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+  readTaskAccount: (sessionId, providerId, nativeSessionId) =>
+    readDesktopModelGroupTaskAccount(sessionId, providerId, nativeSessionId),
   readPendingSessionTarget: (sessionId) => pendingSelectionPorts.readPendingSessionTarget?.(sessionId) ?? null,
   markPendingModelGroupPick: (sessionId, pickedKey) => pendingSelectionPorts.markPendingModelGroupPick?.(sessionId, pickedKey),
   withSelectionLock: (sessionId, work) => pendingSelectionPorts.withSelectionLock?.(sessionId, work) ?? work(() => {}),
@@ -68,27 +83,56 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
     if (!pendingSelectionPorts.saveDeferredRouteChoice) throw new Error('Model selection is unavailable');
     await pendingSelectionPorts.saveDeferredRouteChoice(...args);
   },
-  cancelDeferredRouteChoice: async (sessionId, beforeMutation) => {
-    if (pendingSelectionPorts.cancelDeferredRouteChoice) return pendingSelectionPorts.cancelDeferredRouteChoice(sessionId, beforeMutation);
+  cancelDeferredRouteChoice: async (sessionId, beforeMutation, replacement) => {
+    if (pendingSelectionPorts.cancelDeferredRouteChoice) return pendingSelectionPorts.cancelDeferredRouteChoice(sessionId, beforeMutation, replacement);
     await beforeMutation?.();
     return false;
   },
-  pinLocalSource: async (sessionId, { providerId, accountId }) => {
+  hasLiveSession: sessionId => {
+    if (!pendingSelectionPorts.hasLiveSession) throw new Error('Session recovery is unavailable');
+    return pendingSelectionPorts.hasLiveSession(sessionId);
+  },
+  rebuildForAccountChange: async (sessionId, assertCurrent) => {
+    if (!pendingSelectionPorts.rebuildForAccountChange) throw new Error('Session recovery is unavailable');
+    await pendingSelectionPorts.rebuildForAccountChange(sessionId, assertCurrent);
+  },
+  pinLocalSource: async (sessionId, { providerId, accountId, ...options }) => {
     if (accountId) {
-      if (pluginEngineKeyFromProviderId(providerId)) {
-        await bindSessionPluginEngineAccount(sessionId, providerId, accountId).catch(() => undefined);
-      } else {
-        await bindSessionSubscriptionAccount(sessionId, providerId, accountId).catch(() => undefined);
-      }
+      const bind = pluginEngineKeyFromProviderId(providerId) ? bindSessionPluginEngineAccount : bindSessionSubscriptionAccount;
+      const pinned = await bind(sessionId, providerId, accountId, options).catch(() => false);
+      if (options.replace && !pinned) return false;
     }
     if (readProviderGroup(providerId)) {
       await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
     }
+    return true;
   },
   routeNotePorts,
 });
 
+function notifyRemoteModelGroupCatalogUpdated(): void {
+  const scope = captureDataOwnerBroadcastScope();
+  if (!isDataOwnerBroadcastScopeCurrent(scope)) return;
+  if (scope.ownerStamp?.dataOwnerId) {
+    try {
+      tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, scope.ownerStamp);
+    } catch {
+      log.warn('failed to notify remote devices of a background remote model-group refresh');
+    }
+  }
+  const windows = typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : [];
+  for (const win of selectMakerBroadcastTargets(windows)) {
+    try {
+      if (scope.ownerStamp === undefined) win.webContents.send(MAKER_PUSH.PROVIDER_CHANGED, {});
+      else win.webContents.send(MAKER_PUSH.PROVIDER_CHANGED, {}, scope.ownerStamp);
+    } catch {
+      log.warn('failed to notify local window of a background remote model-group refresh');
+    }
+  }
+}
+
 export function registerModelGroupsIpc(): void {
+  registerDesktopModelGroupRemoteCatalogUpdatedNotifier?.(notifyRemoteModelGroupCatalogUpdated);
   void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   setTimeout(() => warmDesktopAutoUsageProfile(), 1_500).unref();
   ipcMain.handle(MODEL_GROUPS_IPC.GET, (event, rawOptions?: unknown) =>
@@ -96,7 +140,7 @@ export function registerModelGroupsIpc(): void {
   ipcMain.handle(MODEL_GROUPS_IPC.SET, (event, raw: unknown) =>
     desktopModelGroupHandlers.set(raw, () => assertTrustedAppRendererEvent(event)));
   ipcMain.handle(MODEL_GROUPS_IPC.RESOLVE, (event, raw: unknown) =>
-    desktopModelGroupHandlers.resolve(raw, () => assertTrustedAppRendererEvent(event)));
+    desktopModelGroupHandlers.resolve(raw, () => assertTrustedAppRendererEvent(event), readSharedRouteQuota));
   ipcMain.handle(MODEL_GROUPS_IPC.COMMIT, (event, decisionId: unknown) =>
     desktopModelGroupHandlers.commit(decisionId, () => assertTrustedAppRendererEvent(event)));
   ipcMain.handle(MODEL_GROUPS_IPC.BIND_SESSION, (event, raw: unknown) =>

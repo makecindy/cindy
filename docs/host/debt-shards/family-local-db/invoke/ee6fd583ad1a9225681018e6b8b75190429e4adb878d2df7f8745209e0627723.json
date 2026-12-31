@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:session-import:status",
+  "row": "| `local-db:session-import:status` | invoke | contract | — | 1 | `session-import/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

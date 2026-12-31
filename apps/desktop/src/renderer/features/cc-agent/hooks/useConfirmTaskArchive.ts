@@ -19,6 +19,7 @@ import {
   resolveWorktreeRemovalPreflight,
   type WorktreeRemovalPreflight,
 } from '@/lib/worktreeRemovalWarning';
+import { getSessionDisplayTitle } from '../lib/sessionDisplayTitle';
 
 const CHECKBOX_DISCARD_CHANGES = 'discard-changes';
 const CHECKBOX_DELETE_SCHEDULES = 'delete-schedules';
@@ -58,7 +59,7 @@ export const prepareSessionArchive = async ({
   sessionId, session, includeSchedules, bindingBlocked, isCurrent, confirmArchive,
 }: {
   sessionId: string;
-  session?: Pick<Session, 'deviceLinkDeviceId' | 'orcaRole'>;
+  session?: Session;
   includeSchedules: boolean;
   bindingBlocked: () => Promise<boolean>;
   isCurrent: () => boolean;
@@ -74,7 +75,7 @@ export const prepareSessionArchive = async ({
   if (!isCurrent()) return false;
   return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
     ? true
-    : confirmArchive(preflight, boundSchedules);
+    : confirmArchive(preflight, boundSchedules, { session });
 };
 
 function normalizeSchedules(
@@ -94,7 +95,7 @@ export function useConfirmTaskArchive() {
   return useCallback(async (
     preflight: WorktreeRemovalPreflight,
     schedules: readonly (string | ActiveBoundSchedule)[],
-    target?: { title: string; description: string },
+    target: ({ session: Session | null | undefined } | { title: string }) & { description?: string },
   ): Promise<TaskArchiveConfirmation> => {
     const normalizedSchedules = normalizeSchedules(schedules);
     const allScheduleNames = normalizedSchedules.map((s) => s.name);
@@ -103,10 +104,13 @@ export function useConfirmTaskArchive() {
     const keptNames = normalizedSchedules.filter((s) => !s.deletable).map((s) => s.name);
 
     const scheduleWarning = archiveScheduleWarning(t, allScheduleNames);
+    const unnamed = t('ccAgent.common.unnamedSession');
+    const taskTitle = 'title' in target
+      ? target.title
+      : target.session && getSessionDisplayTitle(target.session, unnamed, t);
     const options = {
-      title: target
-        ? `${t('ccAgent.sidebar.confirmArchive.title')} · ${target.title}`
-        : t('ccAgent.sidebar.confirmArchive.title'),
+      title: t('ccAgent.sidebar.confirmArchive.title'),
+      subject: taskTitle?.trim() || unnamed,
       confirmText: t('ccAgent.workdirBrowse.archiveSession.confirm'),
       cancelText: t('ccAgent.sidebar.confirmArchive.cancel'),
     };
@@ -140,7 +144,7 @@ export function useConfirmTaskArchive() {
             worktreeCheckStatus,
             scheduleNames: allScheduleNames,
           },
-          target?.description,
+          target.description,
         ),
       });
     }
@@ -172,7 +176,7 @@ export function useConfirmTaskArchive() {
             worktreeCheckStatus,
             scheduleNames: allScheduleNames,
           },
-          target?.description,
+          target.description,
         );
 
     const result = await confirmWithCheckboxes({

@@ -321,6 +321,55 @@ describe('Session & Maker MCP hot-mount orchestration', () => {
     await session.close();
   });
 
+  it.each(['idle', 'reserved', 'cancelled'] as const)(
+    'applies the latest plugin selection when it changes during MCP sync (%s)',
+    async (phase) => {
+      const started = createDeferred<void>();
+      const release = createDeferred<void>();
+      let enabled = true;
+      let mounted = false;
+      const syncMcpServers = vi.fn(async (): Promise<AgentMcpSyncResult> => {
+        const snapshot = enabled;
+        started.resolve();
+        await release.promise;
+        mounted = snapshot;
+        return snapshot
+          ? { status: 'synced', added: ['search'], removed: [] }
+          : { status: 'synced', added: [], removed: ['search'] };
+      });
+      const mock = createControllableHandle({ id: 'plugin-change', syncMcpServers });
+      const session = new Session({
+        id: mock.handle.id, agentKind: 'claude-code', workDir: '/repo', handle: mock.handle,
+        capabilities: createMockCapabilities(), logger: createLogger(), turnStallMs: 0,
+      });
+      const dispatched: boolean[] = [];
+      mock.send.mockImplementation(async () => { dispatched.push(mounted); });
+      try {
+        const first = phase === 'idle' ? session.syncMcpServers(1) : undefined;
+        const sending = session.send('check available tools', {
+          afterTurnReserved: async () => {
+            if (!first) await session.syncMcpServers(1);
+          },
+        });
+        await started.promise;
+        enabled = false;
+        const latest = session.syncMcpServers(2);
+        if (phase === 'cancelled') session.cancelPendingSend();
+        release.resolve();
+        await Promise.all([first, latest, sending]);
+        if (phase === 'cancelled') {
+          expect(mock.send).not.toHaveBeenCalled();
+          await session.send('retry');
+        }
+        expect(dispatched).toEqual([false]);
+        expect(syncMcpServers).toHaveBeenCalledTimes(2);
+      } finally {
+        release.resolve();
+        await session.close();
+      }
+    },
+  );
+
   it('defers hot-mount during an active turn and automatically syncs once the turn settles', async () => {
     const syncMcpServers = vi.fn(async (): Promise<AgentMcpSyncResult> => ({
       status: 'synced',
@@ -351,6 +400,80 @@ describe('Session & Maker MCP hot-mount orchestration', () => {
     expect(session.getStatus()).toBe('active');
     await session.close();
   });
+
+  it.each([true, false])('stops after a cancelled reservation hook (pending MCP update: %s)', async (pending) => {
+    const gate = createDeferred<void>();
+    const beforeTurn = vi.fn(async () => {});
+    const syncMcpServers = vi.fn(async (opts?: { signal?: AbortSignal }): Promise<AgentMcpSyncResult> =>
+      opts?.signal?.aborted ? { status: 'unchanged' } : { status: 'synced', added: ['search'], removed: [] });
+    const mock = createControllableHandle({ id: 'cancel-reserved', syncMcpServers });
+    const session = new Session({
+      id: mock.handle.id, agentKind: 'claude-code', workDir: '/repo', handle: mock.handle,
+      capabilities: createMockCapabilities(), logger: createLogger(), turnStallMs: 0, beforeTurn,
+    });
+    try {
+      const sending = session.send('cancel', { afterTurnReserved: () => gate.promise });
+      if (pending) await expect(session.syncMcpServers(1)).resolves.toEqual({ status: 'deferred' });
+      expect(session.cancelPendingSend()).toBe(true);
+      gate.resolve();
+      await expect(sending).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      expect(mock.send).not.toHaveBeenCalled();
+      expect(beforeTurn).not.toHaveBeenCalled();
+      expect(syncMcpServers).toHaveBeenCalledTimes(pending ? 1 : 0);
+      if (pending) expect(syncMcpServers.mock.calls[0]?.[0]?.signal?.aborted).not.toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each(['unchanged', 'requires-recycle', 'synced'] as const)(
+    'only consumes a confirmed MCP update when a cancelled pre-turn probe reports %s',
+    async (status) => {
+      const started = createDeferred<void>();
+      const release = createDeferred<void>();
+      const recycle = vi.fn();
+      const syncMcpServers = vi.fn(async (opts?: { signal?: AbortSignal }): Promise<AgentMcpSyncResult> => {
+        if (opts?.signal) {
+          started.resolve();
+          await release.promise;
+          if (opts.signal.aborted && status !== 'synced') return { status };
+        }
+        if (status === 'requires-recycle') return { status };
+        return { status: 'synced', added: ['search'], removed: [] };
+      });
+      const mock = createControllableHandle({ id: 'cancel-probe', canResumeAfterClose: true, syncMcpServers });
+      const session = new Session({
+        id: mock.handle.id, agentKind: 'claude-code', workDir: '/repo', handle: mock.handle,
+        capabilities: createMockCapabilities(), logger: createLogger(), turnStallMs: 0,
+        onMcpRequiresRecycle: recycle,
+      });
+      try {
+        const controller = new AbortController();
+        const sending = session.send('cancel', {
+          signal: controller.signal,
+          afterTurnReserved: async () => {
+            await expect(session.syncMcpServers(1)).resolves.toEqual({ status: 'deferred' });
+          },
+        });
+        await started.promise;
+        controller.abort();
+        release.resolve();
+        await expect(sending).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+        expect(mock.send).not.toHaveBeenCalled();
+        expect(syncMcpServers).toHaveBeenCalledTimes(status === 'synced' ? 1 : 2);
+        expect(syncMcpServers.mock.calls[0]?.[0]?.signal?.aborted).toBe(true);
+        if (status !== 'synced') expect(syncMcpServers.mock.calls[1]?.[0]?.signal?.aborted).not.toBe(true);
+        expect(recycle).toHaveBeenCalledTimes(status === 'requires-recycle' ? 1 : 0);
+        if (status !== 'requires-recycle') {
+          await expect(session.send('next')).resolves.toEqual({ accepted: true });
+          expect(mock.send).toHaveBeenCalledTimes(1);
+          expect(syncMcpServers).toHaveBeenCalledTimes(status === 'synced' ? 1 : 2);
+        }
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   it('orchestrates current and future harnesses cleanly across synced, unchanged, resumable recycle, non-resumable, and isolated sessions', async () => {
     const handles = new Map<string, ReturnType<typeof createControllableHandle>>();

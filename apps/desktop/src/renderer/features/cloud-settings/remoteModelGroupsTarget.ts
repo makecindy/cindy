@@ -6,7 +6,12 @@ import { useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
-import { createRemoteModelGroupsStore, deviceModelGroupsInvoke, type RemoteModelGroupsStore } from './remoteModelGroupsStore';
+import {
+  createRemoteModelGroupsStore,
+  deviceModelGroupsInvoke,
+  type RemoteModelGroupsStatus,
+  type RemoteModelGroupsStore,
+} from './remoteModelGroupsStore';
 import { resolveOnDevice } from './remoteDeviceCalls';
 import {
   useRemoteModelGroups,
@@ -23,7 +28,7 @@ export function useRemoteModelGroupsStore({ deviceId, online, active, refresh }:
   online: boolean;
   active: boolean;
   refresh: unknown;
-}): { store: RemoteModelGroupsStore; supported: boolean } {
+}): { store: RemoteModelGroupsStore; supported: boolean; status: RemoteModelGroupsStatus } {
   const store = useMemo(() => createRemoteModelGroupsStore(deviceModelGroupsInvoke(deviceId)), [deviceId]);
   useEffect(() => {
     if (active && online) void store.load();
@@ -36,18 +41,18 @@ export function useRemoteModelGroupsStore({ deviceId, online, active, refresh }:
     });
   }, [store, deviceId, active, online]);
   const status = useSyncExternalStore(store.subscribe, () => store.snapshot().status, () => store.snapshot().status);
-  return { store, supported: status === 'ready' };
+  return { store, supported: status === 'ready' || (online && status !== 'unsupported'), status };
 }
 
 function usePluginEnginesOnDevice(enabled = true): readonly PluginEngineView[] {
   return useRemotePluginEngines(useRemoteProvidersDeviceId(), 'once', enabled).engines ?? NO_ENGINES;
 }
 
-function useAccountPoolsOnDevice(providerIds: readonly string[]): ReadonlyMap<string, SubscriptionPoolView> {
+function useAccountPoolsOnDevice(providerIds: readonly string[], _refreshKey?: unknown, active = true): ReadonlyMap<string, SubscriptionPoolView> {
   const deviceId = useRemoteProvidersDeviceId();
   const key = [...new Set(providerIds)].sort().join('\n');
   const targets = useMemo(() => (key ? key.split('\n') : []).map((providerId) => ({ deviceId, providerId })), [deviceId, key]);
-  const pools = useRemoteProviderAccountPools(targets);
+  const pools = useRemoteProviderAccountPools(targets, active);
   return useMemo(() => new Map(targets.flatMap(({ providerId }): [string, SubscriptionPoolView][] => {
     const pool = pools.get(remoteAccountPoolKey({ deviceId, providerId }));
     return pool ? [[providerId, pool]] : [];

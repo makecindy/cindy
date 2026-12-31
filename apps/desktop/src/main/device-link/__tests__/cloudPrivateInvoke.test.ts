@@ -19,6 +19,7 @@ import {
   PROTOCOL_VERSION,
   SSH_ACCESS_CHANNEL,
   SSH_TUNNEL_CHANNEL,
+  WEB_TUNNEL_CHANNEL,
   isTransportSkipPayload,
   parseTransportPayload,
   providerShareGuestPeer,
@@ -42,6 +43,12 @@ const state = vi.hoisted(() => ({
     handle: ReturnType<typeof vi.fn>;
     controllerGone: ReturnType<typeof vi.fn>;
     closeAll: ReturnType<typeof vi.fn>;
+  },
+  webTunnel: null as null | {
+    handle: ReturnType<typeof vi.fn>;
+    controllerGone: ReturnType<typeof vi.fn>;
+    closeAll: ReturnType<typeof vi.fn>;
+    sessionEnded: ReturnType<typeof vi.fn>;
   },
   remoteTerminal: null as null | {
     handleInvoke: ReturnType<typeof vi.fn>;
@@ -72,6 +79,9 @@ vi.mock('../../ssh-access/sshAccessTarget.desktop', () => ({
   currentSshAccessTarget: () => state.sshTarget,
   currentSshTunnelTarget: () => state.sshTunnel,
 }));
+vi.mock('../../loopback-tunnel/webTunnelTarget.desktop', () => ({
+  currentWebTunnelTarget: () => state.webTunnel,
+}));
 vi.mock('../../terminal/remoteTerminalService.desktop', () => ({
   getDesktopRemoteTerminalService: () => state.remoteTerminal,
 }));
@@ -97,6 +107,7 @@ import { clearControllerPlatforms, setControllerPlatform } from '../controllerPl
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
 import { SshAccessTargetError } from '../../ssh-access/sshAccessTargetCore';
 import { SshTunnelError } from '../../ssh-access/sshTunnelTarget';
+import { WebTunnelError } from '../../loopback-tunnel/webTunnelTarget';
 
 const CHANNEL = 'cloud:provider-settings:v1';
 const GUEST = providerShareGuestPeer('share-1', 'member-1', 'laptop');
@@ -114,6 +125,7 @@ beforeEach(() => {
   };
   state.sshTarget = { handleRemote: vi.fn(async () => ({ version: 1, enabled: true })) };
   state.sshTunnel = { handle: vi.fn(async () => ({ seq: 0 })), controllerGone: vi.fn(), closeAll: vi.fn() };
+  state.webTunnel = { handle: vi.fn(async () => ({ grantId: 'grant_0123456789abcdef0' })), controllerGone: vi.fn(), closeAll: vi.fn(), sessionEnded: vi.fn() };
   state.remoteTerminal = {
     handleInvoke: vi.fn(async () => ({ version: 1, enabled: true })),
     controllerGone: vi.fn(),
@@ -281,6 +293,51 @@ describe('SSH tunnel channel admission', () => {
   it('closes a revoked device\'s tunnels', () => {
     purgeRevokedController('laptop');
     expect(state.sshTunnel!.controllerGone).toHaveBeenCalledWith('laptop');
+  });
+});
+
+describe('Web tunnel channel admission', () => {
+  const AUTHORIZE = { action: 'authorize', sessionId: 'task-1', host: 'localhost', port: 5173 };
+  const call = (src: string) => runInvoke(src, { channel: WEB_TUNNEL_CHANNEL, args: [AUTHORIZE] });
+
+  it('passes a same-account desktop\'s request on under its own device id', async () => {
+    setControllerPlatform('laptop', 'darwin');
+    await expect(call('laptop')).resolves.toEqual({ ok: true, result: { grantId: 'grant_0123456789abcdef0' } });
+    expect(state.webTunnel!.handle).toHaveBeenCalledWith('laptop', AUTHORIZE);
+  });
+
+  it('refuses guests, phones, remote control turned off and revoked devices before any port is checked', async () => {
+    state.access = { shareId: 'share-1', memberId: 'member-1', providerId: 'anthropic' };
+    await expect(call(GUEST)).resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    await expect(call(sharedTaskGuestPeer('share-1', 'member-1', 'guest-laptop'))).resolves.toMatchObject({ ok: false });
+    setControllerPlatform('phone', 'ios');
+    await expect(call('phone')).resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    state.settings.revokedControllers = ['laptop'];
+    await expect(call('laptop')).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    state.settings.remoteControlEnabled = false;
+    await expect(call('studio')).resolves.toMatchObject({ ok: false, error: { code: 'REMOTE_DISABLED' } });
+    expect(state.webTunnel!.handle).not.toHaveBeenCalled();
+  });
+
+  it('keeps only web tunnel codes from its errors', async () => {
+    const tunnel = state.webTunnel!;
+    tunnel.handle.mockRejectedValueOnce(new WebTunnelError('WEB_TUNNEL_NOT_IN_TASK', 'task-1'));
+    await expect(call('laptop')).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message: '[WEB_TUNNEL_NOT_IN_TASK] web tunnel request failed' } });
+    tunnel.handle.mockRejectedValueOnce(new Error('SQLITE_ERROR: /home/tester/cindy.db'));
+    await expect(call('laptop')).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message: '[WEB_TUNNEL_UNAVAILABLE] web tunnel request failed' } });
+    state.webTunnel = null;
+    await expect(call('laptop')).resolves.toMatchObject({ ok: false, error: { code: 'IPC_ERROR', message: expect.stringMatching(/^\[WEB_TUNNEL_UNAVAILABLE\]/) } });
+  });
+
+  it('closes the pages of a revoked device and of a closed task', () => {
+    purgeRevokedController('laptop');
+    expect(state.webTunnel!.controllerGone).toHaveBeenCalledWith('laptop');
+    const patched = (sessionId: string, patch: Record<string, unknown>) =>
+      __testing.forwardPush('local-db:sessions:patched', { sessionId, patch });
+    patched('renamed', { title: 'New name' });
+    patched('archived', { status: 'archived' });
+    patched('deleted', { status: 'deleted' });
+    expect(state.webTunnel!.sessionEnded.mock.calls).toEqual([['archived'], ['deleted']]);
   });
 });
 
@@ -1314,5 +1371,216 @@ describe('Remote terminal channel admission', () => {
     expect((readErr as Error).message).not.toContain('DAEMON_TERMINAL_SECRET_OUTPUT');
 
     expect(state.remoteTerminal!.handleInvoke).not.toHaveBeenCalled();
+  });
+
+  it('rejects link-open with toggle-off immediately when remote control is disabled locally instead of letting the caller time out', async () => {
+    vi.useFakeTimers();
+    const sentFrames: Array<{ kind: string; dst?: string; payload?: unknown }> = [];
+    const listeners = new Map<string, Array<(...args: any[]) => void>>();
+    const emit = (event: string, ...args: any[]) => {
+      for (const fn of [...(listeners.get(event) ?? [])]) fn(...args);
+    };
+    const fakeWs = {
+      readyState: 1,
+      bufferedAmount: 0,
+      send: (raw: string) => {
+        sentFrames.push(JSON.parse(raw));
+      },
+      close: () => {
+        fakeWs.readyState = 3;
+      },
+      on: (event: string, fn: (...args: any[]) => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(fn);
+        listeners.set(event, list);
+      },
+      removeAllListeners: () => listeners.clear(),
+    };
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'wss://relay.test',
+      getToken: async () => 'tok',
+      getHello: () => ({
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: false,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      createWebSocket: () => {
+        setTimeout(() => {
+          emit('open');
+          emit('message', JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: { serverProtocolVersion: PROTOCOL_VERSION, userId: 'u1', deviceId: 'host-off', serverTime: Date.now() },
+          }));
+        }, 0);
+        return fakeWs;
+      },
+    });
+    const unwire = wireInboundDispatch(client as never);
+    try {
+      state.settings.remoteControlEnabled = false;
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.getStatus()).toBe('online');
+
+      const sendOpen = (id: string, src = 'controller-disabled-test') => emit('message', JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id,
+        src,
+        dst: 'host-off',
+        payload: { controllerName: 'Ctrl', protocolVersion: 1, appVersion: '1.0.0', capabilities: [] },
+      }));
+
+      sendOpen('open-1');
+      await vi.advanceTimersByTimeAsync(1);
+      const closeFrames = (dst = 'controller-disabled-test') => sentFrames.filter((f) => f.kind === 'link-close' && f.dst === dst);
+      expect(closeFrames()).toHaveLength(1);
+      expect(closeFrames()[0]?.payload).toEqual({ reason: 'toggle-off' });
+
+      sendOpen('open-2');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(closeFrames()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      sendOpen('open-3');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(closeFrames()).toHaveLength(2);
+
+      const outboundOpen = client.openLink('workstation-b', {
+        controllerName: 'Laptop A',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      const outOpenFrame = sentFrames.find((f) => f.kind === 'link-open' && f.dst === 'workstation-b') as { id?: string } | undefined;
+      expect(outOpenFrame?.id).toBeTruthy();
+      emit('message', JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'link-accept',
+        id: outOpenFrame!.id,
+        src: 'workstation-b',
+        dst: 'host-off',
+        payload: { appVersion: '1.0.0', allowlistHash: 'hash' },
+      }));
+      await expect(outboundOpen).resolves.toMatchObject({ appVersion: '1.0.0' });
+      expect(client.hasActiveOutboundLink('workstation-b')).toBe(true);
+
+      sendOpen('open-from-b', 'workstation-b');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(closeFrames('workstation-b')).toHaveLength(0);
+      expect(client.hasActiveOutboundLink('workstation-b')).toBe(true);
+    } finally {
+      state.settings.remoteControlEnabled = true;
+      unwire();
+      client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts scheduled link-accept retry across connection epoch change so reliable offers are never silently downgraded', async () => {
+    vi.useFakeTimers();
+    const sentFrames: Array<{ kind: string; id?: string; dst?: string; payload?: unknown }> = [];
+    let currentListeners = new Map<string, Array<(...args: any[]) => void>>();
+    const emit = (event: string, ...args: any[]) => {
+      for (const fn of [...(currentListeners.get(event) ?? [])]) fn(...args);
+    };
+    const makeFakeWs = () => {
+      currentListeners = new Map<string, Array<(...args: any[]) => void>>();
+      const ws = {
+        readyState: 1,
+        bufferedAmount: 0,
+        send: (raw: string) => {
+          sentFrames.push(JSON.parse(raw));
+        },
+        close: () => {
+          ws.readyState = 3;
+        },
+        on: (event: string, fn: (...args: any[]) => void) => {
+          const list = currentListeners.get(event) ?? [];
+          list.push(fn);
+          currentListeners.set(event, list);
+        },
+        removeAllListeners: () => currentListeners.clear(),
+      };
+      return ws;
+    };
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'wss://relay.test',
+      getToken: async () => 'tok',
+      getHello: () => ({
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      timing: { reconnectBaseMs: 50, reconnectMaxMs: 50 },
+      createWebSocket: () => {
+        const ws = makeFakeWs();
+        setTimeout(() => {
+          emit('open');
+          emit('message', JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: { serverProtocolVersion: PROTOCOL_VERSION, userId: 'u1', deviceId: 'host-retry', serverTime: Date.now() },
+          }));
+        }, 0);
+        return ws;
+      },
+    });
+    const unwire = wireInboundDispatch(client as never);
+    try {
+      state.settings.remoteControlEnabled = true;
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.getStatus()).toBe('online');
+      const epoch1 = client.getConnectionEpoch();
+
+      const originalSendAccept = client.sendLinkAccept.bind(client);
+      let failFirst = true;
+      vi.spyOn(client, 'sendLinkAccept').mockImplementation((dst, requestId, payload) => {
+        if (failFirst) {
+          failFirst = false;
+          throw new Error('transient write failure');
+        }
+        return originalSendAccept(dst, requestId, payload);
+      });
+
+      emit('message', JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-retry-1',
+        src: 'controller-retry-test',
+        dst: 'host-retry',
+        payload: {
+          controllerName: 'Ctrl',
+          protocolVersion: 1,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        },
+      }));
+      await vi.advanceTimersByTimeAsync(1);
+      const acceptFrames = () => sentFrames.filter((f) => f.kind === 'link-accept' && f.dst === 'controller-retry-test' && f.id === 'open-retry-1');
+      expect(acceptFrames()).toHaveLength(0);
+
+      emit('close', 1006, 'dropped');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(client.getStatus()).toBe('online');
+      expect(client.getConnectionEpoch()).toBeGreaterThan(epoch1);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(acceptFrames()).toHaveLength(0);
+    } finally {
+      unwire();
+      client.stop();
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "remote-precreated-worktree-ledger:forget",
+  "row": "| `remote-precreated-worktree-ledger:forget` | invoke | contract | — | 0 | `remotePrecreatedWorktreeLedger.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

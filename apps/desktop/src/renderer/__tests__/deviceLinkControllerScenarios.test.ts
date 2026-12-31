@@ -39,7 +39,10 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { makerChatStore, getRemoteHistoryView, type HistoryChatMessage } from '@/lib/makerChatStore';
 import { projectHistoryView, HistoryViewHandoff } from '@cindy/maker-shared/message-window';
 import { getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
-import { remoteProjectsStore, setRemoteReseedImpl } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, setRemoteReseedImpl, setRemoteSessionBootstrapRetryImpl } from '@/features/device-link/remoteProjectsStore';
+import { clearRemoteSessionActivity, getRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { aggregateDeviceLamps } from '@/features/cc-agent/sidebar/deviceChips';
+import { remoteLampOf } from '@/features/cc-agent/lib/sessionLampAggregation';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import { readCachedMessages, clearCachedMessages } from '@/features/device-link/mirrorCacheClient';
 import { clearSystemSessionAttention, setRemoteReceiptDisplayReady } from '@/lib/sessionAttentionStore';
@@ -137,8 +140,8 @@ function makeFakeHost(deviceId: string, deviceName: string) {
         pushCb = null;
       };
     },
-    push(channel: string, payload: unknown): void {
-      pushCb?.({ deviceId, channel, payload });
+    push(channel: string, payload: unknown, sourceDeviceId = deviceId): void {
+      pushCb?.({ deviceId: sourceDeviceId, channel, payload });
     },
     seedSession(sid: string, m: Record<string, unknown> = {}, history: Message[] = []): void {
       sessionsMeta.set(sid, m);
@@ -175,6 +178,7 @@ function stubElectronApi(host: FakeHost): void {
   const fanOut = () => () => () => {};
   (globalThis as { window?: unknown }).window = {
     electronAPI: {
+      remoteOutbox: { list: async () => [], upsert: async () => {}, remove: async () => {}, removeSession: async () => {} },
       maker: {
         onEvent: fanOut(),
         onStatusChanged: fanOut(),
@@ -213,6 +217,9 @@ beforeEach(() => {
 
 afterEach(() => {
   setRemoteReseedImpl(null);
+  setRemoteSessionBootstrapRetryImpl(null);
+  clearRemoteSessionActivity();
+  makerChatStore.__resetRemoteTerminalTombstonesForTest();
   makerChatStore.__teardownGlobalListeners();
   remoteProjectsStore.clear();
   delete (globalThis as { window?: unknown }).window;
@@ -221,6 +228,134 @@ afterEach(() => {
 });
 
 describe('device-link controller mirror — end-to-end scenarios', () => {
+  it.each(['rollback', 'rearchived', 'deleted', 'owner', 'removed device', 'other device'])(
+    'does not recover a blocked completion across %s',
+    (boundary) => {
+      const sessionId = sid();
+      const active = { id: sessionId, status: 'active' } as Session;
+      const replay = vi.fn();
+      setRemoteSessionBootstrapRetryImpl(replay);
+      remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, [active]);
+      host.hostPatch(sessionId, { status: 'archived' });
+      host.hostPatch(sessionId, { status: 'active' });
+      host.push('local-db:sessions:activity', { sessionId, phase: 'completed', attention: true, completionToken: 'old' });
+      if (boundary === 'rollback') {
+        const token = remoteProjectsStore.beginPendingStatus(DEVICE_ID, sessionId, 'active');
+        remoteProjectsStore.rollbackPendingStatus(token);
+      } else if (boundary === 'other device') {
+        remoteProjectsStore.setDeviceSessions('other', 'Other', [active]);
+        makerChatStore.releaseRemoteArchivedTombstone(sessionId, 'other');
+      } else {
+        if (boundary === 'owner') setDataOwnerGeneration('next-owner');
+        if (boundary === 'removed device') remoteProjectsStore.removeDevice(DEVICE_ID);
+        if (boundary === 'rearchived') host.hostPatch(sessionId, { status: 'archived' });
+        if (boundary === 'deleted') host.hostPatch(sessionId, { status: 'deleted' });
+        remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, [active]);
+      }
+      expect(replay).not.toHaveBeenCalled();
+      expect(getRemoteSessionActivity(sessionId, DEVICE_ID)).toBeUndefined();
+      expect(getRemoteSessionActivity(sessionId, 'other')).toBeUndefined();
+    },
+  );
+
+  it('requests one current snapshot per restored device and never reuses a dropped completion already read there', () => {
+    const rows = [sid(), sid()].map(id => ({ id, status: 'active' } as Session));
+    const replay = vi.fn(() => {
+      for (const { id } of rows) host.push('local-db:sessions:activity', { sessionId: id, phase: 'completed', attention: false });
+    });
+    setRemoteSessionBootstrapRetryImpl(replay);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, rows);
+    for (const { id } of rows) {
+      host.hostPatch(id, { status: 'archived' });
+      host.hostPatch(id, { status: 'active' });
+      host.push('local-db:sessions:activity', { sessionId: id, phase: 'completed', attention: true, completionToken: 'old' });
+    }
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, rows);
+    expect(replay).toHaveBeenCalledTimes(1);
+    for (const { id } of rows) expect(getRemoteSessionActivity(id, DEVICE_ID)).toBeUndefined();
+  });
+
+  it('keeps a deletion on another device independent of the confirmed restore of the same id', () => {
+    const sessionId = sid();
+    const replay = vi.fn();
+    setRemoteSessionBootstrapRetryImpl(replay);
+    host.hostPatch(sessionId, { status: 'archived' });
+    const completion = { sessionId, phase: 'completed', attention: true, completionToken: 'new' };
+    host.push('local-db:sessions:activity', completion);
+    host.push('local-db:sessions:patched', { sessionId, patch: { status: 'deleted' } }, 'other');
+    makerChatStore.releaseRemoteArchivedTombstone(sessionId, DEVICE_ID);
+    makerChatStore.releaseRemoteArchivedTombstone(sessionId, 'other');
+    host.push('local-db:sessions:activity', completion, 'other');
+    expect(replay.mock.calls).toEqual([[DEVICE_ID, 'resubscribe']]);
+    expect(getRemoteSessionActivity(sessionId, 'other')).toBeUndefined();
+  });
+
+  it.each(['before', 'after'])('shows a background completion arriving %s the restored list and clears it on read', async (order) => {
+    const sessionId = sid();
+    host.seedSession(sessionId, {
+      title: 'Restored task', model: 'fixture', workingDir: null, status: 'active', parentSessionId: 'parent',
+      createdAt: '2026-12-11T00:00:00Z', updatedAt: '2026-12-11T00:00:00Z',
+    }, [dbMessage(sessionId, 'answer', 'answer', '2026-12-11T00:00:01Z')]);
+    host.enableHistoryView();
+    const refresh = () => refreshRemoteDeviceSessions(DEVICE_ID, host.deviceName, { scope: 'sessions' });
+    expect(await refresh()).toBe('ok');
+    let pending: Promise<unknown> | undefined;
+    setRemoteReseedImpl(() => { pending = refresh(); });
+    const complete = (completionToken: string) => host.push('local-db:sessions:activity', {
+      sessionId, phase: 'completed', attention: true, completionToken,
+    });
+    const replay = vi.fn(() => complete('new'));
+    setRemoteSessionBootstrapRetryImpl(replay);
+    host.hostPatch(sessionId, { status: 'archived' });
+    host.hostPatch(sessionId, { status: 'active' });
+    if (order === 'before') {
+      complete('new');
+      complete('stale');
+    }
+    expect(replay).not.toHaveBeenCalled();
+    expect(getRemoteSessionActivity(sessionId, DEVICE_ID)).toBeUndefined();
+    expect(await pending).toBe('ok');
+    if (order === 'after') complete('new');
+    const deviceDot = () => aggregateDeviceLamps(remoteProjectsStore.getMergedRemoteSessions(), {
+      runningSessionIds: new Set(), notifications: new Set(), attentionKinds: new Map(), urgentSessionIds: new Set(),
+    }).get(DEVICE_ID)?.dotTone;
+    expect(getRemoteSessionActivity(sessionId, DEVICE_ID)?.completionToken).toBe('new');
+    expect(remoteLampOf(sessionId, DEVICE_ID)?.tone).toBe('done');
+    expect(deviceDot()).toBe('done');
+    expect(replay).toHaveBeenCalledTimes(order === 'before' ? 1 : 0);
+    if (order === 'before') expect(replay).toHaveBeenCalledWith(DEVICE_ID, 'resubscribe');
+    await makerChatStore.ensureInitialMessages(sessionId);
+    await flush();
+    clearSystemSessionAttention(sessionId);
+    setRemoteReceiptDisplayReady(sessionId, true);
+    await makerChatStore.reconcileRemoteMessages(sessionId);
+    await flush();
+    expect(host.invoke).toHaveBeenCalledWith(DEVICE_ID, 'notification:clear-session-attention', [sessionId, 'passive', 'new']);
+    complete('new');
+    expect(remoteLampOf(sessionId, DEVICE_ID)).toBeNull();
+    expect(deviceDot()).toBeNull();
+    setRemoteReceiptDisplayReady(sessionId, false);
+    makerChatStore.purgeSession(sessionId);
+  });
+
+  it.each(['error', 'needs-interaction'] as const)('recovers a background %s attention arriving during restore', (phase) => {
+    const sessionId = sid();
+    const active = { id: sessionId, status: 'active' } as Session;
+    const activity = phase === 'error'
+      ? { sessionId, phase, attention: true, errorOccurredAtMs: Date.now(), lastActivityAtMs: Date.now() }
+      : { sessionId, phase, attention: true, interactionKind: 'permission' };
+    const replay = vi.fn(() => host.push('local-db:sessions:activity', activity));
+    setRemoteSessionBootstrapRetryImpl(replay);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, [active]);
+    host.hostPatch(sessionId, { status: 'archived' });
+    host.hostPatch(sessionId, { status: 'active' });
+    host.push('local-db:sessions:activity', activity);
+    expect(getRemoteSessionActivity(sessionId, DEVICE_ID)).toBeUndefined();
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, [active]);
+    expect(replay).toHaveBeenCalledWith(DEVICE_ID, 'resubscribe');
+    expect(getRemoteSessionActivity(sessionId, DEVICE_ID)?.phase).toBe(phase);
+  });
+
   it('consumes identity-free list invalidation without overriding a verified home or deleting old companion history', async () => {
     const canonical = sid();
     const ordinary = sid();
@@ -1365,9 +1500,54 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       expect(snapshot.items).toHaveLength(fails ? 20 : 40);
       expect(snapshot.hasMore).toBe(true);
       expect(snapshot.error ? String(snapshot.error) : null).toBe(fails ? 'Error: timeout' : null);
+      host.invoke.mockImplementation(invoke);
+      for (let visit = 0; visit < 3; visit++) {
+        leave();
+        leave = makerChatStore.enterView(s);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(getRemoteHistoryView(s)!.getSnapshot().items).toHaveLength(40);
+      }
+      const olderCalls = () => host.invoke.mock.calls.filter(([, channel, args]) =>
+        channel === 'local-db:messages:view' && (args[1] as { before?: string })?.before);
+      expect(olderCalls()).toHaveLength(fails ? 2 : 1);
+      await expect(makerChatStore.loadOlderMessages(s)).resolves.toBe(true);
+      expect(getRemoteHistoryView(s)!.getSnapshot().items).toHaveLength(60);
+      expect(olderCalls()).toHaveLength(fails ? 3 : 2);
     } finally {
       leave?.();
       makerChatStore.purgeSession(s);
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows one more idle lookup when the latest message changes across visits', async () => {
+    vi.useFakeTimers();
+    const sessionId = sid();
+    const row = (index: number) => dbMessage(sessionId, String(index), 'hello',
+      new Date(1_750_000_000_000 + index * 1000).toISOString(), 'user');
+    host.enableHistoryView();
+    host.seedSession(sessionId, {}, Array.from({ length: 100 }, (_, index) => row(index)));
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: sessionId } as Session]);
+    async function visit() {
+      const leave = makerChatStore.enterView(sessionId);
+      try {
+        makerChatStore.ensureInitialMessages(sessionId);
+        await vi.advanceTimersByTimeAsync(300);
+        return getRemoteHistoryView(sessionId)!.getSnapshot().items.length;
+      } finally {
+        leave();
+      }
+    }
+    try {
+      expect(await visit()).toBe(40);
+      expect(await visit()).toBe(40);
+      host.hostMessage(sessionId, row(100), { lossy: true });
+      expect(await visit()).toBe(61);
+      expect(await visit()).toBe(61);
+      makerChatStore.purgeSession(sessionId);
+      expect(await visit()).toBe(40);
+    } finally {
+      makerChatStore.purgeSession(sessionId);
       vi.useRealTimers();
     }
   });
@@ -1584,6 +1764,30 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     if (reset) { finishReset(); await flush(); }
     view.setActive(false);
   });
+  it('marks an incoming remote tool as newer than the history read it overtook', async () => {
+    const s = sid();
+    host.enableHistoryView(true);
+    host.seedSession(s, {}, [dbMessage(s, 'user', 'question', '2026-06-15T00:00:00Z', 'user')]);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+    makerChatStore.enterView(s);
+    try {
+      makerChatStore.ensureInitialMessages(s);
+      await flush();
+      const view = getRemoteHistoryView(s)!;
+      const read = view.refresh();
+      host.push('maker:event', { sessionId: s, persistId: 'current', event: {
+        type: 'tool_use', data: { toolName: 'exec', toolUseId: 'call', input: null },
+      } });
+      await read;
+      const tool = makerChatStore.getSnapshot(s).messages.at(-1);
+      expect(tool).toMatchObject({ role: 'tool_use', clientId: 'current', isStreaming: false });
+      expect(tool?.remoteToolReceipt?.order).toBeGreaterThan(view.getSnapshot().readReceipt!.order);
+    } finally {
+      makerChatStore.leaveView(s);
+      makerChatStore.purgeSession(s);
+    }
+  });
+
   it('reads visible history first and fetches a collapsed work range only after expansion', async () => {
     const s = sid();
     host.enableHistoryView();
@@ -2078,6 +2282,122 @@ describe('remote history reads against a busy peer', () => {
       host.invoke.mockImplementation(healthy);
       makerChatStore.purgeSession(s);
       vi.useRealTimers();
+    }
+  });
+
+  it('halts content recovery on terminal history rejection even when an expanded work group has incomplete details', async () => {
+    vi.useFakeTimers();
+    const s = sid();
+    const healthy = host.invoke.getMockImplementation()!;
+    let recovery: ReturnType<typeof createRemoteContentRecovery> | undefined;
+    try {
+      host.enableHistoryView(true);
+      const user = dbMessage(s, 'question', 'question', '2026-06-15T00:00:00Z', 'user');
+      const thought = {
+        ...dbMessage(s, 'thought', '', '2026-06-15T00:00:01Z', 'thinking'),
+        content: { kind: 'thinking', text: 'sealed thought', durationMs: 2000, finishedAt: Date.parse('2026-06-15T00:00:03Z') },
+      };
+      host.seedSession(s, {}, [user, thought]);
+      remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+      makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      const view = getRemoteHistoryView(s)!;
+      expect(view.getSnapshot().ready).toBe(true);
+      const group = view.getSnapshot().items.find((item) => item.type === 'work')!;
+      expect(group).toBeDefined();
+
+      host.invoke.mockImplementation(async (device, channel, args) => {
+        if (channel === 'local-db:messages:view' || channel === 'local-db:messages:work-details') {
+          throw new Error('[NOT_FOUND] Session does not exist');
+        }
+        return healthy(device, channel, args);
+      });
+      view.setExpanded(group.key, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.getSnapshot().details.get(group.key)?.complete).toBe(false);
+
+      const subscribe = vi.fn(async () => undefined);
+      const onHalted = vi.fn();
+      recovery = createRemoteContentRecovery({
+        subscribe,
+        reconcile: () => makerChatStore.reconcileRemoteMessages(s, { freshHistory: true }),
+        changed: vi.fn(),
+        completed: vi.fn(),
+        onHalted,
+        retryMs: 1_000,
+      });
+      const readsBefore = historyReads();
+      const detailCallsBefore = host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:work-details').length;
+      const listCallsBefore = host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:list').length;
+      recovery.request(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(recovery.isHalted()).toBe(true);
+      expect(onHalted).toHaveBeenCalledTimes(1);
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      expect(historyReads()).toBe(readsBefore + 1);
+      expect(host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:work-details').length).toBe(detailCallsBefore);
+
+      await expect(makerChatStore.reconcileRemoteMessages(s)).rejects.toThrow('[NOT_FOUND] Session does not exist');
+      await expect(makerChatStore.reconcileRemoteMessages(s, { force: true })).rejects.toThrow('[NOT_FOUND] Session does not exist');
+      expect(host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:work-details').length).toBe(detailCallsBefore);
+      expect(host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:list').length).toBe(listCallsBefore);
+    } finally {
+      recovery?.dispose();
+      host.invoke.mockImplementation(healthy);
+      makerChatStore.purgeSession(s);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { error: '[TIMEOUT] peer busy', expanded: true },
+    { error: '[TIMEOUT] peer busy', expanded: false },
+    { error: '[INTERNAL] History view scan budget exceeded', expanded: true },
+    { error: '[NOT_FOUND] History range changed', expanded: true },
+  ])('keeps force raw-window fallback when view and details fail with non-terminal error ($error, expanded=$expanded)', async ({ error, expanded }) => {
+    const s = sid();
+    const healthy = host.invoke.getMockImplementation()!;
+    try {
+      host.enableHistoryView(true);
+      const user = dbMessage(s, 'question', 'question', '2026-09-08T00:00:00Z', 'user');
+      host.seedSession(s, {}, [user]);
+      remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+      makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await flush(); await flush();
+      host.push('maker:event', { sessionId: s, event: { type: 'status', data: { status: 'Running', isRunning: true } } });
+      host.push('maker:event', { sessionId: s, event: { type: 'thinking', data: { blockId: 'client-thought', stage: 'start', startedAt: Date.now() } } });
+      host.push('maker:event', { sessionId: s, event: { type: 'thinking', data: { blockId: 'client-thought', stage: 'delta', text: 'stale thought' } } });
+      const durable = {
+        ...dbMessage(s, 'thought', '', '2026-09-08T00:00:01Z', 'thinking'),
+        content: { kind: 'thinking', text: 'sealed thought', durationMs: 2000, finishedAt: Date.parse('2026-09-08T00:00:03Z') },
+      };
+      host.seedSession(s, {}, [user, durable]);
+      const view = getRemoteHistoryView(s)!;
+      await view.refresh();
+      const group = view.getSnapshot().items.find((item) => item.type === 'work');
+      if (!group) throw new Error('Expected a work group');
+      host.invoke.mockImplementation(async (device, channel, args) => {
+        if (channel === 'local-db:messages:view' || channel === 'local-db:messages:work-details') {
+          throw new Error(error);
+        }
+        return healthy(device, channel, args);
+      });
+      if (expanded) {
+        view.setExpanded(group.key, true);
+        await flush();
+      }
+
+      const listCallsBefore = host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:list').length;
+      await expect(makerChatStore.reconcileRemoteMessages(s, { force: true })).resolves.toBe(true);
+      expect(makerChatStore.getSnapshot(s).messages.find((row) => row.clientId === 'client-thought'))
+        .toMatchObject({ content: 'sealed thought', isStreaming: false, thinkingDurationMs: 2000 });
+      expect(host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:list').length).toBeGreaterThan(listCallsBefore);
+    } finally {
+      host.invoke.mockImplementation(healthy);
+      makerChatStore.purgeSession(s);
     }
   });
 });

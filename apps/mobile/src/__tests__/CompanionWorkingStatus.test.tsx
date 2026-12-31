@@ -11,13 +11,14 @@ vi.mock('react-native', () => ({ ActivityIndicator: () => null, View: 'div', Sty
 vi.mock('@/components/AppText', () => ({ Text: 'span' }));
 vi.mock('@/theme', () => ({ spacing: {}, typeScale: {}, lineHeight: {}, useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('../session/WorkingStatusText', () => ({ WorkingStatusText: ({ text }: { text: string }) => text }));
+const readSnapshot = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('@/device-link/remoteResourceCache', () => ({
   cachedBotIdForSession: (_user: string, collection: string, device: string, session: string) =>
     collection === 'teammates' && device === 'host' && session === 'chat' ? h.cachedBotId : '',
   cachedBotItem: (_user: string, collection: string, device: string, botId: string) =>
     collection === 'teammates' && device === 'host' && botId === h.cachedBotId
       ? { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, display: { title: { fallback: 'Mimi' } }, links: [], revision: 'r' } : null,
-  readRemoteResourceSnapshot: async () => undefined,
+  readRemoteResourceSnapshot: readSnapshot,
   remoteResourceCacheRevision: () => 0,
   subscribeRemoteResourceCache: () => () => {},
 }));
@@ -142,6 +143,70 @@ it('names and pictures a chat opened from a task link from its cached roster row
     await act(async () => root.render(createElement(DisplayProbe, { resource: null, enabled: false })));
     expect(seen.at(-1)).toBeNull();
   } finally { h.cachedBotId = ''; await act(async () => root.unmount()); }
+});
+
+const turnStart: RemoteMessage = { id: 'turn', clientId: 'turn', sessionId: 'chat', role: 'user', content: 'hi', toolUseId: null,
+  agentMeta: null, createdAt: '' };
+const reading: RemoteMessage = { id: 'tool', clientId: 'tool', sessionId: 'chat', role: 'tool_use', content: { toolName: 'Read', input: { file_path: 'notes.md' } },
+  toolUseId: null, agentMeta: null, createdAt: '' };
+function LabelProbe({ active, messages }: { active: boolean; messages: readonly RemoteMessage[] }) {
+  return useCompanionWorkingLabel({ sessionId: 'chat', deviceId: 'host', botId: '', active, messages, reconnectAttempt: null });
+}
+
+it('skips the teammate roster read while the companion status cannot show and starts it once it can', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  readSnapshot.mockClear();
+  h.invoke.mockReset().mockResolvedValue({});
+  h.activity = { phase: 'running', workingPhase: 'reading-memory' };
+  const node = document.createElement('div'); const root = createRoot(node);
+  try {
+    await act(async () => root.render(createElement(LabelProbe, { active: false, messages: [] })));
+    await act(async () => root.render(createElement(LabelProbe, { active: false, messages: [turnStart] })));
+    expect(node.textContent).toBe('');
+    expect(readSnapshot).not.toHaveBeenCalled();
+    await act(async () => root.render(createElement(LabelProbe, { active: true, messages: [turnStart] })));
+    expect(readSnapshot).toHaveBeenCalledTimes(1);
+  } finally { readSnapshot.mockClear(); await act(async () => root.unmount()); }
+});
+
+it('skips the history scan while the companion status cannot show and scans again once it can', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  let reads = 0;
+  const rows: RemoteMessage[] = Array.from({ length: 12 }, (_, index) => {
+    const row: RemoteMessage = { id: `a${index}`, clientId: `a${index}`, sessionId: 'chat', role: 'assistant', content: '',
+      toolUseId: null, agentMeta: null, createdAt: '' };
+    Object.defineProperty(row, 'content', { get: () => { reads += 1; return `part ${index}`; } });
+    return row;
+  });
+  h.invoke.mockReset().mockResolvedValue({});
+  h.activity = { phase: 'running' };
+  const node = document.createElement('div'); const root = createRoot(node);
+  try {
+    await act(async () => root.render(createElement(LabelProbe, { active: false, messages: [] })));
+    await act(async () => root.render(createElement(LabelProbe, { active: false, messages: [turnStart, ...rows] })));
+    expect(node.textContent).toBe('');
+    expect(reads).toBe(0);
+    await act(async () => root.render(createElement(LabelProbe, { active: true, messages: [turnStart, ...rows] })));
+    expect(reads).toBe(rows.length);
+    expect(node.textContent).toBe('devices.companions.working.replying');
+  } finally { await act(async () => root.unmount()); h.activity = { phase: 'running', workingPhase: 'reading-memory' }; }
+});
+
+it('still labels a working companion from its history and the cached roster', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  readSnapshot.mockClear();
+  h.invoke.mockReset().mockResolvedValue({});
+  h.activity = { phase: 'running' };
+  h.cachedBotId = 'mimi';
+  const node = document.createElement('div'); const root = createRoot(node);
+  try {
+    await act(async () => root.render(createElement(LabelProbe, { active: true, messages: [turnStart, reading] })));
+    expect(node.textContent).toBe('devices.companions.working.reading-file');
+    expect(readSnapshot).toHaveBeenCalledTimes(1);
+    expect(h.invoke).toHaveBeenCalledWith('host', expect.any(String), [expect.objectContaining({
+      ref: { collectionId: 'teammates', kind: 'bot', id: 'working:mimi/reading-file' },
+    })]);
+  } finally { h.cachedBotId = ''; readSnapshot.mockClear(); await act(async () => root.unmount()); h.activity = { phase: 'running', workingPhase: 'reading-memory' }; }
 });
 
 it('retries a lost caption once per reconnect and keeps a delivered caption', async () => {

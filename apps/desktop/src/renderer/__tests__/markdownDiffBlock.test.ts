@@ -177,6 +177,13 @@ describe('F5 — parseDiffText classification', () => {
     expect(out[3].text).toBe('x');
   });
 
+  it('removes only the patch marker inside a hunk and preserves code indentation', () => {
+    const out = parseDiffText('@@ -1,2 +1,2 @@\n- x\n+  x\n \ty\n\\ No newline at end of file\n+ added');
+    expect(out.map((line) => line.text)).toEqual([
+      '@@ -1,2 +1,2 @@', ' x', '  x', '\ty', '\\ No newline at end of file', 'added',
+    ]);
+  });
+
   it('strips the conventional single space after + / - but preserves the rest', () => {
     expect(parseDiffText('+  two-leading-spaces')[0].text).toBe(' two-leading-spaces');
     expect(parseDiffText('+no-space')[0].text).toBe('no-space');

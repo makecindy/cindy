@@ -1,20 +1,27 @@
 import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import type { UnifiedModelEntry } from '@cindy/model-providers';
 
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { cn } from '@/lib/utils';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
 import { MODEL_PROTOCOL_LABEL } from '@/lib/modelProtocolLabel';
-import type { PluginEngineChoice } from '@/lib/pluginEngineSelection';
+import type { boundByokPluginEffort, PluginEngineChoice } from '@/lib/pluginEngineSelection';
+import type { PluginEngineEffort } from '../../../shared/pluginEngines';
+import type { EffortWriteResult } from './useEffortScrubGesture';
 import { ModelCompatibilityNotice } from './ModelCompatibilityNotice';
 import { agentOptionOf } from './agentOptions';
 import { agentKindOfEngine, engineOfAgentKind, type UnifiedEngine } from './unifiedModelSelection';
 
 export interface HostRoutedPluginHarnessOption {
   engine: PluginEngineChoice;
+  providerId?: string;
+  modelId?: string;
   active: boolean;
-  onSelect: () => void;
+  onSelect(effort?: PluginEngineEffort | null): void;
+  byokEffort?: NonNullable<ReturnType<typeof boundByokPluginEffort>>;
+  onSelectEffort?: (effort: PluginEngineEffort) => EffortWriteResult;
 }
 
 export function harnessChoicesOf(
@@ -145,8 +152,7 @@ export function ModelHarnessPicker({
             disabled={disabled}
             onClick={() => !disabled && onSelect()}
             aria-pressed={active}
-            aria-label={engine.name}
-            title={engine.description || engine.name}
+            title={engine.description || pluginEngineHarnessName(engine)}
             data-engine-capsule={`acp:${engine.key}`}
             data-engine-active={active ? 'true' : undefined}
             className={cn(
@@ -157,9 +163,9 @@ export function ModelHarnessPicker({
             )}
           >
             <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden>
-              <PluginEngineIcon iconDataUrl={engine.iconDataUrl} size={12} />
+              <PluginEngineIcon iconDataUrl={pluginEngineHarnessIconDataUrl(engine)} size={12} />
             </span>
-            <span className="min-w-0 truncate text-12">{engine.name}</span>
+            <span className="min-w-0 truncate text-12">{pluginEngineHarnessName(engine)}</span>
           </button>
           <Check size={12} aria-hidden className={cn('shrink-0', !active && 'invisible')} />
         </div>

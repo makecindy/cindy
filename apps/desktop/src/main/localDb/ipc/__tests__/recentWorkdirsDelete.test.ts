@@ -62,6 +62,7 @@ function createDb(): void {
       workspace_kind TEXT NOT NULL DEFAULT 'project',
       remote_host_id TEXT,
       orca_role TEXT,
+      orca_remote_lead TEXT,
       agent_kind TEXT NOT NULL DEFAULT 'cc'
     );
   `);
@@ -252,9 +253,10 @@ describe('local-db:recent-workdirs:list exists probe', () => {
   it('does not let hidden workers supply project agent-kind history', async () => {
     seed('/workspace/shared', 1_786_500_000_000);
     h.sqlite!.exec(`
-      INSERT INTO sessions (id, working_dir, agent_kind, orca_role)
-      VALUES ('ordinary', '/workspace/shared', 'cc', NULL),
-             ('worker', '/workspace/shared', 'codex', 'worker');
+      INSERT INTO sessions (id, working_dir, agent_kind, orca_role, orca_remote_lead)
+      VALUES ('ordinary', '/workspace/shared', 'cc', NULL, NULL),
+             ('worker', '/workspace/shared', 'codex', 'worker', NULL),
+             ('remote-worker', '/workspace/shared', 'pi', NULL, '{"leadDeviceId":"lead-1","leadDeviceName":"Lead","leadSessionId":"lead-s","leadTitle":"Lead","workerLabel":"worker"}');
     `);
 
     expect(await invoke('local-db:recent-workdirs:list')).toEqual([

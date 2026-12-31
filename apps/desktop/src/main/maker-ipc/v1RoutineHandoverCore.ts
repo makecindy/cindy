@@ -1,0 +1,130 @@
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
+
+import type { Routine, RoutineState } from '@cindy/maker-scheduler';
+
+import { todoCheckRoutineId } from '../bot-autonomy/todoCheckRoutine.js';
+import { createLogger } from '../logger.js';
+import { describeProfileCheck, type ProfileCheck } from '../managedProfileCheckCore.js';
+import { TEAMMATE_V2_RECEIPT_FILE } from './botProjectMemory.js';
+import { botProfileDir } from './botProfileFolder.js';
+
+const log = createLogger('maker-ipc:bot-v1-routines');
+
+export function v1RoutinesFile(ownerRoot: string): string {
+  return path.join(ownerRoot, 'routines', 'routines.json');
+}
+
+export async function readV1RoutineState(ownerRoot: string): Promise<{ state: RoutineState | null; unreadable: string | null }> {
+  let raw: string;
+  try {
+    raw = await readFile(v1RoutinesFile(ownerRoot), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: null, unreadable: null };
+    throw error;
+  }
+  try {
+    const state = JSON.parse(raw) as Partial<RoutineState> | null;
+    if (!state || typeof state !== 'object' || !Array.isArray(state.routines)) throw new Error('not a routine state');
+    return { state: state as RoutineState, unreadable: null };
+  } catch (error) {
+    log.warn('V1 routines file unreadable; left as it is', { error: String(error) });
+    return { state: null, unreadable: raw };
+  }
+}
+
+export function isRetiredV1Routine(routine: Routine): boolean {
+  return routine.builtin === 'nightly-learning' || routine.builtin === 'follow-up' || routine.id === todoCheckRoutineId(routine.botId);
+}
+
+async function unconvertedRoutineOwners(ownerRoot: string): Promise<Set<string> | null> {
+  const read = await readV1RoutineState(ownerRoot).catch(() => null);
+  if (!read || read.unreadable !== null) return null;
+  return new Set((read.state?.routines ?? [])
+    .filter(routine => typeof routine?.id === 'string' && typeof routine.botId === 'string' && !isRetiredV1Routine(routine))
+    .map(routine => routine.botId));
+}
+
+export async function mayHaveUnconvertedRoutines(ownerRoot: string): Promise<boolean> {
+  return (await unconvertedRoutineOwners(ownerRoot))?.size !== 0;
+}
+
+export async function buddiesWithUnconvertedRoutines<T extends { id: string }>(ownerRoot: string, buddies: readonly T[]): Promise<T[]> {
+  const owners = await unconvertedRoutineOwners(ownerRoot);
+  if (owners) return buddies.filter(({ id }) => owners.has(id));
+  const converted = await Promise.all(buddies.map(({ id }) =>
+    stat(path.join(botProfileDir(ownerRoot, id), TEAMMATE_V2_RECEIPT_FILE)).then(() => true, () => false)));
+  return buddies.filter((_, index) => !converted[index]);
+}
+
+export function createRoutineHandoverGate(ports: {
+  handingOver(): boolean;
+  working(): Promise<readonly string[]>;
+  ownerRoot(): string;
+  waiting(): Promise<Array<{ name: string }>>;
+  check(): Promise<ProfileCheck | undefined>;
+  retire(): void;
+  postpone(): void;
+  hint(): boolean;
+  show(names: string[]): boolean;
+  notify(names: string[]): boolean;
+  onShowable(watcher: () => void): () => void;
+}) {
+  const waiting = () => ports.waiting().catch(error => {
+    log.warn('unconverted buddy routines could not be checked before handover', { error: String(error) });
+    return null;
+  });
+  const tell = (names: string[]) => {
+    if (ports.show(names) || ports.notify(names)) return;
+    const root = ports.ownerRoot();
+    const stop = ports.onShowable(() => { if (ports.ownerRoot() !== root || ports.show(names)) stop(); });
+  };
+  let postponed = false;
+  const postpone = () => {
+    if (postponed) return;
+    postponed = true;
+    ports.postpone();
+    if (ports.hint()) return;
+    const stop = ports.onShowable(() => { if (ports.hint()) stop(); });
+  };
+  const handOver = async (root: string) => {
+    if (postponed) return;
+    const before = await ports.working();
+    const result = await ports.check();
+    const working = result?.ok ? [...before, ...await ports.working()] : [];
+    if (postponed) return;
+    if (result?.ok === false) {
+      log.warn(`handover postponed to the next start: the profile check did not pass ${describeProfileCheck(result)}`);
+      postpone();
+    } else if (ports.ownerRoot() === root && (!result || ports.handingOver())) {
+      if (!working.length) ports.retire();
+      else {
+        log.info('handover postponed to the next start: work was in progress', { reasons: [...new Set(working)] });
+        postpone();
+      }
+    }
+  };
+  return {
+    async signedIn(): Promise<void> {
+      const root = ports.ownerRoot();
+      if (!await mayHaveUnconvertedRoutines(root) && ports.ownerRoot() === root) await handOver(root);
+    },
+    async upgraded(): Promise<void> {
+      if (!ports.handingOver()) return;
+      const root = ports.ownerRoot();
+      const left = await waiting();
+      if (ports.ownerRoot() !== root) return;
+      if (left?.length === 0) {
+        const reasons = await ports.working();
+        if (reasons.length) log.info('handover postponed to the next start: work is in progress', { reasons });
+        else await handOver(root);
+      } else {
+        log.warn('handover postponed: buddy routines not converted', { count: left?.length ?? null });
+        tell(left?.map(({ name }) => name) ?? []);
+      }
+    },
+    async blocked(): Promise<boolean> {
+      return await mayHaveUnconvertedRoutines(ports.ownerRoot()) && (await waiting())?.length !== 0;
+    },
+  };
+}

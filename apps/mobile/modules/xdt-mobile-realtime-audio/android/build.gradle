@@ -11,4 +11,12 @@ android {
   defaultConfig {
     minSdkVersion 24
   }
+  testOptions {
+    unitTests.returnDefaultValues = true
+  }
+}
+
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'io.mockk:mockk:1.14.9'
 }

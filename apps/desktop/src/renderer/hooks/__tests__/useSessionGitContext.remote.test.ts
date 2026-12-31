@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createElement, type ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -19,6 +19,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 import { useSessionGitContext } from '../useSessionGitContext';
+import { trustRepository } from '@/lib/__tests__/repositoryTrustFixture';
 import { createHostGitWatchClient } from '../../../main/host-git-watch';
 import type { HostIpcProxy } from '../../../main/host-ipc-proxy';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
@@ -103,6 +104,25 @@ describe('useSessionGitContext remote routing', () => {
     expect(gitContext.watch.mock.calls).toEqual(Array.from({ length: 3 }, () => [directory, consumer]));
     unmount();
     expect(gitContext.unwatch).toHaveBeenCalledExactlyOnceWith('/local/project', consumer);
+  });
+
+  it('resolves the branch again when a repository is trusted during the first read', async () => {
+    const gitContext = makeGitContext();
+    const result = (branch: string) => ({
+      workdir: '/local/project', head: { kind: 'branch', branch, shortSha: null }, source: 'local',
+    });
+    const early = Promise.withResolvers<ReturnType<typeof result>>();
+    gitContext.getForSession.mockReturnValueOnce(early.promise).mockResolvedValue(result('trusted'));
+    window.electronAPI = { gitContext, deviceLink: { invoke: vi.fn() } } as never;
+    const session = { ...sessionBase, id: 'trust-refresh' };
+    const view = renderHook(() => useSessionGitContext(session), { wrapper });
+    await waitFor(() => expect(gitContext.getForSession).toHaveBeenCalledOnce());
+    await act(() => trustRepository());
+    await act(async () => early.resolve(result('early')));
+    await waitFor(() => expect(view.result.current.head?.branch).toBe('trusted'));
+    view.unmount();
+    await trustRepository();
+    expect(gitContext.getForSession).toHaveBeenCalledTimes(2);
   });
 
   it('counts Host watch renewals on focus and on the timer, then stops on unmount', async () => {
@@ -941,6 +961,7 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
 
         await act(async () => {
           await vi.advanceTimersByTimeAsync(119_999);
+          window.dispatchEvent(new Event('focus'));
         });
         expect(getForSessionCalls()).toHaveLength(1);
 
@@ -1198,7 +1219,101 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
     }
   });
 
-  it('works with installHiddenAnimationGate when mounted hidden and honors access/control/ownership gates and shared-task peers', async () => {
+  it('hides cached Git and PR information immediately when the same session becomes scoped', async () => {
+    const gitContext = makeGitContext();
+    const session = { ...sessionBase, id: 'cached-before-sharing' };
+    const ref = { id: 'pr', sessionId: session.id, owner: 'a', repo: 'b', prNumber: 1 };
+    gitContext.getForSession.mockResolvedValue({ head: { branch: 'main' }, source: 'remote' });
+    gitContext.listAllPrRefs.mockResolvedValue([ref]);
+    gitContext.listPrRefs.mockResolvedValue([ref]);
+    gitContext.getPrStatuses.mockResolvedValue([{ ...ref, ok: true, status: 'open' }]);
+    const invoke = vi.fn().mockResolvedValue([]);
+    window.electronAPI = { gitContext, deviceLink: { invoke } } as never;
+    const { result, rerender, unmount } = renderHook(
+      (value: Session) => useSessionGitContext(value),
+      { wrapper, initialProps: session },
+    );
+    try {
+      await act(async () => {});
+      expect(result.current.head?.branch).toBe('main');
+      expect(result.current.prStatuses.size).toBe(1);
+      rerender({ ...session, deviceLinkDeviceId: sharedTaskHostPeer('task-1', 'host-1') });
+      expect(result.current).toEqual({ head: null, branchSource: null, prRefs: [], prStatuses: new Map() });
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+
+  it.each([sharedTaskHostPeer('task-1', 'host-1'), providerShareHostPeer('share-1', 'host-1')])(
+    'never reads Git or PRs for a scoped peer %s, including on focus and reconnect',
+    async (deviceLinkDeviceId) => {
+      vi.useFakeTimers();
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      const gitContext = makeGitContext();
+      const harness = makeRemoteEventHarness();
+      const invoke = vi.fn().mockRejectedValue(new Error('[PERMISSION_DENIED] denied'));
+      window.electronAPI = { gitContext, deviceLink: { invoke, ...harness.deviceLinkEvents } } as never;
+      const { result, unmount } = renderHook(
+        () => useSessionGitContext({ ...sessionBase, deviceLinkDeviceId }),
+        { wrapper },
+      );
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+          for (let i = 0; i < 3; i++) {
+            window.dispatchEvent(new Event('focus'));
+            await vi.advanceTimersByTimeAsync(1000);
+          }
+          harness.emitPeerReopened(deviceLinkDeviceId);
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(invoke).not.toHaveBeenCalled();
+        expect(gitContext.getForSession).not.toHaveBeenCalled();
+        expect(gitContext.watch).not.toHaveBeenCalled();
+        expect(gitContext.onChanged).not.toHaveBeenCalled();
+        expect(gitContext.listPrRefs).not.toHaveBeenCalled();
+        expect(gitContext.getPrStatuses).not.toHaveBeenCalled();
+        expect(result.current).toEqual({ head: null, branchSource: null, prRefs: [], prStatuses: new Map() });
+      } finally {
+        unmount();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('stops denied HEAD reads until the same link reopens or resets', async () => {
+    vi.useFakeTimers();
+    const harness = makeRemoteEventHarness();
+    const reads = vi.fn().mockRejectedValue(new Error("Error invoking remote method 'device-link:invoke': Error: [PERMISSION_DENIED] denied"));
+    const invoke = (_peer: string, channel: string) => channel === 'git-context:get-for-session' ? reads() : Promise.resolve([]);
+    window.electronAPI = { gitContext: makeGitContext(), deviceLink: { invoke, ...harness.deviceLinkEvents } } as never;
+    const { unmount } = renderHook(
+      () => useSessionGitContext({ ...sessionBase, id: 'denied-head', deviceLinkDeviceId: 'home' }),
+      { wrapper },
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        window.dispatchEvent(new Event('focus'));
+        harness.emitPeerReopened('other');
+        await vi.advanceTimersByTimeAsync(16 * 60_000);
+      });
+      expect(reads).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        harness.emitPeerReopened('home');
+        await vi.advanceTimersByTimeAsync(16 * 60_000);
+      });
+      expect(reads).toHaveBeenCalledTimes(2);
+      await act(async () => harness.emitPeerReset('home', false));
+      expect(reads).toHaveBeenCalledTimes(3);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('works with installHiddenAnimationGate when mounted hidden and honors access/control/ownership gates on a direct connection', async () => {
     vi.useFakeTimers();
     const gitContext = makeGitContext();
     const harness = makeRemoteEventHarness();
@@ -1220,11 +1335,11 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
     const getForSessionCalls = () =>
       invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
     const disposeGate = installHiddenAnimationGate();
-    const sharedPeer = sharedTaskHostPeer('task-1', 'host-1');
+    const deviceId = 'direct-peer';
     const session = {
       ...sessionBase,
       id: 'poll-gate-combo-1',
-      deviceLinkDeviceId: sharedPeer,
+      deviceLinkDeviceId: deviceId,
     };
 
     try {
@@ -1244,31 +1359,31 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
         expect(result.current.head?.branch).toBe('gate-branch');
 
         await act(async () => {
-          harness.emitStatus({ status: 'stopped' });
+          harness.emitStatus({ status: 'stopped', directDataDeviceIds: [deviceId] });
           await vi.advanceTimersByTimeAsync(60_000);
         });
         expect(getForSessionCalls()).toHaveLength(2);
 
         await act(async () => {
-          harness.emitAccessRevoked(sharedPeer);
+          harness.emitAccessRevoked(deviceId);
           await vi.advanceTimersByTimeAsync(5 * 60_000);
         });
         expect(getForSessionCalls()).toHaveLength(2);
 
         await act(async () => {
-          harness.emitPeerReopened(sharedPeer);
+          harness.emitPeerReopened(deviceId);
           await vi.advanceTimersByTimeAsync(0);
         });
         expect(getForSessionCalls()).toHaveLength(3);
 
         await act(async () => {
-          harness.emitControlTargetChanged(sharedPeer, false);
+          harness.emitControlTargetChanged(deviceId, false);
           await vi.advanceTimersByTimeAsync(5 * 60_000);
         });
         expect(getForSessionCalls()).toHaveLength(3);
 
         await act(async () => {
-          harness.emitControlTargetChanged(sharedPeer, true);
+          harness.emitControlTargetChanged(deviceId, true);
           await vi.advanceTimersByTimeAsync(0);
         });
         expect(getForSessionCalls()).toHaveLength(4);
@@ -1348,6 +1463,8 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
         });
         expect(gitContext.getForSession).toHaveBeenCalledTimes(3);
         expect(result.current.head?.branch).toBe('recovered-branch');
+        await act(async () => { window.dispatchEvent(new Event('focus')); });
+        expect(gitContext.getForSession).toHaveBeenCalledTimes(4);
       } finally {
         unmount();
         setDocumentVisibility('visible');

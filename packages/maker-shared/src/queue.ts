@@ -104,6 +104,14 @@ export function readQueueMoveAnchor(opts: unknown): QueueMoveAnchor | 'invalid' 
   return hasBefore ? { beforeClientId: id } : { afterClientId: id };
 }
 
+export function readQueueHoldReleaseTarget(opts: unknown): { releaseClientId: string } | 'invalid' | undefined {
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'releaseClientId')) return undefined;
+  const value = (opts as { releaseClientId?: unknown }).releaseClientId;
+  if (value === undefined) return undefined;
+  const id = validQueueMoveAnchorId(value);
+  return id ? { releaseClientId: id } : 'invalid';
+}
+
 export interface QueueProjectionLike {
   error: string | null;
   errorRetryText: string | null;
@@ -127,6 +135,7 @@ export interface QueueRowProjectionLike {
   queueEditLocks: readonly string[];
   queueInteractionLocks: readonly string[];
   steerUnsupported?: boolean;
+  queueHoldPerMessage?: boolean;
 }
 
 export type QueueRowActionId = 'moveUp' | 'moveDown' | 'steer' | 'edit' | 'remove';
@@ -137,8 +146,14 @@ export interface QueueRowActionPresentation {
   targetIndex?: number | null;
 }
 
+export interface QueueRowHoldPresentation extends QueueRowActionPresentation {
+  kind: 'hold' | 'release';
+}
+
 export interface QueueRowPresentation {
   actions: Record<QueueRowActionId, QueueRowActionPresentation>;
+  held: boolean;
+  holdAction: QueueRowHoldPresentation | null;
   editLocked: boolean;
   hint: string | null;
   interactionLocked: boolean;
@@ -215,7 +230,7 @@ export function buildQueuePanelSummary(
 
 export function buildQueueRowPresentation(input: {
   busy?: boolean;
-  item: { clientId: string; origin?: unknown; text?: string; sourcePlugin?: unknown };
+  item: { clientId: string; origin?: unknown; text?: string; sourcePlugin?: unknown; held?: unknown };
   originalIndex: number;
   projection: QueueRowProjectionLike;
   queueLength: number;
@@ -253,15 +268,30 @@ export function buildQueueRowPresentation(input: {
   const steerUnsupportedReason = input.projection.steerUnsupported === true
     ? presentationText(localizer, 'message.queue.steerUnsupportedNotice', '当前引擎不支持插话，排队的消息会在当前这一轮结束后发送。')
     : null;
+  const held = input.item.held === true;
+  const heldSteerReason = held
+    ? presentationText(localizer, 'message.queuePresentation.row.heldSteerDisabled', '这条已暂停，先继续发送再插话。')
+    : null;
+  const removeDisabledReason = queueRowBaseDisabledReason({
+    busy: input.busy === true,
+    editLocked: false,
+    interactionLocked,
+    readOnlyReason: input.readOnlyReason,
+    steering,
+  }, localizer);
 
   return {
     actions: {
       moveUp: queueRowAction(baseDisabledReason, moveUpTarget, presentationText(localizer, 'message.queuePresentation.row.first', '已经是队列第一条。')),
       moveDown: queueRowAction(baseDisabledReason, moveDownTarget, presentationText(localizer, 'message.queuePresentation.row.last', '已经是队列最后一条。')),
-      steer: queueRowAction(baseDisabledReason ?? executionPausedSteerReason ?? steerUnsupportedReason ?? syntheticEditReason ?? autoSentReason),
+      steer: queueRowAction(baseDisabledReason ?? heldSteerReason ?? executionPausedSteerReason ?? steerUnsupportedReason ?? syntheticEditReason ?? autoSentReason),
       edit: queueRowAction(baseDisabledReason ?? syntheticEditReason ?? autoSentReason ?? orcaEditReason),
-      remove: queueRowAction(baseDisabledReason),
+      remove: queueRowAction(removeDisabledReason),
     },
+    held,
+    holdAction: input.projection.queueHoldPerMessage === true
+      ? { kind: held ? 'release' : 'hold', ...queueRowAction(removeDisabledReason) }
+      : null,
     editLocked,
     hint: queueRowHint({
       editLocked,
@@ -300,13 +330,31 @@ export function isOrcaQueueItem(
   return origin?.kind === 'orca';
 }
 
+function hasSourcePluginId(item: { sourcePlugin?: unknown }): boolean {
+  const plugin = readRecord(item.sourcePlugin);
+  return typeof plugin?.pluginId === 'string' && plugin.pluginId.trim().length > 0;
+}
+
+function isGhostAgentEnvelope(record: Record<string, unknown> | null): boolean {
+  const ghostAgent = readRecord(record?.ghostAgent);
+  return ghostAgent !== null
+    && typeof ghostAgent.ghostId === 'string'
+    && ghostAgent.ghostId.trim().length > 0;
+}
+
+function isUserContentEnvelope(record: Record<string, unknown> | null): boolean {
+  return record !== null
+    && typeof record.text === 'string'
+    && Array.isArray(record.images)
+    && Array.isArray(record.files);
+}
+
 export function isAutoSentQueueItem(
   item: { origin?: unknown; sourcePlugin?: unknown },
 ): boolean {
   const kind = readRecord(item.origin)?.kind;
   if (kind === 'scheduler' || kind === 'session') return true;
-  const plugin = readRecord(item.sourcePlugin);
-  return typeof plugin?.pluginId === 'string' && plugin.pluginId.trim().length > 0;
+  return hasSourcePluginId(item);
 }
 
 export function queueItemVisibleText(item: QueueVisibleTextItem): string {
@@ -335,11 +383,14 @@ export function queueItemVisibleSource(item: QueueVisibleTextItem): {
   if (!isAutoSentQueueItem(item)) return { text, replaceRanges: null };
   const persisted = item.persistedContent ?? text;
   const ranges = item.chatMessage?.pastedTextRanges;
-  if (!item.files?.length && !ranges?.length) return { text: persisted, replaceRanges: null };
+  const hasStructuredHostFields = Boolean(item.files?.length || ranges?.length);
+  const maybePluginEnvelope = !hasStructuredHostFields && hasSourcePluginId(item) && persisted.startsWith('{');
+  if (!hasStructuredHostFields && !maybePluginEnvelope) return { text: persisted, replaceRanges: null };
   try {
-    const envelope = JSON.parse(persisted) as unknown;
-    const envelopeText = readRecord(envelope)?.text;
-    if (typeof envelopeText === 'string') {
+    const envelope = readRecord(JSON.parse(persisted) as unknown);
+    const envelopeText = envelope?.text;
+    if (typeof envelopeText === 'string'
+      && (hasStructuredHostFields || isGhostAgentEnvelope(envelope) || isUserContentEnvelope(envelope))) {
       return {
         text: envelopeText,
         replaceRanges: ranges?.length && rangesFit(envelopeText, ranges) ? ranges : null,

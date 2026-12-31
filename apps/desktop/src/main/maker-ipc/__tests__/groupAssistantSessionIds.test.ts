@@ -243,6 +243,7 @@ describe('collectGroupAssistantSessionIds', () => {
       isHiddenRoom: () => false,
       api: async () => [] as never,
       postMessage: async () => ({} as never),
+      postReaction: async () => ({}),
       changed: () => {},
       recentSnapshot: async () => ({} as never),
       quoteSnapshot: async () => ({} as never),

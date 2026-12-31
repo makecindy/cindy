@@ -1,91 +1,63 @@
 import type { IpcMainInvokeEvent } from 'electron';
-import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
-import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import { LOCAL_PROFILE_DATA_OWNER_ID } from '../profile/profileRegistryModel.js';
-import { requestHostLocalMode, type HostClient } from '../host-delegation.js';
+import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import { hostLocalModeAuthorizer, requestHostLocalMode, type HostClient } from '../host-delegation.js';
+import {
+  localModeChanged, runLocalModeRequest, verifyLocalTarget, type LocalAction, type LocalModeRequestPorts, type LocalSource, type LocalWindow,
+} from './m8LocalModeTarget.js';
 
-export type LocalAction = 'enter-local' | 'exit-local';
-export type LocalSource = DataOwnerPushStamp & { mode: 'cloud' | 'signed-out' | 'local' };
-export interface LocalWindow {
-  readonly id: string;
-  readonly signal: AbortSignal;
-  assertCurrent(): void;
+export { verifyLocalTarget, type LocalAction, type LocalSource, type LocalWindow } from './m8LocalModeTarget.js';
+
+function isSignedOutLocalSource(value: unknown): value is LocalSource {
+  if (!isDataOwnerPushStamp(value)) return false;
+  const state = value as LocalSource & Record<string, unknown>;
+  return state.mode === 'signed-out' && state.dataOwnerId === null && state.owner === null &&
+    state.isAuthenticated === false && state.authenticated === false && state.user === null && state.canEnterApp === false &&
+    !state.hostUnavailable && !state.ownerBoundaryPending && !state.credentialStoreUnavailable && !state.recoveringSession;
 }
 
-interface LocalModeRequestPorts {
-  client: HostClient;
-  captureTrustedDocument(event: IpcMainInvokeEvent): LocalWindow;
-  current(): LocalSource;
-  authorize(document: LocalWindow, instance: string, action: LocalAction, source: LocalSource): Promise<{
-    id: string;
-    instance: string;
-    document: string;
-    assertCommitted(): Promise<void>;
-  }>;
+export interface LocalModeHost {
+  instance(): string | undefined;
+  connectedClient(): HostClient | undefined;
+  authClient(): HostClient | undefined;
 }
 
-function changed(): never {
-  throw createIpcError('PRECONDITION_FAILED', 'Local mode transition changed');
-}
-
-export function verifyLocalTarget(value: unknown, action: LocalAction, generation: number) {
-  if (!isDataOwnerPushStamp(value)) changed();
-  const state = value as DataOwnerPushStamp & Record<string, unknown>;
-  const local = action === 'enter-local';
-  const owner = local ? LOCAL_PROFILE_DATA_OWNER_ID : null;
-  if (state.mode !== (local ? 'local' : 'signed-out') || state.owner !== owner || state.dataOwnerId !== owner ||
-      state.ownerGeneration !== generation + 1 || !Number.isSafeInteger(state.ownerGeneration) ||
-      state.hostUnavailable || state.isAuthenticated !== false || state.authenticated !== false ||
-      state.user !== null || state.canEnterApp !== local) changed();
-  return state;
-}
-
-export function createLocalModeRequest(ports: LocalModeRequestPorts) {
-  return async (event: IpcMainInvokeEvent, action: LocalAction) => {
-    const document = ports.captureTrustedDocument(event);
-    const { client } = ports;
-    const instance = client.instanceId;
-    const id = document.id;
-    const signal = document.signal;
-    if (!instance || !id || (action !== 'enter-local' && action !== 'exit-local')) changed();
-    function check() {
-      signal.throwIfAborted();
-      document.assertCurrent();
-      if (document.id !== id || document.signal !== signal || client !== ports.client || client.instanceId !== instance) changed();
-    }
-    check();
-    const source = { ...ports.current() };
-    if ((source.mode === 'local') !== (action === 'exit-local')) changed();
-    const ticket = await ports.authorize(document, instance, action, { ...source });
-    check();
-    function matches(stamp: LocalSource, expected: LocalSource) {
-      return stamp.mode === expected.mode && stamp.dataOwnerId === expected.dataOwnerId &&
-        stamp.ownerGeneration === expected.ownerGeneration;
-    }
-    if (ticket.instance !== instance || ticket.document !== id || !/^[a-zA-Z0-9-]{1,128}$/.test(ticket.id) ||
-        !matches(ports.current(), source)) changed();
-    let state: unknown;
-    try {
-      state = await requestHostLocalMode(client, action, event, () => ({ id: ticket.id, signal, assertCurrent: check }));
-    } catch (error) {
-      check();
-      if (isIpcError(error) && error.code !== 'RESULT_UNKNOWN' && error.code !== 'CONNECTION_FAILED') throw error;
-      try {
-        state = await client.request('/api/auth/state', null, signal);
-        check();
-        await ticket.assertCommitted();
-      } catch {
-        check();
-        throw createIpcError('RESULT_UNKNOWN', 'Local mode result could not be confirmed');
+export async function requestWindowLocalMode(
+  event: IpcMainInvokeEvent, action: LocalAction, window: LocalWindow, host: LocalModeHost,
+  current: () => LocalSource, openWindow: Parameters<typeof hostLocalModeAuthorizer>[1],
+) {
+  const source = { ...current() };
+  const signedOut = action === 'enter-local' && source.mode === 'signed-out';
+  const client = signedOut ? host.authClient() : host.connectedClient();
+  if (!client?.instanceId || host.instance() !== client.instanceId) localModeChanged();
+  const authorize = hostLocalModeAuthorizer(client, openWindow);
+  const request = createLocalModeRequest({
+    client, current, captureTrustedDocument: () => window,
+    async authorize(original, id, requested, stamp) {
+      if (signedOut) {
+        if (!isSignedOutLocalSource(source)) localModeChanged();
+        const state = await client.request('/api/auth/state', null, original.signal);
+        original.assertCurrent();
+        const latest = current();
+        if (!isSignedOutLocalSource(state) || !isSignedOutLocalSource(latest) ||
+            state.ownerGeneration !== stamp.ownerGeneration || latest.ownerGeneration !== stamp.ownerGeneration) localModeChanged();
       }
-    }
-    check();
-    const result = verifyLocalTarget(state, action, source.ownerGeneration);
-    const now = ports.current();
-    if (!matches(now, source) && !matches(now, {
-      mode: action === 'enter-local' ? 'local' : 'signed-out',
-      dataOwnerId: result.dataOwnerId, ownerGeneration: result.ownerGeneration,
-    })) changed();
-    return result;
-  };
+      return authorize(original, id, requested, stamp);
+    },
+  });
+  const reply = await request(event, action);
+  window.assertCurrent();
+  if (!host.connectedClient() && current().ownerGeneration !== reply.ownerGeneration) {
+    const state = await client.request('/api/auth/state', null, window.signal);
+    window.assertCurrent();
+    verifyLocalTarget(state, action, source.ownerGeneration);
+  }
+  return reply;
+}
+
+export function createLocalModeRequest(ports: LocalModeRequestPorts & {
+  captureTrustedDocument(event: IpcMainInvokeEvent): LocalWindow;
+}) {
+  return async (event: IpcMainInvokeEvent, action: LocalAction) =>
+    runLocalModeRequest(ports, ports.captureTrustedDocument(event), action,
+      (client, requested, ticket) => requestHostLocalMode(client, requested, event, () => ticket));
 }

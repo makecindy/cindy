@@ -68,15 +68,21 @@ after(async () => {
   if (sessionDir) await rm(sessionDir, { recursive: true, force: true });
 });
 
-async function observation(mode: string, timeoutMs = 3500) {
-  const deadline = performance.now() + timeoutMs;
+async function observation(mode: string, ended?: Promise<unknown>, capMs = 20_000) {
+  const deadline = performance.now() + capMs;
+  const gone = ended?.then(
+    () => { throw new Error('PDF job ended before its worker was observed: ' + mode); },
+    error => { throw new Error('PDF job failed before its worker was observed: ' + mode + ': ' + (error as Error).message); },
+  );
+  void gone?.catch(() => {});
+  const stop = gone ?? new Promise<never>(() => {});
   while (performance.now() < deadline) {
     try {
       return JSON.parse(await readFile(path.join(jobs, mode + '.json'), 'utf8')) as
         { cwd: string; pid: number; supervisor: number };
     } catch {
-      // real-wait: the isolated worker publishes its observation through the filesystem.
-      await delay(20);
+      // real-wait: poll the filesystem, but stop early when the job has already ended.
+      await Promise.race([delay(20), stop]);
     }
   }
   throw new Error('PDF worker did not start: ' + mode);
@@ -123,6 +129,13 @@ async function workspaceMissing(cwd: string) {
   });
 }
 
+async function orphanReclaimed(cwd: string) {
+  return workspaceMissing(cwd).catch(error => {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+    throw error;
+  });
+}
+
 test('admits one snapshot read and one waiter, then reuses the slot after abort and actual closure', async () => {
   const pool = createHostReviewPdf(pathToFileURL(supervisor));
   const first = new AbortController();
@@ -130,7 +143,7 @@ test('admits one snapshot read and one waiter, then reuses the slot after abort 
   const read = (value: string) => async () => { calls.push(value); return Buffer.from(value); };
   try {
     const abort = assert.rejects(pool.extractor(first.signal)(read('cancel'), 500, limits), /cancelled/);
-    await observation('cancel');
+    await observation('cancel', abort);
     const next = pool.extractor(new AbortController().signal)(async () => {
       await assertReleased('cancel');
       return read('ok')();
@@ -190,10 +203,10 @@ test('a blocked PDF worker is reaped when its Host is killed', async () => {
   try {
     const [ready] = await Promise.race([once(parent, 'message', { signal: AbortSignal.timeout(10_000) }), exitedBeforeObservation]);
     assert.deepEqual(ready, { ready: true });
-    const seen = await Promise.race([observation('orphan', limits.timeoutMs), exitedBeforeObservation]);
+    const seen = await observation('orphan', exitedBeforeObservation);
     parent.kill('SIGKILL');
     await closed;
-    await eventually(async () => (await workspaceMissing(seen.cwd)) && !processIdentity(seen.pid) && !processIdentity(seen.supervisor),
+    await eventually(async () => (await orphanReclaimed(seen.cwd)) && !processIdentity(seen.pid) && !processIdentity(seen.supervisor),
       'orphan PDF workspace and processes were not reclaimed');
     const attempts = (await readFile(journal, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(attempts, ['EACCES', 'EBUSY', 'removed']);
@@ -223,6 +236,50 @@ test('failed initial RSS lookup returns no worker bytes and leaves the slot reus
       await assert.rejects(access(path.join(jobs, 'no-rss.json')), { code: 'ENOENT' });
       assert.deepEqual((await readdir(jobs)).filter(name => name.startsWith('job-') && !name.endsWith('-unknown')), []);
     }
+  } finally { await pool.dispose(); }
+});
+
+test('Linux RSS sampling rechecks a missing reading before reporting a live worker failure', { skip: process.platform !== 'linux' }, async () => {
+  const entry = path.join(sessionDir, 'linux-sample-supervisor.mjs');
+  const fixture = path.join(sessionDir, 'linux-sample');
+  await build({ entryPoints: [path.join(import.meta.dirname, 'pdf-supervisor.ts')], outfile: entry,
+    bundle: true, format: 'esm', platform: 'node', banner: { js: `
+      import { promises as sampleFs, readFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const readSampleFile = sampleFs.readFile.bind(sampleFs);
+      let exitStat;
+      sampleFs.readFile = async (file, ...args) => {
+        if (file === exitStat?.file) return exitStat.stat;
+        if (typeof file !== 'string' || !file.startsWith('/proc/') || !file.endsWith('/status')) return readSampleFile(file, ...args);
+        const row = readFileSync(${JSON.stringify(fixture)}, 'utf8');
+        if (row === 'exiting' || row === 'zombie') {
+          const pid = Number(file.split('/')[2]);
+          const statFile = '/proc/' + pid + '/stat';
+          const stat = readFileSync(statFile, 'utf8');
+          const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
+          if (Number(fields[1]) !== process.pid) throw new Error('Expected the fixture parser');
+          fields[0] = row === 'exiting' ? 'R' : 'Z';
+          fields[6] = row === 'exiting' ? '4' : '0';
+          exitStat = { file: statFile, stat: pid + ' (node) ' + fields.join(' ') };
+          setImmediate(() => process.kill(pid, 'SIGKILL'));
+        }
+        return 'State:\\tR (running)\\n' + (exitStat || row === 'missing' ? '' : 'VmRSS:\\t' + row + ' kB\\n');
+      };
+      syncBuiltinESMExports();
+    ` } });
+  const pool = createHostReviewPdf(pathToFileURL(entry));
+  const run = pool.extractor(new AbortController().signal);
+  try {
+    for (const row of ['exiting', 'zombie']) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), /PDF worker exited/, row);
+    }
+    for (const row of ['missing', 'invalid', '0', '262145']) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), /memory limit or invalid reading/, row);
+    }
+    await writeFile(fixture, '262144');
+    assert.deepEqual((await run(async () => Buffer.from('ok'), 500, limits)).sections, ['ok']);
   } finally { await pool.dispose(); }
 });
 
@@ -326,7 +383,7 @@ test('supervisor loss waits for the original parser to stop before admitting the
   const run = pool.extractor(new AbortController().signal);
   try {
     const first = assert.rejects(run(async () => Buffer.from('lost'), 500, limits));
-    const lost = await observation('lost');
+    const lost = await observation('lost', first);
     const original = processIdentity(lost.pid);
     assert.ok(original && !original.status.startsWith('Z'));
     const checked = Promise.withResolvers<void>();

@@ -68,6 +68,7 @@ import {
   runClaudeCliLogin,
 } from '../claude-native-cli.desktop.js';
 import { publishClaudeCliLoginStatus } from '../claude-native-cli-status.js';
+import { claudeCliPlanUsageStartedAt } from '../claude-native-cli.js';
 
 type FakeChild = EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> };
 
@@ -693,6 +694,42 @@ describe('readClaudeCliPlanUsage', () => {
     await expect(callAfter).resolves.toEqual({ rateLimits: RATE_LIMITS });
     expect(h.spawn).toHaveBeenCalledTimes(3);
     second.emit('close', 0);
+  });
+
+  it('records the original probe start time for callers joining an in-flight plan usage read', async () => {
+    vi.useFakeTimers();
+    try {
+      const startTime = 1_700_000_000_000;
+      vi.setSystemTime(startTime);
+      let releaseFirst!: () => void;
+      const first = fakeSdkChild(() => null, false);
+      first.stdin.write.mockImplementation((raw: string) => {
+        const msg = JSON.parse(raw.trim());
+        if (msg.request?.subtype === 'get_usage') {
+          releaseFirst = () => {
+            first.stdout.emit('data', Buffer.from(`${JSON.stringify({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: msg.request_id, response: { rate_limits: RATE_LIMITS } },
+            })}\n`));
+          };
+        }
+      });
+      h.spawn.mockReturnValueOnce(first);
+
+      const firstCall = readClaudeCliPlanUsage();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.setSystemTime(startTime + 5_000);
+      const joinedCall = readClaudeCliPlanUsage();
+      vi.setSystemTime(startTime + 6_000);
+      releaseFirst();
+
+      const [firstResult, joinedResult] = await Promise.all([firstCall, joinedCall]);
+      expect(claudeCliPlanUsageStartedAt(firstResult)).toBe(startTime);
+      expect(claudeCliPlanUsageStartedAt(joinedResult)).toBe(startTime);
+      first.emit('close', 0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

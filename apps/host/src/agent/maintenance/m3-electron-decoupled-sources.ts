@@ -6,7 +6,12 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import { noteSessionHidden } from '../../../../desktop/src/main/localDb/sessionFlagRegistry.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { teammateWorkspaceDir } from '../../../../desktop/src/main/maker-ipc/botProjectMemory.js';
-import { isMemoryTidyCadence, selectLocalTidyRoute } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
+import {
+  isMemoryTidyCadence,
+  resolveLocalTidyRoutes,
+  type LocalTidyInspection,
+  type TidyModelAvailabilityReader,
+} from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
 import { createGlobalMemoryTidyRuntime } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidyRuntimeCore.js';
 import type { TidyTurnResources } from '../../../../desktop/src/main/maker-ipc/memoryTidyTurnCore.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
@@ -22,7 +27,8 @@ interface MaintenanceGrant {
 
 interface MaintenancePorts {
   getMaker: TidyTurnResources['getMaker'];
-  inspectModel(): Promise<Parameters<typeof selectLocalTidyRoute>[0]>;
+  inspectModel?(): Promise<LocalTidyInspection | null>;
+  readSubscriptionPoolModelAvailability: TidyModelAvailabilityReader;
   demotedBotIds(): readonly string[];
   policyChanged(): void;
   sessionPatched(id: string, patch: { hiddenAt?: string; status?: 'archived'; updatedAt?: string }): void;
@@ -30,6 +36,8 @@ interface MaintenancePorts {
 }
 
 export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
+  if (typeof ports.readSubscriptionPoolModelAvailability !== 'function')
+    throwIpcError('PRECONDITION_FAILED', 'Tidy quota availability reader unavailable');
   const db = getCurrentDbClientSnapshot();
   const owner = activeOwnerScopeKey();
   const profile = getUserDataDir();
@@ -38,6 +46,10 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     throwIpcError('PRECONDITION_FAILED', 'Maintenance account unavailable');
   const storage = worktreeMaintenancePolicyStore(profile);
   const context = new AsyncLocalStorage<{ grant: MaintenanceGrant; refusal?: { error: unknown } }>();
+  let background: (() => MaintenanceGrant) | null = null;
+  function inspectModel() {
+    return ports.inspectModel ?? throwIpcError('PRECONDITION_FAILED', 'Tidy model inspection unavailable');
+  }
   function authorized() {
     const request = context.getStore();
     if (!request || db !== getCurrentDbClientSnapshot() || owner !== activeOwnerScopeKey()
@@ -68,6 +80,17 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     assertWritable: writable,
     log: ports.log,
     globalSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
+    async scheduled(run) {
+      const issue = background ?? throwIpcError('PRECONDITION_FAILED', 'Memory tidy scheduler stopped');
+      const grant = issue();
+      const current = () => { if (background !== issue) throwIpcError('PRECONDITION_FAILED', 'Memory tidy scheduler stopped'); };
+      return context.run({
+        grant: {
+          assertAuthorized() { current(); grant.assertAuthorized(); },
+          assertWritable() { current(); grant.assertWritable(); },
+        },
+      }, run);
+    },
     async listLocalTeammates() {
       authorized();
       const rows = await db.client.query<{ id: string; name: string; config: string | null }>(
@@ -83,10 +106,15 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     },
     turn: {
       getMaker: ports.getMaker,
-      async resolveRoute() {
-        const inspected = await ports.inspectModel();
+      async resolveRoutes() {
+        const inspected = await inspectModel()();
         writable();
-        return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(owner));
+        return resolveLocalTidyRoutes(
+          inspected,
+          getSelectedNewMakerRoute(owner),
+          (providerId, model) => ports.readSubscriptionPoolModelAvailability(providerId, model),
+          writable,
+        );
       },
       async hide(id) {
         const now = Date.now();
@@ -127,6 +155,19 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
       if (cadence !== null && !isMemoryTidyCadence(cadence)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy cadence');
       return coordinator.setCadence(cadence);
     }),
-    'maker:memory:tidy-run': (grant: MaintenanceGrant) => admitted(grant, () => coordinator.run({ manual: true })),
+    'maker:memory:tidy-run': (grant: MaintenanceGrant) => admitted(grant, () => {
+      inspectModel();
+      return coordinator.run({ manual: true });
+    }),
+    startTidy(grant: () => MaintenanceGrant) {
+      inspectModel();
+      context.run({ grant: grant() }, writable);
+      background = grant;
+      coordinator.start();
+    },
+    stopTidy() {
+      background = null;
+      coordinator.stop();
+    },
   };
 }

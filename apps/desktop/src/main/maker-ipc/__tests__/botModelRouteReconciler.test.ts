@@ -26,6 +26,24 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  it('reapplies the persisted lane override if saving the companion default fails', async () => {
+    const h = harness();
+    const override = { ...h.state.chain[0]!, model: 'plugin-override' };
+    let current = h.state.current as Parameters<typeof h.apply>[1];
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner',
+      read: async (_id, _purpose, options) => ({ ...h.state, current,
+        chain: options?.ignorePluginImOverride ? h.state.chain : [override] }),
+      apply: async (_id, route) => { current = route; },
+    });
+    await reconcile('lane');
+    expect(current.model).toBe('plugin-override');
+    await expect(reconcile.restorePluginImDefault('lane', () => {}, async () => { throw new Error('save failed'); }))
+      .rejects.toThrow('save failed');
+    expect(current.model).toBe(h.state.chain[0]?.model);
+    await reconcile('lane');
+    expect(current.model).toBe('plugin-override');
+  });
+
   it('does not stage or commit a configured route on the old home and can apply after takeover', async () => {
     const h = harness();
     const saved = vi.fn();
@@ -58,6 +76,68 @@ describe('permanent Bot model selection', () => {
     expect(pickModelGroup).toHaveBeenLastCalledWith('group', expect.anything(), expect.objectContaining({ localOnly: true }));
     await reconcileFor(false)('owner-lane');
     expect(pickModelGroup.mock.lastCall?.[2]).not.toHaveProperty('localOnly');
+  });
+
+  it('refuses to reconcile a read-only project guest lane onto ACP or a remote device without mutating the session', async () => {
+    const h = harness();
+    let state: {
+      chain: BotModelRoute[];
+      current: Parameters<typeof h.apply>[1];
+      hasRuntimeOverride: boolean;
+      localOnly?: boolean;
+      readOnlyProjectLane?: boolean;
+      scheduledModelBaseline?: string | null;
+    } = {
+      chain: [{ harness: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini', effort: '', fastMode: false }],
+      current: { agentKind: 'pi', model: 'glm', providerId: 'xd', effort: 'high', fastMode: false },
+      hasRuntimeOverride: false,
+      localOnly: true,
+      readOnlyProjectLane: true,
+    };
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => state,
+      apply: h.apply,
+      onSelectionAccepted: h.onSelectionAccepted,
+    });
+
+    await expect(reconcile('guest-ro-lane')).rejects.toThrow('READ_ONLY_ENGINE_UNSUPPORTED');
+    expect(h.apply).not.toHaveBeenCalled();
+
+    state = {
+      ...state,
+      chain: [{ harness: 'codex', model: 'gpt-5', providerId: 'openai', effort: '', fastMode: false, agentDeviceId: 'device-2' }],
+    };
+    await expect(reconcile('guest-ro-lane')).rejects.toThrow('READ_ONLY_ENGINE_UNSUPPORTED');
+    expect(h.apply).not.toHaveBeenCalled();
+
+    const baseline = JSON.stringify({ ...state.current, scopeId: 'automation' });
+    state = { ...state, scheduledModelBaseline: baseline };
+    await expect(reconcile.recoverUnavailableBaseline('guest-ro-lane', baseline)).resolves.toBe(false);
+    expect(h.apply).not.toHaveBeenCalled();
+
+    state = {
+      ...state,
+      scheduledModelBaseline: null,
+      current: { agentKind: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini', effort: null, fastMode: false },
+      chain: [{ harness: 'codex', model: 'gpt-5', providerId: 'openai', effort: 'medium', fastMode: false }],
+    };
+    await reconcile('guest-ro-lane');
+    expect(h.apply).toHaveBeenCalledExactlyOnceWith(
+      'guest-ro-lane',
+      expect.objectContaining({ agentKind: 'codex', model: 'gpt-5', providerId: 'openai' }),
+      state.current,
+    );
+
+    h.apply.mockClear();
+    state = {
+      chain: [{ harness: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini', effort: '', fastMode: false }],
+      current: { agentKind: 'pi', model: 'glm', providerId: 'xd', effort: 'high', fastMode: false },
+      hasRuntimeOverride: false,
+      localOnly: true,
+    };
+    await reconcile('plugin-im-lane');
+    expect(h.apply).toHaveBeenCalledOnce();
   });
 
   it('keeps an empty-chain task choice retryable without accepting an old route after cancellation', async () => {
@@ -393,6 +473,15 @@ describe('permanent Bot model selection', () => {
     expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
     expect(h.apply).not.toHaveBeenCalled();
   });
+  it('previews the runtime route of a partner without a model chain', async () => {
+    const h = harness();
+    h.state.chain = [];
+    h.state.hasRuntimeOverride = true;
+    expect(await h.reconcile.preview('canonical')).toEqual(h.state.current);
+    h.state.next = { ...h.state.current, model: 'pending-runtime-model' };
+    expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
+    expect(h.apply).not.toHaveBeenCalled();
+  });
   describe.each(['paused', 'no-enabled-model'] as const)('after a temporarily %s profile', (unavailable) => {
     it.each([
       { pending: false, changed: false },
@@ -645,6 +734,34 @@ it.each([true, false])('invalidates the automation baseline after an explicit sa
   expect(h.baseline()).toBeNull();
   expect(h.onSelectionAccepted).toHaveBeenCalledOnce();
   expect(h.apply).toHaveBeenCalledTimes(alreadyCurrent ? 0 : 1);
+});
+
+it('accepts an explicit save after remembering applied task effort without reporting a source switch', async () => {
+  const h = automationHarness();
+  let applied: string | undefined;
+  let scheduledModelBaseline: string | null = null;
+  const reportSwitch = vi.fn(async () => {});
+  const reconcile = createBotModelRouteReconciler({
+    ownerEpoch: () => 'owner',
+    read: async () => ({ ...h.state, acceptsTaskEffort: true, scheduledModelBaseline,
+      chain: [{ ...h.state.chain[0]!, modelGroup: 'group' }] }),
+    apply: h.apply,
+    applied: { get: async () => applied, set: async (_, key) => { applied = key; } },
+    onSelectionAccepted: h.onSelectionAccepted,
+    pickModelGroup: async () => ({
+      route: { agentKind: 'codex', model: 'luna', providerId: 'xd', effort: 'medium', fastMode: false },
+      commit: vi.fn(), reportSwitch,
+    }),
+  });
+  await reconcile('canonical');
+  h.state.current = { ...h.state.current, effort: 'high' };
+  await reconcile.rememberTaskEffort('canonical', 'high');
+  scheduledModelBaseline = h.baseline();
+  h.state.current = { ...h.state.current, model: 'temporary-model' };
+  await reconcile.profileChanged('canonical');
+  expect(h.onSelectionAccepted).toHaveBeenCalledExactlyOnceWith('canonical', scheduledModelBaseline);
+  expect(h.baseline()).toBeNull();
+  expect(reportSwitch).not.toHaveBeenCalled();
 });
 
 it('retains the baseline and retries an explicit save whose staging failed', async () => {
@@ -1231,5 +1348,54 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('binds model group session on reconcile even when already on the picked candidate, and on restore/baseline recovery', async () => {
+    const picked: SessionRuntimeProfile = {
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-6',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+    };
+    const bind = vi.fn();
+    const commit = vi.fn();
+    const apply = vi.fn(async () => undefined);
+    const state = {
+      chain: [{ harness: 'claude', model: 'claude-opus-5-6', providerId: null, effort: 'high', fastMode: false, modelGroup: 'src:merged:opus' }] as BotModelRoute[],
+      current: picked,
+      hasRuntimeOverride: false,
+      scheduledModelBaseline: null as string | null,
+    };
+    const reconciler = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => state,
+      apply,
+      onSelectionAccepted: async () => true,
+      pickModelGroup: async () => ({ route: picked, commit, bind }),
+    });
+
+    await reconciler('bot-s1');
+    expect(apply).not.toHaveBeenCalled();
+    expect(bind).toHaveBeenCalledExactlyOnceWith('bot-s1');
+    expect(commit).toHaveBeenCalledOnce();
+
+    bind.mockClear();
+    commit.mockClear();
+    await reconciler.restorePluginImDefault('bot-s1', () => {}, async () => 'cleared');
+    expect(bind).toHaveBeenCalledExactlyOnceWith('bot-s1');
+    expect(commit).toHaveBeenCalledOnce();
+
+    bind.mockClear();
+    commit.mockClear();
+    state.scheduledModelBaseline = JSON.stringify({
+      ...picked,
+      scopeId: 'automation',
+    });
+    const recovered = await reconciler.recoverUnavailableBaseline('bot-s1', state.scheduledModelBaseline);
+    expect(recovered).toBe(true);
+    expect(bind).toHaveBeenCalledExactlyOnceWith('bot-s1');
+    expect(commit).toHaveBeenCalledOnce();
   });
 });

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { AuthState } from './authManager.js';
 import type { HostClient } from './host-delegation.js';
 import { isAppSessionBoundaryPending } from './appSessionState.js';
@@ -16,6 +17,23 @@ export const delegatedHostAuth = {
     return () => { listeners.delete(listener); };
   },
 };
+
+function withoutHostAuthEnvelope(state: HostAuthState | null) {
+  if (!state) return null;
+  const copy: Record<string, unknown> = { ...state };
+  if (typeof copy.ok === 'boolean') delete copy.ok;
+  if (copy.type === 'auth_changed') {
+    delete copy.type;
+    if (typeof copy.seq === 'number') delete copy.seq;
+  }
+  return copy;
+}
+
+export function isRepeatedSignedOutAttachment(auth: AuthState, previousInstance?: string, instance?: string) {
+  return !!instance && previousInstance === instance && auth.mode === 'signed-out' && auth.dataOwnerId === null &&
+    !auth.ownerBoundaryPending && !isAppSessionBoundaryPending() &&
+    isDeepStrictEqual(withoutHostAuthEnvelope(auth as HostAuthState), withoutHostAuthEnvelope(delegatedHostAuth.state));
+}
 
 export function shouldResetMigrationAttachment(input: {
   status: 'connected' | 'disconnected';
@@ -60,6 +78,25 @@ export function readDelegatedMigrationScope(scope: MigrationScope, instanceId?: 
   if (!state) return true;
   if (state.ownerBoundaryPending || state.ownerGeneration !== scope.generation || state.realm !== scope.realm) return false;
   if (state.isAuthenticated) return state.dataOwnerId === scope.owner;
+  const attachment = openingAttachments.get(state);
+  return instanceId && openingRefreshes.get(state) === instanceId && attachment && !attachment.aborted ? attachment : false;
+}
+
+export function readDelegatedWorkspaceMigrationScope(
+  scope: { owner: string; generation: number; realm: string | null },
+  instanceId?: string,
+): boolean | AbortSignal {
+  const { state } = delegatedHostAuth;
+  if (isAppSessionBoundaryPending()) return false;
+  if (!state) return true;
+  if (state.ownerBoundaryPending || state.ownerGeneration !== scope.generation) return false;
+  if (scope.realm === null) {
+    if (state.mode === 'local' && state.canEnterApp) return state.dataOwnerId === scope.owner;
+    if (state.realm !== null) return false;
+  } else {
+    if (state.realm !== scope.realm) return false;
+    if (state.isAuthenticated) return state.dataOwnerId === scope.owner;
+  }
   const attachment = openingAttachments.get(state);
   return instanceId && openingRefreshes.get(state) === instanceId && attachment && !attachment.aborted ? attachment : false;
 }

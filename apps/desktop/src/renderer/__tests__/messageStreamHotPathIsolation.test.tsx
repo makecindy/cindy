@@ -196,6 +196,7 @@ function renderStream(
             messages={list}
             historyLoaded
             isSessionStreaming
+            isPlanTurnWorking={false}
             {...props}
           />
         </ConfirmDialogProvider>
@@ -254,6 +255,22 @@ describe('MessageStream hot-path isolation', () => {
       collectSessionImageSrcs([item], undefined, snapshot, true, spawnIndex);
     }
     expect(stats.ghostSpawnIndexCalls).toBe(1);
+  });
+
+  it('keeps an unchanged long reply memoized when a tool result refreshes message objects', () => {
+    installStreamTestEnv();
+    const reply: ChatMessage = {
+      clientId: 'long-reply', role: 'assistant', content: '**unchanged** '.repeat(100), turnCompleted: true,
+    };
+    const tool: ChatMessage = { clientId: 'call', role: 'tool_use', toolUseId: 'tool', toolName: 'Bash', content: '' };
+    const view = render(renderStream([reply, tool]));
+    expect(view.getByTestId('asst-long-reply').textContent).toBe(reply.content);
+    stats.assistantContextRenders.clear();
+    view.rerender(renderStream([
+      { ...reply }, tool, { clientId: 'out', role: 'tool_result', toolUseId: 'tool', content: 'done' },
+    ]));
+    expect(stats.assistantContextRenders.get(reply.clientId) ?? 0).toBe(0);
+    expect(view.getByTestId('asst-long-reply').textContent).toBe(reply.content);
   });
 
   it('avoids ask-user reparsing, nav-rail scanning, and gallery churn on deltas and non-image appends', () => {
@@ -442,6 +459,29 @@ describe('MessageStream hot-path isolation', () => {
     expect(afterRemoteGallery).not.toBe(afterWorkdirGallery);
     const remoteArch = afterRemoteGallery?.find((img) => img.target === 'docs/arch.png');
     expect(remoteArch?.src).toContain('cindy-remote-media://');
+  });
+
+  it('refreshes the gallery when a reply image changes only its caption', () => {
+    installStreamTestEnv();
+    const src = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const withCaption = (caption: string): ChatMessage[] => [
+      { clientId: 'u-caption', role: 'user', content: 'Show the chart' },
+      {
+        clientId: 'a-caption',
+        role: 'assistant',
+        content: `\`\`\`cindy-ui\n${JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'pic', kind: 'image', props: { src, alt: 'Chart', caption } })}\n\`\`\``,
+        turnCompleted: true,
+      },
+    ];
+    const { rerender } = render(renderStream(withCaption('Before'), { isSessionStreaming: false }));
+    const before = stats.lastGalleryRef;
+    expect(before).toEqual([expect.objectContaining({ target: src, caption: 'Before' })]);
+
+    rerender(renderStream(withCaption('Before'), { isSessionStreaming: false }));
+    expect(stats.lastGalleryRef).toBe(before);
+
+    rerender(renderStream(withCaption('After'), { isSessionStreaming: false }));
+    expect(stats.lastGalleryRef).toEqual([expect.objectContaining({ target: src, caption: 'After' })]);
   });
 
   it('never serves stale gallery cache on stream completion, ask_user image updates, ghost card pushes, or message deletion', () => {

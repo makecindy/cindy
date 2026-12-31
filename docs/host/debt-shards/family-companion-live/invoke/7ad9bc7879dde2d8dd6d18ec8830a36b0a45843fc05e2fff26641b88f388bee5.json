@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:companion-live:read",
+  "row": "| `maker:companion-live:read` | invoke | C-设备互联（两半已接通）（同账号已接纳设备按伙伴归属读取实时状态、回复与历史，发送前复核（apps/host/src/assembly/companion-live.ts:40）） | — | 0 | `maker-ipc/register.ts` |",
+  "retiredDebt": true
+}

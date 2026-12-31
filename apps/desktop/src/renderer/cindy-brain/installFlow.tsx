@@ -83,12 +83,18 @@ export async function installGhostFromFile(
   lizFilePath: string,
   deps: InstallFlowDeps,
   owner = getDataOwnerGeneration(),
+  selectedDigest?: string,
 ): Promise<void> {
   if (!isDataOwnerGenerationCurrent(owner)) return;
   let manifest: GhostManifest;
   let packageSha256: string;
   try {
     const inspected = await window.electronAPI.ghosts.inspect(lizFilePath);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (selectedDigest !== undefined && selectedDigest !== inspected.packageSha256) {
+      toast.error(deps.t('cindyFiles.invalid'));
+      return;
+    }
     manifest = inspected.manifest;
     packageSha256 = inspected.packageSha256;
   } catch (err) {

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "wecomGroupNotification:get-state",
+  "row": "| `wecomGroupNotification:get-state` | invoke | contract | — | 2 | `wecomGroupNotification.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

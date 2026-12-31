@@ -11,6 +11,7 @@ export type AppInvoker = (sessionId: string | null, input: Record<string, unknow
 export type McpAppResourceSource = {
   instanceId: string;
   viewId: string;
+  messageActionId?: string;
   composerAction?: { id: string; contributionId: string };
 };
 export { McpAppViewSlots, McpAppWindowLimitError, confirmsMcpAppViewGone, isMcpAppOpenRejectedBeforeAllocation } from './mcpAppViewSlots.js';
@@ -29,6 +30,7 @@ export class McpAppController {
   private finishTeardown?: () => void;
   private closePromise?: Promise<void>;
   private ready = false;
+  private resourceLost = false;
   private generation = 0;
   private initialized = false;
   private sessionReady = false;
@@ -112,7 +114,9 @@ export class McpAppController {
     if (this.document.transport === 'sandbox') {
       if (message.method === 'ui/notifications/sandbox-failed') {
         const code = message.params?.code;
-        this.fail(new Error(code === 'MCP_PLUGIN_UNAVAILABLE' || code === 'MCP_APP_SERVER_CHANGED' ? code : 'MCP_APP_SANDBOX_FAILED'));
+        if (code === 'MCP_APP_RESOURCE_NAVIGATION_FAILED') this.resourceLost = true;
+        this.fail(new Error(code === 'MCP_APP_RESOURCE_NAVIGATION_FAILED' || code === 'MCP_PLUGIN_UNAVAILABLE' ||
+          code === 'MCP_APP_SERVER_CHANGED' ? code : 'MCP_APP_SANDBOX_FAILED'));
       }
       if (this.closing) return;
       if (message.method === 'ui/notifications/sandbox-escape')
@@ -340,7 +344,7 @@ export class McpAppController {
       await this.invoke(this.sessionId, {
         op: 'teardown',
         viewId: this.document.viewId,
-        alreadyNotified: !!this.teardownId,
+        alreadyNotified: this.resourceLost || !!this.teardownId,
       });
     } finally {
       this.suspended = false;
@@ -379,15 +383,15 @@ export class McpAppHeightGuard {
   accept(value: number, now = Date.now()): number {
     if (this.locked !== undefined) return this.locked;
     const height = Math.max(80, Math.min(MCP_APP_MAX_HEIGHT, Math.ceil(value)));
-    this.samples = this.samples.filter(sample => now - sample.at < 2_000);
+    this.samples = this.samples.filter(sample => now - sample.at < 4_000);
     const previous = this.samples.at(-1);
     if (!previous || previous.height !== height) this.samples.push({ height, at: now });
-    if (this.samples.length >= 8) {
-      const recent = this.samples.slice(-8).map(sample => sample.height);
+    if (this.samples.length >= 6) {
+      const recent = this.samples.slice(-6).map(sample => sample.height);
       const oscillating = recent.slice(2).every((h, i) =>
         (h - recent[i + 1]) * (recent[i + 1] - recent[i]) < 0);
       if (oscillating) {
-        this.locked = recent[0];
+        this.locked = Math.max(recent[recent.length - 2], recent[recent.length - 1]);
         this.onLock();
         return this.locked;
       }

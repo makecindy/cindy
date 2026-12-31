@@ -403,3 +403,24 @@ it('removes hidden task owners and companions from both remote history lists', a
     tasks: [{ ...tasks[0], title: 'Private channel', companion: { ...tasks[0].companion, role: 'channel' } }],
   })).rejects.toThrow('[NOT_FOUND]');
 });
+
+it('coalesces concurrent single-session invocation checks within one tick into a single batch lookup while preserving freshness', async () => {
+  let hidden = false;
+  const single = vi.fn(async () => 'ordinary' as const);
+  const batch = vi.fn(async (ids: readonly string[]) => new Map(
+    ids.map((id) => [id, hidden && id === 's2' ? 'hidden' as const : 'ordinary' as const]),
+  ));
+  setRemoteBotSessionLookup(single, batch);
+  await Promise.all([
+    assertRemoteBotInvocationAllowed(['s1'], 'local-db:messages:list'),
+    assertRemoteBotInvocationAllowed(['s2'], 'local-db:messages:list'),
+    assertRemoteBotInvocationAllowed(['s1'], 'local-db:messages:view'),
+  ]);
+  expect(single).not.toHaveBeenCalled();
+  expect(batch).toHaveBeenCalledTimes(1);
+  expect(batch.mock.calls[0]?.[0]).toEqual(['s1', 's2']);
+
+  hidden = true;
+  await expect(assertRemoteBotInvocationAllowed(['s2'], 'local-db:messages:list')).rejects.toThrow('[NOT_FOUND]');
+  expect(batch).toHaveBeenCalledTimes(2);
+});

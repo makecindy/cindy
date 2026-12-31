@@ -1,4 +1,4 @@
-import { isScopedPeer, remoteAgentErrorCode } from '@cindy/device-link';
+import { isScopedPeer } from '@cindy/device-link';
 import { ipcMain } from 'electron';
 import { z } from 'zod';
 import type { ForkRequest, ForkReceipt } from '@cindy/maker-shared/fork-request';
@@ -15,7 +15,7 @@ import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertTaskActionCurrent } from './taskActionAuthorization.js';
-import { isIpcError } from '../../shared/ipc-errors.js';
+import { forkRequestIpcError, sideChatIpcError } from './forkRequestErrorCore.js';
 
 import { MAKER_INVOKE } from './channels.js';
 
@@ -84,18 +84,9 @@ export function registerMakerForkIpc(): void {
     return createSideChatWithWriter(sid, childId, {
       activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, getDbClient, createSideChat, broadcastSessionCreated,
       onFailure(error) {
-        const code = (error as { code?: string }).code;
-        const message = error instanceof Error ? error.message : String(error);
-        log.warn('side chat creation failed', { sourceSessionId: sid, code, error: message });
-        if (code === 'SOURCE_NOT_FOUND') throwIpcError('NOT_FOUND', 'Source task is unavailable');
-        if (code === 'REMOTE_NOT_SUPPORTED') throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
-        if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') {
-          throwIpcError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
-        }
-        const remoteCode = remoteAgentErrorCode(message);
-        throwIpcError('PRECONDITION_FAILED', remoteCode
-          ? `[${remoteCode}] Could not create a side chat from this history`
-          : 'Could not create a side chat from this history');
+        throw sideChatIpcError(error, (code, message) => {
+          log.warn('side chat creation failed', { sourceSessionId: sid, code, error: message });
+        });
       },
     });
   });
@@ -113,22 +104,7 @@ export function registerMakerForkIpc(): void {
         try {
           return await forkTaskAtMessage(request.sourceSessionId, request.messageClientId, request);
         } catch (error) {
-          if (isIpcError(error)) throw error;
-          const code = (error as { code?: string }).code;
-          const message = error instanceof Error ? error.message : '';
-          const remote = remoteAgentErrorCode(message);
-          if (remote) throwIpcError('PRECONDITION_FAILED', `[${remote}] The native history is unavailable`);
-          if (code === 'SOURCE_NOT_FOUND' || code === 'MESSAGE_NOT_FOUND') throwIpcError('NOT_FOUND', 'The fork source is unavailable');
-          if (code === 'NOT_USER_MESSAGE') throwIpcError('INVALID_PARAMS', 'Choose a user message or reply');
-          if (code === 'UNSUPPORTED_HISTORY') throwIpcError('FORK_UNSUPPORTED_HISTORY', 'This history cannot be forked');
-          if (code === 'CODEX_FORK_STATE_UNAVAILABLE') {
-            throwIpcError(code, message || 'The native history is unavailable');
-          }
-          if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') {
-            throwIpcError(code, 'The native history is unavailable');
-          }
-          log.warn('fork request failed before a confirmed result', { code });
-          throwIpcError('PRECONDITION_FAILED', 'Could not prepare this fork request');
+          throw forkRequestIpcError(error, code => log.warn('fork request failed', { code }));
         }
       }
       const sid = requireString(sourceSessionId, 'sourceSessionId');

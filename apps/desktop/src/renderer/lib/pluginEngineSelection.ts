@@ -1,4 +1,5 @@
 import {
+  byokMessagesEffortOptions,
   PLUGIN_ENGINE_AGENT_KIND,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isByokRelayOnlyPluginEngine,
@@ -23,6 +24,7 @@ import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../shared/pluginIdentity';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import { convergeFastMode, type FastMode, type ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
 import type { ProviderView } from '@cindy/model-providers';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 
@@ -69,6 +71,7 @@ export interface ActivePluginEngine {
   modelId: string;
   permissionMode: PluginEnginePermissionMode['id'];
   effort: PluginEngineEffort | null;
+  fastMode: FastMode;
 }
 
 export interface PluginEngineModelRow {
@@ -78,6 +81,7 @@ export interface PluginEngineModelRow {
   isDefault: boolean;
   efforts: readonly PluginEngineEffort[];
   defaultEffort?: PluginEngineEffort;
+  speeds?: readonly ModelSpeed[];
 }
 
 export function visiblePluginEngineChoices<T extends PluginEngineChoice>(
@@ -113,11 +117,29 @@ export function sameInstalledPluginHarness(
   return true;
 }
 
+type PluginRouteProvider = Pick<ProviderView, 'id' | 'auth'>
+  & Partial<Pick<ProviderView, 'source' | 'byokPluginModels' | 'byokPluginBindingInvalid'>>;
+
+export function boundByokPluginEffort(
+  engine: Pick<PluginEngineView, 'boundByokModels'> | null | undefined,
+  provider: PluginRouteProvider | undefined,
+  modelId: string,
+  requested?: unknown,
+) {
+  if (provider?.source !== 'organization' || !provider.id.startsWith('byok-')
+    || provider.byokPluginBindingInvalid || !engine?.boundByokModels?.[provider.id]?.includes(modelId)) return null;
+  const model = provider.byokPluginModels?.find(model =>
+    model.id === modelId && model.byokPluginEngine?.wireProtocol === 'anthropic-messages');
+  if (!model) return null;
+  const { efforts, defaultEffort } = byokMessagesEffortOptions(model);
+  return { efforts, defaultEffort, effort: efforts.find(value => value === requested) ?? defaultEffort };
+}
+
 export function resolveActivePluginEngine(
   engines: readonly PluginEngineChoice[],
   selection: PluginEngineSelection | null | undefined,
   draftPermissionMode?: PermissionMode | null,
-  providers?: readonly Pick<ProviderView, 'id' | 'auth'>[],
+  providers?: readonly PluginRouteProvider[],
 ): ActivePluginEngine | null {
   const key = selection ? pluginEngineKeyFromProviderId(selection.providerId) : null;
   if (!selection || !key) return null;
@@ -137,19 +159,35 @@ export function resolveActivePluginEngine(
       engine: { ...engine, providerId: selection.providerId },
       modelId,
       permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
-      effort: isPluginEngineEffort(selection.effort) ? selection.effort : null,
+      effort: engine.boundByokModels !== undefined
+        ? boundByokPluginEffort(engine, providers?.find(provider => provider.id === hostProviderId), modelId, selection.effort)?.effort ?? null
+        : isPluginEngineEffort(selection.effort) ? selection.effort : null,
+      fastMode: false,
     };
   }
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
   if (!engine || !isPluginEngineSelectable(engine) || engine.boundByokModels !== undefined) return null;
   const known = engine.models.some((model) => model.id === selection.modelId);
-  const modelId = known ? selection.modelId : PLUGIN_ENGINE_DEFAULT_MODEL;
+  if (!known && engine.defaultModelAllowed === false) return null;
+  const modelId = known || engine.models.length === 0 ? selection.modelId : PLUGIN_ENGINE_DEFAULT_MODEL;
   return {
     engine,
     modelId,
     permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
     effort: resolvePluginEngineEffort(engine, modelId, selection.effort),
+    fastMode: resolvePluginEngineFastMode(engine, modelId, selection.fastMode),
   };
+}
+
+export function restrictedPluginEngine(
+  engines: readonly PluginEngineChoice[],
+  selection: PluginEngineSelection | null | undefined,
+): PluginEngineChoice | null {
+  if (!selection || pluginEngineHostProviderIdFromProviderId(selection.providerId)) return null;
+  const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
+  return engine && isPluginEngineSelectable(engine) && engine.boundByokModels === undefined
+    && engine.defaultModelAllowed === false && !engine.models.some((model) => model.id === selection.modelId)
+    ? engine : null;
 }
 
 type PluginEngineEffortPurpose = 'new-task' | 'session';
@@ -171,6 +209,43 @@ export function resolvePluginEngineEffort(
   return modelDefaultEffort(model, purpose) ?? null;
 }
 
+export function resolvePluginEngineFastMode(
+  engine: Pick<PluginEngineView, 'models'> | null | undefined,
+  modelId: string | null | undefined,
+  requested: unknown,
+): FastMode {
+  return convergeFastMode(engine?.models.find((item) => item.id === modelId)?.speeds, requested);
+}
+
+export function pluginEngineConfigFields(
+  next: Pick<PluginEngineSelection, 'effort' | 'fastMode'>,
+  previous?: Pick<PluginEngineSelection, 'effort' | 'fastMode'> | null,
+): Pick<PluginEngineSelection, 'effort' | 'fastMode'> {
+  const effort = next.effort ?? previous?.effort;
+  const fastMode = next.fastMode ?? previous?.fastMode;
+  return { ...(effort ? { effort } : {}), ...(fastMode ? { fastMode } : {}) };
+}
+
+export function withPluginEngineConfig(
+  selection: PluginEngineSelection,
+  next: Pick<PluginEngineSelection, 'effort' | 'fastMode'>,
+): PluginEngineSelection {
+  return {
+    providerId: selection.providerId,
+    ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+    modelId: selection.modelId,
+    ...(selection.permissionMode ? { permissionMode: selection.permissionMode } : {}),
+    ...pluginEngineConfigFields(next, selection),
+  };
+}
+
+export function pluginEngineSpeedField(
+  row: Pick<PluginEngineModelRow, 'speeds'> | null | undefined,
+  requested: unknown,
+): { fastMode?: FastMode } {
+  return row?.speeds?.length ? { fastMode: convergeFastMode(row.speeds, requested) } : {};
+}
+
 export function resolvePluginEngineSessionSwitchEffort(
   selection: PluginEngineSelection,
   targetEngine: Pick<PluginEngineView, 'models'> | null | undefined,
@@ -184,6 +259,18 @@ export function resolvePluginEngineSessionSwitchEffort(
   return resolvePluginEngineEffort(
     targetEngine, selection.modelId, carriedEffort, sameEngine ? 'session' : 'new-task',
   ) ?? undefined;
+}
+
+export function resolvePluginEngineSessionSwitchFastMode(
+  selection: PluginEngineSelection,
+  targetEngine: Pick<PluginEngineView, 'models'> | null | undefined,
+  running?: PluginEngineSelection | null,
+  pending?: PluginEngineSelection | null,
+): FastMode {
+  if (selection.fastMode !== undefined) return selection.fastMode;
+  const carried = isSamePluginEngineChoice(selection, running) ? running?.fastMode
+    : isSamePluginEngineChoice(selection, pending) ? pending?.fastMode : undefined;
+  return resolvePluginEngineFastMode(targetEngine, selection.modelId, carried);
 }
 
 export function pluginEngineModelRows(
@@ -204,6 +291,7 @@ export function pluginEngineModelRows(
       isDefault: false,
       efforts: model.efforts ?? [],
       ...(defaultEffort ? { defaultEffort } : {}),
+      ...(model.speeds?.length ? { speeds: model.speeds } : {}),
     };
   });
   const defaultRow: PluginEngineModelRow = { id: PLUGIN_ENGINE_DEFAULT_MODEL, isDefault: true, efforts: [] };
@@ -246,6 +334,7 @@ export function pluginEngineSessionCreateFields(selection: ActivePluginEngine): 
   providerId: string;
   model: string;
   effort: PluginEngineEffort | '';
+  fastMode: FastMode;
   agentDeviceId?: string;
 } {
   return {
@@ -253,6 +342,7 @@ export function pluginEngineSessionCreateFields(selection: ActivePluginEngine): 
     providerId: selection.engine.providerId,
     model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
     effort: selection.effort ?? '',
+    fastMode: selection.fastMode,
     ...(selection.engine.deviceId ? { agentDeviceId: selection.engine.deviceId } : {}),
   };
 }

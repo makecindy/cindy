@@ -139,6 +139,31 @@ describe('useDeviceModelMeta', () => {
     expect(h.getModelPricing).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps only the price display through an outage and a failed reconnect, then accepts a fresh quote', async () => {
+    const render = () => root.render(createElement(Probe, { deviceId: 'devA' }));
+    await act(async () => { render(); });
+    h.statusByDevice.set('devA', 'offline');
+    await act(async () => {
+      evictDeviceModelMeta('devA', { retainPricing: true });
+      render();
+    });
+    expect(pricing).toEqual(PRICING);
+    expect(apiKeyStatus).toBe('unknown');
+    expect(h.getModelPricing).toHaveBeenCalledTimes(1);
+
+    h.statusByDevice.set('devA', 'online');
+    h.getModelPricing.mockRejectedValueOnce(new Error('timeout'));
+    await act(async () => { render(); });
+    expect(pricing).toEqual(PRICING);
+    expect(h.getModelPricing).toHaveBeenCalledTimes(2);
+
+    h.epochByDevice.set('devA', 2);
+    h.getModelPricing.mockResolvedValueOnce({});
+    await act(async () => { render(); });
+    expect(pricing).toBeNull();
+    expect(h.getModelPricing).toHaveBeenCalledTimes(3);
+  });
+
   it('does not refetch on eviction when device access is revoked while relay stays online, and recovers on re-grant', async () => {
     h.statusByDevice.set('devA', 'online');
     await act(async () => {

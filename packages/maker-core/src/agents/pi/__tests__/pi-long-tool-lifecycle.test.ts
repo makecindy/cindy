@@ -12,6 +12,10 @@ import type { Logger } from '../../../interfaces/logger.js';
 const fixture = vi.hoisted(() => ({
   historyFixture: false,
   transport: null as PiTransport | null,
+  makeTransport: null as ((opts: {
+    env: Record<string, string | undefined>;
+    [key: string]: unknown;
+  }) => PiTransport) | null,
   child: null as import('node:child_process').ChildProcess | null,
   packageToken: undefined as string | undefined,
 }));
@@ -34,10 +38,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 vi.mock('../transport.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../transport.js')>();
-  return {
-    ...actual,
-    createPiStdioTransport: (opts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
-      const program = `
+  const program = `
         const { spawn } = require('node:child_process');
         const readline = require('node:readline');
         const { writeSync, closeSync } = require('node:fs');
@@ -58,6 +59,7 @@ vi.mock('../transport.js', async (importOriginal) => {
         let retryEndOnAbort = false;
         let loseNextPrompt = false;
         let rejectNextPrompt = false;
+        let compactionEndOnAbort = false;
         const finish = (omit) => {
           if (omit !== 'tool_execution_end') output({ type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash', result });
           if (omit !== 'message_end') output({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Build finished.' }],
@@ -88,6 +90,7 @@ vi.mock('../transport.js', async (importOriginal) => {
           }
           if (cmd.type === 'fixture_eof_tail') return endOutput(JSON.stringify(cmd.frame));
           if (cmd.type === 'fixture_eof_on_abort') { eofOnAbort = true; return; }
+          if (cmd.type === 'fixture_compaction_end_on_abort') { compactionEndOnAbort = true; return; }
           if (cmd.type === 'fixture_retry_end_on_abort') { retryEndOnAbort = true; return; }
           if (cmd.type === 'fixture_retry_exhausted_eof') {
             output({ type: 'auto_retry_end', success: false, finalError: 'The operation timed out.' });
@@ -124,7 +127,7 @@ vi.mock('../transport.js', async (importOriginal) => {
           }
           if (cmd.type === 'fixture_exit') {
             if (cmd.stderr) writeSync(2, cmd.stderr);
-            return process.exit(23);
+            return process.exit(cmd.code === 0 ? 0 : 23);
           }
           if (cmd.type === 'switch_session' && process.env.FIXTURE_HISTORY) {
             restored = fs.readFileSync(cmd.sessionPath, 'utf8').trim();
@@ -158,20 +161,29 @@ vi.mock('../transport.js', async (importOriginal) => {
           }
           if (cmd.type === 'abort') {
             if (eofOnAbort) endOutput();
+            else if (compactionEndOnAbort) output({ type: 'compaction_end', reason: 'threshold', aborted: true });
             else if (retryEndOnAbort) output({ type: 'auto_retry_end', success: false });
             else output({ type: 'agent_settled' });
           }
         });
       `;
-      const env: Record<string, string | undefined> = {};
-      for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP']) {
-        if (process.env[key] !== undefined) env[key] = process.env[key];
-      }
-      if (fixture.historyFixture) env.FIXTURE_HISTORY = '1';
-      fixture.packageToken = opts.env.CINDY_PI_PACKAGE_MANAGEMENT;
-      fixture.transport = actual.createPiStdioTransport({
-        ...opts, binaryPath: process.execPath, args: ['-e', program], env,
-      });
+  const buildTransport = (transportOpts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
+    const env: Record<string, string | undefined> = {};
+    for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP']) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+    if (fixture.historyFixture) env.FIXTURE_HISTORY = '1';
+    fixture.packageToken = transportOpts.env.CINDY_PI_PACKAGE_MANAGEMENT;
+    return actual.createPiStdioTransport({
+      ...transportOpts, binaryPath: process.execPath, args: ['-e', program], env,
+    });
+  };
+  fixture.makeTransport = (transportOpts) =>
+    buildTransport(transportOpts as unknown as Parameters<typeof actual.createPiStdioTransport>[0]);
+  return {
+    ...actual,
+    createPiStdioTransport: (opts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
+      fixture.transport = buildTransport(opts);
       return fixture.transport;
     },
   };
@@ -277,7 +289,11 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
 
   it('pushes the personalized turn-start status before pi emits any event', async () => {
     const { events } = await start(false, {}, {}, 'tool_use', { userName: '我是来买贵司股票的' });
-    const statuses = events.filter(event => event.type === 'status');
+    const statuses = await vi.waitFor(() => {
+      const seen = events.filter(event => event.type === 'status');
+      expect(seen.at(-1)).toMatchObject({ source: 'pi', data: { isRunning: true, status: 'Running bash…' } });
+      return seen;
+    });
     expect(statuses[0]).toMatchObject({
       source: 'pi',
       data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') },
@@ -375,6 +391,31 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
   });
 
+  it.each(['lead', 'worker'])('rejects a stale manual compact during an Orca %s threshold compact and allows retry', async orcaRole => {
+    const { events, transport } = await start(false, {}, { vendorOptions: { orcaRole } });
+    const write = vi.spyOn(transport, 'writeLine');
+    const compactCommands = () => write.mock.calls.filter(([line]) => JSON.parse(line).type === 'compact');
+    await transport.writeLine(JSON.stringify({ type: 'fixture_finish', omit: 'agent_settled' }));
+    await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
+      { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
+    ] }));
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      type: 'status', data: expect.objectContaining({ status: 'Compacting...' }),
+    })));
+    await expect(session!.compactSession()).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    expect(compactCommands()).toHaveLength(0);
+
+    const done = nextSessionEvent(session!, 'done');
+    await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
+      { type: 'compaction_end', reason: 'threshold', result: null, errorMessage: 'gateway 500' },
+      { type: 'agent_settled' },
+    ] }));
+    await done;
+    expect(session!.isTurnRunning()).toBe(false);
+    await session!.compactSession();
+    expect(compactCommands()).toHaveLength(1);
+  });
+
   it('cancels once on close during threshold compaction after reply delivery', async () => {
     const { events, transport } = await start();
     const write = vi.spyOn(transport, 'writeLine');
@@ -392,9 +433,38 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(terminals()).toEqual([]);
     await session!.close();
     expect(terminals()).toMatchObject([{ type: 'done', data: {
-      status: 'cancelled', usage: { inputTokens: 10, outputTokens: 3 },
+      status: 'cancelled', replyDelivered: true, usage: { inputTokens: 10, outputTokens: 3 },
     } }]);
     expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
+  });
+
+  it.each([
+    ['stop', true], ['stop then eof', true], ['stop then close', true], ['stop before the reply ended', false], ['stop after a new run began', false],
+  ] as const)('marks the reply delivered only when compaction was all that remained (%s)', async (mode, delivered) => {
+    const { events, transport, nativeFrames } = await start();
+    if (mode !== 'stop before the reply ended') {
+      await transport.writeLine(JSON.stringify({ type: 'fixture_finish', omit: 'agent_settled' }));
+    }
+    await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
+      { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
+      ...(mode === 'stop after a new run began' ? [{ type: 'agent_start' }] : []),
+    ] }));
+    await vi.waitFor(() => expect(nativeFrames).toContain('compaction_start'));
+    if (mode === 'stop after a new run began') {
+      await vi.waitFor(() => expect(nativeFrames.filter(type => type === 'agent_start')).toHaveLength(2));
+    }
+    if (mode === 'stop then eof') await transport.writeLine(JSON.stringify({ type: 'fixture_eof_on_abort' }));
+    if (mode === 'stop then close') await transport.writeLine(JSON.stringify({ type: 'fixture_compaction_end_on_abort' }));
+    await session!.abort();
+    if (mode === 'stop then close') {
+      await vi.waitFor(() => expect(nativeFrames).toContain('compaction_end'));
+      expect(events.some(event => event.type === 'done')).toBe(false);
+      await session!.close();
+    }
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    const terminals = events.filter(event => event.type === 'done' || isTerminalAgentErrorEvent(event));
+    expect(terminals).toMatchObject([{ type: 'done', data: { status: 'cancelled' } }]);
+    expect((terminals[0].data as { replyDelivered?: boolean }).replyDelivered === true).toBe(delivered);
   });
 
   it.each(['rpc', 'exit', 'exhausted', 'close', 'detach', 'stop'] as const)(
@@ -451,6 +521,35 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(session!.isTurnRunning()).toBe(false);
   });
 
+  it.each([false, true])(
+    'reports the outstanding tool on a clean exit only when its result is missing (result=%s)',
+    async (withResult) => {
+      const { events, transport } = await start();
+      if (withResult) {
+        await transport.writeLine(JSON.stringify({
+          type: 'fixture_frames',
+          frames: [{ type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash',
+            result: { content: [{ type: 'text', text: 'fixture result' }] } }],
+        }));
+        await vi.waitFor(() => expect(events.find(event => event.type === 'tool_result_full')?.data)
+          .toMatchObject({ toolUseId: 'build-1', fullText: 'fixture result' }));
+      }
+      await transport.writeLine(JSON.stringify({ type: 'fixture_exit', code: 0 }));
+      await vi.waitFor(() => expect(events.find(event => event.type === 'error')).toBeDefined());
+      const error = events.find(event => event.type === 'error')!.data;
+      expect(error).toMatchObject({ isTerminal: true, message: expect.stringContaining('code=0') });
+      if (withResult) {
+        expect(error).not.toHaveProperty('unconfirmedToolUseIds');
+      } else {
+        expect(error).toMatchObject({
+          reason: 'pi-tool-result-unknown',
+          unconfirmedToolUseIds: ['build-1'],
+        });
+        expect(events.some(event => event.type === 'tool_result_full')).toBe(false);
+      }
+    },
+  );
+
   it('reports executor exit while a build descendant still holds the RPC pipes open', async () => {
     const { events, transport } = await start();
     await transport.writeLine(JSON.stringify({ type: 'fixture_exit_with_descendant' }));
@@ -469,6 +568,45 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     const { events, transport } = await start();
     await transport.writeLine(JSON.stringify({ type: 'fixture_exit' }));
     await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'pi-tool-result-unknown',
+      unconfirmedToolUseIds: ['build-1'],
+    });
+  });
+
+  it('reports the outstanding tool when a remote Pi session exits before its result', async () => {
+    const remoteFiles = new Map<string, string>();
+    const { events, transport } = await start(false, {
+      runtimeConfig: { endpoint: 'http://127.0.0.1:9', remoteEndpoint: 'https://gateway.example.test' },
+      resolveRemotePiBinaryPath: async () => '/remote/pi',
+      getRemotePiTransport: async (_hostId, opts) => {
+        const created = fixture.makeTransport!(opts);
+        fixture.transport = created;
+        return created;
+      },
+      getRemotePiFileOps: () => ({
+        mkdirp: async () => {},
+        writeFile: async (file, content) => { remoteFiles.set(file, content); },
+        rm: async (file) => { remoteFiles.delete(file); },
+        stat: async (file) => remoteFiles.has(file) ? { isFile: true } : null,
+        listDir: async () => [],
+        readFile: async (file) => {
+          const content = remoteFiles.get(file);
+          if (content === undefined) throw new Error('no existing remote fixture');
+          return content;
+        },
+        sha256File: async () => { throw new Error('no existing remote fixture'); },
+      }),
+    }, { remoteHostId: 'remote-1' });
+    await transport.writeLine(JSON.stringify({ type: 'fixture_exit', code: 0 }));
+    await vi.waitFor(() => expect(events.find(event => event.type === 'error')).toBeDefined());
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'pi-tool-result-unknown',
+      unconfirmedToolUseIds: ['build-1'],
+    });
+    expect(events.some(event => event.type === 'tool_result_full')).toBe(false);
   });
 
   it('does not invent a lost tool result when Pi settles with its final answer', async () => {
@@ -519,6 +657,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(events.filter(event => event.type === 'error')).toHaveLength(1);
     expect(events.find(event => event.type === 'error')?.data).toMatchObject({
       isTerminal: true, reason: 'pi-rpc-disconnected',
+      unconfirmedToolUseIds: ['build-1'],
       message: expect.stringContaining('tool outcome is unknown'),
     });
     expect(events.some(event => event.type === 'tool_result_full')).toBe(false);

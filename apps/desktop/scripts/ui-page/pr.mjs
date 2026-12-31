@@ -13,8 +13,14 @@ function list(values) {
   return [...new Set(values)].join(' / ');
 }
 
+function platformLabels(variants) {
+  const multiple = new Set(variants.map((variant) => variant.platform)).size > 1;
+  return (variant) => multiple ? ` · ${PLATFORM[variant.platform] ?? variant.platform}` : '';
+}
+
 export function prSnippet(summary, argv) {
   const variants = summary.variants.filter((variant) => variant.role === 'after');
+  const platformLabel = platformLabels(variants);
   const passed = variants.filter((variant) => variant.status === 'passed').length;
   const warnings = variants.reduce((count, variant) => count + variant.warnings.length, 0);
   const runtime = summary.versions?.electron
@@ -63,7 +69,7 @@ export function prSnippet(summary, argv) {
       .find((other) => other.role === 'before' && other.id === variant.id)
       ?.focus?.find((item) => item.capture === now.capture);
     lines.push(
-      `- 实测 \`${variant.case}\` ${variant.theme} ${variant.locale}（${now.capture}）：` +
+      `- 实测 \`${variant.case}\` ${variant.theme} ${variant.locale}${platformLabel(variant)}（${now.capture}）：` +
         (before ? `${measured(before)} → ${measured(now)}` : measured(now)),
     );
   }
@@ -100,6 +106,7 @@ export async function prShots(summary, dir, { cases } = {}) {
   const variants = summary.variants.filter(
     (variant) => variant.role === 'after' && (!cases?.length || cases.includes(variant.case)),
   );
+  const platformLabel = platformLabels(variants);
   const size = (variant) => `${variant.viewport.width}×${variant.viewport.height}`;
   const rows = [];
   if (summary.compare) {
@@ -115,7 +122,7 @@ export async function prShots(summary, dir, { cases } = {}) {
         if (pair && (await bytes(pair)).equals(await bytes(file))) continue;
         rows.push({
           title: `${variant.case} · ${name}`,
-          subtitle: `${variant.theme} · ${variant.locale} · ${size(variant)}`,
+          subtitle: `${variant.theme} · ${variant.locale} · ${size(variant)}${platformLabel(variant)}`,
           columns: [
             { label: `改前（${summary.compare.ref}）`, file: pair ?? null },
             { label: '改后', file },
@@ -128,11 +135,11 @@ export async function prShots(summary, dir, { cases } = {}) {
     for (const variant of variants) {
       const file = shotsOf(variant).at(-1);
       if (!file) continue;
-      const key = [variant.page, variant.case, variant.locale, size(variant)].join('|');
+      const key = [variant.page, variant.case, variant.locale, size(variant), variant.platform].join('|');
       if (!groups.has(key))
         groups.set(key, {
           title: `${variant.case} · ${captureName(file)}`,
-          subtitle: `${variant.locale} · ${size(variant)}`,
+          subtitle: `${variant.locale} · ${size(variant)}${platformLabel(variant)}`,
           columns: [],
         });
       groups.get(key).columns.push({

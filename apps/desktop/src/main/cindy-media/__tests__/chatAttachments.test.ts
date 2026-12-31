@@ -6,7 +6,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { createChatAttachments } from '../chatAttachmentsCore';
+import { createBlobStore } from '../blobStore';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import type { LedgerDb } from '../ledger';
+import { captureUnhandledRejections, createAsyncProxyLedgerDb, drainAsyncTurn } from './asyncProxyDb';
 
 let tmpUserData = '';
 
@@ -28,7 +33,7 @@ const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4
 const PNG_HASH = createHash('sha256').update(PNG_BYTES).digest('hex');
 const PNG_URL = `cindy-media://blobs/${PNG_HASH}.png`;
 
-function freshDb(): LedgerDb {
+function freshDb() {
   const raw = new Database(':memory:');
   raw.pragma('foreign_keys = ON');
   const sqlText = fs.readFileSync(MIGRATION_0070, 'utf8');
@@ -37,7 +42,7 @@ function freshDb(): LedgerDb {
     if (trimmed) raw.exec(trimmed);
   }
   migration0071.run(raw);
-  return drizzle(raw, { schema }) as unknown as LedgerDb;
+  return drizzle(raw, { schema });
 }
 
 let db: LedgerDb;
@@ -67,6 +72,42 @@ describe('ingestChatImageBuffer(粘贴草稿入仓)', () => {
     expect(db.select().from(schema.mediaBlobs).all()[0].isCache).toBe(false);
     expect(db.select().from(schema.mediaRefs).all()).toHaveLength(0);
   });
+});
+
+it('does not record an in-flight image in the next owner ledger', async () => {
+  const first = freshDb();
+  const second = freshDb();
+  const store = createBlobStore({ getUserDataDir: () => tmpUserData });
+  const params = { buffer: PNG_BYTES, mimeType: 'image/png' };
+  try {
+    setCurrentDbClient(createDbClientForHandle({ db: first.$client, drizzle: first }), 'first');
+    const { url } = await chatAttachments.ingestChatImageBuffer(params);
+    const written = await store.writeBlob(params);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<typeof written>();
+    const writer = createChatAttachments({
+      blobStore: {
+        ...store,
+        writeBlob: () => {
+          started.resolve();
+          return finish.promise;
+        },
+      },
+    });
+    const pending = writer.ingestChatImageBuffer(params);
+    await started.promise;
+    setCurrentDbClient(createDbClientForHandle({ db: second.$client, drizzle: second }), 'second');
+    const rejected = expect(pending).rejects.toThrow(/Media database changed/);
+    finish.resolve(written);
+    await rejected;
+    expect(second.select().from(schema.mediaBlobs).all()).toHaveLength(0);
+    expect(first.select().from(schema.mediaBlobs).all()).toHaveLength(1);
+    expect((await store.readFile(url)).buffer).toEqual(PNG_BYTES);
+  } finally {
+    clearCurrentDbClient();
+    first.$client.close();
+    second.$client.close();
+  }
 });
 
 describe('ingestChatImageFromPath(拖拽文件入仓)', () => {
@@ -252,4 +293,86 @@ it.each(['last access', 'creation'] as const)('rechecks %s time before deleting 
   expect(await recycler.deleteZeroRefBlobs(selection, db)).toMatchObject({ deleted: 0, skipped: 1 });
   expect(db.select().from(schema.mediaBlobs).all()).toHaveLength(1);
   expect(fs.readFileSync(blobStore.resolveSafe(url).absPath)).toEqual(PNG_BYTES);
+});
+
+it('commitMessageMediaRefsSync pins cache blobs, deduplicates refs and rolls back unknown ledger blobs', async () => {
+  const localDb = freshDb();
+  const store = createBlobStore({ getUserDataDir: () => tmpUserData });
+  const core = createChatAttachments({ blobStore: store });
+  try {
+    const written = await store.writeBlob({ buffer: PNG_BYTES, mimeType: 'image/png' });
+    expect(() =>
+      localDb.$client.transaction(() => {
+        core.commitMessageMediaRefsSync({ sessionId: 'sess-sync', role: 'assistant', content: written.url }, localDb.$client);
+      })(),
+    ).toThrow(/Unknown attachment/);
+    expect(localDb.select().from(schema.mediaRefs).all()).toHaveLength(0);
+
+    localDb.insert(schema.mediaBlobs).values({
+      hash: written.hash,
+      ext: written.ext,
+      mimeType: written.mimeType,
+      bytes: written.bytes,
+      isCache: true,
+      createdAt: 1,
+      lastAccessAt: 1,
+    }).run();
+    localDb.$client.transaction(() => {
+      core.commitMessageMediaRefsSync({ sessionId: 'sess-sync', role: 'assistant', content: written.url }, localDb.$client);
+      core.commitMessageMediaRefsSync({ sessionId: 'sess-sync', role: 'assistant', content: written.url }, localDb.$client);
+    })();
+    expect(localDb.select().from(schema.mediaBlobs).all()[0].isCache).toBe(false);
+    expect(localDb.select().from(schema.mediaRefs).all()).toEqual([
+      expect.objectContaining({
+        hash: written.hash,
+        refKind: 'session-attachment',
+        refId: 'sess-sync',
+        originSessionId: 'sess-sync',
+        originKind: 'tool',
+      }),
+    ]);
+  } finally {
+    localDb.$client.close();
+  }
+});
+
+it('commitChatImageUrls awaits worker proxy ref inserts and isolates async FK failures', async () => {
+  const localDb = freshDb();
+  const insertStarted = Promise.withResolvers<void>();
+  const releaseInsert = Promise.withResolvers<void>();
+  const proxyDb = createAsyncProxyLedgerDb(localDb.$client, async (op, sqlText, params, execute) => {
+    if (op === 'run' && sqlText.includes('insert into "media_refs"') && params.includes(PNG_HASH)) {
+      insertStarted.resolve();
+      await releaseInsert.promise;
+    }
+    return execute();
+  });
+  const foreignUrl = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+  try {
+    const unhandled = await captureUnhandledRejections(async () => {
+      await chatAttachments.ingestChatImageBuffer({ buffer: PNG_BYTES, mimeType: 'image/png' }, proxyDb);
+      let settled = false;
+      const pending = chatAttachments.commitChatImageUrls(
+        { sessionId: 'sess-async-chat', urls: [foreignUrl, PNG_URL], originKind: 'user' },
+        proxyDb,
+      ).then((res) => {
+        settled = true;
+        return res;
+      });
+      await insertStarted.promise;
+      await drainAsyncTurn();
+      expect(settled).toBe(false);
+      expect(localDb.select().from(schema.mediaRefs).all()).toHaveLength(0);
+
+      releaseInsert.resolve();
+      await expect(pending).resolves.toEqual({ committed: 1, skipped: 0, failed: 1 });
+      expect(localDb.select().from(schema.mediaRefs).all()).toEqual([
+        expect.objectContaining({ hash: PNG_HASH, refKind: 'session-attachment', refId: 'sess-async-chat' }),
+      ]);
+    });
+    expect(unhandled).toEqual([]);
+  } finally {
+    releaseInsert.resolve();
+    localDb.$client.close();
+  }
 });

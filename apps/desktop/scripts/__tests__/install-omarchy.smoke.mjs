@@ -11,7 +11,7 @@ const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const resources = path.join(repo, 'apps/desktop/resources/linux');
 const bootstrap = path.join(resources, 'install-omarchy.sh');
 
-test('Arch / Omarchy bootstrap with verified native packages', { skip: process.platform !== 'linux' }, async (t) => {
+test('Arch / Omarchy / Fedora bootstrap with verified native packages', { skip: process.platform !== 'linux' }, async (t) => {
   assert.notEqual(process.getuid(), 0, 'Run as an unprivileged test user.');
   for (const tool of ['bash', 'curl', 'jq', 'bsdtar', 'ar', 'desktop-file-validate', 'update-desktop-database', 'xdg-mime']) {
     execFileSync('sh', ['-c', 'command -v "$1"', 'probe', tool]);
@@ -23,7 +23,8 @@ test('Arch / Omarchy bootstrap with verified native packages', { skip: process.p
   const writeTool = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
   writeTool('uname', 'case "$1" in -s) echo "${TEST_KERNEL:-Linux}" ;; -m) echo "${TEST_MACHINE:-x86_64}" ;; esac');
   writeTool('pgrep', 'exit "${TEST_RUNNING_STATUS:-1}"');
-  writeTool('pacman', 'case "$1" in -T) exit "${TEST_RUNTIME_STATUS:-0}" ;; -Qo) exit "${TEST_PACMAN_STATUS:-1}" ;; *) exit 90 ;; esac');
+  writeTool('pacman', 'case "$1" in -T) if [[ "${2:-}" == python-gobject ]]; then exit "${TEST_PYGOBJECT_STATUS:-0}"; fi; exit "${TEST_RUNTIME_STATUS:-0}" ;; -Qo) exit "${TEST_PACMAN_STATUS:-1}" ;; *) exit 90 ;; esac');
+  writeTool('rpm', 'case "$1" in -qf) exit "${TEST_RPM_OWNER_STATUS:-1}" ;; -q) [[ " ${TEST_RPM_MISSING:-} " != *" ${!#} "* ]] ;; *) exit 90 ;; esac');
   writeTool('dpkg-query', 'exit "${TEST_DPKG_STATUS:-1}"');
   writeTool('update-mime-database', 'exit 0');
   writeTool('xdg-mime', `printf '%s\\n' "$*" >> "$TEST_HOME/mime.log"; exit "\${TEST_MIME_STATUS:-0}"`);
@@ -46,7 +47,11 @@ case "$url" in
   *) exit 91 ;;
 esac`);
   const bashEnv = path.join(root, 'bash-env');
-  fs.writeFileSync(bashEnv, 'source() { if [[ $1 == /etc/os-release ]]; then builtin source "$TEST_HOME/os-release"; else builtin source "$@"; fi; }\n');
+  fs.writeFileSync(bashEnv, [
+    'source() { if [[ $1 == /etc/os-release ]]; then builtin source "$TEST_HOME/os-release"; else builtin source "$@"; fi; }',
+    'command() { if [[ $1 == -v && " ${TEST_HIDDEN_TOOLS:-} " == *" $2 "* ]]; then return 1; fi; builtin command "$@"; }',
+    '',
+  ].join('\n'));
   const packages = new Map();
   function buildPackage(version, region = 'global', arch = 'x64', legacy = false) {
     const key = `${version}-${region}-${arch}-${legacy}`;
@@ -212,11 +217,40 @@ esac`);
     ok(run(home, buildPackage('1.0.0', 'global', 'arm64'), { env: { TEST_MACHINE: 'aarch64' } }));
     assert.match(fs.readFileSync(path.join(home, 'downloads'), 'utf8'), /manifest-linux-arm64.json/);
   });
-  await t.test('Ubuntu, Debian, Mint and non-Arch distros exit without any download', () => {
-    for (const [name, release] of [['ubuntu', 'ID=ubuntu\nID_LIKE=debian'], ['debian', 'ID=debian'], ['mint', 'ID=linuxmint\nID_LIKE="ubuntu debian"'], ['fedora', 'ID=fedora']]) {
+  await t.test('Fedora and its derivatives install the same managed layout and upgrade', () => {
+    for (const [name, release] of [['fedora', 'ID=fedora'], ['nobara', 'ID=nobara\nID_LIKE="rhel centos fedora"']]) {
       const home = fixture(name);
       fs.writeFileSync(path.join(home, 'os-release'), release + '\n');
-      fails(run(home), /Ubuntu.*Debian|Arch Linux.*Omarchy only/);
+      const prefix = prefixFor(home);
+      ok(run(home, v1, { env: { TEST_PACMAN_STATUS: '0' } }));
+      const first = pointer(prefix);
+      ok(run(home, v2));
+      assert.equal(fs.readlinkSync(path.join(prefix, 'previous')), first);
+      assert.equal(fs.readFileSync(path.join(prefix, '.cindy-user-install'), 'utf8').trim(), 'cindy-user-install-v1:global');
+      assert.equal(fs.readdirSync(path.join(home, '.local/share/applications')).filter((f) => f.endsWith('.desktop')).length, 1);
+    }
+  });
+  await t.test('Fedora preflight names only absent dnf packages and respects rpm ownership', () => {
+    const home = fixture('fedora-preflight');
+    fs.writeFileSync(path.join(home, 'os-release'), 'ID=fedora\n');
+    const dnf = (result) => result.output.match(/^Run: sudo dnf install (.*)$/m)?.[1];
+    const tools = run(home, v1, { env: { TEST_HIDDEN_TOOLS: 'jq bsdtar update-mime-database update-desktop-database desktop-file-validate', TEST_RPM_MISSING: 'libXScrnSaver mesa-libgbm' } });
+    fails(tools, /Missing packages/);
+    assert.equal(dnf(tools), 'jq bsdtar desktop-file-utils shared-mime-info libXScrnSaver mesa-libgbm');
+    const runtime = run(home, v1, { env: { TEST_RPM_MISSING: 'gtk3' } });
+    fails(runtime, /Missing packages/);
+    assert.equal(dnf(runtime), 'gtk3');
+    assert.doesNotMatch(runtime.output, /pacman/);
+    fails(run(home, v1, { env: { TEST_RPM_OWNER_STATUS: '0' } }), /managed by rpm.dnf/);
+    fails(run(home, v1, { env: { TEST_DPKG_STATUS: '0' } }), /system package/);
+    assert.ok(!fs.existsSync(path.join(home, 'downloads')));
+    assert.ok(!fs.existsSync(prefixFor(home)));
+  });
+  await t.test('Ubuntu, Debian, Mint and unsupported distros exit without any download', () => {
+    for (const [name, release] of [['ubuntu', 'ID=ubuntu\nID_LIKE=debian'], ['debian', 'ID=debian'], ['mint', 'ID=linuxmint\nID_LIKE="ubuntu debian"'], ['opensuse', 'ID=opensuse-tumbleweed\nID_LIKE="opensuse suse"']]) {
+      const home = fixture(name);
+      fs.writeFileSync(path.join(home, 'os-release'), release + '\n');
+      fails(run(home), /Ubuntu.*Debian|Arch Linux, Omarchy and Fedora only/);
       assert.ok(!fs.existsSync(path.join(home, 'downloads')));
       assert.ok(!fs.existsSync(prefixFor(home)));
     }
@@ -229,12 +263,32 @@ esac`);
       [{ TEST_RUNNING_STATUS: '0' }, /Quit Cindy/],
       [{ TEST_RUNTIME_STATUS: '127' }, /Missing runtime libraries/],
       [{ TEST_MACHINE: 'riscv64' }, /architecture/],
-      [{ TEST_KERNEL: 'Darwin' }, /requires Arch/],
+      [{ TEST_KERNEL: 'Darwin' }, /requires Arch Linux, Omarchy or Fedora/],
     ]) fails(run(home, v1, { env }), reason);
     fails(run(home, v1, { args: ['--region', 'oops'] }), /Region must be/);
     fails(run(home, v1, { args: ['--prefix', '/usr/cindy'] }), /inside HOME/);
     fails(run(home, v1, { args: ['--prefix', path.join(home, 'bad%name')] }), /PREFIX must/);
     assert.ok(!fs.existsSync(path.join(home, 'downloads')));
+  });
+  await t.test('missing python-gobject prints a non-fatal Wayland shortcut hint without failing installation', () => {
+    const home = fixture('optional-pygobject');
+    const withoutGi = run(home, v1, { env: { TEST_PYGOBJECT_STATUS: '127' } });
+    ok(withoutGi);
+    assert.match(withoutGi.stdout, /sudo pacman -S --needed python-gobject/);
+    const withGi = run(home, v1, { env: { TEST_PYGOBJECT_STATUS: '0' } });
+    ok(withGi);
+    assert.doesNotMatch(withGi.output, /python-gobject/);
+  });
+  await t.test('Fedora prints its own non-fatal Wayland shortcut hint and never mentions pacman', () => {
+    const home = fixture('fedora-wayland');
+    fs.writeFileSync(path.join(home, 'os-release'), 'ID=fedora\n');
+    const withoutGi = run(home, v1, { env: { TEST_RPM_MISSING: 'python3-gobject', TEST_PYGOBJECT_STATUS: '127' } });
+    ok(withoutGi);
+    assert.match(withoutGi.stdout, /sudo dnf install python3-gobject/);
+    assert.doesNotMatch(withoutGi.output, /pacman/);
+    const withGi = run(home, v2, { env: { TEST_PYGOBJECT_STATUS: '127' } });
+    ok(withGi);
+    assert.doesNotMatch(withGi.output, /gobject|pacman/);
   });
   await t.test('a truncated curl pipe never starts downloading or installing', () => {
     const home = fixture('truncated');

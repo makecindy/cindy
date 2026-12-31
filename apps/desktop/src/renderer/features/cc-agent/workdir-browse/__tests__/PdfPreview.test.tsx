@@ -25,6 +25,7 @@ vi.mock('@/components/chat/PreviewChrome', () => ({
 }));
 
 const warn = vi.hoisted(() => vi.fn());
+const renderTextLayer = vi.hoisted(() => vi.fn(async (_container: HTMLElement) => {}));
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn }),
 }));
@@ -37,8 +38,9 @@ vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: {},
   getDocument: vi.fn(),
   TextLayer: class {
+    constructor(private readonly options: { container: HTMLElement }) {}
     render() {
-      return Promise.resolve();
+      return renderTextLayer(this.options.container);
     }
     cancel() {}
   },
@@ -113,6 +115,7 @@ function installElectronApi() {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  renderTextLayer.mockReset().mockResolvedValue(undefined);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   FakeIntersectionObserver.instances = [];
@@ -155,6 +158,24 @@ describe('getPdfRenderPixelRatio', () => {
     expect(pixels).toBeGreaterThan(0);
     expect(pixels).toBeLessThanOrEqual(PDF_PREVIEW_MAX_CANVAS_PIXELS);
   });
+});
+
+it.each([
+  ['file:///C:/Program%20Files/Cindy/main_window/index.html#/preview', 'file:///C:/Program%20Files/Cindy/main_window/pdfjs/'],
+  ['http://localhost:5173/index.html', 'http://localhost:5173/pdfjs/'],
+  ['https://example.org/app/index.html?preview=1', 'https://example.org/app/pdfjs/'],
+])('loads packed CMaps and standard fonts beside %s', async (baseURI, assets) => {
+  vi.spyOn(document, 'baseURI', 'get').mockReturnValue(baseURI);
+  vi.mocked(pdfjs.getDocument).mockReturnValue({
+    promise: makeDeferred().promise,
+    destroy: vi.fn(),
+  } as never);
+  render(<PdfPreview workdir="/docs" relPath="test.pdf" size={100} mtimeMs={1} />);
+  await waitFor(() => expect(pdfjs.getDocument).toHaveBeenCalledWith(expect.objectContaining({
+    cMapUrl: assets + 'cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: assets + 'standard_fonts/',
+  })));
 });
 
 describe('PdfPreview scroll position', () => {
@@ -206,6 +227,11 @@ describe('PdfPreview scroll position', () => {
 
   it('bounds page measurements on long scrolls and ignores a trailing loading indicator', async () => {
     const { pages, host, root, scrollTo } = await renderPages(63, 6400, 40);
+    await waitFor(() => {
+      expect(FakeIntersectionObserver.instances.some((observer) =>
+        observer.options?.root === root && pages.every((page) => observer.targets.has(page)),
+      )).toBe(true);
+    });
     const loading = document.createElement('div');
     host.append(loading);
     const measureLoading = vi.spyOn(loading, 'getBoundingClientRect');
@@ -251,6 +277,108 @@ describe('PdfPreview lazy page rendering', () => {
     }));
     await act(async () => pending.reject(new Error('destroyed')));
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  describe('find visibility and request lifetime', () => {
+    function renderSearchPreview() {
+      const pending = makeDeferred<{ items: { str: string }[] }>();
+      const viewport = () => ({ width: 600, height: 800, scale: 1 });
+      const firstPageText = vi.fn(async () => ({ items: [{ str: 'first' }] }));
+      const secondPageText = vi.fn(() => pending.promise);
+      const pdf = {
+        numPages: 2,
+        getPage: vi.fn(async (page: number) => ({
+          getViewport: viewport,
+          getTextContent: page === 1 ? firstPageText : secondPageText,
+        })),
+      };
+      vi.mocked(pdfjs.getDocument).mockReturnValue({ promise: Promise.resolve(pdf), destroy: vi.fn() } as never);
+      const preview = (file = 'original.pdf') => <PdfPreview workdir="/fixture" relPath={file} size={100} mtimeMs={1} />;
+      const view = render(preview());
+      const openFind = async () => {
+        fireEvent.click(await view.findByRole('button', { name: 'attachmentPreview.find' }));
+        return view.getByRole('textbox', { name: 'attachmentPreview.find' });
+      };
+      const submit = (input: HTMLElement, text: string) => {
+        fireEvent.change(input, { target: { value: text } });
+        fireEvent.submit(input.closest('form')!);
+      };
+      return { pending, secondPageText, preview, view, openFind, submit };
+    }
+
+    it('ignores a late search after closing find, then navigates on a fresh search after reopening', async () => {
+      const { pending, secondPageText, view, openFind, submit } = renderSearchPreview();
+      const page = await view.findByRole('textbox', { name: 'attachmentPreview.pageNumber' }) as HTMLInputElement;
+      const scroll = vi.fn();
+      view.container.querySelector<HTMLElement>('[data-pdf-page="2"]')!.scrollIntoView = scroll;
+      const input = await openFind();
+      submit(input, 'second');
+      await waitFor(() => expect(secondPageText).toHaveBeenCalledTimes(1));
+      fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.find' }));
+      expect(view.queryByRole('textbox', { name: 'attachmentPreview.find' })).toBeNull();
+      await act(async () => pending.resolve({ items: [{ str: 'second' }] }));
+      expect(page.value).toBe('1');
+      expect(scroll).not.toHaveBeenCalled();
+
+      const reopened = await openFind();
+      expect(view.queryByText('attachmentPreview.matches')).toBeNull();
+      submit(reopened, 'second');
+      await waitFor(() => expect(page.value).toBe('2'));
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'start' });
+    });
+
+    it('does not navigate a replacement PDF when a search from the closed find bar returns', async () => {
+      const { pending, secondPageText, view, preview, openFind, submit } = renderSearchPreview();
+      submit(await openFind(), 'second');
+      await waitFor(() => expect(secondPageText).toHaveBeenCalledTimes(1));
+      fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.find' }));
+      view.rerender(preview('replacement.pdf'));
+      await waitFor(() => expect(pdfjs.getDocument).toHaveBeenCalledTimes(2));
+      const currentPage = await view.findByRole('textbox', { name: 'attachmentPreview.pageNumber' }) as HTMLInputElement;
+      const scroll = vi.fn();
+      view.container.querySelector<HTMLElement>('[data-pdf-page="2"]')!.scrollIntoView = scroll;
+      await act(async () => pending.resolve({ items: [{ str: 'second' }] }));
+      expect(currentPage.value).toBe('1');
+      expect(scroll).not.toHaveBeenCalled();
+      expect(view.queryByRole('textbox', { name: 'attachmentPreview.find' })).toBeNull();
+    });
+
+    it('invalidates the old query when the user types a new keyword before submitting it', async () => {
+      const { pending, secondPageText, view, openFind, submit } = renderSearchPreview();
+      const page = await view.findByRole('textbox', { name: 'attachmentPreview.pageNumber' }) as HTMLInputElement;
+      const firstScroll = vi.fn();
+      const secondScroll = vi.fn();
+      view.container.querySelector<HTMLElement>('[data-pdf-page="1"]')!.scrollIntoView = firstScroll;
+      view.container.querySelector<HTMLElement>('[data-pdf-page="2"]')!.scrollIntoView = secondScroll;
+      const input = await openFind();
+      submit(input, 'second');
+      await waitFor(() => expect(secondPageText).toHaveBeenCalledTimes(1));
+      fireEvent.change(input, { target: { value: 'first' } });
+      await act(async () => pending.resolve({ items: [{ str: 'second' }] }));
+      expect(page.value).toBe('1');
+      expect(secondScroll).not.toHaveBeenCalled();
+      expect(view.queryByText('attachmentPreview.matches')).toBeNull();
+      fireEvent.submit(input.closest('form')!);
+      await waitFor(() => expect(firstScroll).toHaveBeenCalledExactlyOnceWith({ block: 'start' }));
+      expect(view.getByText('attachmentPreview.matches')).toBeTruthy();
+    });
+
+    it('clears the completed matches when closing find and leaves the reader on the current page', async () => {
+      const { pending, secondPageText, view, openFind, submit } = renderSearchPreview();
+      const page = await view.findByRole('textbox', { name: 'attachmentPreview.pageNumber' }) as HTMLInputElement;
+      const scroll = vi.fn();
+      view.container.querySelector<HTMLElement>('[data-pdf-page="2"]')!.scrollIntoView = scroll;
+      submit(await openFind(), 'second');
+      await waitFor(() => expect(secondPageText).toHaveBeenCalledTimes(1));
+      await act(async () => pending.resolve({ items: [{ str: 'second' }] }));
+      expect(page.value).toBe('2');
+      expect(view.getByText('attachmentPreview.matches')).toBeTruthy();
+      fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.find' }));
+      expect(page.value).toBe('2');
+      await openFind();
+      expect(view.queryByText('attachmentPreview.matches')).toBeNull();
+      expect(scroll).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('fits lazy placeholders on resize while keeping a manually chosen zoom unchanged', async () => {
@@ -635,6 +763,42 @@ describe('PdfPreview lazy page rendering', () => {
       FakeIntersectionObserver.instances.find((observer) => observer.targets.has(secondPage)),
     ).toBeDefined();
     expect(container.querySelector<HTMLCanvasElement>('[data-pdf-page="2"] canvas')).toBeNull();
+  });
+
+  it('builds the text layer outside the document and attaches it only once complete', async () => {
+    const building = makeDeferred<void>();
+    const connectedWhileBuilding: boolean[] = [];
+    renderTextLayer.mockImplementation(async (container) => {
+      container.append(document.createElement('span'));
+      connectedWhileBuilding.push(container.isConnected);
+      await building.promise;
+      connectedWhileBuilding.push(container.isConnected);
+    });
+    const page = {
+      getTextContent: vi.fn(async () => ({ items: [] })),
+      getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale, scale }),
+      render: vi.fn(() => ({ cancel: vi.fn(), promise: Promise.resolve() })),
+    };
+    vi.mocked(pdfjs.getDocument).mockReturnValue({
+      promise: Promise.resolve({ numPages: 1, getPage: async () => page }),
+      destroy: vi.fn(),
+    } as never);
+    const view = render(<PdfPreview workdir="/docs" relPath="text.pdf" size={100} mtimeMs={1} />);
+    await waitFor(() => expect(view.container.querySelector('[data-pdf-page]')).not.toBeNull());
+    const node = view.container.querySelector<HTMLElement>('[data-pdf-page]')!;
+    let observer: FakeIntersectionObserver | undefined;
+    await waitFor(() => {
+      observer = FakeIntersectionObserver.instances.find((item) => item.targets.has(node));
+      expect(observer).toBeDefined();
+    });
+    await act(async () => observer!.emit(node, true));
+    await waitFor(() => expect(connectedWhileBuilding).toEqual([false]));
+    expect(node.querySelector('.textLayer')).toBeNull();
+    await act(async () => building.resolve());
+    expect(connectedWhileBuilding).toEqual([false, false]);
+    expect(node.querySelectorAll('.textLayer > span')).toHaveLength(1);
+    await act(async () => observer!.emit(node, false));
+    expect(node.querySelector('.textLayer')).toBeNull();
   });
 
   it('cancels an in-flight RenderTask when a page leaves the viewport', async () => {

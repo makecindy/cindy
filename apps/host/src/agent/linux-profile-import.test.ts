@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { acquireHostAdmission, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { admitHostProfile } from './handover-admission.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../../../desktop/src/main/linuxCutoverBinding.js';
+import { openLinuxCutover } from './linux-production-cutover.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 
 test('a private import publishes only the source snapshot and retains foreign target data', { skip: process.platform !== 'linux' }, async t => {
@@ -355,4 +358,155 @@ test('an adopted source is refused on first import, resume, and finish while a t
   }), { code: 'HANDOVER_UNVERIFIED' });
   assert.equal(manifestAdopted, true);
   assert.equal(existsSync(join(manifestTarget, 'cindy-owner.db.migration-runtime.json')), false);
+});
+
+for (const storage of ['account', 'settings']) {
+  test('switchover matrix resumes the independent import and fences old registration: ' + storage, {
+    skip: process.platform !== 'linux' || process.getuid?.() === 0,
+  }, async t => {
+    const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'cutover-retry-')));
+    const paths = linuxCutoverPaths(root, process.env.CINDY_HOST_REGION || 'global');
+    const registry = join(paths.source, '.dev-instances');
+    const original = process.env.CINDY_HOST_APP_DATA_DIR;
+    process.env.CINDY_HOST_APP_DATA_DIR = root;
+    t.after(async () => {
+      if (original === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = original;
+      await fs.chmod(registry, 0o700);
+      await fs.rm(root, { recursive: true, force: true });
+    });
+    const drizzle = join(root, 'drizzle');
+    await fs.mkdir(drizzle);
+    await fs.writeFile(join(drizzle, '0000_test.sql'), 'SELECT 1');
+    await fs.mkdir(registry, { recursive: true, mode: 0o700 });
+    const name = storage === 'account' ? 'cindy-history.db' : 'settings.json';
+    const sourceFile = join(paths.source, name);
+    if (storage === 'account') {
+      const db = new DatabaseSync(sourceFile);
+      try { db.exec("PRAGMA journal_mode=WAL; CREATE TABLE history(message); INSERT INTO history VALUES ('from Desktop')"); }
+      finally { db.close(); }
+    } else await fs.writeFile(sourceFile, JSON.stringify(['from Desktop']));
+    const source = await fs.readFile(join(paths.source, name));
+    publishLinuxRetirement(paths, paths.source, 'linux:01234567-89ab-4cde-8123-0123456789ab', 'local-v1', 1);
+    const startNs = (await fs.stat(registry, { bigint: true })).mtimeNs + 1n;
+    const clock = async () => ({ startNs, boot: 'linux:recovery' });
+    const first = await openLinuxCutover(paths, clock);
+    let published = false;
+    try {
+      await assert.rejects(admitHostProfile(paths.target, drizzle, { ...first.cutover, async prepareProfile(target) {
+        await first.cutover.prepareProfile!(target);
+        published = true;
+        throw Object.assign(Error('interrupted after publication'), { code: 'ENOSPC' });
+      } }), { code: 'HANDOVER_UNVERIFIED' });
+    } finally { first.release(); }
+    assert.equal(published, true);
+    assert.throws(() => linuxDesktopTarget(paths, paths.source), { code: 'WRITER_RESTART_REQUIRED' });
+    const target = join(paths.target, name);
+    const id = (await fs.lstat(target, { bigint: true })).ino;
+    assert.notEqual(id, (await fs.lstat(join(paths.source, name), { bigint: true })).ino);
+    for (const messages of [['from Desktop'], ['from Desktop', 'from Host']]) {
+      const next = await openLinuxCutover(paths, clock);
+      try {
+        const host = await admitHostProfile(paths.target, drizzle, next.cutover);
+        try {
+          host.admission!.assertCurrent();
+          assert.equal(linuxDesktopTarget(paths, paths.source), paths.target);
+          await assert.rejects(fs.writeFile(join(registry, 'old.json.tmp'), '{}', { flag: 'wx' }), { code: 'EACCES' });
+          if (storage === 'account') {
+            const db = new DatabaseSync(target);
+            try {
+              assert.deepEqual(db.prepare('SELECT message FROM history ORDER BY rowid').all().map(row => row.message), messages);
+              if (messages.length === 1) db.exec("INSERT INTO history VALUES('from Host')");
+            } finally { db.close(); }
+          } else {
+            assert.deepEqual(JSON.parse(await fs.readFile(target, 'utf8')), messages);
+            if (messages.length === 1) await fs.writeFile(target, JSON.stringify([...messages, 'from Host']));
+          }
+        } finally { host.release(); }
+      } finally { next.release(); }
+      assert.equal((await fs.lstat(target, { bigint: true })).ino, id);
+      assert.deepEqual(await fs.readFile(join(paths.source, name)), source);
+    }
+  });
+}
+
+for (const damage of ['escaped link', 'corrupt WAL', 'unreadable file']) {
+  test('switchover matrix rejects a damaged Linux source before publication: ' + damage, {
+    skip: process.platform !== 'linux' || process.getuid?.() === 0,
+  }, async t => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'cutover-damaged-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const source = join(root, 'old'), target = join(root, 'new');
+    await fs.mkdir(source);
+    await fs.mkdir(target);
+    const outside = join(root, 'outside');
+    await fs.writeFile(outside, 'external bytes');
+    const file = join(source, 'cindy-old.db');
+    const db = new DatabaseSync(file);
+    try { db.exec("PRAGMA journal_mode=WAL; CREATE TABLE history(message)"); } finally { db.close(); }
+    const bytes = await fs.readFile(file);
+    if (damage === 'escaped link') await fs.symlink('../outside', join(source, 'attachment'));
+    if (damage === 'unreadable file') await fs.writeFile(join(source, 'attachment'), 'protected', { mode: 0 });
+    if (damage === 'corrupt WAL') await fs.writeFile(file + '-wal', 'damaged committed WAL');
+    await assert.rejects(importLinuxProfileOnce(source, target, () => {}), {
+      code: damage === 'unreadable file' ? 'EACCES' : 'HANDOVER_UNVERIFIED',
+    });
+    assert.deepEqual(await fs.readdir(target), []);
+    assert.deepEqual(await fs.readFile(file), bytes);
+    assert.equal(await fs.readFile(outside, 'utf8'), 'external bytes');
+    if (damage === 'corrupt WAL') assert.equal(await fs.readFile(file + '-wal', 'utf8'), 'damaged committed WAL');
+  });
+}
+
+test('Linux import allows nested symlinks inside cindy-versions/versions/<id>/runtime while still rejecting links elsewhere in cindy-versions', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'cutover-linux-custom-versions-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = join(root, 'source');
+  const target = join(root, 'target');
+  await fs.mkdir(source, { recursive: true, mode: 0o700 });
+  await fs.mkdir(target, { recursive: true, mode: 0o700 });
+  await fs.writeFile(join(source, 'settings.json'), '{"ok":true}\n');
+  const versionId = randomUUID();
+  const frameworks = join(source, 'cindy-versions', 'versions', versionId, 'runtime', 'Cindy.app', 'Contents', 'Frameworks');
+  await fs.mkdir(join(frameworks, 'A'), { recursive: true, mode: 0o700 });
+  await fs.symlink('A', join(frameworks, 'Current'));
+  await fs.writeFile(join(source, 'cindy-versions', 'versions', versionId, 'version.json'), '{"id":"' + versionId + '"}\n');
+  await fs.writeFile(join(source, 'cindy-versions', 'selected.json'), '{"id":"original"}\n');
+
+  const imported = await importLinuxProfileOnce(source, target, () => {});
+  imported.finish();
+  assert.equal(await fs.readFile(join(target, 'settings.json'), 'utf8'), '{"ok":true}\n');
+  await assert.rejects(fs.lstat(join(target, 'cindy-versions')), { code: 'ENOENT' });
+  assert.equal(await fs.readlink(join(frameworks, 'Current')), 'A');
+
+  const outside = join(root, 'outside-dir');
+  await fs.mkdir(outside, { recursive: true, mode: 0o700 });
+  const tamperedCases: Array<(dir: string) => Promise<void>> = [
+    async dir => { await fs.symlink(outside, join(dir, 'cindy-versions')); },
+    async dir => {
+      await fs.mkdir(join(dir, 'cindy-versions'), { recursive: true });
+      await fs.symlink(outside, join(dir, 'cindy-versions', 'versions'));
+    },
+    async dir => {
+      await fs.mkdir(join(dir, 'cindy-versions', 'versions', randomUUID()), { recursive: true });
+      const id = (await fs.readdir(join(dir, 'cindy-versions', 'versions')))[0];
+      await fs.symlink(outside, join(dir, 'cindy-versions', 'versions', id, 'runtime'));
+    },
+    async dir => {
+      await fs.mkdir(join(dir, 'cindy-versions'), { recursive: true });
+      const decoy = join(dir, 'decoy.json');
+      await fs.writeFile(decoy, '{"id":"original"}\n');
+      await fs.link(decoy, join(dir, 'cindy-versions', 'selected.json'));
+    },
+  ];
+  for (const tamper of tamperedCases) {
+    const badSource = join(root, 'bad-src-' + randomUUID());
+    const badTarget = join(root, 'bad-dst-' + randomUUID());
+    await fs.mkdir(badSource, { recursive: true, mode: 0o700 });
+    await fs.mkdir(badTarget, { recursive: true, mode: 0o700 });
+    await tamper(badSource);
+    await assert.rejects(importLinuxProfileOnce(badSource, badTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  }
 });

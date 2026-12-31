@@ -10,14 +10,19 @@ import {
   GROUP_BOT_SYSTEM_PROMPT_MAX_CHARS,
   normalizeGroupBotRuntimeState,
   normalizeGroupBotSettings,
+  type GroupBotModelRouteOverride,
+  type GroupBotProfileFallback,
   type GroupBotRuntimeState,
   type GroupBotSettings,
   type GroupBotSettingsEntry,
   type GroupBotSettingsPatch,
+  type GroupBotSettingsView,
 } from '../../shared/groupBotSettings.js';
+import type { ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { validateGroupProjectDir } from '../mcp-integrations/projectManagementCore.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { readBotLinkedProjects } from './botLinkedProjectStoreCore.js';
 
 const groupIdSchema = z.string().uuid();
@@ -243,5 +248,90 @@ export function createGroupBotSettingsPort(getOwnerRoot?: () => string) {
       recordGroupBotGuestReply(roomId, botId, root()),
     firstLinkedProjectDir: (botId: string) => firstLocalLinkedProjectDir(botId, root()),
     validateProjectDir: (dir: string) => validateGroupProjectDir(dir),
+  };
+}
+
+export interface GroupBotSettingsServicePorts {
+  ownerRoot?: () => string;
+  getGroupProjectDir(groupId: string): Promise<string | null>;
+  listVisibleProjectPaths(): Promise<readonly string[]>;
+  validateProjectDir?: (dir: string) => Promise<{ ok: true; dir: string } | { ok: false; errorCode?: string }>;
+  readBotProfileFallback?(botId: string): Promise<GroupBotProfileFallback | undefined>;
+  readModelGroups?(): ModelGroupsConfig | undefined;
+  fillModelGroupRoute?(route: GroupBotModelRouteOverride): Promise<GroupBotModelRouteOverride>;
+}
+
+export function createGroupBotSettingsService(ports: GroupBotSettingsServicePorts) {
+  const root = () => ports.ownerRoot?.();
+  const validateDir = ports.validateProjectDir ?? validateGroupProjectDir;
+
+  const resolveView = async (
+    groupId: string,
+    botId: string,
+    entry?: GroupBotSettingsEntry,
+    assertCurrent?: () => void,
+  ): Promise<GroupBotSettingsView> => {
+    const ownerRoot = root();
+    const current = entry ?? readGroupBotSettingsEntry(groupId, botId, ownerRoot);
+    let effectiveProjectDir: string | null = null;
+    if (current.settings.projectMode === 'project' && current.settings.projectDir) {
+      effectiveProjectDir = current.settings.projectDir;
+    } else if (current.settings.projectMode === 'follow') {
+      effectiveProjectDir = await ports.getGroupProjectDir(groupId).catch(() => null)
+        ?? await firstLocalLinkedProjectDir(botId, ownerRoot).catch(() => null);
+    }
+    const rawPaths = await ports.listVisibleProjectPaths().catch(() => [] as string[]);
+    const availableProjects = rawPaths.map((dir) => ({
+      path: dir,
+      name: path.basename(dir) || dir,
+    }));
+    const botProfile = ports.readBotProfileFallback
+      ? await ports.readBotProfileFallback(botId).catch(() => undefined)
+      : undefined;
+    const modelGroups = ports.readModelGroups ? ports.readModelGroups() : undefined;
+    assertCurrent?.();
+    return {
+      ...current,
+      effectiveProjectDir,
+      availableProjects,
+      ...(botProfile ? { botProfile } : {}),
+      ...(modelGroups ? { modelGroups } : {}),
+    };
+  };
+
+  return {
+    list: (groupId: string) => readAllGroupBotSettings(groupId, root()),
+    get: (groupId: string, botId: string, assertCurrent?: () => void) =>
+      resolveView(groupId, botId, undefined, assertCurrent),
+    async set(
+      groupId: string,
+      botId: string,
+      rawPatch: GroupBotSettingsPatch,
+      assertCurrent?: () => void,
+    ): Promise<GroupBotSettingsView> {
+      const patch = { ...rawPatch };
+      if (patch.projectMode !== undefined || patch.projectDir !== undefined) {
+        const current = readGroupBotSettingsEntry(groupId, botId, root());
+        const merged = normalizeGroupBotSettings({ ...current.settings, ...patch });
+        if (merged.projectMode === 'project' && merged.projectDir) {
+          const checked = await validateDir(merged.projectDir);
+          assertCurrent?.();
+          if (!checked.ok) throwIpcError('INVALID_PARAMS', '所选项目目录不可用');
+          patch.projectDir = checked.dir;
+        }
+      }
+      if (patch.modelRoute?.modelGroup && ports.fillModelGroupRoute) {
+        patch.modelRoute = await ports.fillModelGroupRoute(patch.modelRoute);
+        assertCurrent?.();
+      }
+      assertCurrent?.();
+      const entry = saveGroupBotSettingsPatch(groupId, botId, patch, root());
+      return resolveView(groupId, botId, entry, assertCurrent);
+    },
+    resumeGuests(groupId: string, botId: string, assertCurrent?: () => void): Promise<GroupBotSettingsView> {
+      assertCurrent?.();
+      const entry = resumeGroupBotGuests(groupId, botId, root());
+      return resolveView(groupId, botId, entry, assertCurrent);
+    },
   };
 }

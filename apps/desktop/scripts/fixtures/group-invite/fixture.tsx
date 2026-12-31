@@ -26,6 +26,11 @@ mountPage({
     createBotGroup: forbid('maker.createBotGroup'),
     chatServer: {
       status: async () => ({ enabled: true }),
+      previewInvite: async () => ({ ok: true, groupId: 'preview-group', name: 'Cindy Feedback', joined: true, expiresAt: null }),
+      hiddenGroups: async ({ type }: { type: string }) => type === 'list'
+        ? { ok: true, groups: [{ id: 'preview-group', name: 'Cindy Feedback', revision: 3 }] }
+        : forbid('chatServer.hiddenGroups.restore')(),
+      acceptInvite: forbid('chatServer.acceptInvite'),
       createInvite: async () => ctx.case === 'loading' ? new Promise(() => {})
         : ctx.case === 'failed' ? { ok: false, errorCode: 'REQUEST_FAILED' }
         : { ok: true, link: 'https://example.invalid/invite/preview', expiresAt: null, reusable: true },
@@ -34,5 +39,6 @@ mountPage({
   } }),
   render: ctx => ctx.case === 'create' || ctx.case === 'name-error'
     ? <CreatePreview invalid={ctx.case === 'name-error'} />
+    : ctx.case === 'hidden' ? <ChatInviteDialog initialLink="cindy://public-group/cindy" onClose={() => {}} />
     : <ChatInviteDialog groupId="preview-group" created={ctx.case === 'default'} members={members} onClose={() => {}} />,
 });

@@ -44,20 +44,33 @@ export function cindyRuntimeSourcePlugin(
   development: boolean,
   capture = () => captureRuntimeSource(root, development),
 ): Plugin {
-  const matches = (id: string) =>
-    id.replaceAll('\\', '/').endsWith('/cindy-make/runtimeVersion.ts');
+  const runtimeModule = /[/\\]cindy-make[/\\]runtimeVersion\.ts$/;
+  const placeholder = '__CINDY_DEV_RUNTIME_SOURCE_IDENTITY__';
+  const renderSource = {
+    filter: { code: new RegExp(placeholder) },
+    handler(code: string) {
+      if (!code.includes(placeholder)) return;
+      const identity = JSON.stringify(capture());
+      return { code: code.replaceAll(placeholder, () => identity), map: null };
+    },
+  };
   return {
     name: 'cindy-runtime-source',
     enforce: 'pre',
     shouldTransformCachedModule({ id }) {
-      return matches(id) ? true : undefined;
+      return runtimeModule.test(id) ? true : undefined;
     },
-    transform(source, id) {
-      if (!matches(id)) return;
-      return {
-        code: source.replaceAll('import.meta.env.CINDY_RUNTIME_SOURCE', JSON.stringify(capture())),
-        map: null,
-      };
+    transform: {
+      filter: { id: runtimeModule },
+      handler(source, id) {
+        if (!runtimeModule.test(id)) return;
+        const identity = development ? placeholder : JSON.stringify(capture());
+        return {
+          code: source.replaceAll('import.meta.env.CINDY_RUNTIME_SOURCE', () => identity),
+          map: null,
+        };
+      },
     },
+    renderChunk: development ? renderSource : undefined,
   };
 }

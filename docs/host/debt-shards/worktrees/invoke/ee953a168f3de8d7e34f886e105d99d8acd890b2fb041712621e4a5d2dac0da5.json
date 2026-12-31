@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "git-review:unstage-hunk",
+  "row": "| `git-review:unstage-hunk` | invoke | contract | — | 0 | `git-review/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

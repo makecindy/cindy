@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "botImConnection:adopt",
+  "row": "| `botImConnection:adopt` | invoke | contract | — | 0 | `im/shared/botImPersonalAdoption.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}
