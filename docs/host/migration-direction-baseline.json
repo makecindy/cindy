@@ -29,10 +29,6 @@
   "adoptable": [],
   "pending": [
     {
-      "channel": "plugin-contributions:prepare",
-      "conditions": "从不触发恢复写的安装快照核对原目录、批准修订、命名空间及真实发布来源。旧端退役后仅原执行者可打包，提交前复核写租约、账号代次、原文档及安装修订。preparedId 和制品绑定原发布实例与原窗。验未完成安装零恢复写、来源不明拒绝、新旧端无双写、跨窗与过期拒绝、固定中制品不误删、提交后仅 hold 正常交付且不重传。"
-    },
-    {
       "channel": "provider-group:command",
       "conditions": "切换包须单独成包且先于 provider-share:command，读写 20 个动作同包切换，不拆读写。依赖从现有服务经独立 assembly 域与 wiring 组装，不经 main.ts。切换前客户端模式下桌面端 registerProviderGroupIpc、远控管理与转分享处理同步退役，组文件与绑定只有一个写入方。写入经原窗新授权，原窗、账号代次或 hold 失效即拒绝且不写。验 16 处调用逐一可用或有明确回退路径、含共享电脑成员的组不缩窄、设备对端与非原生调用拒绝、新旧端无双写，并改写 batch4g6b 守卫与 reply-scope 断言为已接入断言。"
     },
