@@ -875,4 +875,36 @@ describe.each([
     expect(localStrokes('a')).toEqual(FIRST);
     expect(storedStrokes('a')).toEqual(FIRST);
   });
+
+  it('keeps a duplicated stroke when the peer push only carries one copy of it', async () => {
+    storesAnnotations = true;
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    await annotate('a', [...FIRST, ...FIRST]);
+    failAdds = null;
+
+    stored[0]!.annotationStrokes = [...FIRST, ...SECOND];
+    await pushFromPeer();
+    expect(localStrokes('a')).toEqual([...FIRST, ...FIRST]);
+
+    await reconnect();
+    expect(localStrokes('a')).toEqual([...FIRST, ...FIRST]);
+    expect(storedStrokes('a')).toEqual([...FIRST, ...FIRST]);
+  });
+
+  it('keeps the new stacking order when the peer push still has the old order', async () => {
+    storesAnnotations = true;
+    await save(image('a', [...FIRST, ...SECOND]));
+    failAdds = TIMED_OUT;
+    await annotate('a', [...SECOND, ...FIRST]);
+    failAdds = null;
+
+    stored[0]!.annotationStrokes = [...FIRST, ...SECOND, ...THIRD];
+    await pushFromPeer();
+    expect(localStrokes('a')).toEqual([...SECOND, ...FIRST]);
+
+    await reconnect();
+    expect(localStrokes('a')).toEqual([...SECOND, ...FIRST]);
+    expect(storedStrokes('a')).toEqual([...SECOND, ...FIRST]);
+  });
 });

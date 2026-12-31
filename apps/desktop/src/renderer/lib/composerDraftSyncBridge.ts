@@ -385,14 +385,42 @@ function annotationMarksFromPart(part: string | undefined): unknown[] {
   }
 }
 
-function annotationMarksCover(marks: readonly unknown[] | undefined, other: readonly unknown[] | undefined): boolean {
-  const keys = new Set((marks ?? []).map((mark) => JSON.stringify(mark)));
-  return (other ?? []).every((mark) => keys.has(JSON.stringify(mark)));
+function annotationMarkKeys(marks: readonly unknown[] | undefined): string[] {
+  return (marks ?? []).map((mark) => JSON.stringify(mark));
 }
 
-function annotationMarksPresentIn(marks: readonly unknown[] | undefined, pool: readonly unknown[] | undefined): unknown[] {
-  const keys = new Set((pool ?? []).map((mark) => JSON.stringify(mark)));
-  return (marks ?? []).filter((mark) => keys.has(JSON.stringify(mark)));
+function annotationMarksContainInOrder(host: readonly unknown[] | undefined, local: readonly unknown[] | undefined): boolean {
+  const hostKeys = annotationMarkKeys(host);
+  let next = 0;
+  for (const key of annotationMarkKeys(local)) {
+    next = hostKeys.indexOf(key, next);
+    if (next < 0) return false;
+    next += 1;
+  }
+  return true;
+}
+
+function annotationMarksCover(marks: readonly unknown[] | undefined, needed: readonly unknown[] | undefined): boolean {
+  const counts = new Map<string, number>();
+  for (const key of annotationMarkKeys(marks)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const key of annotationMarkKeys(needed)) {
+    const left = counts.get(key) ?? 0;
+    if (left === 0) return false;
+    counts.set(key, left - 1);
+  }
+  return true;
+}
+
+function annotationMarksShared(marks: readonly unknown[] | undefined, pool: readonly unknown[] | undefined): unknown[] {
+  const counts = new Map<string, number>();
+  for (const key of annotationMarkKeys(pool)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return (marks ?? []).filter((mark) => {
+    const key = JSON.stringify(mark);
+    const left = counts.get(key) ?? 0;
+    if (left === 0) return false;
+    counts.set(key, left - 1);
+    return true;
+  });
 }
 
 function isRemoteDraftBaseImageMaterialized(
@@ -879,12 +907,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const changed = (dirty !== undefined || inFlight) && local !== (base ?? '');
     const localMarks = annotationMarksFromPart(local);
     const hostMarks = annotationMarksFromPart(host);
-    const unconfirmedHostMarks = [...(dirty?.sent ?? [])].flatMap((write) =>
-      annotationMarksPresentIn(annotationMarksFromPart(write.annotations), hostMarks));
     const peerKeepsLocalStrokes = localMarks.length > 0 &&
-      annotationMarksCover(hostMarks, localMarks) &&
+      annotationMarksContainInOrder(hostMarks, localMarks) &&
       annotationMarksCover(localMarks, annotationMarksFromPart(base)) &&
-      annotationMarksCover(localMarks, unconfirmedHostMarks);
+      [...(dirty?.sent ?? [])].every((write) =>
+        annotationMarksCover(localMarks, annotationMarksShared(annotationMarksFromPart(write.annotations), hostMarks)));
     if (host === local && !dirty?.sent.size && !inFlight) forgetDirtyAnnotations(key, attachmentId);
     return {
       preserveLocal: own || unattributed || (changed && !peerKeepsLocalStrokes),
