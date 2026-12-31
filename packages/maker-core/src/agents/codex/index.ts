@@ -16918,6 +16918,11 @@ assertRouteCurrent();
       this.retireHostKey(key, 'Codex account credentials changed', { failIfActive: false, logPrefix: 'codex account', throwOnShutdownFailure: true })));
   }
 
+  async disposeAccountUsageHost(providerId: string): Promise<void> {
+    await this.retireHostKey(`local-account:${providerId}:control-plane`, 'Codex account credentials changed',
+      { failIfActive: false, logPrefix: 'codex account usage' });
+  }
+
   async disposeRemoteHostAfterRestart(remoteHostId: string): Promise<void> {
     await this.retireHostKey(hostKey(remoteHostId), 'SSH Codex daemon restarted', {
       failIfActive: true,

@@ -9,7 +9,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { providerGroupCodexUsageFromReads } from '../../../desktop/src/main/provider-group/usage.js';
 import { createStandaloneCodexReserve, type ReportReserveFailure,
   type StandaloneCodexReservePorts } from '../../../desktop/src/main/subscription-accounts/standaloneCodexReserveCore.js';
-import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { codexResetScope, type SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { createHostChatgptAccounts } from '../agent/chatgptAccountsCore.js';
 import { createHostSubscriptionAccountCommands } from '../agent/subscriptionAccountCommandsCore.js';
 import { createHostSubscriptionAccountsCore, setActiveHostSubscriptionAccounts,
@@ -23,7 +23,7 @@ import { createHostSubscriptionAccountFactsSource, type HostSubscriptionAccountF
 export interface HostSubscriptionAccountsDeps
   extends Pick<HostSubscriptionAccountsPorts, 'held' | 'holdGeneration' | 'changed' | 'firstReadMs'>,
   Pick<HostSubscriptionAccountFactsDeps, 'codexHome' | 'legacyCodexProvider'>, Pick<CodexLoginRenewalPorts, 'outboundFetch'>,
-  Omit<HostAccountSignInDeps, 'claude' | 'mainCodex'> {
+  Omit<HostAccountSignInDeps, 'claude' | 'mainCodex' | 'stopUsageReader'> {
   claude: HostSubscriptionAccountFactsDeps['claude'] & HostAccountSignInDeps['claude'];
   codexLogins?: Omit<StandaloneCodexReservePorts, 'readUsage'>;
   assertWritable(): void;
@@ -31,7 +31,7 @@ export interface HostSubscriptionAccountsDeps
   republish(): Promise<unknown>;
 }
 
-type CodexEngine = Pick<CodexAgent, 'refreshLocalModels' | 'disposeAccountHosts' | 'readAccountRateLimits'>;
+type CodexEngine = Pick<CodexAgent, 'refreshLocalModels' | 'disposeAccountHosts' | 'disposeAccountUsageHost' | 'readAccountRateLimits'>;
 
 const RESERVE_FAILURE_LOG_INTERVAL_MS = 60_000;
 const log = createLogger('host-subscription-accounts');
@@ -86,7 +86,8 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
     facts, captureCheck,
     occupied: (kind, accountId) => accounts.occupied(kind, accountId),
     clearCooling: (kind, accountId) => allocators[kind].clearCooling(kind, accountId),
-    signIn: createHostAccountSignIn({ claude, codexAccounts, codexBinary, profileDir, mainCodex: () => mainCodex }),
+    signIn: createHostAccountSignIn({ claude, codexAccounts, codexBinary, profileDir, mainCodex: () => mainCodex,
+      stopUsageReader: async accountId => codex?.disposeAccountUsageHost(codexResetScope(accountId)) }),
     setConnectionPaused: setProviderDisabled,
     async changed(kind) {
       await republish().catch(() => log.warn('could not refresh the provider list after an account change', { kind }));

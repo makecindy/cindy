@@ -53,6 +53,7 @@ const MODEL = 'gpt-5.4';
 const PREFIX = createHash('sha256').update(OWNER).digest('hex').slice(0, 12);
 const SECOND = `cindy-${PREFIX}-22222222-2222-4222-8222-222222222222`;
 const THIRD = `cindy-${PREFIX}-33333333-3333-4333-8333-333333333333`;
+const SOMEBODY_ELSE = `cindy-${PREFIX}-44444444-4444-4444-8444-444444444444`;
 const MAIN = 'main';
 const unix = { timeout: 120_000, skip: process.platform === 'win32' ? 'Fixture uses a POSIX executable script' : false };
 const encoded = (claims: object) => ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'synthetic'].join('.');
@@ -1395,6 +1396,32 @@ test('a separate ChatGPT login outside the account list is checked against the a
   await f.signIn(SECOND, 50);
   assert.equal(await f.beforeSend(), 'ok');
 });
+
+for (const [name, account] of [['an added account', SECOND], ['the main account kept in the Codex app', 'default']] as const) {
+  test(`after somebody else signs in to ${name}, another computer is checked against that login, and open tasks and separate connections on other accounts carry on`, unix, async t => {
+    t.after(() => setDiscoveredCodexModels([]));
+    const f = await ownLoginConnection(t, 50);
+    assert.equal(await f.graph.maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' }), true);
+    await writeAccountBindings(['task:open-task'], 'openai', THIRD);
+    const open = await f.runTask('open-task', 'openai');
+    await writeAccountBindings(['task:hosted'], 'openai', account);
+    const signIn = async (id: string, usedPercent: number) => {
+      f.nextLogin({ usedPercent }, 2, id);
+      await f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId: account, loginKey: 'one' });
+    };
+    assert.deepEqual([await f.beforeSend(RESERVE, 'openai'), await f.beforeSend()], ['ok', 'ok']);
+
+    await signIn(SOMEBODY_ELSE, 95);
+    assert.deepEqual([await f.beforeSend(RESERVE, 'openai'), await f.beforeSend()], ['below-reserve', 'ok']);
+
+    await signIn(account, 50);
+    assert.deepEqual([await f.beforeSend(RESERVE, 'openai'), await f.beforeSend()], ['ok', 'ok']);
+    const answered = new Promise<void>(resolve => { open.onEvent((event: { type: string }) => { if (event.type === 'done') resolve(); }); });
+    await open.send('next');
+    await answered;
+    assert.deepEqual([f.launchedAs(), f.calls('turn').length], [[THIRD], 2]);
+  });
+}
 
 test('a separate ChatGPT connection is checked against its old login while a new sign-in is open and after that is cancelled', unix, async t => {
   const f = await ownLoginConnection(t, 50);
