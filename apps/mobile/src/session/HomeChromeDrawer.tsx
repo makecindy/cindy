@@ -63,6 +63,7 @@ import { TestFlightUpdateDrawerCard } from '@/update/TestFlightUpdateDrawerCard'
 import { confirmLogout } from './confirmLogout';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useHomeDrawerWidth } from './useHomeDrawerPull';
+import { HomeDrawerPreview } from './HomeDrawerPreview';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
@@ -482,7 +483,9 @@ export function HomeChromeDrawer({
     </View>
   );
 
-  if (Platform.OS === 'android' && mountedAs === 'preview') return overlay;
+  if (Platform.OS === 'android' && mountedAs === 'preview') {
+    return <HomeDrawerPreview>{overlay}</HomeDrawerPreview>;
+  }
 
   const content = (
     <GestureHandlerRootView style={styles.overlayHost}>
