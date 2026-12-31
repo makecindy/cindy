@@ -414,7 +414,7 @@ test('cutover exclusive BYOK exposes enterprise models in selector, routes sends
   assert.equal(serialized.includes(FAKE_KEY_A), false, 'enterprise secret key must never appear in views, events, replies, or logs');
 });
 
-test('local Pi uses the real BYOK compat route when the local managed provider can use the proxy', async t => {
+test('managed Pi BYOK continues to use the direct route without starting a compat proxy', async t => {
   const providerId = 'byok-native-fixture';
   const model = 'fixture-enterprise/responses';
   const f = await createHostByokFixture(t, {
@@ -448,18 +448,10 @@ test('local Pi uses the real BYOK compat route when the local managed provider c
   assert.ok(Object.values(direct.env).includes(FAKE_KEY_A));
   assert.equal(starts, 0);
 
-  const proxied = await resolve();
-  const selected = proxied.providers.find(value => value.id === providerId)!;
-  assert.ok(selected);
-  assert.equal(selected.models[0]?.baseUrl ?? selected.baseUrl, endpoint + '/v1');
-  assert.equal(selected.models[0]?.cacheIdentityBaseUrl, 'https://enterprise-gateway.invalid/v1');
-  assert.equal(selected.headers?.['x-cindy-pi-provider-id'], providerId);
-  assert.equal(selected.headers?.['x-cindy-pi-session-token'], '$CINDY_PI_SESSION_TOKEN');
-  assert.equal(Object.values(proxied.env).includes(FAKE_KEY_A), false);
-  assert.equal(starts, 1);
-  assert.deepEqual(await resolve('remote-fixture'), direct);
-  assert.deepEqual(await resolve(undefined, 'preview'), proxied);
-  assert.deepEqual(await resolve(undefined, 'live-refresh'), proxied);
+  assert.deepEqual(await resolve(), direct);
+  assert.deepEqual(await resolve(undefined, 'preview'), direct);
+  assert.deepEqual(await resolve(undefined, 'live-refresh'), direct);
+  assert.equal(starts, 0);
 });
 
 test('admin model revocation, unavailable managed provider, and org departure fail closed without falling back to local keys', async (t) => {

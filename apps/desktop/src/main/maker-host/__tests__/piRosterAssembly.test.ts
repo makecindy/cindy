@@ -263,7 +263,7 @@ describe('buildPiAgent roster prompt assembly', () => {
     }
   });
 
-  it('routes host-issued local Pi BYOK credentials through the proxy', async () => {
+  it('keeps host-issued Pi BYOK credentials on the direct route', async () => {
     const id = 'byok-fixture';
     const model = 'fixture-enterprise/messages';
     const endpoint = 'https://fixture-gateway.invalid';
@@ -291,10 +291,7 @@ describe('buildPiAgent roster prompt assembly', () => {
       const direct = await launch('remote-test-host');
       expect(direct.provider.models[0]?.baseUrl ?? direct.provider.baseUrl).toBe(endpoint);
       expect(direct.key).toBe(key);
-      const proxied = await launch();
-      expect(proxied.provider.models[0]?.baseUrl).toBe('http://127.0.0.1:9');
-      expect(proxied.provider.headers?.['x-cindy-pi-provider-id']).toBe(id);
-      expect(proxied.key).not.toBe(key);
+      expect(await launch()).toEqual(direct);
       expect(await launch('remote-test-host')).toEqual(direct);
       expect(await launch(undefined, false)).toEqual(direct);
       state.byokKey = 'fixture-key-from-a-different-source';
