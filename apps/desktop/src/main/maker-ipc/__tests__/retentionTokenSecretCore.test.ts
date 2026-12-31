@@ -10,6 +10,7 @@ import {
   RETENTION_TOKEN_SECRET_FILE,
   createPersistentRetentionTokenSecretStore,
   deriveSessionRetentionTokenSecret,
+  type RetentionTokenSecretDiagnostic,
 } from '../retentionTokenSecretCore.js';
 import { createModelRequestPayloadRunner } from '../runtimeModelRequestCore.js';
 
@@ -56,15 +57,18 @@ describe('persistent model-request retention token secret', () => {
     const ownerAPath = path.join(dir, 'owner-a', RETENTION_TOKEN_SECRET_FILE);
     const ownerBPath = path.join(dir, 'owner-b', RETENTION_TOKEN_SECRET_FILE);
     const fallback = Buffer.alloc(32, 0xab);
+    const diagnostics: RetentionTokenSecretDiagnostic[] = [];
     let currentPath: string | null = null;
 
     const store = createPersistentRetentionTokenSecretStore({
       resolveFilePath: () => currentPath,
       fallbackSecret: fallback,
+      onFallback: (diagnostic) => diagnostics.push(diagnostic),
     });
 
     expect(store.resolveMasterSecret().equals(fallback)).toBe(true);
     expect(fs.readdirSync(dir)).toEqual([]);
+    expect(diagnostics).toEqual([]);
 
     currentPath = ownerAPath;
     const secretA = store.resolveMasterSecret();
@@ -99,18 +103,96 @@ describe('persistent model-request retention token secret', () => {
     expect(reloaded.equals(repaired)).toBe(true);
   });
 
-  it('refuses non-regular targets and symlinks without modifying them', () => {
+  it('keeps the persisted key intact and emits a controlled diagnostic on transient read failures', () => {
+    const dir = makeTempDir('cindy-retention-eio-');
+    const filePath = path.join(dir, RETENTION_TOKEN_SECRET_FILE);
+    const fallback = Buffer.alloc(32, 0x55);
+    const original = createPersistentRetentionTokenSecretStore({ resolveFilePath: () => filePath }).resolveMasterSecret();
+    const diagnostics: RetentionTokenSecretDiagnostic[] = [];
+
+    let failRead = true;
+    const flakyStore = createPersistentRetentionTokenSecretStore({
+      resolveFilePath: () => filePath,
+      fallbackSecret: fallback,
+      onFallback: (diagnostic) => diagnostics.push(diagnostic),
+      readFileSync: (fd, encoding) => {
+        if (failRead) throw Object.assign(new Error('transient io failure on ' + filePath), { code: 'EIO' });
+        return fs.readFileSync(fd, encoding);
+      },
+    });
+
+    expect(flakyStore.resolveMasterSecret().equals(fallback)).toBe(true);
+    expect(diagnostics).toEqual([{ stage: 'read', code: 'read-failed', errnoCode: 'EIO' }]);
+    const serialized = JSON.stringify(diagnostics);
+    expect(serialized).not.toContain(filePath);
+    expect(serialized).not.toContain(original.toString('hex'));
+
+    failRead = false;
+    expect(flakyStore.resolveMasterSecret().equals(original)).toBe(true);
+  });
+
+  it('reuses a concurrently repaired key instead of overwriting it with a second random key', () => {
+    const dir = makeTempDir('cindy-retention-race-');
+    const filePath = path.join(dir, RETENTION_TOKEN_SECRET_FILE);
+    fs.writeFileSync(filePath, '{corrupted', 'utf8');
+
+    const keyA = Buffer.alloc(32, 0x11);
+    const keyB = Buffer.alloc(32, 0x22);
+    const storeA = createPersistentRetentionTokenSecretStore({
+      resolveFilePath: () => filePath,
+      generateSecret: () => keyA,
+    });
+    const storeB = createPersistentRetentionTokenSecretStore({
+      resolveFilePath: () => filePath,
+      generateSecret: () => keyB,
+      beforeLockedMutation: () => {
+        expect(storeA.resolveMasterSecret().equals(keyA)).toBe(true);
+      },
+    });
+
+    expect(storeB.resolveMasterSecret().equals(keyA)).toBe(true);
+    const reloaded = createPersistentRetentionTokenSecretStore({
+      resolveFilePath: () => filePath,
+    }).resolveMasterSecret();
+    expect(reloaded.equals(keyA)).toBe(true);
+  });
+
+  it('publishes atomically without leaving an empty file when hard links are unsupported', () => {
+    const dir = makeTempDir('cindy-retention-no-link-');
+    const filePath = path.join(dir, RETENTION_TOKEN_SECRET_FILE);
+    const key = Buffer.alloc(32, 0x33);
+
+    const store = createPersistentRetentionTokenSecretStore({
+      resolveFilePath: () => filePath,
+      generateSecret: () => key,
+      linkSync: () => {
+        throw Object.assign(new Error('hard links unsupported'), { code: 'ENOTSUP' });
+      },
+    });
+
+    expect(store.resolveMasterSecret().equals(key)).toBe(true);
+    expect(fs.existsSync(`${filePath}.lock`)).toBe(false);
+    const reloaded = createPersistentRetentionTokenSecretStore({
+      resolveFilePath: () => filePath,
+    }).resolveMasterSecret();
+    expect(reloaded.equals(key)).toBe(true);
+  });
+
+  it('refuses non-regular targets and symlinks without modifying them and emits a controlled diagnostic', () => {
     const dir = makeTempDir('cindy-retention-unsafe-');
     const fallback = Buffer.alloc(32, 0xef);
     const dirTarget = path.join(dir, 'directory-target');
     fs.mkdirSync(dirTarget);
+    const diagnostics: RetentionTokenSecretDiagnostic[] = [];
 
     const dirStore = createPersistentRetentionTokenSecretStore({
       resolveFilePath: () => dirTarget,
       fallbackSecret: fallback,
+      onFallback: (diagnostic) => diagnostics.push(diagnostic),
     });
     expect(dirStore.resolveMasterSecret().equals(fallback)).toBe(true);
     expect(fs.lstatSync(dirTarget).isDirectory()).toBe(true);
+    expect(diagnostics).toEqual([{ stage: 'read', code: 'unsafe-target' }]);
 
     const externalTarget = path.join(dir, 'external.txt');
     const symlinkTarget = path.join(dir, RETENTION_TOKEN_SECRET_FILE);
@@ -123,13 +205,16 @@ describe('persistent model-request retention token secret', () => {
       symlinkCreated = false;
     }
     if (symlinkCreated) {
+      const linkDiagnostics: RetentionTokenSecretDiagnostic[] = [];
       const linkStore = createPersistentRetentionTokenSecretStore({
         resolveFilePath: () => symlinkTarget,
         fallbackSecret: fallback,
+        onFallback: (diagnostic) => linkDiagnostics.push(diagnostic),
       });
       expect(linkStore.resolveMasterSecret().equals(fallback)).toBe(true);
       expect(fs.lstatSync(symlinkTarget).isSymbolicLink()).toBe(true);
       expect(fs.readFileSync(externalTarget, 'utf8')).toBe('untouched');
+      expect(linkDiagnostics).toEqual([{ stage: 'read', code: 'unsafe-target' }]);
     }
   });
 

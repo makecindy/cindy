@@ -1,21 +1,51 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createLogger } from '../logger.js';
 import { hasCommittedOwner, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 
 export const RETENTION_TOKEN_SECRET_FILE = 'model-request-retention-key.v1.json';
 const RETENTION_TOKEN_SECRET_HEX_RE = /^[0-9a-f]{64}$/;
-const RETENTION_TOKEN_SECRET_MAX_BYTES = 4096;
+const ERRNO_CODE_RE = /^[A-Z0-9_]{1,32}$/;
+const RETENTION_TOKEN_SECRET_MAX_BYTES = 4096n;
 const MAX_CACHED_OWNER_SECRETS = 16;
+const MAX_THROTTLED_DIAGNOSTICS = 64;
+const DIAGNOSTIC_THROTTLE_MS = 60_000;
+const LOCK_RETRY_ATTEMPTS = 40;
+const LOCK_RETRY_DELAY_MS = 25;
+const STALE_LOCK_MS = 30_000n;
 const SESSION_RETENTION_SECRET_DOMAIN = 'model-request-retention-v1\0';
 const PROCESS_FALLBACK_SECRET = randomBytes(32);
+
+const log = createLogger('retention-token-secret');
+
+export type RetentionTokenSecretFailureStage = 'read' | 'lock' | 'write' | 'repair';
+
+export type RetentionTokenSecretFailureCode =
+  | 'unsafe-target'
+  | 'read-failed'
+  | 'lock-unavailable'
+  | 'write-failed'
+  | 'repair-failed'
+  | 'invalid-generated-key';
+
+export interface RetentionTokenSecretDiagnostic {
+  stage: RetentionTokenSecretFailureStage;
+  code: RetentionTokenSecretFailureCode;
+  errnoCode?: string;
+}
 
 type SecretReadResult =
   | { status: 'ok'; secret: Buffer }
   | { status: 'missing' }
   | { status: 'invalid' }
-  | { status: 'unsafe' };
+  | { status: 'unsafe'; errnoCode?: string }
+  | { status: 'read-error'; errnoCode?: string };
+
+type SecretLoadOutcome =
+  | { ok: true; secret: Buffer }
+  | { ok: false; diagnostic: RetentionTokenSecretDiagnostic };
 
 export interface PersistentRetentionTokenSecretStore {
   resolveMasterSecret(): Buffer;
@@ -28,6 +58,11 @@ export interface PersistentRetentionTokenSecretStoreDeps {
   resolveFilePath?: () => string | null;
   fallbackSecret?: Buffer;
   generateSecret?: () => Buffer;
+  onFallback?: (diagnostic: RetentionTokenSecretDiagnostic) => void;
+  now?: () => number;
+  readFileSync?: (fd: number, encoding: 'utf8') => string;
+  linkSync?: (existingPath: string, newPath: string) => void;
+  beforeLockedMutation?: () => void;
 }
 
 export function deriveSessionRetentionTokenSecret(
@@ -49,6 +84,15 @@ function defaultRetentionTokenSecretFilePath(): string | null {
   }
 }
 
+function sanitizeErrnoCode(error: unknown): string | undefined {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && ERRNO_CODE_RE.test(code) ? code : undefined;
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function rmSyncQuiet(target: string): void {
   try {
     fs.rmSync(target, { force: true, maxRetries: 3, retryDelay: 20 });
@@ -56,13 +100,26 @@ function rmSyncQuiet(target: string): void {
   }
 }
 
-function readSecretFile(filePath: string): SecretReadResult {
-  let lst: fs.Stats;
+function sameFileIdentity(target: string, identity: fs.BigIntStats): boolean {
   try {
-    lst = fs.lstatSync(filePath);
+    const current = fs.lstatSync(target, { bigint: true });
+    return current.dev === identity.dev && current.ino === identity.ino;
+  } catch {
+    return false;
+  }
+}
+
+function readSecretFile(
+  filePath: string,
+  readFd: (fd: number, encoding: 'utf8') => string,
+): SecretReadResult {
+  let lst: fs.BigIntStats;
+  try {
+    lst = fs.lstatSync(filePath, { bigint: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'missing' };
-    return { status: 'unsafe' };
+    const errnoCode = sanitizeErrnoCode(error);
+    if (errnoCode === 'ENOENT') return { status: 'missing' };
+    return { status: 'read-error', errnoCode };
   }
   if (lst.isSymbolicLink() || !lst.isFile()) return { status: 'unsafe' };
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
@@ -70,26 +127,41 @@ function readSecretFile(filePath: string): SecretReadResult {
   try {
     fd = fs.openSync(filePath, flags);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'missing' };
-    return { status: 'unsafe' };
+    const errnoCode = sanitizeErrnoCode(error);
+    if (errnoCode === 'ENOENT') return { status: 'missing' };
+    if (errnoCode === 'ELOOP') return { status: 'unsafe', errnoCode };
+    return { status: 'read-error', errnoCode };
   }
   try {
-    const fst = fs.fstatSync(fd);
-    if (!fst.isFile() || fst.size > RETENTION_TOKEN_SECRET_MAX_BYTES) return { status: 'invalid' };
-    const raw = fs.readFileSync(fd, 'utf8');
-    const parsed = JSON.parse(raw) as { version?: unknown; key?: unknown };
-    if (
-      !parsed
-      || typeof parsed !== 'object'
-      || parsed.version !== 1
-      || typeof parsed.key !== 'string'
-      || !RETENTION_TOKEN_SECRET_HEX_RE.test(parsed.key)
-    ) {
+    let fst: fs.BigIntStats;
+    try {
+      fst = fs.fstatSync(fd, { bigint: true });
+    } catch (error) {
+      return { status: 'read-error', errnoCode: sanitizeErrnoCode(error) };
+    }
+    if (!fst.isFile()) return { status: 'unsafe' };
+    if (fst.size > RETENTION_TOKEN_SECRET_MAX_BYTES) return { status: 'invalid' };
+    let raw: string;
+    try {
+      raw = readFd(fd, 'utf8');
+    } catch (error) {
+      return { status: 'read-error', errnoCode: sanitizeErrnoCode(error) };
+    }
+    try {
+      const parsed = JSON.parse(raw) as { version?: unknown; key?: unknown };
+      if (
+        !parsed
+        || typeof parsed !== 'object'
+        || parsed.version !== 1
+        || typeof parsed.key !== 'string'
+        || !RETENTION_TOKEN_SECRET_HEX_RE.test(parsed.key)
+      ) {
+        return { status: 'invalid' };
+      }
+      return { status: 'ok', secret: Buffer.from(parsed.key, 'hex') };
+    } catch {
       return { status: 'invalid' };
     }
-    return { status: 'ok', secret: Buffer.from(parsed.key, 'hex') };
-  } catch {
-    return { status: 'invalid' };
   } finally {
     fs.closeSync(fd);
   }
@@ -99,49 +171,109 @@ function formatSecretDocument(secret: Buffer): string {
   return JSON.stringify({ version: 1, key: secret.toString('hex') }) + '\n';
 }
 
-function writeNewSecretFile(filePath: string, secret: Buffer): Buffer | null {
+function withSecretFileLock(
+  filePath: string,
+  now: () => number,
+  task: () => SecretLoadOutcome,
+): SecretLoadOutcome {
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  } catch {
-    return null;
+  } catch (error) {
+    return {
+      ok: false,
+      diagnostic: { stage: 'write', code: 'write-failed', errnoCode: sanitizeErrnoCode(error) },
+    };
   }
-  const content = formatSecretDocument(secret);
+  const lockPath = `${filePath}.lock`;
+  const lockFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+    | (fs.constants.O_NOFOLLOW ?? 0);
+  let lockIdentity: fs.BigIntStats | null = null;
+  for (let attempt = 0; attempt < LOCK_RETRY_ATTEMPTS; attempt += 1) {
+    try {
+      const fd = fs.openSync(lockPath, lockFlags, 0o600);
+      try {
+        lockIdentity = fs.fstatSync(fd, { bigint: true });
+      } finally {
+        fs.closeSync(fd);
+      }
+      break;
+    } catch (error) {
+      const errnoCode = sanitizeErrnoCode(error);
+      if (errnoCode === 'ELOOP') {
+        return { ok: false, diagnostic: { stage: 'lock', code: 'unsafe-target', errnoCode } };
+      }
+      if (errnoCode !== 'EEXIST') {
+        return { ok: false, diagnostic: { stage: 'lock', code: 'lock-unavailable', errnoCode } };
+      }
+      try {
+        const existingLock = fs.lstatSync(lockPath, { bigint: true });
+        if (existingLock.isSymbolicLink() || !existingLock.isFile()) {
+          return { ok: false, diagnostic: { stage: 'lock', code: 'unsafe-target' } };
+        }
+        if (BigInt(now()) - existingLock.mtimeMs > STALE_LOCK_MS) {
+          if (sameFileIdentity(lockPath, existingLock)) rmSyncQuiet(lockPath);
+          continue;
+        }
+      } catch (statError) {
+        if (sanitizeErrnoCode(statError) === 'ENOENT') continue;
+      }
+      if (attempt + 1 < LOCK_RETRY_ATTEMPTS) sleepSync(LOCK_RETRY_DELAY_MS);
+    }
+  }
+  if (!lockIdentity) {
+    return { ok: false, diagnostic: { stage: 'lock', code: 'lock-unavailable', errnoCode: 'EEXIST' } };
+  }
+  try {
+    return task();
+  } finally {
+    if (sameFileIdentity(lockPath, lockIdentity)) rmSyncQuiet(lockPath);
+  }
+}
+
+function publishMissingSecretLocked(
+  filePath: string,
+  secret: Buffer,
+  readFd: (fd: number, encoding: 'utf8') => string,
+  linkFn: (existingPath: string, newPath: string) => void,
+): SecretLoadOutcome {
   let temp: string;
   try {
-    temp = stageExclusiveFileSync(filePath, content, 0o600);
-  } catch {
-    return null;
+    temp = stageExclusiveFileSync(filePath, formatSecretDocument(secret), 0o600);
+  } catch (error) {
+    return {
+      ok: false,
+      diagnostic: { stage: 'write', code: 'write-failed', errnoCode: sanitizeErrnoCode(error) },
+    };
   }
   try {
     try {
-      fs.linkSync(temp, filePath);
-      return secret;
+      linkFn(temp, filePath);
+      return { ok: true, secret };
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === 'EEXIST') {
-        const reread = readSecretFile(filePath);
-        return reread.status === 'ok' ? reread.secret : null;
+      const errnoCode = sanitizeErrnoCode(error);
+      if (errnoCode === 'EEXIST') {
+        const reread = readSecretFile(filePath, readFd);
+        if (reread.status === 'ok') return { ok: true, secret: reread.secret };
+        return { ok: false, diagnostic: { stage: 'write', code: 'write-failed', errnoCode } };
       }
-      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EXDEV') {
-        return null;
+      if (errnoCode !== 'EPERM' && errnoCode !== 'ENOTSUP' && errnoCode !== 'ENOSYS' && errnoCode !== 'EXDEV') {
+        return { ok: false, diagnostic: { stage: 'write', code: 'write-failed', errnoCode } };
       }
-      const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
-        | (fs.constants.O_NOFOLLOW ?? 0);
       try {
-        const fd = fs.openSync(filePath, flags, 0o600);
-        try {
-          fs.writeFileSync(fd, content, 'utf8');
-          fs.fsyncSync(fd);
-        } finally {
-          fs.closeSync(fd);
+        renameSyncWithRetry(temp, filePath, true, () => {
+          const check = readSecretFile(filePath, readFd);
+          if (check.status !== 'missing') throw Object.assign(new Error('target appeared'), { code: 'EEXIST' });
+        });
+        const reread = readSecretFile(filePath, readFd);
+        if (reread.status === 'ok') return { ok: true, secret: reread.secret };
+        return { ok: false, diagnostic: { stage: 'write', code: 'write-failed' } };
+      } catch (renameError) {
+        const renameErrno = sanitizeErrnoCode(renameError);
+        if (renameErrno === 'EEXIST') {
+          const reread = readSecretFile(filePath, readFd);
+          if (reread.status === 'ok') return { ok: true, secret: reread.secret };
         }
-        return secret;
-      } catch (openError) {
-        if ((openError as NodeJS.ErrnoException)?.code === 'EEXIST') {
-          const reread = readSecretFile(filePath);
-          return reread.status === 'ok' ? reread.secret : null;
-        }
-        return null;
+        return { ok: false, diagnostic: { stage: 'write', code: 'write-failed', errnoCode: renameErrno } };
       }
     }
   } finally {
@@ -149,39 +281,116 @@ function writeNewSecretFile(filePath: string, secret: Buffer): Buffer | null {
   }
 }
 
-function repairInvalidSecretFile(filePath: string, secret: Buffer): Buffer | null {
+function repairInvalidSecretLocked(
+  filePath: string,
+  secret: Buffer,
+  readFd: (fd: number, encoding: 'utf8') => string,
+): SecretLoadOutcome {
   const assertRegularFile = () => {
-    const lst = fs.lstatSync(filePath);
+    const lst = fs.lstatSync(filePath, { bigint: true });
     if (lst.isSymbolicLink() || !lst.isFile()) {
-      throw new Error('Refusing to overwrite non-regular retention secret target');
+      throw Object.assign(new Error('unsafe retention secret target'), { code: 'ELOOP' });
     }
   };
   let temp: string;
   try {
     assertRegularFile();
     temp = stageExclusiveFileSync(filePath, formatSecretDocument(secret), 0o600);
-  } catch {
-    return null;
+  } catch (error) {
+    const errnoCode = sanitizeErrnoCode(error);
+    return {
+      ok: false,
+      diagnostic: {
+        stage: 'repair',
+        code: errnoCode === 'ELOOP' ? 'unsafe-target' : 'repair-failed',
+        errnoCode,
+      },
+    };
   }
   try {
     renameSyncWithRetry(temp, filePath, true, assertRegularFile);
-    const reread = readSecretFile(filePath);
-    return reread.status === 'ok' ? reread.secret : null;
-  } catch {
-    return null;
+    const reread = readSecretFile(filePath, readFd);
+    if (reread.status === 'ok') return { ok: true, secret: reread.secret };
+    return { ok: false, diagnostic: { stage: 'repair', code: 'repair-failed' } };
+  } catch (error) {
+    const errnoCode = sanitizeErrnoCode(error);
+    return {
+      ok: false,
+      diagnostic: {
+        stage: 'repair',
+        code: errnoCode === 'ELOOP' ? 'unsafe-target' : 'repair-failed',
+        errnoCode,
+      },
+    };
   } finally {
     rmSyncQuiet(temp);
   }
 }
 
-function loadOrCreateSecret(filePath: string, generateSecret: () => Buffer): Buffer | null {
-  const existing = readSecretFile(filePath);
-  if (existing.status === 'ok') return existing.secret;
-  if (existing.status === 'unsafe') return null;
-  const candidate = generateSecret();
-  if (candidate.length !== 32) return null;
-  if (existing.status === 'missing') return writeNewSecretFile(filePath, candidate);
-  return repairInvalidSecretFile(filePath, candidate);
+function loadOrCreateSecret(
+  filePath: string,
+  generateSecret: () => Buffer,
+  now: () => number,
+  readFd: (fd: number, encoding: 'utf8') => string,
+  linkFn: (existingPath: string, newPath: string) => void,
+  beforeLockedMutation?: () => void,
+): SecretLoadOutcome {
+  const existing = readSecretFile(filePath, readFd);
+  if (existing.status === 'ok') return { ok: true, secret: existing.secret };
+  if (existing.status === 'unsafe') {
+    return {
+      ok: false,
+      diagnostic: { stage: 'read', code: 'unsafe-target', errnoCode: existing.errnoCode },
+    };
+  }
+  if (existing.status === 'read-error') {
+    return {
+      ok: false,
+      diagnostic: { stage: 'read', code: 'read-failed', errnoCode: existing.errnoCode },
+    };
+  }
+  beforeLockedMutation?.();
+  return withSecretFileLock(filePath, now, () => {
+    const locked = readSecretFile(filePath, readFd);
+    if (locked.status === 'ok') return { ok: true, secret: locked.secret };
+    if (locked.status === 'unsafe') {
+      return {
+        ok: false,
+        diagnostic: { stage: 'read', code: 'unsafe-target', errnoCode: locked.errnoCode },
+      };
+    }
+    if (locked.status === 'read-error') {
+      return {
+        ok: false,
+        diagnostic: { stage: 'read', code: 'read-failed', errnoCode: locked.errnoCode },
+      };
+    }
+    const candidate = generateSecret();
+    if (candidate.length !== 32) {
+      return { ok: false, diagnostic: { stage: 'write', code: 'invalid-generated-key' } };
+    }
+    if (locked.status === 'missing') {
+      return publishMissingSecretLocked(filePath, candidate, readFd, linkFn);
+    }
+    return repairInvalidSecretLocked(filePath, candidate, readFd);
+  });
+}
+
+function createThrottledDefaultFallbackReporter(now: () => number): (diagnostic: RetentionTokenSecretDiagnostic) => void {
+  const recent = new Map<string, number>();
+  return (diagnostic) => {
+    const key = `${diagnostic.stage}:${diagnostic.code}:${diagnostic.errnoCode ?? ''}`;
+    const current = now();
+    const last = recent.get(key);
+    if (last !== undefined && current - last < DIAGNOSTIC_THROTTLE_MS) return;
+    recent.delete(key);
+    if (recent.size >= MAX_THROTTLED_DIAGNOSTICS) {
+      const oldest = recent.keys().next().value;
+      if (oldest !== undefined) recent.delete(oldest);
+    }
+    recent.set(key, current);
+    log.warn('model-request retention secret fallback', diagnostic);
+  };
 }
 
 export function createPersistentRetentionTokenSecretStore(
@@ -190,6 +399,10 @@ export function createPersistentRetentionTokenSecretStore(
   const resolveFilePath = deps.resolveFilePath ?? defaultRetentionTokenSecretFilePath;
   const fallbackSecret = deps.fallbackSecret ?? PROCESS_FALLBACK_SECRET;
   const generateSecret = deps.generateSecret ?? (() => randomBytes(32));
+  const now = deps.now ?? Date.now;
+  const readFd = deps.readFileSync ?? ((fd, encoding) => fs.readFileSync(fd, encoding));
+  const linkFn = deps.linkSync ?? fs.linkSync;
+  const onFallback = deps.onFallback ?? createThrottledDefaultFallbackReporter(now);
   const cache = new Map<string, Buffer>();
 
   const resolveMasterSecret = (): Buffer => {
@@ -201,14 +414,24 @@ export function createPersistentRetentionTokenSecretStore(
       cache.set(filePath, cached);
       return cached;
     }
-    const loaded = loadOrCreateSecret(filePath, generateSecret);
-    if (!loaded) return fallbackSecret;
-    cache.set(filePath, loaded);
+    const outcome = loadOrCreateSecret(
+      filePath,
+      generateSecret,
+      now,
+      readFd,
+      linkFn,
+      deps.beforeLockedMutation,
+    );
+    if (!outcome.ok) {
+      onFallback(outcome.diagnostic);
+      return fallbackSecret;
+    }
+    cache.set(filePath, outcome.secret);
     if (cache.size > MAX_CACHED_OWNER_SECRETS) {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
     }
-    return loaded;
+    return outcome.secret;
   };
 
   const deriveSessionSecret = (sessionId: string): Buffer =>
