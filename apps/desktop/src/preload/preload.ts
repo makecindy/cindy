@@ -24,11 +24,14 @@ import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createUnsentWorkBridge } from './unsentWorkBridge';
 import { createComposerClipboardBridge } from './composerClipboard';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
 import { createVoiceInputBridge } from './voiceInputBridge';
 import { createWallpaperOcclusionBridge } from './wallpaperOcclusion';
+import { createLatchedBooleanBridge } from './latchedBoolean';
+import { SCREEN_LOCKED_CHANGE_CHANNEL } from '../shared/screenLock';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
@@ -1313,6 +1316,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
   networkFileKey: readNetworkFileKeyFromArgv(process.argv),
   accessibilitySupport: createAccessibilitySupportBridge(),
+  unsentWork: createUnsentWorkBridge(),
   composerClipboard: createComposerClipboardBridge(),
   liveScreenEmbed: createLiveScreenEmbedBridge(),
   liveScreenRelay: createLiveScreenRelayBridge(),
@@ -5267,6 +5271,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('toggle-fullscreen'),
 
   onWindowHiddenChange: fanOutWindowHiddenChange,
+  onScreenLockedChange: createLatchedBooleanBridge(SCREEN_LOCKED_CHANGE_CHANNEL),
   ...(process.platform === 'darwin'
     ? { onWallpaperOcclusionChange: createWallpaperOcclusionBridge() }
     : {}),

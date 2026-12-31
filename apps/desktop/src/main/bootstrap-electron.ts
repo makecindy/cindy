@@ -560,6 +560,7 @@ import {
   registerMainConfirmationIpc,
   showNoticeInWindow,
 } from './mainConfirmation.js';
+import { registerUnsentWorkIpc } from './unsentWorkQuery.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
 import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
 import {
@@ -1196,9 +1197,9 @@ import {
 import {
   clearXaiDiscoveredModels,
   discardXaiModelsDiskCache,
-  loadXaiModelsFromDiskCache,
   refreshXaiModelsFromHttp,
 } from './maker-host/model-discovery/xai.js';
+import { loadAccountXaiModelsFromDiskCache } from './maker-host/subscription-account-models.js';
 import { notifyOpenAiMediaCredentialChanged } from './maker-host/model-discovery/openai-media.js';
 import { refreshCustomMcpProviders } from './mcp-integrations/custom-mcp-registry.desktop.js';
 import {
@@ -1506,6 +1507,7 @@ import { registerGlobalAppShortcuts } from './app-shortcuts/registerGlobalAppSho
 import { initRegionScreenshot, setRegionScreenshotLocale, startRegionScreenshot, stopRegionScreenshot } from './region-screenshot/index.js';
 import { installWallpaperOcclusion } from './wallpaperOcclusion.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installScreenLockedBroadcast } from './screenLockedBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
 import {
@@ -5605,7 +5607,7 @@ function isPathAllowed(filePath: string): boolean {
 }
 
 let mainWindowRef: BrowserWindow | null = null;
-const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, readRelaunchActivitySources);
+const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, readRelaunchActivitySources, () => mainWindowHasVoiceCall);
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 let startupWindowCreationAllowed = false;
@@ -6926,6 +6928,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
     return { observedMainWindowState, observedScreenState };
   });
   installWindowHiddenBroadcast(mainWindow);
+  installScreenLockedBroadcast(mainWindow);
   const setWallpaperProjection = installWallpaperOcclusion(mainWindow);
   installWindowNavigationGestures(mainWindow, { role: 'main' });
   attachWorkLouderCodexWindowReveal(mainWindow);
@@ -8205,6 +8208,7 @@ const registerIpcHandlers = () => {
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
   registerMainConfirmationIpc();
+  registerUnsentWorkIpc();
   if (hasStaleMacLoginSessionNotice()) {
     const showStaleLoginSessionNotice = () => {
       if (!hasStaleMacLoginSessionNotice()) return true;
@@ -12383,7 +12387,7 @@ async function initializeReadyDesktop(): Promise<void> {
           getActiveAppSession().dataOwnerId === userId;
         await discoverAccountProviderModels(
           {
-            loadXaiLkg: loadXaiModelsFromDiskCache,
+            loadXaiLkg: () => loadAccountXaiModelsFromDiskCache(catalogMayWrite),
             refreshProviderModels: requestProviderModelAutoRefresh,
             log: accountSwitchLog,
           },
@@ -12460,7 +12464,7 @@ async function initializeReadyDesktop(): Promise<void> {
                 await stages.observe('model-discovery', async () => {
                   await discoverAccountProviderModels(
                     {
-                      loadXaiLkg: loadXaiModelsFromDiskCache,
+                      loadXaiLkg: () => loadAccountXaiModelsFromDiskCache(catalogMayWrite),
                       refreshProviderModels: (trigger, providerIds) =>
                         requestProviderModelAutoRefresh(trigger, providerIds, stages.observe),
                       log: accountSwitchLog,
