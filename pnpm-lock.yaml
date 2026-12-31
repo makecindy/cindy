@@ -57,8 +57,8 @@ overrides:
   minimatch@^9.0.0: ^11.0.13
   minimatch@^10.0.0: ^11.0.13
   ua-parser-js@^1.0.0: ^1.0.42
-  ws@^7.0.0: ^7.5.14
-  ws@^8.0.0: ^8.23.0
+  ws@^7.0.0: ^7.5.16
+  ws@^8.0.0: ^8.23.4
   browserslist: ^4.28.7
   image-size: ^2.0.3
   parse5@<8.1.1: ^8.1.1
@@ -123,8 +123,8 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/debug@4.1.13)(@types/node@25.9.5)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(lightningcss@1.33.0)(supports-color@8.1.1)(terser@5.51.4)(tsx@4.23.1)(yaml@2.9.0)
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
 
   apps/cindy-headless:
     dependencies:
@@ -317,7 +317,7 @@ importers:
         version: 6.43.6
       '@earendil-works/pi-ai':
         specifier: 0.85.1
-        version: 0.85.1(patch_hash=63d1fd030fcce30cb4c41c935e2e720a94781429b5d20c35a8b8ad7c07c9697b)(@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7))(supports-color@8.1.1)(ws@8.23.2)(zod@4.6.7)
+        version: 0.85.1(patch_hash=63d1fd030fcce30cb4c41c935e2e720a94781429b5d20c35a8b8ad7c07c9697b)(@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7))(supports-color@8.1.1)(ws@8.23.4)(zod@4.6.7)
       '@floating-ui/react-dom':
         specifier: ^2.1.9
         version: 2.1.9(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
@@ -619,8 +619,8 @@ importers:
         specifier: ^5.1.0
         version: 5.1.0
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -828,8 +828,8 @@ importers:
         specifier: 1.64.0
         version: 1.64.0
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
     devDependencies:
       '@noble/hashes':
         specifier: ^1.8.0
@@ -1088,8 +1088,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/maker-shared
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -1159,8 +1159,8 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(lightningcss@1.33.0)(supports-color@8.1.1)(terser@5.51.4)(tsx@4.23.1)(yaml@2.9.0)
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
 
   packages/agent-net-core: {}
 
@@ -1194,8 +1194,8 @@ importers:
         specifier: ^6.2.2
         version: 6.2.3
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -1318,8 +1318,8 @@ importers:
         specifier: ^8.14.1
         version: 8.14.1
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1417,8 +1417,8 @@ importers:
         specifier: workspace:*
         version: link:../device-link-protocol
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
     devDependencies:
       '@types/node':
         specifier: '*'
@@ -1764,8 +1764,8 @@ importers:
         specifier: ^1.16.0
         version: 1.17.0
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
     devDependencies:
       '@types/node':
         specifier: '*'
@@ -1914,8 +1914,8 @@ importers:
         specifier: ^7.30.5
         version: 7.30.5
       ws:
-        specifier: ^8.23.0
-        version: 8.23.2
+        specifier: ^8.23.4
+        version: 8.23.4
     devDependencies:
       '@types/js-yaml':
         specifier: ^4.0.9
@@ -3716,7 +3716,7 @@ packages:
   '@expo/ws-tunnel@2.0.1':
     resolution: {integrity: sha512-mljsRffbOHzmSimYQbQu9h9NR3alwCCwEEouRGFL4QRTt8dNvsNtKEPa/5jHmtDLDtsh4xXsWKwzjN9BTpeXHQ==}
     peerDependencies:
-      ws: ^8.23.0
+      ws: ^8.23.4
 
   '@expo/xcpretty@4.4.7':
     resolution: {integrity: sha512-EbxYllZ7/ozONVZd425cm4XnolfW+AmSFT5aP7Jdno6oc3WrYQcHz2CO20z/2rwWwYgztmV2PXvYH+BQ8YFjqg==}
@@ -4045,9 +4045,6 @@ packages:
   '@isaacs/fs-minipass@4.0.1':
     resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
     engines: {node: '>=18.0.0'}
-
-  '@isaacs/nonrecursive-glob-match@1.1.0':
-    resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
 
   '@isaacs/nonrecursive-glob-match@1.1.14':
     resolution: {integrity: sha512-eqjzNmPw1AyLqUOgS+CPLPCYk05vmZ1yXZeUg+Mv0Fg2YTCtPWVT87/Mf9Ybmhdvp4MSpUQofsme45w6pj+p9Q==}
@@ -10288,7 +10285,7 @@ packages:
   openai@6.40.0:
     resolution: {integrity: sha512-MWtTjd/gQt4jpbji61NTgFWJLoY/PdRJ6wG9/ZDRMYNMlBKrCrSlkLI+KgHP1vR1qT6LKSAyAqIxno6lcK9JiA==}
     peerDependencies:
-      ws: ^8.23.0
+      ws: ^8.23.4
       zod: 4.6.7
     peerDependenciesMeta:
       ws:
@@ -12403,8 +12400,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@7.5.15:
-    resolution: {integrity: sha512-BJnqpJuX9+Jc4vWQXoqKT7rjr5k5kc6PfFjtc8MeMgZGRaEBVcMwOpXqh5JIfSnm27PDlllxHggyUvB8CSMM1g==}
+  ws@7.5.16:
+    resolution: {integrity: sha512-8CbXTtQSYrAg8TnuSFQ6ZDRN/hNd5hgzFIaB5M+qintUkMQdDJZ0tfKFUP7J4ZMpv4QKhSohzr+DJvxOJx75PQ==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -12415,8 +12412,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.23.2:
-    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -13717,14 +13714,14 @@ snapshots:
       '@vladfrangu/async_event_emitter': 2.4.7
       discord-api-types: 0.38.50
       tslib: 2.8.1
-      ws: 8.23.2
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
   '@drizzle-team/brocli@0.10.2': {}
 
-  '@earendil-works/pi-ai@0.85.1(patch_hash=63d1fd030fcce30cb4c41c935e2e720a94781429b5d20c35a8b8ad7c07c9697b)(@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7))(supports-color@8.1.1)(ws@8.23.2)(zod@4.6.7)':
+  '@earendil-works/pi-ai@0.85.1(patch_hash=63d1fd030fcce30cb4c41c935e2e720a94781429b5d20c35a8b8ad7c07c9697b)(@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7))(supports-color@8.1.1)(ws@8.23.4)(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.93.0(zod@4.6.7)
       '@aws-sdk/client-bedrock-runtime': 3.1048.0
@@ -13733,7 +13730,7 @@ snapshots:
       '@smithy/node-http-handler': 4.7.3
       http-proxy-agent: 7.0.2(supports-color@8.1.1)
       https-proxy-agent: 7.0.6(supports-color@8.1.1)
-      openai: 6.40.0(ws@8.23.2)(zod@4.6.7)
+      openai: 6.40.0(ws@8.23.4)(zod@4.6.7)
       partial-json: 0.1.7
       typebox: 1.3.7
     transitivePeerDependencies:
@@ -14405,7 +14402,7 @@ snapshots:
       '@expo/router-server': 58.0.21(@expo/metro-runtime@58.0.17)(expo-constants@58.0.15)(expo-font@58.0.11(expo@58.0.23)(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(expo-router@58.0.30)(expo-server@58.0.6)(expo@58.0.23)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(supports-color@8.1.1)
       '@expo/schema-utils': 58.0.3
       '@expo/spawn-async': 1.8.0
-      '@expo/ws-tunnel': 2.0.1(ws@8.23.2)
+      '@expo/ws-tunnel': 2.0.1(ws@8.23.4)
       '@expo/xcpretty': 4.4.7
       '@react-native/asset-utils': 0.88.1
       '@react-native/dev-middleware': 0.88.1(supports-color@8.1.1)
@@ -14444,7 +14441,7 @@ snapshots:
       terminal-link: 2.1.1
       toqr: 0.1.1
       wrap-ansi: 7.0.0
-      ws: 8.23.2
+      ws: 8.23.4
     optionalDependencies:
       expo-router: 58.0.30(patch_hash=611a9b0644099d0a9725be517184f1b9e7d96ad5058c8445d90cc106012afebe)(aea59c89f1dbfa09ff7e7d80e425ddd0)
       react-native: 0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1)
@@ -14771,9 +14768,9 @@ snapshots:
       react-dom: 19.3.0(react@19.3.0)
       react-native-worklets: 0.13.0(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)
 
-  '@expo/ws-tunnel@2.0.1(ws@8.23.2)':
+  '@expo/ws-tunnel@2.0.1(ws@8.23.4)':
     dependencies:
-      ws: 8.23.2
+      ws: 8.23.4
 
   '@expo/xcpretty@4.4.7':
     dependencies:
@@ -14839,7 +14836,7 @@ snapshots:
       google-auth-library: 10.9.0(supports-color@8.1.1)
       p-retry: 4.6.2
       protobufjs: 7.6.6
-      ws: 8.23.2
+      ws: 8.23.4
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@8.1.1)(zod@4.6.7)
     transitivePeerDependencies:
@@ -15117,8 +15114,6 @@ snapshots:
     dependencies:
       minipass: 7.1.3
 
-  '@isaacs/nonrecursive-glob-match@1.1.0': {}
-
   '@isaacs/nonrecursive-glob-match@1.1.14': {}
 
   '@isaacs/ttlcache@1.4.1': {}
@@ -15238,7 +15233,7 @@ snapshots:
       lodash.pickby: 4.6.0
       protobufjs: 7.6.6
       qs: 6.17.1
-      ws: 8.23.2
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - debug
@@ -16401,7 +16396,7 @@ snapshots:
       nullthrows: 1.1.1
       open: 8.4.2
       serve-static: 1.16.3(supports-color@8.1.1)
-      ws: 7.5.15
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -17571,7 +17566,7 @@ snapshots:
     dependencies:
       axios: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       eventemitter3: 5.0.4
-      ws: 8.23.2
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - debug
@@ -18890,7 +18885,7 @@ snapshots:
     dependencies:
       axios: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       debug: 4.4.3(supports-color@8.1.1)
-      ws: 8.23.2
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -21792,7 +21787,7 @@ snapshots:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 7.5.15
+      ws: 7.5.16
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -21835,7 +21830,7 @@ snapshots:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 7.5.15
+      ws: 7.5.16
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -22099,7 +22094,7 @@ snapshots:
 
   minimatch@11.0.13:
     dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.1.0
+      '@isaacs/nonrecursive-glob-match': 1.1.14
       brace-expansion: 5.1.4
 
   minimatch@11.0.31:
@@ -22348,9 +22343,9 @@ snapshots:
       is-docker: 2.2.1
       is-wsl: 2.2.0
 
-  openai@6.40.0(ws@8.23.2)(zod@4.6.7):
+  openai@6.40.0(ws@8.23.4)(zod@4.6.7):
     optionalDependencies:
-      ws: 8.23.2
+      ws: 8.23.4
       zod: 4.6.7
 
   optionator@0.9.4:
@@ -22836,7 +22831,7 @@ snapshots:
   react-devtools-core@6.1.5:
     dependencies:
       shell-quote: 1.12.0
-      ws: 7.5.15
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -23034,7 +23029,7 @@ snapshots:
       stacktrace-parser: 0.1.11
       tinyglobby: 0.2.17
       whatwg-fetch: 3.6.20
-      ws: 7.5.15
+      ws: 7.5.16
       yargs: 17.7.3
     optionalDependencies:
       '@types/react': 19.3.0
@@ -24893,9 +24888,9 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@7.5.15: {}
+  ws@7.5.16: {}
 
-  ws@8.23.2: {}
+  ws@8.23.4: {}
 
   xcode@4.0.0:
     dependencies:
