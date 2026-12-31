@@ -1652,14 +1652,16 @@ describe('orca remote worker runtime', () => {
     idleRuntime.stop();
   });
 
-  it('throttles repeated identical poll-failed warnings per device and error code and resets on recovery', async () => {
+  it('throttles repeated identical poll-failed warnings by controlled code per stage without leaking raw RPC text and resets on recovery', async () => {
     let nowMs = Date.parse('2026-10-09T10:24:00Z');
     const { deps, invoke } = setup();
-    let mode: 'offline' | 'timeout' | 'online' = 'offline';
+    let mode: 'offline' | 'timeout' | 'dynamic' | 'online' = 'offline';
+    let dynamicSeq = 0;
     invoke.mockImplementation(async (_deviceId, channel) => {
       if (channel === 'maker:list-active') {
-        if (mode === 'offline') throw new Error('[DEVICE_OFFLINE] target offline');
+        if (mode === 'offline') throw new Error('[DEVICE_OFFLINE] secret-token-123 disconnected');
         if (mode === 'timeout') throw new Error('[INVOKE_TIMEOUT] timed out');
+        if (mode === 'dynamic') throw new Error(`transient body ${++dynamicSeq}`);
         return { sessions: [] };
       }
       return { workingDir: '/work' };
@@ -1676,7 +1678,8 @@ describe('orca remote worker runtime', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenLastCalledWith('orca remote worker: poll failed', {
       deviceId: 'mac-mini',
-      err: '[DEVICE_OFFLINE] target offline',
+      stage: 'list-active',
+      code: 'DEVICE_OFFLINE',
     });
 
     nowMs += 30_000;
@@ -1685,27 +1688,45 @@ describe('orca remote worker runtime', () => {
     await runtime.pollNow();
     expect(warn).toHaveBeenCalledTimes(1);
 
-    nowMs += 5 * 60_000;
+    mode = 'timeout';
+    nowMs += 15_000;
     await runtime.pollNow();
     expect(warn).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenLastCalledWith('orca remote worker: poll failed', {
       deviceId: 'mac-mini',
-      err: '[DEVICE_OFFLINE] target offline',
-      suppressed: 2,
+      stage: 'list-active',
+      code: 'INVOKE_TIMEOUT',
     });
 
+    mode = 'offline';
+    nowMs += 15_000;
+    await runtime.pollNow();
+    mode = 'timeout';
     nowMs += 15_000;
     await runtime.pollNow();
     expect(warn).toHaveBeenCalledTimes(2);
 
-    mode = 'timeout';
+    mode = 'dynamic';
+    nowMs += 15_000;
+    await runtime.pollNow();
     nowMs += 15_000;
     await runtime.pollNow();
     expect(warn).toHaveBeenCalledTimes(3);
     expect(warn).toHaveBeenLastCalledWith('orca remote worker: poll failed', {
       deviceId: 'mac-mini',
-      err: '[INVOKE_TIMEOUT] timed out',
-      suppressed: 1,
+      stage: 'list-active',
+      code: 'UNKNOWN',
+    });
+
+    mode = 'offline';
+    nowMs += 5 * 60_000;
+    await runtime.pollNow();
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(warn).toHaveBeenLastCalledWith('orca remote worker: poll failed', {
+      deviceId: 'mac-mini',
+      stage: 'list-active',
+      code: 'DEVICE_OFFLINE',
+      suppressed: 3,
     });
 
     mode = 'online';
@@ -1714,11 +1735,160 @@ describe('orca remote worker runtime', () => {
     mode = 'offline';
     nowMs += 15_000;
     await runtime.pollNow();
-    expect(warn).toHaveBeenCalledTimes(4);
+    expect(warn).toHaveBeenCalledTimes(5);
     expect(warn).toHaveBeenLastCalledWith('orca remote worker: poll failed', {
       deviceId: 'mac-mini',
-      err: '[DEVICE_OFFLINE] target offline',
+      stage: 'list-active',
+      code: 'DEVICE_OFFLINE',
     });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-token-123');
+    runtime.stop();
+  });
+
+  it('keeps single-flight per device across untrack and immediate retrack while a poll is in flight', async () => {
+    let nowMs = Date.parse('2026-10-09T10:24:00Z');
+    let nextTimer: { at: number; fn: () => void } | null = null;
+    const { deps, invoke } = setup();
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let listCalls = 0;
+    invoke.mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'maker:list-active') {
+        listCalls += 1;
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        try {
+          if (listCalls === 1) await firstGate;
+          return { sessions: [] };
+        } finally {
+          inFlight -= 1;
+        }
+      }
+      return { workingDir: '/work' };
+    });
+    const runtime = createOrcaRemoteWorkerRuntime({
+      ...deps,
+      now: () => nowMs,
+      setTimeout: vi.fn((fn: () => void, ms: number) => {
+        const handle = { at: nowMs + ms, fn };
+        nextTimer = handle;
+        return handle;
+      }),
+      clearTimeout: vi.fn((handle: unknown) => {
+        if (nextTimer === handle) nextTimer = null;
+      }),
+    });
+    runtime.track(ref);
+    const firstTimer = nextTimer!;
+    nowMs = firstTimer.at;
+    nextTimer = null;
+    firstTimer.fn();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(inFlight).toBe(1);
+
+    runtime.untrack('proxy-1');
+    runtime.track({
+      ...ref,
+      workerId: 'worker-2',
+      proxySessionId: 'proxy-2',
+      remoteSessionId: 'remote-2',
+      pendingReport: { clientIds: ['c-2'], baselineMessageId: null },
+    });
+    expect(nextTimer).toBeNull();
+    nowMs += 2_000;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(listCalls).toBe(1);
+    expect(peakInFlight).toBe(1);
+
+    releaseFirst();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(nextTimer).not.toBeNull();
+    runtime.stop();
+  });
+
+  it('backs off without flapping when list-active succeeds but projection repeatedly times out, and preserves unknown dispatch backoff', async () => {
+    let nowMs = Date.parse('2026-10-09T10:24:00Z');
+    let nextTimer: { at: number; fn: () => void } | null = null;
+    const { deps, invoke } = setup();
+    const reachChanges: Array<{ reachable: boolean }> = [];
+    const info = vi.fn((msg: string, fields?: Record<string, unknown>) => {
+      if (msg === 'orca remote worker device reachability changed') {
+        reachChanges.push({ reachable: Boolean(fields?.reachable) });
+      }
+    });
+    const listTimes: number[] = [];
+    let projectionFails = true;
+    invoke.mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'maker:list-active') {
+        listTimes.push(nowMs);
+        return { sessions: [] };
+      }
+      if (channel === 'maker:input:get-projection') {
+        if (projectionFails) throw new Error('[INVOKE_TIMEOUT] projection timed out');
+        return { deliveryReceipts: [{ clientId: 'c-1', state: 'pending' }] };
+      }
+      if (channel === 'maker:input:enqueue') {
+        throw Object.assign(new Error('[INVOKE_TIMEOUT] lost'), { inFlight: true });
+      }
+      return { id: 'remote-1', status: 'active', agentKind: 'cc', workingDir: '/work', model: 'm' };
+    });
+    const runtime = createOrcaRemoteWorkerRuntime({
+      ...deps,
+      now: () => nowMs,
+      setTimeout: vi.fn((fn: () => void, ms: number) => {
+        const handle = { at: nowMs + ms, fn };
+        nextTimer = handle;
+        return handle;
+      }),
+      clearTimeout: vi.fn((handle: unknown) => {
+        if (nextTimer === handle) nextTimer = null;
+      }),
+      log: { info, warn: vi.fn() },
+    });
+    const start = nowMs;
+    runtime.track({ ...ref, pendingReport: { clientIds: ['c-1'], baselineMessageId: null } });
+
+    const tickToNext = async () => {
+      const currentTimer = nextTimer!;
+      expect(currentTimer).not.toBeNull();
+      nowMs = currentTimer.at;
+      nextTimer = null;
+      currentTimer.fn();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+
+    while (nowMs - start < 30_000) {
+      await tickToNext();
+    }
+    expect(listTimes.map((t) => t - start)).toEqual([2_000, 6_000, 14_000, 29_000, 44_000]);
+    expect(reachChanges).toEqual([{ reachable: false }]);
+    expect(runtime.isReachable('proxy-1')).toBe(false);
+
+    const unknownResult = await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'hi', clientId: 'c-2' });
+    expect(unknownResult).toMatchObject({ ok: true, mode: 'unknown' });
+    runtime.confirmDispatchAccepted('proxy-1', 'c-2');
+    expect(runtime.isReachable('proxy-1')).toBe(false);
+
+    projectionFails = false;
+    await runtime.pollNow();
+    expect(runtime.isReachable('proxy-1')).toBe(true);
+    expect(reachChanges).toEqual([{ reachable: false }, { reachable: true }]);
+
+    nowMs -= 3_600_000;
+    runtime.track({ ...ref, workerId: 'worker-2', proxySessionId: 'proxy-2', remoteSessionId: 'remote-2' });
+    expect(nextTimer!.at - nowMs).toBeLessThanOrEqual(2_000);
+
+    projectionFails = true;
+    await runtime.pollNow();
+    expect(runtime.isReachable('proxy-1')).toBe(false);
+    runtime.untrack('proxy-1');
+    runtime.untrack('proxy-2');
+    runtime.track({ ...ref, proxySessionId: 'proxy-fresh' });
+    expect(runtime.isReachable('proxy-fresh')).toBe(true);
     runtime.stop();
   });
 });
