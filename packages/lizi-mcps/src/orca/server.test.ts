@@ -430,6 +430,36 @@ describe('cindy_orca progressiveDisclosure and workerOnly modes', () => {
     }
   });
 
+  it('normalizes Orca args before dispatch and preserves tool validation and saved team routing', async () => {
+    const { deps } = makeFullDeps();
+    deps.listWorkers = async () => ({ ok: true, workers: [] });
+    deps.endTeam = async () => ({ ok: true });
+    const progressive = await connectServer(deps, undefined, { progressiveDisclosure: true });
+    const call = (name: string, args: unknown) => progressive.client.callTool({
+      name: 'call_tool', arguments: { name, args },
+    });
+    try {
+      for (const name of ['list_workers', 'end_team', 'update_worker', 'create_worker', 'unknown_tool']) {
+        for (const [args, decoded] of [[undefined, {}], [null, {}], [{}, {}], ['{}', {}], ['{"a":1}', { a: 1 }]] as const) {
+          const expected = await call(name, decoded);
+          const actual = await call(name, args);
+          expect(actual.isError).toBe(expected.isError);
+          expect(payloadOf(actual)).toEqual(payloadOf(expected));
+        }
+        for (const args of ['null', '[]', '123', '', '{bad', '"{}"', [], 123]) {
+          expect((await call(name, args)).isError).toBe(true);
+        }
+      }
+      expect(payloadOf(await call('start_team', '{"saved_team_id":"team-tpl-prog"}'))).toMatchObject({ ok: true, success_count: 1 });
+      expect(payloadOf(await call('create_worker', '{"role":"x"}'))).toMatchObject({ errorCode: 'INVALID_ARGS' });
+      expect((await progressive.client.callTool({
+        name: 'call_tool', arguments: { name: 'list_workers', args: null, extra: true },
+      })).isError).toBe(true);
+    } finally {
+      await progressive.close();
+    }
+  });
+
   it('dispatches call_tool for ordinary and savedTeamCall tools and rejects invalid, whitespace, unknown, and recursive calls', async () => {
     const { deps, authorizedCalls, getInputAttemptCount } = makeFullDeps();
     const progressive = await connectServer(deps, undefined, { progressiveDisclosure: true });

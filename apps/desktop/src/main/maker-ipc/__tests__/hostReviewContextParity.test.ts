@@ -509,6 +509,7 @@ it('recognizes strict cindy_orca call_tool envelopes across Claude, Pi, and Code
   await f.queryCatalogs();
 
   const validRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: JSON.stringify(workerArgs) }) },
     { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs }) },
     { ...workerReview, action: toolAutoReviewAction('mcp:cindy_orca:call_tool', { name: 'create_worker', args: workerArgs }) },
     {
@@ -540,6 +541,8 @@ it('recognizes strict cindy_orca call_tool envelopes across Claude, Pi, and Code
   }
 
   const invalidRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: null }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: 'null' }) },
     { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: ' create_worker', args: workerArgs }) },
     { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs, extra: true }) },
     { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_workers', args: workerArgs }) },

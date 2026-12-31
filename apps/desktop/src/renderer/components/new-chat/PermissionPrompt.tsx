@@ -1,3 +1,4 @@
+import { unwrapOrcaCallToolEnvelope } from '@cindy/maker-shared/cindy-call-tool';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -44,24 +45,14 @@ interface PermissionPromptProps {
   inputDeviceActionsEnabled?: boolean;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function unwrapOrcaSavedTeamBatchInput(toolName: string, input: Record<string, unknown>): Record<string, unknown> | null {
   if (toolName === 'mcp__cindy_orca__start_team' || toolName === 'mcp__cindy_orca__create_workers') {
     return typeof input.saved_team_id === 'string' && Array.isArray(input.workers) ? input : null;
   }
   const unwrapEnvelope = (envelope: unknown): Record<string, unknown> | null => {
-    if (!isPlainObject(envelope)) return null;
-    if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return null;
-    if (envelope.name !== 'start_team' && envelope.name !== 'create_workers') return null;
-    if (!isPlainObject(envelope.args)) return null;
-    return typeof envelope.args.saved_team_id === 'string' && Array.isArray(envelope.args.workers)
-      ? envelope.args
-      : null;
+    const call = unwrapOrcaCallToolEnvelope(envelope);
+    if (!call || (call.name !== 'start_team' && call.name !== 'create_workers')) return null;
+    return typeof call.args.saved_team_id === 'string' && Array.isArray(call.args.workers) ? call.args : null;
   };
   if (toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool') {
     return unwrapEnvelope(input);

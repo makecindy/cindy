@@ -1,3 +1,4 @@
+import { protectedOrcaCallToolName } from '@cindy/maker-shared/cindy-call-tool';
 import { compactMobileToolInput, parseToolName } from '@cindy/maker-shared/tool-use-descriptor';
 import { isAgentTaskToolName } from '@cindy/maker-shared/agent-task';
 import { isAgentPlanToolName } from '@cindy/maker-shared/message-render';
@@ -20,25 +21,9 @@ function record(value: unknown): Record<string, unknown> | null {
     ? value as Record<string, unknown> : null;
 }
 
-const PROTECTED_ORCA_CALL_TOOLS: ReadonlySet<string> = new Set([
-  'create_worker',
-  'create_workers',
-  'send_to_worker',
-]);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function isProtectedOrcaCallTool(toolName: string, input: unknown): boolean {
   const parsed = parseToolName(toolName);
-  if (parsed.kind !== 'mcp' || parsed.server !== 'cindy_orca' || parsed.tool !== 'call_tool') return false;
-  if (!isPlainObject(input)) return false;
-  if (!Object.keys(input).every((key) => key === 'name' || key === 'args')) return false;
-  if (typeof input.name !== 'string' || !PROTECTED_ORCA_CALL_TOOLS.has(input.name)) return false;
-  return input.args === undefined || isPlainObject(input.args);
+  return parsed.kind === 'mcp' && protectedOrcaCallToolName(parsed.server, parsed.tool, input) !== null;
 }
 
 function canProjectInput(toolName: unknown, input?: unknown): toolName is string {
