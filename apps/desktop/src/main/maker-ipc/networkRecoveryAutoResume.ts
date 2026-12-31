@@ -286,7 +286,12 @@ export class NetworkRecoveryAutoResume {
   private outboundProbeGeneration = 0;
   private probeRequestedDuringFlight = false;
   private lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
-  private recoveryProbeSample: { result: Promise<boolean>; validUntil: number; online?: boolean } | null = null;
+  private recoveryProbeSample: {
+    result: Promise<boolean>;
+    generation: number;
+    validUntil: number;
+    online?: boolean;
+  } | null = null;
   private readonly remoteDeviceProbeSamples = new Map<string, RemoteDeviceProbeSample>();
   private suspendEpoch = 0;
   private disposed = false;
@@ -597,6 +602,11 @@ export class NetworkRecoveryAutoResume {
     else this.ensureProbeScheduled();
   }
 
+  notifyOutboundProbeSucceeded(): void {
+    const sample = this.recoveryProbeSample;
+    if (sample && sample.online === undefined) sample.generation = this.outboundProbeGeneration;
+  }
+
   private cancelOutboundWakes(): boolean {
     let cancelled = false;
     for (const wait of this.waits.values()) {
@@ -690,19 +700,23 @@ export class NetworkRecoveryAutoResume {
     this.scheduleProbeIn(500);
   }
 
+  private hasRecentConfirmation(): boolean {
+    return this.deps.now() - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
+  }
+
   probeWaitingConnectivity(): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
-    const now = this.deps.now();
-    if (now - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS) {
-      return Promise.resolve(true);
-    }
+    if (this.hasRecentConfirmation()) return Promise.resolve(true);
     const current = this.recoveryProbeSample;
-    if (current && now < current.validUntil) return current.result;
+    if (current && this.deps.now() < current.validUntil) return current.result;
     const sample: NonNullable<typeof this.recoveryProbeSample> = {
+      generation: this.outboundProbeGeneration,
       validUntil: Number.POSITIVE_INFINITY,
       result: this.deps.probeConnectivity().catch(() => false).then((online) => {
-        if (this.recoveryProbeSample !== sample) {
-          return this.deps.now() - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
+        if (this.recoveryProbeSample !== sample) return this.hasRecentConfirmation();
+        if (online && sample.generation !== this.outboundProbeGeneration) {
+          this.recoveryProbeSample = null;
+          return false;
         }
         this.probeStep = online || this.waits.size === 0
           ? 0
@@ -814,8 +828,13 @@ export class NetworkRecoveryAutoResume {
       }
 
       if (needsNetworkProbe) {
-        const online = await this.probeWaitingConnectivity();
+        const generation = this.outboundProbeGeneration;
+        const online = await this.probeWaitingConnectivity()
+          && (this.recoveryProbeSample?.online === true || this.hasRecentConfirmation());
         if (this.disposed) return;
+        if (!online && generation !== this.outboundProbeGeneration && !this.recoveryProbeSample) {
+          this.probeRequestedDuringFlight = true;
+        }
         recordSendDiagnostic('network recovery check', online ? 'network-online' : 'network-offline', () => ({
           source: 'general-connectivity', outcome: online ? 'network-online' : 'network-offline',
         }));

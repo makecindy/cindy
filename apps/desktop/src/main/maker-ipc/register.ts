@@ -2850,22 +2850,25 @@ async function probeHostOutboundConnectivity(recheckStaleSuccess: boolean): Prom
     return recheckStaleSuccess ? probeHostOutboundConnectivity(false) : false;
   }
   if (activeConnectivityProbeInvalidated) return online;
-  if (online) hostHardOfflineMemory.noteOutboundOnline();
-  else noteHostHardOfflineFailure();
+  if (online) {
+    outboundEvidence = { online: true };
+    hostHardOfflineMemory.noteOutboundOnline();
+    networkRecoveryAutoResume.notifyOutboundProbeSucceeded();
+  } else noteHostHardOfflineFailure();
   return online;
 }
 
 export async function checkHostOutboundConnectivity(): Promise<boolean> {
-  if (activeConnectivityProbe) {
-    return activeConnectivityProbeInvalidated
-      ? activeConnectivityProbe.then(checkHostOutboundConnectivity)
-      : activeConnectivityProbe;
+  if (activeConnectivityProbe && activeConnectivityProbeInvalidated) {
+    return activeConnectivityProbe.then(checkHostOutboundConnectivity);
   }
-  const run: Promise<boolean> = probeHostOutboundConnectivity(true).finally(() => {
-    if (activeConnectivityProbe === run) activeConnectivityProbe = null;
-  });
-  activeConnectivityProbe = run;
-  return run;
+  if (!activeConnectivityProbe) {
+    const run: Promise<boolean> = probeHostOutboundConnectivity(true).finally(() => {
+      if (activeConnectivityProbe === run) activeConnectivityProbe = null;
+    });
+    activeConnectivityProbe = run;
+  }
+  return await activeConnectivityProbe && outboundEvidence.online;
 }
 
 const networkRecoveryStore = createNetworkRecoveryStore({

@@ -14,8 +14,10 @@ export function loadHostConnectivity(overrides: Record<string, unknown> = {}) {
   };
   const body = transpileModule([
     segment('let activeConnectivityProbe:', 'const networkRecoveryStore ='),
+    segment('export function notifyNetworkRecoveryConnectivityChange(', 'export function notifyNetworkRecoveryRemoteDeviceOnline('),
     segment('export function notifyNetworkRecoveryConnectivityConfirmed(', 'export function probeWaitingHostConnectivity('),
     'return { check: checkHostOutboundConnectivity, noteFailure: noteHostHardOfflineFailure,',
+    'networkChanged: notifyNetworkRecoveryConnectivityChange,',
     'isOffline: isHostLocallyOffline, confirm: notifyNetworkRecoveryConnectivityConfirmed };',
   ].join('\n'), { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
   const ports = {
@@ -26,11 +28,15 @@ export function loadHostConnectivity(overrides: Record<string, unknown> = {}) {
     log: { info: vi.fn() },
     classifyNetworkRecoveryReason,
     hostHardOfflineMemory: createHardOfflineMemory({ now: () => Date.now() }),
-    networkRecoveryAutoResume: { notifyConnectivityConfirmed: vi.fn(), notifyOutboundOffline: vi.fn() },
+    activeStartupAutoResumeRunner: null,
+    networkRecoveryAutoResume: {
+      notifyConnectivityConfirmed: vi.fn(), notifyOutboundOffline: vi.fn(), notifyOutboundProbeSucceeded: vi.fn(),
+    },
     ...overrides,
   };
   const host = new Function(...Object.keys(ports), body)(...Object.values(ports)) as {
     check(): Promise<boolean>;
+    networkChanged(): void;
     noteFailure(signals?: { message?: string; code?: string }): void;
     isOffline(): boolean;
     confirm(): void;
