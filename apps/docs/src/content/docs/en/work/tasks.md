@@ -21,6 +21,9 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/plugins/review/ReviewRepoSelector.tsx"
+  - "apps/desktop/src/main/git-review/multiRepoCore.ts"
+  - "apps/desktop/src/main/git-review/ipc.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
@@ -195,6 +198,12 @@ Cindy doesn’t guess when a project has lockfiles for several package managers 
 In a writable desktop task, open **Review** in the right sidebar and expand a file. Click a line number to add a comment. To quote a selection, select code within one side of a diff hunk, then click a line number in the selection. Use the old file for deletions and the new file for additions.
 
 Add comments across files and edit or remove them below the diff. **Send comments** sends one message to the current task and leaves your chat draft intact. Uncheck **Clear after sending** to keep the comments. If sending fails, check the task and retry. Comments stay in this window until cleared or the window reloads.
+
+### Switch repositories in a multi-repository folder
+
+In a local desktop task whose project folder isn’t a Git or SVN repository itself, Cindy scans up to two levels below it for Git repositories. When two or more repositories are found, a repository selector appears at the top of **Review** (when only one is found, **Review** opens it directly without a selector). Each item shows the relative path, branch and changed file count when available, with a notice if the scan reached its limit.
+
+Diffs, commit history, branch comparison, previews, opening files, staging, discarding, committing and pushing all follow the selected repository. Review comments, expanded states and commit drafts stay isolated per repository. Each task remembers its last chosen repository and falls back to the default if that directory is removed. Switching is disabled while a Git write operation is running. SSH tasks, tasks on another computer and shared-task guests keep the existing single-repository view without a selector.
 
 ## Continue a project task from chat
 

@@ -14965,6 +14965,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "This server’s fingerprint hasn’t been confirmed yet. Connect to it once in Remote Connection settings and confirm the fingerprint, then come back to review the changes.",
         "SSH_PASSPHRASE_REQUIRED": "The key for this server needs its passphrase. Connect to it once in Remote Connection settings and enter the passphrase, then come back to review the changes."
+      },
+      "repoSelector": {
+        "ariaLabel": "Repository: {{path}}",
+        "listAria": "Choose a Git repository",
+        "tooltip": "Repository {{path}}",
+        "tooltipWithBranch": "Repository {{path}} ({{branch}})",
+        "searchPlaceholder": "Filter repositories…",
+        "emptySearch": "No matching repositories",
+        "changedCount": "{{count}} changed files",
+        "detached": "Detached HEAD",
+        "truncatedNotice": "Showing the first {{count}} repositories; some were not listed.",
+        "disabledWhileWriting": "Wait for the current Git operation to finish before switching repositories."
       }
     },
     "subagents": {
@@ -30431,8 +30443,18 @@
       "refused": "The model declined the request",
       "location": "This session can’t use this location"
     },
-    "cooldownKind": {"connection": "Connection failure", "billing": "Billing failure", "model": "Model failure", "device": "Device failure"},
-    "cooldownScope": {"device": "Device", "provider": "Provider", "account": "Account", "model": "Model"},
+    "cooldownKind": {
+      "connection": "Connection failure",
+      "billing": "Billing failure",
+      "model": "Model failure",
+      "device": "Device failure"
+    },
+    "cooldownScope": {
+      "device": "Device",
+      "provider": "Provider",
+      "account": "Account",
+      "model": "Model"
+    },
     "why": {
       "cooldownUntil": "Temporarily skipped after a recent failure; shared across sessions. At selection, about {{seconds}} seconds remained before retry.",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

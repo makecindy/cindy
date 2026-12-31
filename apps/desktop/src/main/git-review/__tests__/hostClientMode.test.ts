@@ -108,10 +108,10 @@ beforeEach(() => {
 });
 
 describe('git review in Host client mode', () => {
-  it('declares the eight panel reads plus open-target, opens files locally and leaves eleven channels to the local gate', () => {
+  it('declares the nine panel reads plus open-target, opens files locally and leaves thirteen channels to the local gate', () => {
     expect(READS.map(entry => entry.channel).sort()).toEqual([
       GIT_REVIEW_INVOKE.BRANCH_DIFF, GIT_REVIEW_INVOKE.COMMIT_DIFF, GIT_REVIEW_INVOKE.COMMITS, GIT_REVIEW_INVOKE.FILE_DIFF,
-      GIT_REVIEW_INVOKE.GET, GIT_REVIEW_INVOKE.IMAGE_PREVIEW, GIT_REVIEW_INVOKE.MARKDOWN_PREVIEW, GIT_REVIEW_INVOKE.SUMMARY,
+      GIT_REVIEW_INVOKE.GET, GIT_REVIEW_INVOKE.IMAGE_PREVIEW, GIT_REVIEW_INVOKE.MARKDOWN_PREVIEW, GIT_REVIEW_INVOKE.REPOS, GIT_REVIEW_INVOKE.SUMMARY,
     ]);
     expect(OPEN_TARGET).toMatchObject({ access: 'read', audience: ['local'], sender: 'trusted-app-renderer', timeoutMs: 15_000 });
     expect([...READS.map(entry => entry.channel), GIT_REVIEW_INVOKE.OPEN_FILE, ...GIT_REVIEW_HOST_CLIENT_UNSUPPORTED].sort())

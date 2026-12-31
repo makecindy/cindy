@@ -14866,6 +14866,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "还没确认这台服务器的指纹。请先在设置的「远程连接」里连接一次并确认指纹，再回来查看改动。",
         "SSH_PASSPHRASE_REQUIRED": "这台服务器用的密钥需要 passphrase。请先在设置的「远程连接」里连接一次并输入 passphrase，再回来查看改动。"
+      },
+      "repoSelector": {
+        "ariaLabel": "仓库：{{path}}",
+        "listAria": "选择 Git 仓库",
+        "tooltip": "仓库 {{path}}",
+        "tooltipWithBranch": "仓库 {{path}}（{{branch}}）",
+        "searchPlaceholder": "筛选仓库…",
+        "emptySearch": "没有匹配的仓库",
+        "changedCount": "{{count}} 个改动文件",
+        "detached": "游离 HEAD",
+        "truncatedNotice": "已达上限，仅列出前 {{count}} 个仓库。",
+        "disabledWhileWriting": "当前 Git 操作进行中，完成后再切换仓库。"
       }
     },
     "subagents": {
@@ -30222,8 +30234,18 @@
       "refused": "模型拒绝了请求",
       "location": "当前任务无法使用此位置"
     },
-    "cooldownKind": {"connection": "连接失败", "billing": "计费失败", "model": "模型失败", "device": "设备失败"},
-    "cooldownScope": {"device": "设备范围", "provider": "供应商范围", "account": "账号范围", "model": "模型范围"},
+    "cooldownKind": {
+      "connection": "连接失败",
+      "billing": "计费失败",
+      "model": "模型失败",
+      "device": "设备失败"
+    },
+    "cooldownScope": {
+      "device": "设备范围",
+      "provider": "供应商范围",
+      "account": "账号范围",
+      "model": "模型范围"
+    },
     "why": {
       "cooldownUntil": "近期失败后暂时跳过，冷却在任务间共享；选择时距可重试约 {{seconds}} 秒。",
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",

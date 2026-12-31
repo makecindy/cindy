@@ -68,32 +68,35 @@ function createDraft() {
 const drafts = new Map<string, ReturnType<typeof createDraft>>();
 subscribeDataOwnerGeneration(() => drafts.clear());
 
-export function ReviewComments({ sessionId, deviceId, children }: {
+export function ReviewComments({ sessionId, deviceId, repoPath = null, children }: {
   sessionId: string;
   deviceId: string | null;
+  repoPath?: string | null;
   children: ReactNode;
 }) {
-  const key = useReviewKey(sessionId, deviceId);
-  const send = useRegisteredReviewSender(key);
-  const draft = drafts.get(key) ?? createDraft();
-  if (send && !drafts.has(key)) drafts.set(key, draft);
+  const senderKey = useReviewKey(sessionId, deviceId);
+  const draftKey = repoPath ? `${senderKey}\0${repoPath}` : senderKey;
+  const send = useRegisteredReviewSender(senderKey);
+  const draft = drafts.get(draftKey) ?? createDraft();
+  if (send && !drafts.has(draftKey)) drafts.set(draftKey, draft);
   return (
     <AddComment.Provider value={send ? draft.add : undefined}>
       {children}
-      {send && <CommentList draft={draft} send={send} />}
+      {send && <CommentList draft={draft} send={send} repoPath={repoPath} />}
     </AddComment.Provider>
   );
 }
 
-function CommentList({ draft, send }: {
+function CommentList({ draft, send, repoPath }: {
   draft: ReturnType<typeof createDraft>;
   send: (text: string) => Promise<boolean>;
+  repoPath: string | null;
 }) {
   const { t } = useTranslation();
   const { items, clear, pending, failed } = useSyncExternalStore(draft.subscribe, draft.snapshot);
   if (!items.length) return null;
   const location = (item: Comment) =>
-    item.path + ' (' + t(item.side === 'old' ? 'rightSidebar.review.oldSide' : 'rightSidebar.review.newSide')
+    (repoPath ? `${repoPath}/${item.path}` : item.path) + ' (' + t(item.side === 'old' ? 'rightSidebar.review.oldSide' : 'rightSidebar.review.newSide')
     + ') L' + item.start + (item.end === item.start ? '' : '-' + item.end);
   const format = (comments: Comment[]) => [
     t('rightSidebar.review.requestChanges'),

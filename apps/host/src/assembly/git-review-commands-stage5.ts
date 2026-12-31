@@ -27,6 +27,7 @@ import {
   type GitReviewRemoteOpArgs,
 } from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
 import { parseSessionId, parseHunkPayload } from '../../../desktop/src/main/git-review/readCore.js';
+import { assertNoSelectedRepoPath } from '../../../desktop/src/main/git-review/multiRepoCore.js';
 import {
   GitRunError,
   gitChildEnv,
@@ -336,6 +337,7 @@ export function assembleGitReviewWrites(
     capture,
   );
   async function write(channel: string, payload: unknown) {
+    assertNoSelectedRepoPath(payload, 'UNSUPPORTED_CAPABILITY', 'Repository selection is not supported in Host mode');
     if (channel === 'git-review:push') {
       const { sessionId, confirmForce, syncBeforePush } = parsePushPayload(payload);
       return commands.runReviewPush(sessionId, confirmForce, undefined, { syncBeforePush });
@@ -445,6 +447,7 @@ export function assembleDeviceGitReviewReads(
         checkDevice();
       };
       if (!isGitReviewReadOp(args?.op)) return { ok: false as const, message: 'Unsupported Git review operation' };
+      assertNoSelectedRepoPath(args.payload, 'PRECONDITION_FAILED', 'Repository selection is unavailable for remote or shared task review');
       const sessionId = parseSessionId(args.payload);
       const readDb = () => {
         assertAuthorized();

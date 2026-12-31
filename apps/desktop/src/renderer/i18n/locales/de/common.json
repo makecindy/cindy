@@ -14966,6 +14966,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "Der Fingerabdruck dieses Servers wurde noch nicht bestätigt. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und bestätige den Fingerabdruck. Danach kannst du die Änderungen hier ansehen.",
         "SSH_PASSPHRASE_REQUIRED": "Der Schlüssel für diesen Server braucht seine Passphrase. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und gib die Passphrase ein. Danach kannst du die Änderungen hier ansehen."
+      },
+      "repoSelector": {
+        "ariaLabel": "Repository: {{path}}",
+        "listAria": "Git-Repository auswählen",
+        "tooltip": "Repository {{path}}",
+        "tooltipWithBranch": "Repository {{path}} ({{branch}})",
+        "searchPlaceholder": "Repositories filtern…",
+        "emptySearch": "Keine passenden Repositories",
+        "changedCount": "{{count}} geänderte Dateien",
+        "detached": "Losgelöster HEAD",
+        "truncatedNotice": "Nur die ersten {{count}} Repositories werden angezeigt; weitere wurden ausgelassen.",
+        "disabledWhileWriting": "Warte, bis der laufende Git-Vorgang abgeschlossen ist, bevor du das Repository wechselst."
       }
     },
     "subagents": {
@@ -30433,8 +30445,18 @@
       "refused": "Das Modell hat die Anfrage abgelehnt",
       "location": "Dieser Speicherort ist für diese Aufgabe nicht verfügbar"
     },
-    "cooldownKind": {"connection": "Verbindungsfehler", "billing": "Abrechnungsfehler", "model": "Modellfehler", "device": "Gerätefehler"},
-    "cooldownScope": {"device": "Gerät", "provider": "Anbieter", "account": "Konto", "model": "Modell"},
+    "cooldownKind": {
+      "connection": "Verbindungsfehler",
+      "billing": "Abrechnungsfehler",
+      "model": "Modellfehler",
+      "device": "Gerätefehler"
+    },
+    "cooldownScope": {
+      "device": "Gerät",
+      "provider": "Anbieter",
+      "account": "Konto",
+      "model": "Modell"
+    },
     "why": {
       "cooldownUntil": "Nach einem kürzlichen Fehler vorübergehend übersprungen; die Wartezeit gilt für alle Aufgaben. Bei der Auswahl verblieben etwa {{seconds}} Sekunden bis zum erneuten Versuch.",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",

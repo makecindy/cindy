@@ -7,6 +7,7 @@ import {
 import type { HostIpcProxy } from '../host-ipc-proxy.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { assertNoSelectedRepoPath } from './multiRepoCore.js';
 import { parseOpenFilePayload } from './readCore.js';
 
 export const GIT_REVIEW_OPEN_TARGET = 'git-review:open-target';
@@ -20,6 +21,7 @@ export interface HostClientOpenFilePorts {
 
 export async function runHostClientOpenFile(payload: unknown, ports: HostClientOpenFilePorts): Promise<void> {
   ports.check();
+  assertNoSelectedRepoPath(payload, 'UNSUPPORTED_CAPABILITY', 'Repository selection is not supported in host client mode');
   const input = parseOpenFilePayload(payload);
   const reply = await ports.resolve(findHostIpcEntry(GIT_REVIEW_OPEN_TARGET)!, input);
   ports.check();

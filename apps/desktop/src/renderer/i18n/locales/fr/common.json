@@ -15119,6 +15119,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "L’empreinte de ce serveur n’a pas encore été confirmée. Connectez-vous une fois depuis Connexion à distance dans les paramètres et confirmez l’empreinte, puis revenez ici pour consulter les modifications.",
         "SSH_PASSPHRASE_REQUIRED": "La clé de ce serveur nécessite sa phrase secrète. Connectez-vous une fois depuis Connexion à distance dans les paramètres et saisissez la phrase secrète, puis revenez ici pour consulter les modifications."
+      },
+      "repoSelector": {
+        "ariaLabel": "Dépôt : {{path}}",
+        "listAria": "Choisir un dépôt Git",
+        "tooltip": "Dépôt {{path}}",
+        "tooltipWithBranch": "Dépôt {{path}} ({{branch}})",
+        "searchPlaceholder": "Filtrer les dépôts…",
+        "emptySearch": "Aucun dépôt correspondant",
+        "changedCount": "{{count}} fichiers modifiés",
+        "detached": "HEAD détaché",
+        "truncatedNotice": "Affichage des {{count}} premiers dépôts ; certains n’ont pas été listés.",
+        "disabledWhileWriting": "Attends la fin de l’opération Git en cours avant de changer de dépôt."
       }
     },
     "subagents": {
@@ -30824,8 +30836,18 @@
       "refused": "Le modèle a refusé la demande",
       "location": "Cet emplacement est indisponible pour cette tâche"
     },
-    "cooldownKind": {"connection": "Échec de connexion", "billing": "Échec de facturation", "model": "Échec du modèle", "device": "Échec de l’appareil"},
-    "cooldownScope": {"device": "Appareil", "provider": "Fournisseur", "account": "Compte", "model": "Modèle"},
+    "cooldownKind": {
+      "connection": "Échec de connexion",
+      "billing": "Échec de facturation",
+      "model": "Échec du modèle",
+      "device": "Échec de l’appareil"
+    },
+    "cooldownScope": {
+      "device": "Appareil",
+      "provider": "Fournisseur",
+      "account": "Compte",
+      "model": "Modèle"
+    },
     "why": {
       "cooldownUntil": "Ignoré temporairement après un échec récent ; le délai est partagé entre les tâches. Lors de la sélection, il restait environ {{seconds}} secondes avant un nouvel essai.",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",

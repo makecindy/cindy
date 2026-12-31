@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { gitReviewApiFor } from '@/lib/gitReviewTransport';
@@ -13,6 +14,7 @@ import type {
   ReviewDirtySummary,
   ReviewFileDiffData,
   ReviewFileDiffRequest,
+  ReviewReposResult,
 } from '@/lib/gitReview.types';
 import { extractIpcError } from '@/utils/ipcError';
 
@@ -158,16 +160,31 @@ function useGitReviewLoad<T>(
     }
     const requestId = requestRef.current + 1;
     requestRef.current = requestId;
+    const ownerAtStart = getDataOwnerGeneration();
     setLoading(true);
     fetch(sessionId)
       .then((next) => {
-        if (requestRef.current !== requestId) return;
+        const ownerNow = getDataOwnerGeneration();
+        if (
+          requestRef.current !== requestId ||
+          ownerNow.generation !== ownerAtStart.generation ||
+          ownerNow.dataOwnerId !== ownerAtStart.dataOwnerId
+        ) {
+          return;
+        }
         setData(next);
         setError(null);
         setErrorCode(null);
       })
       .catch((err) => {
-        if (requestRef.current !== requestId) return;
+        const ownerNow = getDataOwnerGeneration();
+        if (
+          requestRef.current !== requestId ||
+          ownerNow.generation !== ownerAtStart.generation ||
+          ownerNow.dataOwnerId !== ownerAtStart.dataOwnerId
+        ) {
+          return;
+        }
         const ipcErr = extractIpcError(err);
         setError(ipcErr?.message ?? (err instanceof Error ? err.message : String(err)));
         setErrorCode(ipcErr?.code ?? null);
@@ -261,23 +278,53 @@ function useGitReviewLoad<T>(
   return { data, loading, error, errorCode, refresh: load, setData };
 }
 
+export function useReviewRepos(
+  sessionId: string | null,
+  workdir: string | null = null,
+  enabled = true,
+): LoadState<ReviewReposResult> {
+  const fetchRepos = useCallback((currentSessionId: string) => {
+    const api = window.electronAPI?.gitReview?.repos;
+    if (!api) {
+      return Promise.resolve<ReviewReposResult>({
+        eligible: false,
+        repos: [],
+        defaultRepoPath: null,
+        truncated: false,
+        truncatedReason: null,
+      });
+    }
+    return api({ sessionId: currentSessionId });
+  }, []);
+  return useGitReviewLoad(sessionId, fetchRepos, 'git review repos failed', {
+    cacheKey: sessionId ? `local:repos:${sessionId}:${workdir ?? ''}` : null,
+    scopeKey: sessionId ? `local:repos:${sessionId}:${workdir ?? ''}` : null,
+    enabled,
+  });
+}
+
 export function useReviewGitState(
   sessionId: string | null,
   ignoreWhitespace = false,
   deviceId: string | null = null,
   workdir: string | null = null,
   enabled = true,
+  repoPath: string | null = null,
 ): LoadState<ReviewData> {
   const fetchReviewData = useCallback(
     (currentSessionId: string) =>
-      gitReviewApiFor(deviceId).get({ sessionId: currentSessionId, ignoreWhitespace }),
-    [deviceId, ignoreWhitespace],
+      gitReviewApiFor(deviceId).get({
+        sessionId: currentSessionId,
+        ignoreWhitespace,
+        ...(repoPath ? { repoPath } : {}),
+      }),
+    [deviceId, ignoreWhitespace, repoPath],
   );
   return useGitReviewLoad(sessionId, fetchReviewData, 'git review load failed', {
     cacheKey: sessionId
-      ? `${deviceId ?? 'local'}:worktree:${sessionId}:${workdir ?? ''}:${ignoreWhitespace ? 'w' : 'plain'}`
+      ? `${deviceId ?? 'local'}:worktree:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}:${ignoreWhitespace ? 'w' : 'plain'}`
       : null,
-    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}` : null,
     enabled,
   });
 }
@@ -285,15 +332,19 @@ export function useReviewGitState(
 export function useReviewDirtySummary(
   sessionId: string | null,
   deviceId: string | null = null,
+  repoPath: string | null = null,
 ): LoadState<ReviewDirtySummary> {
   const fetchReviewSummary = useCallback(
     (currentSessionId: string) =>
-      gitReviewApiFor(deviceId).summary({ sessionId: currentSessionId }),
-    [deviceId],
+      gitReviewApiFor(deviceId).summary({
+        sessionId: currentSessionId,
+        ...(repoPath ? { repoPath } : {}),
+      }),
+    [deviceId, repoPath],
   );
   return useGitReviewLoad(sessionId, fetchReviewSummary, 'git review summary failed', {
-    cacheKey: sessionId ? `${deviceId ?? 'local'}:summary:${sessionId}` : null,
-    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}` : null,
+    cacheKey: sessionId ? `${deviceId ?? 'local'}:summary:${sessionId}:${repoPath ?? ''}` : null,
+    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${repoPath ?? ''}` : null,
   });
 }
 
@@ -303,17 +354,22 @@ export function useReviewCommits(
   deviceId: string | null = null,
   workdir: string | null = null,
   enabled = true,
+  repoPath: string | null = null,
 ): LoadState<ReviewCommitListData> {
   const fetchReviewCommits = useCallback(
     (currentSessionId: string) =>
-      gitReviewApiFor(deviceId).commits({ sessionId: currentSessionId, baseRef }),
-    [baseRef, deviceId, workdir],
+      gitReviewApiFor(deviceId).commits({
+        sessionId: currentSessionId,
+        baseRef,
+        ...(repoPath ? { repoPath } : {}),
+      }),
+    [baseRef, deviceId, repoPath, workdir],
   );
   return useGitReviewLoad(sessionId, fetchReviewCommits, 'git review commits failed', {
     cacheKey: sessionId
-      ? `${deviceId ?? 'local'}:commits:${sessionId}:${workdir ?? ''}:${baseRef ?? 'default'}`
+      ? `${deviceId ?? 'local'}:commits:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}:${baseRef ?? 'default'}`
       : null,
-    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}` : null,
     enabled,
   });
 }
@@ -325,6 +381,7 @@ export function useReviewCommitDiff(
   deviceId: string | null = null,
   workdir: string | null = null,
   enabled = true,
+  repoPath: string | null = null,
 ): LoadState<ReviewCommitDiffData> {
   const fetchCommitDiff = useCallback(
     (currentSessionId: string) => {
@@ -333,9 +390,10 @@ export function useReviewCommitDiff(
         sessionId: currentSessionId,
         oid,
         ignoreWhitespace,
+        ...(repoPath ? { repoPath } : {}),
       });
     },
-    [deviceId, ignoreWhitespace, oid],
+    [deviceId, ignoreWhitespace, oid, repoPath],
   );
   return useGitReviewLoad(
     sessionId && oid ? sessionId : null,
@@ -344,9 +402,9 @@ export function useReviewCommitDiff(
     {
       cacheKey:
         sessionId && oid
-          ? `${deviceId ?? 'local'}:commit:${sessionId}:${workdir ?? ''}:${oid}:${ignoreWhitespace ? 'w' : 'plain'}`
+          ? `${deviceId ?? 'local'}:commit:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}:${oid}:${ignoreWhitespace ? 'w' : 'plain'}`
           : null,
-      scopeKey: sessionId && oid ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+      scopeKey: sessionId && oid ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}` : null,
       preserveWhenDisabled: true,
       enabled,
     },
@@ -360,6 +418,7 @@ export function useReviewBranchDiff(
   enabled = true,
   deviceId: string | null = null,
   workdir: string | null = null,
+  repoPath: string | null = null,
 ): LoadState<ReviewBranchDiffData> {
   const fetchBranchDiff = useCallback(
     (currentSessionId: string) =>
@@ -367,8 +426,9 @@ export function useReviewBranchDiff(
         sessionId: currentSessionId,
         baseRef,
         ignoreWhitespace,
+        ...(repoPath ? { repoPath } : {}),
       }),
-    [baseRef, deviceId, ignoreWhitespace],
+    [baseRef, deviceId, ignoreWhitespace, repoPath],
   );
   return useGitReviewLoad(
     sessionId && enabled ? sessionId : null,
@@ -376,9 +436,9 @@ export function useReviewBranchDiff(
     'git review branch diff failed',
     {
       cacheKey: sessionId
-        ? `${deviceId ?? 'local'}:branch:${sessionId}:${workdir ?? ''}:${baseRef ?? 'default'}:${ignoreWhitespace ? 'w' : 'plain'}`
+        ? `${deviceId ?? 'local'}:branch:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}:${baseRef ?? 'default'}:${ignoreWhitespace ? 'w' : 'plain'}`
         : null,
-      scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+      scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}` : null,
       preserveWhenDisabled: true,
     },
   );
@@ -391,6 +451,7 @@ export function useReviewFileDiff(
   deviceId: string | null = null,
   workdir: string | null = null,
   enabled = true,
+  repoPath: string | null = null,
 ): LoadState<ReviewFileDiffData> {
   const source = request?.source ?? null;
   const path = request?.path ?? null;
@@ -409,13 +470,14 @@ export function useReviewFileDiff(
         commitOid,
         branchBaseRef,
         ignoreWhitespace,
+        ...(repoPath ? { repoPath } : {}),
       });
     },
-    [branchBaseRef, commitOid, deviceId, ignoreWhitespace, oldPath, path, refreshVersion, source],
+    [branchBaseRef, commitOid, deviceId, ignoreWhitespace, oldPath, path, refreshVersion, repoPath, source],
   );
   const cacheKey =
     sessionId && source && path
-      ? `${deviceId ?? 'local'}:file:${sessionId}:${workdir ?? ''}:${source}:${commitOid ?? branchBaseRef ?? 'worktree'}:${oldPath ?? ''}:${path}:${ignoreWhitespace ? 'w' : 'plain'}`
+      ? `${deviceId ?? 'local'}:file:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}:${source}:${commitOid ?? branchBaseRef ?? 'worktree'}:${oldPath ?? ''}:${path}:${ignoreWhitespace ? 'w' : 'plain'}`
       : null;
   return useGitReviewLoad(
     sessionId && source && path ? sessionId : null,
@@ -423,7 +485,7 @@ export function useReviewFileDiff(
     'git review file diff failed',
     {
       cacheKey,
-      scopeKey: sessionId && source && path ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+      scopeKey: sessionId && source && path ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}` : null,
       preserveWhenDisabled: true,
       enabled,
     },
@@ -436,6 +498,7 @@ export function useReviewFileDiffs(
   deviceId: string | null = null,
   workdir: string | null = null,
   enabled = true,
+  repoPath: string | null = null,
 ): LoadState<ReviewFileDiffData[]> {
   const requestKey =
     requests.length > 0
@@ -461,9 +524,10 @@ export function useReviewFileDiffs(
           commitOid: request.commitOid ?? null,
           branchBaseRef: request.branchBaseRef ?? null,
           ignoreWhitespace: request.ignoreWhitespace === true,
+          ...(repoPath ? { repoPath } : {}),
         }),
       ),
-    [deviceId, requestKey],
+    [deviceId, repoPath, requestKey],
   );
   return useGitReviewLoad(
     sessionId && requestKey ? sessionId : null,
@@ -471,8 +535,10 @@ export function useReviewFileDiffs(
     'git review file diff batch failed',
     {
       cacheKey:
-        sessionId && requestKey ? `${deviceId ?? 'local'}:files:${sessionId}:${workdir ?? ''}:${requestKey}` : null,
-      scopeKey: sessionId && requestKey ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+        sessionId && requestKey
+          ? `${deviceId ?? 'local'}:files:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}:${requestKey}`
+          : null,
+      scopeKey: sessionId && requestKey ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}:${repoPath ?? ''}` : null,
       preserveWhenDisabled: false,
       enabled,
     },

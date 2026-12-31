@@ -5743,56 +5743,69 @@ interface ElectronAPI {
   };
 
   gitReview: {
+    repos?: (params: {
+      sessionId: string;
+    }) => Promise<import('@/lib/gitReview.types').ReviewReposResult>;
     get: (params: {
       sessionId: string;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewData>;
     summary: (params: {
       sessionId: string;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewDirtySummary>;
     commits: (params: {
       sessionId: string;
       baseRef?: string | null;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewCommitListData>;
     commitDiff: (params: {
       sessionId: string;
       oid: string;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewCommitDiffData>;
     branchDiff: (params: {
       sessionId: string;
       baseRef?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewBranchDiffData>;
     fileDiff: (
-      params: { sessionId: string } & import('@/lib/gitReview.types').ReviewFileDiffRequest,
+      params: { sessionId: string; repoPath?: string | null } & import('@/lib/gitReview.types').ReviewFileDiffRequest,
     ) => Promise<import('@/lib/gitReview.types').ReviewFileDiffData>;
     imagePreview: (params: {
       sessionId: string;
       diff: import('@/lib/gitReview.types').FileDiff;
       commitOid?: string | null;
       branchBaseRef?: string | null;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewImagePreviewData>;
     markdownPreview: (params: {
       sessionId: string;
       diff: import('@/lib/gitReview.types').FileDiff;
       commitOid?: string | null;
       branchBaseRef?: string | null;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewMarkdownPreviewData>;
-    openFile: (params: { sessionId: string; path: string }) => Promise<void>;
+    openFile: (params: { sessionId: string; path: string; repoPath?: string | null }) => Promise<void>;
     stageFile: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     unstageFile: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     discardFile: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
       expectedRepoRoot?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     stageHunk: (
       params: import('@/lib/gitReview.types').ReviewHunkOperationRequest,
@@ -5806,16 +5819,19 @@ interface ElectronAPI {
     stageAll: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     unstageAll: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     discardAll: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
       expectedRepoRoot?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     commit: (
       params: import('@/lib/gitReview.types').ReviewCommitRequest,
@@ -5826,6 +5842,7 @@ interface ElectronAPI {
       sessionId: string;
       confirmForce?: import('@/lib/gitReview.types').ReviewPushConfirmForce;
       syncBeforePush?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewPushResult>;
   };
 

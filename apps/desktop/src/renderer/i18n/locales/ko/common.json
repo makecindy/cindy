@@ -14866,6 +14866,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "이 서버의 지문이 아직 확인되지 않았습니다. 설정의 원격 연결에서 한 번 연결해 지문을 확인한 다음, 여기로 돌아와 변경 사항을 확인하세요.",
         "SSH_PASSPHRASE_REQUIRED": "이 서버의 키에는 passphrase가 필요합니다. 설정의 원격 연결에서 한 번 연결해 passphrase를 입력한 다음, 여기로 돌아와 변경 사항을 확인하세요."
+      },
+      "repoSelector": {
+        "ariaLabel": "저장소: {{path}}",
+        "listAria": "Git 저장소 선택",
+        "tooltip": "저장소 {{path}}",
+        "tooltipWithBranch": "저장소 {{path}} ({{branch}})",
+        "searchPlaceholder": "저장소 필터링…",
+        "emptySearch": "일치하는 저장소가 없습니다",
+        "changedCount": "변경된 파일 {{count}}개",
+        "detached": "분리된 HEAD",
+        "truncatedNotice": "제한에 도달해 처음 {{count}}개 저장소만 표시했습니다.",
+        "disabledWhileWriting": "현재 Git 작업이 끝난 뒤 저장소를 전환할 수 있습니다."
       }
     },
     "subagents": {
@@ -30220,8 +30232,18 @@
       "refused": "모델이 요청을 거부했습니다",
       "location": "이 작업에서는 이 위치를 사용할 수 없습니다"
     },
-    "cooldownKind": {"connection": "연결 실패", "billing": "결제 실패", "model": "모델 실패", "device": "기기 실패"},
-    "cooldownScope": {"device": "기기 범위", "provider": "제공자 범위", "account": "계정 범위", "model": "모델 범위"},
+    "cooldownKind": {
+      "connection": "연결 실패",
+      "billing": "결제 실패",
+      "model": "모델 실패",
+      "device": "기기 실패"
+    },
+    "cooldownScope": {
+      "device": "기기 범위",
+      "provider": "제공자 범위",
+      "account": "계정 범위",
+      "model": "모델 범위"
+    },
     "why": {
       "cooldownUntil": "최근 실패로 일시적으로 건너뛰었습니다. 대기 시간은 작업 간 공유되며 선택 시 다시 시도까지 약 {{seconds}}초 남았습니다.",
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",

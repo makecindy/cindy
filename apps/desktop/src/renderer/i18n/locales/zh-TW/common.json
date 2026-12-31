@@ -14866,6 +14866,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "還沒確認這台伺服器的指紋。請先在設定的「遠端連線」裡連線一次並確認指紋，再回來查看變更。",
         "SSH_PASSPHRASE_REQUIRED": "這台伺服器使用的金鑰需要 passphrase。請先在設定的「遠端連線」裡連線一次並輸入 passphrase，再回來查看變更。"
+      },
+      "repoSelector": {
+        "ariaLabel": "儲存庫：{{path}}",
+        "listAria": "選擇 Git 儲存庫",
+        "tooltip": "儲存庫 {{path}}",
+        "tooltipWithBranch": "儲存庫 {{path}}（{{branch}}）",
+        "searchPlaceholder": "篩選儲存庫…",
+        "emptySearch": "沒有符合的儲存庫",
+        "changedCount": "{{count}} 個變更檔案",
+        "detached": "分離 HEAD",
+        "truncatedNotice": "已達上限，僅列出前 {{count}} 個儲存庫。",
+        "disabledWhileWriting": "目前 Git 操作進行中，完成後再切換儲存庫。"
       }
     },
     "subagents": {
@@ -30219,8 +30231,18 @@
       "refused": "模型拒絕了請求",
       "location": "目前的任務無法使用此位置"
     },
-    "cooldownKind": {"connection": "連線失敗", "billing": "計費失敗", "model": "模型失敗", "device": "裝置失敗"},
-    "cooldownScope": {"device": "裝置範圍", "provider": "供應商範圍", "account": "帳號範圍", "model": "模型範圍"},
+    "cooldownKind": {
+      "connection": "連線失敗",
+      "billing": "計費失敗",
+      "model": "模型失敗",
+      "device": "裝置失敗"
+    },
+    "cooldownScope": {
+      "device": "裝置範圍",
+      "provider": "供應商範圍",
+      "account": "帳號範圍",
+      "model": "模型範圍"
+    },
     "why": {
       "cooldownUntil": "近期失敗後暫時略過，冷卻在任務間共用；選擇時距可重試約 {{seconds}} 秒。",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",

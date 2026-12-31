@@ -21,6 +21,9 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/plugins/review/ReviewRepoSelector.tsx"
+  - "apps/desktop/src/main/git-review/multiRepoCore.ts"
+  - "apps/desktop/src/main/git-review/ipc.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
@@ -195,6 +198,12 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 在可发送消息的桌面任务中，打开右侧的**审查**，展开文件，点击行号添加批注。要引用片段，先在同一变更块的同一侧选中代码，再点击选区内的行号。删除行用旧文件行号，新增行用新文件行号。
 
 可以连续给多个文件添加批注，在差异下方编辑或删除。点击**发送批注**会把所有批注合成一条消息发给当前任务，原有输入草稿会保留。取消勾选**发送后清空**可保留已发批注。发送失败时，检查任务状态后重试。批注仅保存在当前窗口中，重新加载窗口后会消失。
+
+### 在多仓库文件夹里切换审查仓库
+
+在桌面端本机任务中，如果所选项目文件夹本身不是 Git 或 SVN 仓库，但下面两层内包含多个独立的 Git 仓库，**审查**面板顶部会显示仓库选择框（只有 1 个仓库时会直接查看，不显示选择框）。选择框列出相对路径、分支和可快速读取到的改动文件数，达到上限时会说明未列全。
+
+切换仓库后，差异、提交历史、分支对比、预览、打开文件以及暂存、放弃改动、提交和推送都会作用于当前选中的仓库，批注、展开状态与提交说明也会按仓库隔离。每个任务单独记住上次选择的仓库；如果该仓库已被删除，会自动回到默认仓库。Git 写入操作进行中会暂时锁定切换。SSH 任务、其他电脑上的任务和共享任务访客保持单仓库视图，不显示仓库选择框。
 
 ## 在飞书等聊天中继续项目任务
 

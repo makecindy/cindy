@@ -14917,6 +14917,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "Fingerprint server ini belum dikonfirmasi. Hubungkan sekali lewat “Koneksi jarak jauh” di Pengaturan dan konfirmasi fingerprint-nya, lalu kembali ke sini untuk melihat perubahan.",
         "SSH_PASSPHRASE_REQUIRED": "Kunci untuk server ini memerlukan passphrase. Hubungkan sekali lewat “Koneksi jarak jauh” di Pengaturan dan masukkan passphrase-nya, lalu kembali ke sini untuk melihat perubahan."
+      },
+      "repoSelector": {
+        "ariaLabel": "Repositori: {{path}}",
+        "listAria": "Pilih repositori Git",
+        "tooltip": "Repositori {{path}}",
+        "tooltipWithBranch": "Repositori {{path}} ({{branch}})",
+        "searchPlaceholder": "Saring repositori…",
+        "emptySearch": "Tidak ada repositori yang cocok",
+        "changedCount": "{{count}} berkas berubah",
+        "detached": "HEAD terpisah",
+        "truncatedNotice": "Menampilkan {{count}} repositori pertama; sebagian tidak ditampilkan.",
+        "disabledWhileWriting": "Tunggu operasi Git saat ini selesai sebelum berpindah repositori."
       }
     },
     "subagents": {
@@ -30342,8 +30354,18 @@
       "refused": "Model menolak permintaan",
       "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
-    "cooldownKind": {"connection": "Kegagalan koneksi", "billing": "Kegagalan penagihan", "model": "Kegagalan model", "device": "Kegagalan perangkat"},
-    "cooldownScope": {"device": "Perangkat", "provider": "Penyedia", "account": "Akun", "model": "Model"},
+    "cooldownKind": {
+      "connection": "Kegagalan koneksi",
+      "billing": "Kegagalan penagihan",
+      "model": "Kegagalan model",
+      "device": "Kegagalan perangkat"
+    },
+    "cooldownScope": {
+      "device": "Perangkat",
+      "provider": "Penyedia",
+      "account": "Akun",
+      "model": "Model"
+    },
     "why": {
       "cooldownUntil": "Dilewati sementara setelah kegagalan baru-baru ini; waktu tunggu dibagikan antar tugas. Saat pemilihan, tersisa sekitar {{seconds}} detik sebelum dapat dicoba lagi.",
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",

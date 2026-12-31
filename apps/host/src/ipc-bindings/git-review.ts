@@ -5,6 +5,10 @@ import { resolveSessionGitDirLive } from '../../../desktop/src/main/git-context/
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
 import { runGit, withGitExecutionBackend } from '../../../desktop/src/main/git-review/gitRunner.js';
 import {
+  assertNoSelectedRepoPath,
+  INELIGIBLE_REVIEW_REPOS_RESULT,
+} from '../../../desktop/src/main/git-review/multiRepoCore.js';
+import {
   parseBranchDiffPayload,
   parseCommitDiffPayload,
   parseCommitsPayload,
@@ -54,6 +58,8 @@ import type {
   ReviewImagePreviewData,
   ReviewImagePreviewSide,
   ReviewMarkdownPreviewData,
+  ReviewRepoEntry,
+  ReviewReposResult,
   ReviewScope,
   ReviewStatus,
   FileDiff,
@@ -226,10 +232,25 @@ export const GIT_REVIEW_RESULT_FIELDS = {
     } satisfies ResultFields<ReviewMarkdownPreviewData>,
   },
   'git-review:open-target': { result: { targetReal: 'required' } satisfies ResultFields<{ targetReal: string }> },
+  'git-review:repos': {
+    result: {
+      eligible: 'required',
+      repos: 'required',
+      defaultRepoPath: 'required',
+      truncated: 'required',
+      truncatedReason: 'required',
+    } satisfies ResultFields<ReviewReposResult>,
+    'result.repos[]': {
+      relativePath: 'required',
+      branch: 'required',
+      isDetached: 'required',
+      changedFiles: 'required',
+    } satisfies ResultFields<ReviewRepoEntry>,
+  },
   'git-review:summary': { result: SUMMARY },
 };
 
-const FORWARDABLE_REVIEW_ERROR = /^\[(INVALID_PARAMS|PRECONDITION_FAILED|PERMISSION_DENIED|OWNER_CHANGED|STALE_DIFF|SSH_[A-Z_]+)\]/;
+const FORWARDABLE_REVIEW_ERROR = /^\[(INVALID_PARAMS|PRECONDITION_FAILED|PERMISSION_DENIED|OWNER_CHANGED|STALE_DIFF|UNSUPPORTED_CAPABILITY|SSH_[A-Z_]+)\]/;
 
 function rethrowReviewError(error: unknown, ctx: HostIpcHandlerContext): never {
   if (ctx.signal.aborted) throw error;
@@ -341,6 +362,7 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
       let backend: ReadOnlyReviewBackend | null = null;
       try {
         const input = parse();
+        assertNoSelectedRepoPath(input, 'UNSUPPORTED_CAPABILITY', 'Repository selection is not supported in Host mode');
         const row = await readSessionRow(admission, input.sessionId);
         const reviewDeps: GitReviewDeps = {
           resolveScope: async sessionId => resolveScope(
@@ -384,6 +406,7 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
 }
 
 export function gitReviewIpcBindings(deps: GitReviewReadDeps, sources: GitReviewSources = 'local-and-ssh'): Record<string, HostIpcBinding> {
+  const admit = createGitReadAdmission(deps);
   const review = createGitReviewReadOperation(deps, sources);
   const remotePreview = { createRemotePreviewDeps: createSshPreviewReaderDeps };
 
@@ -419,7 +442,17 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps, sources: GitReview
     'git-review:open-target': (args, ctx) => review(ctx, 'git', () => parseOpenFilePayload(args[0]),
       async ({ sessionId, path }, reviewDeps) => ({ targetReal: await resolveReviewOpenTarget(sessionId, path, reviewDeps) }),
       'Opening files is unavailable for SSH workspace review'),
-    'git-review:summary': (args, ctx) => review(ctx, 'git-and-svn', () => ({ sessionId: parseSessionId(args[0]) }),
-      ({ sessionId }, reviewDeps) => readReviewSummary(sessionId, reviewDeps)),
+    'git-review:repos': (args, ctx) => admit(ctx, async () => {
+      try {
+        parseSessionId(args[0]);
+        return { ...INELIGIBLE_REVIEW_REPOS_RESULT, repos: [] };
+      } catch (error) {
+        rethrowReviewError(error, ctx);
+      }
+    }),
+    'git-review:summary': (args, ctx) => review(ctx, 'git-and-svn', () => {
+      assertNoSelectedRepoPath(args[0], 'UNSUPPORTED_CAPABILITY', 'Repository selection is not supported in Host mode');
+      return { sessionId: parseSessionId(args[0]) };
+    }, ({ sessionId }, reviewDeps) => readReviewSummary(sessionId, reviewDeps)),
   };
 }

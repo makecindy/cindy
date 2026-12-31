@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { gitChildEnv, runGit } from '../../../../desktop/src/main/git-review/gitRunner.js';
+import { assertNoSelectedRepoPath } from '../../../../desktop/src/main/git-review/multiRepoCore.js';
 import { parseSessionId } from '../../../../desktop/src/main/git-review/readCore.js';
 import type { ReviewScope } from '../../../../desktop/src/main/git-review/types.js';
 import {
@@ -236,6 +237,7 @@ export function bindGitReviewWriteSource(sources: () => GitReviewWriteSources) {
   }
 
   async function serialized(channel: GitReviewSourceWrite, payload: unknown, ctx: HostIpcHandlerContext) {
+    assertNoSelectedRepoPath(payload, 'UNSUPPORTED_CAPABILITY', 'Repository selection is not supported in Host mode');
     const sessionId = parseSessionId(payload);
     const admission = admit(ctx);
     ctx.registerReplyCheck?.(() => {

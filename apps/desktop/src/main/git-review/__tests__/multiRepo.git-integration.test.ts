@@ -1,0 +1,722 @@
+import { promises as fs, symlinkSync, unlinkSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.setConfig({ testTimeout: 60_000 });
+
+type IpcHandler = (event: { sender: object }, payload: unknown) => unknown;
+const ipc = vi.hoisted(() => {
+  const handlers = new Map<string, IpcHandler>();
+  return {
+    handlers,
+    ipcMain: {
+      handle: (channel: string, handler: IpcHandler) => {
+        handlers.set(channel, handler);
+      },
+      removeHandler: (channel: string) => {
+        handlers.delete(channel);
+      },
+    },
+  };
+});
+
+const sessionRows = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      { id: string; workingDir: string | null; worktreePath: string | null; remoteHostId: string | null }
+    >(),
+);
+
+vi.mock('electron', () => ({
+  app: { getPath: () => '/nonexistent-cindy-test-profile', isPackaged: true, getVersion: () => '0.0.0' },
+  ipcMain: ipc.ipcMain,
+  shell: { openPath: vi.fn(async () => '') },
+  BrowserWindow: { fromWebContents: vi.fn() },
+}));
+
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: () => {},
+}));
+
+vi.mock('../scopeResolver.js', async () => {
+  const core = await vi.importActual<typeof import('../scopeResolverCore.js')>('../scopeResolverCore.js');
+  const { runGit } = await vi.importActual<typeof import('../gitRunner.js')>('../gitRunner.js');
+  const defaultScopeResolverDeps = () => ({
+    getSessionRow: async (sessionId: string) =>
+      core.readSessionReviewRowSnapshot(sessionId) ?? sessionRows.get(sessionId) ?? null,
+    getManagedWorktreePath: () => null,
+    resolveSessionDir: async (input: { fallbackWorkingDir: string | null }) => ({
+      workdir: input.fallbackWorkingDir,
+      head: null,
+      source: 'workingDir' as const,
+    }),
+    git: runGit,
+  });
+  return {
+    ...core,
+    defaultScopeResolverDeps,
+    resolveReviewScope: (
+      sessionId: string,
+      deps = defaultScopeResolverDeps(),
+      supportedVcs: 'git' | 'git-and-svn' = 'git',
+    ) => core.resolveReviewScope(sessionId, deps, supportedVcs),
+  };
+});
+
+vi.mock('../sshReviewBackend.js', async () => {
+  const core = await vi.importActual<typeof import('../scopeResolverCore.js')>('../scopeResolverCore.js');
+  return {
+    createSshPreviewReaderDeps: () => {
+      throw new Error('SSH preview not expected in local test');
+    },
+    withSessionReviewExecution: async <T,>(sessionId: string, task: () => Promise<T>): Promise<T> => {
+      const row = sessionRows.get(sessionId);
+      return row ? core.withSessionReviewRowSnapshot(row, task) : task();
+    },
+  };
+});
+
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
+import { __gitReviewDeviceOpTesting } from '../device-op';
+import { runGit } from '../gitRunner';
+import { runHostClientOpenFile } from '../hostClientOpenFile';
+import { GIT_REVIEW_INVOKE, registerGitReviewIpc } from '../ipc';
+import {
+  discoverReviewReposInDir,
+  isSafeReviewRepoPath,
+  listReviewRepos,
+  parseOptionalRepoPath,
+  resolveValidatedReviewRepoRoot,
+} from '../multiRepoCore';
+import type { ScopeResolverDeps, SessionReviewRow } from '../scopeResolverCore';
+import type {
+  ReviewBranchDiffData,
+  ReviewCommitDiffData,
+  ReviewCommitListData,
+  ReviewCommitResult,
+  ReviewData,
+  ReviewDirtySummary,
+  ReviewFileDiffData,
+  ReviewImagePreviewData,
+  ReviewMarkdownPreviewData,
+  ReviewPushResult,
+  ReviewReposResult,
+  ReviewStageOperationResult,
+} from '../types';
+
+const canSymlink = (() => {
+  const probe = path.join(os.tmpdir(), `cindy-symlink-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  try {
+    symlinkSync(`${probe}-target`, probe, 'file');
+    unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+const ISOLATED_GIT_ENV: Record<string, string> = {
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return fs.realpath(dir);
+}
+
+async function gitIn(cwd: string, args: readonly string[]): Promise<string> {
+  const result = await runGit(args, { cwd, extraEnv: ISOLATED_GIT_ENV });
+  return result.stdout.trim();
+}
+
+async function initTempRepo(
+  dir: string,
+  options: { branch?: string; files?: Record<string, string | Buffer>; withBareRemote?: string } = {},
+): Promise<string> {
+  await fs.mkdir(dir, { recursive: true });
+  const branch = options.branch ?? 'main';
+  await gitIn(dir, ['init', '-b', branch]);
+  await gitIn(dir, ['config', 'user.email', 'test@example.invalid']);
+  await gitIn(dir, ['config', 'user.name', 'Test User']);
+  await gitIn(dir, ['config', 'commit.gpgsign', 'false']);
+  await gitIn(dir, ['config', 'core.hooksPath', '/dev/null']);
+  await gitIn(dir, ['config', 'core.autocrlf', 'false']);
+  const files = options.files ?? { 'README.md': '# initial\n' };
+  for (const [rel, content] of Object.entries(files)) {
+    const target = path.join(dir, rel);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, content);
+  }
+  await gitIn(dir, ['add', '-A']);
+  await gitIn(dir, ['commit', '--no-gpg-sign', '-m', 'initial commit']);
+  if (options.withBareRemote) {
+    await fs.mkdir(options.withBareRemote, { recursive: true });
+    await gitIn(options.withBareRemote, ['init', '--bare', '-b', branch]);
+    await gitIn(dir, ['remote', 'add', 'origin', options.withBareRemote]);
+    await gitIn(dir, ['push', '-u', 'origin', branch]);
+  }
+  return fs.realpath(dir);
+}
+
+function makeDeps(
+  row: SessionReviewRow | null,
+  overrides: Partial<ScopeResolverDeps> = {},
+): ScopeResolverDeps {
+  return {
+    getSessionRow: async () => row,
+    getManagedWorktreePath: () => null,
+    resolveSessionDir: async (input) => ({
+      workdir: input.fallbackWorkingDir,
+      head: null,
+      source: 'workingDir',
+    }),
+    git: (args, opts) => runGit(args, { ...opts, extraEnv: { ...ISOLATED_GIT_ENV, ...opts?.extraEnv } }),
+    ...overrides,
+  };
+}
+
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+
+const chmodRestore: Array<{ target: string; mode: number }> = [];
+
+afterEach(async () => {
+  for (const entry of chmodRestore.splice(0)) {
+    await fs.chmod(entry.target, entry.mode).catch(() => {});
+  }
+  sessionRows.clear();
+  ipc.handlers.clear();
+});
+
+afterAll(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+describe('multiRepoCore discovery', () => {
+  it('handles 0, 1, and 2+ repositories with depth limit and skips nested repos', async () => {
+    const emptyRoot = await makeTempDir('cindy-mr-empty-');
+    const emptyRes = await listReviewRepos(
+      's-empty',
+      makeDeps({ id: 's-empty', workingDir: emptyRoot, worktreePath: null, remoteHostId: null }),
+    );
+    expect(emptyRes).toEqual({
+      eligible: true,
+      repos: [],
+      defaultRepoPath: null,
+      truncated: false,
+      truncatedReason: null,
+    });
+
+    const singleRoot = await makeTempDir('cindy-mr-single-');
+    await initTempRepo(path.join(singleRoot, 'app'), { branch: 'dev' });
+    const singleRes = await listReviewRepos(
+      's-single',
+      makeDeps({ id: 's-single', workingDir: singleRoot, worktreePath: null, remoteHostId: null }),
+    );
+    expect(singleRes.eligible).toBe(true);
+    expect(singleRes.repos).toEqual([
+      { relativePath: 'app', branch: 'dev', isDetached: false, changedFiles: 0 },
+    ]);
+    expect(singleRes.defaultRepoPath).toBe('app');
+
+    const multiRoot = await makeTempDir('cindy-mr-multi-');
+    await initTempRepo(path.join(multiRoot, 'frontend'), { branch: 'feat-ui' });
+    await initTempRepo(path.join(multiRoot, 'frontend', 'nested-sub'), { branch: 'nested' });
+    await initTempRepo(path.join(multiRoot, 'services', 'backend'), { branch: 'main' });
+    await initTempRepo(path.join(multiRoot, 'level1', 'level2', 'too-deep'), { branch: 'deep' });
+
+    const multiRes = await listReviewRepos(
+      's-multi',
+      makeDeps({ id: 's-multi', workingDir: multiRoot, worktreePath: null, remoteHostId: null }),
+    );
+    expect(multiRes.eligible).toBe(true);
+    expect(multiRes.repos.map((r) => r.relativePath)).toEqual(['frontend', 'services/backend']);
+    expect(multiRes.defaultRepoPath).toBe('frontend');
+    expect(multiRes.truncated).toBe(false);
+  });
+
+  it('skips ignored, hidden, sensitive, symlinked, and unreadable directories', async () => {
+    const root = await makeTempDir('cindy-mr-skip-');
+    const externalRepo = await makeTempDir('cindy-mr-ext-');
+    await initTempRepo(externalRepo);
+    await initTempRepo(path.join(root, 'valid-repo'));
+    await initTempRepo(path.join(root, 'node_modules', 'pkg'));
+    await initTempRepo(path.join(root, 'dist', 'out'));
+    await initTempRepo(path.join(root, 'build', 'out'));
+    await initTempRepo(path.join(root, 'vendor', 'lib'));
+    await initTempRepo(path.join(root, '.venv', 'env'));
+    await initTempRepo(path.join(root, '.hidden-repo'));
+    await initTempRepo(path.join(root, 'apps', 'claude-code-bin'));
+
+    if (canSymlink) {
+      await fs.symlink(externalRepo, path.join(root, 'linked-outside'), 'dir');
+      await fs.symlink(path.join(root, 'valid-repo'), path.join(root, 'linked-inside'), 'dir');
+      const fakeDotGitLinkDir = path.join(root, 'symlink-dotgit');
+      await fs.mkdir(fakeDotGitLinkDir, { recursive: true });
+      await fs.symlink(path.join(externalRepo, '.git'), path.join(fakeDotGitLinkDir, '.git'), 'dir');
+    }
+
+    const unreadableDir = path.join(root, 'unreadable');
+    await fs.mkdir(unreadableDir, { recursive: true });
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      await fs.chmod(unreadableDir, 0o000);
+      chmodRestore.push({ target: unreadableDir, mode: 0o755 });
+    }
+
+    const res = await listReviewRepos(
+      's-skip',
+      makeDeps({ id: 's-skip', workingDir: root, worktreePath: null, remoteHostId: null }),
+    );
+    expect(res.eligible).toBe(true);
+    expect(res.repos.map((r) => r.relativePath)).toEqual(['valid-repo']);
+  });
+
+  it('enforces repo count limit, visited directory limit, and timeout budget', async () => {
+    const root = await makeTempDir('cindy-mr-limits-');
+    await initTempRepo(path.join(root, 'repo-a'));
+    await initTempRepo(path.join(root, 'repo-b'));
+    await initTempRepo(path.join(root, 'repo-c'));
+    await fs.mkdir(path.join(root, 'dir-1'), { recursive: true });
+    await fs.mkdir(path.join(root, 'dir-2'), { recursive: true });
+
+    const repoCap = await discoverReviewReposInDir(root, {
+      git: (args, opts) => runGit(args, { ...opts, extraEnv: ISOLATED_GIT_ENV }),
+      maxRepos: 2,
+    });
+    expect(repoCap.repos).toHaveLength(2);
+    expect(repoCap.truncated).toBe(true);
+    expect(repoCap.truncatedReason).toBe('repo-limit');
+
+    const dirCap = await discoverReviewReposInDir(root, {
+      git: (args, opts) => runGit(args, { ...opts, extraEnv: ISOLATED_GIT_ENV }),
+      maxVisitedDirs: 1,
+    });
+    expect(dirCap.truncated).toBe(true);
+    expect(dirCap.truncatedReason).toBe('dir-limit');
+
+    let ticks = 0;
+    const timeoutCap = await discoverReviewReposInDir(root, {
+      git: (args, opts) => runGit(args, { ...opts, extraEnv: ISOLATED_GIT_ENV }),
+      maxDurationMs: 100,
+      now: () => {
+        ticks += 1;
+        return ticks <= 2 ? 0 : 500;
+      },
+    });
+    expect(timeoutCap.truncated).toBe(true);
+    expect(timeoutCap.truncatedReason).toBe('timeout');
+  });
+
+  it('picks default repo by auto-resolved telemetry, then first dirty, then alphabetical', async () => {
+    const root = await makeTempDir('cindy-mr-default-');
+    const alpha = await initTempRepo(path.join(root, 'alpha'));
+    const beta = await initTempRepo(path.join(root, 'beta'));
+    const gamma = await initTempRepo(path.join(root, 'gamma'));
+    const row: SessionReviewRow = { id: 's-def', workingDir: root, worktreePath: null, remoteHostId: null };
+
+    const cleanRes = await listReviewRepos('s-def', makeDeps(row));
+    expect(cleanRes.defaultRepoPath).toBe('alpha');
+
+    await fs.writeFile(path.join(beta, 'README.md'), 'modified beta\n');
+    const dirtyRes = await listReviewRepos('s-def', makeDeps(row));
+    expect(dirtyRes.defaultRepoPath).toBe('beta');
+    expect(dirtyRes.repos.find((r) => r.relativePath === 'beta')?.changedFiles).toBe(1);
+
+    const telemetryRes = await listReviewRepos(
+      's-def',
+      makeDeps(row, {
+        resolveSessionDir: async () => ({
+          workdir: gamma,
+          head: { kind: 'branch', branch: 'main' },
+          source: 'telemetry',
+        }),
+      }),
+    );
+    expect(telemetryRes.defaultRepoPath).toBe('gamma');
+    expect(alpha).toBeTruthy();
+  });
+
+  it('does not scan when workingDir is itself a git repo, svn working copy, ssh, worktree, or remote device', async () => {
+    const gitRoot = await makeTempDir('cindy-mr-gitroot-');
+    await initTempRepo(gitRoot);
+    await initTempRepo(path.join(gitRoot, 'child-repo'));
+    const readdirSpy = vi.spyOn(fs, 'readdir');
+    const gitRes = await listReviewRepos(
+      's-git',
+      makeDeps({ id: 's-git', workingDir: gitRoot, worktreePath: null, remoteHostId: null }),
+    );
+    expect(gitRes.eligible).toBe(false);
+    expect(gitRes.repos).toEqual([]);
+    expect(readdirSpy).not.toHaveBeenCalled();
+    readdirSpy.mockRestore();
+
+    const svnRoot = await makeTempDir('cindy-mr-svn-');
+    await fs.mkdir(path.join(svnRoot, '.svn'), { recursive: true });
+    await fs.writeFile(path.join(svnRoot, '.svn', 'wc.db'), '');
+    await initTempRepo(path.join(svnRoot, 'child-repo'));
+    const svnRes = await listReviewRepos(
+      's-svn',
+      makeDeps({ id: 's-svn', workingDir: svnRoot, worktreePath: null, remoteHostId: null }),
+    );
+    expect(svnRes.eligible).toBe(false);
+
+    const multiRoot = await makeTempDir('cindy-mr-ineligible-');
+    await initTempRepo(path.join(multiRoot, 'repo-1'));
+    const sshRes = await listReviewRepos(
+      's-ssh',
+      makeDeps({ id: 's-ssh', workingDir: multiRoot, worktreePath: null, remoteHostId: 'host-1' }),
+    );
+    expect(sshRes.eligible).toBe(false);
+
+    const wtRes = await listReviewRepos(
+      's-wt',
+      makeDeps({ id: 's-wt', workingDir: multiRoot, worktreePath: path.join(multiRoot, 'repo-1'), remoteHostId: null }),
+    );
+    expect(wtRes.eligible).toBe(false);
+
+    const remoteDeviceRes = await runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'peer-1', channel: 'git-review:remote-op' },
+      () =>
+        listReviewRepos(
+          's-dev',
+          makeDeps({ id: 's-dev', workingDir: multiRoot, worktreePath: null, remoteHostId: null }),
+        ),
+    );
+    expect(remoteDeviceRes.eligible).toBe(false);
+  });
+});
+
+describe('multiRepoCore path validation', () => {
+  it('rejects absolute paths, traversal, symlinks, non-repos, and subdirectories inside a repo', async () => {
+    const root = await makeTempDir('cindy-mr-validate-');
+    const outside = await makeTempDir('cindy-mr-outside-');
+    const validRepo = await initTempRepo(path.join(root, 'frontend'));
+    await initTempRepo(outside);
+    await fs.mkdir(path.join(validRepo, 'src'), { recursive: true });
+    await fs.mkdir(path.join(root, 'plain-dir'), { recursive: true });
+    await fs.mkdir(path.join(root, 'fake-repo', '.git'), { recursive: true });
+    await initTempRepo(path.join(validRepo, 'nested-repo'));
+
+    if (canSymlink) {
+      await fs.symlink(outside, path.join(root, 'escape-link'), 'dir');
+      await fs.symlink(validRepo, path.join(root, 'alias-link'), 'dir');
+    }
+
+    const row: SessionReviewRow = { id: 's-val', workingDir: root, worktreePath: null, remoteHostId: null };
+    const deps = makeDeps(row);
+
+    expect(await resolveValidatedReviewRepoRoot('s-val', 'frontend', deps)).toBe(validRepo);
+
+    for (const bad of [
+      '',
+      '/tmp/repo',
+      'C:/repo',
+      'C:\\repo',
+      '..',
+      '../outside',
+      'frontend/../plain-dir',
+      '.',
+      './frontend',
+      'frontend\\src',
+      '.hidden',
+      'node_modules/pkg',
+      'a/b/c',
+    ]) {
+      expect(isSafeReviewRepoPath(bad)).toBe(false);
+      expect(() => parseOptionalRepoPath({ repoPath: bad })).toThrow(/\[INVALID_PARAMS\]/);
+      await expect(resolveValidatedReviewRepoRoot('s-val', bad, deps)).rejects.toThrow(/\[INVALID_PARAMS\]/);
+    }
+
+    await expect(resolveValidatedReviewRepoRoot('s-val', 'plain-dir', deps)).rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+    await expect(resolveValidatedReviewRepoRoot('s-val', 'fake-repo', deps)).rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+    await expect(resolveValidatedReviewRepoRoot('s-val', 'frontend/src', deps)).rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+    await expect(resolveValidatedReviewRepoRoot('s-val', 'frontend/nested-repo', deps)).rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+
+    if (canSymlink) {
+      await expect(resolveValidatedReviewRepoRoot('s-val', 'escape-link', deps)).rejects.toThrow(/\[INVALID_PARAMS\]/);
+      await expect(resolveValidatedReviewRepoRoot('s-val', 'alias-link', deps)).rejects.toThrow(/\[INVALID_PARAMS\]/);
+    }
+
+    await expect(
+      resolveValidatedReviewRepoRoot(
+        's-ssh',
+        'frontend',
+        makeDeps({ id: 's-ssh', workingDir: root, worktreePath: null, remoteHostId: 'ssh-1' }),
+      ),
+    ).rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+  });
+});
+
+describe('multi-repo IPC read and write isolation', () => {
+  const openPathCalls: string[] = [];
+
+  beforeEach(() => {
+    openPathCalls.length = 0;
+    registerGitReviewIpc({
+      openFilePath: async (filePath) => {
+        openPathCalls.push(filePath);
+        return '';
+      },
+      isSessionRunning: () => false,
+    });
+  });
+
+  function invokeIpc<T>(channel: string, payload: unknown): Promise<T> {
+    const handler = ipc.handlers.get(channel);
+    if (!handler) throw new Error(`Missing handler for ${channel}`);
+    return Promise.resolve().then(() => handler({ sender: {} }, payload)) as Promise<T>;
+  }
+
+  it('isolates every read and write IPC (stage, unstage, discard, commit, push, merge) strictly to the selected repo', async () => {
+    const workspace = await makeTempDir('cindy-mr-ipc-');
+    const alphaRemote = await makeTempDir('cindy-mr-remote-a-');
+    const betaRemote = await makeTempDir('cindy-mr-remote-b-');
+    const alphaDir = await initTempRepo(path.join(workspace, 'alpha'), {
+      branch: 'alpha-branch',
+      files: {
+        'notes.md': '# alpha initial\nline 2\nline 3\n',
+        'pixel.png': PNG_1X1,
+      },
+      withBareRemote: alphaRemote,
+    });
+    const betaDir = await initTempRepo(path.join(workspace, 'beta'), {
+      branch: 'beta-branch',
+      files: {
+        'notes.md': '# beta initial\nline 2\nline 3\n',
+        'pixel.png': PNG_1X1,
+      },
+      withBareRemote: betaRemote,
+    });
+
+    await gitIn(betaDir, ['checkout', '-b', 'feature-beta']);
+    await fs.writeFile(path.join(betaDir, 'feature.txt'), 'committed on beta branch\n');
+    await gitIn(betaDir, ['add', 'feature.txt']);
+    await gitIn(betaDir, ['commit', '--no-gpg-sign', '-m', 'beta feature commit']);
+    await gitIn(betaDir, ['push', '-u', 'origin', 'feature-beta']);
+    const betaFeatureOid = await gitIn(betaDir, ['rev-parse', 'HEAD']);
+
+    await fs.writeFile(path.join(alphaDir, 'notes.md'), '# alpha edited\nline 2\nline 3\n');
+    await fs.writeFile(path.join(betaDir, 'notes.md'), '# beta edited\nline 2\nline 3\n');
+    await fs.writeFile(path.join(betaDir, 'extra.txt'), 'beta extra\n');
+    await fs.writeFile(path.join(alphaDir, 'alpha-only.txt'), 'alpha untracked\n');
+
+    const sessionId = 'session-multi-ipc';
+    sessionRows.set(sessionId, {
+      id: sessionId,
+      workingDir: workspace,
+      worktreePath: null,
+      remoteHostId: null,
+    });
+
+    const reposRes = await invokeIpc<ReviewReposResult>(GIT_REVIEW_INVOKE.REPOS, { sessionId });
+    expect(reposRes.eligible).toBe(true);
+    expect(reposRes.repos.map((r) => r.relativePath)).toEqual(['alpha', 'beta']);
+
+    const betaData = await invokeIpc<ReviewData>(GIT_REVIEW_INVOKE.GET, { sessionId, repoPath: 'beta' });
+    expect(betaData.scope.repoRoot).toBe(betaDir);
+    expect(betaData.scope.branch).toBe('feature-beta');
+    expect(betaData.diffs.unstaged.map((d) => d.path).sort()).toEqual(['extra.txt', 'notes.md']);
+
+    const betaSummary = await invokeIpc<ReviewDirtySummary>(GIT_REVIEW_INVOKE.SUMMARY, {
+      sessionId,
+      repoPath: 'beta',
+    });
+    expect(betaSummary.totalFiles).toBe(2);
+
+    const betaCommits = await invokeIpc<ReviewCommitListData>(GIT_REVIEW_INVOKE.COMMITS, {
+      sessionId,
+      baseRef: 'beta-branch',
+      repoPath: 'beta',
+    });
+    expect(betaCommits.commits.map((c) => c.oid)).toContain(betaFeatureOid);
+
+    const betaCommitDiff = await invokeIpc<ReviewCommitDiffData>(GIT_REVIEW_INVOKE.COMMIT_DIFF, {
+      sessionId,
+      oid: betaFeatureOid,
+      repoPath: 'beta',
+    });
+    expect(betaCommitDiff.diffs.map((d) => d.path)).toEqual(['feature.txt']);
+
+    const betaBranchDiff = await invokeIpc<ReviewBranchDiffData>(GIT_REVIEW_INVOKE.BRANCH_DIFF, {
+      sessionId,
+      baseRef: 'beta-branch',
+      repoPath: 'beta',
+    });
+    expect(betaBranchDiff.diffs.map((d) => d.path)).toEqual(['feature.txt']);
+
+    const betaFileDiff = await invokeIpc<ReviewFileDiffData>(GIT_REVIEW_INVOKE.FILE_DIFF, {
+      sessionId,
+      source: 'unstaged',
+      path: 'notes.md',
+      repoPath: 'beta',
+    });
+    expect(betaFileDiff.diff?.rawPatch).toContain('beta edited');
+
+    const betaNotesDiff = betaData.diffs.unstaged.find((d) => d.path === 'notes.md')!;
+    const mdPreview = await invokeIpc<ReviewMarkdownPreviewData>(GIT_REVIEW_INVOKE.MARKDOWN_PREVIEW, {
+      sessionId,
+      diff: betaNotesDiff,
+      repoPath: 'beta',
+    });
+    expect(mdPreview.content).toContain('# beta edited');
+
+    await fs.writeFile(path.join(betaDir, 'pixel.png'), Buffer.concat([PNG_1X1, Buffer.from([0])]));
+    const betaWithImg = await invokeIpc<ReviewData>(GIT_REVIEW_INVOKE.GET, { sessionId, repoPath: 'beta' });
+    const betaImgDiff = betaWithImg.diffs.unstaged.find((d) => d.path === 'pixel.png')!;
+    const imgPreview = await invokeIpc<ReviewImagePreviewData>(GIT_REVIEW_INVOKE.IMAGE_PREVIEW, {
+      sessionId,
+      diff: betaImgDiff,
+      repoPath: 'beta',
+    });
+    expect(imgPreview.new?.present).toBe(true);
+    await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.DISCARD_FILE, {
+      sessionId,
+      targets: [{ path: 'pixel.png', oldPath: null, source: 'unstaged' }],
+      repoPath: 'beta',
+    });
+
+    await invokeIpc<void>(GIT_REVIEW_INVOKE.OPEN_FILE, {
+      sessionId,
+      path: 'notes.md',
+      repoPath: 'beta',
+    });
+    expect(openPathCalls).toEqual([path.join(betaDir, 'notes.md')]);
+
+    const alphaHeadBefore = await gitIn(alphaDir, ['rev-parse', 'HEAD']);
+    const alphaRemoteBefore = await gitIn(alphaRemote, ['rev-parse', 'refs/heads/alpha-branch']);
+
+    const stagedOne = await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.STAGE_FILE, {
+      sessionId,
+      targets: [{ path: 'extra.txt', oldPath: null, source: 'unstaged' }],
+      repoPath: 'beta',
+    });
+    expect(stagedOne.data.status?.stagedCount).toBe(1);
+    expect(await gitIn(alphaDir, ['diff', '--cached', '--name-only'])).toBe('');
+
+    const unstagedOne = await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.UNSTAGE_FILE, {
+      sessionId,
+      targets: [{ path: 'extra.txt', oldPath: null, source: 'staged' }],
+      repoPath: 'beta',
+    });
+    expect(unstagedOne.data.status?.stagedCount).toBe(0);
+
+    const stagedHunk = await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.STAGE_HUNK, {
+      sessionId,
+      diff: betaNotesDiff,
+      hunkIndex: 0,
+      repoPath: 'beta',
+    });
+    expect(stagedHunk.data.status?.stagedCount).toBe(1);
+    const betaNotesStaged = stagedHunk.data.diffs.staged.find((d) => d.path === 'notes.md')!;
+    const unstagedHunk = await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.UNSTAGE_HUNK, {
+      sessionId,
+      diff: betaNotesStaged,
+      hunkIndex: 0,
+      repoPath: 'beta',
+    });
+    expect(unstagedHunk.data.status?.stagedCount).toBe(0);
+
+    const discardedHunk = await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.DISCARD_HUNK, {
+      sessionId,
+      diff: betaNotesDiff,
+      hunkIndex: 0,
+      repoPath: 'beta',
+    });
+    expect(discardedHunk.data.diffs.unstaged.map((d) => d.path)).toEqual(['extra.txt']);
+    expect(await fs.readFile(path.join(alphaDir, 'notes.md'), 'utf8')).toContain('# alpha edited');
+
+    await fs.writeFile(path.join(betaDir, 'notes.md'), '# beta second edit\nline 2\nline 3\n');
+    const discardedAll = await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.DISCARD_ALL, {
+      sessionId,
+      targets: [
+        { path: 'notes.md', oldPath: null, source: 'unstaged' },
+        { path: 'extra.txt', oldPath: null, source: 'unstaged' },
+      ],
+      expectedRepoRoot: betaDir,
+      repoPath: 'beta',
+    });
+    expect(discardedAll.data.summary.totalFiles).toBe(0);
+    expect(await fs.readFile(path.join(alphaDir, 'notes.md'), 'utf8')).toContain('# alpha edited');
+    expect(await fs.readFile(path.join(alphaDir, 'alpha-only.txt'), 'utf8')).toBe('alpha untracked\n');
+
+    await fs.writeFile(path.join(betaDir, 'commit-me.txt'), 'beta commit payload\n');
+    await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.STAGE_ALL, {
+      sessionId,
+      targets: [{ path: 'commit-me.txt', oldPath: null, source: 'unstaged' }],
+      repoPath: 'beta',
+    });
+    await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.UNSTAGE_ALL, {
+      sessionId,
+      targets: [{ path: 'commit-me.txt', oldPath: null, source: 'staged' }],
+      repoPath: 'beta',
+    });
+    await invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.STAGE_ALL, {
+      sessionId,
+      targets: [{ path: 'commit-me.txt', oldPath: null, source: 'unstaged' }],
+      repoPath: 'beta',
+    });
+
+    const commitRes = await invokeIpc<ReviewCommitResult>(GIT_REVIEW_INVOKE.COMMIT, {
+      sessionId,
+      message: 'commit only in beta',
+      includeUnstaged: false,
+      repoPath: 'beta',
+    });
+    expect(commitRes.commitOid).toBe(await gitIn(betaDir, ['rev-parse', 'HEAD']));
+    expect(await gitIn(alphaDir, ['rev-parse', 'HEAD'])).toBe(alphaHeadBefore);
+    expect(await fs.readFile(path.join(alphaDir, 'notes.md'), 'utf8')).toContain('# alpha edited');
+
+    const pushRes = await invokeIpc<ReviewPushResult>(GIT_REVIEW_INVOKE.PUSH, {
+      sessionId,
+      repoPath: 'beta',
+    });
+    expect(pushRes.kind).toBe('pushed');
+    expect(await gitIn(betaRemote, ['rev-parse', 'refs/heads/feature-beta'])).toBe(commitRes.commitOid);
+    expect(await gitIn(alphaRemote, ['rev-parse', 'refs/heads/alpha-branch'])).toBe(alphaRemoteBefore);
+
+    const mergePreview = await invokeIpc<{ kind: string }>(GIT_REVIEW_INVOKE.PREVIEW_LOCAL_MERGE, {
+      sessionId,
+      target: 'beta-branch',
+      repoPath: 'beta',
+    });
+    expect(mergePreview.kind).toBe('blocked');
+    await expect(
+      invokeIpc(GIT_REVIEW_INVOKE.LOCAL_MERGE, {
+        sessionId,
+        target: 'beta-branch',
+        lease: 'x',
+        repoPath: '../escape',
+      }),
+    ).rejects.toThrow(/\[INVALID_PARAMS\]/);
+
+    await expect(
+      runDeviceLinkInvokeContext(
+        { controllerDeviceId: 'remote-pc', channel: 'git-review:remote-op' },
+        () => __gitReviewDeviceOpTesting.handleRemoteOp({ op: 'get', payload: { sessionId, repoPath: 'beta' } }),
+      ),
+    ).rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+
+    await expect(
+      runHostClientOpenFile(
+        { sessionId, path: 'notes.md', repoPath: 'beta' },
+        {
+          check: () => {},
+          resolve: async () => ({ targetReal: path.join(betaDir, 'notes.md') }),
+          isFile: async () => true,
+          open: async () => '',
+        },
+      ),
+    ).rejects.toThrow(/\[UNSUPPORTED_CAPABILITY\]/);
+  });
+});

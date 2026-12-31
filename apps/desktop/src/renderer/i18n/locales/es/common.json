@@ -15119,6 +15119,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "Aún no se ha confirmado la huella digital de este servidor. Conéctate una vez desde Conexión remota en Configuración y confirma la huella digital; después vuelve aquí para revisar los cambios.",
         "SSH_PASSPHRASE_REQUIRED": "La clave de este servidor necesita su frase de contraseña. Conéctate una vez desde Conexión remota en Configuración y escribe la frase de contraseña; después vuelve aquí para revisar los cambios."
+      },
+      "repoSelector": {
+        "ariaLabel": "Repositorio: {{path}}",
+        "listAria": "Elegir un repositorio Git",
+        "tooltip": "Repositorio {{path}}",
+        "tooltipWithBranch": "Repositorio {{path}} ({{branch}})",
+        "searchPlaceholder": "Filtrar repositorios…",
+        "emptySearch": "No hay repositorios coincidentes",
+        "changedCount": "{{count}} archivos modificados",
+        "detached": "HEAD desacoplado",
+        "truncatedNotice": "Se muestran los primeros {{count}} repositorios; algunos no aparecen en la lista.",
+        "disabledWhileWriting": "Espera a que termine la operación de Git actual antes de cambiar de repositorio."
       }
     },
     "subagents": {
@@ -30824,8 +30836,18 @@
       "refused": "El modelo rechazó la solicitud",
       "location": "Esta tarea no puede usar esta ubicación"
     },
-    "cooldownKind": {"connection": "Error de conexión", "billing": "Error de facturación", "model": "Error del modelo", "device": "Error del dispositivo"},
-    "cooldownScope": {"device": "Dispositivo", "provider": "Proveedor", "account": "Cuenta", "model": "Modelo"},
+    "cooldownKind": {
+      "connection": "Error de conexión",
+      "billing": "Error de facturación",
+      "model": "Error del modelo",
+      "device": "Error del dispositivo"
+    },
+    "cooldownScope": {
+      "device": "Dispositivo",
+      "provider": "Proveedor",
+      "account": "Cuenta",
+      "model": "Modelo"
+    },
     "why": {
       "cooldownUntil": "Omitido temporalmente tras un fallo reciente; la espera se comparte entre tareas. Al seleccionar, faltaban unos {{seconds}} segundos para reintentar.",
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",

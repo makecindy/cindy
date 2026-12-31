@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { runGit } from '../../../desktop/src/main/git-review/gitRunner.js';
+import { assertNoSelectedRepoPath } from '../../../desktop/src/main/git-review/multiRepoCore.js';
 import { parseSessionId } from '../../../desktop/src/main/git-review/readCore.js';
 import type { ReviewScope } from '../../../desktop/src/main/git-review/types.js';
 import {
@@ -267,6 +268,7 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
   }
 
   async function write(channel: string, payload: unknown, ctx: HostBindingContext) {
+    assertNoSelectedRepoPath(payload, 'UNSUPPORTED_CAPABILITY', 'Repository selection is not supported in Host mode');
     const sessionId = parseSessionId(payload);
     const writeAdmission = admit(ctx);
     ctx.registerReplyCheck?.(() => {

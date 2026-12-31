@@ -14866,6 +14866,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "このサーバーのフィンガープリントはまだ確認されていません。設定の「リモート接続」から一度接続してフィンガープリントを確認してから、ここに戻って変更を確認してください。",
         "SSH_PASSPHRASE_REQUIRED": "このサーバーの鍵には passphrase が必要です。設定の「リモート接続」から一度接続して passphrase を入力してから、ここに戻って変更を確認してください。"
+      },
+      "repoSelector": {
+        "ariaLabel": "リポジトリ: {{path}}",
+        "listAria": "Git リポジトリを選択",
+        "tooltip": "リポジトリ {{path}}",
+        "tooltipWithBranch": "リポジトリ {{path}}（{{branch}}）",
+        "searchPlaceholder": "リポジトリを絞り込み…",
+        "emptySearch": "一致するリポジトリがありません",
+        "changedCount": "{{count}} 件の変更ファイル",
+        "detached": "切り離された HEAD",
+        "truncatedNotice": "上限に達したため、最初の {{count}} 件のみ表示しています。",
+        "disabledWhileWriting": "実行中の Git 操作が完了してからリポジトリを切り替えてください。"
       }
     },
     "subagents": {
@@ -30220,8 +30232,18 @@
       "refused": "モデルがリクエストを拒否しました",
       "location": "このタスクではこの場所を使用できません"
     },
-    "cooldownKind": {"connection": "接続の失敗", "billing": "課金の失敗", "model": "モデルの失敗", "device": "デバイスの失敗"},
-    "cooldownScope": {"device": "デバイス単位", "provider": "プロバイダー単位", "account": "アカウント単位", "model": "モデル単位"},
+    "cooldownKind": {
+      "connection": "接続の失敗",
+      "billing": "課金の失敗",
+      "model": "モデルの失敗",
+      "device": "デバイスの失敗"
+    },
+    "cooldownScope": {
+      "device": "デバイス単位",
+      "provider": "プロバイダー単位",
+      "account": "アカウント単位",
+      "model": "モデル単位"
+    },
     "why": {
       "cooldownUntil": "最近の失敗により一時的にスキップされました。冷却はタスク間で共有されます。選択時点で再試行まで約 {{seconds}} 秒でした。",
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",

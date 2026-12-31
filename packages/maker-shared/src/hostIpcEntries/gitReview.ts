@@ -214,6 +214,19 @@ const markdownPreview = object({
   error: nullableText,
 });
 
+const reviewRepos = object({
+  eligible: boolean,
+  repos: array(object({
+    relativePath: text,
+    branch: nullableText,
+    isDetached: boolean,
+    changedFiles: nullableNumber,
+  })),
+  defaultRepoPath: nullableText,
+  truncated: boolean,
+  truncatedReason: nullableEnum('repo-limit', 'dir-limit', 'timeout'),
+});
+
 const ignoreWhitespace = optional(boolean);
 const previewParams = object({ sessionId, diff: json, commitOid: maybe(gitText), branchBaseRef: maybe(gitText) });
 
@@ -269,6 +282,11 @@ export const GIT_REVIEW_IPC: readonly HostIpcEntry[] = [
     channel: 'git-review:open-target',
     params: [object({ sessionId, path: gitText })],
     result: object({ targetReal: text }),
+  }),
+  read({
+    channel: 'git-review:repos',
+    params: [object({ sessionId })],
+    result: reviewRepos,
   }),
   read({
     channel: 'git-review:summary',

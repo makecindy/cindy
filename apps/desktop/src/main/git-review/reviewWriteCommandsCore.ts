@@ -10,6 +10,7 @@ import { applyFileBatch, applyHunkSelection, GitReviewStageError } from './stage
 import { sameRepoRoot } from './worktreeFingerprint.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { readReviewData, parseTarget } from './readCore.js';
+import { parseOptionalRepoPath } from './multiRepoCore.js';
 import type {
   FileDiff,
   GitReviewDeps,
@@ -237,6 +238,7 @@ export function parseTargets(payload: unknown): {
   targets: ReviewFileTarget[];
   expectedRepoRoot?: string | null;
   ignoreWhitespace?: boolean;
+  repoPath?: string;
 } {
   const obj = requireObject(payload);
   const rawTargets = obj.targets;
@@ -263,19 +265,23 @@ export function parseTargets(payload: unknown): {
     }
     ignoreWhitespace = obj.ignoreWhitespace;
   }
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     targets: rawTargets.map(parseTarget),
     ...(expectedRepoRoot !== undefined ? { expectedRepoRoot } : {}),
     ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
-export function parseCommitPayload(payload: unknown): { sessionId: string; message: string; includeUnstaged: boolean } {
+export function parseCommitPayload(payload: unknown): { sessionId: string; message: string; includeUnstaged: boolean; repoPath?: string } {
   const obj = requireObject(payload);
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     message: requireString(obj.message, 'message'),
     includeUnstaged: obj.includeUnstaged === true,
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
@@ -283,6 +289,7 @@ export function parsePushPayload(payload: unknown): {
   sessionId: string;
   confirmForce?: ReviewPushConfirmForce;
   syncBeforePush?: boolean;
+  repoPath?: string;
 } {
   const obj = requireObject(payload);
   let confirmForce: ReviewPushConfirmForce | undefined;
@@ -294,10 +301,12 @@ export function parsePushPayload(payload: unknown): {
     };
   }
   const syncBeforePush = obj.syncBeforePush === true ? true : undefined;
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     confirmForce,
     syncBeforePush,
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 

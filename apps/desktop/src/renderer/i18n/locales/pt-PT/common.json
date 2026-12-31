@@ -15119,6 +15119,18 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "A impressão digital deste servidor ainda não foi confirmada. Liga-te uma vez em Ligação remota, nas Definições, e confirma a impressão digital; depois volta aqui para rever as alterações.",
         "SSH_PASSPHRASE_REQUIRED": "A chave deste servidor precisa da frase de acesso. Liga-te uma vez em Ligação remota, nas Definições, e introduz a frase de acesso; depois volta aqui para rever as alterações."
+      },
+      "repoSelector": {
+        "ariaLabel": "Repositório: {{path}}",
+        "listAria": "Escolher um repositório Git",
+        "tooltip": "Repositório {{path}}",
+        "tooltipWithBranch": "Repositório {{path}} ({{branch}})",
+        "searchPlaceholder": "Filtrar repositórios…",
+        "emptySearch": "Nenhum repositório correspondente",
+        "changedCount": "{{count}} ficheiros alterados",
+        "detached": "HEAD destacado",
+        "truncatedNotice": "A mostrar os primeiros {{count}} repositórios; alguns não foram listados.",
+        "disabledWhileWriting": "Aguarda que a operação Git atual termine antes de mudar de repositório."
       }
     },
     "subagents": {
@@ -30824,8 +30836,18 @@
       "refused": "O modelo recusou o pedido",
       "location": "Esta tarefa não pode utilizar esta localização"
     },
-    "cooldownKind": {"connection": "Falha de ligação", "billing": "Falha de faturação", "model": "Falha do modelo", "device": "Falha do dispositivo"},
-    "cooldownScope": {"device": "Dispositivo", "provider": "Fornecedor", "account": "Conta", "model": "Modelo"},
+    "cooldownKind": {
+      "connection": "Falha de ligação",
+      "billing": "Falha de faturação",
+      "model": "Falha do modelo",
+      "device": "Falha do dispositivo"
+    },
+    "cooldownScope": {
+      "device": "Dispositivo",
+      "provider": "Fornecedor",
+      "account": "Conta",
+      "model": "Modelo"
+    },
     "why": {
       "cooldownUntil": "Ignorado temporariamente após uma falha recente; o tempo de espera é partilhado entre tarefas. Na seleção, faltavam cerca de {{seconds}} segundos para tentar novamente.",
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",

@@ -1,0 +1,586 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+
+import {
+  isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinRoot,
+} from '@cindy/maker-core';
+
+import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { isPathInside } from './fsPathGuard.js';
+import { GitRunError, type runGit } from './gitRunner.js';
+import {
+  withSessionReviewWorkspace,
+  type ScopeResolverDeps,
+  type SessionReviewRow,
+} from './scopeResolverCore.js';
+import { probeSvnWorkingCopy } from './svnReader.js';
+import type {
+  ReviewRepoEntry,
+  ReviewReposResult,
+  ReviewReposTruncatedReason,
+} from './types.js';
+
+export const REVIEW_REPO_MAX_DEPTH = 2;
+export const REVIEW_REPO_MAX_COUNT = 40;
+export const REVIEW_REPO_MAX_VISITED_DIRS = 400;
+export const REVIEW_REPO_SCAN_TIMEOUT_MS = 2_000;
+export const REVIEW_REPO_PROBE_CONCURRENCY = 4;
+
+const REVIEW_REPO_SKIPPED_DIR_NAMES = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'vendor',
+  '.venv',
+]);
+
+const MAX_REPO_PATH_LENGTH = 1024;
+const PER_REPO_GIT_TIMEOUT_MS = 500;
+const VALIDATE_GIT_TIMEOUT_MS = 5_000;
+
+export const INELIGIBLE_REVIEW_REPOS_RESULT: ReviewReposResult = {
+  eligible: false,
+  repos: [],
+  defaultRepoPath: null,
+  truncated: false,
+  truncatedReason: null,
+};
+
+function isGitUnavailable(err: unknown): boolean {
+  return err instanceof GitRunError && (
+    err.exitCode === 127 ||
+    (err.exitCode === null && (err.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT')
+  );
+}
+
+export function isSafeReviewRepoPath(repoPath: string): boolean {
+  if (
+    !repoPath ||
+    repoPath.length > MAX_REPO_PATH_LENGTH ||
+    repoPath.includes('\0') ||
+    repoPath.startsWith('/') ||
+    repoPath.includes('\\') ||
+    /^[a-zA-Z]:/.test(repoPath)
+  ) {
+    return false;
+  }
+  const segments = repoPath.split('/');
+  if (segments.length === 0 || segments.length > REVIEW_REPO_MAX_DEPTH) return false;
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..' || segment.startsWith('.')) return false;
+    const lower = segment.toLowerCase();
+    if (REVIEW_REPO_SKIPPED_DIR_NAMES.has(lower)) return false;
+    const windowsNormalized = segment.replace(/[. ]+$/g, '').toLowerCase();
+    if (windowsNormalized === '.git' || /^git~\d+$/i.test(segment)) return false;
+  }
+  return !isReviewSensitiveCredentialPath(`/${repoPath}`);
+}
+
+export function parseOptionalRepoPath(obj: Record<string, unknown>): string | null {
+  const value = obj.repoPath;
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !isSafeReviewRepoPath(value)) {
+    throwIpcError('INVALID_PARAMS', 'repoPath is invalid');
+  }
+  return value;
+}
+
+export function hasSelectedRepoPath(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  const value = (payload as Record<string, unknown>).repoPath;
+  return value !== undefined && value !== null;
+}
+
+export function assertNoSelectedRepoPath(
+  payload: unknown,
+  code: 'PRECONDITION_FAILED' | 'UNSUPPORTED_CAPABILITY',
+  message: string,
+): void {
+  if (hasSelectedRepoPath(payload)) {
+    throwIpcError(code, message);
+  }
+}
+
+async function probeRepoRoot(
+  dir: string,
+  git: typeof runGit,
+  timeoutMs: number,
+): Promise<{ repoRoot: string | null; gitUnavailable: boolean }> {
+  try {
+    const { stdout } = await git(['rev-parse', '--show-toplevel'], {
+      cwd: dir,
+      readOnly: true,
+      timeoutMs,
+    });
+    const root = stdout.trim();
+    if (!root) return { repoRoot: null, gitUnavailable: false };
+    const real = await fs.realpath(root).catch(() => path.resolve(root));
+    return { repoRoot: real, gitUnavailable: false };
+  } catch (err) {
+    return { repoRoot: null, gitUnavailable: isGitUnavailable(err) };
+  }
+}
+
+async function isVerifiedGitRepoRoot(
+  candidateReal: string,
+  git: typeof runGit,
+  timeoutMs: number,
+): Promise<boolean> {
+  const dotGitStat = await fs.lstat(path.join(candidateReal, '.git')).catch(() => null);
+  if (!dotGitStat || dotGitStat.isSymbolicLink()) return false;
+  if (!dotGitStat.isDirectory() && !dotGitStat.isFile()) return false;
+  const probe = await probeRepoRoot(candidateReal, git, timeoutMs);
+  return probe.repoRoot === candidateReal;
+}
+
+function parsePorcelainV2BranchAndCount(stdout: string): {
+  branch: string | null;
+  isDetached: boolean;
+  changedFiles: number;
+} {
+  let branch: string | null = null;
+  let isDetached = false;
+  let changedFiles = 0;
+  const records = stdout.split('\0');
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i];
+    if (!record) continue;
+    if (record.startsWith('# branch.head ')) {
+      const value = record.slice('# branch.head '.length).trim();
+      if (value === '(detached)') {
+        branch = null;
+        isDetached = true;
+      } else if (value) {
+        branch = value;
+        isDetached = false;
+      }
+      continue;
+    }
+    if (record.startsWith('2 ')) {
+      changedFiles += 1;
+      i += 1;
+      continue;
+    }
+    if (record.startsWith('1 ') || record.startsWith('u ') || record.startsWith('? ')) {
+      changedFiles += 1;
+    }
+  }
+  return { branch, isDetached, changedFiles };
+}
+
+async function readHeadFromDotGit(repoRoot: string): Promise<{
+  branch: string | null;
+  isDetached: boolean;
+}> {
+  try {
+    const dotGitPath = path.join(repoRoot, '.git');
+    const dotGitStat = await fs.lstat(dotGitPath);
+    if (dotGitStat.isSymbolicLink()) return { branch: null, isDetached: false };
+    let headPath: string;
+    if (dotGitStat.isDirectory()) {
+      headPath = path.join(dotGitPath, 'HEAD');
+    } else if (dotGitStat.isFile()) {
+      const raw = await fs.readFile(dotGitPath, 'utf8');
+      const match = /^gitdir:\s*(.+)$/m.exec(raw);
+      if (!match) return { branch: null, isDetached: false };
+      headPath = path.resolve(repoRoot, match[1].trim(), 'HEAD');
+    } else {
+      return { branch: null, isDetached: false };
+    }
+    const headContent = (await fs.readFile(headPath, 'utf8')).trim();
+    if (headContent.startsWith('ref: refs/heads/')) {
+      return { branch: headContent.slice('ref: refs/heads/'.length).trim() || null, isDetached: false };
+    }
+    if (headContent.startsWith('ref: ')) {
+      return { branch: headContent.slice('ref: '.length).trim() || null, isDetached: false };
+    }
+    if (/^[0-9a-f]{40,64}$/i.test(headContent)) {
+      return { branch: null, isDetached: true };
+    }
+    return { branch: null, isDetached: false };
+  } catch {
+    return { branch: null, isDetached: false };
+  }
+}
+
+async function probeRepoMetadata(
+  repoReal: string,
+  git: typeof runGit,
+  remainingMs: number,
+): Promise<{ branch: string | null; isDetached: boolean; changedFiles: number | null }> {
+  if (remainingMs >= 100) {
+    try {
+      const { stdout } = await git(
+        ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal'],
+        {
+          cwd: repoReal,
+          readOnly: true,
+          timeoutMs: Math.min(PER_REPO_GIT_TIMEOUT_MS, remainingMs),
+        },
+      );
+      return parsePorcelainV2BranchAndCount(stdout);
+    } catch {
+      const fallback = await readHeadFromDotGit(repoReal);
+      return { ...fallback, changedFiles: null };
+    }
+  }
+  const fallback = await readHeadFromDotGit(repoReal);
+  return { ...fallback, changedFiles: null };
+}
+
+async function mapWithLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await mapper(items[index]);
+      }
+    }),
+  );
+  return results;
+}
+
+type EligibilityResult =
+  | { eligible: true; workingDirReal: string; row: SessionReviewRow }
+  | { eligible: false; reason: string };
+
+async function checkMultiRepoEligibility(
+  sessionId: string,
+  deps: ScopeResolverDeps,
+  gitTimeoutMs = VALIDATE_GIT_TIMEOUT_MS,
+): Promise<EligibilityResult> {
+  if (isDeviceLinkInvoke()) {
+    return { eligible: false, reason: 'Repository selection is unavailable for remote or shared task review' };
+  }
+  const row = await deps.getSessionRow(sessionId);
+  if (!row) {
+    return { eligible: false, reason: 'Session not found' };
+  }
+  if (row.remoteHostId) {
+    return { eligible: false, reason: 'Repository selection is unavailable for SSH sessions' };
+  }
+  if (deps.getManagedWorktreePath(sessionId) ?? row.worktreePath) {
+    return { eligible: false, reason: 'Repository selection is unavailable for worktree sessions' };
+  }
+  if (!row.workingDir) {
+    return { eligible: false, reason: 'This session has no local workdir' };
+  }
+  const workingDirReal = await fs.realpath(row.workingDir).catch(() => null);
+  if (!workingDirReal) {
+    return { eligible: false, reason: 'Session working directory does not exist' };
+  }
+  const dirStat = await fs.stat(workingDirReal).catch(() => null);
+  if (!dirStat?.isDirectory()) {
+    return { eligible: false, reason: 'Session working directory is not a directory' };
+  }
+  if (await probeSvnWorkingCopy(workingDirReal).catch(() => null)) {
+    return { eligible: false, reason: 'Repository selection is unavailable for SVN working copies' };
+  }
+  const rootProbe = await probeRepoRoot(workingDirReal, deps.git, gitTimeoutMs);
+  if (rootProbe.gitUnavailable) {
+    return { eligible: false, reason: 'Git is not available on this computer' };
+  }
+  if (rootProbe.repoRoot) {
+    return { eligible: false, reason: 'Repository selection is unavailable when working directory is a repository' };
+  }
+  return { eligible: true, workingDirReal, row };
+}
+
+export interface DiscoverReviewReposOptions {
+  git: typeof runGit;
+  maxDepth?: number;
+  maxRepos?: number;
+  maxVisitedDirs?: number;
+  maxDurationMs?: number;
+  maxConcurrency?: number;
+  now?: () => number;
+}
+
+export interface DiscoveredReviewRepos {
+  repos: ReviewRepoEntry[];
+  realPathByRelative: ReadonlyMap<string, string>;
+  truncated: boolean;
+  truncatedReason: ReviewReposTruncatedReason | null;
+}
+
+export async function discoverReviewReposInDir(
+  workingDirReal: string,
+  options: DiscoverReviewReposOptions,
+): Promise<DiscoveredReviewRepos> {
+  const maxDepth = options.maxDepth ?? REVIEW_REPO_MAX_DEPTH;
+  const maxRepos = options.maxRepos ?? REVIEW_REPO_MAX_COUNT;
+  const maxVisitedDirs = options.maxVisitedDirs ?? REVIEW_REPO_MAX_VISITED_DIRS;
+  const maxDurationMs = options.maxDurationMs ?? REVIEW_REPO_SCAN_TIMEOUT_MS;
+  const maxConcurrency = options.maxConcurrency ?? REVIEW_REPO_PROBE_CONCURRENCY;
+  const now = options.now ?? (() => Date.now());
+  const startedAt = now();
+  const remainingMs = () => maxDurationMs - (now() - startedAt);
+
+  const queue: Array<{ dir: string; relativePath: string; depth: number }> = [
+    { dir: workingDirReal, relativePath: '', depth: 0 },
+  ];
+  const candidates: Array<{ realPath: string; relativePath: string }> = [];
+  let visitedDirs = 0;
+  let truncated = false;
+  let truncatedReason: ReviewReposTruncatedReason | null = null;
+  let queueIndex = 0;
+
+  while (queueIndex < queue.length) {
+    if (remainingMs() <= 0) {
+      truncated = true;
+      truncatedReason = 'timeout';
+      break;
+    }
+    if (visitedDirs >= maxVisitedDirs) {
+      truncated = true;
+      truncatedReason = 'dir-limit';
+      break;
+    }
+    const current = queue[queueIndex];
+    queueIndex += 1;
+    visitedDirs += 1;
+
+    const entries = await fs.readdir(current.dir, { withFileTypes: true }).catch(() => null);
+    if (!entries) continue;
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+    for (const entry of entries) {
+      if (remainingMs() <= 0) {
+        truncated = true;
+        truncatedReason = 'timeout';
+        break;
+      }
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      if (entry.name.startsWith('.')) continue;
+      if (REVIEW_REPO_SKIPPED_DIR_NAMES.has(entry.name.toLowerCase())) continue;
+
+      const childPath = path.join(current.dir, entry.name);
+      const childRelative = current.relativePath
+        ? `${current.relativePath}/${entry.name}`
+        : entry.name;
+      if (
+        isReviewSensitiveCredentialPathWithinRoot(childPath, workingDirReal) ||
+        isReviewSensitiveCredentialPath(`/${childRelative}`)
+      ) {
+        continue;
+      }
+
+      const dotGitStat = await fs.lstat(path.join(childPath, '.git')).catch(() => null);
+      if (dotGitStat) {
+        if (dotGitStat.isSymbolicLink()) continue;
+        if (!dotGitStat.isDirectory() && !dotGitStat.isFile()) continue;
+        const childStat = await fs.lstat(childPath).catch(() => null);
+        if (!childStat || childStat.isSymbolicLink() || !childStat.isDirectory()) continue;
+        const childReal = await fs.realpath(childPath).catch(() => null);
+        if (!childReal || childReal === workingDirReal || !isPathInside(workingDirReal, childReal)) {
+          continue;
+        }
+        candidates.push({ realPath: childReal, relativePath: childRelative });
+        if (candidates.length > maxRepos) {
+          truncated = true;
+          truncatedReason = 'repo-limit';
+          break;
+        }
+        continue;
+      }
+
+      if (current.depth + 1 < maxDepth) {
+        queue.push({ dir: childPath, relativePath: childRelative, depth: current.depth + 1 });
+      }
+    }
+
+    if (truncated) break;
+  }
+
+  const verifiedResults = await mapWithLimit(candidates, maxConcurrency, async (candidate) => {
+    const budget = remainingMs();
+    if (budget <= 0) {
+      truncated = true;
+      if (!truncatedReason) truncatedReason = 'timeout';
+      return null;
+    }
+    const valid = await isVerifiedGitRepoRoot(
+      candidate.realPath,
+      options.git,
+      Math.min(PER_REPO_GIT_TIMEOUT_MS, Math.max(50, budget)),
+    );
+    if (!valid) return null;
+    const metadata = await probeRepoMetadata(candidate.realPath, options.git, remainingMs());
+    return {
+      realPath: candidate.realPath,
+      entry: {
+        relativePath: candidate.relativePath,
+        branch: metadata.branch,
+        isDetached: metadata.isDetached,
+        changedFiles: metadata.changedFiles,
+      },
+    };
+  });
+
+  const validItems = verifiedResults.filter(
+    (item): item is { realPath: string; entry: ReviewRepoEntry } => item !== null,
+  );
+  validItems.sort((a, b) =>
+    a.entry.relativePath < b.entry.relativePath
+      ? -1
+      : a.entry.relativePath > b.entry.relativePath
+        ? 1
+        : 0,
+  );
+  if (validItems.length > maxRepos) {
+    truncated = true;
+    truncatedReason = 'repo-limit';
+    validItems.length = maxRepos;
+  }
+
+  const realPathByRelative = new Map<string, string>();
+  const repos: ReviewRepoEntry[] = [];
+  for (const item of validItems) {
+    realPathByRelative.set(item.entry.relativePath, item.realPath);
+    repos.push(item.entry);
+  }
+  return { repos, realPathByRelative, truncated, truncatedReason };
+}
+
+export async function listReviewRepos(
+  sessionId: string,
+  deps: ScopeResolverDeps,
+  options: Omit<DiscoverReviewReposOptions, 'git'> = {},
+): Promise<ReviewReposResult> {
+  const eligibility = await checkMultiRepoEligibility(sessionId, deps);
+  if (!eligibility.eligible) {
+    return { ...INELIGIBLE_REVIEW_REPOS_RESULT };
+  }
+  const discovered = await discoverReviewReposInDir(eligibility.workingDirReal, {
+    ...options,
+    git: deps.git,
+  });
+  if (discovered.repos.length === 0) {
+    return {
+      eligible: true,
+      repos: [],
+      defaultRepoPath: null,
+      truncated: discovered.truncated,
+      truncatedReason: discovered.truncatedReason,
+    };
+  }
+  if (discovered.repos.length === 1) {
+    return {
+      eligible: true,
+      repos: discovered.repos,
+      defaultRepoPath: discovered.repos[0].relativePath,
+      truncated: discovered.truncated,
+      truncatedReason: discovered.truncatedReason,
+    };
+  }
+
+  let defaultRepoPath: string | null = null;
+  try {
+    const resolved = await deps.resolveSessionDir({
+      sessionId,
+      fallbackWorktreePath: null,
+      fallbackWorkingDir: eligibility.row.workingDir,
+    });
+    if (resolved.workdir && resolved.source !== 'remote') {
+      const autoProbe = await probeRepoRoot(resolved.workdir, deps.git, PER_REPO_GIT_TIMEOUT_MS);
+      if (autoProbe.repoRoot) {
+        for (const [relativePath, realPath] of discovered.realPathByRelative) {
+          if (realPath === autoProbe.repoRoot) {
+            defaultRepoPath = relativePath;
+            break;
+          }
+        }
+      }
+    }
+  } catch {
+    defaultRepoPath = null;
+  }
+
+  if (!defaultRepoPath) {
+    const firstDirty = discovered.repos.find(
+      (repo) => repo.changedFiles !== null && repo.changedFiles > 0,
+    );
+    defaultRepoPath = firstDirty?.relativePath ?? discovered.repos[0].relativePath;
+  }
+
+  return {
+    eligible: true,
+    repos: discovered.repos,
+    defaultRepoPath,
+    truncated: discovered.truncated,
+    truncatedReason: discovered.truncatedReason,
+  };
+}
+
+export async function resolveValidatedReviewRepoRoot(
+  sessionId: string,
+  repoPath: string,
+  deps: ScopeResolverDeps,
+): Promise<string> {
+  if (!isSafeReviewRepoPath(repoPath)) {
+    throwIpcError('INVALID_PARAMS', 'repoPath is invalid');
+  }
+  const eligibility = await checkMultiRepoEligibility(sessionId, deps);
+  if (!eligibility.eligible) {
+    throwIpcError('PRECONDITION_FAILED', eligibility.reason);
+  }
+  const { workingDirReal } = eligibility;
+  const segments = repoPath.split('/');
+  let current = workingDirReal;
+  for (let i = 0; i < segments.length; i += 1) {
+    current = path.join(current, segments[i]);
+    const st = await fs.lstat(current).catch(() => null);
+    if (!st) {
+      throwIpcError('PRECONDITION_FAILED', 'Selected repository does not exist');
+    }
+    if (st.isSymbolicLink()) {
+      throwIpcError('INVALID_PARAMS', 'Selected repository cannot follow symbolic links');
+    }
+    if (!st.isDirectory()) {
+      throwIpcError('PRECONDITION_FAILED', 'Selected repository is not a directory');
+    }
+    if (i < segments.length - 1) {
+      const ancestorDotGit = await fs.lstat(path.join(current, '.git')).catch(() => null);
+      if (ancestorDotGit) {
+        throwIpcError('PRECONDITION_FAILED', 'Selected path is inside another repository');
+      }
+    }
+  }
+  const candidateReal = await fs.realpath(current).catch(() => null);
+  if (!candidateReal || candidateReal === workingDirReal || !isPathInside(workingDirReal, candidateReal)) {
+    throwIpcError('INVALID_PARAMS', 'Selected repository resolves outside the working directory');
+  }
+  if (
+    isReviewSensitiveCredentialPathWithinRoot(candidateReal, workingDirReal) ||
+    isReviewSensitiveCredentialPath(`/${repoPath}`)
+  ) {
+    throwIpcError('PRECONDITION_FAILED', 'Selected repository path is not allowed');
+  }
+  if (!(await isVerifiedGitRepoRoot(candidateReal, deps.git, VALIDATE_GIT_TIMEOUT_MS))) {
+    throwIpcError('PRECONDITION_FAILED', 'Selected path is not a git repository root');
+  }
+  return candidateReal;
+}
+
+export async function withValidatedReviewRepo<T>(
+  sessionId: string,
+  repoPath: string | null | undefined,
+  deps: ScopeResolverDeps,
+  task: () => Promise<T>,
+): Promise<T> {
+  if (repoPath === undefined || repoPath === null) {
+    return task();
+  }
+  const repoRootReal = await resolveValidatedReviewRepoRoot(sessionId, repoPath, deps);
+  return withSessionReviewWorkspace(sessionId, repoRootReal, task);
+}
