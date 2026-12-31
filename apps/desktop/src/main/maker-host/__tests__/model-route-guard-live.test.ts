@@ -124,6 +124,7 @@ describe('resolveDefaultScheduleRoute', () => {
     });
     h.listProviders.mockResolvedValue([{
       id: 'mimo-token-plan', name: 'MiMo Token Plan', connected: true, source: 'user',
+      auth: { method: 'apiKey' },
       agents: ['pi'], routing: { pi: {} }, models: { pi: [
         { id: 'mimo-v2.6-pro-ultraspeed', sortOrder: 0, newSessionDefault: ['pi'] },
         { id: 'mimo-v2.6-flash', sortOrder: 1 },
