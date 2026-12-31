@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { MarketSourceConfig } from '../../../shared/pluginMarket';
 import { marketSourceKey } from '../../../shared/pluginMarket';
@@ -116,6 +116,199 @@ describe('MarketSourceStore', () => {
     expect(store.list().map((item) => item.name)).toEqual(['openai/plugins']);
     store.add(config({ name: 'other/hub' }));
     expect(store.list().map((item) => item.name).sort()).toEqual(['openai/plugins', 'other/hub']);
+  });
+
+  it('backs up a truncated sources file and restores the other sources from a valid .bak on add', () => {
+    const store = makeStore();
+    store.add(config());
+    const file = (store as unknown as { filePathSource: string }).filePathSource;
+    const dir = path.dirname(file);
+    const backup = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(`${file}.bak`, backup);
+    const truncated = backup.slice(0, Math.floor(backup.length / 2));
+    fs.writeFileSync(file, truncated);
+
+    store.add(config({ name: 'other/hub' }));
+
+    expect(store.list().map((item) => item.name)).toEqual(['openai/plugins', 'other/hub']);
+    expect(fs.existsSync(`${file}.bak`)).toBe(false);
+    const corruptFiles = fs
+      .readdirSync(dir)
+      .filter((name) => /^sources\.v1\.json\.corrupt-\d+-[0-9a-f]{8}$/.test(name));
+    expect(corruptFiles).toHaveLength(1);
+    const corruptName = corruptFiles[0]!;
+    expect(fs.readFileSync(path.join(dir, corruptName), 'utf8')).toBe(truncated);
+    expect(fs.readFileSync(path.join(dir, `${corruptName}.bak`), 'utf8')).toBe(backup);
+  });
+
+  it.each([
+    ['wrong schema version', JSON.stringify({ schemaVersion: 2, sources: [] })],
+    ['missing sources array', JSON.stringify({ schemaVersion: 1, sources: {} })],
+  ])('backs up a corrupt file and an unusable .bak aside and writes the new source on add: %s', (_label, contents) => {
+    const store = makeStore();
+    const file = (store as unknown as { filePathSource: string }).filePathSource;
+    const dir = path.dirname(file);
+    fs.writeFileSync(file, contents);
+    fs.writeFileSync(`${file}.bak`, '{invalid');
+
+    store.add(config());
+
+    expect(store.list().map((item) => item.name)).toEqual(['openai/plugins']);
+    const corruptFiles = fs
+      .readdirSync(dir)
+      .filter((name) => /^sources\.v1\.json\.corrupt-\d+-[0-9a-f]{8}$/.test(name));
+    expect(corruptFiles).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, corruptFiles[0]!), 'utf8')).toBe(contents);
+    expect(fs.readFileSync(path.join(dir, `${corruptFiles[0]!}.bak`), 'utf8')).toBe('{invalid');
+  });
+
+  it('preserves corrupt .bak content in a backup file when main sources file is missing on add', () => {
+    const store = makeStore();
+    const file = (store as unknown as { filePathSource: string }).filePathSource;
+    const dir = path.dirname(file);
+    const corruptBak = '{"schemaVersion":1,"sources":[{"name":"lost"';
+    fs.writeFileSync(`${file}.bak`, corruptBak);
+
+    store.add(config());
+
+    expect(store.list().map((item) => item.name)).toEqual(['openai/plugins']);
+    expect(fs.existsSync(`${file}.bak`)).toBe(false);
+    const corruptFiles = fs
+      .readdirSync(dir)
+      .filter((name) => /^sources\.v1\.json\.corrupt-\d+-[0-9a-f]{8}$/.test(name));
+    expect(corruptFiles).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, corruptFiles[0]!), 'utf8')).toBe(corruptBak);
+  });
+
+  it('refuses to write and leaves corrupt file and .bak intact when corrupt backup write fails', () => {
+    const store = makeStore();
+    store.add(config());
+    const file = (store as unknown as { filePathSource: string }).filePathSource;
+    const dir = path.dirname(file);
+    const backup = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(`${file}.bak`, backup);
+    const truncated = backup.slice(0, Math.floor(backup.length / 2));
+    fs.writeFileSync(file, truncated);
+
+    const open = fs.openSync.bind(fs);
+    const failure = Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    const spy = vi.spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+      const targetStr = String(target);
+      if (targetStr.includes('.corrupt-') && !targetStr.endsWith('.bak')) throw failure;
+      return open(target, flags, mode);
+    });
+    try {
+      expect(() => store.add(config({ name: 'other/hub' }))).toThrow(/EPERM/);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(fs.readFileSync(file, 'utf8')).toBe(truncated);
+    expect(fs.readFileSync(`${file}.bak`, 'utf8')).toBe(backup);
+    expect(fs.readdirSync(dir).filter((name) => name.includes('.corrupt-'))).toEqual([]);
+  });
+
+  it('keeps corrupt main file intact when write fails after backup and avoids duplicate backups on retry', () => {
+    const store = makeStore();
+    store.add(config());
+    const file = (store as unknown as { filePathSource: string }).filePathSource;
+    const dir = path.dirname(file);
+    const backup = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(`${file}.bak`, backup);
+    const truncated = backup.slice(0, Math.floor(backup.length / 2));
+    fs.writeFileSync(file, truncated);
+
+    const open = fs.openSync.bind(fs);
+    const failure = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    const spy = vi.spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+      if (String(target).startsWith(file) && String(target).endsWith('.tmp')) throw failure;
+      return open(target, flags, mode);
+    });
+    try {
+      expect(() => store.add(config({ name: 'other/hub' }))).toThrow(/ENOSPC/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(truncated);
+      expect(fs.readFileSync(`${file}.bak`, 'utf8')).toBe(backup);
+      expect(() => store.add(config({ name: 'other/hub' }))).toThrow(/ENOSPC/);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const corruptBeforeRetry = fs
+      .readdirSync(dir)
+      .filter((name) => /^sources\.v1\.json\.corrupt-\d+-[0-9a-f]{8}$/.test(name));
+    expect(corruptBeforeRetry).toHaveLength(1);
+    const corruptName = corruptBeforeRetry[0]!;
+    expect(fs.readFileSync(path.join(dir, corruptName), 'utf8')).toBe(truncated);
+    expect(fs.readFileSync(path.join(dir, `${corruptName}.bak`), 'utf8')).toBe(backup);
+
+    store.add(config({ name: 'other/hub' }));
+    expect(store.list().map((item) => item.name)).toEqual(['openai/plugins', 'other/hub']);
+    const corruptAfterRetry = fs
+      .readdirSync(dir)
+      .filter((name) => /^sources\.v1\.json\.corrupt-\d+-[0-9a-f]{8}$/.test(name));
+    expect(corruptAfterRetry).toEqual([corruptName]);
+  });
+
+  it('leaves a corrupt sources file and its .bak untouched without throwing on update and remove', () => {
+    const store = makeStore();
+    store.add(config());
+    const file = (store as unknown as { filePathSource: string }).filePathSource;
+    const dir = path.dirname(file);
+    const backup = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(`${file}.bak`, backup);
+    const truncated = backup.slice(0, Math.floor(backup.length / 2));
+    fs.writeFileSync(file, truncated);
+
+    expect(store.update('openai/plugins', { lastRevision: 'x' })).toBeUndefined();
+    expect(store.remove('openai/plugins')).toBeNull();
+    expect(fs.readFileSync(file, 'utf8')).toBe(truncated);
+    expect(fs.readFileSync(`${file}.bak`, 'utf8')).toBe(backup);
+    expect(fs.readdirSync(dir).filter((name) => name.includes('.corrupt-'))).toEqual([]);
+  });
+
+  it('rejects writes without creating corrupt backups while the file is unreadable and recovers', () => {
+    const store = makeStore();
+    store.add(config());
+    const file = (store as unknown as { filePathSource: string }).filePathSource;
+    const dir = path.dirname(file);
+    const original = fs.readFileSync(file, 'utf8');
+    const read = fs.readFileSync.bind(fs);
+    const failure = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    const interrupted = vi.spyOn(fs, 'readFileSync').mockImplementation((target, options) => {
+      if (target === file) throw failure;
+      return read(target, options);
+    });
+    try {
+      expect(() => store.add(config({ name: 'other/hub' }))).toThrow(/EBUSY/);
+      expect(() => store.update('openai/plugins', { lastRevision: 'x' })).toThrow(/EBUSY/);
+      expect(() => store.remove('openai/plugins')).toThrow(/EBUSY/);
+      expect(read(file, 'utf8')).toBe(original);
+      expect(fs.readdirSync(dir).filter((name) => name.includes('.corrupt-'))).toEqual([]);
+    } finally {
+      interrupted.mockRestore();
+    }
+
+    store.add(config({ name: 'other/hub' }));
+    store.update('other/hub', { lastRevision: 'recovered' });
+    expect(store.get('other/hub')?.lastRevision).toBe('recovered');
+    expect(store.list().map((item) => item.name).sort()).toEqual(['openai/plugins', 'other/hub']);
+    expect(store.remove('openai/plugins')?.name).toBe('openai/plugins');
+    expect(store.list().map((item) => item.name)).toEqual(['other/hub']);
+  });
+
+  it('listStrict throws on corrupt file, returns entries when valid, and respects repair: false', () => {
+    const store = makeStore();
+    store.add(config());
+    expect(store.listStrict().map((item) => item.name)).toEqual(['openai/plugins']);
+
+    const file = (store as unknown as { filePathSource: string }).filePathSource;
+    fs.renameSync(file, `${file}.bak`);
+    expect(store.listStrict({ repair: false }).map((item) => item.name)).toEqual(['openai/plugins']);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.existsSync(`${file}.bak`)).toBe(true);
+
+    fs.writeFileSync(file, '{invalid');
+    expect(() => store.listStrict({ repair: false })).toThrow(/corrupt/);
   });
 
   it('marketSourceKey never collides across distinct sources', () => {

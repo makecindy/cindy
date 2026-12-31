@@ -37,6 +37,37 @@ export function stageExclusiveFileSync(file: string, content: string, mode: numb
   }
 }
 
+export function writeExclusiveFilesSync(
+  entries: ReadonlyArray<{ filePath: string; contents: string | Buffer }>,
+  mode = 0o600,
+): void {
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW ?? 0);
+  const created: Array<{ filePath: string; identity: fs.BigIntStats | null }> = [];
+  try {
+    for (const { filePath, contents } of entries) {
+      const fd = fs.openSync(filePath, flags, mode);
+      const record: { filePath: string; identity: fs.BigIntStats | null } = { filePath, identity: null };
+      created.push(record);
+      try {
+        record.identity = fs.fstatSync(fd, { bigint: true });
+        fs.writeFileSync(fd, contents);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  } catch (error) {
+    for (const { filePath, identity } of created) {
+      if (!identity || sameFile(filePath, identity)) rmSyncQuiet(filePath);
+    }
+    throw error;
+  }
+}
+
 function rmSyncQuiet(target: string): void {
   try {
     fs.rmSync(target, { force: true, maxRetries: 3, retryDelay: 20 });
