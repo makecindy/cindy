@@ -93,7 +93,7 @@ describe('codexImageAuthBinding', () => {
         created: id !== 'openai',
       })) as never,
       acquireSubscriptionAccount: acquireSubscriptionAccount as never,
-      readLegacySubscriptionBelowReserve: vi.fn() as never,
+      readSubscriptionAccountReserveHold: vi.fn() as never,
       getChatgptBridgeAuthForDispatch: vi.fn() as never,
       invalidateChatgptBridgeAuth: vi.fn() as never,
       readRemoteReservePercent: () => 15,
@@ -116,11 +116,11 @@ describe('codexImageAuthBinding', () => {
   });
 
   it('checks the built-in login’s reserve only for requests that use that login', async () => {
-    const readReserve = vi.fn(async () => true);
+    const readReserve = vi.fn(async () => 'belowReserve' as const);
     const acquire = createCodexImageAuthAcquirer({
       resolveSubscriptionPoolProvider: ((id: string) => id === 'openai' ? { kind: 'openai', providerId: id } : null) as never,
       acquireSubscriptionAccount: vi.fn(async () => null) as never,
-      readLegacySubscriptionBelowReserve: readReserve,
+      readSubscriptionAccountReserveHold: readReserve,
       getChatgptBridgeAuthForDispatch: vi.fn() as never,
       invalidateChatgptBridgeAuth: vi.fn() as never,
       readRemoteReservePercent: () => 15,
@@ -129,6 +129,6 @@ describe('codexImageAuthBinding', () => {
     (await acquire('openai-independent', 'openai-independent/gpt-image-2', true)).release();
     expect(readReserve).not.toHaveBeenCalled();
     await expect(acquire('openai', 'openai/gpt-image-2', true)).rejects.toThrow('belowReserve');
-    expect(readReserve).toHaveBeenCalledExactlyOnceWith('openai', 'openai/gpt-image-2', 15);
+    expect(readReserve).toHaveBeenCalledExactlyOnceWith('openai', 'default', 'openai/gpt-image-2', 15);
   });
 });
