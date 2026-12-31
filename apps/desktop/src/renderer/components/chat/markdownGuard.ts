@@ -366,7 +366,8 @@ function scanMarkdown(
 
 type DegradedAnswerPart =
   | { kind: 'plain'; key: number; source: string; startLine: number }
-  | { kind: 'rich'; key: number; source: string; complete: true };
+  | { kind: 'rich'; key: number; source: string; complete: true }
+  | { kind: 'rich-overflow' };
 
 export function degradedAnswerParts(source: string, renderRichAnswers = false, emitSourceLines = false): DegradedAnswerPart[] {
   if (!renderRichAnswers || !/cindy-ui/i.test(source)) {
@@ -376,6 +377,7 @@ export function degradedAnswerParts(source: string, renderRichAnswers = false, e
   const result: DegradedAnswerPart[] = [];
   let remaining = MAX_FALLBACK_RICH_CHARS;
   let blocks = 0;
+  let hasRichOverflow = false;
   let start = 0;
   let startLine = 1;
   let cursor = 0;
@@ -388,6 +390,7 @@ export function degradedAnswerParts(source: string, renderRichAnswers = false, e
   };
   const addBlock = (key: number, end: number, body?: string) => {
     if (body === undefined || blocks >= MAX_FALLBACK_RICH_BLOCKS || body.length > remaining) {
+      if (body !== undefined) hasRichOverflow = true;
       text.push(source.slice(cursor, key));
       if (emitSourceLines) text.push(source.slice(key, end).replace(/[^\r\n]+/g, ''));
     } else {
@@ -424,6 +427,7 @@ export function degradedAnswerParts(source: string, renderRichAnswers = false, e
   });
   if (pending) addBlock(pending.key, source.length);
   flush(source.length);
+  if (hasRichOverflow) result.push({ kind: 'rich-overflow' });
   return result;
 }
 

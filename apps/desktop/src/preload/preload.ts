@@ -870,6 +870,7 @@ const fanOutDeviceLinkResponsivenessChanged = createIpcFanOut('device-link:respo
 const fanOutDeviceLinkUntrustedTransportChanged = createIpcFanOut(DEVICE_LINK_PUSH.UNTRUSTED_TRANSPORT_CHANGED);
 const fanOutDeviceLinkPeerLinkReopened = createIpcFanOut(DEVICE_LINK_PUSH.PEER_LINK_REOPENED);
 const fanOutDeviceLinkPeerLinkReset = createIpcFanOut(DEVICE_LINK_PUSH.PEER_LINK_RESET);
+const fanOutDeviceLinkSharedTaskHostSession = createIpcFanOut(DEVICE_LINK_PUSH.SHARED_TASK_HOST_SESSION);
 const fanOutDeviceLinkPeerLinksChanged = createIpcFanOut(DEVICE_LINK_PUSH.PEER_LINKS_CHANGED);
 const fanOutDeviceLinkDeviceDirectoryInvalidated = createIpcFanOut(DEVICE_LINK_PUSH.DEVICE_DIRECTORY_INVALIDATED);
 const fanOutDeviceLinkOfflineInboxIntentsChanged = createIpcFanOut(
@@ -4223,6 +4224,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       path: string | null;
       kind: 'file' | 'directory' | null;
     }> => ipcRenderer.invoke('dialog:show-open-resource', params ?? {}),
+    saveMarkdownFile: (params: {
+      sessionId: string;
+      defaultFileName?: string;
+      content: string;
+    }): Promise<{
+      status: 'ok' | 'canceled' | 'aborted';
+    }> => ipcRenderer.invoke('dialog:save-markdown-file', params),
   },
 
   openExternal: (url: string): Promise<{ success: boolean }> =>
@@ -4335,6 +4343,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | 'close-tab'
         | 'right-tab-prev'
         | 'right-tab-next'
+        | 'reopen-closed-tab'
         | 'app-shortcut';
       shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
@@ -4348,7 +4357,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         command === 'reload' ||
         command === 'close-tab' ||
         command === 'right-tab-prev' ||
-        command === 'right-tab-next'
+        command === 'right-tab-next' ||
+        command === 'reopen-closed-tab'
       ) {
         callback({ command });
       } else if (command === 'app-shortcut' && typeof record?.shortcutId === 'string') {
@@ -5529,6 +5539,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onUntrustedTransportChanged: fanOutDeviceLinkUntrustedTransportChanged,
     onPeerLinkReset: fanOutDeviceLinkPeerLinkReset,
     onPeerLinkReopened: fanOutDeviceLinkPeerLinkReopened,
+    onSharedTaskHostSession: fanOutDeviceLinkSharedTaskHostSession,
     mirrorCache: {
       getMessages: (
         deviceId: string,
