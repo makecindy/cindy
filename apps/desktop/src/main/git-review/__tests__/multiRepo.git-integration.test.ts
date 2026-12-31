@@ -1249,4 +1249,86 @@ describe('multi-repo IPC read and write isolation', () => {
       lstatSpy.mockRestore();
     }
   });
+
+  it('marks discovery incomplete on verifyGitRepoRoot .git EACCES/EIO and throws INTERNAL on workingDir realpath EIO', async () => {
+    const root = await makeTempDir('cindy-mr-verify-io-');
+    const alpha = await initTempRepo(path.join(root, 'alpha'), { branch: 'main' });
+    await initTempRepo(path.join(root, 'beta'), { branch: 'main' });
+    const alphaDotGit = path.join(alpha, '.git');
+    const gitWithEnv = (args: readonly string[], opts?: Parameters<typeof runGit>[1]) =>
+      runGit(args, { ...opts, extraEnv: { ...ISOLATED_GIT_ENV, ...opts?.extraEnv } });
+
+    for (const code of ['EACCES', 'EIO'] as const) {
+      let alphaDotGitCalls = 0;
+      const originalLstat = fs.lstat.bind(fs);
+      const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(((
+        target: Parameters<typeof fs.lstat>[0],
+        opts?: Parameters<typeof fs.lstat>[1],
+      ) => {
+        if (path.resolve(String(target)) === alphaDotGit) {
+          alphaDotGitCalls += 1;
+          if (alphaDotGitCalls === 2) {
+            const err = Object.assign(new Error(`simulated ${code}`), { code });
+            return Promise.reject(err);
+          }
+        }
+        return originalLstat(target, opts);
+      }) as typeof fs.lstat);
+      try {
+        const res = await discoverReviewReposInDir(root, { git: gitWithEnv });
+        expect(res.repos.map((r) => r.relativePath)).toEqual(['beta']);
+        expect(res.truncated).toBe(true);
+        expect(res.truncatedReason).toBeNull();
+      } finally {
+        lstatSpy.mockRestore();
+      }
+    }
+
+    const row: SessionReviewRow = {
+      id: 's-wd-realpath-eio',
+      workingDir: root,
+      worktreePath: null,
+      remoteHostId: null,
+    };
+    const originalRealpath = fs.realpath.bind(fs);
+    const realpathSpy = vi.spyOn(fs, 'realpath').mockImplementation(((
+      target: Parameters<typeof fs.realpath>[0],
+      opts?: Parameters<typeof fs.realpath>[1],
+    ) => {
+      if (path.resolve(String(target)) === root) {
+        const err = Object.assign(new Error('transient I/O error'), { code: 'EIO' });
+        return Promise.reject(err);
+      }
+      return originalRealpath(target, opts);
+    }) as typeof fs.realpath);
+    try {
+      await expect(listReviewRepos('s-wd-realpath-eio', makeDeps(row))).rejects.toThrow(
+        /\[INTERNAL\]/,
+      );
+    } finally {
+      realpathSpy.mockRestore();
+    }
+  });
+
+  it('filters out unselectable directory names such as C:odd and git~1 from repository discovery', async () => {
+    const root = await makeTempDir('cindy-mr-unsafe-name-');
+    await initTempRepo(path.join(root, 'alpha'), { branch: 'main' });
+    await initTempRepo(path.join(root, 'git~1'), { branch: 'main' });
+    if (process.platform !== 'win32') {
+      await initTempRepo(path.join(root, 'C:odd'), { branch: 'main' });
+    }
+    const row: SessionReviewRow = {
+      id: 's-unsafe-name',
+      workingDir: root,
+      worktreePath: null,
+      remoteHostId: null,
+    };
+
+    const res = await listReviewRepos('s-unsafe-name', makeDeps(row));
+    expect(res.eligible).toBe(true);
+    expect(res.repos.map((r) => r.relativePath)).toEqual(['alpha']);
+    expect(res.defaultRepoPath).toBe('alpha');
+    expect(res.truncated).toBe(false);
+    expect(res.truncatedReason).toBeNull();
+  });
 });

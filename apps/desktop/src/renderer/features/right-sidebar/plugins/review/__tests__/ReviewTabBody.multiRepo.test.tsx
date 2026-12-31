@@ -1943,4 +1943,135 @@ describe('ReviewTabBody multi-repository selection', () => {
     const restoredSnapBox = await screen.findByRole('textbox');
     expect(restoredSnapBox).toHaveProperty('value', 'snapshot note');
   });
+
+  it('retains implicitly selected repo on complete rescan when default changes or activeAutoRepo appears, and switches only when removed', async () => {
+    stubResizeObserver();
+    const sessionId = 's-complete-retain';
+    let phase: 'initial' | 'alpha-clean-beta-dirty' | 'auto-appears' | 'alpha-removed' = 'initial';
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => {
+      if (phase === 'alpha-clean-beta-dirty') {
+        return {
+          eligible: true,
+          repos: [
+            { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 0 },
+            { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 2 },
+          ],
+          defaultRepoPath: 'beta',
+          activeAutoRepo: null,
+          truncated: false,
+          truncatedReason: null,
+        };
+      }
+      if (phase === 'auto-appears') {
+        return {
+          eligible: true,
+          repos: [
+            { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 0 },
+            { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 2 },
+          ],
+          defaultRepoPath: null,
+          activeAutoRepo: {
+            name: 'alpha/.cindy-worktrees/wt',
+            branch: 'wt',
+            isDetached: false,
+            changedFiles: 1,
+          },
+          truncated: false,
+          truncatedReason: null,
+        };
+      }
+      if (phase === 'alpha-removed') {
+        return {
+          eligible: true,
+          repos: [{ relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 2 }],
+          defaultRepoPath: 'beta',
+          activeAutoRepo: null,
+          truncated: false,
+          truncatedReason: null,
+        };
+      }
+      return {
+        eligible: true,
+        repos: [
+          { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 1 },
+          { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 2 },
+        ],
+        defaultRepoPath: 'alpha',
+        activeAutoRepo: null,
+        truncated: false,
+        truncatedReason: null,
+      };
+    });
+    const alphaData = makeReviewData(sessionId, 'alpha', 'main', 'alpha.ts');
+    const betaData = makeReviewData(sessionId, 'beta', 'dev', 'beta.ts');
+    const wtData = makeReviewData(sessionId, 'alpha/.cindy-worktrees/wt', 'wt', 'wt.ts');
+    const get = vi.fn(async (params: { repoPath?: string | null }) => {
+      if (params.repoPath === 'alpha') return alphaData;
+      if (params.repoPath === 'beta') return betaData;
+      return wtData;
+    });
+    const commits = vi.fn(async (params: { repoPath?: string | null }) =>
+      makeCommitsData(sessionId, `/workspace/${params.repoPath ?? 'alpha'}`, 'main'),
+    );
+    const stageFile = vi.fn(
+      async (payload: { repoPath?: string }): Promise<ReviewStageOperationResult> => ({
+        data: payload.repoPath === 'beta' ? betaData : alphaData,
+        operation: { action: 'stage', succeeded: ['alpha.ts'], failed: [], partial: false },
+      }),
+    );
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, stageFile },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('alpha.ts')).length).toBeGreaterThan(0);
+
+    phase = 'alpha-clean-beta-dirty';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(2));
+
+    expect(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.stageAll' }));
+    await waitFor(() => expect(stageFile).toHaveBeenCalledTimes(1));
+    expect(stageFile.mock.calls[0]?.[0]).toMatchObject({
+      sessionId,
+      repoPath: 'alpha',
+    });
+
+    phase = 'auto-appears';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(3));
+
+    expect(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.stageAll' }));
+    await waitFor(() => expect(stageFile).toHaveBeenCalledTimes(2));
+    expect(stageFile.mock.calls[1]?.[0]).toMatchObject({
+      sessionId,
+      repoPath: 'alpha',
+    });
+
+    phase = 'alpha-removed';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(screen.getAllByText('beta.ts').length).toBeGreaterThan(0));
+    expect(get).toHaveBeenLastCalledWith({
+      sessionId,
+      ignoreWhitespace: false,
+      repoPath: 'beta',
+    });
+  });
 });

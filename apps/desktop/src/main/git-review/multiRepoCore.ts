@@ -111,18 +111,24 @@ async function probeRepoRoot(
   }
 }
 
-type RepoRootVerifyStatus = 'verified' | 'not-repo' | 'timed-out';
+type RepoRootVerifyStatus = 'verified' | 'not-repo' | 'timed-out' | 'io-error';
 
 async function verifyGitRepoRoot(
   candidateReal: string,
   git: typeof runGit,
   timeoutMs: number,
 ): Promise<RepoRootVerifyStatus> {
-  const dotGitStat = await fs.lstat(path.join(candidateReal, '.git'), { bigint: true }).catch(() => null);
-  if (!dotGitStat || dotGitStat.isSymbolicLink()) return 'not-repo';
+  let dotGitStat: BigIntStats;
+  try {
+    dotGitStat = await fs.lstat(path.join(candidateReal, '.git'), { bigint: true });
+  } catch (err) {
+    return isMissingPathError(err) ? 'not-repo' : 'io-error';
+  }
+  if (dotGitStat.isSymbolicLink()) return 'not-repo';
   if (!dotGitStat.isDirectory() && !dotGitStat.isFile()) return 'not-repo';
   const probe = await probeRepoRoot(candidateReal, git, timeoutMs);
-  if (probe.timedOut || probe.failed) return 'timed-out';
+  if (probe.timedOut) return 'timed-out';
+  if (probe.failed) return 'io-error';
   return probe.repoRoot === candidateReal ? 'verified' : 'not-repo';
 }
 
@@ -288,12 +294,25 @@ async function checkMultiRepoEligibility(
   if (!row.workingDir) {
     return { eligible: false, reason: 'This session has no local workdir' };
   }
-  const workingDirReal = await fs.realpath(row.workingDir).catch(() => null);
-  if (!workingDirReal) {
-    return { eligible: false, reason: 'Session working directory does not exist' };
+  let workingDirReal: string;
+  try {
+    workingDirReal = await fs.realpath(row.workingDir);
+  } catch (err) {
+    if (isMissingPathError(err)) {
+      return { eligible: false, reason: 'Session working directory does not exist' };
+    }
+    return { eligible: 'timed-out', reason: 'Failed while inspecting working directory' };
   }
-  const dirStat = await fs.stat(workingDirReal, { bigint: true }).catch(() => null);
-  if (!dirStat?.isDirectory()) {
+  let dirStat: BigIntStats;
+  try {
+    dirStat = await fs.stat(workingDirReal, { bigint: true });
+  } catch (err) {
+    if (isMissingPathError(err)) {
+      return { eligible: false, reason: 'Session working directory does not exist' };
+    }
+    return { eligible: 'timed-out', reason: 'Failed while inspecting working directory' };
+  }
+  if (!dirStat.isDirectory()) {
     return { eligible: false, reason: 'Session working directory is not a directory' };
   }
   if (deps.authorizeDir && !(await deps.authorizeDir(workingDirReal))) {
@@ -399,6 +418,9 @@ export async function discoverReviewReposInDir(
       const childRelative = current.relativePath
         ? `${current.relativePath}/${entry.name}`
         : entry.name;
+      if (!isSafeReviewRepoPath(childRelative)) {
+        continue;
+      }
       if (
         isReviewSensitiveCredentialPathWithinRoot(childPath, workingDirReal) ||
         isReviewSensitiveCredentialPath(`/${childRelative}`)
@@ -471,6 +493,10 @@ export async function discoverReviewReposInDir(
     if (status === 'timed-out') {
       truncated = true;
       if (!truncatedReason) truncatedReason = 'timeout';
+      return null;
+    }
+    if (status === 'io-error') {
+      truncated = true;
       return null;
     }
     if (status !== 'verified') return null;
@@ -657,7 +683,14 @@ export async function resolveValidatedReviewRepoRoot(
       throwIpcError('PRECONDITION_FAILED', 'Selected repository is not a directory');
     }
     if (i < segments.length - 1) {
-      const ancestorDotGit = await fs.lstat(path.join(current, '.git'), { bigint: true }).catch(() => null);
+      let ancestorDotGit: BigIntStats | null = null;
+      try {
+        ancestorDotGit = await fs.lstat(path.join(current, '.git'), { bigint: true });
+      } catch (err) {
+        if (!isMissingPathError(err)) {
+          throwIpcError('INTERNAL', 'Failed while verifying selected repository path');
+        }
+      }
       if (ancestorDotGit) {
         throwIpcError('PRECONDITION_FAILED', 'Selected path is inside another repository');
       }
@@ -679,6 +712,9 @@ export async function resolveValidatedReviewRepoRoot(
   const verified = await verifyGitRepoRoot(candidateReal, deps.git, VALIDATE_GIT_TIMEOUT_MS);
   if (verified === 'timed-out') {
     throwIpcError('INTERNAL', 'Timed out while verifying selected git repository');
+  }
+  if (verified === 'io-error') {
+    throwIpcError('INTERNAL', 'Failed while verifying selected git repository');
   }
   if (verified !== 'verified') {
     throwIpcError('PRECONDITION_FAILED', 'Selected path is not a git repository root');

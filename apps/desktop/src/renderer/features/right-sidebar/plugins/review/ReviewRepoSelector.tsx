@@ -107,12 +107,18 @@ export function resolveEffectiveReviewRepoPath(
       return rememberedRepoPath;
     }
   }
-  if (reposResult.truncated && previousEffective) {
+  if (previousEffective) {
     if (previousEffective.repoPath !== null) {
-      return previousEffective.repoPath;
-    }
-    if (previousEffective.isAutoRepo) {
-      return null;
+      if (
+        reposResult.truncated ||
+        reposResult.repos.some((repo) => repo.relativePath === previousEffective.repoPath)
+      ) {
+        return previousEffective.repoPath;
+      }
+    } else if (previousEffective.isAutoRepo) {
+      if (reposResult.truncated || reposResult.activeAutoRepo !== null) {
+        return null;
+      }
     }
   }
   if (reposResult.activeAutoRepo) return null;
