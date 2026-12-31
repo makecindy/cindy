@@ -2215,6 +2215,56 @@ describe('logical field plans', () => {
       },
     );
 
+    it('leaves Return fallback when OTP form only has method-switch or non-submit Chinese buttons', () => {
+      const passwordSwitchAfterResend = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+        node('0.3', 'AXButton', { title: '发送验证码', frame: [100, 200, 140, 36] }),
+        node('0.4', 'AXButton', { title: '继续使用密码登录', frame: [100, 250, 180, 36] }),
+      ]));
+      expect(passwordSwitchAfterResend.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+
+      for (const nonSubmitLabel of ['验证码登录', '继续用微信登录', '登录中', '验证手机号', '允许通知']) {
+        const step = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXButton', { title: nonSubmitLabel, frame: [100, 200, 180, 36] }),
+        ]));
+        expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+      }
+    });
+
+    it('leaves Return fallback for countdown or in-progress send buttons while keeping explicit Chinese submits', () => {
+      for (const countdownLabel of ['发送 (30s)', '发送(59s)', '发送中']) {
+        const step = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXButton', { title: countdownLabel, frame: [100, 200, 140, 36] }),
+        ]));
+        expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+      }
+
+      for (const submitLabel of ['登录/注册', '验证并登录', '确认支付', '同意用户协议并登录', '下一步 >']) {
+        const step = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '验证码', frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXButton', { title: submitLabel, frame: [100, 200, 180, 36] }),
+        ]));
+        expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([submitLabel]);
+      }
+
+      const phoneOnlySendCode = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送验证码', frame: [100, 150, 140, 36] }),
+      ]));
+      expect(phoneOnlySendCode.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['发送验证码']);
+    });
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);
