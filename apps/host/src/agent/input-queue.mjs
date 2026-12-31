@@ -2207,8 +2207,8 @@ export function createInputQueue(deps) {
           }
           if (handoff && handoff.revalidatesOnAccept !== true) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           if (ssh) queued.createOpts.remoteHostId = ssh.authority.remoteHostId;
-          if (!handoff && !remoteAssignment && !assertCompanionInput && !schedulerContinuation
-              && typeof item?.[MCP_APP_MESSAGE_GUARD] !== 'function' && !item?.sharedTask && !caller?.sharedTask
+          if (!caller && !handoff && !remoteAssignment && !assertCompanionInput && !schedulerContinuation
+              && typeof item?.[MCP_APP_MESSAGE_GUARD] !== 'function' && !item?.sharedTask
               && !isAutomaticInputOriginKind(queued.origin?.kind) && queuedFilesContainImage(queued.files)) {
             await deps.assertPreSendCodexImageInput?.(id, item?.createOpts);
             check();
@@ -2437,20 +2437,35 @@ export function createInputQueue(deps) {
         refuseWhileHeld();
         const checkNew = deps.maintenance?.captureAdmission();
         assertLearnRevisionSendAvailable(id);
-        return command(id, async () => {
-          refuseWhileHeld();
-          assertLearnRevisionSendAvailable(id);
-          if (deps.isWorktreeProvisioningBlocked?.(id)) {
-            throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
-          }
-          if (message && typeof message === 'object' && 'type' in message && message.type === 'user' && userMessageContainsImage(message)) {
-            await deps.assertPreSendCodexImageInput?.(id, createOpts);
+        const remote = isDeviceLinkInvoke();
+        const expectedClearBoundary = readExpectedClearBoundary(sendOpts);
+        const entryGeneration = coordinator.getGeneration(id);
+        const entryRouteSignal = inputRouteSignal(id, entryGeneration);
+        return command(id, async (state, admission) => {
+          const assertSendReady = () => {
             assertCurrent();
+            if (closing || state.closed || state.admission !== admission
+                || !coordinator.isGenerationCurrent(id, entryGeneration)
+                || entryRouteSignal.aborted) {
+              throw new Error('input cancelled before acceptance');
+            }
+            sendOpts?.signal?.throwIfAborted();
             refuseWhileHeld();
             assertLearnRevisionSendAvailable(id);
+            assertTaskAcceptsInput(id);
+            assertTaskNotBeingRemoved(id);
+            assertExpectedClearBoundary(id, expectedClearBoundary);
+            if (deps.isWorktreeProvisioningBlocked?.(id)) {
+              throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
+            }
+          };
+          assertSendReady();
+          if (!remote && message && typeof message === 'object' && 'type' in message && message.type === 'user' && userMessageContainsImage(message)) {
+            await deps.assertPreSendCodexImageInput?.(id, createOpts);
+            assertSendReady();
           }
           try {
-            return await executor.send(id, message, createOpts, sendOpts, inputRouteSignal(id), checkNew);
+            return await executor.send(id, message, createOpts, sendOpts, entryRouteSignal, checkNew);
           } finally {
             notifyPeerBoardQueueChanged(id);
           }
@@ -2568,6 +2583,7 @@ export function createInputQueue(deps) {
         return projection;
       },
       steer(id, item, control, options) {
+        const remote = isDeviceLinkInvoke();
         if (!control?.handoff) item = bindSharedTaskInput(id, item, getDeviceLinkInvokeContext());
         const checkNew = deps.maintenance?.captureAdmission();
         assertLearnRevisionAvailable(id);
@@ -2629,9 +2645,20 @@ export function createInputQueue(deps) {
             assertSteerReady();
             if (row.origin?.kind === 'orca') steerOptions.beforeMutation = () => coordinatorDeps.assertQueuedOrcaAuthority(id, row);
           }
-          if (!steersStoredRow && !control?.handoff && typeof item?.[MCP_APP_MESSAGE_GUARD] !== 'function'
-              && !item?.sharedTask && !getDeviceLinkInvokeContext()?.sharedTask
-              && !isAutomaticInputOriginKind(composed.origin?.kind) && queuedFilesContainImage(composed.files)) {
+          const freshUserSteer = !remote && !steersStoredRow && !control?.handoff
+            && typeof item?.[MCP_APP_MESSAGE_GUARD] !== 'function'
+            && !item?.sharedTask && !getDeviceLinkInvokeContext()?.sharedTask
+            && !isAutomaticInputOriginKind(composed.origin?.kind);
+          if (freshUserSteer && item?.clientId) {
+            if (coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)
+                || coordinator.hasKnownClientId(id, item.clientId)) {
+              return true;
+            }
+            const known = await deps.getPersistedClientIds?.(id, [item.clientId]);
+            assertSteerReady();
+            if (known?.has(item.clientId)) return true;
+          }
+          if (freshUserSteer && queuedFilesContainImage(composed.files)) {
             await deps.assertPreSendCodexImageInput?.(id, item?.createOpts);
             assertSteerReady();
           }

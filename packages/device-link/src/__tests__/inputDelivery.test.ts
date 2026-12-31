@@ -37,10 +37,4 @@ describe("refusals the other computer returns before accepting input", () => {
       expect(remoteInputRefusal(message)).toBeUndefined();
     }
   });
-  it("treats pre-send MODEL_IMAGE_INPUT_UNSUPPORTED refusals as immediate enqueue refusals", () => {
-    expect(remoteInputRefusal("[PRECONDITION_FAILED] [MODEL_IMAGE_INPUT_UNSUPPORTED] Image input is not enabled for the current model."))
-      .toBe("other");
-    expect(remoteInputRefusal("[IPC_ERROR] [PRECONDITION_FAILED] [MODEL_IMAGE_INPUT_UNSUPPORTED] Image input is not enabled for the current model."))
-      .toBe("other");
-  });
 });

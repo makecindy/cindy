@@ -33,7 +33,6 @@ import {
   isRemoteCompactEncryptedContentError,
 } from '@cindy/maker-shared/error-redaction';
 import { requiresAgentErrorConfigurationChange as requiresConfigurationChange } from '@cindy/maker-shared/error-redaction';
-import { isModelImageInputUnsupportedProjectionError } from './inputProjectionError';
 import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import { i18n } from '@/i18n';
 import { attachmentTransferErrorI18nKey } from '@/device-link/attachmentTransferError';
@@ -319,7 +318,6 @@ export function autoReviewUnavailableGuidanceCode(sessionSource: unknown): strin
 }
 
 export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: unknown): string {
-  if (isModelImageInputUnsupportedProjectionError(message)) return 'message.queue.modelImageInputUnsupported';
   if (isCodexModelAccessDeniedMessage(message)) return 'session.tail.modelAccessDenied';
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
@@ -341,7 +339,6 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
 }
 
 export function remoteActionErrorI18nKey(message: string): string | null {
-  if (isModelImageInputUnsupportedProjectionError(message)) return 'message.queue.modelImageInputUnsupported';
   if (isCodexModelAccessDeniedMessage(message)) return 'session.tail.modelAccessDenied';
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';

@@ -3530,6 +3530,8 @@ const hostModelGroups = createHostModelGroups({
   readPendingSessionTarget: (sessionId) => runtimeSelection.readPendingTarget(sessionId),
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
+  readProviderGroupBinding: (sessionId) => hostProviderBindings.readProviderGroupBinding(sessionId),
+  getSelfDeviceId: () => deviceLink?.getSelfDeviceId() ?? currentDeviceId ?? null,
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
 });

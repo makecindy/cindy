@@ -331,22 +331,4 @@ describe('outbox retryability, creation failure classification, and error humani
       await i18n.changeLanguage(previousLanguage);
     }
   });
-
-  it('localizes pre-send MODEL_IMAGE_INPUT_UNSUPPORTED refusals across outbox and direct remote error surfaces', async () => {
-    const raw = '[PRECONDITION_FAILED] [MODEL_IMAGE_INPUT_UNSUPPORTED] Image input is not enabled for the current model.';
-    const error = new DeviceLinkError('IPC_ERROR' as never, raw);
-    const previousLanguage = i18n.language;
-    try {
-      for (const language of ['zh-CN', 'en'] as const) {
-        await i18n.changeLanguage(language);
-        const expected = i18n.t('message.queue.modelImageInputUnsupported');
-        expect(describeOutboxEnqueueRefusal(error)).toBe(expected);
-        expect(humanizeOutboxFailureError(raw)).toBe(expected);
-        expect(humanizeRemoteError(error)).toBe(expected);
-        expect(describeRemoteError(raw)).toBe(expected);
-      }
-    } finally {
-      await i18n.changeLanguage(previousLanguage);
-    }
-  });
 });
