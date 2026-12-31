@@ -1,6 +1,8 @@
 import './boot-env.js';
 import './boot-settings.js';
 import './boot-cli.js';
+import { deleteProjectAlias } from '../../desktop/src/main/localDb/ipc/projectAliasesCore.js';
+import { releaseDeviceShareBinding } from '../../desktop/src/main/device-link/deviceShareBindingCore.js';
 import { createDeviceShareSessionPorts } from '../../desktop/src/main/device-link/deviceShareSessionCore.js';
 import { currentUnattended, serviceStatus } from './unattended/cli.ts';
 import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
@@ -1080,6 +1082,12 @@ let accountUser: AccountUser | null = null;
 let currentSessionToken: string | null = null;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
+
+function releaseSharedWorkspace(id: string) {
+  if (isAppSessionBoundaryPending()) return;
+  void releaseDeviceShareBinding(ownerScopedUserDataPath(), id, async (shareId, command) =>
+    deviceLink?.invokeDeviceShare(shareId, command), deleteProjectAlias).catch(() => hostLog.warn('Shared workspace cleanup unavailable'));
+}
 const hostRemoteAttachments = createHostRemoteAttachmentAssembly({
   captureRemoteControllerAccess: peer => deviceLink?.captureControllerWriteAccess(peer) ?? null,
 });
@@ -3184,7 +3192,12 @@ async function ensureRuntime(
     onCompensationError: error => hostLog.error('Rewind compensation failed', { error }),
     iconPartition: { credentials, outbound: hostOutbound.guardedOutboundFetch },
     orca: ownerOrca, drainHistories: inputQueue.drainHistories, closeRuntime: inputQueue.closeRuntime,
-    disposeSession: (id, options) => inputQueue.disposeSession(id, options),
+    disposeSession: async (id, options) => {
+      const owner = activeOwnerScopeKey();
+      const result = await inputQueue.disposeSession(id, options);
+      if (options.deleted && owner === activeOwnerScopeKey()) releaseSharedWorkspace(id);
+      return result;
+    },
     clearSessionIntent: id => runtimeSelection.clearIntent(id),
     pinned: hostTaskSummary.pinned, markManuallyRenamed: id => hostAutoTitle.markManuallyRenamed(id),
     acknowledgeSessionRead: (id, intent) => deviceLink?.acknowledgeSessionRead(id, intent),
@@ -5505,6 +5518,7 @@ const serverDeps = {
       onSoftDelete: async (sessionId, owner) => {
         await inputQueue.disposeSession(sessionId, { deleted: true });
         if (getCurrentDbClientSnapshot() !== owner) return;
+        releaseSharedWorkspace(sessionId);
         runtimeSelection.clearIntent(sessionId);
         void recoverGeneratedImagesForHistory(sessionId).catch(() => undefined);
         try { removeSessionModelInterface(sessionId); } catch (error) {
