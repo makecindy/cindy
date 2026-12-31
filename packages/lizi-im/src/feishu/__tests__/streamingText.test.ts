@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   claimRoundAnchor: vi.fn(),
   resolveGroupTopicReplyAnchor: vi.fn(),
   resolveMediaUrl: vi.fn((): string | null => null),
+  logWarn: vi.fn(),
 }));
 
 vi.mock('../outbound.js', async (importOriginal) => ({
@@ -23,7 +24,7 @@ vi.mock('../outbound.js', async (importOriginal) => ({
 }));
 vi.mock('../moduleScope.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../moduleScope.js')>()),
-  getLog: () => ({ debug: vi.fn(), error: vi.fn(), warn: vi.fn() }),
+  getLog: () => ({ debug: vi.fn(), error: vi.fn(), warn: mocks.logWarn }),
   getHost: () => ({
     media: { resolveMediaUrl: mocks.resolveMediaUrl },
     paths: { feishuMediaDir: '/tmp/feishu-media' },
@@ -684,6 +685,9 @@ describe('feishu streaming text', () => {
     expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
     expect(mocks.patchCardRaw).toHaveBeenCalledExactlyOnceWith('om_opener', expect.anything());
     expect(markdownContent(mocks.patchCardRaw.mock.calls[0][1])).toBe('answer');
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
   });
 
   it.each([230011, 230110])(
@@ -693,7 +697,11 @@ describe('feishu streaming text', () => {
       mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
       mocks.sendCardRaw
         .mockReset()
-        .mockRejectedValueOnce({ response: { status: 400, data: { code } } })
+        .mockRejectedValueOnce(
+          Object.assign(new Error('raw_error_detail_for_ou_user'), {
+            response: { status: 400, data: { code, msg: 'raw_platform_detail' } },
+          }),
+        )
         .mockResolvedValueOnce({ messageId: 'om_group_reply' });
       const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
       await handle.finalize('最终答复');
@@ -703,6 +711,13 @@ describe('feishu streaming text', () => {
       expect(cardMarkdown(mocks.sendCardRaw.mock.calls[1]?.[1])).toContain('最终答复');
       expect(mocks.sendText).not.toHaveBeenCalled();
       expect(handle.messageId).toBe('om_group_reply');
+      expect(mocks.logWarn).toHaveBeenCalledExactlyOnceWith(
+        `[feishu/streamingText] result-only removed-question fallback stage=putFinalHead code=${code}`,
+      );
+      const logged = String(mocks.logWarn.mock.calls[0]?.[0] ?? '');
+      for (const sensitive of ['raw_error_detail', 'raw_platform_detail', '最终答复', 'oc_chat', 'om_q1', 'ou_user']) {
+        expect(logged).not.toContain(sensitive);
+      }
     },
   );
 
@@ -756,6 +771,9 @@ describe('feishu streaming text', () => {
       expect(cardMarkdown(call[1])).not.toContain(messages.streaming.deliveryFailed);
     }
     expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(mocks.logWarn).toHaveBeenCalledExactlyOnceWith(
+      '[feishu/streamingText] result-only removed-question fallback stage=sendFile code=230011',
+    );
   });
 
   it('falls back to the original group for continuation cards when the question is recalled after the head card succeeds', async () => {
@@ -782,6 +800,9 @@ describe('feishu streaming text', () => {
       expect(target).toEqual({ chatId: 'oc_chat' });
     }
     expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(mocks.logWarn).toHaveBeenCalledExactlyOnceWith(
+      '[feishu/streamingText] result-only removed-question fallback stage=sendFinalPart code=230011',
+    );
   });
 
   it('falls back to the original group for sendNotice when the question is deleted after an unrelated head error', async () => {
@@ -798,6 +819,12 @@ describe('feishu streaming text', () => {
     expect(mocks.sendText).toHaveBeenCalledTimes(2);
     expect(mocks.sendText.mock.calls[0]?.[2]).toMatchObject({ replyTo, advanceRound: false });
     expect(mocks.sendText.mock.calls[1]?.[2]).toMatchObject({ replyTo: { chatId: 'oc_chat' }, advanceRound: false });
+    const fallbackLogs = mocks.logWarn.mock.calls
+      .map(([msg]) => String(msg))
+      .filter((msg) => msg.includes('result-only removed-question fallback'));
+    expect(fallbackLogs).toEqual([
+      '[feishu/streamingText] result-only removed-question fallback stage=sendNotice code=230110',
+    ]);
   });
 
   it.each([
@@ -818,6 +845,9 @@ describe('feishu streaming text', () => {
       messages.streaming.deliveryFailed,
       expect.objectContaining({ replyTo, advanceRound: false }),
     );
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
   });
 
   it.each([
@@ -833,6 +863,9 @@ describe('feishu streaming text', () => {
     expect(mocks.sendFile).toHaveBeenCalledTimes(1);
     expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
     expect(mocks.sendCardRaw.mock.calls[0]?.[2]).toMatchObject({ replyTo, advanceRound: false });
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
   });
 
   it('does not fall back to the group after an account switch in result-only mode', async () => {
@@ -846,6 +879,9 @@ describe('feishu streaming text', () => {
     await handle.finalize('最终答复');
     expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
     expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
   });
 
   it('does not retry a result-only attachment after an account switch', async () => {
@@ -860,6 +896,9 @@ describe('feishu streaming text', () => {
     expect(mocks.sendFile).toHaveBeenCalledTimes(1);
     expect(mocks.sendCardRaw).not.toHaveBeenCalled();
     expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
   });
 
   it('still recalls an empty result-only opener', async () => {
