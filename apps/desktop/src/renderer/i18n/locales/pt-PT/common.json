@@ -6938,7 +6938,7 @@
           "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem anular",
           "incompleteRecordReason": "Algumas alterações não foram registadas por completo, pelo que este Amigo não pode ser anulado",
           "fileTooLarge": "Demasiado grande para registar; não é possível anular",
-          "fileUnrecorded": "Conteúdo não registado (binário, não UTF-8 ou ligação simbólica); não é possível anular",
+          "fileUnrecorded": "Conteúdo não registado (binário, não UTF-8, ficheiro oculto ou ligação simbólica); não é possível anular",
           "fileStatus": {
             "added": "Adicionado",
             "modified": "Modificado",

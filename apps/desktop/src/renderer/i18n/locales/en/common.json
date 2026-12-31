@@ -6858,7 +6858,7 @@
           "concurrentActivityReason": "This buddy was working during tidying, so changes can’t be separated and undo isn’t available",
           "incompleteRecordReason": "Some changes weren’t fully recorded, so this buddy can’t be undone",
           "fileTooLarge": "Too large to record; undo isn’t available",
-          "fileUnrecorded": "Content wasn’t recorded (binary, non-UTF-8, or symbolic link); undo isn’t available",
+          "fileUnrecorded": "Content wasn’t recorded (binary, non-UTF-8, hidden file, or symbolic link); undo isn’t available",
           "fileStatus": {
             "added": "Added",
             "modified": "Modified",

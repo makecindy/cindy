@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -62,6 +62,7 @@ describe('memoryTidyChanges', () => {
         },
         listLocalTeammates: async () => bots(),
         countHumanMessages: async () => 50,
+        hasRunningActivity: async () => false,
         hasConcurrentActivity: async () => false,
         executeTidyPrompt,
         now: () => clock,
@@ -596,6 +597,7 @@ describe('memoryTidyChanges', () => {
         events.push('snapshotTeammate');
         await fs.writeFile(path.join(memDir, 'late-buddy-note.md'), 'written after tidy finished\n');
       },
+      hasRunningActivity: async () => false,
       hasConcurrentActivity: async (_botId, _workspace, startedAt, untilMs) => {
         events.push('hasConcurrentActivity');
         concurrentCalls.push({ startedAt, untilMs });
@@ -706,6 +708,7 @@ describe('memoryTidyChanges', () => {
         await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'partial write\n');
         throw new Error('boom');
       },
+      hasRunningActivity: async () => false,
       hasConcurrentActivity: async (_botId, _workspace, startedAt, untilMs) => {
         concurrentCalls.push({ startedAt, untilMs });
         return false;
@@ -952,6 +955,296 @@ describe('memoryTidyChanges', () => {
       expect(await fs.readFile(path.join(memDir, 'MEMORY.md'), 'utf8')).toBe('after move\n');
     } finally {
       await fs.chmod(memDir, 0o755);
+    }
+  });
+
+  it('rolls back completed writes for a buddy on mid-apply failure, keeps retryable, and does not affect another buddy', async () => {
+    if (process.platform === 'win32') return;
+    const botA = await makeBot('bot-rb-a', 'RollbackA');
+    const botB = await makeBot('bot-rb-b', 'CleanB');
+    const memA = teammateProjectMemoryDir(botA.workspace);
+    const subZ = path.join(memA, 'z');
+    await fs.mkdir(subZ, { recursive: true });
+    const fileA = path.join(memA, 'a.md');
+    const fileZ = path.join(subZ, 'source.md');
+    await fs.writeFile(fileA, '# A\n');
+    await fs.chmod(fileA, 0o755);
+    await fs.writeFile(fileZ, '# Source\n- moved fact\n');
+
+    const { coordinator: singleCoord, tick: singleTick } = makeCoordinator(
+      () => [botA],
+      async () => {
+        singleTick(1000);
+        await fs.writeFile(fileA, '# A\n- moved fact\n');
+        await fs.chmod(fileA, 0o755);
+        await fs.writeFile(fileZ, '# Source\n');
+        return { ok: true, output: 'Moved fact from z/source.md to a.md.' };
+      },
+    );
+
+    await singleCoord.run({ manual: true });
+    const runId = (await singleCoord.getStatus()).recentRuns?.[0]?.id!;
+
+    await fs.chmod(subZ, 0o555);
+    try {
+      const failedUndo = await singleCoord.undoRun(runId);
+      expect(failedUndo.status).toBe('none-restored');
+      expect(failedUndo.restoredCount).toBe(0);
+      expect(await fs.readFile(fileA, 'utf8')).toBe('# A\n- moved fact\n');
+      expect(Number((await fs.lstat(fileA, { bigint: true })).mode & 0o777n)).toBe(0o755);
+      expect(await fs.readFile(fileZ, 'utf8')).toBe('# Source\n');
+      expect((await singleCoord.getStatus()).recentRuns?.[0]?.undoneAt).toBeUndefined();
+    } finally {
+      await fs.chmod(subZ, 0o755);
+    }
+
+    const retriedUndo = await singleCoord.undoRun(runId);
+    expect(retriedUndo.status).toBe('undone');
+    expect(retriedUndo.restoredCount).toBe(2);
+    expect(retriedUndo.skippedCount).toBe(0);
+    expect(await fs.readFile(fileA, 'utf8')).toBe('# A\n');
+    expect(await fs.readFile(fileZ, 'utf8')).toBe('# Source\n- moved fact\n');
+
+    const memB = teammateProjectMemoryDir(botB.workspace);
+    await fs.writeFile(path.join(memB, 'MEMORY.md'), 'b before\n');
+    const { coordinator: multiCoord, tick: multiTick } = makeCoordinator(
+      () => [botA, botB],
+      async () => {
+        multiTick(1000);
+        await fs.writeFile(fileA, '# A\n- moved again\n');
+        await fs.writeFile(fileZ, '# Source\n');
+        await fs.writeFile(path.join(memB, 'MEMORY.md'), 'b after\n');
+        return { ok: true, output: 'Updated both buddies.' };
+      },
+    );
+
+    await multiCoord.run({ manual: true });
+    const multiRunId = (await multiCoord.getStatus()).recentRuns?.[0]?.id!;
+
+    await fs.chmod(subZ, 0o555);
+    try {
+      const partialUndo = await multiCoord.undoRun(multiRunId);
+      expect(partialUndo.status).toBe('undone');
+      expect(partialUndo.restoredCount).toBe(1);
+      expect(partialUndo.skippedFiles.some((f) => f.botId === botA.botId && f.relativePath === '.cindy/memory/z/source.md')).toBe(true);
+      expect(await fs.readFile(fileA, 'utf8')).toBe('# A\n- moved again\n');
+      expect(await fs.readFile(fileZ, 'utf8')).toBe('# Source\n');
+      expect(await fs.readFile(path.join(memB, 'MEMORY.md'), 'utf8')).toBe('b before\n');
+    } finally {
+      await fs.chmod(subZ, 0o755);
+    }
+  });
+
+  it('tracks hidden files as unrecorded metadata only: blocks undo if changed and allows undo if unchanged', async () => {
+    const bot = await makeBot('bot-hidden', 'Hidden');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    await fs.writeFile(path.join(memDir, '.draft.md'), 'secret-draft-content\n');
+    await fs.writeFile(path.join(memDir, '.env'), 'SECRET_KEY=do-not-store\n');
+    await fs.writeFile(path.join(memDir, '.DS_Store'), 'finder-meta-1');
+    await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'v1\n');
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'v2\n');
+        await fs.writeFile(path.join(memDir, '.DS_Store'), 'finder-meta-2');
+        return { ok: true, output: 'Updated MEMORY.md only.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const run1 = (await coordinator.getStatus()).recentRuns?.[0]!;
+    expect(run1.changedFileCount).toBe(1);
+    expect(run1.undoableFileCount).toBe(1);
+    const detail1 = await coordinator.getRunChangeDetail(run1.id!);
+    expect(JSON.stringify(detail1)).not.toContain('SECRET_KEY');
+    expect(JSON.stringify(detail1)).not.toContain('.DS_Store');
+    expect((await coordinator.undoRun(run1.id!)).status).toBe('undone');
+    expect(await fs.readFile(path.join(memDir, 'MEMORY.md'), 'utf8')).toBe('v1\n');
+
+    const { coordinator: renameCoord, tick: renameTick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        renameTick(1000);
+        await fs.unlink(path.join(memDir, '.draft.md'));
+        await fs.writeFile(path.join(memDir, 'draft.md'), 'secret-draft-content\n');
+        return { ok: true, output: 'Renamed .draft.md to draft.md.' };
+      },
+    );
+
+    await renameCoord.run({ manual: true });
+    const run2 = (await renameCoord.getStatus()).recentRuns?.[0]!;
+    expect(run2.changeStatus).toBe('recorded');
+    expect(run2.changedFileCount).toBe(2);
+    expect(run2.undoableFileCount).toBe(0);
+    const detail2 = await renameCoord.getRunChangeDetail(run2.id!);
+    expect(detail2?.bots[0]?.files.map((f) => [f.relativePath, f.status, f.undoable, Boolean(f.unrecorded)])).toEqual([
+      ['.cindy/memory/.draft.md', 'deleted', false, true],
+      ['.cindy/memory/draft.md', 'added', false, false],
+    ]);
+    const rawDetail2 = await fs.readFile(tidyChangeDetailPath(ownerRoot, run2.id!), 'utf8');
+    expect(rawDetail2).not.toContain('SECRET_KEY');
+
+    const undo2 = await renameCoord.undoRun(run2.id!);
+    expect(undo2.status).toBe('not-undoable');
+    expect(undo2.blockedReason).toBe('unrecorded');
+    expect(await fs.readFile(path.join(memDir, 'draft.md'), 'utf8')).toBe('secret-draft-content\n');
+  });
+
+  it('treats in-flight running tasks or unavailable running-status checks before pre-snapshot as concurrent activity', async () => {
+    const bot = await makeBot('bot-inflight', 'InFlight');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'before\n');
+
+    const order: string[] = [];
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        order.push('execute');
+        tick(1000);
+        await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'written by in-flight bash tool\n');
+        return { ok: true, output: 'Updated.' };
+      },
+      {
+        hasRunningActivity: async () => {
+          order.push('hasRunningActivity');
+          return true;
+        },
+        hasConcurrentActivity: async () => false,
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    expect(order).toEqual(['hasRunningActivity', 'execute']);
+    const run = (await coordinator.getStatus()).recentRuns?.[0]!;
+    expect(run.changeStatus).toBe('recorded');
+    expect(run.undoableFileCount).toBe(0);
+    const detail = await coordinator.getRunChangeDetail(run.id!);
+    expect(detail?.bots[0]?.concurrentActivity).toBe(true);
+    const undo = await coordinator.undoRun(run.id!);
+    expect(undo.status).toBe('not-undoable');
+    expect(undo.blockedReason).toBe('concurrent-activity');
+    expect(await fs.readFile(path.join(memDir, 'MEMORY.md'), 'utf8')).toBe('written by in-flight bash tool\n');
+
+    const { coordinator: unavailableCoord, tick: unavailableTick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        unavailableTick(1000);
+        await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'written while status unavailable\n');
+        return { ok: true, output: 'Updated.' };
+      },
+      {
+        hasRunningActivity: async () => {
+          throw new Error('runtime unavailable');
+        },
+        hasConcurrentActivity: async () => false,
+      },
+    );
+
+    await unavailableCoord.run({ manual: true });
+    const runUnavailable = (await unavailableCoord.getStatus()).recentRuns?.[0]!;
+    expect(runUnavailable.undoableFileCount).toBe(0);
+    expect((await unavailableCoord.getRunChangeDetail(runUnavailable.id!))?.bots[0]?.concurrentActivity).toBe(true);
+  });
+
+  it('rolls back already-restored files when undo aborts mid-apply due to account switch', async () => {
+    const bot = await makeBot('bot-abort-rb', 'AbortRB');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const fileA = path.join(memDir, 'a.md');
+    const fileB = path.join(memDir, 'b.md');
+    await fs.writeFile(fileA, 'a before\n');
+    await fs.writeFile(fileB, 'b before\n');
+
+    let failAfterA = false;
+    let sawAChanged = false;
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(fileA, 'a after\n');
+        await fs.writeFile(fileB, 'b after\n');
+        return { ok: true, output: 'Updated a and b.' };
+      },
+      {
+        assertCurrent() {
+          if (failAfterA && sawAChanged) {
+            throw new Error('OWNER_CHANGED');
+          }
+          if (failAfterA) {
+            try {
+              if (readFileSync(fileA, 'utf8') === 'a before\n') sawAChanged = true;
+            } catch {
+            }
+          }
+        },
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id!;
+
+    failAfterA = true;
+    await expect(coordinator.undoRun(runId)).rejects.toThrow('OWNER_CHANGED');
+    failAfterA = false;
+
+    expect(await fs.readFile(fileA, 'utf8')).toBe('a after\n');
+    expect(await fs.readFile(fileB, 'utf8')).toBe('b after\n');
+    expect((await coordinator.getStatus()).recentRuns?.[0]?.undoneAt).toBeUndefined();
+  });
+
+  it('does not overwrite concurrent external edits during rollback and does not mark the run undone', async () => {
+    if (process.platform === 'win32') return;
+    const bot = await makeBot('bot-rb-ext', 'RollbackExt');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const subZ = path.join(memDir, 'z');
+    await fs.mkdir(subZ, { recursive: true });
+    const fileA = path.join(memDir, 'a.md');
+    const fileZ = path.join(subZ, 'source.md');
+    await fs.writeFile(fileA, 'a before\n');
+    await fs.writeFile(fileZ, 'z before\n');
+
+    let injectExternalEdit = false;
+    let injected = false;
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(fileA, 'a after\n');
+        await fs.writeFile(fileZ, 'z after\n');
+        return { ok: true, output: 'Updated a and z.' };
+      },
+      {
+        assertCurrent() {
+          if (injectExternalEdit && !injected) {
+            try {
+              if (readFileSync(fileA, 'utf8') === 'a before\n') {
+                writeFileSync(fileA, 'concurrent external edit\n', 'utf8');
+                injected = true;
+              }
+            } catch {
+            }
+          }
+        },
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id!;
+
+    await fs.chmod(subZ, 0o555);
+    injectExternalEdit = true;
+    try {
+      const undo = await coordinator.undoRun(runId);
+      expect(undo.status).toBe('none-restored');
+      expect(undo.restoredCount).toBe(0);
+      expect(undo.skippedFiles.some((f) => f.relativePath === '.cindy/memory/a.md' && f.reason === 'modified-after-tidy')).toBe(true);
+      expect(undo.skippedFiles.some((f) => f.relativePath === '.cindy/memory/z/source.md' && f.reason === 'write-failed')).toBe(true);
+      expect(await fs.readFile(fileA, 'utf8')).toBe('concurrent external edit\n');
+      expect((await coordinator.getStatus()).recentRuns?.[0]?.undoneAt).toBeUndefined();
+    } finally {
+      injectExternalEdit = false;
+      await fs.chmod(subZ, 0o755);
     }
   });
 });

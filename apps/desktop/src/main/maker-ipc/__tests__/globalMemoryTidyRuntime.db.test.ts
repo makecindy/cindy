@@ -14,9 +14,11 @@ import { ProjectAutomationLoader, type ProjectScheduleConfig } from '../../sched
 import { botProjectMemoryReview } from '../botProjectMode.js';
 import { MEMORY_REVIEW_CHECK_FILENAME, MEMORY_REVIEW_HOOK_COMMAND } from '../botProjectMemoryReview.js';
 import { getGlobalMemoryTidyCoordinator, runLegacyTeammateMemoryReviewCleanup, stopGlobalMemoryTidy } from '../globalMemoryTidyRuntime.js';
+import { hasRunningTeammateTask } from '../memoryTidyQueriesCore.js';
 
 const runtime = vi.hoisted(() => ({
   db: null as unknown,
+  sqlite: null as Database.Database | null,
   loader: null as unknown,
   ownerScope: 'owner-scope',
   ownerRoot: '',
@@ -30,7 +32,15 @@ vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir() },
   BrowserWindow: { getAllWindows: () => [] },
 }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: runtime.db }) }));
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => ({
+    drizzle: runtime.db,
+    query: async <T>(sql: string, params: unknown[] = []): Promise<T[]> => {
+      if (!runtime.sqlite) return [];
+      return runtime.sqlite.prepare(sql).all(...params) as T[];
+    },
+  }),
+}));
 vi.mock('../../scheduler-host/index.desktop.js', () => ({
   getProjectAutomationLoader: () => runtime.loader,
   getSchedulerIfInitialized: () => null,
@@ -296,9 +306,46 @@ it('keeps the selected Claude route ahead of Pi when quota availability is unkno
     stopGlobalMemoryTidy();
     sqlite.close();
     runtime.db = null;
+    runtime.sqlite = null;
     runtime.maker = null;
     runtime.inspected = null;
     runtime.ownerRoot = '';
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('detects running teammate tasks across linked sessions and workspace sessions while excluding tidy sessions', async () => {
+  const sqlite = new Database(':memory:');
+  for (const table of [schema.sessions, schema.botSessionLinks]) {
+    const { name, columns } = getTableConfig(table);
+    sqlite.exec(`CREATE TABLE "${name}" (${columns.map((c) => `"${c.name}" ${c.getSQLType()}`).join(', ')})`);
+  }
+  runtime.sqlite = sqlite;
+  const workspace = path.join(os.tmpdir(), 'tidy-bot-workspace');
+  const otherDir = path.join(os.tmpdir(), 'other-dir');
+  const now = Date.now();
+  try {
+    sqlite.prepare(
+      'INSERT INTO sessions (id, title, agent_kind, working_dir, project_dir, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run('sess-linked', 'Linked', 'claude-code', otherDir, otherDir, 'active', now, now);
+    sqlite.prepare(
+      'INSERT INTO bot_session_links (bot_id, session_id, role, created_at) VALUES (?, ?, ?, ?)',
+    ).run('bot-1', 'sess-linked', 'canonical', now);
+    sqlite.prepare(
+      'INSERT INTO sessions (id, title, agent_kind, working_dir, project_dir, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run('sess-workdir', 'Workdir', 'claude-code', path.join(workspace, 'nested'), otherDir, 'active', now, now);
+    sqlite.prepare(
+      'INSERT INTO sessions (id, title, agent_kind, working_dir, project_dir, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run('global-memory-tidy-123', 'Tidy', 'claude-code', workspace, workspace, 'active', now, now);
+
+    expect(await hasRunningTeammateTask('bot-1', workspace, null)).toBe(true);
+    expect(await hasRunningTeammateTask('bot-1', workspace, () => false)).toBe(false);
+    expect(await hasRunningTeammateTask('bot-1', workspace, (id) => id === 'global-memory-tidy-123')).toBe(false);
+    expect(await hasRunningTeammateTask('bot-1', workspace, (id) => id === 'sess-linked')).toBe(true);
+    expect(await hasRunningTeammateTask('bot-1', workspace, (id) => id === 'sess-workdir')).toBe(true);
+    expect(await hasRunningTeammateTask('bot-1', workspace, (id) => id === 'sess-linked', 'sess-linked')).toBe(false);
+  } finally {
+    runtime.sqlite = null;
+    sqlite.close();
   }
 });

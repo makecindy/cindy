@@ -6797,7 +6797,7 @@
           "concurrentActivityReason": "整理期間該夥伴正在執行，無法區分更動來源，不支援復原",
           "incompleteRecordReason": "部分變動未完整記錄，此夥伴本次變動無法復原",
           "fileTooLarge": "檔案過大，未記錄內容，不支援復原",
-          "fileUnrecorded": "原內容未記錄（二進位、非 UTF-8 檔案或符號連結），無法復原",
+          "fileUnrecorded": "原內容未記錄（二進位、非 UTF-8、隱藏檔案或符號連結），無法復原",
           "fileStatus": {
             "added": "新增",
             "modified": "修改",

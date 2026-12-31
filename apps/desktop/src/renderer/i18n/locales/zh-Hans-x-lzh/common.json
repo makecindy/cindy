@@ -6797,7 +6797,7 @@
           "concurrentActivityReason": "理辑之际，此伴另有动作，莫辨谁所更易，不可复旧",
           "incompleteRecordReason": "所录未全，此同伴此次之改不可复原",
           "fileTooLarge": "卷帙过大，未录其文，不可复旧",
-          "fileUnrecorded": "原容未录（非纯文或符号链），不可复原",
+          "fileUnrecorded": "原容未录（非纯文、隐卷或符号链），不可复原",
           "fileStatus": {
             "added": "新增",
             "modified": "更易",

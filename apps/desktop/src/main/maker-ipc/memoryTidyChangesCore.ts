@@ -11,6 +11,7 @@ export const TIDY_CHANGES_DIR_NAME = 'global-memory-tidy-changes';
 const WALK_ENTRY_BUDGET = 2000;
 const BINARY_PROBE_BYTES = 8192;
 const SKIPPED_DIRS = new Set(['node_modules', '__pycache__', 'venv', '.venv']);
+const IGNORED_FILES = new Set(['.DS_Store']);
 const ALLOWED_ROOTS = [
   { prefix: '.cindy/memory', segments: ['.cindy', 'memory'] as const },
   { prefix: '.agents/skills', segments: ['.agents', 'skills'] as const },
@@ -140,7 +141,7 @@ export interface TidySnapshotCandidate {
 type FileSnapshotEntry =
   | { kind: 'text'; content: string; mode?: number }
   | { kind: 'too-large'; size: bigint; mtimeNs: bigint; mode?: number }
-  | { kind: 'unrecorded'; entryType: 'binary' | 'symlink' | 'other'; size: bigint; mtimeNs: bigint };
+  | { kind: 'unrecorded'; entryType: 'binary' | 'symlink' | 'hidden' | 'other'; size: bigint; mtimeNs: bigint };
 
 export interface BotTidySnapshot {
   files: Map<string, FileSnapshotEntry>;
@@ -249,6 +250,23 @@ function decodeUtf8Strict(buffer: Buffer): string | null {
   }
 }
 
+async function readHiddenSnapshotEntry(fullPath: string): Promise<FileSnapshotEntry | null> {
+  let lstat: BigIntStats;
+  try {
+    lstat = await fs.lstat(fullPath, { bigint: true });
+  } catch (error) {
+    if (isMissingError(error)) return null;
+    throw error;
+  }
+  if (lstat.isSymbolicLink()) {
+    return { kind: 'unrecorded', entryType: 'symlink', size: lstat.size, mtimeNs: lstat.mtimeNs };
+  }
+  if (lstat.isFile()) {
+    return { kind: 'unrecorded', entryType: 'hidden', size: lstat.size, mtimeNs: lstat.mtimeNs };
+  }
+  return { kind: 'unrecorded', entryType: 'other', size: lstat.size, mtimeNs: lstat.mtimeNs };
+}
+
 async function readSnapshotEntry(fullPath: string): Promise<FileSnapshotEntry | null> {
   let lstat: BigIntStats;
   try {
@@ -343,14 +361,14 @@ async function captureRootFiles(
   if (!rootReal) return true;
   if (!isInsideDir(workspaceReal, rootReal)) return false;
 
-  const queue: Array<[string, string]> = [[rootDir, root.prefix]];
+  const queue: Array<[string, string, boolean]> = [[rootDir, root.prefix, false]];
   for (let i = 0; i < queue.length; i += 1) {
     if (state.visited >= WALK_ENTRY_BUDGET) {
       state.truncated = true;
       break;
     }
     assertCurrent?.();
-    const [dir, relPrefix] = queue[i]!;
+    const [dir, relPrefix, insideHidden] = queue[i]!;
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
       if (isMissingError(error)) return [];
       throw error;
@@ -362,10 +380,11 @@ async function captureRootFiles(
         break;
       }
       state.visited += 1;
-      if (entry.name.startsWith('.') || SKIPPED_DIRS.has(entry.name) || entry.name.endsWith('.pyc')) continue;
+      if (IGNORED_FILES.has(entry.name) || SKIPPED_DIRS.has(entry.name) || entry.name.endsWith('.pyc')) continue;
       const fullPath = path.join(dir, entry.name);
       const relPath = `${relPrefix}/${entry.name}`;
       if (!isAllowedTidyRelativePath(relPath)) continue;
+      const isHidden = insideHidden || entry.name.startsWith('.');
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
         const dirStat = await fs.lstat(fullPath, { bigint: true }).catch((error) => {
           if (isMissingError(error)) return null;
@@ -373,7 +392,7 @@ async function captureRootFiles(
         });
         if (!dirStat) continue;
         if (dirStat.isDirectory() && !dirStat.isSymbolicLink()) {
-          queue.push([fullPath, relPath]);
+          queue.push([fullPath, relPath, isHidden]);
           continue;
         }
         if (out.size >= TIDY_CHANGE_MAX_FILES_PER_BOT) {
@@ -389,7 +408,7 @@ async function captureRootFiles(
         state.truncated = true;
         return true;
       }
-      const snapshot = await readSnapshotEntry(fullPath);
+      const snapshot = isHidden ? await readHiddenSnapshotEntry(fullPath) : await readSnapshotEntry(fullPath);
       if (snapshot) out.set(relPath, snapshot);
     }
     if (state.truncated) break;
@@ -1028,6 +1047,232 @@ interface PlannedUndoFile {
   current?: VerifiedFileState;
 }
 
+interface WrittenIdentity {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+}
+
+type AppliedUndoStep =
+  | {
+      kind: 'recreated';
+      file: TidyFileChangeRecord;
+      targetPath: string;
+      rootDir: string;
+      writtenContent: string;
+      writtenStat: WrittenIdentity | null;
+    }
+  | {
+      kind: 'reverted';
+      file: TidyFileChangeRecord;
+      targetPath: string;
+      writtenContent: string;
+      writtenStat: WrittenIdentity | null;
+      priorContent: string;
+      priorMode?: number;
+    }
+  | {
+      kind: 'removed';
+      file: TidyFileChangeRecord;
+      targetPath: string;
+      rootDir: string;
+      priorContent: string;
+      priorMode?: number;
+    };
+
+function matchesWrittenIdentity(stat: Pick<BigIntStats, 'dev' | 'ino' | 'size' | 'mtimeNs'>, expected: WrittenIdentity | null): boolean {
+  if (!expected) return true;
+  return stat.dev === expected.dev
+    && stat.ino === expected.ino
+    && stat.size === expected.size
+    && stat.mtimeNs === expected.mtimeNs;
+}
+
+async function captureWrittenIdentity(targetPath: string): Promise<WrittenIdentity | null> {
+  const stat = await fs.lstat(targetPath, { bigint: true }).catch(() => null);
+  if (!stat || stat.isSymbolicLink() || !stat.isFile()) return null;
+  return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeNs: stat.mtimeNs };
+}
+
+async function rollbackAppliedSteps(
+  workspace: string,
+  workspaceReal: string,
+  bot: TidyBotChangeRecord,
+  completed: readonly AppliedUndoStep[],
+): Promise<TidyUndoSkippedFile[]> {
+  const failed: TidyUndoSkippedFile[] = [];
+  for (let i = completed.length - 1; i >= 0; i -= 1) {
+    const step = completed[i]!;
+    if (step.kind === 'recreated') {
+      const parentCheck = await inspectSafeTargetParentReadOnly(workspace, workspaceReal, step.file.relativePath, false);
+      if (!parentCheck.ok) {
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: parentCheck.reason,
+        });
+        continue;
+      }
+      const current = await readCurrentFileExact(parentCheck.targetPath);
+      if (!current.ok) {
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: current.reason,
+        });
+        continue;
+      }
+      if (!matchesWrittenIdentity(current, step.writtenStat) || current.content !== step.writtenContent) {
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: 'modified-after-tidy',
+        });
+        continue;
+      }
+      try {
+        const recheck = await fs.lstat(parentCheck.targetPath, { bigint: true });
+        if (
+          recheck.isSymbolicLink()
+          || !recheck.isFile()
+          || recheck.dev !== current.dev
+          || recheck.ino !== current.ino
+          || recheck.size !== current.size
+          || recheck.mtimeNs !== current.mtimeNs
+        ) {
+          failed.push({
+            botId: bot.botId,
+            displayName: bot.displayName,
+            relativePath: step.file.relativePath,
+            reason: recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy',
+          });
+          continue;
+        }
+        await fs.unlink(parentCheck.targetPath);
+        await removeEmptyDirsUpToRoot(path.dirname(parentCheck.targetPath), step.rootDir);
+      } catch {
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: 'write-failed',
+        });
+      }
+      continue;
+    }
+
+    if (step.kind === 'reverted') {
+      const parentCheck = await inspectSafeTargetParentReadOnly(workspace, workspaceReal, step.file.relativePath, false);
+      if (!parentCheck.ok) {
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: parentCheck.reason,
+        });
+        continue;
+      }
+      const current = await readCurrentFileExact(parentCheck.targetPath);
+      if (!current.ok) {
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: current.reason,
+        });
+        continue;
+      }
+      if (!matchesWrittenIdentity(current, step.writtenStat) || current.content !== step.writtenContent) {
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: 'modified-after-tidy',
+        });
+        continue;
+      }
+      try {
+        await writeFileAtomicNoFollow(parentCheck.targetPath, step.priorContent, {
+          mode: step.priorMode,
+          beforeReplace: async () => {
+            const recheck = await fs.lstat(parentCheck.targetPath, { bigint: true });
+            if (
+              recheck.isSymbolicLink()
+              || !recheck.isFile()
+              || recheck.dev !== current.dev
+              || recheck.ino !== current.ino
+              || recheck.size !== current.size
+              || recheck.mtimeNs !== current.mtimeNs
+            ) {
+              const err = new Error('Target changed before rollback') as Error & { tidySkipReason?: TidyUndoSkipReason };
+              err.tidySkipReason = recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy';
+              throw err;
+            }
+          },
+        });
+      } catch (error) {
+        const reason = (error as { tidySkipReason?: TidyUndoSkipReason } | null)?.tidySkipReason ?? 'write-failed';
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason,
+        });
+      }
+      continue;
+    }
+
+    const parentReady = await inspectSafeTargetParent(workspace, workspaceReal, step.file.relativePath, true);
+    if (!parentReady.ok) {
+      failed.push({
+        botId: bot.botId,
+        displayName: bot.displayName,
+        relativePath: step.file.relativePath,
+        reason: parentReady.reason,
+      });
+      continue;
+    }
+    const existing = await fs.lstat(parentReady.targetPath, { bigint: true }).catch((error) => {
+      if (isMissingError(error)) return null;
+      return 'error' as const;
+    });
+    if (existing === 'error') {
+      failed.push({
+        botId: bot.botId,
+        displayName: bot.displayName,
+        relativePath: step.file.relativePath,
+        reason: 'write-failed',
+      });
+      continue;
+    }
+    if (existing !== null) {
+      failed.push({
+        botId: bot.botId,
+        displayName: bot.displayName,
+        relativePath: step.file.relativePath,
+        reason: existing.isSymbolicLink() ? 'symlink' : 'exists-after-delete',
+      });
+      continue;
+    }
+    try {
+      await writeNewFileExclusive(parentReady.targetPath, step.priorContent, step.priorMode);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      failed.push({
+        botId: bot.botId,
+        displayName: bot.displayName,
+        relativePath: step.file.relativePath,
+        reason: code === 'EEXIST' ? 'exists-after-delete' : 'write-failed',
+      });
+    }
+  }
+  return failed;
+}
+
 export async function undoTidyRunChanges(input: {
   ownerRoot: string;
   runId: string;
@@ -1265,113 +1510,154 @@ export async function undoTidyRunChanges(input: {
         APPLY_STATUS_ORDER[a.file.status] - APPLY_STATUS_ORDER[b.file.status]
         || a.file.relativePath.localeCompare(b.file.relativePath),
     );
+    const completed: AppliedUndoStep[] = [];
+    let botFailed = false;
 
-    for (let idx = 0; idx < ordered.length; idx += 1) {
-      assertCurrent();
-      const item = ordered[idx]!;
-      const { file } = item;
-      let failReason: TidyUndoSkipReason | null = null;
+    try {
+      for (let idx = 0; idx < ordered.length; idx += 1) {
+        assertCurrent();
+        const item = ordered[idx]!;
+        const { file } = item;
+        let failReason: TidyUndoSkipReason | null = null;
 
-      if (file.status === 'deleted') {
-        const parentReady = await inspectSafeTargetParent(
-          liveBot.workspace,
-          workspaceReal,
-          file.relativePath,
-          true,
-          assertCurrent,
-        );
-        if (!parentReady.ok) {
-          failReason = parentReady.reason;
-        } else {
-          const existing = await fs.lstat(parentReady.targetPath, { bigint: true }).catch((error) => {
-            if (isMissingError(error)) return null;
-            return 'error' as const;
-          });
-          if (existing === 'error') {
-            failReason = 'write-failed';
-          } else if (existing !== null) {
-            failReason = existing.isSymbolicLink() ? 'symlink' : 'exists-after-delete';
+        if (file.status === 'deleted') {
+          const parentReady = await inspectSafeTargetParent(
+            liveBot.workspace,
+            workspaceReal,
+            file.relativePath,
+            true,
+            assertCurrent,
+          );
+          if (!parentReady.ok) {
+            failReason = parentReady.reason;
           } else {
-            try {
-              assertCurrent();
-              await writeNewFileExclusive(parentReady.targetPath, file.beforeContent ?? '', file.beforeMode);
-            } catch (error) {
-              if (isAbortError(error)) throw error;
-              const code = (error as NodeJS.ErrnoException)?.code;
-              failReason = code === 'EEXIST' ? 'exists-after-delete' : 'write-failed';
+            const existing = await fs.lstat(parentReady.targetPath, { bigint: true }).catch((error) => {
+              if (isMissingError(error)) return null;
+              return 'error' as const;
+            });
+            if (existing === 'error') {
+              failReason = 'write-failed';
+            } else if (existing !== null) {
+              failReason = existing.isSymbolicLink() ? 'symlink' : 'exists-after-delete';
+            } else {
+              try {
+                assertCurrent();
+                const contentToWrite = file.beforeContent ?? '';
+                await writeNewFileExclusive(parentReady.targetPath, contentToWrite, file.beforeMode);
+                completed.push({
+                  kind: 'recreated',
+                  file,
+                  targetPath: parentReady.targetPath,
+                  rootDir: parentReady.rootDir,
+                  writtenContent: contentToWrite,
+                  writtenStat: await captureWrittenIdentity(parentReady.targetPath),
+                });
+              } catch (error) {
+                if (isAbortError(error)) throw error;
+                const code = (error as NodeJS.ErrnoException)?.code;
+                failReason = code === 'EEXIST' ? 'exists-after-delete' : 'write-failed';
+              }
             }
           }
-        }
-      } else if (file.status === 'modified') {
-        const current = item.current!;
-        try {
-          await writeFileAtomicNoFollow(item.targetPath, file.beforeContent ?? '', {
-            mode: current.mode,
-            beforeReplace: async () => {
-              assertCurrent();
-              const recheck = await fs.lstat(item.targetPath, { bigint: true });
-              if (
-                recheck.isSymbolicLink()
-                || !recheck.isFile()
-                || recheck.dev !== current.dev
-                || recheck.ino !== current.ino
-                || recheck.size !== current.size
-                || recheck.mtimeNs !== current.mtimeNs
-              ) {
-                const err = new Error('Target changed before restore') as Error & { tidySkipReason?: TidyUndoSkipReason };
-                err.tidySkipReason = recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy';
-                throw err;
-              }
-            },
-          });
-        } catch (error) {
-          if (isAbortError(error)) throw error;
-          failReason = (error as { tidySkipReason?: TidyUndoSkipReason } | null)?.tidySkipReason ?? 'write-failed';
-        }
-      } else {
-        const current = item.current!;
-        try {
-          assertCurrent();
-          const recheck = await fs.lstat(item.targetPath, { bigint: true });
-          if (
-            recheck.isSymbolicLink()
-            || !recheck.isFile()
-            || recheck.dev !== current.dev
-            || recheck.ino !== current.ino
-            || recheck.size !== current.size
-            || recheck.mtimeNs !== current.mtimeNs
-          ) {
-            failReason = recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy';
-          } else {
-            await fs.unlink(item.targetPath);
-            await removeEmptyDirsUpToRoot(path.dirname(item.targetPath), item.rootDir, assertCurrent);
+        } else if (file.status === 'modified') {
+          const current = item.current!;
+          const contentToWrite = file.beforeContent ?? '';
+          try {
+            await writeFileAtomicNoFollow(item.targetPath, contentToWrite, {
+              mode: current.mode,
+              beforeReplace: async () => {
+                assertCurrent();
+                const recheck = await fs.lstat(item.targetPath, { bigint: true });
+                if (
+                  recheck.isSymbolicLink()
+                  || !recheck.isFile()
+                  || recheck.dev !== current.dev
+                  || recheck.ino !== current.ino
+                  || recheck.size !== current.size
+                  || recheck.mtimeNs !== current.mtimeNs
+                ) {
+                  const err = new Error('Target changed before restore') as Error & { tidySkipReason?: TidyUndoSkipReason };
+                  err.tidySkipReason = recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy';
+                  throw err;
+                }
+              },
+            });
+            completed.push({
+              kind: 'reverted',
+              file,
+              targetPath: item.targetPath,
+              writtenContent: contentToWrite,
+              writtenStat: await captureWrittenIdentity(item.targetPath),
+              priorContent: file.afterContent ?? '',
+              priorMode: current.mode,
+            });
+          } catch (error) {
+            if (isAbortError(error)) throw error;
+            failReason = (error as { tidySkipReason?: TidyUndoSkipReason } | null)?.tidySkipReason ?? 'write-failed';
           }
-        } catch (error) {
-          if (isAbortError(error)) throw error;
-          failReason = 'write-failed';
+        } else {
+          const current = item.current!;
+          try {
+            assertCurrent();
+            const recheck = await fs.lstat(item.targetPath, { bigint: true });
+            if (
+              recheck.isSymbolicLink()
+              || !recheck.isFile()
+              || recheck.dev !== current.dev
+              || recheck.ino !== current.ino
+              || recheck.size !== current.size
+              || recheck.mtimeNs !== current.mtimeNs
+            ) {
+              failReason = recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy';
+            } else {
+              await fs.unlink(item.targetPath);
+              await removeEmptyDirsUpToRoot(path.dirname(item.targetPath), item.rootDir, assertCurrent);
+              completed.push({
+                kind: 'removed',
+                file,
+                targetPath: item.targetPath,
+                rootDir: item.rootDir,
+                priorContent: file.afterContent ?? '',
+                priorMode: current.mode,
+              });
+            }
+          } catch (error) {
+            if (isAbortError(error)) throw error;
+            failReason = 'write-failed';
+          }
         }
-      }
 
-      if (failReason !== null) {
-        skippedFiles.push({
-          botId: bot.botId,
-          displayName: bot.displayName,
-          relativePath: file.relativePath,
-          reason: failReason,
-        });
-        for (let remainingIdx = idx + 1; remainingIdx < ordered.length; remainingIdx += 1) {
-          const remaining = ordered[remainingIdx]!;
+        if (failReason !== null) {
+          botFailed = true;
+          const rollbackFailed = await rollbackAppliedSteps(liveBot.workspace, workspaceReal, bot, completed);
+          skippedFiles.push(...rollbackFailed);
           skippedFiles.push({
             botId: bot.botId,
             displayName: bot.displayName,
-            relativePath: remaining.file.relativePath,
-            reason: 'write-failed',
+            relativePath: file.relativePath,
+            reason: failReason,
           });
+          for (let remainingIdx = idx + 1; remainingIdx < ordered.length; remainingIdx += 1) {
+            const remaining = ordered[remainingIdx]!;
+            skippedFiles.push({
+              botId: bot.botId,
+              displayName: bot.displayName,
+              relativePath: remaining.file.relativePath,
+              reason: 'write-failed',
+            });
+          }
+          break;
         }
-        break;
       }
+    } catch (error) {
+      if (completed.length > 0) {
+        await rollbackAppliedSteps(liveBot.workspace, workspaceReal, bot, completed).catch(() => {});
+      }
+      throw error;
+    }
 
-      restoredCount += 1;
+    if (!botFailed) {
+      restoredCount += completed.length;
     }
   }
 

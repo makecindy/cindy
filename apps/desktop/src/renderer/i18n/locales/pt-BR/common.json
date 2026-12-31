@@ -6938,7 +6938,7 @@
           "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem desfazer",
           "incompleteRecordReason": "Algumas alterações não foram registradas por completo, portanto este Amigo não pode ser desfeito",
           "fileTooLarge": "Grande demais para registrar; não é possível desfazer",
-          "fileUnrecorded": "Conteúdo não registrado (binário, não UTF-8 ou link simbólico); não é possível desfazer",
+          "fileUnrecorded": "Conteúdo não registrado (binário, não UTF-8, arquivo oculto ou link simbólico); não é possível desfazer",
           "fileStatus": {
             "added": "Adicionado",
             "modified": "Modificado",

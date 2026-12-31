@@ -86,6 +86,21 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
   const policyStore = worktreeMaintenancePolicyStore(userData);
   const leaf = createHostMaintenanceLeafCommands({
     ...ports.tidy,
+    getRunningSessionChecker: ports.tidy.getRunningSessionChecker ?? (() => {
+      const maker = ports.agent();
+      if (!maker) return null;
+      return (sessionId: string) => {
+        const session = maker.getSession(sessionId) as
+          | { isTurnRunning(): boolean; hasUnsettledTurn?: () => boolean; listBackgroundTasks?: () => readonly unknown[] }
+          | undefined;
+        return session?.isTurnRunning() === true
+          || (typeof session?.hasUnsettledTurn === 'function' && session.hasUnsettledTurn())
+          || (typeof session?.listBackgroundTasks === 'function' && session.listBackgroundTasks().length > 0)
+          || ports.queue.isTurnRunning(sessionId)
+          || ports.queue.isTurnRecovering(sessionId)
+          || ports.hasBackgroundActivity(sessionId);
+      };
+    }),
     readSubscriptionPoolModelAvailability: (providerId, model) =>
       readDefaultSubscriptionPoolModelAvailability(providerId, model),
     policyChanged: () => ports.idleMaintenance()?.rescan(),

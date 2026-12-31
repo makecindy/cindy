@@ -6938,7 +6938,7 @@
           "concurrentActivityReason": "Cet ami était actif pendant le rangement ; impossible de distinguer l’origine des modifications ni d’annuler",
           "incompleteRecordReason": "Certaines modifications n’ont pas été entièrement enregistrées ; cet Ami ne peut pas être annulé",
           "fileTooLarge": "Fichier trop volumineux pour être enregistré ; annulation indisponible",
-          "fileUnrecorded": "Contenu non enregistré (fichier binaire, non UTF-8 ou lien symbolique) ; annulation indisponible",
+          "fileUnrecorded": "Contenu non enregistré (fichier binaire, non UTF-8, fichier caché ou lien symbolique) ; annulation indisponible",
           "fileStatus": {
             "added": "Ajouté",
             "modified": "Modifié",

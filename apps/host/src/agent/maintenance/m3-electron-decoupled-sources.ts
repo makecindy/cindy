@@ -28,6 +28,7 @@ interface MaintenanceGrant {
 
 interface MaintenancePorts {
   getMaker: TidyTurnResources['getMaker'];
+  getRunningSessionChecker?(): ((sessionId: string) => boolean) | null;
   inspectModel?(): Promise<LocalTidyInspection | null>;
   readSubscriptionPoolModelAvailability: TidyModelAvailabilityReader;
   demotedBotIds(): readonly string[];
@@ -79,6 +80,7 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     readOwnerRoot: () => { authorized(); return root; },
     assertCurrent: authorized,
     assertWritable: writable,
+    getRunningSessionChecker: ports.getRunningSessionChecker,
     log: ports.log,
     globalSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
     async scheduled(run) {

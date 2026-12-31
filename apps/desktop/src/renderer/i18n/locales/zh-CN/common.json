@@ -6797,7 +6797,7 @@
           "concurrentActivityReason": "整理期间该伙伴正在运行，无法区分改动来源，不支持撤销",
           "incompleteRecordReason": "部分改动未完整记录，该伙伴本次改动不支持撤销",
           "fileTooLarge": "文件过大，未记录内容，不支持撤销",
-          "fileUnrecorded": "原内容未记录（二进制、非 UTF-8 文件或符号链接），无法撤销",
+          "fileUnrecorded": "原内容未记录（二进制、非 UTF-8、隐藏文件或符号链接），无法撤销",
           "fileStatus": {
             "added": "新增",
             "modified": "修改",

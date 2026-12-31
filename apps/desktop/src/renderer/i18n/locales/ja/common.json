@@ -6797,7 +6797,7 @@
           "concurrentActivityReason": "整理中にこの仲間が別の動作をしていたため、変更元を区別できず元に戻せません",
           "incompleteRecordReason": "一部の変更が完全に記録されていないため、この仲間の変更は元に戻せません",
           "fileTooLarge": "ファイルが大きすぎるため記録されておらず、元に戻せません",
-          "fileUnrecorded": "内容は記録されていません（バイナリ、非UTF-8、またはシンボリックリンク）。元に戻せません",
+          "fileUnrecorded": "内容は記録されていません（バイナリ、非UTF-8、隠しファイル、またはシンボリックリンク）。元に戻せません",
           "fileStatus": {
             "added": "追加",
             "modified": "変更",

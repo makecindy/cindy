@@ -6844,7 +6844,7 @@
           "concurrentActivityReason": "Rekan ini aktif saat perapian berlangsung sehingga perubahan tidak dapat dipisahkan dan tidak dapat diurungkan",
           "incompleteRecordReason": "Sebagian perubahan tidak tercatat sepenuhnya sehingga Rekan ini tidak dapat dibatalkan",
           "fileTooLarge": "Terlalu besar untuk dicatat; tidak dapat diurungkan",
-          "fileUnrecorded": "Konten tidak dicatat (biner, non-UTF-8, atau tautan simbolik); pembatalan tidak tersedia",
+          "fileUnrecorded": "Konten tidak dicatat (biner, non-UTF-8, berkas tersembunyi, atau tautan simbolik); pembatalan tidak tersedia",
           "fileStatus": {
             "added": "Ditambahkan",
             "modified": "Diubah",

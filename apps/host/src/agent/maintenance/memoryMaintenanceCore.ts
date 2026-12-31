@@ -2,7 +2,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { Maker } from '@cindy/maker-core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createGlobalMemoryTidyCoordinator, type GlobalMemoryTidyCoordinatorDeps } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
-import { listLocalTeammatesForTidy, countHumanMessagesSince, hasConcurrentTeammateActivity, type TidyProfileResources } from '../../../../desktop/src/main/maker-ipc/memoryTidyQueriesCore.js';
+import { listLocalTeammatesForTidy, countHumanMessagesSince, hasConcurrentTeammateActivity, hasRunningTeammateTask, type TidyProfileResources } from '../../../../desktop/src/main/maker-ipc/memoryTidyQueriesCore.js';
 import { executeGlobalTidyPrompt, type TidyTurnResources } from '../../../../desktop/src/main/maker-ipc/memoryTidyTurnCore.js';
 import { createMemoryTaskCore } from '../../../../desktop/src/main/maker-ipc/memoryTaskCore.js';
 import { admittedOperation, type AdmissionLease, type DomainAdmission } from './admissionCore.js';
@@ -36,6 +36,27 @@ export function createMemoryMaintenanceCore(admission: DomainAdmission | undefin
     },
     countHumanMessages: countHumanMessagesSince,
     hasConcurrentActivity: hasConcurrentTeammateActivity,
+    hasRunningActivity(botId, workspace, excludeSessionId) {
+      const maker = resources.turn.getMaker() as {
+        getSession?(sessionId: string): {
+          isTurnRunning(): boolean;
+          hasUnsettledTurn?: () => boolean;
+          listBackgroundTasks?: () => readonly unknown[];
+        } | undefined;
+      } | null;
+      if (!maker || typeof maker.getSession !== 'function') return Promise.resolve(true);
+      return hasRunningTeammateTask(
+        botId,
+        workspace,
+        (sessionId) => {
+          const session = maker.getSession!(sessionId);
+          return session?.isTurnRunning() === true
+            || (typeof session?.hasUnsettledTurn === 'function' && session.hasUnsettledTurn())
+            || (typeof session?.listBackgroundTasks === 'function' && session.listBackgroundTasks().length > 0);
+        },
+        excludeSessionId,
+      );
+    },
     executeTidyPrompt: input => {
       const root = resources.tidy.readOwnerRoot();
       if (!root) throw new Error('Account not ready');

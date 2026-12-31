@@ -6797,7 +6797,7 @@
           "concurrentActivityReason": "정리 중 이 동반자에 다른 활동이 있어 변경 출처를 구분할 수 없으므로 되돌릴 수 없습니다",
           "incompleteRecordReason": "일부 변경 내용이 완전히 기록되지 않아 이 동반자의 변경은 실행 취소할 수 없습니다",
           "fileTooLarge": "파일이 너무 커서 기록되지 않았으며 되돌릴 수 없습니다",
-          "fileUnrecorded": "내용이 기록되지 않아(바이너리, 비 UTF-8 또는 심볼릭 링크) 실행 취소할 수 없습니다",
+          "fileUnrecorded": "내용이 기록되지 않아(바이너리, 비 UTF-8, 숨김 파일 또는 심볼릭 링크) 실행 취소할 수 없습니다",
           "fileStatus": {
             "added": "추가",
             "modified": "수정",
