@@ -31,6 +31,7 @@ const OFFLINE = '[NOT_CONNECTED] offline';
 const TIMED_OUT = '[DEVICE_LINK_TIMEOUT] no reply';
 
 type AddMutation = Extract<ComposerDraftMutation, { op: 'addAttachment' }>;
+type ClearMutation = Extract<ComposerDraftMutation, { op: 'clear' }>;
 
 const stroke = (offset: number): ImageAnnotationStroke[] => [
   { points: [{ x: offset, y: offset }, { x: offset + 0.1, y: offset + 0.1 }] },
@@ -65,7 +66,7 @@ describe.each([
   let revision = 0;
   let stored: ComposerDraftAttachment[] = [];
   let adds: AddMutation[] = [];
-  let clears: ComposerDraftMutation[] = [];
+  let clears: ClearMutation[] = [];
   let heldIds = new Set<string>();
   let heldReplies = new Map<string, () => void>();
 
