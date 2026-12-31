@@ -21,11 +21,19 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/reopenClosedSidebarTab.ts"
+  - "apps/desktop/src/shared/appShortcuts.ts"
   - "apps/desktop/src/main/git-review/commitOpsCore.ts"
   - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
+  - "apps/desktop/src/main/maker-ipc/memoryTidyChangesCore.ts"
+  - "apps/desktop/src/main/maker-ipc/globalMemoryTidy.ts"
+  - "apps/desktop/src/renderer/components/settings/MemorySection.tsx"
+  - "apps/desktop/src/renderer/components/settings/MemoryTidyRunDiff.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -119,7 +127,7 @@ sources:
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
+verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -206,6 +214,10 @@ Cindy doesn’t guess when a project has lockfiles for several package managers 
 In a writable desktop task, open **Review** in the right sidebar and expand a file. Click a line number to add a comment. To quote a selection, select code within one side of a diff hunk, then click a line number in the selection. Use the old file for deletions and the new file for additions.
 
 Add comments across files and edit or remove them below the diff. **Send comments** sends one message to the current task and leaves your chat draft intact. Uncheck **Clear after sending** to keep the comments. If sending fails, check the task and retry. Comments stay in this window until cleared or the window reloads.
+
+## Reopen a closed right sidebar tab
+
+On desktop, press **Cmd+Shift+T** on macOS or **Ctrl+Shift+T** on Windows and Linux to reopen the most recently closed browser, file, media preview, or review tab in the current task. Press it repeatedly to restore up to 10 recently closed tabs in reverse order. If the right sidebar is collapsed and a closed tab is available, Cindy expands the sidebar and restores it. In group chats, this shortcut still toggles the topic list. You can change the shortcut in **Settings > Keyboard Shortcuts**.
 
 ## Continue a project task from chat
 
@@ -386,6 +398,20 @@ In the desktop sidebar, click **Switch view style** next to the buddies heading 
 ## Pin a buddy
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.
+
+## Review and undo buddy memory tidying changes
+
+Open **Settings → Personalization → Memory** and expand **Recent runs** under **Memory & skill tidying**. When a run changed text files inside a buddy’s `.cindy/memory/` or `.agents/skills/` folders, choose **View changes (N)** to inspect file-by-file diffs grouped by buddy. To revert that run, select **Undo** and confirm with **Undo tidying**: edited files return to their prior content, deleted files are restored, and newly added files are removed.
+
+Cindy keeps detailed change records for the **5 most recent** runs that modified files. Older runs remain in the list without diff or undo actions. Undo isn’t available, or skips specific files, in the following cases:
+
+- Undo runs per buddy as a whole: before writing anything, Cindy verifies every changed file for that buddy. If any file was edited, deleted, or recreated after tidying, or hits a symbolic link, that buddy is skipped completely without modifying its files (so content moved between files is never lost), and the blocking files are listed. Other buddies in the same run are unaffected. Verified buddies are restored in order (deleted files first, then modified files, then added files removed); if a write fails or the account switches mid-way, already-restored files for that buddy are rolled back to their pre-undo state (without overwriting newer external edits or marking the run undone).
+- If a buddy already had a task running when tidying started, had other activity during the run, or its running state or activity couldn’t be verified, you can still view its changes, but undo isn’t offered for that buddy.
+- If any file for a buddy is larger than 128 KiB, exceeds the 1 MiB per-run recording limit, involves a binary, non-UTF-8, hidden file, or symbolic link, or if a snapshot hit the scan limit, you can still inspect the recorded changes (hidden files record metadata only without storing content and don’t block undo when unchanged; uncertain additions or deletions are omitted when truncated), but undo isn’t offered for that buddy as a whole.
+- If pre-tidying content couldn’t be captured, tidying still runs and the entry shows **No change record available**.
+- Each run can be undone only once, and tidying and undo can’t run at the same time.
+- If a buddy was deleted, its project folder is missing or moved, or a path hits a symbolic link, undo stops or skips those files rather than writing elsewhere.
+- When connected to an older Host that doesn’t support change records, view and undo buttons are hidden.
 
 ## Remove empty local projects
 

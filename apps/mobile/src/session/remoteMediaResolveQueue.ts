@@ -1,3 +1,4 @@
+import { VideoPrefetchDeferred } from './videoPrefetch';
 import type { MessageImageOpen } from './messageImageOpen';
 import type { FilePeerVideoCompat } from '@cindy/device-link';
 import { i18n } from '@/i18n';
@@ -21,8 +22,10 @@ function requestKeyOf(media: RemoteMediaRequest, source: string): string {
 }
 
 export interface RemoteMediaResolveHooks {
+  videoUploadRequested?: () => boolean;
   imageOpen?: MessageImageOpen;
   diskChecked?: boolean;
+  prefetch?: boolean;
   onLocalCopy(media: MobileResolvedRemoteMedia): void;
   onProgress(loaded: number, total: number): void;
 }
@@ -34,6 +37,7 @@ export interface RemoteMediaResolveQueueDeps {
     hooks?: RemoteMediaResolveHooks,
   ): Promise<MobileResolvedRemoteMedia>;
   sourceKey?(url: string): string;
+  lookupCachedPreview?(media: RemoteMediaRequest): Promise<MobileResolvedRemoteMedia | null>;
   lookupDiskImage?(media: RemoteMediaRequest): Promise<MobileResolvedRemoteMedia | null>;
   isFresh?(media: MobileResolvedRemoteMedia, now: number): boolean;
   shouldRevalidate?(request: RemoteMediaRequest): boolean;
@@ -77,6 +81,7 @@ interface QueueEntry {
     reject: (err: unknown) => void;
     signal?: AbortSignal;
     onAbort?: () => void;
+    prefetch?: boolean;
     cachedOnly?: boolean;
     imageOpen?: MessageImageOpen;
     onProgress?(loaded: number, total: number): void;
@@ -223,11 +228,14 @@ export function createRemoteMediaResolveQueue(
       inFlightCount += 1;
       const imageOpen = entry.waiters.find(waiter => waiter.imageOpen)?.imageOpen;
       imageOpen?.dequeued();
+      const videoUploadRequested = () => !released && keyOf(entry.media) === key
+        && entry.waiters.some(waiter => !waiter.prefetch && !waiter.signal?.aborted);
       void deps.resolve(
         entry.media,
         entry.skipCache ? { skipCache: true } : undefined,
         {
-          imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local),
+          ...(entry.media.kind === 'video' ? { videoUploadRequested } : {}),
+          prefetch: entry.prefetch, imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local),
           onProgress: (loaded, total) => {
             for (const waiter of entry.waiters) waiter.onProgress?.(loaded, total);
           },
@@ -270,6 +278,15 @@ export function createRemoteMediaResolveQueue(
           if (entry.forcedFollowUp?.length) {
             entry.waiters.push(...entry.forcedFollowUp);
             entry.forcedFollowUp = undefined;
+            if (err instanceof VideoPrefetchDeferred) entry.skipCache = true;
+          }
+          if (err instanceof VideoPrefetchDeferred) {
+            if (entry.prefetch && videoUploadRequested()) {
+              entry.inFlight = false;
+              entry.prefetch = false;
+              pendingOrder.unshift(key);
+            } else settleEntry(key, entry, null, err);
+            return;
           }
           if (!released && keyOf(entry.media) === key) {
             errorCache.set(key, {
@@ -320,6 +337,14 @@ export function createRemoteMediaResolveQueue(
     }
     const existing = entries.get(key);
     const preview = opts.cachedOnly && media.kind === 'image' && media.thumbnail && !opts.forceRefresh;
+    if (preview && !existing && deps.shouldRevalidate?.(media) && deps.lookupCachedPreview) {
+      return deps.lookupCachedPreview(media).catch(() => null).then(hit => {
+        if (released || opts.signal?.aborted || keyOf(media) !== key) throw abortError();
+        if (!hit) throw cacheMiss();
+        if (imageOpen) imageOpen.details.cache = 'disk';
+        return { ...hit, preview: true };
+      });
+    }
     if (opts.cachedOnly && !(preview && (existing || deps.lookupDiskImage))) {
       if (opts.front && existing) {
         promoteQueued(key);
@@ -347,10 +372,14 @@ export function createRemoteMediaResolveQueue(
         entry.skipCache = true;
       }
       if (opts.front) promoteQueued(key);
+      else if (!opts.prefetch && !preview) entry.prefetch = false;
       if (preview || (opts.front && media.kind === 'image' && inFlightCount >= maxConcurrent)) probeDisk(key, entry);
 
       if (imageOpen && entry.inFlight) imageOpen.details.cache = 'shared';
-      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal, imageOpen, cachedOnly: opts.cachedOnly, onProgress: opts.onProgress };
+      const waiter: QueueEntry['waiters'][number] = {
+        resolve, reject, signal: opts.signal, imageOpen, cachedOnly: opts.cachedOnly,
+        prefetch: opts.prefetch && !opts.front, onProgress: opts.onProgress,
+      };
       if (opts.signal) {
         waiter.onAbort = () => {
           const current = entries.get(key);
@@ -380,8 +409,10 @@ export function createRemoteMediaResolveQueue(
       } else {
         entry.waiters.push(waiter);
       }
-      if (!entry.inFlight && opts.onQueued) opts.onQueued(() => {
-        if (opts.signal?.aborted || entries.get(key) !== entry || entry.inFlight) return;
+      if (opts.onQueued && (!entry.inFlight || media.kind === 'video')) opts.onQueued(() => {
+        if (opts.signal?.aborted || entries.get(key) !== entry) return;
+        waiter.prefetch = false;
+        if (entry.inFlight) return;
         promoteQueued(key);
         pump();
       });

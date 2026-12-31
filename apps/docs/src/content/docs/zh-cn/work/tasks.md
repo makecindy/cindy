@@ -21,11 +21,19 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/reopenClosedSidebarTab.ts"
+  - "apps/desktop/src/shared/appShortcuts.ts"
   - "apps/desktop/src/main/git-review/commitOpsCore.ts"
   - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
+  - "apps/desktop/src/main/maker-ipc/memoryTidyChangesCore.ts"
+  - "apps/desktop/src/main/maker-ipc/globalMemoryTidy.ts"
+  - "apps/desktop/src/renderer/components/settings/MemorySection.tsx"
+  - "apps/desktop/src/renderer/components/settings/MemoryTidyRunDiff.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -119,7 +127,7 @@ sources:
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
+verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -206,6 +214,10 @@ verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
 在可发送消息的桌面任务中，打开右侧的**审查**，展开文件，点击行号添加批注。要引用片段，先在同一变更块的同一侧选中代码，再点击选区内的行号。删除行用旧文件行号，新增行用新文件行号。
 
 可以连续给多个文件添加批注，在差异下方编辑或删除。点击**发送批注**会把所有批注合成一条消息发给当前任务，原有输入草稿会保留。取消勾选**发送后清空**可保留已发批注。发送失败时，检查任务状态后重试。批注仅保存在当前窗口中，重新加载窗口后会消失。
+
+## 恢复右侧栏刚关闭的标签页
+
+在桌面端任务中，按 **⌘⇧T**（macOS）或 **Ctrl+Shift+T**（Windows / Linux），可按关闭先后倒序恢复当前任务右侧栏里刚关掉的网页、文件、媒体预览或代码审查标签页，每个任务最多记住最近 10 条。右侧栏处于收起状态且有可恢复记录时，会自动展开并恢复。在群聊中，这组快捷键仍用于开关话题列表。可在**设置 → 快捷键**中自定义该快捷键。
 
 ## 在飞书等聊天中继续项目任务
 
@@ -386,6 +398,20 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 ## 置顶伙伴
 
 在桌面左侧的伙伴列表，右键点击伙伴并选择 **置顶**。本机和另一台电脑上的伙伴都可以置顶，其他同账号设备会在连上伙伴所在的电脑后显示相同的状态。在任意已连接的设备取消置顶，其他设备也会更新。
+
+## 查看伙伴记忆整理的改动并撤销
+
+打开 **设置 → 个性化 → 记忆**，在 **记忆与技能整理** 下方展开 **最近运行记录**。如果某次整理改过伙伴的 `.cindy/memory/` 或 `.agents/skills/` 里的文本文件，可以点 **查看改动（N 个文件）** 按伙伴展开逐个文件的整理前后差异；也可以点 **撤销**，在确认框里点 **撤销整理**，把修改过的文件恢复原文、删掉的文件放回、新增的文件移走。
+
+系统只保留最近 **5 次**有文件改动的详细记录，更早的运行仍留在列表里，但不再保留差异和撤销入口。以下情况不能撤销或会在撤销时跳过：
+
+- 撤销按伙伴整体执行：动手前会核对该伙伴本次改动的全部文件，只要有任意文件在整理后被修改、删除或重新创建，或路径遇到符号链接，就会整体跳过该伙伴（不触碰其任何文件，避免跨文件挪动的内容丢失），并列出导致跳过的文件；同一次整理里的其他伙伴不受影响。检查通过后按“恢复被删 → 退回被改 → 删除新增”顺序执行，中途写入失败或切换账号中止时会把该伙伴已完成的改动退回原样（不计为已撤销，也不覆盖期间被其他来源刚改过的文件）。
+- 整理开始前已有该伙伴相关任务在运行，或整理期间该伙伴有其他活动（或无法核对运行状态与期间活动）时，改动仍可查看，但不提供撤销。
+- 只要该伙伴包含超过 128 KiB 的文件、超出单次 1 MiB 改动记录上限、二进制/非 UTF-8/隐藏文件/符号链接相关改动，或文件过多导致快照截断，该伙伴的已记录改动仍可查看（隐藏文件只记录元信息不存内容，未变化时不影响撤销；截断时省略无法确认的新增或删除），但整体不提供撤销。
+- 整理开始前无法读取原内容时，整理照常执行，该次记录会显示「没有可查看的改动记录」。
+- 每次整理只能撤销一次；正在整理记忆或正在撤销另一次整理时不能并发执行。
+- 伙伴已删除、项目目录已移动或路径遇到符号链接时，撤销会停下或跳过对应文件，不会写到其他位置。
+- 连接到尚不支持变动记录的旧版 Host 时，界面不显示查看改动和撤销按钮。
 
 ## 批量移除本机空项目
 

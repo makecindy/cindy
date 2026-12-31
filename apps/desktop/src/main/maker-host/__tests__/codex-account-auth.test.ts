@@ -672,4 +672,20 @@ describe('native Codex account credentials', () => {
     expect(await pending).toMatchObject({ ok: false, reason: 'login_cancelled' });
     expect(codexAccountState('account-a').authenticated).toBe(false);
   });
+  it('stops its own login program on abort even after Cindy switched accounts', async () => {
+    state.hold = true;
+    const stop = new AbortController();
+    const pending = loginCodexAccount('account-a', () => true, undefined, { signal: stop.signal });
+    await vi.waitFor(() => expect(state.child).not.toBeNull());
+    state.owner = { dataOwnerId: 'owner-b', generation: 2 };
+    stop.abort();
+    expect(await pending).toMatchObject({ ok: false, reason: 'login_cancelled' });
+    state.owner = { dataOwnerId: 'owner-a', generation: 1 };
+    expect(codexAccountState('account-a').authenticated).toBe(false);
+  });
+  it('never starts the login program when it was aborted beforehand', async () => {
+    const result = await loginCodexAccount('account-a', () => true, undefined, { signal: AbortSignal.abort() });
+    expect(result).toMatchObject({ ok: false, reason: 'login_cancelled' });
+    expect(state.child).toBeNull();
+  });
 });

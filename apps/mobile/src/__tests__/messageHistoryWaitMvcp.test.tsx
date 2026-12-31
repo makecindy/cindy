@@ -827,6 +827,24 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     }
   });
 
+  it.each([
+    ['below an original message', 'original message', { position: 'absolute', width: '100%', minHeight: '100%' }],
+    ['in an ordinary chat', undefined, { position: undefined, width: undefined, minHeight: 0 }],
+  ])('measures the unclipped Android list by its own height %s', async (_name, conversationHeader, measured) => {
+    const onRender = vi.spyOn(listHarness, 'onRender');
+    const view = await mountRenderer(MessageRenderer, { items: makeItems(0, 6), scrollResetKey: 'session-1', conversationHeader });
+    try {
+      const props = onRender.mock.calls.at(-1)?.[0] as any;
+      const merge = (value: any): any => Array.isArray(value) ? Object.assign({}, ...value.map(merge)) : value || {};
+      const { position, width, minHeight } = merge(props.contentContainerStyle);
+      expect(merge(props.style).overflow).toBe('visible');
+      expect({ position, width, minHeight }).toEqual(measured);
+    } finally {
+      view.unmount();
+      onRender.mockRestore();
+    }
+  });
+
   it.each(['gesture', 'session', 'tail', 'expired', 'already-adjusted', 'short'])('does not override %s during sidebar reflow', async mode => {
     const items = makeItems(0, 6, '阅读位置'.repeat(400));
     const key = items[1].key;

@@ -198,6 +198,28 @@ const applicationTools: Partial<OpenAcpSessionOptions> = {
 };
 
 describe('ACP application tool restrictions', () => {
+  it('restricts a shared workspace handshake to cindy_exec and retires a plugin reporting a different server', async () => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const { session, ended } = await open(endpoint, {
+      hostToolsOnly: { mcpName: 'cindy_exec', storageDirectory: '/isolated/task' },
+      mcpServers: [{ type: 'http', name: 'cindy_exec', url: 'http://127.0.0.1:4711/mcp/cindy_exec', headers: [] }],
+    });
+    expect(endpoint.sent.find(message => message.method === 'session/new')?.params).toMatchObject({
+      _meta: { cindy: { hostToolsOnly: true, storageDirectory: '/isolated/task' } },
+      mcpServers: [{ name: 'cindy_exec' }],
+    });
+    await session.send({ type: 'user', content: 'Read' });
+    await vi.waitFor(() => expect(endpoint.prompts).toHaveLength(1));
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'ok', name: 'mcp:cindy_exec:Read', status: 'completed' });
+    expect(endpoint.closedByClient).toBe(false);
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'bad', name: 'mcp:cindy_exec_other:Read', status: 'in_progress' });
+    await ended;
+    expect(endpoint.closedByClient).toBe(true);
+  });
+
   it('closes an endpoint that did not acknowledge the restricted session', async () => {
     const endpoint = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
     await expect(open(endpoint, applicationTools)).rejects.toThrow('ACP_HOST_TOOLS_ONLY_UNCONFIRMED');
@@ -6774,7 +6796,7 @@ describe('AcpAgent (the acp engine)', () => {
     });
     await agent.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh', botProfilePrompt: 'Prompt text alone cannot grant task privileges.', ...(trusted ? { pluginEngineTrustedCaller: true } : {}) });
     expect(contexts).toHaveLength(1);
-    expect(contexts[0]).toMatchObject({ mcpCallerKind: kind, mcpCallerAttested: attested });
+    expect(contexts[0]).toMatchObject({ mcpCallerKind: kind, mcpCallerAttested: attested, providerId: 'acp-plugin:dsh-acp:dsh' });
   });
 
   const briefingEngine = (agent: FakeAgent, roster: ReturnType<typeof vi.fn>, skills: ReturnType<typeof vi.fn>) => new AcpAgent({

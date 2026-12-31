@@ -1,12 +1,18 @@
 import type { Delegation, DelegationRequest, DeviceCertificate, DeviceView } from '@cindy/agent-net-protocol';
 import type { Transport, TransportOptions } from './types.js';
+export type ControllerProbeResult = 'started' | 'answered' | 'kept' | 'timeout';
+export interface ControllerProbe {
+  allowRecovery(): boolean;
+  onResult(result: ControllerProbeResult): void;
+  rttMs?: number;
+}
 export interface SocketUplink {
   readonly kind: 'agent-net';
   readonly devices: DeviceView[];
   readonly notifications?: boolean;
   readonly relayRttMs?: number | null;
   relayProbeAgeMs?(): number | null;
-  probeRelay?(): void;
+  probeRelay?(controller?: ControllerProbe): void;
   readonly delegations?: Delegation[];
   readonly delegationRequests?: DelegationRequest[];
   readonly udp?: { session: Uint8Array; key: Uint8Array; probe?: boolean } | null;
@@ -86,6 +92,8 @@ export interface PortableSocketOptions {
   onDelegationRequests?(requests: DelegationRequest[]): void;
   onDelegations?(delegations: Delegation[]): void;
   onPathChanged?(deviceId: string, path: 'direct' | 'relay' | null): void;
+  shouldProbeControllerOpen?(deviceId: string): boolean;
+  onControllerProbe?(result: ControllerProbeResult, elapsedMs: number): void;
   onPeerDialSlow?(deviceId: string): void;
   onPeerDial?(deviceId: string, report: PeerDialReport): void;
   onDirectAddress?(deviceId: string, address: { address: string; port: number }): void;
