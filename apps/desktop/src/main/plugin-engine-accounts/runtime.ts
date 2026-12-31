@@ -333,7 +333,6 @@ export interface LocalPluginEngineAccountSource {
   supportedModelIds?: ReadonlySet<string>;
   declaredModelIds?: ReadonlySet<string>;
   inheritsEngineModels?: true;
-  needsModelRefresh?: true;
   coolingScopes?: Record<string, number>;
   usage?: GhostHarnessUsage | null;
 }
@@ -376,7 +375,6 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
       admissible,
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
-      ...(declaredModelIds && !fresh ? { needsModelRefresh: true as const } : {}),
       ...(!models && inherited ? { declaredModelIds: inherited } : {}),
       ...(report && report.models === undefined ? { inheritsEngineModels: true as const } : {}),
       ...(coolingScopes ? { coolingScopes } : {}),
@@ -438,30 +436,20 @@ function isUsageFresh(cached: { usage: GhostHarnessUsage | null; at: number } | 
   return !!cached && now - cached.at < USAGE_FRESH_MS;
 }
 
-export async function warmPluginEnginePoolAccounts(providerId: string, selectionModel?: string): Promise<void> {
-  return warmPool(providerId, selectionModel === undefined, selectionModel);
-}
-
-export function refreshPluginEngineModelReports(providerId: string): Promise<void> {
-  return warmPool(providerId, false);
-}
-
-async function warmPool(providerId: string, includeUsage: boolean, selectionModel?: string): Promise<void> {
+export async function warmPluginEnginePoolAccounts(providerId: string): Promise<void> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return;
-  if (selectionModel !== undefined && pluginAccountModelSource(ref.engineKey, selectionModel) !== 'reported') return;
   const state = currentRuntime();
   if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
   const pool = effectivePluginEnginePool(ref.engineKey);
   const now = Date.now();
-  const reportsUsage = includeUsage && Boolean(liveEngine(ref.engineKey)?.reportsUsage);
+  const reportsUsage = Boolean(liveEngine(ref.engineKey)?.reportsUsage);
   const reads = providerAccounts(pool, ref.suffix)
     .filter((account) => !account.paused
       && ![...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id)
       && (!isStatusFresh(state.status.get(accountKey(ref.engineKey, account.id)), now)
         || (reportsUsage && !isUsageFresh(state.usage.get(accountKey(ref.engineKey, account.id)), now))))
-    .map((account) => Promise.all([readStatus(state, ref, account.id),
-      includeUsage ? readUsage(state, ref, account.id) : undefined]).catch(() => undefined));
+    .map((account) => Promise.all([readStatus(state, ref, account.id), readUsage(state, ref, account.id)]).catch(() => undefined));
   if (reads.length === 0) return;
   await Promise.all(reads);
 }
@@ -783,7 +771,6 @@ async function readStatus(
       || (previous !== undefined && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed))
       || needsVerification(previous) !== needsVerification(snapshot)
       || !sameReportedModels(previous?.status, snapshot.status)
-      || (status?.state === 'signed-in' && !isStatusFresh(previous, snapshot.at))
     )
       changed(ref.engineKey);
     else if (previous && identityChanged) quotaModelsChanged();

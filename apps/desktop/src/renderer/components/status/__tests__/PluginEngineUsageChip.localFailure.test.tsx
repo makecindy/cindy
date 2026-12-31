@@ -79,9 +79,6 @@ async function setupChip(readUsage: () => Promise<unknown>) {
     isDeviceLinkInvoke: () => false,
     remoteUse: { read: () => ({ supported: false, enabled: false }), set: async () => ({ supported: false, enabled: false }), onChange: () => () => {} },
     settings: { read: () => ({}), update: async () => {}, onChange: () => () => {} },
-    accountProviders: { refreshReports: async () => {}, list: () => [], models: () => [], sources: () => null, onChange: () => () => {} },
-    currentOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
-    isCurrentOwner: () => true,
   });
   const usageHandler = handlers.get(PLUGIN_ENGINES_INVOKE.USAGE)!;
   const getPluginEngineUsage = vi.fn((key: string, task?: unknown) => usageHandler({}, key, task));

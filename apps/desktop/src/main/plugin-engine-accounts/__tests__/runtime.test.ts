@@ -128,7 +128,6 @@ const {
   onPluginEngineAccountsChanged,
   onLocalPluginAccountQuotaModelsChanged,
   pluginUsageState,
-  refreshPluginEngineModelReports,
   warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
 const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
@@ -147,11 +146,6 @@ const PROVIDER = `acp-plugin:${ENGINE}`;
 const OWNER_PREFIX = createHash('sha256').update('owner-a').digest('hex').slice(0, 12);
 const A = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000a`;
 const B = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000b`;
-const OWNER_ACCESS = {
-  currentOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
-  isCurrentOwner: (stamp: { dataOwnerId: string; ownerGeneration: number }) =>
-    stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
-};
 
 let suiteRoot = '';
 afterAll(() => {
@@ -201,7 +195,6 @@ describe('plugin engine account pool', () => {
 
     let list!: (...args: unknown[]) => unknown;
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = (...args) => listener({} as never, ...args);
       },
@@ -214,11 +207,7 @@ describe('plugin engine account pool', () => {
         onChange: () => () => {},
       },
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
-        list: listPluginEngineSeparateProviders,
-        models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
-        onChange: () => () => {},
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
       },
     });
     vi.useFakeTimers();
@@ -253,14 +242,9 @@ describe('plugin engine account pool', () => {
     lease!.observeModels([{ id: 'extra' }]);
     lease!.release();
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: () => {}, assertTrusted: () => {}, broadcast: () => {},
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
-        list: listPluginEngineSeparateProviders,
-        models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
-        onChange: () => () => {},
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
       },
     });
     const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
@@ -324,7 +308,6 @@ describe('plugin engine account pool', () => {
     let lastListArgs: unknown[] = [];
     const disabledModels = ['other'];
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = (...args) => listener({} as never, ...args);
       },
@@ -338,8 +321,7 @@ describe('plugin engine account pool', () => {
       },
       settings: { read: () => ({ disabledModels }), update: async () => {}, onChange: () => () => {} },
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
-        list: listPluginEngineSeparateProviders, sources: listPluginEnginePoolSources, models: readPluginEnginePoolModels, onChange: () => () => {},
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
       },
     });
     vi.doMock('../../device-link', () => ({
@@ -384,7 +366,6 @@ describe('plugin engine account pool', () => {
     const disabledModels: string[] = [];
     let readRemote!: () => unknown;
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) readRemote = () => listener({} as never, { includeIcons: false });
       },
@@ -393,10 +374,8 @@ describe('plugin engine account pool', () => {
       broadcast: () => {},
       settings: { read: () => ({ disabledModels }), update: async () => {}, onChange: () => () => {} },
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: () => () => {},
       },
     });
@@ -467,14 +446,12 @@ describe('plugin engine account pool', () => {
         if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => listener({} as never, { key: ENGINE, ...patch });
       },
       assertTrusted: () => {},
-      ...OWNER_ACCESS,
+      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
       broadcast: () => {},
       settings: { read: () => ({}), update, onChange: () => () => {} },
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: () => () => {},
       },
     });
@@ -533,14 +510,12 @@ describe('plugin engine account pool', () => {
         if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => listener({} as never, { key: ENGINE, ...patch });
       },
       assertTrusted: () => {},
-      ...OWNER_ACCESS,
+      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
       broadcast: () => {},
       settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: () => () => {},
       },
     });
@@ -622,7 +597,6 @@ describe('plugin engine account pool', () => {
     let remote = false;
     let list!: () => unknown;
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = () => listener({} as never);
       },
@@ -631,10 +605,8 @@ describe('plugin engine account pool', () => {
       broadcast,
       notifyRemoteChanged,
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
       },
     });
@@ -752,7 +724,6 @@ describe('plugin engine account pool', () => {
     const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
     const disabled = new Set<string>();
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
       assertTrusted: () => {},
       broadcast: () => {},
@@ -762,10 +733,8 @@ describe('plugin engine account pool', () => {
         onChange: () => () => {},
       },
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
       },
     });
@@ -839,15 +808,12 @@ describe('plugin engine account pool', () => {
     h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] }];
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: () => {},
       assertTrusted: () => {},
       broadcast: () => {},
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: () => () => {},
       },
     });
@@ -874,9 +840,8 @@ describe('plugin engine account pool', () => {
       expect(opening).toBeUndefined();
       expect(fallback).toBeUndefined();
       expect(readsBeforeListing).toBe(0);
-      expect(beforeRefresh).toMatchObject([{ model: 'fixed', effort: 'low' }, undefined, undefined]);
-      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(3);
-      await expect(catalog).resolves.toMatchObject([{ models: [{ id: 'fixed' }, { id: 'extra' }] }]);
+      expect(beforeRefresh).toMatchObject([{ model: 'fixed', effort: 'low' }, [{ models: [{ id: 'fixed' }] }], undefined]);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
       await expect(extra).resolves.toMatchObject({ model: 'extra', effort: 'high' });
     } finally {
       deferred.resolve(h.status.get(A)!);
@@ -910,15 +875,12 @@ describe('plugin engine account pool', () => {
     h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] }];
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: () => {},
       assertTrusted: () => {},
       broadcast: () => {},
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: () => () => {},
       },
     });
@@ -950,7 +912,7 @@ describe('plugin engine account pool', () => {
       expect(beforeRefresh).toEqual([true, undefined]);
       expect(await batch).toEqual([fixedRoute, extraRoute, null, null]);
       expect(await extraCheck).toBe(true);
-      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(3);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
 
       const id = (await inspectAppDefaultModel()).available.find(item => item.route.model === 'extra')!.id;
       const teammate = () => resolveTeammateModelSelections([{ id, effort: 'high' }], { assertOwner: () => {} });
@@ -991,9 +953,8 @@ describe('plugin engine account pool', () => {
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
     h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['fixed'] });
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: () => {}, assertTrusted: () => {}, broadcast: () => {},
-      accountProviders: { refreshReports: refreshPluginEngineModelReports, list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, sources: listPluginEnginePoolSources, onChange: () => () => {} },
+      accountProviders: { list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {} },
     });
     const save = vi.fn(async () => {});
     let current = true;
@@ -1074,15 +1035,12 @@ describe('plugin engine account pool', () => {
       broadcastChanged: () => {},
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: () => {},
       assertTrusted: () => {},
       broadcast: () => {},
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: () => () => {},
       },
     });
@@ -1144,7 +1102,7 @@ describe('plugin engine account pool', () => {
       expect((await listPromise).routes.find((r: { id: string }) => r.id === extraRouteId)).toMatchObject({ available: true });
       expect((await getPromise).route.candidates[0]).not.toHaveProperty('available', false);
       expect((await updateMetaPromise).route).toMatchObject({ id: extraRouteId, name: 'Extra renamed', available: true });
-      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(3);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
 
       const callsBeforeDelete = pluginEngines.mock.calls.length;
       expect(await callRoutes({ action: 'delete', routeId: extraRouteId })).toMatchObject({ deleted: true });
@@ -1210,7 +1168,6 @@ describe('plugin engine account pool', () => {
     let remote = false;
     let list!: () => ReturnType<typeof import('../../maker-ipc/pluginEnginesIpc.js').listPluginEngineViews>;
     const dispose = registerPluginEnginesIpc({
-      ...OWNER_ACCESS,
       handle: (channel, listener) => {
         if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = listener as never;
       },
@@ -1218,14 +1175,14 @@ describe('plugin engine account pool', () => {
       isDeviceLinkInvoke: () => remote,
       broadcast: () => {},
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
       },
     });
     try {
+      await warmPluginEnginePoolAccounts(PROVIDER);
+      expect(list()[0]!.models.map(model => model.id)).toEqual(['gemini-helium', 'gemini-4-hydrogen']);
       const ultra = await acquirePluginEngineAccount(PROVIDER, 'claude-sonnet-5-5', [], { routedAccountId: A });
       ultra!.observeModels([
         { id: 'gemini-helium', displayName: 'Gemini Helium', efforts: ['high'], defaultEffort: 'high' },
@@ -1328,14 +1285,12 @@ describe('plugin engine account pool', () => {
         if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => Promise.resolve(listener({} as never, { key: ENGINE, ...patch }));
       },
       assertTrusted: () => {},
-      ...OWNER_ACCESS,
+      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
       broadcast: () => {},
       settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
       accountProviders: {
-        refreshReports: refreshPluginEngineModelReports,
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
-        sources: listPluginEnginePoolSources,
         onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
       },
     });
@@ -1421,7 +1376,7 @@ describe('plugin engine account pool', () => {
         })).resolves.toMatchObject({
           disabledModels: [{ id: 'fixed' }, { id: 'extra' }],
         });
-        expect(statusCallsBeforeUpdate).toEqual([3]);
+        expect(statusCallsBeforeUpdate).toEqual([1]);
       } finally {
         vi.useRealTimers();
       }
@@ -3579,49 +3534,6 @@ describe('plugin engine account pool', () => {
     expect(readPluginEngineBinding(ENGINE, 'task:original')).toBeUndefined();
   });
 
-  it('refreshes expired account-only models before selection without probing declared or fresh choices', async () => {
-    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
-    h.status.set(B, { state: 'signed-in', models: ['neon'] });
-    await readPluginEnginePoolView(PROVIDER, undefined, true);
-    const read = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
-    const reported = () => listPluginEnginePoolSources(PROVIDER)?.find(source => source.id === B)?.supportedModelIds;
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      vi.setSystemTime(Date.now() + 61_000);
-      await warmPluginEnginePoolAccounts(PROVIDER, 'hydrogen');
-      expect(read).not.toHaveBeenCalled();
-      expect(reported()).toBeUndefined();
-      await warmPluginEnginePoolAccounts(PROVIDER, 'neon');
-      expect(reported()).toEqual(new Set(['neon']));
-      read.mockClear();
-      await warmPluginEnginePoolAccounts(PROVIDER, 'neon');
-      expect(read).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('refreshes expired catalog reports without reading usage or retaining withdrawn models', async () => {
-    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
-    h.status.set(B, { state: 'signed-in', models: ['neon'] });
-    await refreshPluginEngineModelReports(PROVIDER);
-    const source = () => listPluginEnginePoolSources(PROVIDER)?.find(account => account.id === B);
-    expect(source()?.supportedModelIds).toEqual(new Set(['neon']));
-    const usage = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      vi.setSystemTime(Date.now() + 61_000);
-      expect(source()?.needsModelRefresh).toBe(true);
-      h.status.set(B, { state: 'signed-in', models: ['hydrogen'] });
-      await refreshPluginEngineModelReports(PROVIDER);
-      expect(source()?.supportedModelIds).toEqual(new Set(['hydrogen']));
-      expect(usage).not.toHaveBeenCalled();
-    } finally {
-      usage.mockRestore();
-      vi.useRealTimers();
-    }
-  });
-
   it('refreshes an expired bound account before excluding the only account offering Neon', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
     h.status.set(A, { state: 'signed-in', models: ['hydrogen', 'neon'] });
@@ -4516,38 +4428,6 @@ describe('plugin engine account pool', () => {
       expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')?.find(item => item.id === A)?.usable).toBe(true);
     } finally {
       off();
-    }
-  });
-
-  it.each(['explicit', 'inherited'] as const)('republishes the complete model pool when unchanged %s reports become fresh again', async catalog => {
-    h.harnesses[0]!.models = [{ id: 'gemini-pro', name: 'Gemini Pro' }];
-    vi.useFakeTimers();
-    const published: boolean[] = [];
-    const stop = onPluginEngineAccountsChanged((providerId, change) => {
-      if (providerId !== PROVIDER || change) return;
-      const sources = listPluginEnginePoolSources(providerId);
-      const last = sources?.find(source => source.id === B);
-      published.push(!!sources?.find(source => source.id === A)?.supportedModelIds &&
-        (catalog === 'explicit' ? !!last?.supportedModelIds?.has('gemini-4-neon') : !!last?.inheritsEngineModels));
-    });
-    try {
-      h.status.set(A, { state: 'signed-in', models: [] });
-      h.status.set(B, catalog === 'explicit' ? { state: 'signed-in', models: ['gemini-4-neon'] } : { state: 'signed-in' });
-      const read = () => runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER }, true));
-      await read();
-      const needsRefresh = () => listPluginEnginePoolSources(PROVIDER)?.find(source => source.id === B)?.needsModelRefresh;
-      expect(needsRefresh()).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(61_000);
-      expect(needsRefresh()).toBe(true);
-      expect(listPluginEnginePoolSources(PROVIDER)?.find(source => source.id === B)?.inheritsEngineModels).toBeUndefined();
-      published.length = 0;
-      h.status.set(A, { state: 'signed-in', models: ['gemini-pro'] });
-      await read();
-      expect(published.at(-1)).toBe(true);
-      expect(needsRefresh()).toBeUndefined();
-    } finally {
-      stop();
-      vi.useRealTimers();
     }
   });
 

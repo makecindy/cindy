@@ -74,16 +74,11 @@ import { migratedLocalAccountGroup } from '../subscription-accounts/apiKeyMember
 import { readRemotePluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
 import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } from '../plugin-engine-accounts/failover.js';
 import {
-  bindSessionPluginEngineAccount,
-  clearSessionPluginEngineAccount,
-  listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
-  refreshPluginEngineModelReports,
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
-  warmPluginEnginePoolAccounts,
 } from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
@@ -9713,12 +9708,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       onChange: onPluginEnginePrefsChanged,
     },
     readTaskUsage: readPluginEngineTaskUsage,
-    currentOwnerStamp: getActiveDataOwnerPushStamp,
     accountProviders: {
-      refreshReports: refreshPluginEngineModelReports,
       list: listPluginEngineSeparateProviders,
       models: readPluginEnginePoolModels,
-      sources: listPluginEnginePoolSources,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
     },
     isCurrentOwner: (stamp) => {
@@ -22304,7 +22296,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const bootstrapped = await bootstrapSession(opts, assertLease);
       return { ...bootstrapped, releaseIfCurrent: async () => { await maker.closeSessionIfCurrent(bootstrapped.session); } };
     },
-    warmPluginEnginePoolAccounts,
     admitPluginEngineWorker: resolveDispatchedPluginEngine,
     addOrUpdateWorker: async (worker, check) => {
       await addOrUpdateWorker(worker, check);

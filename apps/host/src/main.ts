@@ -380,7 +380,6 @@ import {
   readBoundPluginEngineBelowReserve,
   readPluginEnginePoolSnapshot,
   readPluginEngineSessionAccountSnapshot,
-  warmPluginEnginePoolAccounts,
 } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readInheritedAutoReservePercent } from '../../desktop/src/main/device-link/providerShareReserveRuntime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
@@ -1960,7 +1959,6 @@ async function ensureRuntime(
     assertProviderExecutionSupported,
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
-    warmPluginEnginePoolAccounts,
     admitPluginEngine: async input => admitDispatchedPluginEngineTarget(input, await listPluginEngineViewsForAdmission(input.providerId, input.model), readModelDisableOverrides()),
     selfDeviceId: () => currentDeviceId,
     remoteInvoke: async (peer, channel, args, assertRequestCurrent) => {

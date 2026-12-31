@@ -740,12 +740,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       handle: () => {},
       assertTrusted: () => {},
       broadcast: () => {},
-      currentOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
-      isCurrentOwner: () => true,
       accountProviders: {
-        refreshReports: async () => {},
         list: () => [],
-        sources: () => null,
         models: (_id, pending) => {
           if (refreshed) {
             return [

@@ -13,7 +13,6 @@ import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import { preparePluginEngineModelSwitch } from '../plugin-engine-accounts/failover.js';
-import { warmPluginEnginePoolAccounts } from '../plugin-engine-accounts/runtime.js';
 import { getSessionFastMode, getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { customProviderExists, getCustomProvider } from '../maker-host/custom-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -546,11 +545,6 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
-        if (!engineElsewhere && !runtimeStatus.remoteHostId && !acpHostProviderIdFromProviderId(runtimeStatus.providerId)) {
-          await warmPluginEnginePoolAccounts(runtimeStatus.providerId, model);
-          assertRuntimeOwnerCurrent();
-          assertSharedTaskCurrent.admit();
-        }
         const invokeContext = getDeviceLinkInvokeContext();
         const byokEffort = invokeContext?.channel === 'maker:set-model'
           ? invokeContext.admitMobileBoundByokSelection?.({
