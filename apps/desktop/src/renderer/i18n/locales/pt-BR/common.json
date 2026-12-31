@@ -13896,8 +13896,7 @@
           "action": "Se você usou recentemente uma versão mais nova da Cindy, atualize primeiro a Cindy neste computador para a versão mais recente, reinicie o serviço em segundo plano da Cindy e abra a Cindy novamente. Caso contrário, execute cindy-host status para ver o motivo."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "O serviço em segundo plano da Cindy não conseguiu acessar o serviço de login ao iniciar.",
-          "action": "Verifique sua rede, reinicie o serviço em segundo plano da Cindy e abra a Cindy novamente."
+          "body": "Não foi possível acessar o serviço de login. Verifique sua rede."
         },
         "HOST_START_FAILED": {
           "body": "O serviço em segundo plano da Cindy encontrou um erro ao iniciar.",

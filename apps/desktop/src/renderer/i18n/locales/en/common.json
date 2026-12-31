@@ -13754,8 +13754,7 @@
           "action": "If you recently used a newer version of Cindy, first update Cindy on this computer to the latest version, then restart the Cindy background service and reopen Cindy. Otherwise, run cindy-host status to see why."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "The Cindy background service couldn't reach the sign-in service while starting.",
-          "action": "Check your network, then restart the Cindy background service and reopen Cindy."
+          "body": "Can't reach the sign-in service. Check your network."
         },
         "HOST_START_FAILED": {
           "body": "The Cindy background service ran into an error while starting.",

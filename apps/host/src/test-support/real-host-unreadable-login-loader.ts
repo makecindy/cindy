@@ -158,6 +158,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promis
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
   if (url.startsWith('https://fixture.invalid/')) {
     const pathname = new URL(url).pathname;
+    if (process.env.CINDY_TEST_SIGN_IN_SERVICE) return originalFetch(new URL(pathname, process.env.CINDY_TEST_SIGN_IN_SERVICE), init);
     if (pathname === '/api/auth/providers') {
       return jsonResponse({
         region: CLOUD_REGION,
