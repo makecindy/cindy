@@ -81,6 +81,7 @@ beforeEach(() => {
   origUserProfile = process.env.USERPROFILE;
   process.env.HOME = fakeHome;
   process.env.USERPROFILE = fakeHome;
+  vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
   configureUserDataDir(userData);
   configureAppDataDir(appData);
 });
@@ -413,20 +414,31 @@ describe('restart-stable Skill install and uninstall recovery', () => {
     },
   );
 
-  it.skipIf(process.platform === 'win32')(
-    'cleans dangling uninstall symlinks after reboot st_dev drift while rejecting replaced links and mid-recovery dev drift',
+  it(
+    'cleans dangling uninstall symlinks across reboot st_dev drift on non-Windows while rejecting Windows dev drift, replaced links, and mid-recovery dev drift',
     async () => {
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
       const dev = createDevRenumberer(tempRoot);
       try {
         const skillsParent = path.join(fakeHome, '.agents', 'skills');
         const claudeParent = path.join(fakeHome, '.claude', 'skills');
+
+        const basePorts = (): SkillUninstallPorts => ({
+          getCurrentDataOwnerId: () => 'owner-1',
+          getCurrentUserId: () => 'cloud-1',
+          listIgnoredAutoSyncSkills: async () => new Set(),
+          ignoreAutoSyncSkill: async () => {},
+          clearIgnoredAutoSyncSkill: async () => {},
+          isKnownAutoSyncCandidateSkill: async () => false,
+        });
 
         const token = crypto.randomUUID();
         const skillDir = path.join(skillsParent, 'dangling-skill');
         fs.mkdirSync(skillDir, { recursive: true });
         const sourceId = fileIdentity(skillDir, true)!;
         const linkPath = path.join(claudeParent, 'dangling-skill');
-        fs.symlinkSync(skillDir, linkPath, 'dir');
+        fs.symlinkSync(skillDir, linkPath, linkType);
+        const linkValue = fs.readlinkSync(linkPath);
         const linkId = fileIdentity(linkPath)!;
         fs.rmSync(skillDir, { recursive: true });
 
@@ -446,7 +458,7 @@ describe('restart-stable Skill install and uninstall recovery', () => {
           operationIdentity: sourceId,
           linkOnly: false,
           registryMatch: null,
-          links: [{ path: linkPath, value: skillDir, identity: linkId }],
+          links: [{ path: linkPath, value: linkValue, identity: linkId }],
           activation: null,
           undoIgnore: false,
           deferIgnore: true,
@@ -455,28 +467,61 @@ describe('restart-stable Skill install and uninstall recovery', () => {
 
         dev.bump([skillsParent, claudeParent, linkPath]);
 
-        const basePorts = (): SkillUninstallPorts => ({
-          getCurrentDataOwnerId: () => 'owner-1',
-          getCurrentUserId: () => 'cloud-1',
-          listIgnoredAutoSyncSkills: async () => new Set(),
-          ignoreAutoSyncSkill: async () => {},
-          clearIgnoredAutoSyncSkill: async () => {},
-          isKnownAutoSyncCandidateSkill: async () => false,
-        });
-
         expect(await retryUninstallCleanup(basePorts(), token, () => true)).toBe(true);
-        expect(fs.lstatSync(linkPath, { bigint: true, throwIfNoEntry: false })).toBeUndefined();
+        if (process.platform === 'win32') {
+          expect(fs.lstatSync(linkPath, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+        } else {
+          expect(fs.lstatSync(linkPath, { bigint: true, throwIfNoEntry: false })).toBeUndefined();
+        }
         expect(readUninstallCleanup(token, false)).toBeNull();
         const reopened = await acquireSharedSkillMutationLease(['dangling-skill']);
         expect(reopened).not.toBeNull();
         await reopened?.();
+
+        if (process.platform === 'win32') {
+          const tokenSameDev = crypto.randomUUID();
+          const sameDevSkill = path.join(skillsParent, 'same-dev-skill');
+          fs.mkdirSync(sameDevSkill, { recursive: true });
+          const sameDevSourceId = fileIdentity(sameDevSkill, true)!;
+          const sameDevLink = path.join(claudeParent, 'same-dev-skill');
+          fs.symlinkSync(sameDevSkill, sameDevLink, linkType);
+          const sameDevLinkValue = fs.readlinkSync(sameDevLink);
+          const sameDevLinkId = fileIdentity(sameDevLink)!;
+          fs.rmSync(sameDevSkill, { recursive: true });
+
+          const sameDevLease = (await acquireSharedSkillMutationLease(['same-dev-skill']))!;
+          sameDevLease.retainUntilComplete(tokenSameDev);
+          await sameDevLease();
+          writeUninstallCleanup({
+            version: 2,
+            token: tokenSameDev,
+            ownerId: 'owner-1',
+            phase: 'removed',
+            lockNames: ['same-dev-skill'],
+            skillName: 'same-dev-skill',
+            resolved: sameDevSkill,
+            sourceIdentity: sameDevSourceId,
+            operationPath: sameDevSkill,
+            operationIdentity: sameDevSourceId,
+            linkOnly: false,
+            registryMatch: null,
+            links: [{ path: sameDevLink, value: sameDevLinkValue, identity: sameDevLinkId }],
+            activation: null,
+            undoIgnore: false,
+            deferIgnore: true,
+            cloudUserId: null,
+          });
+          expect(await retryUninstallCleanup(basePorts(), tokenSameDev, () => true)).toBe(true);
+          expect(fs.lstatSync(sameDevLink, { bigint: true, throwIfNoEntry: false })).toBeUndefined();
+        }
 
         const tokenMidDrift = crypto.randomUUID();
         const skillMid = path.join(skillsParent, 'mid-drift-skill');
         fs.mkdirSync(skillMid, { recursive: true });
         const sourceMidId = fileIdentity(skillMid, true)!;
         const linkMid = path.join(claudeParent, 'mid-drift-skill');
-        fs.symlinkSync(skillMid, linkMid, 'dir');
+        fs.symlinkSync(skillMid, linkMid, linkType);
+        const linkMidValue = fs.readlinkSync(linkMid);
         const linkMidId = fileIdentity(linkMid)!;
         fs.rmSync(skillMid, { recursive: true });
 
@@ -496,7 +541,7 @@ describe('restart-stable Skill install and uninstall recovery', () => {
           operationIdentity: sourceMidId,
           linkOnly: false,
           registryMatch: null,
-          links: [{ path: linkMid, value: skillMid, identity: linkMidId }],
+          links: [{ path: linkMid, value: linkMidValue, identity: linkMidId }],
           activation: null,
           undoIgnore: true,
           deferIgnore: true,
@@ -518,7 +563,8 @@ describe('restart-stable Skill install and uninstall recovery', () => {
         fs.mkdirSync(skillRep, { recursive: true });
         const sourceRepId = fileIdentity(skillRep, true)!;
         const linkRep = path.join(claudeParent, 'replaced-link-skill');
-        fs.symlinkSync(skillRep, linkRep, 'dir');
+        fs.symlinkSync(skillRep, linkRep, linkType);
+        const linkRepValue = fs.readlinkSync(linkRep);
         const linkRepId = fileIdentity(linkRep)!;
         fs.rmSync(skillRep, { recursive: true });
 
@@ -538,7 +584,7 @@ describe('restart-stable Skill install and uninstall recovery', () => {
           operationIdentity: sourceRepId,
           linkOnly: false,
           registryMatch: null,
-          links: [{ path: linkRep, value: skillRep, identity: linkRepId }],
+          links: [{ path: linkRep, value: linkRepValue, identity: linkRepId }],
           activation: null,
           undoIgnore: false,
           deferIgnore: true,
@@ -547,7 +593,7 @@ describe('restart-stable Skill install and uninstall recovery', () => {
 
         dev.bump([claudeParent, linkRep]);
         fs.unlinkSync(linkRep);
-        fs.symlinkSync(skillRep, linkRep, 'dir');
+        fs.symlinkSync(skillRep, linkRep, linkType);
         expect(await retryUninstallCleanup(basePorts(), tokenReplacedLink, () => true)).toBe(true);
         expect(fs.lstatSync(linkRep, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
       } finally {
