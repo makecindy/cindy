@@ -7903,6 +7903,7 @@ assertRouteCurrent();
     };
     const reportExpectedRuntimeMcpAvailability = async (
       knownReports?: Awaited<ReturnType<typeof readExpectedMcpTools>>, signal?: AbortSignal,
+      deferRecoverableNotice = false,
     ): Promise<void> => {
       const mcpConfig = expectedRuntimeMcpConfig();
       if (!mcpConfig) { expectedMcpNeedsRecheck = false; reportedHelperState = undefined; return; }
@@ -7928,7 +7929,7 @@ assertRouteCurrent();
       if (state === 'pending') return;
       if (reportedHelperState === state) return;
       log.warn('Codex expected helper readiness check failed', { threadId: checkedThreadId, state });
-      if (state === 'unverified') return;
+      if (state === 'unverified' || deferRecoverableNotice && state === 'failed') return;
       reportedHelperState = state;
       const message = 'cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.';
       const code = 'CINDY_EXPECTED_HELPER_UNAVAILABLE';
@@ -8746,6 +8747,7 @@ assertRouteCurrent();
             throw new Error('Codex MCP recovery cancelled because the task configuration changed');
           }
         };
+        let deferredReports: Awaited<ReturnType<typeof readExpectedMcpTools>> | undefined;
         try {
           assertRecoveryCurrent();
           let reports;
@@ -8753,7 +8755,8 @@ assertRouteCurrent();
             reports = await awaitCodexRouteSelection(readExpectedMcpTools(expectedRuntimeMcpConfig()!, true), recoverySignal);
           } catch { assertRecoveryCurrent(); return; }
           assertRecoveryCurrent();
-          await reportExpectedRuntimeMcpAvailability(reports, recoverySignal);
+          if (reports.get('cindy_helper')?.state === 'failed') deferredReports = reports;
+          await reportExpectedRuntimeMcpAvailability(reports, recoverySignal, true);
           assertRecoveryCurrent();
           if (![...reports.values()].some(report => report?.state === 'failed')) {
             const onlyOrcaNeedsRecheck = reports.has('cindy_orca') && !reports.get('cindy_orca')
@@ -8774,6 +8777,7 @@ assertRouteCurrent();
             await ensureContextLimitForNextTurn(recoverySignal, true, false);
             if (replacesFreshThread) recoveryThreadId = threadId;
           });
+          deferredReports = undefined;
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(undefined, recoverySignal);
         } catch (error) {
@@ -8783,6 +8787,7 @@ assertRouteCurrent();
           throw error;
         } finally {
           if (mcpRecoveryAbort === abort) mcpRecoveryAbort = undefined;
+          if (deferredReports) await reportExpectedRuntimeMcpAvailability(deferredReports);
         }
       })();
       mcpRecoveryPending = pending;
@@ -16166,7 +16171,8 @@ assertRouteCurrent();
       if (schedulerRefresh) await schedulerRefresh;
     }
     if (!startup.signal.aborted) {
-      await reportExpectedRuntimeMcpAvailability(undefined, startup.signal).catch((error: unknown) => {
+      const deferToFirstSend = Boolean(opts.resumeSessionId) && threadMayHaveRollout;
+      await reportExpectedRuntimeMcpAvailability(undefined, startup.signal, deferToFirstSend).catch((error: unknown) => {
         if (!startup.signal.aborted) throw error;
       });
     }
