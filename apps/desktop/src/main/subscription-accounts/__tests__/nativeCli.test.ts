@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   catalog: vi.fn<() => Promise<string[]>>(),
   error: false,
   errorMessage: 'fixture-secret-must-not-leak',
+  usageReply: undefined as { error?: { message: string }; result?: unknown } | undefined,
   hold: false,
   accountResult: undefined as unknown,
   oldAuthenticated: false,
@@ -120,6 +121,9 @@ function expectSuccessfulProbeCleanup(child: ReturnType<typeof createChild>) {
   }
 }
 
+function sentMethods(): string[] {
+  return children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line).method);
+}
 function expectImmediateCleanup(child: ReturnType<typeof createChild>) {
   if (process.platform === 'win32' && child.pid !== undefined) {
     const calls = h.execFile.mock.calls.filter(
@@ -216,6 +220,7 @@ beforeEach(() => {
   h.binary = '/fixture/codex';
   h.error = false;
   h.errorMessage = 'fixture-secret-must-not-leak';
+  h.usageReply = undefined;
   h.hold = false;
   h.accountResult = undefined;
   h.oldAuthenticated = false;
@@ -257,6 +262,8 @@ beforeEach(() => {
             JSON.stringify(
               request.id === 1
                 ? { id: 1, result: {} }
+                : h.usageReply && request.method === 'account/rateLimits/read'
+                  ? { id: request.id, ...h.usageReply }
                 : h.error
                   ? { id: request.id, error: { message: h.errorMessage } }
                   : {
@@ -806,6 +813,12 @@ describe('official Codex profiles', () => {
   it.each([
     { message: 'workspace routing discovery timed out', unreachable: true },
     { message: 'error sending request for url (https://chatgpt.com/backend-api/x)', unreachable: true },
+    { message: 'failed to load workspace requirements: cloud config: request failed', unreachable: true },
+    { message: 'failed to load workspace requirements: cloud config: request failed (HTTP 403)', unreachable: false },
+    { message: 'failed to load workspace requirements: cloud config: request failed (HTTP 503)', unreachable: false },
+    { message: 'workspace routing discovery unauthorized (401)', unreachable: false },
+    { message: 'Your access token could not be refreshed. Please log out and sign in again.', unreachable: false },
+    { message: 'configuration changed during workspace routing discovery; retry account/read', unreachable: false },
     { message: 'fixture-secret-must-not-leak', unreachable: false },
   ])('classifies a CLI account error as unreachable=$unreachable', async ({ message, unreachable }) => {
     h.error = true;
@@ -813,6 +826,36 @@ describe('official Codex profiles', () => {
     const error = await codexAccountRpc('/fixture/second', 'account/read', {}).catch((e: unknown) => e);
     expect(isAccountServiceUnreachable(error)).toBe(unreachable);
     expect((error as Error).message).toBe(unreachable ? 'Codex account request failed' : 'codex_rpc_error');
+    expect(sentMethods()).toEqual(['initialize', 'initialized', 'account/read']);
+  });
+
+  it.each([
+    { answer: 'a request that never left', unreachable: true, reply: { error: { message:
+      'failed to fetch codex rate limits: error sending request for url (https://chatgpt.com/backend-api/wham/usage)' } } },
+    { answer: 'a server refusal', unreachable: false, reply: { error: { message:
+      'failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 403 Forbidden; body=network error sending request' } } },
+    { answer: 'a server outage', unreachable: false, reply: { error: { message:
+      'failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 503 Service Unavailable; body=upstream connect timeout' } } },
+    { answer: 'a successful quota read', unreachable: false, reply: { result: { rateLimits: {} } } },
+  ])('settles an unexplained routing failure from $answer', async ({ unreachable, reply }) => {
+    h.error = true;
+    h.errorMessage = 'workspace routing discovery failed';
+    h.usageReply = reply;
+    const error = await codexAccountRpc('/fixture/second', 'account/read', {}).catch((e: unknown) => e);
+    expect(isAccountServiceUnreachable(error)).toBe(unreachable);
+    expect((error as Error).message).toBe(unreachable ? 'Codex account request failed' : 'codex_rpc_error');
+    expect(sentMethods()).toEqual(['initialize', 'initialized', 'account/read', 'account/rateLimits/read']);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expectImmediateCleanup(children[0]);
+  });
+
+  it('does not check the network for an account that changed after its routing failure', async () => {
+    h.error = true;
+    h.errorMessage = 'workspace routing discovery failed';
+    const canDispatch = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    await expect(codexAccountRpc('/fixture/second', 'account/read', {}, canDispatch))
+      .rejects.toThrow('changed before dispatch');
+    expect(sentMethods()).toEqual(['initialize', 'initialized', 'account/read']);
   });
 
   it('does not fail a finished browser login when only the confirming read is unreachable', async () => {

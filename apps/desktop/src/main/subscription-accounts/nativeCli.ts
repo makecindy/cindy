@@ -79,9 +79,19 @@ function codexFailure(reason: string, connectionClosed = false): Error {
   return connectionClosed ? new CodexAccountConnectionClosedError(reason) : new Error(reason);
 }
 
+const CODEX_USAGE_REQUEST = { method: 'account/rateLimits/read', params: {} };
+const CODEX_ROUTING_FAILED = 'workspace routing discovery failed';
+const CODEX_USAGE_NOT_SENT = /^failed to fetch codex rate limits: error sending request\b/i;
+const CODEX_WORKSPACE_POLICY_NOT_SENT = /\bcloud config: request failed$/i;
+
+function codexErrorMessage(error: unknown): string {
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === 'string' ? message.trim() : '';
+}
+
 function codexRequestError(error: unknown): Error {
-  const message = typeof (error as { message?: unknown })?.message === 'string'
-    ? (error as { message: string }).message : '';
+  const message = codexErrorMessage(error);
+  if (CODEX_WORKSPACE_POLICY_NOT_SENT.test(message)) return codexFailure('codex_unreachable');
   return codexFailure(classifyCodexDiagnostic(message) ?? 'codex_rpc_error');
 }
 
@@ -449,6 +459,7 @@ async function runCodexAccountRpcOnce(
     let buffer = '';
     const results: unknown[] = [];
     let expectedId: number | undefined = 1;
+    let routingError: unknown;
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
@@ -467,8 +478,8 @@ async function runCodexAccountRpcOnce(
     const send = (message: unknown) => child.stdin.write(JSON.stringify(message) + '\n');
     const dispatch = async () => {
       try {
-        const request = requests[results.length];
-        request.checkPrevious?.(results.at(-1));
+        const request = routingError ? CODEX_USAGE_REQUEST : requests[results.length];
+        if (!routingError) requests[results.length].checkPrevious?.(results.at(-1));
         if (canDispatch) {
           const allowed = canDispatch();
           if (!(typeof allowed === 'boolean' ? allowed : await allowed))
@@ -476,7 +487,7 @@ async function runCodexAccountRpcOnce(
         }
         if (!settled) {
           checkCredential?.();
-          expectedId = results.length + 2;
+          expectedId = routingError ? requests.length + 2 : results.length + 2;
           send({ id: expectedId, method: request.method, params: request.params });
         }
       } catch {
@@ -533,7 +544,19 @@ async function runCodexAccountRpcOnce(
           continue;
         }
         if (expectedId === undefined || message.id !== expectedId) continue;
-        if (message.error) return finish(codexRequestError(message.error));
+        if (routingError) {
+          return finish(CODEX_USAGE_NOT_SENT.test(codexErrorMessage(message.error))
+            ? codexFailure('codex_unreachable') : codexRequestError(routingError));
+        }
+        if (message.error) {
+          if (requests[results.length]?.method !== 'account/read'
+            || codexErrorMessage(message.error) !== CODEX_ROUTING_FAILED)
+            return finish(codexRequestError(message.error));
+          expectedId = undefined;
+          routingError = message.error;
+          void dispatch();
+          continue;
+        }
         expectedId = undefined;
         if (message.id === 1) {
           send({ method: 'initialized', params: {} });
