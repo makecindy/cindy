@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
 
+import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { buildBranchConflictResolvePrompt } from '@/lib/branchConflictPrompt';
+import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import type {
   FileDiff,
+  ReviewBranchDiffData,
   ReviewCommitListData,
   ReviewData,
   ReviewImagePreviewData,
   ReviewMarkdownPreviewData,
+  ReviewPushResult,
   ReviewReposResult,
   ReviewScope,
   ReviewStageOperationResult,
@@ -1050,5 +1055,431 @@ describe('ReviewTabBody multi-repository selection', () => {
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
+  });
+
+  it('preserves existing auto-resolved repo on timeout and avoids child repoPath on initial open timeout', async () => {
+    stubResizeObserver();
+    let shouldFail = false;
+    const wtData = makeReviewData('s-auto-err-refresh', 'alpha/.cindy-worktrees/wt-1', 'wt-1', 'wt.ts');
+    const alphaData = makeReviewData('s-auto-err-refresh', 'alpha', 'main', 'alpha.ts');
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => {
+      if (shouldFail) {
+        throw new Error('[INTERNAL] Timed out while inspecting active task repository');
+      }
+      return {
+        eligible: true,
+        repos: [
+          { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 1 },
+          { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 0 },
+        ],
+        defaultRepoPath: null,
+        activeAutoRepo: {
+          name: 'alpha/.cindy-worktrees/wt-1',
+          branch: 'wt-1',
+          isDetached: false,
+          changedFiles: 1,
+        },
+        truncated: false,
+        truncatedReason: null,
+      };
+    });
+    const get = vi.fn(async (params: { sessionId: string; repoPath?: string | null }) =>
+      params.repoPath === 'alpha' ? alphaData : wtData,
+    );
+    const commits = vi.fn(async (params: { sessionId: string }) =>
+      makeCommitsData(params.sessionId, '/workspace/alpha/.cindy-worktrees/wt-1', 'wt-1'),
+    );
+    const stageFile = vi.fn(
+      async (_payload: Record<string, unknown>): Promise<ReviewStageOperationResult> => ({
+        data: wtData,
+        operation: { action: 'stage', succeeded: ['wt.ts'], failed: [], partial: false },
+      }),
+    );
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, stageFile },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-auto-err-refresh' })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('wt.ts')).length).toBeGreaterThan(0);
+    shouldFail = true;
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(2));
+
+    expect(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.currentTaskAriaLabel:{"name":"alpha/.cindy-worktrees/wt-1"}',
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText('alpha.ts')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.stageAll' }));
+    await waitFor(() => expect(stageFile).toHaveBeenCalledTimes(1));
+    expect(stageFile.mock.calls[0]?.[0]).not.toHaveProperty('repoPath');
+
+    cleanup();
+
+    const initData = makeReviewData('s-auto-err-init', 'alpha/.cindy-worktrees/wt-init', 'wt-init', 'init.ts');
+    const initRepos = vi.fn(async (): Promise<ReviewReposResult> => {
+      throw new Error('[INTERNAL] Timed out while inspecting active task repository');
+    });
+    const initGet = vi.fn(async (_params: { sessionId: string; repoPath?: string | null }) => initData);
+    const initCommits = vi.fn(async (params: { sessionId: string }) =>
+      makeCommitsData(params.sessionId, '/workspace/alpha/.cindy-worktrees/wt-init', 'wt-init'),
+    );
+    const initStage = vi.fn(
+      async (_payload: Record<string, unknown>): Promise<ReviewStageOperationResult> => ({
+        data: initData,
+        operation: { action: 'stage', succeeded: ['init.ts'], failed: [], partial: false },
+      }),
+    );
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos: initRepos, get: initGet, commits: initCommits, stageFile: initStage },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-auto-err-init' })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('init.ts')).length).toBeGreaterThan(0);
+    expect(initGet).toHaveBeenLastCalledWith({
+      sessionId: 's-auto-err-init',
+      ignoreWhitespace: false,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.stageAll' }));
+    await waitFor(() => expect(initStage).toHaveBeenCalledTimes(1));
+    expect(initStage.mock.calls[0]?.[0]).not.toHaveProperty('repoPath');
+  });
+
+  it('resets branch comparison baseRef in descriptor when switching from repo A to repo B', async () => {
+    stubResizeObserver();
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: true,
+      repos: [
+        { relativePath: 'alpha', branch: 'feat-a', isDetached: false, changedFiles: 1 },
+        { relativePath: 'beta', branch: 'feat-b', isDetached: false, changedFiles: 1 },
+      ],
+      defaultRepoPath: 'alpha',
+      activeAutoRepo: null,
+      truncated: false,
+      truncatedReason: null,
+    }));
+    const alphaData = makeReviewData('s-branch-base', 'alpha', 'feat-a', 'a.ts');
+    const betaData = makeReviewData('s-branch-base', 'beta', 'feat-b', 'b.ts');
+    const get = vi.fn(async (params: { repoPath?: string | null }) =>
+      params.repoPath === 'beta' ? betaData : alphaData,
+    );
+    const commits = vi.fn(async (params: { sessionId: string; repoPath?: string | null }) =>
+      makeCommitsData(
+        params.sessionId,
+        `/workspace/${params.repoPath ?? 'alpha'}`,
+        params.repoPath === 'beta' ? 'feat-b' : 'feat-a',
+      ),
+    );
+    const branchDiff = vi.fn(
+      async (params: {
+        sessionId: string;
+        baseRef?: string | null;
+        repoPath?: string | null;
+      }): Promise<ReviewBranchDiffData> => {
+        const isBeta = params.repoPath === 'beta';
+        return {
+          scope: makeScope(
+            params.sessionId,
+            isBeta ? '/workspace/beta' : '/workspace/alpha',
+            isBeta ? 'feat-b' : 'feat-a',
+          ),
+          baseRef: params.baseRef ?? (isBeta ? 'beta-default' : 'alpha-default'),
+          baseOid: '1111111111111111111111111111111111111111',
+          headOid: '2222222222222222222222222222222222222222',
+          candidates: [
+            {
+              refName: isBeta ? 'refs/heads/beta-default' : 'refs/heads/alpha-default',
+              shortName: isBeta ? 'beta-default' : 'alpha-default',
+              kind: 'local',
+              remote: null,
+              oid: '1111111111111111111111111111111111111111',
+              isDefaultBranch: true,
+            },
+          ],
+          diffs: [makeDiff(isBeta ? 'b.ts' : 'a.ts', isBeta ? 'beta-branch' : 'alpha-branch')],
+          warning: null,
+        };
+      },
+    );
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, branchDiff },
+    });
+
+    function StatefulReview() {
+      const [reviewState, setReviewState] = useState<ReviewState>(() => ({
+        ...baseReviewState(),
+        descriptor: { kind: 'branch', baseRef: 'release-a' },
+        branchBaseRef: 'release-a',
+      }));
+      return (
+        <ConfirmDialogProvider>
+          <ReviewTabBody
+            state={reviewState}
+            ctx={baseCtx({
+              sessionId: 's-branch-base',
+              patchState: (patch) =>
+                setReviewState((prev) => ({
+                  ...prev,
+                  ...(typeof patch === 'function' ? patch(prev) : patch),
+                })),
+            })}
+          />
+        </ConfirmDialogProvider>
+      );
+    }
+
+    render(<StatefulReview />);
+
+    await waitFor(() =>
+      expect(branchDiff).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: 's-branch-base',
+          baseRef: 'release-a',
+          repoPath: 'alpha',
+        }),
+      ),
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    );
+    fireEvent.click(await screen.findByRole('option', { name: /beta/ }));
+
+    await waitFor(() =>
+      expect(branchDiff).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: 's-branch-base',
+          repoPath: 'beta',
+        }),
+      ),
+    );
+    const betaCall = branchDiff.mock.calls.find(([req]) => req.repoPath === 'beta')?.[0];
+    expect(betaCall?.baseRef ?? null).toBeNull();
+  });
+
+  it('includes selected non-default repository in commit failure agent prompt and clears failure banner on repo switch', async () => {
+    stubResizeObserver();
+    const sessionId = 's-commit-fail-mr';
+    clearDraft(sessionId);
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: true,
+      repos: [
+        { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 1 },
+        { relativePath: 'services/billing-api', branch: 'feat-pay', isDetached: false, changedFiles: 1 },
+      ],
+      defaultRepoPath: 'alpha',
+      activeAutoRepo: null,
+      truncated: false,
+      truncatedReason: null,
+    }));
+    const makeStagedData = (repoPath: string, branch: string, file: string): ReviewData => {
+      const base = makeReviewData(sessionId, repoPath, branch, file);
+      const staged = parseGitDiffs(
+        `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`,
+        { source: 'staged' },
+      );
+      return {
+        ...base,
+        status: { ...base.status!, stagedCount: 1, unstagedCount: 0 },
+        diffs: { staged, unstaged: [] },
+        summary: { ...base.summary, stagedFiles: 1, unstagedFiles: 0 },
+      };
+    };
+    const alphaData = makeStagedData('alpha', 'main', 'alpha.ts');
+    const billingData = makeStagedData('services/billing-api', 'feat-pay', 'billing.ts');
+    const get = vi.fn(async (params: { repoPath?: string | null }) =>
+      params.repoPath === 'services/billing-api' ? billingData : alphaData,
+    );
+    const commits = vi.fn(async (params: { repoPath?: string | null }) =>
+      makeCommitsData(sessionId, `/workspace/${params.repoPath ?? 'alpha'}`, 'main'),
+    );
+    const commit = vi.fn(async () => {
+      throw new Error('[COMMIT_FAILED] pre-commit hook failed in billing');
+    });
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, commit },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody
+          state={{ ...baseReviewState(), descriptor: { kind: 'staged' } }}
+          ctx={baseCtx({ sessionId })}
+        />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('alpha.ts')).length).toBeGreaterThan(0);
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    );
+    fireEvent.click(await screen.findByRole('option', { name: /services\/billing-api/ }));
+    expect((await screen.findAllByText('billing.ts')).length).toBeGreaterThan(0);
+
+    const trigger = await screen.findByRole('button', { name: 'rightSidebar.review.topAction.label' });
+    await waitFor(() => expect(trigger.getAttribute('aria-disabled')).toBe('false'));
+    fireEvent.click(trigger);
+    const textarea = await screen.findByPlaceholderText('rightSidebar.review.commit.placeholder');
+    fireEvent.change(textarea, { target: { value: 'fix: billing check' } });
+    const submitItems = await screen.findAllByRole('menuitem', {
+      name: /rightSidebar\.review\.commit\.submit/,
+    });
+    fireEvent.click(submitItems[0]!);
+
+    await waitFor(() =>
+      expect(commit).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId, repoPath: 'services/billing-api' }),
+      ),
+    );
+    const askButton = await screen.findByRole('button', {
+      name: 'rightSidebar.review.commit.askAgentFix',
+    });
+    fireEvent.click(askButton);
+
+    const draftJson = JSON.stringify(getDraft(sessionId)?.text ?? null);
+    expect(draftJson).toContain('/workspace/services/billing-api');
+    expect(draftJson).toContain('pre-commit hook failed in billing');
+
+    fireEvent.click(trigger);
+    const textarea2 = await screen.findByPlaceholderText('rightSidebar.review.commit.placeholder');
+    fireEvent.change(textarea2, { target: { value: 'fix: billing retry' } });
+    const submitItems2 = await screen.findAllByRole('menuitem', {
+      name: /rightSidebar\.review\.commit\.submit/,
+    });
+    fireEvent.click(submitItems2[0]!);
+    await screen.findByRole('button', { name: 'rightSidebar.review.commit.askAgentFix' });
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"services/billing-api"}',
+      }),
+    );
+    fireEvent.click(await screen.findByRole('option', { name: /alpha/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'rightSidebar.review.commit.askAgentFix' })).toBeNull();
+    });
+    clearDraft(sessionId);
+  });
+
+  it('includes selected repository directory in push conflict agent prompt while leaving default prompt unchanged', async () => {
+    stubResizeObserver();
+    const sessionId = 's-push-conflict-mr';
+    clearDraft(sessionId);
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: true,
+      repos: [
+        { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 0 },
+        { relativePath: 'services/billing-api', branch: 'feat-pay', isDetached: false, changedFiles: 1 },
+      ],
+      defaultRepoPath: 'alpha',
+      activeAutoRepo: null,
+      truncated: false,
+      truncatedReason: null,
+    }));
+    const alphaData = makeReviewData(sessionId, 'alpha', 'main', 'alpha.ts');
+    const billingBase = makeReviewData(sessionId, 'services/billing-api', 'feat-pay', 'billing.ts');
+    const billingData: ReviewData = {
+      ...billingBase,
+      scope: {
+        ...billingBase.scope,
+        aheadBehind: { ahead: 1, behind: 2, upstream: 'origin/feat-pay', stale: false },
+      },
+    };
+    const get = vi.fn(async (params: { repoPath?: string | null }) =>
+      params.repoPath === 'services/billing-api' ? billingData : alphaData,
+    );
+    const commits = vi.fn(async (params: { repoPath?: string | null }) =>
+      makeCommitsData(sessionId, `/workspace/${params.repoPath ?? 'alpha'}`, 'main'),
+    );
+    const push = vi.fn(async (): Promise<ReviewPushResult> => ({
+      kind: 'needs-force',
+      canSyncCleanly: false,
+      branch: 'feat-pay',
+      remote: 'origin',
+      remoteRef: 'refs/heads/feat-pay',
+      remoteOid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      upstream: 'origin/feat-pay',
+      ahead: 1,
+      behind: 2,
+      dirty: false,
+      conflictFiles: ['src/pay.ts'],
+      data: billingData,
+      stdout: '',
+      stderr: '',
+      aheadBehind: billingData.scope.aheadBehind,
+    }));
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, push },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('alpha.ts')).length).toBeGreaterThan(0);
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    );
+    fireEvent.click(await screen.findByRole('option', { name: /services\/billing-api/ }));
+    expect((await screen.findAllByText('billing.ts')).length).toBeGreaterThan(0);
+
+    const trigger = await screen.findByRole('button', { name: 'rightSidebar.review.topAction.label' });
+    await waitFor(() => expect(trigger.getAttribute('aria-disabled')).toBe('false'));
+    fireEvent.click(trigger);
+    const pushItem = await screen.findByRole('menuitem', {
+      name: /rightSidebar\.review\.push\.submit/,
+    });
+    fireEvent.click(pushItem);
+
+    const askSyncBtn = await screen.findByRole('button', {
+      name: 'rightSidebar.review.push.askAgentSyncConfirm',
+    });
+    fireEvent.click(askSyncBtn);
+
+    await waitFor(() => {
+      const draftJson = JSON.stringify(getDraft(sessionId)?.text ?? null);
+      expect(draftJson).toContain('/workspace/services/billing-api');
+    });
+
+    const tMock = ((key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key) as Parameters<typeof buildBranchConflictResolvePrompt>[0];
+    const defaultPrompt = buildBranchConflictResolvePrompt(tMock, {
+      branch: 'feat-pay',
+      remoteRef: 'origin/feat-pay',
+      ahead: 1,
+      behind: 2,
+      pushAfterSync: true,
+    });
+    expect(defaultPrompt).not.toContain('agentPromptRepo');
+    clearDraft(sessionId);
   });
 });

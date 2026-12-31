@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs, {
@@ -8,7 +8,7 @@ import fs, {
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -37,29 +37,107 @@ const options = {
 const mac = process.platform === 'darwin';
 const account = { dataOwnerId: 'local-v1', generation: 1 };
 
+type MountedVolume = { image: string; directory: string; device?: string };
+type SystemEntity = { 'dev-entry'?: string; 'content-hint'?: string; 'mount-point'?: string };
+
 function run(file: string, ...args: string[]) {
-  execFileSync(file, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
+  try {
+    return execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
+  } catch (error) {
+    const failed = error as { status?: number | null; signal?: string | null; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
+    const detail = [failed.stderr, failed.stdout].map(part => (typeof part === 'string' ? part : part?.toString('utf8') ?? '').trim()).filter(Boolean).join('\n');
+    const exit = failed.status != null ? `exit ${failed.status}` : failed.signal ? `signal ${failed.signal}` : (failed.message ?? String(error));
+    throw new Error(`${file} ${args.join(' ')} (${exit})${detail ? `: ${detail}` : ''}`, { cause: error });
+  }
+}
+
+function plist(xml: string) {
+  const start = xml.indexOf('<?xml');
+  const clean = (start >= 0 ? xml.slice(start) : xml)
+    .replace(/<(?:data|date)\b[^>]*>[\s\S]*?<\/(?:data|date)>|<(?:data|date)\b[^>]*\/>/g, '<string/>');
+  return JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '-'], { input: clean, encoding: 'utf8' }));
+}
+
+function backingDevice(entities: SystemEntity[] = []) {
+  const whole = entities.filter(item => typeof item['dev-entry'] === 'string' && /^\/dev\/disk\d+$/.test(item['dev-entry'].trim()));
+  const chosen = whole.find(item => item['content-hint']?.endsWith('_partition_scheme'))
+    ?? whole.find(item => item['content-hint'] !== 'EF57347C-0000-11AA-AA11-00306543ECAC')
+    ?? whole[0];
+  if (chosen?.['dev-entry']) return chosen['dev-entry'].trim();
+  for (const item of entities) {
+    const match = typeof item['dev-entry'] === 'string' ? /^(\/dev\/disk\d+)/.exec(item['dev-entry'].trim()) : null;
+    if (match) return match[1];
+  }
+  return undefined;
+}
+
+function samePath(candidate: string | undefined, canonical: string) {
+  if (!candidate) return false;
+  if (candidate === canonical) return true;
+  try { return realpathSync.native(candidate) === canonical; } catch { return false; }
+}
+
+function isMounted(directory: string) {
+  const entry = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+  if (!entry) return false;
+  const parent = lstatSync(dirname(directory), { bigint: true, throwIfNoEntry: false });
+  return parent !== undefined && entry.dev !== parent.dev;
+}
+
+function attachedDevice(entry: MountedVolume): { known: true; device?: string } | { known: false } {
+  try {
+    const { images } = plist(run('/usr/bin/hdiutil', 'info', '-plist')) as { images?: Array<{ 'image-path'?: string; 'system-entities'?: SystemEntity[] }> };
+    if (!Array.isArray(images)) return { known: false };
+    const matched = images.find(image => samePath(image['image-path'], entry.image)
+      || (image['system-entities'] ?? []).some(item => samePath(item['mount-point'], entry.directory)));
+    return { known: true, device: matched ? (backingDevice(matched['system-entities']) ?? entry.device) : undefined };
+  } catch {
+    return { known: false };
+  }
+}
+
+function isDetached(entry: MountedVolume) {
+  if (!mac) return !isMounted(entry.directory);
+  const live = attachedDevice(entry);
+  return live.known && !live.device && !isMounted(entry.directory);
 }
 
 function createImage(image: string) {
-  if (mac) return run('/usr/bin/hdiutil', 'create', '-quiet', '-size', '64m', '-fs', 'APFS', '-volname', 'CindyDiskCheck', image);
+  if (mac) return run('/usr/bin/hdiutil', 'create', '-size', '64m', '-fs', 'APFS', '-volname', 'CindyDiskCheck', image);
   const fd = openSync(image, 'wx', 0o600);
   try { ftruncateSync(fd, 64 * 1024 * 1024); } finally { closeSync(fd); }
   run('mkfs.ext4', '-q', '-F', '-I', '256', '-E', `root_owner=${process.getuid!()}:${process.getgid!()}`, image);
 }
 
-function attach(image: string, directory: string) {
-  if (mac) run('/usr/bin/hdiutil', 'attach', '-quiet', '-nobrowse', '-noautoopen', '-mountpoint', directory, image);
-  else run('sudo', '-n', 'mount', '-o', 'loop', image, directory);
+function attach(image: string, directory: string): MountedVolume {
+  if (!mac) {
+    run('sudo', '-n', 'mount', '-o', 'loop', image, directory);
+    return { image, directory };
+  }
+  const output = run('/usr/bin/hdiutil', 'attach', '-plist', '-nobrowse', '-noautoopen', '-mountpoint', directory, image);
+  const device = backingDevice((plist(output) as { 'system-entities'?: SystemEntity[] })['system-entities']);
+  assert.ok(device, `hdiutil attach did not report a device for ${image}: ${output.trim()}`);
+  return { image, directory, device };
 }
 
-async function detach(directory: string, discard = false) {
+async function detach(entry: MountedVolume, discard = false) {
   for (let left = 40; ; left--) {
+    const live = discard && mac ? attachedDevice(entry) : { known: false as const };
+    if (discard && (!mac ? !isMounted(entry.directory) : live.known && !live.device && !isMounted(entry.directory))) return;
     try {
-      if (mac) run('/usr/bin/hdiutil', 'detach', '-quiet', ...(discard ? ['-force'] : []), directory);
-      else run('sudo', '-n', 'umount', directory);
+      if (mac) {
+        const target = (live.known ? live.device : undefined) ?? entry.device;
+        assert.ok(target, `missing attached device for ${entry.image}`);
+        if (discard && left < 40 && isMounted(entry.directory)) {
+          spawnSync('/usr/bin/hdiutil', ['unmount', '-force', entry.directory], { stdio: 'ignore', timeout: 60_000 });
+        }
+        run('/usr/bin/hdiutil', 'detach', ...(discard ? ['-force'] : []), target);
+      } else {
+        run('sudo', '-n', 'umount', entry.directory);
+      }
       return;
     } catch (error) {
+      if (discard && isDetached(entry)) return;
       if (!left) throw error;
       // real-wait: the system can keep a real disk image busy for a moment before it lets go.
       await delay(500);
@@ -69,24 +147,34 @@ async function detach(directory: string, discard = false) {
 
 function imageDisk(t: TestContext, root: string) {
   assert.ok(disposable || requested === hostname(), 'refusing to mount disk images on a machine that was not named');
-  const mounted = new Set<string>();
+  const mounted = new Map<string, MountedVolume>();
   t.after(async () => {
-    for (const directory of [...mounted].reverse()) await detach(directory, true);
+    let failure: unknown;
+    for (const entry of [...mounted.values()].reverse()) {
+      try {
+        await detach(entry, true);
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (failure) throw failure;
     rmSync(root, { recursive: true, force: true });
   });
   const mount = (name: string) => {
     const directory = join(root, name);
     const image = directory + (mac ? '.dmg' : '.img');
-    if (!lstatSync(image, { throwIfNoEntry: false })) createImage(image);
+    if (!lstatSync(image, { bigint: true, throwIfNoEntry: false })) createImage(image);
     mkdirSync(directory, { recursive: true });
-    attach(image, directory);
-    mounted.add(directory);
+    const entry = attach(image, directory);
+    mounted.set(directory, entry);
     return directory;
   };
   const path = mount('profile');
   let spares = 0;
   return { path, async renumber() {
-    await detach(path);
+    const current = mounted.get(path);
+    assert.ok(current, `missing mounted volume record for ${path}`);
+    await detach(current);
     mounted.delete(path);
     mount('spare-' + ++spares);
     assert.equal(mount('profile'), path);

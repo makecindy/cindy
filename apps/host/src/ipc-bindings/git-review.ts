@@ -4,13 +4,14 @@ import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './inde
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { resolveSessionGitDirLive } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
-import { runGit, withGitExecutionBackend } from '../../../desktop/src/main/git-review/gitRunner.js';
+import { GitRunError, runGit, withGitExecutionBackend } from '../../../desktop/src/main/git-review/gitRunner.js';
 import {
   assertNoSelectedRepoPath,
   INELIGIBLE_REVIEW_REPOS_RESULT,
   listReviewRepos,
   resolveValidatedReviewRepoRoot,
   type MultiRepoDeps,
+  type RepoAuthorizationStatus,
 } from '../../../desktop/src/main/git-review/multiRepoCore.js';
 import {
   parseBranchDiffPayload,
@@ -326,6 +327,35 @@ export class LocalGitReviewRequiredError extends Error {
   constructor() { super('[PRECONDITION_FAILED] Review evidence requires a local source'); }
 }
 
+function createHostAuthorizeRepo(
+  owned: Parameters<typeof assertRepositoryInsideScope>[0],
+  ctx: HostIpcHandlerContext,
+) {
+  return async (repoRootReal: string, timeoutMs: number): Promise<RepoAuthorizationStatus> => {
+    if (ctx.signal.aborted) return 'timed-out';
+    try {
+      await assertRepositoryInsideScope(owned, repoRootReal, async (dir) => {
+        const { stdout } = await runGit(GIT_LOCATION_ARGS, {
+          cwd: dir,
+          readOnly: true,
+          timeoutMs,
+          signal: ctx.signal,
+        });
+        return stdout;
+      });
+      return 'authorized';
+    } catch (error) {
+      if (isIpcError(error) && error.code === 'PERMISSION_DENIED') return 'denied';
+      if (ctx.signal.aborted) return 'timed-out';
+      if (error instanceof GitRunError) {
+        if (error.timeoutMs !== undefined || error.aborted === true) return 'timed-out';
+        if (error.exitCode === 128) return 'denied';
+      }
+      return 'timed-out';
+    }
+  };
+}
+
 export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: GitReviewSources) {
   const admit = createGitReadAdmission(deps);
 
@@ -429,6 +459,7 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
       git: runGit,
       isDeviceLink: () => Boolean(getDeviceLinkInvokeContext()),
       authorizeDir: async dir => (await scopeAuthorizesDirectory(owned, dir)) && !ctx.signal.aborted,
+      authorizeRepo: createHostAuthorizeRepo(owned, ctx),
     };
     return { owned, locate, multiRepoDeps };
   }
@@ -632,6 +663,7 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps, sources: GitReview
             git: runGit,
             isDeviceLink: () => Boolean(getDeviceLinkInvokeContext()),
             authorizeDir: async dir => (await scopeAuthorizesDirectory(owned, dir)) && !ctx.signal.aborted,
+            authorizeRepo: createHostAuthorizeRepo(owned, ctx),
           }),
         );
       } catch (error) {

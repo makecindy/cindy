@@ -520,3 +520,21 @@ test('Host refuses v1 repoPath, traversal, symlinks, SSH, and running-turn write
   assert.deepEqual(f.snapshotAlpha(), alphaBefore);
   assert.equal(fs.readFileSync(path.join(f.beta, 'beta.txt'), 'utf8'), betaBefore);
 });
+
+test('Host git-review:repos omits repos whose git metadata lies outside authorized scope while listing normal repos and in-scope worktrees', async t => {
+  const f = await createMultiRepoFixture(t);
+  const outsideRepo = path.join(f.root, 'outside-repo');
+  const inScopeWt = path.join(f.workspace, 'in-scope-wt');
+  const foreignWt = path.join(f.workspace, 'foreign-wt');
+  git(f.alpha, 'worktree', 'add', '-b', 'in-scope-wt-branch', inScopeWt);
+  git(outsideRepo, 'worktree', 'add', '-b', 'foreign-wt-branch', foreignWt);
+
+  const discovered = await f.ok('git-review:repos', { sessionId: 'multi' });
+  assert.equal(discovered.eligible, true);
+  const listedPaths = discovered.repos.map((r: { relativePath: string }) => r.relativePath);
+  assert.ok(listedPaths.includes('alpha'));
+  assert.ok(listedPaths.includes('beta'));
+  assert.ok(listedPaths.includes('nested/gamma'));
+  assert.ok(listedPaths.includes('in-scope-wt'));
+  assert.ok(!listedPaths.includes('foreign-wt'));
+});

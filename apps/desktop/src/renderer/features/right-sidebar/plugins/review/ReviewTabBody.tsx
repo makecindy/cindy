@@ -7,10 +7,6 @@ import {
   ReviewRepoSelector,
   setSelectedReviewRepo,
 } from './ReviewRepoSelector';
-import {
-  getDataOwnerGeneration,
-  subscribeDataOwnerGeneration,
-} from '@/contexts/dataOwnerGeneration';
 import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -87,6 +83,13 @@ import {
   buildBranchConflictResolvePrompt,
   formatConflictFilesSummary,
 } from '@/lib/branchConflictPrompt';
+import { condenseCommitFailureOutput, prefillCommitFailureDraft } from '@/lib/commitFailurePrompt';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { extractIpcError } from '@/utils/ipcError';
@@ -490,6 +493,17 @@ export function descriptorForReviewSource(
   return { kind: source };
 }
 
+function repoSwitchResetPatch(currentDescriptor: ReviewSourceDescriptor): Partial<ReviewState> {
+  return {
+    branchBaseRef: null,
+    ...(currentDescriptor.kind === 'commit'
+      ? { descriptor: { kind: 'unstaged' } }
+      : currentDescriptor.kind === 'branch'
+        ? { descriptor: { kind: 'branch', baseRef: null } }
+        : {}),
+  };
+}
+
 export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }: ReviewTabBodyProps) {
   const reviewVisible = active && shellVisible;
   const { t } = useTranslation();
@@ -565,9 +579,13 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     if (reposState.data.repos.some((repo) => repo.relativePath === rememberedRepoPath)) return;
     clearSelectedReviewRepo(sessionId, ctx.workdir);
     setSelectedRepoOverride((current) => (current?.key === taskRepoKey ? null : current));
-    if (state.selectedRepoPath) ctx.patchState({ selectedRepoPath: null });
+    ctx.patchState({
+      ...(state.selectedRepoPath ? { selectedRepoPath: null } : {}),
+      ...repoSwitchResetPatch(descriptor),
+    });
   }, [
     ctx,
+    descriptor,
     rememberedRepoPath,
     reposDiscoveryEnabled,
     reposState.data,
@@ -603,9 +621,24 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   );
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
+  const [commitFailure, setCommitFailure] = useState<ReviewCommitFailureState | null>(null);
   const [operationSummary, setOperationSummary] = useState<ReviewStageOperationSummary | null>(
     null,
   );
+  const dataOwner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const activeSessionIdRef = useRef(sessionId);
+  activeSessionIdRef.current = sessionId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [jumpRequest, setJumpRequest] = useState<ReviewFileJumpRequest | null>(null);
   const [selectedCappedFileId, setSelectedCappedFileId] = useState<string | null>(null);
   const [reviewWriteVersion, setReviewWriteVersion] = useState(0);
@@ -945,10 +978,106 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   const clearOperationNotice = useCallback(() => {
     setOperationError(null);
+    setCommitFailure(null);
     setOperationSummary(null);
   }, []);
 
   useClearReviewOperationNoticeOnSourceChange(source, clearOperationNotice);
+
+  const previousTargetScopeRef = useRef<string>(
+    JSON.stringify([dataOwner.dataOwnerId, dataOwner.generation, sessionId, ctx.workdir, effectiveRepoPath]),
+  );
+  useEffect(() => {
+    const nextScope = JSON.stringify([
+      dataOwner.dataOwnerId,
+      dataOwner.generation,
+      sessionId,
+      ctx.workdir,
+      effectiveRepoPath,
+    ]);
+    if (previousTargetScopeRef.current === nextScope) return;
+    previousTargetScopeRef.current = nextScope;
+    setPendingKey(null);
+    clearOperationNotice();
+  }, [
+    clearOperationNotice,
+    ctx.workdir,
+    dataOwner.dataOwnerId,
+    dataOwner.generation,
+    effectiveRepoPath,
+    sessionId,
+  ]);
+
+  const lastTrackedRepoRef = useRef<{
+    key: string;
+    ready: boolean;
+    repoPath: string | null;
+    autoName: string | null;
+    repoRoot: string | null;
+  }>({
+    key: taskRepoKey,
+    ready: false,
+    repoPath: null,
+    autoName: null,
+    repoRoot: null,
+  });
+  useEffect(() => {
+    const currentAutoName =
+      reposState.data?.eligible ? (reposState.data.activeAutoRepo?.name ?? null) : null;
+    const currentRepoRoot = data?.scope.repoRoot ?? null;
+    const prev = lastTrackedRepoRef.current;
+    if (prev.key !== taskRepoKey) {
+      lastTrackedRepoRef.current = {
+        key: taskRepoKey,
+        ready: reposReady,
+        repoPath: reposReady ? effectiveRepoPath : null,
+        autoName: reposReady ? currentAutoName : null,
+        repoRoot: reposReady ? currentRepoRoot : null,
+      };
+      return;
+    }
+    if (!reposReady) return;
+    if (!prev.ready) {
+      lastTrackedRepoRef.current = {
+        key: taskRepoKey,
+        ready: true,
+        repoPath: effectiveRepoPath,
+        autoName: currentAutoName,
+        repoRoot: currentRepoRoot,
+      };
+      return;
+    }
+    const repoSwitched =
+      prev.repoPath !== effectiveRepoPath ||
+      (prev.autoName !== null && currentAutoName !== null && prev.autoName !== currentAutoName) ||
+      (prev.repoRoot !== null && currentRepoRoot !== null && prev.repoRoot !== currentRepoRoot);
+    lastTrackedRepoRef.current = {
+      key: taskRepoKey,
+      ready: true,
+      repoPath: effectiveRepoPath,
+      autoName: currentAutoName,
+      repoRoot: repoSwitched ? currentRepoRoot : (currentRepoRoot ?? prev.repoRoot),
+    };
+    if (!repoSwitched) return;
+    clearOperationNotice();
+    if (
+      state.branchBaseRef !== null ||
+      (descriptor.kind === 'branch' && descriptor.baseRef !== null) ||
+      descriptor.kind === 'commit'
+    ) {
+      ctx.patchState(repoSwitchResetPatch(descriptor));
+    }
+  }, [
+    clearOperationNotice,
+    ctx,
+    data?.scope.repoRoot,
+    descriptor,
+    effectiveRepoPath,
+    reposReady,
+    reposState.data,
+    state.branchBaseRef,
+    taskRepoKey,
+  ]);
 
   const refreshAll = useCallback(() => {
     clearOperationNotice();
@@ -1030,7 +1159,8 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       const capturedRepoRoot = data?.scope.repoRoot ?? null;
       const capturedWorkdir = ctx.workdir;
       const capturedOwner = getDataOwnerGeneration();
-      const isCurrent = () =>
+      const isTargetCurrent = () =>
+        mountedRef.current &&
         isWriteScopeStillCurrent(
           capturedSessionId,
           capturedRepoPath,
@@ -1041,16 +1171,21 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       setPendingKey(key);
       clearOperationNotice();
       try {
-        await exec(isCurrent);
-        return true;
+        await exec(isTargetCurrent);
+        return isTargetCurrent();
       } catch (err) {
-        if (!isCurrent()) return false;
+        if (!isDataOwnerGenerationCurrent(capturedOwner)) return false;
         const message = messageFromOperationError(err);
-        setOperationError(decorateError ? decorateError(message, err) : message);
+        const decorated = decorateError ? decorateError(message, err) : message;
+        if (!isTargetCurrent()) {
+          toast.error(decorated);
+          return false;
+        }
+        setOperationError(decorated);
         refresh();
         return false;
       } finally {
-        setPendingKey(null);
+        if (isTargetCurrent()) setPendingKey(null);
       }
     },
     [
@@ -1372,166 +1507,174 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   );
 
   const applyPushResult = useCallback(
-    (result: ReviewPushResult, targetRepoPath: string | null = effectiveRepoPath, isCurrent?: () => boolean) => {
-      if (!isCurrent || isCurrent()) {
-        updateReviewDataFromWrite(result.data, targetRepoPath);
-      }
+    (
+      result: ReviewPushResult,
+      shouldUpdateView: boolean,
+      targetRepoPath: string | null = effectiveRepoPath,
+    ) => {
+      if (shouldUpdateView) updateReviewDataFromWrite(result.data, targetRepoPath);
       return result;
     },
     [effectiveRepoPath, updateReviewDataFromWrite],
   );
 
-  const runPushFlow = useCallback(async (isCurrent: () => boolean) => {
-    if (!sessionId) return;
-    const capturedRepoPath = effectiveRepoPath;
-    const pushRepoParam = capturedRepoPath ? { repoPath: capturedRepoPath } : {};
-    const result = applyPushResult(
-      await window.electronAPI.gitReview.push({ sessionId, ...pushRepoParam }),
-      capturedRepoPath,
-      isCurrent,
-    );
-    if (!isCurrent()) return;
-    if (result.kind !== 'needs-force') {
-      toast.success(t('rightSidebar.review.push.successToast'));
-      return;
-    }
-
-    const runForcePush = async (
-      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+  const runPushFlow = useCallback(
+    async (
+      targetSessionId: string,
+      targetOwner: DataOwnerGeneration,
+      targetRepoPath: string | null,
+      isViewCurrent: () => boolean,
     ) => {
-      if (!isCurrent()) return;
-      const forceResult = applyPushResult(
-        await window.electronAPI.gitReview.push({
-          sessionId,
+      const isOwnerCurrent = () => isDataOwnerGenerationCurrent(targetOwner);
+      const pushRepoParam = targetRepoPath ? { repoPath: targetRepoPath } : {};
+      if (!isOwnerCurrent()) return;
+      const initialPush = await window.electronAPI.gitReview.push({
+        sessionId: targetSessionId,
+        ...pushRepoParam,
+      });
+      if (!isOwnerCurrent()) return;
+      const result = applyPushResult(initialPush, isViewCurrent(), targetRepoPath);
+      if (result.kind !== 'needs-force') {
+        toast.success(t('rightSidebar.review.push.successToast'));
+        return;
+      }
+
+      const runForcePush = async (
+        needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+      ) => {
+        if (!isOwnerCurrent()) return;
+        const rawForceResult = await window.electronAPI.gitReview.push({
+          sessionId: targetSessionId,
           confirmForce: {
             remoteRef: needsForce.remoteRef,
             expectedOid: needsForce.remoteOid,
           },
           ...pushRepoParam,
-        }),
-        capturedRepoPath,
-        isCurrent,
-      );
-      if (!isCurrent()) return;
-      if (forceResult.kind === 'needs-force') {
-        throw new Error(t('rightSidebar.review.push.forceStillRejected'));
-      }
-      toast.success(t('rightSidebar.review.push.successToast'));
-    };
+        });
+        if (!isOwnerCurrent()) return;
+        const forceResult = applyPushResult(rawForceResult, isViewCurrent(), targetRepoPath);
+        if (forceResult.kind === 'needs-force') {
+          throw new Error(t('rightSidebar.review.push.forceStillRejected'));
+        }
+        toast.success(t('rightSidebar.review.push.successToast'));
+      };
 
-    const askAgentToResolve = (
-      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
-    ) => {
-      const draftKey = composerDraftKeyForRightSidebarSession(sessionId);
-      const branchName =
-        needsForce.branch ??
-        needsForce.data.scope.branch ??
-        needsForce.remoteRef.replace(/^refs\/heads\//, '');
-      const remoteDisplay =
-        needsForce.upstream ??
-        `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
-      const prompt = buildBranchConflictResolvePrompt(t, {
-        branch: branchName,
-        remoteRef: remoteDisplay,
-        ahead: needsForce.ahead,
-        behind: needsForce.behind,
-        dirtyFiles: needsForce.dirty ? needsForce.data.summary.totalFiles : 0,
-        conflictFiles: needsForce.conflictFiles,
-        pushAfterSync: true,
-      });
-      flushDraft(draftKey);
-      const existing = getDraft(draftKey);
-      const promptDocument = plainTextToTiptapDoc(prompt);
-      const promptBlocks = promptDocument.content ?? [];
-      const existingBlocks = tiptapDocHasContent(existing?.text) ? existing?.text?.content ?? [] : [];
-      if (existingBlocks.length === 0) clearComposerVoiceDictation(draftKey);
-      if (JSON.stringify(existingBlocks.slice(0, promptBlocks.length)) === JSON.stringify(promptBlocks)) return;
-      saveDraft(draftKey, {
-        ...existing,
-        text: { ...promptDocument, content: [...promptBlocks, ...existingBlocks] },
-        attachments: existing?.attachments ?? [],
-      });
-      toast.info(t('rightSidebar.review.push.agentPromptFilled'));
-    };
-
-    const promptConflictOptions = async (
-      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
-    ) => {
-      const remoteDisplay =
-        needsForce.upstream ??
-        `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
-      const description =
-        needsForce.conflictFiles && needsForce.conflictFiles.length > 0
-          ? t('rightSidebar.review.push.divergedConflictDesc', {
-              count: needsForce.behind,
-              remoteRef: remoteDisplay,
-              files: formatConflictFilesSummary(needsForce.conflictFiles),
-            })
-          : needsForce.dirty
-            ? t('rightSidebar.review.push.divergedDirtyDesc', {
-                count: needsForce.behind,
-                remoteRef: remoteDisplay,
-              })
-            : t('rightSidebar.review.push.divergedGeneralDesc', {
-                count: needsForce.behind,
-                remoteRef: remoteDisplay,
-              });
-      const choice = await confirmThree({
-        title: t('rightSidebar.review.push.divergedTitle'),
-        description,
-        confirmText: t('rightSidebar.review.push.askAgentSyncConfirm'),
-        tertiaryText: t('rightSidebar.review.push.forceConfirm'),
-        cancelText: t('rightSidebar.review.push.forceCancel'),
-        maxWidth: 440,
-        autoFocusConfirm: true,
-      });
-      if (choice === 'confirm') {
-        askAgentToResolve(needsForce);
-      } else if (choice === 'tertiary') {
-        if (!isCurrent()) return;
-        await runForcePush(needsForce);
-      }
-    };
-
-    if (result.canSyncCleanly) {
-      const remoteDisplay =
-        result.upstream ?? `${result.remote}/${result.remoteRef.replace(/^refs\/heads\//, '')}`;
-      const choice = await confirmThree({
-        title: t('rightSidebar.review.push.divergedTitle'),
-        description: t('rightSidebar.review.push.syncCleanDesc', {
-          count: result.behind,
+      const askAgentToResolve = (
+        needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+      ) => {
+        if (!isOwnerCurrent()) return;
+        const draftKey = composerDraftKeyForRightSidebarSession(targetSessionId);
+        const branchName =
+          needsForce.branch ??
+          needsForce.data.scope.branch ??
+          needsForce.remoteRef.replace(/^refs\/heads\//, '');
+        const remoteDisplay =
+          needsForce.upstream ??
+          `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
+        const prompt = buildBranchConflictResolvePrompt(t, {
+          branch: branchName,
           remoteRef: remoteDisplay,
-        }),
-        confirmText: t('rightSidebar.review.push.syncAndPushConfirm'),
-        tertiaryText: t('rightSidebar.review.push.forceConfirm'),
-        cancelText: t('rightSidebar.review.push.forceCancel'),
-        autoFocusConfirm: true,
-      });
-      if (!isCurrent()) return;
-      if (choice === 'confirm') {
-        const syncedResult = applyPushResult(
-          await window.electronAPI.gitReview.push({
-            sessionId,
+          ...(targetRepoPath
+            ? { repoPath: needsForce.data.scope.repoRoot ?? targetRepoPath }
+            : {}),
+          ahead: needsForce.ahead,
+          behind: needsForce.behind,
+          dirtyFiles: needsForce.dirty ? needsForce.data.summary.totalFiles : 0,
+          conflictFiles: needsForce.conflictFiles,
+          pushAfterSync: true,
+        });
+        flushDraft(draftKey);
+        const existing = getDraft(draftKey);
+        const promptDocument = plainTextToTiptapDoc(prompt);
+        const promptBlocks = promptDocument.content ?? [];
+        const existingBlocks = tiptapDocHasContent(existing?.text) ? existing?.text?.content ?? [] : [];
+        if (existingBlocks.length === 0) clearComposerVoiceDictation(draftKey);
+        if (JSON.stringify(existingBlocks.slice(0, promptBlocks.length)) === JSON.stringify(promptBlocks)) return;
+        saveDraft(draftKey, {
+          ...existing,
+          text: { ...promptDocument, content: [...promptBlocks, ...existingBlocks] },
+          attachments: existing?.attachments ?? [],
+        });
+        toast.info(t('rightSidebar.review.push.agentPromptFilled'));
+      };
+
+      const promptConflictOptions = async (
+        needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+      ) => {
+        const remoteDisplay =
+          needsForce.upstream ??
+          `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
+        const description =
+          needsForce.conflictFiles && needsForce.conflictFiles.length > 0
+            ? t('rightSidebar.review.push.divergedConflictDesc', {
+                count: needsForce.behind,
+                remoteRef: remoteDisplay,
+                files: formatConflictFilesSummary(needsForce.conflictFiles),
+              })
+            : needsForce.dirty
+              ? t('rightSidebar.review.push.divergedDirtyDesc', {
+                  count: needsForce.behind,
+                  remoteRef: remoteDisplay,
+                })
+              : t('rightSidebar.review.push.divergedGeneralDesc', {
+                  count: needsForce.behind,
+                  remoteRef: remoteDisplay,
+                });
+        const choice = await confirmThree({
+          title: t('rightSidebar.review.push.divergedTitle'),
+          description,
+          confirmText: t('rightSidebar.review.push.askAgentSyncConfirm'),
+          tertiaryText: t('rightSidebar.review.push.forceConfirm'),
+          cancelText: t('rightSidebar.review.push.forceCancel'),
+          maxWidth: 440,
+          autoFocusConfirm: true,
+        });
+        if (!isOwnerCurrent()) return;
+        if (choice === 'confirm') {
+          askAgentToResolve(needsForce);
+        } else if (choice === 'tertiary') {
+          await runForcePush(needsForce);
+        }
+      };
+
+      if (result.canSyncCleanly) {
+        const remoteDisplay =
+          result.upstream ?? `${result.remote}/${result.remoteRef.replace(/^refs\/heads\//, '')}`;
+        const choice = await confirmThree({
+          title: t('rightSidebar.review.push.divergedTitle'),
+          description: t('rightSidebar.review.push.syncCleanDesc', {
+            count: result.behind,
+            remoteRef: remoteDisplay,
+          }),
+          confirmText: t('rightSidebar.review.push.syncAndPushConfirm'),
+          tertiaryText: t('rightSidebar.review.push.forceConfirm'),
+          cancelText: t('rightSidebar.review.push.forceCancel'),
+          autoFocusConfirm: true,
+        });
+        if (!isOwnerCurrent()) return;
+        if (choice === 'confirm') {
+          const rawSyncedResult = await window.electronAPI.gitReview.push({
+            sessionId: targetSessionId,
             syncBeforePush: true,
             ...pushRepoParam,
-          }),
-          capturedRepoPath,
-          isCurrent,
-        );
-        if (!isCurrent()) return;
-        if (syncedResult.kind === 'needs-force') {
-          await promptConflictOptions(syncedResult);
-          return;
+          });
+          if (!isOwnerCurrent()) return;
+          const syncedResult = applyPushResult(rawSyncedResult, isViewCurrent(), targetRepoPath);
+          if (syncedResult.kind === 'needs-force') {
+            await promptConflictOptions(syncedResult);
+            return;
+          }
+          toast.success(t('rightSidebar.review.push.syncedAndPushedToast'));
+        } else if (choice === 'tertiary') {
+          await runForcePush(result);
         }
-        toast.success(t('rightSidebar.review.push.syncedAndPushedToast'));
-      } else if (choice === 'tertiary') {
-        await runForcePush(result);
+        return;
       }
-      return;
-    }
 
-    await promptConflictOptions(result);
-  }, [applyPushResult, confirmThree, effectiveRepoPath, sessionId, t]);
+      await promptConflictOptions(result);
+    },
+    [applyPushResult, confirmThree, t],
+  );
 
   const decoratePushError = useCallback(
     (message: string, err: unknown) => {
@@ -1550,49 +1693,116 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       pushAfterCommit: boolean,
     ): Promise<ReviewCommitRunResult> => {
       if (!sessionId) return Promise.resolve({ committed: false, completed: false });
+      const targetSessionId = sessionId;
+      const targetOwner = getDataOwnerGeneration();
       const capturedRepoPath = effectiveRepoPath;
+      const capturedRepoRoot = data?.scope.repoRoot ?? null;
+      const capturedWorkdir = ctx.workdir;
+      const isTargetCurrent = () =>
+        mountedRef.current &&
+        isWriteScopeStillCurrent(
+          targetSessionId,
+          capturedRepoPath,
+          capturedRepoRoot,
+          capturedWorkdir,
+          targetOwner,
+        );
       let committed = false;
       return runWrite(
         pushAfterCommit ? 'commit-push' : 'commit',
         async (isCurrent) => {
           const result = await window.electronAPI.gitReview.commit({
-            sessionId,
+            sessionId: targetSessionId,
             message,
             includeUnstaged,
             ...(capturedRepoPath ? { repoPath: capturedRepoPath } : {}),
           });
           committed = true;
-          if (!isCurrent()) return;
-          updateReviewDataFromWrite(result.data, capturedRepoPath);
-          if (source === 'commit') setDescriptor({ kind: 'commit', commitOid: result.commitOid });
-          commitsState.refresh();
-          if (source === 'branch') sourceState.refresh();
-          if (pushAfterCommit) await runPushFlow(isCurrent);
+          if (isCurrent()) {
+            updateReviewDataFromWrite(result.data, capturedRepoPath);
+            if (source === 'commit') setDescriptor({ kind: 'commit', commitOid: result.commitOid });
+            commitsState.refresh();
+            if (source === 'branch') sourceState.refresh();
+          }
+          if (pushAfterCommit && isDataOwnerGenerationCurrent(targetOwner)) {
+            await runPushFlow(targetSessionId, targetOwner, capturedRepoPath, isCurrent);
+          }
         },
         (messageText, err) => {
-          if (!committed) return messageText;
-          return decoratePushError(messageText, err);
+          if (committed) return decoratePushError(messageText, err);
+          if (extractIpcError(err)?.code !== 'COMMIT_FAILED') return messageText;
+          if (isTargetCurrent()) {
+            setCommitFailure({
+              output: messageText,
+              handedOff: false,
+              sessionId: targetSessionId,
+              owner: targetOwner,
+              repoPath: capturedRepoPath,
+              repoRoot: capturedRepoRoot,
+            });
+          }
+          return `${t('rightSidebar.review.commit.failedTitle')}\n${messageText}`;
         },
       ).then((completed) => ({ committed, completed }));
     },
     [
       commitsState,
+      ctx.workdir,
+      data?.scope.repoRoot,
       decoratePushError,
       effectiveRepoPath,
+      isWriteScopeStillCurrent,
       runPushFlow,
       runWrite,
       sessionId,
       setDescriptor,
       source,
       sourceState,
+      t,
       updateReviewDataFromWrite,
     ],
   );
 
+  const activeCommitFailure =
+    commitFailure &&
+    isCommitFailureTargetCurrent(commitFailure, sessionId, dataOwner, effectiveRepoPath)
+      ? commitFailure
+      : null;
+
+  const askAgentToFixCommit = useCallback(() => {
+    if (
+      !commitFailure ||
+      commitFailure.handedOff ||
+      !isCommitFailureTargetCurrent(
+        commitFailure,
+        activeSessionIdRef.current,
+        getDataOwnerGeneration(),
+        latestWriteScopeRef.current.repoPath,
+      )
+    ) {
+      return;
+    }
+    prefillCommitFailureDraft(
+      t,
+      composerDraftKeyForRightSidebarSession(commitFailure.sessionId),
+      commitFailure.output,
+      commitFailure.repoPath ? (commitFailure.repoRoot ?? commitFailure.repoPath) : null,
+    );
+    setCommitFailure({ ...commitFailure, handedOff: true });
+    toast.info(t('rightSidebar.review.commit.agentPromptFilled'));
+  }, [commitFailure, t]);
+
   const pushCurrentBranch = useCallback(() => {
     if (!sessionId) return;
-    void runWrite('push', runPushFlow, decoratePushError);
-  }, [decoratePushError, runPushFlow, runWrite, sessionId]);
+    const targetSessionId = sessionId;
+    const targetOwner = getDataOwnerGeneration();
+    const capturedRepoPath = effectiveRepoPath;
+    void runWrite(
+      'push',
+      (isCurrent) => runPushFlow(targetSessionId, targetOwner, capturedRepoPath, isCurrent),
+      decoratePushError,
+    );
+  }, [decoratePushError, effectiveRepoPath, runPushFlow, runWrite, sessionId]);
 
   useEffect(() => {
     if (
@@ -1706,11 +1916,10 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       clearOperationNotice();
       ctx.patchState({
         selectedRepoPath: nextRepoPath,
-        branchBaseRef: null,
-        ...(descriptor.kind === 'commit' ? { descriptor: { kind: 'unstaged' } } : {}),
+        ...repoSwitchResetPatch(descriptor),
       });
     },
-    [clearOperationNotice, ctx, descriptor.kind, effectiveRepoPath, pendingKey, sessionId, taskRepoKey],
+    [clearOperationNotice, ctx, descriptor, effectiveRepoPath, pendingKey, sessionId, taskRepoKey],
   );
   const copyGitApplyCommand = useCallback(() => {
     const availability = getGitApplyCopyAvailability(visibleDiffs, hideWhitespace, platform);
@@ -2078,7 +2287,12 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           </div>
         )}
         {(Boolean(operationError) || (operationSummary?.failed.length ?? 0) > 0) && (
-          <OperationNotice error={operationError} summary={operationSummary} />
+          <OperationNotice
+            error={operationError}
+            summary={operationSummary}
+            commitFailed={activeCommitFailure !== null}
+            onAskAgent={activeCommitFailure?.handedOff === false ? askAgentToFixCommit : undefined}
+          />
         )}
       </header>
 
@@ -3573,18 +3787,55 @@ export function lastTurnDiscardableDiffs(diffs: readonly FileDiff[]): FileDiff[]
   return [];
 }
 
-function OperationNotice({
+export interface ReviewCommitFailureState {
+  readonly output: string;
+  readonly handedOff: boolean;
+  readonly sessionId: string;
+  readonly owner: DataOwnerGeneration;
+  readonly repoPath?: string | null;
+  readonly repoRoot?: string | null;
+}
+
+export function isCommitFailureTargetCurrent(
+  target: Pick<ReviewCommitFailureState, 'sessionId' | 'owner' | 'repoPath'>,
+  currentSessionId: string | null,
+  currentOwner: DataOwnerGeneration,
+  currentRepoPath?: string | null,
+): boolean {
+  return (
+    currentSessionId !== null &&
+    target.sessionId === currentSessionId &&
+    target.owner.dataOwnerId === currentOwner.dataOwnerId &&
+    target.owner.generation === currentOwner.generation &&
+    (currentRepoPath === undefined || (target.repoPath ?? null) === currentRepoPath)
+  );
+}
+
+const INLINE_ERROR_DETAIL_MAX_LINES = 3;
+
+export function OperationNotice({
   error,
   summary,
+  commitFailed = false,
+  onAskAgent,
 }: {
   error: string | null;
   summary: ReviewStageOperationSummary | null;
+  commitFailed?: boolean;
+  onAskAgent?: () => void;
 }) {
   const { t } = useTranslation();
   const failed = summary?.failed ?? [];
   const errorLines = error ? error.split(/\r?\n/) : [];
   const errorTitle = errorLines[0] ?? null;
-  const errorDetails = errorLines.slice(1).join('\n').trim();
+  const rawDetails = errorLines.slice(1).join('\n').trim();
+  const inlineDetails = useMemo(() => {
+    const condensed = commitFailed ? condenseCommitFailureOutput(rawDetails) : '';
+    return condensed.split('\n').length <= INLINE_ERROR_DETAIL_MAX_LINES ? condensed : '';
+  }, [commitFailed, rawDetails]);
+  const shownInFull =
+    inlineDetails !== '' && rawDetails.split('\n').length <= INLINE_ERROR_DETAIL_MAX_LINES;
+  const errorDetails = shownInFull ? '' : rawDetails;
   if (!error && failed.length === 0) return null;
   const allFailedStale =
     !errorTitle &&
@@ -3613,6 +3864,14 @@ function OperationNotice({
               succeeded: summary?.succeeded.length ?? 0,
               failed: failed.length,
             }))
+      }
+      description={inlineDetails || undefined}
+      actions={
+        onAskAgent && (
+          <Button size="sm" compact type="button" onClick={onAskAgent}>
+            {t('rightSidebar.review.commit.askAgentFix')}
+          </Button>
+        )
       }
       details={[errorDetails, failedDetailText].filter(Boolean).join('\n') || undefined}
     />

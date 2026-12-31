@@ -4,6 +4,7 @@ import { lstat, readdir, realpath } from 'node:fs/promises';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue.js';
 import { preflightDivergedMergeTree, withBranchMutation } from '../worktree/branchSync.js';
 import { runLocalGit } from './gitRunner.js';
+import { revalidateActiveSelectedReviewRepo } from './multiRepoCore.js';
 import type { GitReviewDeps, LocalMergeResult } from './types.js';
 
 type Dependencies = Pick<GitReviewDeps, 'resolveScope' | 'isSessionRunning'>;
@@ -63,8 +64,11 @@ export async function localMerge(
     if (checkout === root) return { kind: 'blocked' };
 
     async function inspect(dir: string): Promise<LocalMergeResult> {
-      if (lease !== undefined && (await sourceRoot(deps, sessionId) !== dir || await checkoutFor(dir, ref) !== checkout))
-        return { kind: 'stale' };
+      if (lease !== undefined) {
+        await revalidateActiveSelectedReviewRepo(sessionId);
+        if (await sourceRoot(deps, sessionId) !== dir || await checkoutFor(dir, ref) !== checkout)
+          return { kind: 'stale' };
+      }
       const sourceRef = await read(dir, 'symbolic-ref', 'HEAD');
       if (!sourceRef.startsWith('refs/heads/') || sourceRef === ref) return { kind: 'blocked' };
       const oid = (name: string) => read(dir, 'show-ref', '--verify', '--hash', name);

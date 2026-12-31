@@ -92,6 +92,7 @@ vi.mock('../sshReviewBackend.js', async () => {
 });
 
 import { isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
+import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { __gitReviewDeviceOpTesting } from '../device-op';
 import { GitRunError, runGit } from '../gitRunner';
 import { runHostClientOpenFile } from '../hostClientOpenFile';
@@ -905,5 +906,140 @@ describe('multi-repo IPC read and write isolation', () => {
 
     await expect(listReviewRepos('s-root-timeout', timeoutDeps)).rejects.toThrow(/\[INTERNAL\]/);
     await expect(resolveValidatedReviewRepoRoot('s-root-timeout', 'alpha', timeoutDeps)).rejects.toThrow(/\[INTERNAL\]/);
+  });
+
+  it('rejects with INTERNAL instead of falling back to a child repo when auto-resolved repo probe times out or fails', async () => {
+    const root = await makeTempDir('cindy-mr-auto-timeout-');
+    const alpha = await initTempRepo(path.join(root, 'alpha'), { branch: 'main' });
+    await initTempRepo(path.join(root, 'beta'), { branch: 'main' });
+    const wtDir = path.join(alpha, '.cindy-worktrees', 'feat-auto-timeout');
+    await fs.mkdir(path.dirname(wtDir), { recursive: true });
+    await gitIn(alpha, ['worktree', 'add', '-b', 'feat-auto-timeout', wtDir]);
+    const wtReal = await fs.realpath(wtDir);
+    await fs.writeFile(path.join(alpha, 'README.md'), 'dirty alpha\n');
+
+    const row: SessionReviewRow = {
+      id: 's-auto-timeout',
+      workingDir: root,
+      worktreePath: null,
+      remoteHostId: null,
+    };
+
+    const autoProbeTimeoutDeps = makeDeps(row, {
+      resolveSessionDir: async () => ({
+        workdir: wtReal,
+        head: { kind: 'branch', branch: 'feat-auto-timeout', shortSha: null },
+        source: 'telemetry',
+      }),
+      git: async (args, opts) => {
+        if (opts?.cwd && path.resolve(opts.cwd) === wtReal && args[0] === 'rev-parse') {
+          throw new GitRunError({
+            args,
+            cwd: opts.cwd,
+            exitCode: null,
+            stdout: '',
+            stderr: '',
+            timeoutMs: 1000,
+            message: 'git rev-parse timed out after 1000ms',
+          });
+        }
+        return runGit(args, { ...opts, extraEnv: { ...ISOLATED_GIT_ENV, ...opts?.extraEnv } });
+      },
+    });
+    await expect(listReviewRepos('s-auto-timeout', autoProbeTimeoutDeps)).rejects.toThrow(/\[INTERNAL\]/);
+
+    const resolverErrorDeps = makeDeps(row, {
+      resolveSessionDir: async () => {
+        throw new Error('session dir probe timed out');
+      },
+    });
+    await expect(listReviewRepos('s-auto-timeout', resolverErrorDeps)).rejects.toThrow(/\[INTERNAL\]/);
+
+    const autoAuthTimeoutDeps = makeDeps(row, {
+      resolveSessionDir: async () => ({
+        workdir: wtReal,
+        head: { kind: 'branch', branch: 'feat-auto-timeout', shortSha: null },
+        source: 'telemetry',
+      }),
+      authorizeRepo: async (repoRootReal) => (repoRootReal === wtReal ? 'timed-out' : 'authorized'),
+    });
+    await expect(listReviewRepos('s-auto-timeout', autoAuthTimeoutDeps)).rejects.toThrow(/\[INTERNAL\]/);
+
+    const autoAuthDeniedDeps = makeDeps(row, {
+      resolveSessionDir: async () => ({
+        workdir: wtReal,
+        head: { kind: 'branch', branch: 'feat-auto-timeout', shortSha: null },
+        source: 'telemetry',
+      }),
+      authorizeRepo: async (repoRootReal) => (repoRootReal === wtReal ? 'denied' : 'authorized'),
+    });
+    const deniedRes = await listReviewRepos('s-auto-timeout', autoAuthDeniedDeps);
+    expect(deniedRes.activeAutoRepo).toBeNull();
+    expect(deniedRes.repos.map((r) => r.relativePath)).toEqual(['alpha', 'beta']);
+  });
+
+  it('revalidates selected repo after write-queue wait and rejects swapped directory without mutating either repo', async () => {
+    const root = await makeTempDir('cindy-mr-queue-swap-');
+    const alphaDir = await initTempRepo(path.join(root, 'alpha'), { branch: 'main' });
+    const betaDir = await initTempRepo(path.join(root, 'beta'), { branch: 'main' });
+    const gammaDir = await initTempRepo(path.join(root, 'gamma'), { branch: 'main' });
+    await fs.writeFile(path.join(alphaDir, 'README.md'), 'alpha edit\n');
+    await fs.writeFile(path.join(betaDir, 'README.md'), 'beta edit\n');
+    await fs.writeFile(path.join(gammaDir, 'README.md'), 'gamma edit\n');
+
+    const sessionId = 's-queue-swap';
+    sessionRows.set(sessionId, {
+      id: sessionId,
+      workingDir: root,
+      worktreePath: null,
+      remoteHostId: null,
+    });
+    registerGitReviewIpc();
+
+    const gate1 = Promise.withResolvers<void>();
+    const entered1 = Promise.withResolvers<void>();
+    const hold1 = enqueueGitRepoWrite(betaDir, async () => {
+      entered1.resolve();
+      await gate1.promise;
+    });
+    await entered1.promise;
+
+    const queuedSwapWrite = invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.STAGE_ALL, {
+      sessionId,
+      targets: [{ path: 'README.md', oldPath: null, source: 'unstaged' }],
+      repoPath: 'beta',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    const betaBackup = path.join(root, 'beta-orig');
+    await fs.rename(betaDir, betaBackup);
+    await fs.rename(gammaDir, betaDir);
+    gate1.resolve();
+    await hold1;
+
+    await expect(queuedSwapWrite).rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+    expect(await gitIn(betaBackup, ['diff', '--cached', '--name-only'])).toBe('');
+    expect(await gitIn(betaDir, ['diff', '--cached', '--name-only'])).toBe('');
+
+    const gate2 = Promise.withResolvers<void>();
+    const entered2 = Promise.withResolvers<void>();
+    const hold2 = enqueueGitRepoWrite(alphaDir, async () => {
+      entered2.resolve();
+      await gate2.promise;
+    });
+    await entered2.promise;
+
+    const queuedNormalWrite = invokeIpc<ReviewStageOperationResult>(GIT_REVIEW_INVOKE.STAGE_ALL, {
+      sessionId,
+      targets: [{ path: 'README.md', oldPath: null, source: 'unstaged' }],
+      repoPath: 'alpha',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    gate2.resolve();
+    await hold2;
+
+    const normalRes = await queuedNormalWrite;
+    expect(normalRes.operation.succeeded).toEqual(['README.md']);
+    expect(await gitIn(alphaDir, ['diff', '--cached', '--name-only'])).toBe('README.md');
   });
 });

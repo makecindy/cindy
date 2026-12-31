@@ -6,8 +6,11 @@ import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { runGit } from '../../../desktop/src/main/git-review/gitRunner.js';
 import {
   assertNoSelectedRepoPath,
+  captureValidatedReviewRepoIdentity,
   parseOptionalRepoPath,
-  resolveValidatedReviewRepoRoot,
+  revalidateSelectedReviewRepo,
+  runReadOnlyGitProbe,
+  type ValidatedReviewRepoIdentity,
 } from '../../../desktop/src/main/git-review/multiRepoCore.js';
 import { parseSessionId } from '../../../desktop/src/main/git-review/readCore.js';
 import type { ReviewScope } from '../../../desktop/src/main/git-review/types.js';
@@ -67,6 +70,7 @@ interface PreparedWrite {
   readonly binding: SessionBinding;
   readonly managedWorktreePath: string | null;
   readonly repoPath: string | null;
+  readonly repoIdentity: ValidatedReviewRepoIdentity | null;
   readonly scope: ReviewScope;
   readonly gitDir: string;
   readonly commonDir: string;
@@ -158,16 +162,14 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
     const managed = (await sources().getWorktree().getForSession(sessionId, entry.ownerStamp, entry.db))?.path ?? null;
     if (managed !== entry.managedWorktreePath) writerChanged();
     if (entry.repoPath) {
-      const revalidated = await resolveValidatedReviewRepoRoot(sessionId, entry.repoPath, {
+      if (!entry.repoIdentity) writerChanged();
+      await revalidateSelectedReviewRepo(sessionId, entry.repoPath, entry.repoIdentity, {
         getSessionRow: async () => ({ id: sessionId, ...live }),
         getManagedWorktreePath: () => managed,
         resolveSessionDir: () => throwIpcError('INTERNAL', 'Unexpected session dir lookup'),
-        git: runGit,
+        git: runReadOnlyGitProbe,
         isDeviceLink: () => Boolean(getDeviceLinkInvokeContext()),
       });
-      if (!entry.scope.repoRoot || fs.realpathSync.native(revalidated) !== fs.realpathSync.native(entry.scope.repoRoot)) {
-        writerChanged();
-      }
     }
   });
   const review = createGitReviewReadOperation({ getWorktree: () => sources().getWorktree() }, 'local-only');
@@ -226,8 +228,9 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
       const [gitDir, commonDir] = (await runGit(['rev-parse', '--absolute-git-dir', '--git-common-dir'], { cwd: repo }))
         .stdout.split(/\r?\n/);
       if (!gitDir || !commonDir) writerChanged();
+      const repoIdentity = repoPath ? await captureValidatedReviewRepoIdentity(repo, runGit) : null;
       return {
-        scope, gitDir: fs.realpathSync.native(gitDir), commonDir: fs.realpathSync.native(path.resolve(repo, commonDir)),
+        scope, repoIdentity, gitDir: fs.realpathSync.native(gitDir), commonDir: fs.realpathSync.native(path.resolve(repo, commonDir)),
       };
     }, 'SSH workspace review is view-only');
     const managedWorktreePath = (await sources().getWorktree().getForSession(sessionId, ctx.owner, db))?.path ?? null;
@@ -277,6 +280,7 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
       binding: target.binding,
       managedWorktreePath: target.managedWorktreePath,
       repoPath,
+      repoIdentity: target.repoIdentity,
       scope: target.scope,
       gitDir: target.gitDir,
       commonDir: target.commonDir,

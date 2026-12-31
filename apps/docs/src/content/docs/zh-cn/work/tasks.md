@@ -24,6 +24,8 @@ sources:
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review/ReviewRepoSelector.tsx"
   - "apps/desktop/src/main/git-review/multiRepoCore.ts"
   - "apps/desktop/src/main/git-review/ipc.ts"
+  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
+  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
@@ -112,6 +114,9 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
 verified: 2026-12-27
 verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ---
@@ -160,6 +165,8 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。如果归档的任务曾把工作派给同一台电脑上的其他任务，对方交回结果时，Cindy 会自动恢复它，静默处理后重新归档；需要你处理时，任务会留在列表里。
+
+在桌面侧栏批量归档分组或多选任务后，提示会在 8 秒内提供 **撤销** 按钮，点击可恢复本次归档成功的任务；期间已被恢复、删除或重新归档的任务保持不变。
 
 任务绑定的自动化如果 10 分钟内还会再次运行，新结果会先留在收件箱的 **进行中**。到时间后没有开始运行，任务才会移到 **待处理**。运行失败或需要你回答时，任务会立即移到 **待处理**。
 
@@ -267,6 +274,10 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 在桌面端本地工作树任务的分支审查页，单独选择要合入的本地分支。比较基准不会自动成为合并目标。点 **预览合并**，核对两端提交和文件数后点 **确认快进**。未提交的改动仍留在任务里，不会推送远端或删除工作树。
 
 如果目标工作区有改动或 Git 操作尚未结束，请先处理后重新预览。分支已经分叉时，需要手动合并或变基。
+
+## 提交失败后交给 Agent 处理
+
+在桌面端审查面板提交代码时，如果被提交前检查或 Git 钩子拒绝，失败提示会显示原因并提供 **交给 Agent 处理**。点击后，Cindy 会把整理并脱敏后的失败输出填入当前任务的输入框，保留已有草稿和附件，不会自动发送，方便你确认后再发送给 Agent 排查修复。
 
 ## 恢复已归档任务的 worktree
 
