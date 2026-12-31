@@ -428,7 +428,10 @@ export class CindyAuthClient {
     });
   }
 
-  refresh(refreshToken: string): Promise<AuthTokenPair> {
+  refresh(
+    refreshToken: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AuthTokenPair> {
     return this.request(
       "/api/auth/refresh",
       tokenPairSchema,
@@ -436,7 +439,7 @@ export class CindyAuthClient {
         refreshToken,
         deviceId: this.options.deviceId,
       },
-      { timeoutMs: 0 },
+      { timeoutMs: 0, signal: options.signal, preserveResponseOnAbort: true },
     );
   }
 
@@ -501,9 +504,13 @@ export class CindyAuthClient {
     );
   }
 
-  getMe(accessToken: string): Promise<AuthMe> {
+  getMe(
+    accessToken: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AuthMe> {
     return this.request("/api/me", meResponseSchema, undefined, {
       token: accessToken,
+      signal: options.signal,
     });
   }
 
@@ -663,6 +670,7 @@ export class CindyAuthClient {
       token?: string;
       timeoutMs?: number;
       signal?: AbortSignal;
+      preserveResponseOnAbort?: boolean;
     } = {},
   ): Promise<T> {
     const timeoutMs = requestOptions.timeoutMs ?? this.timeoutMs;
@@ -693,6 +701,10 @@ export class CindyAuthClient {
       } catch (error) {
         this.logRequestError(path, 0, error);
         throw this.describeTransportFailure(error, external);
+      }
+
+      if (requestOptions.preserveResponseOnAbort && response.ok) {
+        external?.removeEventListener("abort", forwardAbort);
       }
 
       const retryAt =

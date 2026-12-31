@@ -1,9 +1,9 @@
-let reconcile: (() => Promise<void>) | undefined;
+let reconcile: ((signal?: AbortSignal) => Promise<void>) | undefined;
 let recover: ((sessionId: string) => Promise<void>) | undefined;
 let drain: (() => Promise<void>) | undefined;
 export function setGeneratedImageRecovery(
   callback: (sessionId: string) => Promise<void>,
-  cleanup?: () => Promise<void>,
+  cleanup?: (signal?: AbortSignal) => Promise<void>,
   settle?: () => Promise<void>,
 ): void {
   recover = callback;
@@ -18,6 +18,6 @@ export async function drainGeneratedImageRecovery(): Promise<void> {
   await drain?.();
 }
 
-export async function reconcileGeneratedImageRecovery(): Promise<void> {
-  await reconcile?.();
+export async function reconcileGeneratedImageRecovery(signal?: AbortSignal): Promise<void> {
+  await reconcile?.(signal);
 }

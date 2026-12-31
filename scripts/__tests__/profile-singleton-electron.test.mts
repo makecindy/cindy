@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -85,6 +85,43 @@ test('the process that holds the profile stays until the Host lets go when macOS
   const exited = once(child!, 'exit');
   await barrier.release();
   assert.deepEqual(await exited, [0, null]);
+});
+
+test('the macOS placeholder keeps SingletonLock in the profile while parking Chromium userData outside it', mac, async t => {
+  const { root, profile, started, electron, script } = await packagedHelpers(t);
+  const park = path.join(root, 'parked-user-data');
+  mkdirSync(park);
+  let child: ChildProcess | undefined;
+  const barrier = await acquireDesktopStartupBarrier(profile, directory => {
+    child = spawn(electron, [script('singleton'), directory], {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: { ...process.env, CINDY_SINGLETON_USER_DATA_PARK: park },
+    });
+    started.add(child.pid!);
+    return child;
+  });
+  // real-wait: allow Chromium to finish whenReady() and initialize userData
+  await delay(1_500);
+  barrier.assertCurrent();
+
+  const second = spawn(electron, [script('singleton'), profile], {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  started.add(second.pid!);
+  const [secondReply] = await once(second, 'message') as [string];
+  assert.equal(secondReply, 'in-use', 'a second Electron instance must still see SingletonLock in the profile');
+  await once(second, 'exit');
+
+  const allowedLockEntries = new Set(['SingletonLock', 'SingletonSocket', 'SingletonCookie']);
+  const duringRun = readdirSync(profile).filter(name => !allowedLockEntries.has(name));
+  assert.deepEqual(duringRun, [], 'no Chromium userData files may be created inside the profile while running');
+
+  const exited = once(child!, 'exit');
+  await barrier.release();
+  assert.deepEqual(await exited, [0, null]);
+
+  const afterExit = readdirSync(profile).filter(name => !allowedLockEntries.has(name));
+  assert.deepEqual(afterExit, [], 'no Chromium userData files may be written to the profile on exit');
 });
 
 const parent = `

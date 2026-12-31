@@ -61,11 +61,12 @@ export async function deleteSavepointRef(repoRoot: string, sessionId: string): P
 
 export async function listSavepointRefs(
   repoRoot: string,
+  opts?: { signal?: AbortSignal },
 ): Promise<Array<{ sessionId: string; sha: string }>> {
   const { stdout } = await gitExec(
     ['for-each-ref', '--format=%(refname)%00%(objectname)', SAVEPOINT_REF_NAMESPACE],
     repoRoot,
-    { avoidMacGitInstallPrompt: true },
+    { avoidMacGitInstallPrompt: true, ...(opts?.signal ? { signal: opts.signal } : {}) },
   );
   const out: Array<{ sessionId: string; sha: string }> = [];
   for (const line of stdout.split('\n')) {

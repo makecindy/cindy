@@ -952,4 +952,62 @@ describe('native image delivery', () => {
       'released',
     );
   });
+
+  it('drainRecoveries waits for an in-flight reconcile and stops further cleanup after abort', async () => {
+    const storage = captureGeneratedImageStorage();
+    const imgA = { ...image, blockId: 'image-a' };
+    const imgB = { ...image, blockId: 'image-b' };
+    const idA = generatedImageId(imgA);
+    const idB = generatedImageId(imgB);
+    raw.exec(
+      "INSERT INTO sessions (id, status, cleared_at, agent_device_id, remote_host_id, working_dir) VALUES ('deleted-a', 'deleted', NULL, NULL, NULL, NULL), ('deleted-b', 'deleted', NULL, NULL, NULL, NULL)",
+    );
+    await storage.journal.update('task:deleted-a', idA, () => initialGeneratedImageRecord('task:deleted-a', imgA));
+    await storage.journal.update('task:deleted-b', idB, () => initialGeneratedImageRecord('task:deleted-b', imgB));
+
+    const host = controller();
+    const abortController = new AbortController();
+    let releaseFirstCleanup!: () => void;
+    let firstCleanupStarted!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      firstCleanupStarted = resolve;
+    });
+    const originalRename = fs.rename;
+    let firstReleasedId: string | null = null;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (...args) => {
+      const target = String(args[1]);
+      if (!firstReleasedId && (target.endsWith(`${idA}.json`) || target.endsWith(`${idB}.json`))) {
+        firstReleasedId = target.endsWith(`${idA}.json`) ? idA : idB;
+        firstCleanupStarted();
+        await new Promise<void>((resolve) => {
+          releaseFirstCleanup = resolve;
+        });
+      }
+      return originalRename.apply(fs, args);
+    });
+    try {
+      const reconciling = host.reconcile(abortController.signal);
+      await firstEntered;
+
+      abortController.abort();
+      let drained = false;
+      const draining = host.drainRecoveries().then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+
+      releaseFirstCleanup();
+      await draining;
+      await reconciling;
+      expect(drained).toBe(true);
+      const firstScope = firstReleasedId === idA ? 'task:deleted-a' : 'task:deleted-b';
+      const secondScope = firstReleasedId === idA ? 'task:deleted-b' : 'task:deleted-a';
+      const secondId = firstReleasedId === idA ? idB : idA;
+      expect((await storage.journal.read(firstScope, firstReleasedId!))?.state).toBe('released');
+      expect((await storage.journal.read(secondScope, secondId))?.state).toBe('pending');
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
 });

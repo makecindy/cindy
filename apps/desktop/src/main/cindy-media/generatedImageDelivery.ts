@@ -617,21 +617,26 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     }
   }
 
-  async function cleanup(sessionId: string) {
+  async function cleanup(sessionId: string, signal?: AbortSignal) {
+    if (signal?.aborted) return;
     const storage = captureGeneratedImageStorage();
     const [session] = await storage.db
       .select(taskFields)
       .from(sessions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
+    if (signal?.aborted) return;
     storage.assertCurrent();
     if (session?.agentDeviceId && (session.status === 'deleted' || session.clearedAt !== null)) {
       const legacy = await storage.journal.readCleanup(
         `cleanup:${sessionId}:${session.agentDeviceId}`,
       );
+      if (signal?.aborted) return;
       if (legacy) await cleanupUnknown(legacy).catch(() => undefined);
+      if (signal?.aborted) return;
       try {
         const source = await currentSource(sessionId, session.agentDeviceId, storage.assertCurrent);
+        if (signal?.aborted) return;
         const scope = `cleanup:${sessionId}:${source}`;
         const receipt = await storage.journal.updateCleanup(scope, (previous) => ({
           ...previous,
@@ -642,18 +647,22 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
           clearedAt: Math.max(previous?.clearedAt ?? 0, session.clearedAt ?? 0),
           deleted: previous?.deleted === true || session.status === 'deleted',
         }));
+        if (signal?.aborted) return;
         await cleanupUnknown(receipt);
       } catch {
       }
       storage.assertCurrent();
     }
     for (const record of await storage.journal.list(`task:${sessionId}`)) {
+      if (signal?.aborted) return;
       if (session && session.status !== 'deleted' && record.clearedAt === session.clearedAt)
         continue;
       await storage.release(record.scope, record.id);
+      if (signal?.aborted) return;
       if (record.agentDeviceId && !record.sourceReleased) {
         try {
           const target = await authorizeRecordSource(storage, sessionId, record);
+          if (signal?.aborted) return;
           await remote(
             target,
             {
@@ -758,6 +767,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     }
   }
   const recoveries = new Map<string, Promise<void>>();
+  const activeReconciles = new Set<Promise<void>>();
   async function recover(sessionId: string, imageId?: string) {
     const storage = captureGeneratedImageStorage();
     const key = `${storage.snapshot.clientEpoch}:${sessionId}:${imageId ?? ''}`;
@@ -772,36 +782,57 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     }
   }
   async function drainRecoveries() {
-    await Promise.allSettled([...recoveries.values()]);
+    while (recoveries.size > 0 || activeReconciles.size > 0 || inFlight.size > 0) {
+      await Promise.allSettled([
+        ...recoveries.values(),
+        ...activeReconciles,
+        ...[...inFlight.values()].map((run) => run.completion),
+      ]);
+    }
   }
-  async function reconcile() {
-    const storage = captureGeneratedImageStorage();
-    const tasks = new Set<string>();
-    for (const session of await storage.db
-      .select({ id: sessions.id })
-      .from(sessions)
-      .where(
-        and(
-          isNotNull(sessions.agentDeviceId),
-          or(isNotNull(sessions.clearedAt), eq(sessions.status, 'deleted')),
-        ),
-      ))
-      tasks.add(session.id);
-    for (const receipt of await storage.journal.listCleanups()) {
-      await cleanupUnknown(receipt).catch(() => undefined);
-      storage.assertCurrent();
-    }
-    for (const record of await storage.journal.listAll()) {
-      storage.assertCurrent();
-      if (record.scope.startsWith('task:')) tasks.add(record.scope.slice(5));
-      else {
-        if (record.state === 'released') await storage.release(record.scope, record.id);
-        await releaseGeneratedImageUpstream(storage, record, deps.invoke).catch(() => undefined);
+  async function reconcile(signal?: AbortSignal) {
+    if (signal?.aborted) return;
+    const run = (async () => {
+      const storage = captureGeneratedImageStorage();
+      const tasks = new Set<string>();
+      for (const session of await storage.db
+        .select({ id: sessions.id })
+        .from(sessions)
+        .where(
+          and(
+            isNotNull(sessions.agentDeviceId),
+            or(isNotNull(sessions.clearedAt), eq(sessions.status, 'deleted')),
+          ),
+        ))
+        tasks.add(session.id);
+      if (signal?.aborted) return;
+      for (const receipt of await storage.journal.listCleanups()) {
+        if (signal?.aborted) return;
+        await cleanupUnknown(receipt).catch(() => undefined);
+        if (signal?.aborted) return;
+        storage.assertCurrent();
       }
-    }
-    for (const sessionId of tasks) {
-      storage.assertCurrent();
-      await cleanup(sessionId);
+      for (const record of await storage.journal.listAll()) {
+        if (signal?.aborted) return;
+        storage.assertCurrent();
+        if (record.scope.startsWith('task:')) tasks.add(record.scope.slice(5));
+        else {
+          if (record.state === 'released') await storage.release(record.scope, record.id);
+          if (signal?.aborted) return;
+          await releaseGeneratedImageUpstream(storage, record, deps.invoke).catch(() => undefined);
+        }
+      }
+      for (const sessionId of tasks) {
+        if (signal?.aborted) return;
+        storage.assertCurrent();
+        await cleanup(sessionId, signal);
+      }
+    })();
+    activeReconciles.add(run);
+    try {
+      await run;
+    } finally {
+      activeReconciles.delete(run);
     }
   }
   return { start, deliver, recover, cleanup, reconcile, drainRecoveries };

@@ -31,6 +31,7 @@ export async function resolveAccountUser(options: {
   setToken: (token: string) => void;
   setDevice: (id: string, canRegister: () => boolean) => void;
   fetch: typeof hostAuthFetch;
+  signal?: AbortSignal;
 }, runtime = accountRuntime) {
   const { realm, profile, packageRegion, stale } = options;
   let sequence = 0;
@@ -53,13 +54,14 @@ export async function resolveAccountUser(options: {
   });
   const { sessionToken } = await runtime.refreshHostSession({
     store,
-    refresh: token => client.refresh(token),
+    refresh: token => client.refresh(token, { signal: options.signal }),
     withVaultLock: runtime.hostAccountVaultLock(profile()),
     buildRegion: packageRegion(),
     assertWritable: options.assertWritable,
+    signal: options.signal,
   });
   if (stale()) return null;
-  const me = await client.getMe(sessionToken);
+  const me = await client.getMe(sessionToken, { signal: options.signal });
   if (stale()) return null;
   const membership = me?.membership;
   if (!membership || typeof membership.id !== 'string' || !membership.id) return null;

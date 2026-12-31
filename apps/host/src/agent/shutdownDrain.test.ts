@@ -1,0 +1,314 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { reconcileSavepointRefsForDeletedSessions } from '../../../desktop/src/main/git-snapshot/savepointCleanup.js';
+import { listSavepointRefs, savepointRefForSession } from '../../../desktop/src/main/git-snapshot/savepointRefs.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { serializeAuthSessionRecord } from '@cindy/auth-client';
+import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
+import { HostRefreshDeferredError } from '../auth/refresh.mjs';
+import { resolveAccountUser } from '../auth/resolve-account-user.js';
+import {
+  drainGeneratedImageRecovery,
+  reconcileGeneratedImageRecovery,
+  recoverGeneratedImagesForHistory,
+} from '../../../desktop/src/main/cindy-media/generatedImageRecovery.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { configureHostOwner } from './claude-auth.mjs';
+import { createHostGeneratedImages } from './generated-images.js';
+import { createShutdownDrainRegistry } from './shutdownDrainCore.js';
+
+function initGitRepoWithSavepoint(repoDir: string, sessionId: string): void {
+  fs.mkdirSync(repoDir, { recursive: true });
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  execFileSync('git', ['init'], { cwd: repoDir, env, stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'file.txt'), 'hello\n');
+  execFileSync('git', ['add', 'file.txt'], { cwd: repoDir, env, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, env, stdio: 'ignore' });
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, env, encoding: 'utf8' }).trim();
+  execFileSync('git', ['update-ref', savepointRefForSession(sessionId), head], { cwd: repoDir, env, stdio: 'ignore' });
+}
+
+test('shutdownDrainRegistry aborts tracked work, awaits in-flight tasks, and refuses new work once draining', async () => {
+  const registry = createShutdownDrainRegistry();
+  let releaseTask!: () => void;
+  let taskStarted!: () => void;
+  const entered = new Promise<void>(resolve => { taskStarted = resolve; });
+  let drainerRuns = 0;
+  let signalAborted = false;
+
+  registry.register(() => {
+    drainerRuns += 1;
+  });
+
+  const running = registry.track(async (signal) => {
+    taskStarted();
+    await new Promise<void>(resolve => { releaseTask = resolve; });
+    signalAborted = signal.aborted;
+    return 'finished';
+  });
+  await entered;
+
+  let drained = false;
+  const draining = registry.drain().then(() => { drained = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drained, false);
+  assert.equal(registry.closing, true);
+  assert.equal(registry.signal.aborted, true);
+
+  let lateStarted = false;
+  const late = await registry.track(async () => {
+    lateStarted = true;
+    return 'late';
+  });
+  assert.equal(late, undefined);
+  assert.equal(lateStarted, false);
+
+  releaseTask();
+  await draining;
+  assert.equal(await running, 'finished');
+  assert.equal(signalAborted, true);
+  assert.equal(drained, true);
+  assert.equal(drainerRuns, 2);
+
+  registry.reset();
+  assert.equal(registry.closing, false);
+  assert.equal(registry.signal.aborted, false);
+});
+
+test('savepoint cleanup stops when shutdown drain fires mid-scan and leaves remaining refs untouched', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-savepoint-drain-'));
+  const profile = path.join(root, 'profile');
+  const appData = path.join(root, 'appData');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.mkdirSync(appData, { recursive: true });
+  const repoA = path.join(root, 'repo-a');
+  const repoB = path.join(root, 'repo-b');
+  initGitRepoWithSavepoint(repoA, 'deleted-session-a');
+  initGitRepoWithSavepoint(repoB, 'deleted-session-b');
+
+  configureUserDataDir(profile);
+  configureAppDataDir(appData);
+  const ownerId = 'savepoint-drain-owner';
+  configureHostOwner({ userDataDir: profile, ownerId });
+  const layout = hostRuntimeLayout();
+  configureSqliteVecExtPath(layout.sqliteVecPath);
+  const { db, drizzle } = await openOwnerDatabase({
+    userDataDir: profile,
+    ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const client = createDbClientForHandle({ db, drizzle, dispose: async () => { db.close(); } });
+  setCurrentDbClient(client, ownerId);
+  t.after(async () => {
+    clearCurrentDbClient(client);
+    await client.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const now = Date.now();
+  await client.drizzle.insert(sessions).values([
+    { id: 'deleted-session-a', title: 'A', status: 'deleted', workingDir: repoA, createdAt: now, updatedAt: now },
+    { id: 'deleted-session-b', title: 'B', status: 'deleted', workingDir: repoB, createdAt: now, updatedAt: now },
+  ]);
+
+  const registry = createShutdownDrainRegistry();
+  let releaseSecondCheck!: () => void;
+  let secondCheckEntered!: () => void;
+  const secondEntered = new Promise<void>(resolve => { secondCheckEntered = resolve; });
+
+  const task = registry.track(signal => reconcileSavepointRefsForDeletedSessions({
+    signal,
+    isDirectory: async (dirPath) => {
+      if (dirPath === repoB) {
+        secondCheckEntered();
+        await new Promise<void>(resolve => { releaseSecondCheck = resolve; });
+      }
+      return fs.existsSync(dirPath);
+    },
+  }));
+
+  await secondEntered;
+  let drained = false;
+  const draining = registry.drain().then(() => { drained = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drained, false);
+
+  releaseSecondCheck();
+  await draining;
+  await task;
+  assert.equal(drained, true);
+
+  assert.deepEqual(await listSavepointRefs(repoA), []);
+  assert.equal((await listSavepointRefs(repoB)).length, 1);
+});
+
+test('host generated image recovery drains on shutdown and refuses deferred profile release work once closing', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-genimg-drain-'));
+  const profile = path.join(root, 'profile');
+  const appData = path.join(root, 'appData');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.mkdirSync(appData, { recursive: true });
+
+  configureUserDataDir(profile);
+  configureAppDataDir(appData);
+  const ownerId = 'genimg-drain-owner';
+  configureHostOwner({ userDataDir: profile, ownerId });
+  const layout = hostRuntimeLayout();
+  configureSqliteVecExtPath(layout.sqliteVecPath);
+  const { db, drizzle } = await openOwnerDatabase({
+    userDataDir: profile,
+    ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const client = createDbClientForHandle({ db, drizzle, dispose: async () => { db.close(); } });
+  setCurrentDbClient(client, ownerId);
+  t.after(async () => {
+    clearCurrentDbClient(client);
+    await client.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const registry = createShutdownDrainRegistry();
+  let held = true;
+  let resumeProfileRelease: (() => Promise<void>) | undefined;
+  createHostGeneratedImages({
+    createMessage: async () => { throw new Error('unexpected message write'); },
+    publish: () => {},
+    isProfileHeld: () => held,
+    isClosing: () => registry.closing,
+    registerProfileRelease: fn => { resumeProfileRelease = fn; },
+  });
+  registry.register(() => drainGeneratedImageRecovery());
+
+  await recoverGeneratedImagesForHistory('deferred-session');
+  await registry.track(signal => reconcileGeneratedImageRecovery(signal));
+  await registry.drain();
+
+  held = false;
+  await resumeProfileRelease?.();
+  assert.equal(registry.closing, true);
+});
+
+test('resolveAccountUser forwards shutdown abort to refresh and skips getMe after rotated commit on stale shutdown', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-resolve-user-abort-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const records = new Map<string, string>([
+    [AUTH_SESSION_KEY, serializeAuthSessionRecord('global', 'rt-old')],
+  ]);
+  const store = {
+    read: (key: string) => records.get(key) ?? null,
+    write: (key: string, value: string) => { records.set(key, value); },
+  };
+  let getMeCalls = 0;
+  let stale = false;
+  const controller = new AbortController();
+
+  const hanging = resolveAccountUser({
+    realm: 'global',
+    epoch: 1,
+    baseUrl: 'https://auth.example.test',
+    expectedOwner: 'member-a',
+    profile: () => root,
+    packageRegion: () => 'global',
+    stale: () => stale,
+    dispatchProfile: () => 1,
+    clearAccount: () => {},
+    mismatch: () => new Error('mismatch'),
+    setToken: () => {},
+    setDevice: () => {},
+    fetch: (async (_input: unknown, init?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+      const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      if (init?.signal?.aborted) { abort(); return; }
+      init?.signal?.addEventListener('abort', abort, { once: true });
+    })) as never,
+    signal: controller.signal,
+  }, {
+    createCredentialStore: async () => store as never,
+    CindyAuthClient: (await import('@cindy/auth-client')).CindyAuthClient,
+    refreshHostSession: (await import('../auth/refresh.mjs')).refreshHostSession,
+    hostAccountVaultLock: () => async task => task(),
+    machineId: () => () => 'machine-1',
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  stale = true;
+  controller.abort();
+  await assert.rejects(hanging, HostRefreshDeferredError);
+  assert.equal(getMeCalls, 0);
+
+  stale = false;
+  const controller2 = new AbortController();
+  const rotated = await resolveAccountUser({
+    realm: 'global',
+    epoch: 2,
+    baseUrl: 'https://auth.example.test',
+    expectedOwner: 'member-a',
+    profile: () => root,
+    packageRegion: () => 'global',
+    stale: () => stale,
+    dispatchProfile: () => 2,
+    clearAccount: () => {},
+    mismatch: () => new Error('mismatch'),
+    setToken: () => {},
+    setDevice: () => {},
+    fetch: (async (input: unknown) => {
+      if (String(input).includes('/api/me')) {
+        getMeCalls += 1;
+        throw new Error('getMe must not run after stale shutdown');
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        async json() {
+          stale = true;
+          controller2.abort();
+          return {
+            accessToken: 'at-rotated',
+            refreshToken: 'rt-rotated',
+            expiresIn: 3600,
+            membership: {
+              id: 'member-a',
+              passportId: 'passport-a',
+              kind: 'personal',
+              role: 'owner',
+              displayName: 'Fixture',
+              email: null,
+              orgId: null,
+              orgName: null,
+            },
+          };
+        },
+      };
+    }) as never,
+    signal: controller2.signal,
+  }, {
+    createCredentialStore: async () => store as never,
+    CindyAuthClient: (await import('@cindy/auth-client')).CindyAuthClient,
+    refreshHostSession: (await import('../auth/refresh.mjs')).refreshHostSession,
+    hostAccountVaultLock: () => async task => task(),
+    machineId: () => () => 'machine-1',
+  });
+  assert.equal(rotated, null);
+  assert.equal(getMeCalls, 0);
+  assert.equal(JSON.parse(records.get(AUTH_SESSION_KEY)!).refreshToken, 'rt-rotated');
+});
