@@ -1,0 +1,31 @@
+name: Placeholder app type probe (temporary)
+on:
+  push:
+    branches: ['test/host-placeholder-probe-1231']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: |
+          sw_vers
+          APP=$(cd apps/desktop && node -p "require('node:path').resolve(require('electron'), '../../..')")
+          cd logout-probe
+          export PROBE_ELECTRON="$APP" PROBE_NODE="$(which node)" PROBE_END=1
+          ./start.command
+          for i in $(seq 1 90); do grep -q READY-TO-RESTART ~/cindy-logout-probe/probe.log && break; sleep 1; done
+          kill -TERM "$(node -p "JSON.parse(require('node:fs').readFileSync(process.env.HOME + '/cindy-logout-probe/probe.log', 'utf8').split('\n')[0]).pid")"
+          sleep 5
+          grep -v still-running ~/cindy-logout-probe/probe.log
+          node summary.mjs
