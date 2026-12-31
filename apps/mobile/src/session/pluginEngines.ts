@@ -1694,7 +1694,8 @@ function evictMissingControlledCatalogs(
     if (allowedAgentDeviceIds.has(agentDeviceId)) continue;
     if (sourceReadGens.get(key) !== controlledReadGen(controlledDeviceId, agentDeviceId)) continue;
     const entry = controlledCache.get(key);
-    if (entry && (entry.settledUnavailable === true || (entry.supported === true && entry.engines.length === 0))) continue;
+    const fresh = (controlledSourceLoadedGen.get(key) ?? 0) >= (sourceReadGens.get(key) ?? 0);
+    if (entry && fresh && (entry.settledUnavailable === true || (entry.supported === true && entry.engines.length === 0))) continue;
     if (agentDeviceId) {
       controlledCache.set(key, { engines: EMPTY_ENGINES, supported: false, settledUnavailable: true });
       controlledSourceLoadedGen.set(

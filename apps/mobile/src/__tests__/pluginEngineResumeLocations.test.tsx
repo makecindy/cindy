@@ -462,6 +462,35 @@ describe('relay reconnect while a backoff retry is pending', () => {
     version.unmount();
   });
 
+  it('settles an invalidated empty catalogue omitted from locations', async () => {
+    const host = 'stale-empty-omit-host';
+    const source = 'studio';
+    await loadControlledPluginEngines(host, source, vi.fn(async () => []) as unknown as RemoteInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+    invalidateControlledPluginEnginesCache(host, source);
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines(host, source, failing, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(false);
+    let renders = 0;
+    const view = renderHook(() => {
+      renders += 1;
+      return usePluginEngineFor(host, 'acp-plugin:example:cli', source);
+    });
+    const before = renders;
+    await act(async () => {
+      await loadControlledPluginEngineLocations(
+        host,
+        vi.fn(async () => ({ locations: [{ agentDeviceId: 'other', name: 'Other' }] })) as unknown as RemoteInvoke,
+        true,
+      );
+    });
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+    expect(renders).toBeGreaterThan(before);
+    view.unmount();
+  });
+
   it('invalidates a reappeared source that was settled absent', async () => {
     const host = 'reappeared-host';
     const source = 'studio';
