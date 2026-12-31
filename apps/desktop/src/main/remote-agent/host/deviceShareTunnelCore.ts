@@ -3,10 +3,11 @@ import path from 'node:path';
 import { LOCAL_AGENT_CLIENT, type DeviceHostedSession, type StartSessionOptions } from '@cindy/maker-core';
 import { z } from 'zod';
 import { DEVICE_SHARE_SHELL_MAX_SECONDS } from '../../../shared/deviceShare.js';
+import { ExecutorWorkspace, type ExecutorPathAlias } from '../executor/workspace.js';
 import { handleExecMcpRequest } from '../executor/ccMcp.js';
 import { createRunTunnel, type TunnelHandlers, type TunnelHttpResponse } from './tunnel.js';
 
-const sharedRouters = new WeakMap<DeviceHostedSession, { device: string; route: TunnelHandlers['http']; setShadow(dir: string): void }>();
+const sharedRouters = new WeakMap<DeviceHostedSession, { device: string; route: TunnelHandlers['http']; setShadow(dir: string, twin?: string | null): void }>();
 export function sharedModelRouter(hosted: DeviceHostedSession, device?: string) {
   const allowed = sharedRouters.get(hosted);
   if (!allowed || !device || device !== allowed.device) throw Error('DEVICE_SHARE_CONFLICTING_EXECUTOR');
@@ -30,6 +31,7 @@ interface DeviceShareTunnelOptions {
     canRequestWrite?: boolean;
     isGitRepo?: boolean;
     projectContext?: string;
+    projectRoot?: string;
     localDir: string;
   };
   agentKind: string;
@@ -90,26 +92,31 @@ export async function createDeviceShareTunnel(options: DeviceShareTunnelOptions)
   if (!paths.isAbsolute(workingDir) || !['plan', 'ask', 'bypassPermissions'].includes(permissionMode)
     || !shareId || !workspaceId) throw new Error('DEVICE_SHARE_INVALID_WORKSPACE');
   const lifetime = new AbortController();
-  let shadow: string | undefined;
+  let mappings: ExecutorPathAlias[] = [];
+  const inside = (native: typeof path, base: string, value: string) => {
+    const relative = native.relative(base, value);
+    return !native.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + native.sep);
+  };
   const location = (raw: string) => {
     const value = filename.parse(raw);
-    if (shadow) {
-      const native = /^[a-z]:|^\\\\/i.test(shadow) ? path.win32 : path.posix;
-      if (native.isAbsolute(value)) {
-        const relative = native.relative(shadow, value);
-        if (!native.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + native.sep)) {
-          return paths.resolve(workingDir, ...relative.split(native.sep));
-        }
-        throw Error('DEVICE_SHARE_INVALID_PATH');
-      }
+    if (/^[a-z]:(?![/\\])/i.test(value)) throw new Error('DEVICE_SHARE_INVALID_PATH');
+    for (const { from } of mappings) {
+      const native = /^[a-z]:|^\\\\/i.test(from) ? path.win32 : path.posix;
+      if (!native.isAbsolute(value) || !inside(native, from, value)) continue;
+      const mapped = paths.resolve(workingDir, ...native.relative(from, value).split(native.sep));
+      if (!inside(paths, workingDir, mapped)) throw Error('DEVICE_SHARE_INVALID_PATH');
+      return mapped;
     }
-    if (path.isAbsolute(value) && binding.localDir) {
-      const relative = path.relative(binding.localDir, value);
-      if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
-        return paths.resolve(workingDir, ...relative.split(path.sep));
-      }
+    if (options.modelDeviceId) {
+      const absolute = paths.isAbsolute(value);
+      if (!absolute && path.win32.isAbsolute(value)) throw Error('DEVICE_SHARE_INVALID_PATH');
+      const resolved = paths.resolve(workingDir, value);
+      if (!inside(paths, binding.projectRoot ?? workingDir, resolved)) throw Error('DEVICE_SHARE_INVALID_PATH');
+      return resolved;
     }
-    if (platform === 'win32' && /^[a-z]:[^/\\]/i.test(value)) throw new Error('DEVICE_SHARE_INVALID_PATH');
+    if (path.isAbsolute(value) && binding.localDir && inside(path, binding.localDir, value)) {
+      return paths.resolve(workingDir, ...path.relative(binding.localDir, value).split(path.sep));
+    }
     return paths.resolve(workingDir, value);
   };
 
@@ -117,6 +124,10 @@ export async function createDeviceShareTunnel(options: DeviceShareTunnelOptions)
   async function run(action: DeviceShareToolAction, requestSignal?: AbortSignal) {
     const active = requestSignal ? AbortSignal.any([lifetime.signal, requestSignal]) : lifetime.signal;
     active.throwIfAborted();
+    if (action.kind === 'shell' && mappings.length) {
+      if (platform === 'win32' && /['$"\x60\r\n]/.test(workingDir)) throw Error('DEVICE_SHARE_INVALID_PATH');
+      action = { ...action, command: command.parse(ExecutorWorkspace.projectCommand(action.command, mappings, 'bash', platform)) };
+    }
     const mutation = action.kind !== 'read' && action.kind !== 'stat' && action.kind !== 'list';
     const liveMode = () => options.currentMode ? options.currentMode() : permissionMode;
     const mode = liveMode();
@@ -245,12 +256,12 @@ export async function createDeviceShareTunnel(options: DeviceShareTunnelOptions)
       } catch { return json(403, { error: { message: 'Shared device operation denied or unavailable.' } }); }
     },
   };
-  const tunnel = await createRunTunnel(handlers);
+  const tunnel = options.modelDeviceId ? undefined : await createRunTunnel(handlers);
   const close = () => {
     if (lifetime.signal.aborted) return;
     signal.removeEventListener('abort', close);
     lifetime.abort();
-    void tunnel.close().catch(() => undefined);
+    void tunnel?.close().catch(() => undefined);
   };
   signal.addEventListener('abort', close, { once: true });
   if (signal.aborted) { close(); signal.throwIfAborted(); }
@@ -258,9 +269,14 @@ export async function createDeviceShareTunnel(options: DeviceShareTunnelOptions)
     workingDir, extraDirs: [], writableDirs: [], platform, pathPlatform: platform, piReadRanges: true,
     shell: platform === 'win32' ? 'powershell' : '/bin/sh', isGitRepo: binding.isGitRepo ?? false,
     ...(binding.projectContext ? { projectContext: binding.projectContext } : {}),
-    tunnelUrl: tunnel.url, tunnelToken: tunnel.token, mcpServers: [], linkActivity: tunnel.linkActivity,
+    tunnelUrl: tunnel?.url ?? '', tunnelToken: tunnel?.token ?? '', mcpServers: [], linkActivity: tunnel?.linkActivity,
   };
-  if (options.modelDeviceId) sharedRouters.set(deviceHosted, { device: options.modelDeviceId, route: handlers.http, setShadow(dir) { shadow = dir; } });
+  if (options.modelDeviceId) sharedRouters.set(deviceHosted, {
+    device: options.modelDeviceId, route: handlers.http,
+    setShadow(dir, twin) {
+      mappings = [dir, ...(twin ? [twin] : [])].map(from => ({ from, to: workingDir }));
+    },
+  });
   return { close, agentKind, localDir: binding.localDir, deviceHosted };
 }
 

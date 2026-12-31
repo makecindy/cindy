@@ -1398,8 +1398,12 @@ export class ExecutorWorkspace {
   }
 
   mapCommand(command: string, dialect: 'bash' | 'cmd' = 'bash'): string {
+    return ExecutorWorkspace.projectCommand(command, this.aliases, dialect, process.platform);
+  }
+
+  static projectCommand(command: string, mappings: readonly ExecutorPathAlias[], dialect: 'bash' | 'cmd', platform: NodeJS.Platform) {
     let upperCommand: string | undefined;
-    const candidate = this.aliases.findLast(({ from }) => {
+    const candidate = mappings.findLast(({ from }) => {
       const prefix = from.endsWith('/') || from.endsWith('\\') ? from.replace(/[\\/]+$/, '') : from;
       if (prefix.length <= 2 || prefix.length > command.length) return false;
       if (!WINDOWS_PATH.test(from)) return command.includes(prefix.replaceAll('\\', '/'));
@@ -1407,9 +1411,9 @@ export class ExecutorWorkspace {
       return !/^[ -~]+$/.test(tail) || (upperCommand ??= command.toUpperCase()).includes(tail.toUpperCase());
     });
     if (!candidate) return command;
-    const aliases = this.aliases.map((alias) => ({
+    const aliases = mappings.map((alias) => ({
       from: alias.from,
-      to: process.platform === 'win32' ? alias.to.replace(/\\/g, '/') : alias.to,
+      to: platform === 'win32' ? alias.to.replace(/\\/g, '/') : alias.to,
     })).filter((alias) => alias.from.replace(/[\\/]+$/, '').length > 2)
       .sort((a, b) => b.from.length - a.from.length);
     if (!aliases.length) return command;

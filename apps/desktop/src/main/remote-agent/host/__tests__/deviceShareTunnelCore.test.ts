@@ -39,16 +39,40 @@ describe('shared workspace native tool tunnel', () => {
     cleanup.push(tunnel.close);
     expect(() => sharedModelRouter(tunnel.deviceHosted, 'another')).toThrow();
     const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
-    setShadow('/model/shadow');
+    setShadow('/model/shadow', '/model/twin');
     const request = { method: 'POST', path: '/exec/exec.run', headers: [],
-      body: Buffer.from(JSON.stringify({ command: 'pwd', cwd: '/model/shadow' })) };
+      body: Buffer.from(JSON.stringify({ command: 'cat "/model/shadow/file" /model/twin/other', cwd: '/model/shadow' })) };
     expect((await route(request, controller.signal)).status).toBe(200);
     expect(invoke).toHaveBeenCalledWith('team', expect.objectContaining({ requestedMode: 'ask', approved: true,
-      action: { kind: 'shell', command: 'pwd' } }));
+      action: { kind: 'shell', command: 'cat "/remote/file" /remote/other' } }));
     expect((await route({ ...request, path: '/mcp/cindy' }, controller.signal)).status).toBe(404);
     tunnel.close();
     expect((await route(request, controller.signal)).status).toBe(403);
     expect(invoke).toHaveBeenCalledOnce();
+  });
+
+  it('maps workspace aliases and accepts only provider paths inside the chosen project', async () => {
+    const invoke = vi.fn(async () => ({ text: 'ok' }));
+    const { signal } = new AbortController();
+    const tunnel = await createDeviceShareTunnel({
+      binding: { workspaceId: 'work', shareId: 'team', projectRoot: '/repo', workingDir: '/repo/sub', platform: 'linux',
+        localDir: '/shadow', permissionMode: 'plan' },
+      signal, agentKind: 'pi', modelDeviceId: 'mine', invoke, authorize: async () => false,
+    });
+    cleanup.push(tunnel.close);
+    const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
+    setShadow('/model/shadow', '/model/twin');
+    const read = (path: string) => route({ method: 'POST', path: '/exec/fs.read', headers: [],
+      body: Buffer.from(JSON.stringify({ path })) }, signal);
+    for (const file of ['file', '/model/shadow/file', '/model/twin/file', '/repo/sub/file']) {
+      expect((await read(file)).status).toBe(200);
+      expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({ action: { kind: 'read', path: '/repo/sub/file' } }));
+    }
+    expect((await read('/repo/AGENTS.md')).status).toBe(200);
+    for (const file of ['/repo2/a', '/model/twin/../secret', '../../secret', '/shadow/foo', 'C:/outside']) {
+      expect((await read(file)).status).toBe(403);
+    }
+    expect(invoke).toHaveBeenCalledTimes(5);
   });
 
   it('binds Codex only to the isolated tool catalog and refuses a competing execution route', async () => {

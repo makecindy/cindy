@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { CreateSessionOptions, Session } from '@cindy/maker-core';
 import { DeviceShareHost } from '../deviceShareCore.js';
-import { releaseDeviceShareBinding, prepareDeviceShareBinding, readDeviceShareBinding } from '../deviceShareBindingCore.js';
+import { sharedWorkspaceForGhost, releaseDeviceShareBinding, prepareDeviceShareBinding, readDeviceShareBinding } from '../deviceShareBindingCore.js';
 import { createDeviceShareSessionPorts, closeDeviceShareSession, prepareDeviceShareSession } from '../deviceShareSessionCore.js';
 
 vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-client') }));
@@ -49,6 +49,21 @@ describe('native shared workspace', () => {
     expect(() => readDeviceShareBinding(ports.profile, id, binding.localDir)).toThrow();
     expect(ports.invoke).not.toHaveBeenCalled();
   });
+  it('discards the binding and alias independently of retained native history', async () => {
+    const { ports, binding, id } = await fixture();
+    const storage = path.join(binding.localDir, '.cindy-device-share');
+    mkdirSync(storage);
+    writeFileSync(path.join(storage, 'history'), 'private');
+    const removeAlias = vi.fn(async () => undefined);
+    await releaseDeviceShareBinding(ports.profile, id, ports.invoke, removeAlias);
+    expect(removeAlias).toHaveBeenCalledOnce();
+    expect(existsSync(binding.localDir + '.json')).toBe(false);
+    expect(existsSync(path.join(storage, 'history'))).toBe(true);
+    expect(sharedWorkspaceForGhost(ports.profile, id, binding.localDir)).toBeUndefined();
+    writeFileSync(binding.localDir + '.json', 'invalid');
+    expect(sharedWorkspaceForGhost(ports.profile, id, binding.localDir)).toBeUndefined();
+  });
+
   it('hydrates a native task after restart and rejects mismatched directories and session identities', async () => {
     const { ports, binding, input, id, remote } = await fixture();
     expect(prepareDeviceShareBinding(ports.profile, input, remote)).toEqual(binding);
@@ -63,6 +78,7 @@ describe('native shared workspace', () => {
   it('routes the native MCP call through confirmation and never falls back after revocation', async () => {
     const { opts, id, ports, host, run } = await fixture();
     await prepareDeviceShareSession(id, opts, ports);
+    expect(opts).toMatchObject({ makerMemorySwitchOwned: true, makerMemoryEnabled: false });
     const hosted = opts.deviceHosted!;
     const call = async () => {
       const result = await fetch(hosted.tunnelUrl + '/mcp/cindy_exec', {

@@ -158,6 +158,7 @@ export function sanitizeGuestOpenPayload(payload: RemoteAgentOpenPayload): Remot
   const { importFiles: received, ...rest } = payload;
   const workspace = { ...payload.workspace };
   delete workspace.projectContext;
+  delete workspace.piReadRanges;
   const importFiles = (received ?? []).flatMap(guestImportFile);
   return {
     ...rest,

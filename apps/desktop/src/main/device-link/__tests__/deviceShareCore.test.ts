@@ -41,6 +41,26 @@ function execute(workspaceId: string, action: DeviceShareAction = read) {
 }
 
 describe('device sharing host', () => {
+  it('keeps an unconfirmed process tree quarantined through revoke and restart', async () => {
+    const { host, call, allocate, workspace, root } = setup();
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    workspace.release = vi.fn(async () => undefined);
+    vi.mocked(workspace.run).mockImplementationOnce(async () => {
+      host.update('share', null);
+      await host.cleanupRevoked('share');
+      throw new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED');
+    });
+    await expect(call({ ...execute(workspaceId, mutations[0]), approved: true })).rejects.toThrow('TERMINATION_UNCONFIRMED');
+    await host.cleanupRevoked('share');
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    restored.update('share', policy);
+    await expect(restored.handle(guest, { op: 'release', workspaceId })).rejects.toThrow();
+    await expect(restored.handle(guest, execute(workspaceId))).rejects.toThrow();
+    restored.update('share', null);
+    await restored.cleanupRevoked('share');
+    expect(workspace.release).not.toHaveBeenCalled();
+  });
+
   it('invalidates old work across a rapid account round trip and preserves only the original allocation', async () => {
     const { host, root, workspace, call, allocate } = setup();
     const workspaceId = await allocate();

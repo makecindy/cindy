@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+import { render, fireEvent } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { DeviceShareView } from '../../../../shared/deviceShare';
-import { prepareSharedDraft, sharedRequest } from '../DeviceShareDraft';
+import { DeviceShareDraft, prepareSharedDraft, sharedRequest } from '../DeviceShareDraft';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const share: DeviceShareView = {
   shareId: 'grant', hostDeviceId: 'remote', deviceName: 'Remote', online: true,
@@ -19,6 +22,23 @@ describe('shared workspace preparation for native sessions', () => {
     expect(sharedRequest(current, { ...server, projectContext: true }, 'plan', true))
       .toMatchObject({ projectRoot: '/repo', workingDir: '/repo/sub', permissionMode: 'plan' });
   });
+
+  it.each([['linux', '/', '/sub'], ['win32', 'D:\\', 'D:\\sub']] as const)(
+    'keeps the root separator and rejects traversal on %s', (platform, projectRoot, workingDir) => {
+      const server: DeviceShareView = { ...share, platform, projectContext: true, policy: { ...share.policy!, directories: [projectRoot] } };
+      const selected = { ...draft, projectRoot, workingDir };
+      const onChange = vi.fn();
+      const view = render(<DeviceShareDraft draft={selected} share={server} plan disabled={false} onChange={onChange} />);
+      expect(view.getByRole('combobox').textContent).toContain(projectRoot);
+      const field = view.getByRole('textbox') as HTMLInputElement;
+      expect(field.value).toBe('sub');
+      fireEvent.change(field, { target: { value: 'tools' } });
+      expect(onChange).toHaveBeenLastCalledWith({ ...selected, workingDir: projectRoot + 'tools' });
+      view.unmount();
+      expect(sharedRequest(selected, server, 'plan', true)).toMatchObject({ projectRoot, workingDir });
+      expect(sharedRequest({ ...selected, workingDir: workingDir + '/../secret' }, server, 'ask', false)).toBeNull();
+    },
+  );
 
   it('checks the guest grant, caps permissions and leaves remote directory validation to the host', () => {
     expect(sharedRequest(draft, share, 'bypassPermissions', false)).toEqual(request);

@@ -36,7 +36,7 @@ function permits(policy: DeviceSharePolicy, input: z.infer<typeof deviceSharePre
       (process.platform !== 'linux' && input.permissionMode !== 'plan') || policy.directories.includes(input.workingDir));
 }
 
-const allocation = z.object({ input: deviceSharePrepareSchema, cwd: filename });
+const allocation = z.object({ input: deviceSharePrepareSchema, cwd: filename, terminationUnconfirmed: z.literal(true).optional() });
 export interface DeviceShareGuest {
   shareId: string;
   memberId: string;
@@ -70,6 +70,7 @@ export class DeviceShareHost {
   private readonly completed = new Map<string, number>();
   private readonly active = new Map<string, { shareId: string; abort: AbortController; input: z.infer<typeof deviceSharePrepareSchema> }>();
   private readonly pendingCleanup = new Set<string>();
+  private readonly quarantined = new Set<string>();
   private readonly blocked = new Set<string>();
 
   constructor(private readonly root: string, private readonly workspace: DeviceShareWorkspace,
@@ -113,8 +114,9 @@ export class DeviceShareHost {
         if (!revoked()) return;
         if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
         const target = path.join(dir, name);
+        if (this.quarantined.has(target)) continue;
         const record = file(target, allocation);
-        if (!record || record.input.shareId !== shareId) continue;
+        if (!record || record.terminationUnconfirmed || record.input.shareId !== shareId) continue;
         const abort = new AbortController();
         const timer = setInterval(() => { if (!revoked()) abort.abort(); }, 250);
         try {
@@ -162,6 +164,7 @@ export class DeviceShareHost {
       return { cancelled: true };
     }
     const existing = file(target, allocation);
+    if (this.quarantined.has(target) || existing?.terminationUnconfirmed) return denied();
     const input = request.op === 'prepare' ? request : existing?.input;
     if (!input || input.shareId !== shareId || !permits(policy, input)) return denied();
     const projectRoot = input.projectRoot && (input.useWorktree
@@ -216,6 +219,12 @@ export class DeviceShareHost {
       assert();
       abort.signal.throwIfAborted();
       return output;
+    } catch (error) {
+      if (existing && error instanceof Error && error.message === 'DEVICE_SHARE_TERMINATION_UNCONFIRMED') {
+        this.quarantined.add(target);
+        atomicWriteFileSync(target, JSON.stringify({ ...existing, terminationUnconfirmed: true }), { durable: true });
+      }
+      throw error;
     } finally {
       clearInterval(guard);
       this.active.delete(key);

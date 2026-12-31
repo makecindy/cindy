@@ -1548,6 +1548,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'taskSharing' && !remote) {
       switch (name) {
         case 'device-share:manage':
+        case 'device-share:prepare-project':
           return value => taskSharing().deviceShareCommand(req, grant, args(value)[0]);
         case 'shared-task:account':
         case 'maker:shared-task':

@@ -92,6 +92,7 @@ export async function prepareDeviceShareSession(id: string, options: CreateSessi
       },
     });
     signal.throwIfAborted();
+    options.makerMemorySwitchOwned = true;
     options.makerMemoryEnabled = false;
     delete options.makerMemoryIndexSnapshot;
     options.ghostRosterSnapshot = '';

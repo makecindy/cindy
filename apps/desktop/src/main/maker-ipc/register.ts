@@ -256,6 +256,7 @@ import { watchNetworkChanges } from '../device-link/networkChanges.js';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
+import { deleteProjectAlias } from '../localDb/ipc/projectAliases.js';
 import { releaseDeviceShareBinding } from '../device-link/deviceShareBindingCore.js';
 import { deviceShareProfile, invokeDeviceShare } from '../device-link/deviceShareRuntime.js';
 import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, retainGuardedProviderShareInvoke, setRemoteInputPeerReadyListener } from '../device-link/index.js';
@@ -18814,7 +18815,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     scheduleBotRemoteResourceChangedForFollowedSession(id);
     if (deleted && !isAppSessionBoundaryPending()) {
       void releaseDeviceShareBinding(deviceShareProfile(), id, (shareId, request) =>
-        invokeDeviceShare(shareId, request, invokeBotPeer)).catch(() => undefined);
+        invokeDeviceShare(shareId, request, invokeBotPeer), deleteProjectAlias).catch(() => undefined);
     }
   });
   setSessionSnoozePatchedListener((sessionId) => scheduleBotRemoteResourceChangedForSession(sessionId));

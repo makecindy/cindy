@@ -418,17 +418,19 @@ describe('remote agent round trip', () => {
       }, { ...deps, runtimeSelectionDeviceId: 'mine', prepareMcp });
       expect(prepareMcp).not.toHaveBeenCalled();
       const { tunnel, shadowDir, workspace } = hostInputs[0];
+      expect(workspace.piReadRanges).toBe(kind === 'pi' ? true : undefined);
+      expect(shared.deviceHosted.tunnelUrl).toBe('');
       expect(workspace.projectContext).toBe('{"documents":[]}');
       const file = path.join(shadowDir, 'hello.txt');
       const response = await fetch(tunnel.url + (kind === 'pi' ? '/exec/fs.read' : '/mcp/cindy_exec'), {
         method: 'POST', headers: { authorization: 'Bearer ' + tunnel.token, 'content-type': 'application/json' },
-        body: JSON.stringify(kind === 'pi' ? { path: file } : {
+        body: JSON.stringify(kind === 'pi' ? { path: file, offset: 2, limit: 3 } : {
           jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'Read', arguments: { file_path: file } },
         }),
       });
       expect(response.status).toBe(200);
       expect(await response.text()).toContain(kind === 'pi' ? Buffer.from('shared-only').toString('base64') : 'shared-only');
-      expect(invoke).toHaveBeenCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/repo/hello.txt' } }));
+      expect(invoke).toHaveBeenCalledWith('s', expect.objectContaining({ action: { kind: 'read', path: '/shared/repo/hello.txt', ...(kind === 'pi' ? { offset: 2, limit: 3 } : {}) } }));
     } finally {
       shared.close();
       await handle?.close({ reason: 'navigation' });

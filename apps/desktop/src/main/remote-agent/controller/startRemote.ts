@@ -1112,9 +1112,9 @@ async function prepareAndStartRemoteAgentSession(
       reportingTimer.unref();
     };
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
-      forward?.setShadow(projection.shadowDir);
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
       const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
+      forward?.setShadow(projection.shadowDir, twin);
       const managed = new Set([projection.shadowDir, ...(twin ? [twin] : [])]
         .flatMap((workspace) => [...managedAliasSources(workspace, personalRoots)]));
       if (reconnect) {
@@ -1622,6 +1622,7 @@ async function prepareAndStartRemoteAgentSession(
       workspace: shared ? {
         workingDir: shared.workingDir, extraDirs: [], writableDirs: [], platform: shared.platform,
         shell: shared.shell, isGitRepo: shared.isGitRepo, projectContext: shared.projectContext,
+        ...(kind === 'pi' && shared.piReadRanges ? { piReadRanges: true as const } : {}),
       } : {
         workingDir: opts.workingDir,
         ...openedDirs,

@@ -5331,7 +5331,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     join: invitation => ipcRenderer.invoke('device-share:manage', { op: 'join', invitation }),
     update: (shareId, policy) => ipcRenderer.invoke(deviceShareManagementChannel, { op: 'update', shareId, policy }),
     revoke: shareId => ipcRenderer.invoke(deviceShareManagementChannel, { op: 'revoke', shareId }),
-    prepare: input => ipcRenderer.invoke(deviceShareManagementChannel, { ...input, op: 'prepare' }),
+    prepare: input => input.projectRoot !== undefined
+      ? ipcRenderer.invoke('device-share:prepare-project', { ...input, op: 'prepare' })
+      : ipcRenderer.invoke(deviceShareManagementChannel, { ...input, op: 'prepare' }),
   } satisfies import('../shared/deviceShare').DeviceShareApi,
   providerShare: {
     readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>

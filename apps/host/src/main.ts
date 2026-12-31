@@ -1,6 +1,7 @@
 import './boot-env.js';
 import './boot-settings.js';
 import './boot-cli.js';
+import { deleteProjectAlias } from '../../desktop/src/main/localDb/ipc/projectAliasesCore.js';
 import { releaseDeviceShareBinding } from '../../desktop/src/main/device-link/deviceShareBindingCore.js';
 import { createDeviceShareSessionPorts } from '../../desktop/src/main/device-link/deviceShareSessionCore.js';
 import { currentUnattended, serviceStatus } from './unattended/cli.ts';
@@ -1083,7 +1084,7 @@ let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
 function releaseSharedWorkspace(id: string) {
   if (isAppSessionBoundaryPending()) return;
   void releaseDeviceShareBinding(ownerScopedUserDataPath(), id, async (shareId, command) =>
-    deviceLink?.invokeDeviceShare(shareId, command)).catch(() => hostLog.warn('Shared workspace cleanup unavailable'));
+    deviceLink?.invokeDeviceShare(shareId, command), deleteProjectAlias).catch(() => hostLog.warn('Shared workspace cleanup unavailable'));
 }
 const hostRemoteAttachments = createHostRemoteAttachmentAssembly({
   captureRemoteControllerAccess: peer => deviceLink?.captureControllerWriteAccess(peer) ?? null,
