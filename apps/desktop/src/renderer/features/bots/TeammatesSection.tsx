@@ -1091,7 +1091,8 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     return (
       <BotNestedExpandToggle
         expanded={expanded}
-        count={summary.sidebarTasks.length}
+        count={summary.awaitingCount}
+        hasNestedTasks
         onToggle={() => toggleNestedExpand(rowKey, expanded)}
       />
     );
@@ -1673,11 +1674,15 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
 
     const taskHints: string[] = [];
     const activeTaskCount = nestedSummary?.sidebarTasks.length ?? 0;
+    const awaitingCount = nestedSummary?.awaitingCount ?? 0;
     if (nestedSummary && nestedSummary.workingCount > 0) {
       taskHints.push(t('bots.workspace.summaryInProgress', { count: nestedSummary.workingCount }));
-    } else if (activeTaskCount > 0) {
+    } else if (activeTaskCount > 0 && awaitingCount !== activeTaskCount) {
       taskHints.push(t('bots.workspace.nestedCount', { count: activeTaskCount }));
     }
+    if (awaitingCount > 0) taskHints.push(t('bots.workspace.needsResponse', { count: awaitingCount }));
+    else if (status === 'awaiting') taskHints.push(t('bots.avatarStatus.awaiting'));
+    if (status === 'error' || (nestedSummary?.errorCount ?? 0) > 0) taskHints.push(t('bots.avatarStatus.error'));
     const label = [
       name,
       ...(taskHints.length > 0 ? taskHints : status === 'idle' ? [] : [t(`bots.avatarStatus.${status}`)]),

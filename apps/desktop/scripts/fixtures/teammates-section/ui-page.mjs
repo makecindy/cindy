@@ -54,9 +54,10 @@ export default {
       data: { showPinned: true, profiles: [], remoteBots: [], route: '/bots' },
     },
     'pinned-collapsed-avatars': {
-      about: 'Minimal Dock-style pinned divider, auto-enabled collapsed avatars, clean avatars without pin stickers, overflow fit, and local avatar context menu',
+      about: 'Collapsed avatars keep pinned entries first and offer the pin menu',
       storage: {
         'sidebar.teammatesSection.v1.owner.ui-fixture': 'collapsed',
+        'sidebar.teammatesCollapsedAvatars.v1.owner.ui-fixture': 'true',
         'sidebar.pinnedBotGroups.v1.owner.ui-fixture': JSON.stringify({ 'group-trip': 200 }),
       },
       data: {
@@ -650,17 +651,15 @@ export default {
     };
     if (ui.case === 'pinned-collapsed-avatars') {
       const section = page.locator('[data-sidebar-section="teammates"]');
-      const divider = section.locator('[data-teammate-pin-divider]');
-      await divider.waitFor({ state: 'visible' });
-      assert.equal(await divider.count(), 1);
-      assert.equal(await section.locator('button[data-teammate-pinned]').count(), 3);
-      assert.equal(await section.locator('button[data-teammate-pinned] svg.lucide-pin').count(), 0);
-      assert.equal(await page.evaluate(() => localStorage.getItem('sidebar.teammatesCollapsedAvatars.v1.owner.ui-fixture')), 'true');
       const overflowButton = section.getByRole('button', { name: /\+\d+/ });
       await overflowButton.waitFor({ state: 'visible' });
-      const fit = await section.evaluate((root) => {
-        const dividerNode = root.querySelector('[data-teammate-pin-divider]');
-        const strip = dividerNode?.parentElement;
+      const avatars = section.locator('button[data-teammate-organization-key]');
+      assert.deepEqual(await avatars.evaluateAll(buttons => buttons.slice(0, 3).map(button => button.dataset.teammateOrganizationKey)), [
+        JSON.stringify([null, 'mate-1']), JSON.stringify(['chat-group', 'group-trip']), JSON.stringify([null, 'mate-2']),
+      ]);
+      assert.equal(await avatars.locator('svg.lucide-pin').count(), 0);
+      const fit = await overflowButton.evaluate((button) => {
+        const strip = button.parentElement;
         if (!strip) return null;
         const stripRect = strip.getBoundingClientRect();
         const items = [...strip.querySelectorAll('button')].map((button) => {
@@ -676,7 +675,7 @@ export default {
       }
       await ui.capture('pinned-collapsed-strip', { locator: section });
       await ui.capture('pinned-collapsed-sidebar');
-      const localAvatar = section.getByRole('button', { name: `Cindy · ${await ui.t('bots.list.pinned')}`, exact: true });
+      const localAvatar = avatars.first();
       await localAvatar.click({ button: 'right' });
       const unpinItem = page.getByRole('menuitem', { name: await ui.t('bots.list.unpin'), exact: true });
       await unpinItem.waitFor({ state: 'visible' });

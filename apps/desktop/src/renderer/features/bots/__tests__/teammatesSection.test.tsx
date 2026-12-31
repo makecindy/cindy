@@ -1405,6 +1405,32 @@ describe('one Cindy entry across devices', () => {
     }
   });
 
+  it.each(['awaiting', 'error'] as const)('announces nested %s alongside task counts in the avatar strip', async status => {
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    writeTeammatesViewMode('fixture-owner', 'icons');
+    const child = { id: 'child', title: 'Child', status: 'active', createdAt: new Date().toISOString() } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([child], new Set(), new Map([[child.id, status]]), new Map());
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['local:writer', summary]]));
+    try {
+      await renderSidebar();
+      expect(screen.getByRole('button', { name: new RegExp('Writer.*' + (status === 'awaiting' ? 'needsResponse' : 'avatarStatus.error')) })).toBeTruthy();
+    } finally { tasks.mockRestore(); }
+  });
+
+  it.each([0, 1])('announces only %i awaiting nested tasks in the list toggle', async awaitingCount => {
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    const child = { id: 'child', title: 'Child', status: 'active', createdAt: new Date().toISOString() } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([child], new Set(), new Map([[child.id, 'awaiting']]), new Map());
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([['local:writer', {
+      ...summary, sidebarTasks: [...summary.sidebarTasks, ...summary.sidebarTasks], awaitingCount,
+    }]]));
+    try {
+      await renderSidebar();
+      expect(screen.getByTestId('bot-nested-toggle').getAttribute('aria-label')).toBe(awaitingCount
+        ? 'bots.workspace.needsResponse:{"count":1}' : 'bots.workspace.expandNested');
+    } finally { tasks.mockRestore(); }
+  });
+
   it('keeps the original local row and only offers switching while another Cindy exists', async () => {
     mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
     const view = await renderSidebar();
