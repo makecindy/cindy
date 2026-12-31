@@ -3841,8 +3841,8 @@ function ExpandedView({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={sidebarScrollRef}
-          data-remote-task-notices
           data-sidebar-locating={locating ? '' : undefined}
+          data-remote-task-notices
           className={cn('flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1', locating && '[--motion-base:0ms]')}
           onContextMenu={handleSidebarBlankContextMenu}
           style={
