@@ -797,9 +797,13 @@ describe('checking whether a silent computer answers again', () => {
     const { peer, src, scope, topic, channel } = kinds[kind];
     const probes = () => wire.sent.filter(env => env.kind === 'invoke' && channelOf(env) === channel).length;
     const peerCloses = (reason: string) => relay().push({ v: 1, kind: 'link-close', src, dst: 'mobile', payload: { reason }, ...scope });
+    let proof: 'ready' | 'needed';
     let answerEarlierRequest: () => void;
 
     beforeEach(async () => {
+      proof = 'ready';
+      const session = {};
+      selfHosted.auth = { sign: () => ({ signature: 'unit' }), verify: () => true, peerChallenge: { session, state: () => proof } };
       auth.apiFetch.mockImplementation((async (path: string) => path.includes('/shared-tasks/')
         ? { sharedTaskId: shareId, sessionId: 'task', ownerAccountId: 'owner', hostDeviceId: 'host-1', revision: 1, status: 'active', title: 'Task', guests: [] }
         : { devices: [] }) as never);
@@ -831,8 +835,9 @@ describe('checking whether a silent computer answers again', () => {
     it.each([
       ['nothing changed', () => {}],
       ['the transport timed out', () => peerCloses('transport-timeout')],
+      ['the app came straight back from the background', async () => { background(); await vi.advanceTimersByTimeAsync(100); foreground(); }],
     ] as const)('sends one check when %s', async (_name, change) => {
-      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { await change(); await vi.advanceTimersByTimeAsync(0); });
       await answerDials();
       expect(probes()).toBe(1);
     });
@@ -848,6 +853,39 @@ describe('checking whether a silent computer answers again', () => {
       await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
       await answerDials();
       expect(probes()).toBe(0);
+    });
+
+    it('checks again once the app returns after an earlier check was dropped', async () => {
+      await act(async () => { background(); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      expect(probes()).toBe(0);
+      await act(async () => { foreground(); await vi.advanceTimersByTimeAsync(0); });
+      let waited = 0;
+      for (; probes() === 0 && waited < 60_000; waited += 500) {
+        await answerDials();
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      expect(probes()).toBe(1);
+      expect(waited).toBeLessThanOrEqual(30_000);
+    });
+
+    if (kind === 'own computer') it.each([
+      ['nothing changed', () => {}, 1],
+      ['the user closed the link', () => context.closeLink(peer), 0],
+      ['the computer closed the link', () => peerCloses('user'), 0],
+      ['the app moved to the background', background, 0],
+    ] as const)('decides again when a self-hosted relay finishes checking the computer after %s', async (_name, change, count) => {
+      proof = 'needed';
+      await answerDials();
+      expect(wire.sent.some(env => channelOf(env) === RELAY_AUTH_CHANNEL)).toBe(true);
+      expect(probes()).toBe(0);
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => {
+        proof = 'ready';
+        relay().push({ v: 1, kind: 'push', id: 'proof', src, dst: 'mobile', payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } } });
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(probes()).toBe(count);
     });
 
     it.each([

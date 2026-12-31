@@ -1427,7 +1427,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           deviceId,
           DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
           buildDeviceResponsivenessProbeArgs(),
-          { allowProbe: true, preSend },
+          { allowProbe: true, noResultCache: true, preSend },
         );
       } catch {
       }
