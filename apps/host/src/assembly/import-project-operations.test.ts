@@ -647,8 +647,12 @@ test('standalone import worker inspects an existing directory and a missing entr
     const response = new Promise<void>((resolve, reject) => {
       child.once('error', reject);
       child.once('exit', () => reject(Error('import probe exited')));
+      child.once('message', first => {
+        try { assert.deepEqual(first, { started: true }); }
+        catch (error) { reject(error); }
+      });
       child.on('message', info => {
-        if (info && typeof info === 'object' && !('partial' in info)) {
+        if (info && typeof info === 'object' && !('partial' in info) && !('started' in info)) {
           try { assert.deepEqual(info, { exists: true, worktreeRoot: null }); resolve(); }
           catch (error) { reject(error); }
         }

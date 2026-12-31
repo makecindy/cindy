@@ -380,6 +380,7 @@ for (const smart of [false, true]) {
     h.gateway.set(async () => ({ status: 200 }));
     assert.deepEqual(await h.invoke('maker:auxiliary-model-settings:test', { models }), { ok: true, tested: models });
     assert.deepEqual(await health(), failed);
+    const pushStart = h.pushes.length;
     const before = h.gateway.requests.length;
     assert.deepEqual((await save()).models, models);
     assert.equal(h.gateway.requests.length, before + 1);
@@ -387,6 +388,11 @@ for (const smart of [false, true]) {
     const tested = h.gateway.requests.at(-1)?.model;
     assert.equal(after.find(row => row.model === tested)?.status, 'recovered');
     if (smart) assert.equal(after.find(row => row.model !== tested)?.status, 'isolated');
+    const updates = h.pushes.slice(pushStart);
+    assert.ok(updates.some(push => push.channel === 'maker:auxiliary-model-health'
+      && push.payload.model === tested && push.payload.status === 'recovered'));
+    assert.ok(updates.some(push => push.channel === 'app-settings:changed'
+      && push.payload.section === 'auxiliary-model-health'));
     assert.deepEqual(await health(), { status: 'ok' });
   });
 }

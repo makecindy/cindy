@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -23,8 +24,10 @@ import { RemoteDaemonEdgeManager } from '../../../remote-daemon/src/edge/edgeMan
 import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
 import { prepareRetirementCutover, sharedProfileFingerprint, type RetirementBarrier } from './retirement-coordinator.js';
 import { admitHostProfile } from './handover-admission.js';
+import { createChromiumProxyHelper } from '../chromium-proxy.js';
 import { acquireHostServiceLease } from '../runtime-lock.js';
 import { openRebootWitness } from './reboot-witness.js';
+import { bootNamed } from '../test-support/boot-identity.js';
 
 test('reboot evidence survives coordinator loss and is consumed only with independent retirement checks', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-reboot-')));
@@ -44,7 +47,7 @@ test('reboot evidence survives coordinator loss and is consumed only with indepe
     observedTreeExited: async () => observed,
     async assertRebootWindowCovered(profile, current) {
       assert.equal(profile, root);
-      assert.deepEqual(current, { boot, machine });
+      assert.deepEqual(current, { boot: bootNamed(boot), machine });
       if (!covered) throw Error('missing process history');
     },
     transports: async () => ({ telegram: 'unused', discord: 'closed', feishu }),
@@ -53,7 +56,7 @@ test('reboot evidence survives coordinator loss and is consumed only with indepe
     const witness = openRebootWitness(root);
     try {
       const proof = await prepareRetirementCutover({
-        target: root, witness, barrier, readBoot: async () => ({ boot, machine }),
+        target: root, witness, barrier, readBoot: async () => ({ boot: bootNamed(boot), machine }),
       });
       const occupancy = await acquireHostAdmission(root, {
         verifyRetirement: async profile => { await proof.verifyRetirement(profile); },
@@ -110,7 +113,7 @@ test('business writes invalidate reboot evidence and a retired read-only registr
   mkdirSync(registry);
   let boot = 'first';
   const proof = () => prepareRetirementCutover({
-    target: root, witness, readBoot: async () => ({ boot, machine: 'local' }),
+    target: root, witness, readBoot: async () => ({ boot: bootNamed(boot), machine: 'local' }),
     barrier: {
       assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
       writers: async () => ({ complete: true, pids: [] }),
@@ -136,12 +139,30 @@ test('business writes invalidate reboot evidence and a retired read-only registr
   await assert.rejects(clean.verifyRetirement(root), { code: 'WRITER_RESTART_REQUIRED' });
 });
 
+for (const boot of ['first', 'darwin:first', 'darwin:00000000-0000-0000-0000-000000000000', bootNamed('first').toUpperCase()])
+  test(`a restart record naming no real restart is refused as damaged: ${boot}`, async t => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-damaged-')));
+    const witness = openRebootWitness(root);
+    t.after(() => { witness.close(); rmSync(root, { recursive: true, force: true }); });
+    const prepare = () => prepareRetirementCutover({
+      target: root, witness, readBoot: async () => ({ boot: bootNamed('second'), machine: 'local' }),
+      barrier: {
+        assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
+        writers: async () => ({ complete: true, pids: [] }),
+        transports: async () => ({ telegram: 'unused', discord: 'closed', feishu: 'closed' }),
+      },
+    });
+    await assert.rejects((await prepare()).verifyRetirement(root), { code: 'WRITER_RESTART_REQUIRED' });
+    witness.remember({ ...witness.read()!, boot });
+    await assert.rejects(prepare(), { code: 'HANDOVER_UNVERIFIED' });
+  });
+
 test('a start after takeover cannot finish before the profile was read a second time', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-second-read-')));
   const witness = openRebootWitness(root);
   t.after(() => { witness.close(); rmSync(root, { recursive: true, force: true }); });
   const proof = (boot: string) => prepareRetirementCutover({
-    target: root, witness, readBoot: async () => ({ boot, machine: 'local' }),
+    target: root, witness, readBoot: async () => ({ boot: bootNamed(boot), machine: 'local' }),
     barrier: {
       assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
       writers: async () => ({ complete: true, pids: [] }),
@@ -175,7 +196,7 @@ test('only the two legacy maintenance files leave the shared profile reboot witn
   let cycle = 0;
   const verify = async () => {
     const cutover = await prepareRetirementCutover({
-      target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: String(cycle) }),
+      target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: bootNamed(String(cycle)) }),
       barrier: {
         assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
         writers: async () => ({ complete: true, pids: [] }),
@@ -214,7 +235,7 @@ test('reacquiring the real Host service lease across boots preserves the shared 
       const witness = openRebootWitness(root);
       try {
         const cutover = await prepareRetirementCutover({
-          target: root, witness, readBoot: async () => ({ machine: 'same-device', boot }),
+          target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: bootNamed(boot) }),
           barrier: {
             assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
             writers: async () => ({ complete: true, pids: [] }),
@@ -286,7 +307,7 @@ test('managed remote-daemon and remote-desktop-service current/previous symlinks
 
   witness = openRebootWitness(root);
   const cutover = await prepareRetirementCutover({
-    target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: 'boot-1' }),
+    target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: bootNamed('first') }),
     barrier: {
       assertCurrent() {}, observedTreeExited: async () => true, assertRebootWindowCovered() {},
       writers: async () => ({ complete: true, pids: [] }),
@@ -305,6 +326,69 @@ test('managed remote-daemon and remote-desktop-service current/previous symlinks
     occupancy.release();
   }
   assert.ok(statSync(join(root, WRITER_ADMISSION_LEDGER_FILE)).size > 0);
+});
+
+async function writeLikeProxyHelper(profile: string, start: number): Promise<string> {
+  let folder = '';
+  const helper = createChromiumProxyHelper({
+    profileDir: profile, assets: () => ({ binary: 'electron', script: 'worker.cjs' }), logger: { warn() {} },
+    spawnImpl: ((_binary: string, _args: readonly string[], options: { env: NodeJS.ProcessEnv }) => {
+      folder = options.env.CINDY_PROXY_WORKER_PROFILE!;
+      mkdirSync(join(folder, 'blob_storage', randomUUID()), { recursive: true });
+      writeFileSync(join(folder, 'LOG'), `start ${start}`);
+      throw new Error('files written, no process needed');
+    }) as unknown as typeof spawn,
+  });
+  await helper.warmUp().catch(() => {});
+  await helper.close();
+  return folder;
+}
+
+test('starting the proxy helper never changes the profile check, whether or not its folder exists', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-proxy-helper-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'settings.json'), '{}');
+  const without = await sharedProfileFingerprint(root);
+  for (const start of [1, 2, 3]) {
+    const folder = await writeLikeProxyHelper(root, start);
+    assert.equal(readdirSync(join(folder, 'blob_storage')).length, start);
+    assert.equal(await sharedProfileFingerprint(root), without, `start ${start}`);
+  }
+  rmSync(join(root, 'proxy-helper'), { recursive: true });
+  assert.equal(await sharedProfileFingerprint(root), without, 'folder removed');
+
+  mkdirSync(join(root, 'owners', 'proxy-helper'), { recursive: true });
+  const nested = await sharedProfileFingerprint(root);
+  assert.notEqual(nested, without);
+  writeFileSync(join(root, 'owners', 'proxy-helper', 'note.json'), '{}');
+  assert.notEqual(await sharedProfileFingerprint(root), nested, 'only the folder at the top is skipped');
+});
+
+test('a proxy helper entry that is a link, a file or really elsewhere is still refused', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-proxy-helper-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const profile = join(root, 'profile');
+  const elsewhere = join(root, 'elsewhere');
+  mkdirSync(profile);
+  mkdirSync(elsewhere);
+  const entry = join(profile, 'proxy-helper');
+  symlinkSync(elsewhere, entry, directoryLinkType);
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'link to a folder');
+  unlinkSync(entry);
+  writeFileSync(entry, '');
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'plain file');
+  unlinkSync(entry);
+  mkdirSync(entry);
+  await sharedProfileFingerprint(profile);
+  const { realpath } = fsPromises;
+  const moved = t.mock.method(fsPromises, 'realpath', async (path: string) => path === entry ? elsewhere : realpath(path));
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'real path elsewhere');
+  } finally {
+    moved.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 for (const name of ['remote-daemon', 'remote-desktop-service'] as const) {
@@ -329,7 +413,7 @@ for (const name of ['remote-daemon', 'remote-desktop-service'] as const) {
       const witness = openRebootWitness(root);
       try {
         const cutover = await prepareRetirementCutover({
-          target: root, witness, readBoot: async () => ({ machine: 'local', boot }),
+          target: root, witness, readBoot: async () => ({ machine: 'local', boot: bootNamed(boot) }),
           barrier: {
             assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
             writers: async () => ({ complete: true, pids: [] }),
@@ -630,7 +714,7 @@ async function verifyRecoveryAcrossBoots(t: TestContext, revokedCount: number) {
     const witness = openRebootWitness(root);
     try {
       const cutover = await prepareRetirementCutover({
-        target: root, witness, readBoot: async () => ({ machine: 'local', boot }),
+        target: root, witness, readBoot: async () => ({ machine: 'local', boot: bootNamed(boot) }),
         barrier: {
           assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
           writers: async () => ({ complete: true, pids: [] }),
@@ -1862,7 +1946,7 @@ test('a profile with user links is admitted after a restart, and pointing one el
     const witness = openRebootWitness(profile);
     try {
       const cutover = await prepareRetirementCutover({
-        target: profile, witness, readBoot: async () => ({ machine: 'local', boot }),
+        target: profile, witness, readBoot: async () => ({ machine: 'local', boot: bootNamed(boot) }),
         barrier: {
           assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
           writers: async () => ({ complete: true, pids: [] }),

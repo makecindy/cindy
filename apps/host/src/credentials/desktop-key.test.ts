@@ -58,7 +58,7 @@ test('the managed Host uses the received key for its own profile and keeps a sig
   const foreign = macCodec(Buffer.alloc(16, 7)).encrypt(JSON.stringify({ version: 1 }));
   const session = path.join(userDataDir, 'safe-storage', AUTH_SESSION_KEY + '.enc');
   fs.writeFileSync(session, foreign);
-  await assert.rejects(readAdoptedSessionState(options), unavailable);
+  await assert.rejects(readAdoptedSessionState(options), { code: 'CREDENTIAL_STORE_UNDECRYPTABLE' });
   assert.equal(fs.readFileSync(session, 'utf8'), foreign);
   await assert.rejects(createCredentialStore({ ...options, userDataDir: profile(t) }), unavailable);
 });
