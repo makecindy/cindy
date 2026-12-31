@@ -376,6 +376,11 @@ export function FileLightbox({
   const bodyLocation = retainedRemoteDocx
     ? { workdir: retainedRemoteDocx.workdir, relPath: retainedRemoteDocx.relPath }
     : fileLocation;
+  const displayedDocx =
+    bodyLocation !== null &&
+    bodyContent.kind === 'binary' &&
+    bodyContent.stat.relPath === bodyLocation.relPath &&
+    isDocxPath(bodyContent.stat.relPath);
   if (pendingRefresh.current?.docxRetry && bodyContent.kind === 'loading') {
     pendingRefresh.current.docxRetry = undefined;
   }
@@ -552,7 +557,7 @@ export function FileLightbox({
                 sessionId={ctx.sessionId}
                 allowEdit={false}
                 remoteCopyIdentity={remoteCopyIdentity}
-                onPdfRenderStateChange={setPreviewFailed}
+                onPdfRenderStateChange={displayedDocx ? setPreviewFailed : undefined}
               />
             </DisableAutoSidebarPreviewProvider>
           ) : failed ? (

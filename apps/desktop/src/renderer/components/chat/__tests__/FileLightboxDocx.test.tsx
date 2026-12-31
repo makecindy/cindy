@@ -54,6 +54,40 @@ vi.mock('@/components/markdown/PlaintextEditor', async () => {
   };
 });
 
+interface MockPdfPreviewProps {
+  workdir: string;
+  relPath: string;
+  size: number;
+  mtimeMs: number;
+  cached?: boolean;
+  onRenderStateChange?: (state: 'rendered' | 'error') => void;
+}
+
+const pdfPreviewMock = vi.hoisted(() => ({
+  mounts: 0,
+  fail: (() => undefined) as () => void,
+}));
+
+vi.mock('@/features/cc-agent/workdir-browse/PdfPreview', async () => {
+  const React = await import('react');
+  return {
+    PdfPreview: function MockPdfPreview(props: MockPdfPreviewProps) {
+      const [failed, setFailed] = React.useState(false);
+      pdfPreviewMock.fail = () => {
+        setFailed(true);
+        props.onRenderStateChange?.('error');
+      };
+      React.useEffect(() => {
+        pdfPreviewMock.mounts += 1;
+      }, []);
+      if (failed) {
+        return React.createElement('div', { 'data-testid': 'mock-pdf-error' }, 'PDF failed');
+      }
+      return React.createElement('div', { 'data-testid': 'mock-pdf-preview' });
+    },
+  };
+});
+
 const readDocxPreview = vi.fn();
 const readFile = vi.fn();
 const stat = vi.fn();
@@ -338,6 +372,8 @@ beforeEach(() => {
   localStorage.clear();
   _resetMediaPreviewOpenPreferenceForTests();
   fileEventListeners.clear();
+  pdfPreviewMock.mounts = 0;
+  pdfPreviewMock.fail = () => undefined;
   readDocxPreview.mockReset();
   readFile.mockReset();
   stat.mockReset();
@@ -1610,6 +1646,46 @@ it('does not refetch a pending remote DOCX request on a same-version rerender wi
     workdir: REMOTE_WORKDIR,
     absPath: REMOTE_FILE,
   });
+});
+
+it('keeps a failed modal PDF view without extra rereads or remounts on same-version file change', async () => {
+  mockBinaryReadFile();
+  mockStatMeta(1200, 2000);
+  renderLocalDocx('/work/docs/report.pdf');
+  expect(await screen.findByTestId('mock-pdf-preview')).toBeTruthy();
+  await waitFor(() => expect(pdfPreviewMock.mounts).toBe(1));
+  expect(readFile).toHaveBeenCalledTimes(1);
+  expect(stat).toHaveBeenCalledTimes(1);
+
+  act(() => {
+    pdfPreviewMock.fail();
+  });
+  const failedPdf = screen.getByTestId('mock-pdf-error');
+  expect(failedPdf).toBeTruthy();
+
+  const watchRead = deferred<ReadFileResult>();
+  const watchStat = deferred<StatResult>();
+  readFile.mockImplementationOnce((_params: ReadFileParams): Promise<ReadFileResult> => watchRead.promise);
+  stat.mockImplementationOnce((_params: StatParams): Promise<StatResult> => watchStat.promise);
+  await act(async () => {
+    emitFileChange('report.pdf');
+    await Promise.resolve();
+  });
+  expect(readFile).toHaveBeenCalledTimes(2);
+  await resolveStage(watchRead, { ok: false, code: 'BINARY_FILE' });
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+  await resolveStage(watchStat, {
+    relPath: 'report.pdf',
+    type: 'file',
+    size: 1200,
+    mtimeMs: 2000,
+  });
+  await flushActMicrotasks();
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(pdfPreviewMock.mounts).toBe(1);
+  expect(screen.getByTestId('mock-pdf-error')).toBe(failedPdf);
+  expect(screen.queryByTestId('mock-pdf-preview')).toBeNull();
 });
 
 it('recovers a modal local DOCX parse failure on same-version refresh with one extra parse', async () => {
