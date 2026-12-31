@@ -356,6 +356,17 @@ function signatureHasAnnotations(signature: string | undefined): boolean {
   return Boolean(signature.split('\u0000')[3]);
 }
 
+function annotationMarksIncludeAll(
+  incoming: { category?: string; annotated?: boolean; annotationStrokes?: unknown },
+  local: { category?: string; annotated?: boolean; annotationStrokes?: unknown },
+): boolean {
+  const incomingMarks = normalizedDraftAttachmentAnnotations(incoming).annotationStrokes;
+  const localMarks = normalizedDraftAttachmentAnnotations(local).annotationStrokes;
+  if (!incomingMarks?.length || !localMarks?.length) return false;
+  const incomingKeys = new Set(incomingMarks.map((mark) => JSON.stringify(mark)));
+  return localMarks.every((mark) => incomingKeys.has(JSON.stringify(mark)));
+}
+
 function signatureBasePart(signature: string): string {
   return signature.split('\u0000').slice(0, 3).join('\u0000');
 }
@@ -1258,19 +1269,20 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const dirtySet = dirtyAnnotationIdsByKey.get(key);
       const dirty = dirtySet?.get(att.id);
       const localAnnotations = annotationSignaturePart(localPrev);
+      const peerKeepsLocalStrokes = hasLocalStrokes && annotationMarksIncludeAll(att, localPrev);
       const revertedToSynced = Boolean(remoteDeviceId) && dirty?.lastTimeout === undefined &&
         previouslySynced?.get(att.id)?.split('\u0000')[3] === localAnnotations;
       if (
         dirtySet && dirty &&
         !inFlightForKey?.has(att.id) &&
-        (revertedToSynced || annotationSignaturePart(att) === localAnnotations)
+        (revertedToSynced || peerKeepsLocalStrokes || annotationSignaturePart(att) === localAnnotations)
       ) {
         dirtySet.delete(att.id);
         if (dirtySet.size === 0) dirtyAnnotationIdsByKey.delete(key);
       }
       if (
         inFlightForKey?.has(att.id) ||
-        Boolean(dirtyAnnotationIdsByKey.get(key)?.has(att.id)) ||
+        (Boolean(dirtyAnnotationIdsByKey.get(key)?.has(att.id)) && !peerKeepsLocalStrokes) ||
         hasUnsyncableLocalStrokes
       ) {
         preserveLocalAnnotationIds.add(att.id);
