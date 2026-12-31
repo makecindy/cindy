@@ -262,7 +262,7 @@ interface StyleHiddenRules {
   hasOpaqueHiddenRule: boolean;
 }
 
-function extractRuleHeader(raw: string): string {
+function splitRuleHeader(raw: string): { prefix: string; header: string } {
   let quote: '"' | "'" | null = null;
   let bracketDepth = 0;
   let parenDepth = 0;
@@ -281,7 +281,13 @@ function extractRuleHeader(raw: string): string {
     else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
     else if (ch === ';' && bracketDepth === 0 && parenDepth === 0) lastTopLevelSemi = i;
   }
-  return (lastTopLevelSemi === -1 ? raw : raw.slice(lastTopLevelSemi + 1)).trim();
+  if (lastTopLevelSemi === -1) {
+    return { prefix: '', header: raw.trim() };
+  }
+  return {
+    prefix: raw.slice(0, lastTopLevelSemi),
+    header: raw.slice(lastTopLevelSemi + 1).trim(),
+  };
 }
 
 function findTopLevelOpenBrace(css: string, startIndex: number): number {
@@ -324,19 +330,16 @@ function findMatchingBrace(css: string, openIndex: number): number {
 function hasNestedHidingDeclaration(css: string, depth: number): boolean {
   if (depth > 16) return isHidingStyleDeclaration(css);
   let index = 0;
-  let directDeclarations = '';
+  const directDeclarations: string[] = [];
   while (index < css.length) {
     const open = findTopLevelOpenBrace(css, index);
     if (open === -1) {
-      directDeclarations += css.slice(index);
+      const tail = css.slice(index).trim();
+      if (tail) directDeclarations.push(tail);
       break;
     }
-    const rawHeader = css.slice(index, open);
-    const header = extractRuleHeader(rawHeader);
-    const headerPrefixLen = rawHeader.length - header.length;
-    if (headerPrefixLen > 0) {
-      directDeclarations += rawHeader.slice(0, headerPrefixLen);
-    }
+    const { prefix, header } = splitRuleHeader(css.slice(index, open));
+    if (prefix.trim()) directDeclarations.push(prefix);
     const closeEnd = findMatchingBrace(css, open);
     const body = css.slice(open + 1, closeEnd - 1);
     index = closeEnd;
@@ -348,7 +351,7 @@ function hasNestedHidingDeclaration(css: string, depth: number): boolean {
     }
     if (hasNestedHidingDeclaration(body, depth + 1)) return true;
   }
-  return isHidingStyleDeclaration(directDeclarations);
+  return isHidingStyleDeclaration(directDeclarations.join(';'));
 }
 
 function collectHiddenSelectorsFromCssBlock(
@@ -365,7 +368,7 @@ function collectHiddenSelectorsFromCssBlock(
   while (index < css.length) {
     const open = findTopLevelOpenBrace(css, index);
     if (open === -1) break;
-    const header = extractRuleHeader(css.slice(index, open));
+    const { header } = splitRuleHeader(css.slice(index, open));
     const closeEnd = findMatchingBrace(css, open);
     const body = css.slice(open + 1, closeEnd - 1);
     index = closeEnd;
