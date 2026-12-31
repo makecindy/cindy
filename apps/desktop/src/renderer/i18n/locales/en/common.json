@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
     "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
     "SWITCH_POSTPONED": "Cindy couldn't switch to the background service this time. You can keep using Cindy as usual, and it will try again next time you open it.",
+    "SWITCH_POSTPONED_UNSENT": "There is unsent content, so Cindy didn’t switch to the background service this time. Reopen Cindy once you’re done to try again.",
     "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
     "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
@@ -90,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
     "WINDOW_DATA_COPY_RETRY": "Retry",
     "WINDOW_DATA_COPY_SKIP": "Continue without copying",
-    "WINDOW_DATA_COPY_CANCEL": "Quit"
+    "WINDOW_DATA_COPY_CANCEL": "Quit",
+    "MAC_LOGIN_SESSION_BUSY": "You signed out of macOS and back in while work was still running in Cindy, so the previous background service was kept alive. Opening links, files, or system prompts may not work until you quit and reopen Cindy after it finishes."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -7323,32 +7325,42 @@
     "agentResource": {
       "saveFailed": "Failed to save. Try again.",
       "title": "Agent Resource Usage",
-      "description": "Limit the system resources Agent command-line work can use, so parallel tests or builds don't slow down your computer. Defaults to full speed and applies only to local Agents, not remote (SSH) machines.",
+      "description": "Limit the system resources Agent command-line work can use, so parallel tests or builds don't slow down your computer. Defaults to Auto and applies only to local Agents, not remote (SSH) machines.",
       "preset": "Profile",
       "presets": {
         "full": "Full Speed",
-        "balanced": "Balanced",
-        "background": "Background"
+        "balanced": "Auto",
+        "background": "Low Impact"
       },
       "presetHints": {
-        "full": "No limits (default). Agents use the machine at full speed; when switching back from another profile, Agents already running only fully recover after they restart.",
-        "balanced": "Command queueing + lower priority + toolchain thread caps: Agents keep working while foreground apps always come first.",
-        "background": "Lowest priority (efficiency cores on macOS) + a strict concurrency limit: quiet and responsive, but Agents run noticeably slower.",
+        "full": "No limits. Agents use the machine at full speed; when switching back from another profile, Agents already running only fully recover after they restart.",
+        "balanced": "Default. Commands run freely while the computer is idle. When it gets sluggish or memory runs low, fewer new heavy commands start, then the limit recovers step by step.",
+        "background": "Lowest priority + a strict concurrency limit: quiet and responsive, but Agents run noticeably slower.",
         "custom": "Custom combination. Adjust the fields below directly."
       },
       "maxConcurrent": "Concurrent Command Limit",
-      "maxConcurrentHint": "Maximum number of commands the Claude Code engine may run at once; extra commands wait in a queue. 0 means unlimited. Codex commands run inside their own sandbox without a per-command hook and are covered by the priority and thread-cap layers instead.",
+      "maxConcurrentHint": "Shared by all Sessions on this computer. Heavy commands such as tests and builds, including those in the background, wait in a queue once the limit is reached. 0 means unlimited. Pi and plugin engines don't queue and are covered by the priority and thread limits.",
       "priority": "Process Priority",
-      "priorityHint": "Lower it so Agents only use idle capacity and foreground apps stay responsive. Lowering reaches running Agents within about 15 seconds; raising it back to Normal only applies to newly started Agents.",
+      "priorityHint": "Lower it so Agents and the commands they start give way to foreground apps. Running commands adjust within about 15 seconds. On a Mac, Low only applies while the computer is sluggish, and speed recovers right away; on other systems, some running Agents only fully recover after they restart.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Low",
         "lowest": "Lowest"
       },
       "capThreads": "Cap Toolchain Parallelism",
-      "capThreadsHint": "Injects environment variables such as VITEST_MAX_FORKS and MAKEFLAGS so a single test or build command can't take every CPU core. Applies only to newly started Agents; variables you set yourself are never overridden.",
+      "capThreadsHint": "Injects environment variables such as CARGO_BUILD_JOBS and GOMAXPROCS so a single test or build command can't take every CPU core. Applies only to newly started Agents; variables you set yourself are never overridden.",
       "delegationDepth": "Delegation Depth Limit",
-      "delegationDepthHint": "Maximum number of nested Session delegations along the source chain. Defaults to 4; set 0 to disable the depth check (concurrency and rate limits still apply). Changes take effect immediately."
+      "delegationDepthHint": "Maximum number of nested Session delegations along the source chain. Defaults to 4; set 0 to disable the depth check (concurrency and rate limits still apply). Changes take effect immediately.",
+      "powerSaving": "Save power when it runs short",
+      "powerSavingHint": "On a Mac, when the battery drops to 20%, keeps draining while plugged in, or Low Power Mode is on, at most 2 heavy commands run at once and Agents drop to the lowest priority. Your settings stay as they are and take effect again once power recovers.",
+      "powerNotice": {
+        "lowBattery": "Battery is low. Agents are running slower to save power.",
+        "losingCharge": "The battery is draining while plugged in. Agents are running slower to save power.",
+        "lowPowerMode": "Low Power Mode is on. Agents are running slower to save power.",
+        "resume": "Resume normal speed",
+        "dismiss": "Dismiss",
+        "resumeFailed": "Couldn't resume normal speed. Try again."
+      }
     },
     "piPackages": {
       "title": "Pi extensions",
@@ -19902,6 +19914,9 @@
       "inputNotSupported": "This computer does not support sending this type of message to the session.",
       "taskClearedBeforeSend": "The session was cleared or is being cleared. The message is still saved on this device.",
       "pluginEngineLeadOnly": "That computer only accepts messages for this plugin engine session from the Lead’s computer.",
+      "attachmentMissingNamed": "The file for “{{name}}” can’t be found. It may have been moved or deleted. Put it back, then retry.",
+      "attachmentMissingList": "The files for these attachments can’t be found: {{names}}. They may have been moved or deleted. Put them back, then retry.",
+      "attachmentMissingUnnamed": "An attached file can’t be found. It may have been moved or deleted. Put it back, then retry.",
       "invalidInput": "The computer rejected the message because its contents are invalid.",
       "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
       "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
@@ -20221,7 +20236,17 @@
       "ruleSeparator": ", ",
       "submitting": "Submitting your decision…",
       "submissionFailed": "No confirmation was received. Check your connection and try again if the prompt is still open.",
-      "requestEnded": "This permission request has ended or was already handled. Check the latest status."
+      "requestEnded": "This permission request has ended or was already handled. Check the latest status.",
+      "attachmentTargetLabel": "Send to",
+      "attachmentExternalBadge": "External group",
+      "attachmentExternalHint": "External group chat. Sent files cannot be recalled — check the destination and files.",
+      "attachmentTopicLabel": "Topic:",
+      "attachmentFilesHeaderOne": "Attachments · 1 file",
+      "attachmentFilesHeader": "Attachments · {{count}} files",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 more file",
+      "attachmentMoreFiles": "{{count}} more files",
+      "attachmentMessageNote": "Message: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Device",
@@ -21230,8 +21255,8 @@
       "piContextWindowBudget": "The local check estimated this request at {{estimatedInput, number}} tokens after shortening tool results. Only {{availableInput, number}} input tokens are available ({{contextWindow, number}} total, with {{outputReserve, number}} reserved for output). This request wasn’t sent to the model. Compact the context and try again, or start a new session with less input.",
       "piOllamaContextNearLimit": "Context may be close to the model’s running limit, and the local model returned a template error. Compact the context and try again, reduce the size of a single tool output, or start a new session with the details you need to continue.",
       "attachmentAccessDeniedTitle": "Cindy cannot read the source attachment; the message was not sent.",
-      "attachmentSourceUnavailableNamed": "“{{name}}” is no longer available",
-      "attachmentSourceUnavailable": "An attachment is no longer available",
+      "attachmentSourceUnavailableNamed": "The file for “{{name}}” can’t be found",
+      "attachmentSourceUnavailable": "An attached file can’t be found",
       "attachmentSourceUnavailableRecovery": "Remove or re-add the attachment, then send the message.",
       "workdirMissing": "This session’s working directory no longer exists, so your message was not sent.",
       "checkoutMissingObject": "Git can’t read an object needed for checkout. Fetch the missing objects into your local repository and try again.",

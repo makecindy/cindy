@@ -7,39 +7,13 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from '@cindy/maker-core';
 
-import type { CommandConcurrencyGate } from '../command-concurrency-gate.js';
+import { COMMAND_QUEUE_WAIT_HARD_MAX_MS, type CommandConcurrencyGate } from '../command-concurrency-gate.js';
+import { isHeavyCommand } from '../command-load.js';
 import { describeErrorChain } from '../../utils/errorChain.js';
 
 const BASH_TOOL_NAME = 'Bash';
 
-function isHeavyCommand(input: unknown): boolean {
-  const command = (input as { command?: unknown } | null)?.command;
-  if (typeof command !== 'string') return false;
-  const words = command.slice(0, 512).trimStart().split(/\s+/);
-  let i = 0;
-  if (words[0] === 'cd' && words[2] === '&&') i = 3;
-  if (words[i] === 'env') i++;
-  while (/^[A-Za-z_]\w*=/.test(words[i] ?? '')) i++;
-  let program = words[i++]?.split(/[\\/]/).pop() ?? '';
-  if (/^(?:pnpm|npm|yarn|bun|npx)$/.test(program)) {
-    while (i < words.length) {
-      const flag = words[i]!;
-      if (/^(?:--filter|--dir|-C|--workspace)$/.test(flag)) i += 2;
-      else if (/^(?:-w|-r|--recursive|--silent|--filter=.+|run|exec|dlx|--yes|-y)$/.test(flag)) i++;
-      else break;
-    }
-    program = words[i++] ?? '';
-    if (/^(?:build|test|typecheck)(?:$|:)/.test(program)) return true;
-  }
-  if (/^(?:vitest|jest|tsc|esbuild|make|ninja|xcodebuild|pytest)$/.test(program)) return true;
-  const subcommand = words[i] ?? '';
-  if (/^(?:cargo|go|dotnet)$/.test(program)) return /^(?:build|test|check|publish)$/.test(subcommand);
-  return (program === 'playwright' && subcommand === 'test')
-    || (program === 'node' && subcommand === '--test')
-    || (program === 'cmake' && subcommand === '--build');
-}
-
-const PRE_TOOL_USE_TIMEOUT_SEC = 360;
+const PRE_TOOL_USE_TIMEOUT_SEC = (3 * COMMAND_QUEUE_WAIT_HARD_MAX_MS) / 1000;
 
 interface ReleaseHookFields {
   tool_name?: string;
@@ -88,7 +62,10 @@ export function createBashConcurrencyHooks(
         });
       }
     }
-    if ((pre.tool_input as { run_in_background?: unknown } | undefined)?.run_in_background === true) {
+    const bashInput = pre.tool_input as { command?: unknown; run_in_background?: unknown } | undefined;
+    const heavy = isHeavyCommand(bashInput?.command);
+    const background = bashInput?.run_in_background === true;
+    if (background && !heavy) {
       return { continue: true };
     }
     if (!toolUseID) {
@@ -109,7 +86,8 @@ export function createBashConcurrencyHooks(
         toolUseId: toolUseID,
         sessionId: scopeId,
         signal: acquireSignal,
-        ...(isHeavyCommand(pre.tool_input) ? { heavy: true } : {}),
+        ...(heavy ? { heavy: true } : {}),
+        ...(background ? { background: true, releasedOnExit: true } : {}),
         ...(subagentId ? { subagentId } : {}),
       });
       if (queryScope?.signal.aborted || (options.signal.aborted && admission !== 'aborted')) {
@@ -136,7 +114,7 @@ export function createBashConcurrencyHooks(
     return { continue: true };
   };
 
-  const releaseFor = (reason: string): HookCallback => {
+  const releaseFor = (reason: string, launched = false): HookCallback => {
     return async (input, toolUseID) => {
       if (queryScope?.signal.aborted) {
         return { continue: true };
@@ -147,10 +125,11 @@ export function createBashConcurrencyHooks(
           ? fields.tool_use_id
           : toolUseID;
       if (fields.tool_name === BASH_TOOL_NAME && typeof resolvedToolUseId === 'string' && resolvedToolUseId.length > 0) {
+        const settle = launched ? gate.releaseForeground : gate.release;
         if (queryScope) {
-          gate.release(resolvedToolUseId, reason, queryScope.scopeId);
+          settle(resolvedToolUseId, reason, queryScope.scopeId);
         } else {
-          gate.release(resolvedToolUseId, reason);
+          settle(resolvedToolUseId, reason);
         }
       }
       return { continue: true };
@@ -165,6 +144,7 @@ export function createBashConcurrencyHooks(
     if (typeof agentId === 'string' && agentId.length > 0) {
       gate.releaseSession(queryScope?.scopeId ?? input.session_id, 'subagent-stop', {
         subagentId: agentId,
+        foregroundOnly: true,
       });
     }
     return { continue: true };
@@ -186,7 +166,7 @@ export function createBashConcurrencyHooks(
         timeout: PRE_TOOL_USE_TIMEOUT_SEC,
       },
     ],
-    PostToolUse: [{ matcher: BASH_TOOL_NAME, hooks: [releaseFor('post-tool-use')] }],
+    PostToolUse: [{ matcher: BASH_TOOL_NAME, hooks: [releaseFor('post-tool-use', true)] }],
     PostToolUseFailure: [{ matcher: BASH_TOOL_NAME, hooks: [releaseFor('post-tool-use-failure')] }],
     PermissionDenied: [{ matcher: BASH_TOOL_NAME, hooks: [releaseFor('permission-denied')] }],
     SubagentStop: [{ hooks: [subagentStop] }],

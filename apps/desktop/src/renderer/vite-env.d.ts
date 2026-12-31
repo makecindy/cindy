@@ -401,6 +401,7 @@ type AgentResourceSettingsWire = {
   processPriority: AgentResourceProcessPriority;
   capToolchainThreads: boolean;
   maxDelegationDepth: number;
+  saveWhenPowerIsShort?: boolean;
   isCustomized: boolean;
   customizedKeys: string[];
   defaults: {
@@ -408,6 +409,7 @@ type AgentResourceSettingsWire = {
     processPriority: AgentResourceProcessPriority;
     capToolchainThreads: boolean;
     maxDelegationDepth: number;
+    saveWhenPowerIsShort?: boolean;
   };
 };
 
@@ -927,6 +929,13 @@ interface CCAgentPermissionRequestPayload {
   description?: string;
   suggestions?: unknown[];
   sharedProviderTrust?: { ownerName: string; providerLabel?: string };
+  attachmentSummary?: {
+    groupName: string;
+    isExternal: boolean;
+    threadTitle?: string;
+    files: { name: string; size: number }[];
+    totalBytes: number;
+  };
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   /** Auto-review's reason for asking; shown as the card's "why". */
@@ -1439,6 +1448,7 @@ interface ElectronAPI {
   pageZoomOut: () => Promise<{ ok: true; zoomFactor: number }>;
   pageZoomReset: () => Promise<{ ok: true; zoomFactor: number }>;
   accessibilitySupport: import('../shared/accessibilitySupport').AccessibilitySupportBridge;
+  unsentWork?: import('../shared/unsentWork').UnsentWorkApi;
   composerClipboard: import('../shared/composerClipboard').ComposerClipboardBridge;
   /** Device screens of another computer shown inside this window (sidebar tab). */
   liveScreenEmbed?: import('../shared/remoteDesktopViewer').LiveScreenEmbedBridge;
@@ -4969,6 +4979,7 @@ interface ElectronAPI {
   toggleFullscreen: () => Promise<boolean>;
 
   onWallpaperOcclusionChange?: (callback: (occluded: boolean) => void) => () => void;
+  onScreenLockedChange?: (callback: (locked: boolean) => void) => () => void;
 
   /** 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门用它兜底 ——
    *  backgroundThrottling 关闭时 document.visibilityState 会一直停在 visible。 */
@@ -5833,6 +5844,7 @@ interface ElectronAPI {
   sshAccess: import('../shared/sshAccess').SshAccessApi;
   sshDeviceHosts: import('../shared/sshAccess').SshDeviceHostsApi;
   taskManagement: import('../shared/taskManagement').TaskManagementApi;
+  agentPowerNotice?: import('../shared/agentPowerNotice').AgentPowerNoticeApi;
   sidebarSettings: {
     claimLegacyRendererOwner: () => import('../shared/sidebarSettings').SidebarLegacyRendererOwnerClaim;
     loadSnapshot: () => import('../shared/sidebarSettings').SidebarSettingsSnapshot;
@@ -8282,7 +8294,7 @@ interface ElectronAPI {
     /** Agent 资源占用治理(命令并发上限/进程优先级/工具链限核)。 */
     agentResourceSettingsGet: () => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsSet: (
-      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth',
+      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth' | 'saveWhenPowerIsShort',
       value: number | string | boolean,
     ) => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsReset: () => Promise<AgentResourceSettingsWire>;

@@ -297,6 +297,7 @@ export class PiNativeProviderProxyNotReadyError extends Error {
 
 export interface PiExtraSpawnConfigContext {
   agentKind?: AgentKind;
+  providerId?: string;
   sessionId?: string;
   sessionInstanceId?: string;
   workingDir: string;
@@ -1043,6 +1044,8 @@ export interface AgentDeps {
 
   claudeCommandGate?: ClaudeCommandGateAdapter;
 
+  codexCommandGate?: CodexCommandGateAdapter;
+
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
@@ -1073,9 +1076,11 @@ export interface AgentDeps {
 export interface ClaudeQueryCommandGateBinding {
   readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
   releaseTool(toolUseId: string, reason: string): void;
+  releaseLaunchedTool(toolUseId: string, reason: string): void;
+  moveToolToBackground(toolUseId: string, reason: string): void;
   releaseScope(
     reason: string,
-    options?: { mainThreadOnly?: boolean; subagentId?: string },
+    options?: { mainThreadOnly?: boolean; subagentId?: string; foregroundOnly?: boolean },
   ): void;
 }
 
@@ -1084,6 +1089,19 @@ export interface ClaudeCommandGateAdapter {
     readonly scopeId: string;
     readonly signal: AbortSignal;
   }): ClaudeQueryCommandGateBinding;
+}
+
+export interface CodexCommandGateBinding {
+  readonly extraArgs: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  commandStarted(itemId: string): void;
+  commandEnded(itemId: string): void;
+  releaseAll(reason: string): void;
+  dispose(): void;
+}
+
+export interface CodexCommandGateAdapter {
+  bindAppServer(): Promise<CodexCommandGateBinding | undefined>;
 }
 
 export interface RemoteClaudeRoute {

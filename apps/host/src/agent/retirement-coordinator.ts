@@ -379,7 +379,7 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
       const stat = lstatSync(path, { bigint: true });
       if (isFinderFile(name, stat)) continue;
-      if (path === proxyHelper) {
+      if (path === proxyHelper || (hostOwned && path === desktopServiceDir)) {
         if (!stat.isDirectory() || await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
         continue;
       }

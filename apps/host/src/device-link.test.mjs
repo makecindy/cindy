@@ -5358,6 +5358,298 @@ test('Host runs built-in engines for a same-account computer only on providers o
   assert.equal(host.resolveRemoteAgentClaudeSessionId(`claude-sdk-${hostSessionId}`), null);
 });
 
+test('Host maintenance drain allows poll and push for active remote runs while rejecting new work', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-maintenance-remote-run-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-maintenance-remote-run-owner' });
+  const sockets = new Map();
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let controller;
+  t.after(async () => {
+    controller?.stop();
+    await host?.stop().catch(() => {});
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise(resolve => wss.close(resolve));
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'synthetic-same-user', capabilities: [] },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  const starts = [];
+  const sentMessages = [];
+  const emitters = [];
+  const provider = {
+    id: 'provider-open',
+    name: 'provider-open',
+    source: 'builtin',
+    agents: ['claude-code'],
+    auth: { method: 'apiKey' },
+    routing: { 'claude-code': { baseUrl: 'https://example.invalid' } },
+    connected: true,
+    models: { 'claude-code': [{ id: 'model-a', name: 'Model A' }] },
+  };
+  const maker = {
+    listAvailableAgents: () => ['claude-code'],
+    startHostedAgentSession: async (kind, options) => {
+      starts.push({ kind, options });
+      const queuedEvents = [];
+      let nextEvent = null;
+      let closed = false;
+      const emitEvent = event => {
+        if (closed) return;
+        if (nextEvent) {
+          const resolve = nextEvent;
+          nextEvent = null;
+          resolve(event);
+        } else {
+          queuedEvents.push(event);
+        }
+      };
+      emitters.push(emitEvent);
+      return {
+        id: options.sessionId,
+        agentKind: kind,
+        requestSessionId: `claude-sdk-${options.sessionId}`,
+        model: options.model,
+        onEvent: () => () => {},
+        events: () => ({
+          async *[Symbol.asyncIterator]() {
+            while (!closed) {
+              if (queuedEvents.length) {
+                yield queuedEvents.shift();
+                continue;
+              }
+              const event = await new Promise(resolve => { nextEvent = resolve; });
+              if (event) yield event;
+            }
+          },
+        }),
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        setInteractionResolver() {},
+        send: async message => { sentMessages.push(message); },
+        steer: async () => {},
+        abort: async () => {},
+        close: async () => {
+          closed = true;
+          const resolve = nextEvent;
+          nextEvent = null;
+          resolve?.(null);
+        },
+      };
+    },
+    forkSdkSession: async () => { throw new Error('unused'); },
+  };
+  let draining = false;
+  let held = null;
+  const maintenance = {
+    get closed() { return draining; },
+    assertAccepting() { if (draining) throw new Error('maintenance'); },
+    invalidate() {},
+  };
+  host = createHostDeviceLink({
+    maintenance,
+    businessWriteHold: () => held,
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+    remoteAgentPluginEngines: {
+      isOffered: () => false,
+      supportsHostToolsOnly: () => false,
+      checkHostedReserve: async () => 'ok',
+      getMaker: () => maker,
+    },
+    remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
+      textAdmission: { holdGeneration: () => 0, assertWritable() {}, assertAccepting: maintenance.assertAccepting },
+      getOneShot: () => ({
+        async requestExplicitUtilityText(_prompt, options) {
+          if (!await options.beforeDispatch()) return { ok: false };
+          return { ok: true, text: 'ok' };
+        },
+      }),
+      getMaker: () => maker,
+      readProviders: async () => [provider],
+      isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-open',
+      modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null }) }),
+      readInheritedReserve: () => 0,
+      readBoundSubscriptionBelowReserve: async () => undefined,
+      readBoundPluginEngineBelowReserve: async () => undefined,
+      piAgentHome: () => path.join(profile, 'pi-agent-home'),
+      purge: { claudeTranscripts: async () => {}, claudeArtifacts: async () => {}, piSubagentRuns: async () => {} },
+    }),
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
+  controller = new DeviceLinkClient({
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-same-account-ctrl',
+    getHello: () => ({ deviceName: 'same-account-ctrl', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  controller.start();
+  await waitFor(() => controller.getStatus() === 'online');
+  await controller.openLink('host', { controllerName: 'same-account-ctrl', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+
+  const openRun = (runId, sessionId) => controller.invoke('host', {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{
+      op: 'open',
+      runId,
+      agentKind: 'claude-code',
+      payload: {
+        json: {
+          sessionId,
+          virtualWorkspace: true,
+          workspace: { workingDir: profile, platform: process.platform },
+          options: { providerId: 'provider-open', model: 'model-a', permissionMode: 'ask', workingDir: profile },
+        },
+      },
+    }],
+  });
+
+  const runId = randomUUID();
+  let cursor = 0;
+  let buffered = '';
+  const pendingEvents = [];
+  const pollUntil = async match => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const existingIndex = pendingEvents.findIndex(match);
+      if (existingIndex >= 0) return pendingEvents.splice(existingIndex, 1)[0];
+      const polled = await controller.invoke('host', {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'poll', runs: [{ runId, cursor }], waitMs: 50 }],
+      });
+      assert.equal(polled.ok, true, JSON.stringify(polled));
+      const run = polled.result.runs[0];
+      if (!run) continue;
+      assert.ok(!run.missing, JSON.stringify(polled));
+      cursor = run.cursor;
+      if (run.data) {
+        buffered += Buffer.from(run.data, 'base64').toString('utf8');
+        const lines = buffered.split('\n');
+        buffered = lines.pop() ?? '';
+        for (const line of lines) {
+          if (line.trim()) pendingEvents.push(JSON.parse(line));
+        }
+      }
+    }
+    throw new Error(`timed out waiting for remote agent event: ${JSON.stringify(pendingEvents)}`);
+  };
+
+  assert.equal(host.maintenanceActivity().count, 0);
+  const opened = await openRun(runId, 'sess-maintenance-active');
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  await pollUntil(event => event.t === 'started');
+  assert.equal(starts.length, 1);
+  assert.equal(host.maintenanceActivity().count, 1);
+
+  try {
+    draining = true;
+
+    emitters[0]({ type: 'text', source: 'claude-code', data: { text: 'during-drain' } });
+    const drainEvent = await pollUntil(event => event.t === 'event' && event.event?.data?.text === 'during-drain');
+    assert.equal(drainEvent.event.data.text, 'during-drain');
+
+    const pushDuringDrain = await controller.invoke('host', {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'push', runId, seq: 1, frames: [{ connId: 'c1', kind: 'message', data: '{"ok":true}' }] }],
+    });
+    assert.deepEqual(pushDuringDrain, { ok: true, result: {} });
+    assert.equal(host.maintenanceActivity().count, 1);
+
+    const openDuringDrain = await openRun(randomUUID(), 'sess-maintenance-rejected');
+    assert.equal(openDuringDrain.ok, false, JSON.stringify(openDuringDrain));
+    assert.equal(starts.length, 1);
+
+    const sendDuringDrain = await controller.invoke('host', {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'call', runId, callId: randomUUID(), method: 'send', payload: { json: [{ content: 'blocked-during-drain', attachments: [] }] } }],
+    });
+    assert.equal(sendDuringDrain.ok, false, JSON.stringify(sendDuringDrain));
+    assert.equal(sentMessages.length, 0);
+
+    const textDuringDrain = await controller.invoke('host', {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{
+        op: 'text',
+        requestId: randomUUID(),
+        action: 'start',
+        providerId: 'provider-open',
+        agentKind: 'claude-code',
+        model: 'model-a',
+        prompt: 'sample',
+        maxTokens: 128,
+      }],
+    });
+    assert.equal(textDuringDrain.ok, false, JSON.stringify(textDuringDrain));
+
+    draining = false;
+
+    const sendCallId = randomUUID();
+    const sendAfterDrain = await controller.invoke('host', {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'call', runId, callId: sendCallId, method: 'send', payload: { json: [{ content: 'after-drain', attachments: [] }] } }],
+    });
+    assert.equal(sendAfterDrain.ok, true, JSON.stringify(sendAfterDrain));
+    const sendResult = await pollUntil(event => event.t === 'result' && event.callId === sendCallId);
+    assert.equal(sendResult.ok, true, JSON.stringify(sendResult));
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].content, 'after-drain');
+
+    held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held';
+
+    const pushWhileHeld = await controller.invoke('host', {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'push', runId, seq: 2, frames: [{ connId: 'c1', kind: 'message', data: '{"ok":true}' }] }],
+    });
+    assert.equal(pushWhileHeld.ok, false, JSON.stringify(pushWhileHeld));
+
+    emitters[0]({ type: 'text', source: 'claude-code', data: { text: 'during-hold' } });
+    const heldEvent = await pollUntil(event => event.t === 'event' && event.event?.data?.text === 'during-hold');
+    assert.equal(heldEvent.event.data.text, 'during-hold');
+  } finally {
+    draining = false;
+    held = null;
+  }
+
+  const closed = await controller.invoke('host', {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{ op: 'close', runId, mode: 'close', reason: 'navigation' }],
+  });
+  assert.equal(closed.ok, true, JSON.stringify(closed));
+  await waitFor(() => host.maintenanceActivity().count === 0);
+  await host.stop();
+});
+
 test('Host confirms mid-task remote model, effort and fastMode switches for same-account controllers while rejecting shared guests', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-runtime-selection-receipt-'));
   configureAppDataDir(profile);

@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。",
     "ROUTINES_WAITING": "有同伴之旧常务未转为自运，Cindy 故未移至后台服务，诸务与资料皆存原处。请重开 Cindy 再试。若仍见此示，请将下列同伴之名送交支援。",
     "SWITCH_POSTPONED": "此次未能移至后台服务，Cindy 照常可用。下次开启时当再试。",
+    "SWITCH_POSTPONED_UNSENT": "今有未发之稿，此次未移至后台服务。毕后再启 Cindy，当复试之。",
     "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
     "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",
@@ -90,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能携入旧窗资料（内嵌浏览器登录、界面设置、草稿与窗位等）。原处资料无损。可重试，或暂不携入而径启 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
     "WINDOW_DATA_COPY_SKIP": "暂不携入",
-    "WINDOW_DATA_COPY_CANCEL": "退"
+    "WINDOW_DATA_COPY_CANCEL": "退",
+    "MAC_LOGIN_SESSION_BUSY": "既出 macOS 登录而复启 Cindy，旧后台尚有任事未毕，暂不重启。今任中或暂不能启网页、文件或系统弹窗，俟任毕退而重开 Cindy 即复。"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",
@@ -7262,32 +7264,42 @@
     "agentResource": {
       "saveFailed": "存之未成，请再试。",
       "title": "Agent 资源之占",
-      "description": "限 Agent 命令行差事所占之系统资源，免并行测试或构建拖慢此机。常例全速，唯施于此机之 Agent，不及远程（SSH）之机。",
+      "description": "限 Agent 命令行差事所占之系统资源，免并行测试或构建拖慢此机。常例自适，唯施于此机之 Agent，不及远程（SSH）之机。",
       "preset": "等第",
       "presets": {
         "full": "疾行",
-        "balanced": "中和",
-        "background": "隐行"
+        "balanced": "自适",
+        "background": "徐行"
       },
       "presetHints": {
-        "full": "不设限（常例），Agent 全速用系统资源；自他档切回时，已在跑之 Agent 须重启方全复全速。",
-        "balanced": "命令排队 + 低优先级 + 工具链限核：Agent 照常理事，前台操作恒居其先。",
-        "background": "最低优先级（macOS 上压至能效核）+ 严限并发：机器静如止水，Agent 明显趋缓。",
+        "full": "不设限，Agent 全速用系统资源；自他档切回时，已在跑之 Agent 须重启方全复全速。",
+        "balanced": "常例之等。机闲则如常而行；机滞或内存告急，则少启繁重之命令，缓则渐复。",
+        "background": "最低优先级 + 严限并发：机器静如止水，Agent 明显趋缓。",
         "custom": "今为自订之组合，可径调下方各项。"
       },
       "maxConcurrent": "并行命令之限",
-      "maxConcurrentHint": "Claude Code 引擎诸命令之并发上限，逾者排队以待；0 谓不限。Codex 命令行于自身沙箱、不经此闸，由优先级与限核之层涵之。",
+      "maxConcurrentHint": "本机诸差事共之。测试、构建等繁重命令（后台者亦计）及限则排队以待；0 谓不限。Pi 与法器引擎不排队，由优先级与限核涵之。",
       "priority": "进程先后",
-      "priorityHint": "调低则 Agent 唯用闲置资源，前台应用居先；约 15 秒内施于方行之 Agent，调回正常则唯施于新启之 Agent。",
+      "priorityHint": "调低则 Agent 及其所启之命令让出资源，前台应用居先；约 15 秒内施于方行之命令。于 Mac，「低」唯机滞时乃行，调回即复；于他系统，方行之 Agent 或须重启方全复。",
       "priorityOptions": {
         "normal": "常",
         "low": "低",
         "lowest": "至低"
       },
       "capThreads": "限工具链并行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。",
+      "capThreadsHint": "注入 CARGO_BUILD_JOBS、GOMAXPROCS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。",
       "delegationDepth": "嵌套派单深度之限",
-      "delegationDepthHint": "任务沿来源链至多可续派生新任务几层，常例 4；设为 0 则不限深度校验（并发与频次熔断仍行）。调高或闭之则立效。"
+      "delegationDepthHint": "任务沿来源链至多可续派生新任务几层，常例 4；设为 0 则不限深度校验（并发与频次熔断仍行）。调高或闭之则立效。",
+      "powerSaving": "电力不足时自行节电",
+      "powerSavingHint": "于 Mac，电量降至 20%、接电而犹耗，或已启低电量模式，则繁重命令至多并行 2 条，Agent 降为最低优先级。所设不改，电力既复则自还。",
+      "powerNotice": {
+        "lowBattery": "电量不足，Agent 已缓行以节电。",
+        "losingCharge": "充不敌耗，Agent 已缓行以节电。",
+        "lowPowerMode": "低电量模式已启，Agent 已缓行以节电。",
+        "resume": "复原速",
+        "dismiss": "闭此提示",
+        "resumeFailed": "复原速未成，请再试。"
+      }
     },
     "piPackages": {
       "title": "Pi 扩充",
@@ -19777,6 +19789,9 @@
       "inputNotSupported": "此机尚不能向此差事传此类之讯。",
       "taskClearedBeforeSend": "差事已清或方清，讯犹存于此机。",
       "pluginEngineLeadOnly": "彼机唯受 Lead 所在之机传于此法器引擎差事之讯。",
+      "attachmentMissingNamed": "附件「{{name}}」之卷未见，或已移去，或已删除。归于原处，可再试之。",
+      "attachmentMissingList": "此诸附件之卷未见：{{names}}。或已移去，或已删除，归于原处，可再试之。",
+      "attachmentMissingUnnamed": "附件之卷未见，或已移去，或已删除。归于原处，可再试之。",
       "invalidInput": "此讯有误，此机未收。",
       "maintenanceRetry": "Cindy 后台服务将修，稿已留存，请稍后再试。",
       "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",
@@ -20096,7 +20111,17 @@
       "ruleSeparator": "、",
       "submitting": "方呈确认…",
       "submissionFailed": "未收确认之果。请查连接，若确认框仍在，可再点之。",
-      "requestEnded": "此权柄请求已终或已处理，请以最新之状为准。"
+      "requestEnded": "此权柄请求已终或已处理，请以最新之状为准。",
+      "attachmentTargetLabel": "致",
+      "attachmentExternalBadge": "外群",
+      "attachmentExternalHint": "此乃外邦群议，发则不可追，审核所往与附件。",
+      "attachmentTopicLabel": "话题：",
+      "attachmentFilesHeaderOne": "附件 · 凡 1 册",
+      "attachmentFilesHeader": "附件 · 凡 {{count}} 册",
+      "attachmentTotalSize": "共计 {{size}}",
+      "attachmentMoreFilesOne": "余 1 册",
+      "attachmentMoreFiles": "余 {{count}} 册",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "机",
@@ -21079,8 +21104,8 @@
       "piContextWindowBudget": "本机估之，虽节工具所得，此请尚需约 {{estimatedInput, number}} tokens，可纳输入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供输出）。故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
       "piOllamaContextNearLimit": "上下文恐近其限，本机模型报模板之误。可先压缩上下文再试，或缩小单次工具所出，必要时另立任务，述继续所需。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
-      "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
-      "attachmentSourceUnavailable": "有附件已不可用",
+      "attachmentSourceUnavailableNamed": "附件「{{name}}」之卷未见",
+      "attachmentSourceUnavailable": "有附件之卷未见",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而后遣讯。",
       "workdirMissing": "此差事之工作目录已亡，此信未发。",
       "checkoutMissingObject": "Git 未能读取检出所需之对象，请补全本地仓库后再试",

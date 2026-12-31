@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "La transferencia del perfil está pendiente. Inicia la misma versión del servicio en segundo plano de Cindy o una posterior para continuar. No vuelvas a una versión anterior ni borres archivos manualmente.",
     "ROUTINES_WAITING": "Algunos Amigos aún tienen rutinas antiguas sin convertir en automatizaciones, así que Cindy no ha cambiado a su servicio en segundo plano. Tus rutinas y datos siguen intactos. Abre Cindy de nuevo para volver a intentarlo. Si el mensaje reaparece, envía a soporte los nombres de los Amigos que aparecen abajo.",
     "SWITCH_POSTPONED": "Esta vez no se pudo cambiar al servicio en segundo plano. Puedes seguir usando Cindy con normalidad. Se volverá a intentar la próxima vez que lo abras.",
+    "SWITCH_POSTPONED_UNSENT": "Hay contenido sin enviar, así que esta vez no se cambió al servicio en segundo plano. Vuelve a abrir Cindy cuando termines para intentarlo de nuevo.",
     "ENTRY_REFUSED": "Cindy no reconoce este archivo de su carpeta de datos. Para proteger tus datos, esta vez no se ha abierto:",
     "ENTRY_REFUSED_HELP": "Cierra los programas que puedan estar usándolo, mueve el archivo a otro lugar sin eliminarlo y vuelve a abrir Cindy. Si sigue sin abrirse, reinicia el ordenador e inténtalo de nuevo.",
     "ENTRY_LINKED": "Este archivo de la carpeta de datos de Cindy está enlazado con un archivo de otro lugar. Para proteger tus datos, esta vez no se ha abierto:",
@@ -90,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "No se pudieron copiar los datos anteriores de la ventana (inicios de sesión del navegador integrado, ajustes de interfaz, borradores y posiciones de ventana). Los archivos originales siguen intactos. Puedes reintentar o abrir Cindy sin copiarlos.",
     "WINDOW_DATA_COPY_RETRY": "Reintentar",
     "WINDOW_DATA_COPY_SKIP": "Continuar sin copiar",
-    "WINDOW_DATA_COPY_CANCEL": "Salir"
+    "WINDOW_DATA_COPY_CANCEL": "Salir",
+    "MAC_LOGIN_SESSION_BUSY": "Cerraste sesión en macOS y volviste a iniciar sesión mientras una tarea seguía en curso, por lo que se mantuvo el servicio en segundo plano anterior. Es posible que no puedas abrir enlaces, archivos o avisos del sistema hasta que termine la tarea y cierres y vuelvas a abrir Cindy."
   },
   "antigravityVerification": {
     "title": "Verifica tu cuenta de Google",
@@ -7403,32 +7405,42 @@
     "agentResource": {
       "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
       "title": "Uso de recursos de los Agents",
-      "description": "Limita los recursos del sistema que puede usar el trabajo de línea de comandos de los Agents, para que las pruebas o compilaciones en paralelo no ralenticen tu computadora. De forma predeterminada se usa la velocidad máxima, y solo se aplica a los Agents locales, no a máquinas remotas (SSH).",
+      "description": "Limita los recursos del sistema que puede usar el trabajo de línea de comandos de los Agents, para que las pruebas o compilaciones en paralelo no ralenticen tu computadora. De forma predeterminada se usa Automático, y solo se aplica a los Agents locales, no a máquinas remotas (SSH).",
       "preset": "Perfil",
       "presets": {
         "full": "Velocidad completa",
-        "balanced": "Equilibrado",
-        "background": "Segundo plano"
+        "balanced": "Automático",
+        "background": "Bajo impacto"
       },
       "presetHints": {
-        "full": "Sin límites (predeterminado). Los Agents usan la máquina a máxima velocidad; al volver desde otro perfil, los Agents que ya están en ejecución solo se recuperan por completo después de reiniciarse.",
-        "balanced": "Cola de comandos + prioridad más baja + límites de subprocesos de la cadena de herramientas: los Agents siguen trabajando mientras las aplicaciones en primer plano siempre tienen prioridad.",
+        "full": "Sin límites. Los Agents usan la máquina a máxima velocidad; al volver desde otro perfil, los Agents que ya están en ejecución solo se recuperan por completo después de reiniciarse.",
+        "balanced": "Predeterminado. Con el ordenador desocupado, los comandos se ejecutan sin freno. Si se ralentiza o falta memoria, se inician menos comandos pesados nuevos y el límite se recupera poco a poco.",
         "background": "Prioridad mínima (núcleos de eficiencia en macOS) + un límite de concurrencia estricto: silencioso y fluido, pero los Agents se ejecutan notablemente más lento.",
         "custom": "Combinación personalizada. Ajusta directamente los campos de abajo."
       },
       "maxConcurrent": "Límite de comandos simultáneos",
-      "maxConcurrentHint": "Número máximo de comandos que el motor de Claude Code puede ejecutar a la vez; los comandos adicionales esperan en cola. 0 significa ilimitado. Los comandos de Codex se ejecutan dentro de su propio sandbox sin un hook por comando y, en su lugar, los cubren las capas de prioridad y de límite de subprocesos.",
+      "maxConcurrentHint": "Lo comparten todas las tareas de este ordenador. Los comandos pesados, como pruebas y compilaciones, también en segundo plano, esperan en cola al llegar al límite. 0 significa ilimitado. Pi y los motores de plugins no hacen cola; se les aplican los límites de prioridad y de subprocesos.",
       "priority": "Prioridad del proceso",
-      "priorityHint": "Bájala para que los Agents solo usen la capacidad libre y las aplicaciones en primer plano sigan respondiendo. La reducción llega a los Agents en ejecución en unos 15 segundos; volver a Normal solo se aplica a los Agents que se inicien después.",
+      "priorityHint": "Bájala para que los Agents y sus comandos cedan recursos a las aplicaciones en primer plano. Los comandos en ejecución se ajustan en unos 15 segundos. En Mac, Baja solo actúa cuando el ordenador va lento y la velocidad se recupera enseguida; en otros sistemas, algunos Agents solo se recuperan del todo al reiniciarse.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Baja",
         "lowest": "Mínima"
       },
       "capThreads": "Limitar paralelismo de herramientas",
-      "capThreadsHint": "Inyecta variables de entorno como VITEST_MAX_FORKS y MAKEFLAGS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben.",
+      "capThreadsHint": "Inyecta variables de entorno como CARGO_BUILD_JOBS y GOMAXPROCS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben.",
       "delegationDepth": "Límite de profundidad de delegación",
-      "delegationDepthHint": "Número máximo de delegaciones anidadas de tareas a lo largo de la cadena de origen. Por defecto 4; 0 desactiva la comprobación de profundidad (los límites de concurrencia y frecuencia siguen aplicando). Los cambios surten efecto de inmediato."
+      "delegationDepthHint": "Número máximo de delegaciones anidadas de tareas a lo largo de la cadena de origen. Por defecto 4; 0 desactiva la comprobación de profundidad (los límites de concurrencia y frecuencia siguen aplicando). Los cambios surten efecto de inmediato.",
+      "powerSaving": "Ahorrar energía cuando escasea",
+      "powerSavingHint": "En Mac, cuando la batería baja al 20 %, sigue descargándose enchufada o el modo de bajo consumo está activado, se ejecutan como máximo 2 comandos pesados a la vez y los Agents pasan a la prioridad mínima. Tus ajustes no cambian y vuelven a aplicarse cuando se recupera la energía.",
+      "powerNotice": {
+        "lowBattery": "Queda poca batería. Los Agents van más despacio para ahorrar energía.",
+        "losingCharge": "La batería se descarga aun enchufada. Los Agents van más despacio para ahorrar energía.",
+        "lowPowerMode": "El modo de bajo consumo está activado. Los Agents van más despacio para ahorrar energía.",
+        "resume": "Recuperar la velocidad",
+        "dismiss": "Cerrar",
+        "resumeFailed": "No se pudo recuperar la velocidad. Inténtalo de nuevo."
+      }
     },
     "piPackages": {
       "title": "Extensiones Pi",
@@ -20114,6 +20126,9 @@
       "inputNotSupported": "Este ordenador no permite enviar este tipo de mensaje a la tarea.",
       "taskClearedBeforeSend": "La tarea se ha vaciado o se está vaciando. El mensaje sigue guardado en este dispositivo.",
       "pluginEngineLeadOnly": "El otro equipo solo acepta mensajes para esta tarea con motor de plugin desde el equipo del Lead.",
+      "attachmentMissingNamed": "No se encuentra el archivo adjunto «{{name}}». Es posible que se haya movido o eliminado. Devuélvelo a su sitio y vuelve a intentarlo.",
+      "attachmentMissingList": "No se encuentran estos archivos adjuntos: {{names}}. Es posible que se hayan movido o eliminado. Devuélvelos a su sitio y vuelve a intentarlo.",
+      "attachmentMissingUnnamed": "No se encuentra un archivo adjunto. Es posible que se haya movido o eliminado. Devuélvelo a su sitio y vuelve a intentarlo.",
       "invalidInput": "El ordenador ha rechazado el mensaje porque contiene datos no válidos.",
       "maintenanceRetry": "El equipo se está preparando para el mantenimiento. Se ha conservado tu borrador. Vuelve a intentarlo más tarde.",
       "profileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
@@ -20434,7 +20449,17 @@
       "ruleSeparator": ", ",
       "submitting": "Enviando tu decisión…",
       "submissionFailed": "No se recibió ninguna confirmación. Revisa tu conexión y vuelve a intentarlo si la solicitud sigue abierta.",
-      "requestEnded": "Esta solicitud de permiso ha finalizado o ya se atendió. Revisa el estado más reciente."
+      "requestEnded": "Esta solicitud de permiso ha finalizado o ya se atendió. Revisa el estado más reciente.",
+      "attachmentTargetLabel": "Enviar a",
+      "attachmentExternalBadge": "Grupo externo",
+      "attachmentExternalHint": "Grupo externo. Los archivos enviados no se pueden retirar: comprueba el destino y los archivos.",
+      "attachmentTopicLabel": "Tema:",
+      "attachmentFilesHeaderOne": "Adjuntos · 1 archivo",
+      "attachmentFilesHeader": "Adjuntos · {{count}} archivos",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 archivo más",
+      "attachmentMoreFiles": "{{count}} archivos más",
+      "attachmentMessageNote": "Mensaje: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Dispositivo",
@@ -21425,8 +21450,8 @@
       "piContextWindowBudget": "Tras acortar los resultados de las herramientas, la comprobación local estima que esta solicitud requiere {{estimatedInput, number}} tokens. Hay {{availableInput, number}} tokens disponibles para la entrada ({{contextWindow, number}} en total, con {{outputReserve, number}} reservados para la salida). La solicitud no se envió al modelo. Compacta el contexto y vuelve a intentarlo o crea una tarea con menos contenido.",
       "piOllamaContextNearLimit": "Es posible que el contexto esté cerca del límite de ejecución del modelo y el modelo local devolvió un error de plantilla. Compacta el contexto y vuelve a intentarlo, reduce el tamaño de un resultado de herramienta o crea una tarea nueva con los datos necesarios para continuar.",
       "attachmentAccessDeniedTitle": "Cindy no puede leer el archivo adjunto original; el mensaje no se envió.",
-      "attachmentSourceUnavailableNamed": "El archivo adjunto «{{name}}» ya no está disponible",
-      "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",
+      "attachmentSourceUnavailableNamed": "No se encuentra el archivo adjunto «{{name}}»",
+      "attachmentSourceUnavailable": "No se encuentra un archivo adjunto",
       "attachmentSourceUnavailableRecovery": "Quita el archivo adjunto o vuelve a añadirlo antes de enviar el mensaje.",
       "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió.",
       "checkoutMissingObject": "Git no puede leer un objeto necesario para el checkout. Descarga los objetos que faltan en el repositorio local e inténtalo de nuevo.",
