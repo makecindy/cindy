@@ -2,6 +2,9 @@ import path from 'node:path';
 
 let posixLauncher: string | undefined;
 export function configurePreRunPosixLauncher(launcher: string | undefined): void { posixLauncher = launcher; }
+export function getPosixLauncher(): string | undefined {
+  return posixLauncher && path.isAbsolute(posixLauncher) ? posixLauncher : undefined;
+}
 export function requirePosixLauncher(): string {
   if (!posixLauncher || !path.isAbsolute(posixLauncher)) throw new Error('POSIX process launcher is not configured');
   return posixLauncher;

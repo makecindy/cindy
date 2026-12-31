@@ -4,7 +4,7 @@ import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen, type SchedulerProcessHandle } from './proc-util';
-import { requirePosixLauncher, requireWindowsJobAddon } from './process-scope-paths.js';
+import { getPosixLauncher, requirePosixLauncher, requireWindowsJobAddon } from './process-scope-paths.js';
 import { spawnWindowsJobProcess } from './windows-background-process.js';
 import { spawnPosixScopedProcess } from './posix-scoped-process.js';
 import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
@@ -822,12 +822,22 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         const nodeScriptEnv = webhookHealthy
           ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
           : input.env;
+        const posixLauncher = process.platform === 'win32' ? undefined : getPosixLauncher();
         spawned = nodeScript
           ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript), effectiveCwd, nodeScriptEnv)
           : process.platform === 'win32'
             ? spawnWindowsJobProcess({ file: process.env.ComSpec || process.env.COMSPEC || path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe'), shellCommand: resolved, cwd: effectiveCwd, env: resolvedEnv.env, addon: requireWindowsJobAddon() })
-            : spawnPosixScopedProcess({ file: POSIX_SHELL, args: ['-c', resolved], cwd: effectiveCwd,
-              env: resolvedEnv.env, launcher: requirePosixLauncher() });
+            : posixLauncher
+              ? spawnPosixScopedProcess({ file: POSIX_SHELL, args: ['-c', resolved], cwd: effectiveCwd,
+                env: resolvedEnv.env, launcher: posixLauncher })
+              : spawn(resolved, {
+                shell: true,
+                cwd: effectiveCwd,
+                windowsHide: true,
+                stdio: ['pipe', 'pipe', 'pipe'],
+                env: resolvedEnv.env,
+                detached: true,
+              });
       } catch (err) {
         spawnErrorPending = true;
         void formatSpawnCwdError(err, effectiveCwd, {
