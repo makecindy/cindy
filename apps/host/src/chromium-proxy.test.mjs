@@ -346,6 +346,7 @@ function launchServe(t, {
       return stop;
     },
     console: { log() {}, warn, error() {} }, resolveHostRegion() {}, publishHostEndpoint() {}, resolveHostDataDir: () => profileDir,
+    resolveHostMacLoginSession: async () => '',
     cleanExpiredSessionImageTransfers: async () => undefined,
     resolveHostAppDataDir: () => profileDir,
     discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),

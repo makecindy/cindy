@@ -18,6 +18,10 @@ function fixture(t: TestContext, profile: string) {
   return { home, env: { PATH: SERVICE, SHELL: '/bin/sh', HOME: home } as NodeJS.ProcessEnv };
 }
 
+function hasExecutable(filePath: string): boolean {
+  try { fs.accessSync(filePath, fs.constants.X_OK); return true; } catch { return false; }
+}
+
 function groupAlive(pid: number): boolean {
   try { process.kill(-pid, 0); return true; } catch { return false; }
 }
@@ -99,4 +103,53 @@ test('an engine waits for the PATH before it reads its environment, and showing 
   assert.deepEqual(await waiting, { authenticated: true });
   assert.deepEqual(events, ['path', 'engine']);
   assert.equal(withServicePath(adapter, undefined), adapter);
+});
+
+for (const [shell, rcFile] of [['/bin/tcsh', '.tcshrc'], ['/bin/csh', '.cshrc']] as const) {
+  test(`${path.posix.basename(shell)} restores PATH from ${rcFile} and .login, and succeeds without .login`,
+    { skip: process.platform === 'win32' || !hasExecutable(shell), timeout: 30_000 }, async t => {
+      const home = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'cindy-service-path-csh-')));
+      t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+      fs.writeFileSync(path.join(home, rcFile), 'setenv PATH "/fixture/csh-rc/bin:$PATH"\n');
+      fs.writeFileSync(path.join(home, '.login'), 'setenv PATH "/fixture/csh-login/bin:$PATH"\n');
+      const withLogin: NodeJS.ProcessEnv = { PATH: SERVICE, SHELL: shell, HOME: home };
+      await restoreServicePath(withLogin, 'linux');
+      const withLoginDirs = withLogin.PATH!.split(':');
+      assert.ok(withLoginDirs.includes('/fixture/csh-rc/bin'), withLogin.PATH);
+      assert.ok(withLoginDirs.includes('/fixture/csh-login/bin'), withLogin.PATH);
+
+      fs.rmSync(path.join(home, '.login'));
+      const withoutLogin: NodeJS.ProcessEnv = { PATH: SERVICE, SHELL: shell, HOME: home };
+      await restoreServicePath(withoutLogin, 'linux');
+      const withoutLoginDirs = withoutLogin.PATH!.split(':');
+      assert.ok(withoutLoginDirs.includes('/fixture/csh-rc/bin'), withoutLogin.PATH);
+      assert.ok(!withoutLoginDirs.includes('/fixture/csh-login/bin'), withoutLogin.PATH);
+    });
+}
+
+test('tcsh and csh are invoked with -ic instead of -ilc so login PATH recovery works without system csh', posix, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'cindy-service-path-fake-csh-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const name of ['tcsh', 'csh'] as const) {
+    const home = path.join(root, `home-${name}`);
+    fs.mkdirSync(home);
+    const fakeShell = path.join(root, name);
+    fs.writeFileSync(fakeShell, [
+      '#!/bin/sh',
+      'if [ "$1" = "-ilc" ] || [ "$1" != "-ic" ]; then',
+      '  echo "Unknown option: $1" >&2',
+      '  exit 1',
+      'fi',
+      'printf "%s" "$2" > "$HOME/cmd"',
+      `printf '__CINDY_PATH__/fixture/fake-${name}/bin:%s__CINDY_PATH__' "$PATH"`,
+      '',
+    ].join('\n'));
+    fs.chmodSync(fakeShell, 0o755);
+    const env: NodeJS.ProcessEnv = { PATH: SERVICE, SHELL: fakeShell, HOME: home };
+    await restoreServicePath(env, 'linux');
+    assert.ok(env.PATH!.split(':').includes(`/fixture/fake-${name}/bin`), env.PATH);
+    const cmd = fs.readFileSync(path.join(home, 'cmd'), 'utf8');
+    assert.ok(cmd.startsWith('if (-r ~/.login) source ~/.login\n'), cmd);
+    assert.ok(cmd.includes(`printf '__CINDY_PATH__%s__CINDY_PATH__' "$PATH"`), cmd);
+  }
 });

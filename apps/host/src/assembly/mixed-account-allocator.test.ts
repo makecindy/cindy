@@ -41,6 +41,7 @@ import { createHostMixedAccountAllocator, createHostSubscriptionCoolingStore } f
 import { createHostProviderGroupAccountPorts, type HostProviderGroupAccountPortsDeps } from './provider-group-account-ports.js';
 import { createHostProviderGroupStore, hostProviderGroupOwnerExecution, hostProviderGroupOwnerPool } from './provider-group-owner.js';
 import { hostProviderGroupScheduling } from './provider-group-scheduling.js';
+import { quietFastPolicies } from '../test-support/quiet-fast-policies.js';
 
 const MODEL = 'gpt-5.2';
 const NONE = /: No subscription account is available$/;
@@ -993,7 +994,7 @@ async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
   }, pool);
   const services: ProviderGroupOwnerServices = {
     usage: { readClaudeSubscription: async () => null, readAccount: async () => null, readCodexRateLimits: async () => null } as unknown as ProviderGroupOwnerServices['usage'],
-    providerConfig: null, codexRuntime: null, confirmations: null, agentGraph: null,
+    providerConfig: null, fastPolicies: quietFastPolicies, confirmations: null, agentGraph: null,
   };
   const { storage, writer } = store;
   const inputs = createProviderGroupHostInputs({
