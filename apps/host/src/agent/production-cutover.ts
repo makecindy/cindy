@@ -14,6 +14,7 @@ import { createDesktopScanner } from './profile-coexistence.js';
 import { admitHostProfile } from './handover-admission.js';
 import { once } from 'node:events';
 import { chmodSync, existsSync, lstatSync, realpathSync, unlinkSync, watch } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
@@ -23,6 +24,9 @@ import {
   type CutoverEndpoint,
 } from '../../../desktop/src/main/host-cutover-launch.js';
 import { cutoverProofV2, parseCutoverReleaseIdentity } from '../../../desktop/src/main/hostReleaseIdentityCore.js';
+import { buildRemoteDaemonPaths } from '../../../remote-daemon/src/paths.js';
+import { inspectJob, macSupervisorExecutable } from '../../../remote-daemon/src/service/macStandby.js';
+import { buildPlatformServiceSpec } from '../../../remote-daemon/src/service/platformService.js';
 import { hostPackagedReleaseIdentity } from '../runtime-layout.mjs';
 import { knownHostLeaseFileState, type HostRuntimeLease } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
@@ -199,34 +203,64 @@ function readDesktopRetirement(profile: string) {
 
 const execFile = promisify(run);
 
-function classifyProgram(file: string, profile: string) {
+type RunLaunchctl = (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
+const runLaunchctl: RunLaunchctl = (_, args) => execFile('/bin/launchctl', args, { timeout: 4000, env: { LC_ALL: 'C' } });
+
+function remoteService(directory: string) {
+  const paths = buildRemoteDaemonPaths(join(directory, 'remote-desktop-service'), 'darwin');
+  return { paths, executable: macSupervisorExecutable(paths) };
+}
+
+async function launchedRemoteService(directory: string, runCommand: RunLaunchctl) {
+  const { paths, executable } = remoteService(directory);
+  try { if (realpathSync.native(executable) !== executable) return; } catch { return; }
+  for (const brandSlug of ['cindy', 'cindycn']) {
+    const spec = buildPlatformServiceSpec({ platform: 'darwin', homeDir: homedir(), daemonRoot: paths.root,
+      nodeExecutable: join(paths.stateDir, 'node'), macSupervisorExecutable: executable, brandSlug });
+    const job = await inspectJob({ domain: `gui/${process.getuid!()}`, spec, executable, version: null, runCommand }).catch(() => undefined);
+    if (job?.state === 'running') return job.pid;
+  }
+}
+
+function classifyProgram(file: string, directory: string) {
   const app = /^(.+?\.app)\/Contents\//i.exec(file)?.[1];
   const contains = (name: string) => !!app && existsSync(join(app, 'Contents', name));
   const stockElectron = contains('Resources/default_app.asar');
   const desktop = /(?:^|\/)(?:Cindy(?:\.app\/|$)|Electron\.app\/)/i.test(file) ||
     (/(?:^|\/)Electron$/i.test(file) && (!app || stockElectron || !contains('Info.plist')));
-  const cindy = desktop || stockElectron || /(?:^|\/)Cindy[^/]*(?:\.app\/|$)/i.test(file) ||
-    file.toLowerCase().startsWith(profile.toLowerCase() + '/') || contains('MacOS/Cindy') || contains('MacOS/CindyDev');
-  return { desktop, cindy };
+  const services = remoteService(directory).paths.root + '/';
+  let remote = false;
+  if (file.startsWith(services)) try { remote = realpathSync.native(file).startsWith(services); } catch {}
+  const cindy = desktop || (!remote && (stockElectron || /(?:^|\/)Cindy[^/]*(?:\.app\/|$)/i.test(file) ||
+    file.toLowerCase().startsWith(directory.toLowerCase() + '/') || contains('MacOS/Cindy') || contains('MacOS/CindyDev')));
+  return { desktop, cindy, remote };
 }
 
-async function userProcessTable(profile: string) {
+export async function userProcessTable(profile: string, launchctl = runLaunchctl) {
   const directory = realpathSync.native(profile);
+  const { executable } = remoteService(directory);
   const sampledAt = Date.now();
   const query = execFile('/bin/ps', ['-U', String(process.getuid!()), '-o', 'uid=,pid=,ppid=,lstart=,comm='], {
     timeout: 4000, maxBuffer: 4 * 1024 * 1024, env: { LC_ALL: 'C', TZ: 'UTC0' },
   });
   const output = await query;
-  const rows = new Map<number, { parent: number; identity: string; stable: boolean; desktop: boolean; cindy: boolean }>();
+  const rows = new Map<number, { parent: number; identity: string; stable: boolean; launched: boolean } & ReturnType<typeof classifyProgram>>();
+  const services: number[] = [];
   for (const line of output.stdout.trimEnd().split('\n')) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+)$/.exec(line);
     if (!match) throw new AdmissionError('HANDOVER_UNVERIFIED');
     const pid = Number(match[2]);
-    if (Number(match[1]) === process.getuid?.() && pid !== query.child.pid)
+    if (Number(match[1]) === process.getuid?.() && pid !== query.child.pid) {
       rows.set(pid, { parent: Number(match[3]), identity: createHash('sha256').update(match[4] + '/' + match[5]).digest('hex'),
-        ...classifyProgram(match[5], directory), stable: Date.parse(match[4] + ' GMT') + 1000 < sampledAt });
+        ...classifyProgram(match[5], directory), launched: false, stable: Date.parse(match[4] + ' GMT') + 1000 < sampledAt });
+      if (match[5] === executable && Number(match[3]) === 1) services.push(pid);
+    }
   }
   if (!rows.has(process.pid)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  if (services.length) {
+    const pid = await launchedRemoteService(directory, launchctl);
+    if (pid && services.includes(pid)) rows.get(pid)!.launched = true;
+  }
   return rows;
 }
 
@@ -294,6 +328,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       let current = pid;
       let desktop = false;
       let cindy = false;
+      let remote = false;
       while (current > 1 && !visited.has(current)) {
         if (current === barrier.singletonPid) return false;
         const row = after.get(current);
@@ -303,10 +338,12 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         if (prior?.stable && prior.identity === row.identity) return desktop || (pid !== current && row.desktop);
         desktop ||= row.desktop;
         cindy ||= row.cindy;
+        if (row.launched) return cindy;
+        remote ||= row.remote;
         visited.add(current);
         current = row.parent;
       }
-      return cindy;
+      return cindy || remote;
     });
     const awaitQuiet = async (known: Awaited<ReturnType<typeof inventory>>, check = assertCurrent, abort: AbortSignal | undefined = signal) => {
       const deadline = performance.now() + 5000;

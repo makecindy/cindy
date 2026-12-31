@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,7 +11,7 @@ import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-
 import { beginDesktopDevInstance } from '../../../desktop/src/main/devStartupStatus.js';
 import { admitHostProfile } from './handover-admission.js';
 import { acquireDesktopStartupBarrier } from './platform-startup-barrier.js';
-import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
+import { captureCutoverStartup, openProductionCutover, userProcessTable } from './production-cutover.js';
 
 const RESTART = { code: 'WRITER_RESTART_REQUIRED' };
 const mac = { skip: process.platform !== 'darwin', timeout: 60_000 };
@@ -53,6 +53,7 @@ async function computer(t: TestContext, prepare?: (profile: string) => void | Pr
   await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
   let boot: string | undefined;
   const pids = new Set<number>();
+  let launchctl: Parameters<typeof userProcessTable>[1];
   const capture = async () => {
     const startup = await captureCutoverStartup(profile, true);
     assert.ok(startup && !('linux' in startup));
@@ -67,7 +68,7 @@ async function computer(t: TestContext, prepare?: (profile: string) => void | Pr
     const cutover = (await openProductionCutover(profile, startup, async () => {
       const lock = new AbortController();
       return { signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
-    }, async () => only((await capture()).before)))!;
+    }, async () => only(await userProcessTable(profile, launchctl))))!;
     try {
       const occupancy = await admitHostProfile(profile, profile, cutover.cutover);
       try {
@@ -89,6 +90,7 @@ async function computer(t: TestContext, prepare?: (profile: string) => void | Pr
       return started;
     },
     include(pid: number) { pids.add(pid); },
+    launchd(answer: typeof launchctl) { launchctl = answer; },
   };
 }
 
@@ -159,6 +161,95 @@ test('a service installed inside the profile and started during the check is sti
   const mine = await computer(t, profile => { service = program(profile, 'cindy-versions/versions/1/runtime/node'); });
   const startup = await mine.begin();
   await mine.run(service);
+  await assert.rejects(mine.finish(startup), RESTART);
+});
+
+const SERVICE = 'remote-desktop-service/state/CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon';
+
+function installService(root: string, name = SERVICE) {
+  const file = join(root, name);
+  mkdirSync(dirname(file), { recursive: true });
+  copyFileSync(process.execPath, file, constants.COPYFILE_FICLONE);
+  return file;
+}
+
+function launchdRunning(program: string, pid: number) {
+  return async (_: string, [command, job]: string[]) => {
+    assert.equal(command, 'print');
+    const label = 'app.cindycn.remote-daemon';
+    if (!job.endsWith('/' + label)) throw Object.assign(new Error('not found'), { code: 113 });
+    return { stderr: '', stdout: [job + ' = {', '\tactive count = 1', '\tpath = ' + join(homedir(), 'Library/LaunchAgents', label + '.plist'),
+      '\tstate = running', '', '\tprogram = ' + program, '\truns = 2', '\tpid = ' + pid, '}'].join('\n') };
+  };
+}
+
+test("Cindy's remote service restarted by launchd during the check does not ask for a restart", mac, async t => {
+  let service = '';
+  let worker = '';
+  const mine = await computer(t, profile => {
+    service = installService(profile);
+    worker = installService(profile, 'remote-desktop-service/versions/1/CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon');
+  });
+  const child = join(temporary(t, 'cutover-service-'), 'child');
+  const startup = await mine.begin();
+  const started = await mine.run(service, `const child = require('node:child_process').spawn(${JSON.stringify(worker)}, ['-e', '${IDLE}'], { stdio: 'ignore' });
+    require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid)); ${IDLE}`);
+  // real-wait: another process creates this file
+  while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
+  const pid = Number(readFileSync(child, 'utf8'));
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  mine.include(pid);
+  mine.launchd(launchdRunning(service, started.pid));
+  await mine.finish(startup);
+});
+
+test("a program that only looks like Cindy's remote service is still refused", { ...mac, concurrency: true }, async t => {
+  await Promise.all(([
+    ['installed somewhere else', false, SERVICE, 'same'],
+    ['renamed in place', true, SERVICE.replace('CindyRemoteDaemon.app', 'Service.app'), 'same'],
+    ['in the right place but not started by launchd', true, SERVICE, 'none'],
+    ['in the right place beside the one launchd started', true, SERVICE, 'other'],
+  ] as const).map(([name, inside, file, answer]) => t.test(name, async t => {
+    let service = '';
+    const elsewhere = temporary(t, 'cutover-elsewhere-');
+    const mine = await computer(t, profile => { service = installService(inside ? profile : elsewhere, file); });
+    const startup = await mine.begin();
+    const { pid } = await mine.run(service);
+    mine.launchd(answer === 'none' ? async () => { throw Object.assign(new Error('not found'), { code: 113 }); }
+      : launchdRunning(service, answer === 'same' ? pid : pid + 1));
+    await assert.rejects(mine.finish(startup), RESTART);
+  })));
+});
+
+test("another Cindy program started by the remote service is still refused", mac, async t => {
+  let service = '';
+  let host = '';
+  const mine = await computer(t, profile => {
+    service = installService(profile);
+    host = installService(profile, 'cindy-versions/versions/1/runtime/cindy-host');
+  });
+  const child = join(temporary(t, 'cutover-service-'), 'child');
+  const startup = await mine.begin();
+  const started = await mine.run(service, `const child = require('node:child_process').spawn(${JSON.stringify(host)}, ['-e', '${IDLE}'], { stdio: 'ignore' });
+    require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid)); ${IDLE}`);
+  // real-wait: another process creates this file
+  while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
+  const pid = Number(readFileSync(child, 'utf8'));
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  mine.include(pid);
+  mine.launchd(launchdRunning(service, started.pid));
+  await assert.rejects(mine.finish(startup), RESTART);
+});
+
+test('the remote service is refused once it changes the profile', mac, async t => {
+  let service = '';
+  const mine = await computer(t, profile => { service = installService(profile); });
+  const settings = join(mine.profile, 'settings.json');
+  const startup = await mine.begin();
+  const started = await mine.run(service, `require('node:fs').writeFileSync(${JSON.stringify(settings)}, '{"changed":true}'); ${IDLE}`);
+  // real-wait: another process writes this file
+  while (!readFileSync(settings, 'utf8').includes('changed')) await delay(20);
+  mine.launchd(launchdRunning(service, started.pid));
   await assert.rejects(mine.finish(startup), RESTART);
 });
 
