@@ -5,7 +5,7 @@ import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/mak
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
-import { isOrcaPeerDeliveryItem, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isOrcaPeerDeliveryItem, resolveOrcaPeerHostNoticeClientId, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -98,7 +98,7 @@ export interface HostCoordinatorQueueDeps {
     remoteHostId?: string | null; status?: string | null }): boolean;
   persistMessage?: Deps['createUserMessage'];
   touchUserSend?: Deps['touchUserSend'];
-  interactions?: { pending(sessionId: string): unknown[] | undefined } | null;
+  interactions?: { pending(sessionId: string): unknown[] | undefined; hasPendingBlocking?(sessionId: string): boolean } | null;
   hasAssistantProgressAfter?: Deps['hasAssistantProgressAfter'];
   getRecoveryContextSnapshot?: Deps['getRecoveryContextSnapshot'];
   hasPendingCredentialSwitch?: Deps['hasPendingCredentialSwitch'];
@@ -167,7 +167,7 @@ export interface HostCoordinatorContext {
   flushed: NonNullable<Deps['awaitQueuePersistence']>;
   loadQueueSnapshot: Deps['loadQueueSnapshot'];
   restoreQueueAttachments: Deps['restoreQueueAttachments'];
-  sealDiscardedInput(sessionId: string, item: AgentInputQueuedMessage): void;
+  sealDiscardedInput(sessionId: string, item: AgentInputQueuedMessage): Promise<string[]> | void;
   afterSnapshot(sessionId: string, action: () => unknown): void;
   attachmentOwnership: QueuedAttachmentOwnershipRegistry;
   acceptedCallbacks: ReturnType<typeof createQueuedAcceptedCallbacks>;
@@ -305,7 +305,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     getSdkSessionId: async id => (await deps.readSession(id)).sdkSessionId || undefined,
     hasAssistantProgressAfter: deps.hasAssistantProgressAfter,
     getRecoveryContextSnapshot: deps.getRecoveryContextSnapshot,
-    hasPendingInteraction: id => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+    hasPendingInteraction: id => deps.interactions?.hasPendingBlocking
+      ? deps.interactions.hasPendingBlocking(id)
+      : (deps.interactions?.pending(id)?.length ?? 0) > 0,
     hasPendingCredentialSwitch: deps.hasPendingCredentialSwitch,
     rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
     createUserMessage: ctx.autoResume.createUserMessage,
@@ -448,13 +450,29 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         discardPeerInboxQueuedInput(id, item.peerInbox, item.clientId);
       }
       const sealPeer = isOrcaPeerDeliveryItem(item) && !opts?.mergedInto && !opts?.admissionFailed;
-      if (sealPeer || ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
-        ctx.sealDiscardedInput(id, item);
-      }
+      const sealPromise =
+        sealPeer || ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)
+          ? ctx.sealDiscardedInput(id, item)
+          : undefined;
       void settleTaskActionInput(item).catch(() => undefined);
       ctx.afterSnapshot(id, () => ctx.attachmentOwnership.discardClient(id, item.clientId));
       ctx.acceptedCallbacks.discard(item.clientId);
       deps.getOrca?.()?.discardQueued(id, item);
+      if (!opts?.mergedInto && !opts?.admissionFailed) {
+        const peerHub = deps.getOrca?.()?.peerCollabHub;
+        if (peerHub) {
+          if (sealPeer && sealPromise) {
+            void Promise.resolve(sealPromise)
+              .then((sealedIds) => {
+                if (Array.isArray(sealedIds) && sealedIds.length > 0) {
+                  return peerHub.reconcileDiscardedPeerMessage({ sessionId: id, item, messageIds: sealedIds });
+                }
+              })
+              .catch(() => undefined);
+          }
+          void peerHub.reconcileDiscardedReviewNotice({ sessionId: id, item }).catch(() => undefined);
+        }
+      }
       ctx.schedulePreparations.delete(item.clientId);
       const discarded = ctx.scheduleDiscardWatchers.get(item.clientId);
       ctx.scheduleDiscardWatchers.delete(item.clientId);
@@ -490,7 +508,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onDispatchedUserTurn: async (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id, preVendorDispatchAt);
       void settleTaskActionInput(item).catch(() => undefined);
-      if (isOrcaPeerDeliveryItem(item)) {
+      if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'turn' }).catch(() => undefined);
       }
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
@@ -505,7 +523,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id);
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
-      if (isOrcaPeerDeliveryItem(item)) {
+      if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'steer' }).catch(() => undefined);
       }
     },
@@ -515,7 +533,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }
     },
     onPeerDeliveryUncertain: async (id, item) => {
-      if (isOrcaPeerDeliveryItem(item)) {
+      if (isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null) {
         await deps.getOrca?.()?.peerCollabHub
           .markPeerMessageUncertain({
             sessionId: id,
@@ -530,6 +548,10 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (isOrcaPeerDeliveryItem(item)) {
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'reconcile' }).catch(() => undefined);
       }
+    },
+    onQueueRestored: (id) => {
+      const peerHub = deps.getOrca?.()?.peerCollabHub;
+      if (peerHub?.isEnabled()) void peerHub.notifyQueueSessionChanged(id).catch(() => undefined);
     },
     onPeerSteerReclaimed: async (id, item) => {
       if (isOrcaPeerDeliveryItem(item)) {

@@ -15,6 +15,7 @@ import { refuseApprovalWatch, refuseUntilShareCutover } from '../agent/wave4/pro
 import { createProviderGroupWriterSlot, type ProviderGroupWriterSlot } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
 import type { GroupDeviceAccess, GroupDeviceLink } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 import type { HostNativeHistoryLink } from '../agent/wave4/nativeHistoryRelocateCore.js';
+import { linkRevocation } from '../device-link/hostShareRevocationCore.js';
 import {
   createHostProviderGroupExecution, HOST_PROVIDER_GROUP_DORMANT_PREREQUISITES, type HostProviderGroupExecutionPrerequisites,
 } from './provider-group-execution.js';
@@ -30,11 +31,11 @@ import type { HostSubscriptionAccountFactsSource, SubscriptionAccountFactsOwner 
 import { hostProviderGroupPoolSources, type HostPoolSchedulingDeps } from './provider-group-pool-sources.js';
 import { createHostProviderGroupRemote, createHostProviderGroupRemoteSource, type HostProviderGroupRemoteSources } from './provider-group-remote.js';
 import { createHostNativeHistoryRelocator, type HostNativeHistoryRelocateSources } from './native-history-relocate.js';
-import { wireProviderGroup, type ProviderGroupWiringServices, type ProviderGroupWiringSources } from './provider-group-wiring.js';
+import { wireProviderGroupServices, type ProviderGroupWiringServices, type ProviderGroupWiringSources } from './provider-group-wiring.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
 export const HOST_PROVIDER_GROUP_OWNER_NOTES = {
-  role: '7a-2 分组切换的 Host 装配：一份写者槽与分组存储、一份只读分享端口、一个转分享执行者和属主运行时（wireProviderGroup），加上 7a-1 的执行枢纽与原生历史搬迁器；main.ts 只调这里，生命周期经 wiring 钩子。',
+  role: '7a-2 分组切换的 Host 装配：一份写者槽与分组存储、一份只读分享端口、一个转分享执行者和属主运行时（wireProviderGroupServices），加上 7a-1 的执行枢纽与原生历史搬迁器；main.ts 只调这里，生命周期经 wiring 钩子。',
   writer: '分组文件与绑定文件只经这里的存储写，写权由分组属主绑定的写者策略给出；写者绑定或释放、换号、边界结束时通知转分享执行者补跑。',
   execution: '执行枢纽的 current 读属主运行时当前 bundle 的 execution（D4 C 包）；执行来源由枢纽按前置口拼出，前置口任一为 null 就不交给运行时，bundle 不建执行者。',
   remote: '远控管理沿 Host 设备链接发出；读对方目录用桌面同款 readDeviceProviderCatalog。经 Host 的远控建链在发往对方电脑之前就被拒绝，审批窗口登记回调同样拒绝。',
@@ -122,6 +123,7 @@ export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringS
   readonly accounts?: HostProviderGroupOwnerAccountAllocation;
   shareExecution?(): HostProviderGroupShareExecutionPort | null;
   readonly executionGate?: ProviderGroupExecutionGate;
+  readonly recoveryLease?: ProviderExecutionSources['recoveryLease'];
 }
 
 type AccountInjected = Pick<HostProviderGroupOwnerSources, 'pool' | 'accountFacts' | 'executionPrerequisites' | 'accounts'>;
@@ -140,7 +142,7 @@ export function hostProviderGroupOwnerAccountSources<T extends AccountInjected>(
 }
 
 export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupStore, 'execution'>,
-  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate' | 'shareExecution'>, pool: HostPoolSchedulingSources | null,
+  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate' | 'shareExecution' | 'recoveryLease'>, pool: HostPoolSchedulingSources | null,
 ): () => ProviderExecutionSources | undefined {
   const current = createHostProviderGroupDeviceAuthorization({ deviceLink: () => sources.deviceLink() });
   const assertDeviceAuthorized: ProviderExecutionSources['assertDeviceAuthorized'] = (peer, channel, sessionId, source) => {
@@ -153,7 +155,8 @@ export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupSto
     ? () => sources.shareExecution!()?.handoff ?? null
     : prerequisites.shareHandoff;
   return () => (providerGroupExecutionOpen(sources.executionGate)
-    ? store.execution.executionSources({ ...prerequisites, ...(shareHandoff ? { shareHandoff } : {}), deviceAuthorization: () => assertDeviceAuthorized },
+    ? store.execution.executionSources({ ...prerequisites, ...(shareHandoff ? { shareHandoff } : {}),
+      ...(sources.recoveryLease ? { recoveryLease: sources.recoveryLease } : {}), deviceAuthorization: () => assertDeviceAuthorized },
       sessionId => sources.isMakerTurnRunning(sessionId), pool?.readBoundSubscriptionBelowReserve)
     : undefined);
 }
@@ -310,7 +313,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
   let relocator: ReturnType<typeof createHostNativeHistoryRelocator> | undefined;
   let reshare: ReturnType<typeof createHostGroupReshare> | undefined;
   let pool: HostProviderGroupOwnerPool | null = null;
-  let wired: ReturnType<typeof wireProviderGroup> | null = null;
+  let wired: ReturnType<typeof wireProviderGroupServices> | null = null;
   let detach: (() => void) | undefined;
   let continuity: ReturnType<typeof createHostProviderGroupContinuity> | undefined;
   let detachContinuity: (() => void) | undefined;
@@ -410,7 +413,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
       relocator: activeRelocator,
       routeChanged: (sessionId, route) => services.eventHub.publish({ type: 'session_changed', sessionId, patch: route }),
     });
-    wired = wireProviderGroup(services, {
+    wired = wireProviderGroupServices(services, {
       storage,
       writer,
       deviceLink: () => activeSources.deviceLink(),
@@ -425,7 +428,10 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
             const link = activeSources.deviceLink();
             return link ? remoteLinks(link) : null;
           },
-          revocation: () => activeSources.deviceLink()?.settingsRevocation ?? null,
+          revocation: () => {
+            const link = activeSources.deviceLink();
+            return link && linkRevocation(link);
+          },
           async readDeviceCatalog(agentDeviceId) {
             const link = activeSources.deviceLink() ?? unreachable();
             return (await readDeviceProviderCatalog(remoteLink(link).invokeRemote, agentDeviceId, { groupMember: true })).views;
@@ -505,6 +511,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
     pool: activePool,
     providerGroupCommand: activeWired.providerGroupCommand,
     providerGroup: activeWired.providerGroup,
+    execution: activeWired.execution,
     shareGroupGuestRelay() {
       const bundle = activeWired.bundle();
       if (!bundle) return null;

@@ -6,6 +6,7 @@ import { dismissSessionAlerts } from '../../../desktop/src/main/localDb/sessionA
 import { MAKER_INVOKE } from '../../../desktop/src/main/maker-ipc/channels.js';
 import type { createScheduleOperations } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { taskActionRevocationCode } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 
 export interface HostInboxCompletionPorts {
   patch(sessionId: string, patch: { inboxHandled: string | null } | { status: 'archived' }, assertCommit: () => void,
@@ -13,24 +14,43 @@ export interface HostInboxCompletionPorts {
   waitForError(sessionId: string, clientId: string): Promise<void>;
 }
 
-export async function completeHostInboxSession(sessionId: string, deps: HostInboxCompletionPorts & {
+export async function completeHostInboxSessions(sessionIds: readonly string[], deps: HostInboxCompletionPorts & {
   assertAccess(): void;
   isBusyForArchive(sessionId: string): boolean;
   acknowledgeAttention(sessionId: string): Promise<void>;
   publish(event: Record<string, unknown>): void;
   schedules?: ReturnType<typeof createScheduleOperations>;
+  callerSessionId?: string;
 }): Promise<CompleteSessionsResult> {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot) throwIpcError('PRECONDITION_FAILED', 'Host local database is not ready');
-  const reject = (errorCode: string, message: string): CompleteSessionsResult => ({
-    ok: false, errorCode, message, changed: [], failedSessionId: sessionId, remainingSessionIds: [],
-  });
-  const unknownOutcome = () => reject('REMOTE_RESULT_UNKNOWN', '目标电脑的账号或写入授权已变更，任务可能已完成；请先查询任务状态再决定是否重试。');
+  const reject = (
+    errorCode: string,
+    message: string,
+    changed: CompleteSessionsResult['changed'] = [],
+    failedSessionId = sessionIds[0],
+  ): CompleteSessionsResult => {
+    const failedIndex = failedSessionId ? sessionIds.indexOf(failedSessionId) : -1;
+    return {
+      ok: false,
+      errorCode,
+      message,
+      changed,
+      failedSessionId,
+      remainingSessionIds: failedIndex >= 0 ? sessionIds.slice(failedIndex + 1) : sessionIds.slice(1),
+    };
+  };
+  const unknownOutcome = (changed: CompleteSessionsResult['changed'] = [], failedSessionId = sessionIds[0]) =>
+    reject('REMOTE_RESULT_UNKNOWN', '目标电脑的账号或写入授权已变更，任务可能已完成；请先查询任务状态再决定是否重试。', changed, failedSessionId);
   let writeDispatched = false;
-  const rejectCause = (cause: unknown) => {
-    if (!isIpcError(cause)) return reject('INTERNAL', '无法完成目标任务。');
-    if (cause.code === 'OWNER_CHANGED' && writeDispatched) return unknownOutcome();
-    return reject(cause.code, cause.message);
+  const rejectCause = (cause: unknown, changed: CompleteSessionsResult['changed'] = [], failedSessionId = sessionIds[0]) => {
+    if (isIpcError(cause)) {
+      if (cause.code === 'OWNER_CHANGED' && writeDispatched) return unknownOutcome(changed, failedSessionId);
+      return reject(cause.code, cause.message, changed, failedSessionId);
+    }
+    const revoked = taskActionRevocationCode(cause);
+    if (revoked) return reject(revoked, cause instanceof Error ? cause.message : '无法完成目标任务。', changed, failedSessionId);
+    return reject('INTERNAL', '无法完成目标任务。', changed, failedSessionId);
   };
   const assertCommit = () => {
     deps.assertAccess();
@@ -57,8 +77,9 @@ export async function completeHostInboxSession(sessionId: string, deps: HostInbo
   };
   try { assertCommit(); } catch (cause) { return rejectCause(cause); }
   const beforeMutation = async () => { assertCommit(); };
-  const { changed, error } = await completeSessionsInCore([sessionId], {
+  const { changed, error } = await completeSessionsInCore(sessionIds, {
     db: snapshot.client.drizzle,
+    callerSessionId: deps.callerSessionId,
     beforeMutation,
     isBusyForArchive: deps.isBusyForArchive,
     patchInboxHandled: (id, expectedActivity, options) =>
@@ -86,7 +107,16 @@ export async function completeHostInboxSession(sessionId: string, deps: HostInbo
   try {
     assertCommit();
   } catch (cause) {
-    return writeDispatched ? unknownOutcome() : rejectCause(cause);
+    return writeDispatched
+      ? unknownOutcome(changed, error?.sessionId ?? sessionIds[changed.length] ?? sessionIds[0])
+      : rejectCause(cause, changed, error?.sessionId ?? sessionIds[changed.length] ?? sessionIds[0]);
   }
-  return error ? rejectCause(error.cause) : { ok: true, changed };
+  return error ? rejectCause(error.cause, changed, error.sessionId) : { ok: true, changed };
+}
+
+export function completeHostInboxSession(
+  sessionId: string,
+  deps: Parameters<typeof completeHostInboxSessions>[1],
+): Promise<CompleteSessionsResult> {
+  return completeHostInboxSessions([sessionId], deps);
 }

@@ -8,6 +8,9 @@ import {
   createSourceFile, forEachChild, isBinaryExpression, isIdentifier, ScriptTarget, SyntaxKind, transpileModule,
   type Expression, type Node,
 } from 'typescript';
+import { registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
+import { IpcHarness } from './helpers/ipcHarness.js';
+import { refreshActiveModelContextSettings } from '../runtimeSetModel.js';
 import { createResolvePendingRuntimeAxisPatch } from '../pendingRuntimeAxisPatch';
 import { recordUserSessionRuntimeAxisMutation } from '../sessionRuntimeControl';
 import { ACP_SPEED_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
@@ -65,10 +68,10 @@ import { callbacksFromSessionModule } from '../../../renderer/features/cc-agent/
 import { createEffortChangeCoordinator, enqueueEffortChange } from '../../../renderer/components/new-chat/effortChangeQueue.js';
 import { MAKER_INVOKE } from '../channels.js';
 import {
-  createHandleSetModel, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
+  createHandleSetModel, refreshPiModelSettingsUnderLock, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
 } from '../sessionRuntimeSelectionApply.js';
 import { MakerScheduleRunner, type MakerScheduleRunnerDeps, type SchedulerRunnerRuntime } from '../../scheduler-host/runner.js';
-import { ScheduledModelSelectionApplyError } from '../scheduledModelSelection.js';
+import { PiModelWindowConfirmationError, ScheduledModelSelectionApplyError } from '../scheduledModelSelection.js';
 import { runtimeSelectionRequiresModelWindowConfirmation } from '../scheduledRuntimeModelSelection.js';
 import type { ModelWindowSwitchPreparationResult } from '../contextOverflowRollover.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
@@ -345,7 +348,7 @@ describe('Pi model changes under the session lock', () => {
     return (handleSetModel: ReturnType<typeof createHandleSetModel>): ApplyScheduledPiSelection => {
       const ports = {
         handleSetModel, piModelSelectionUnderLockOptions, runtimeSelectionRequiresModelWindowConfirmation,
-        ScheduledModelSelectionApplyError, log,
+        PiModelWindowConfirmationError, ScheduledModelSelectionApplyError, log,
         t: i18n.t, tCount: i18n.tCount, getMainClassicalStyle: i18n.getMainClassicalStyle,
         getResolvedMainLocale: i18n.getResolvedMainLocale, rawMainString: i18n.rawMainString,
         lookupWithFallbackForTest: i18n.lookupWithFallbackForTest,
@@ -404,6 +407,8 @@ describe('Pi model changes under the session lock', () => {
         return () => listeners.delete(listener);
       },
     });
+    const notify = vi.fn();
+    const onRunnerNotified = vi.fn();
     const runner = new MakerScheduleRunner({
       maker: {
         getSession: f.getSession, getSessionMeta: async () => ({ ...f.row, workDir: '/fixture' }),
@@ -412,7 +417,7 @@ describe('Pi model changes under the session lock', () => {
         getCapabilities: () => ({ availableModels: [] }), recyclePiRuntimeIfResourcesDrifted: async () => false,
       } as unknown as Maker,
       getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
-      notifier: { notify: vi.fn() }, logger: { ...f.log, error: vi.fn() },
+      notifier: { notify }, logger: { ...f.log, error: vi.fn() },
       applyPiModelSelectionUnderLock: createDesktopPiSelection(f.select),
       schedulerQueue: entry === 'queued' ? {
         isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: vi.fn(),
@@ -433,15 +438,15 @@ describe('Pi model changes under the session lock', () => {
       id: 'follow-pi', targetSessionId: id, name: 'Follow Pi', prompt: 'Continue', jobType: 'prompt',
       agentKind: 'pi', source: 'user', kind: 'cron', cronExpr: '* * * * *', timezone: 'UTC',
       recurring: true, manual: false, workspaceKind: 'project', workingDir: '', useWorktree: false,
-      notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+      notify: { desktop: true, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
     };
     const fire = (index: number) => {
       if (cold && entry === 'direct') f.releaseRuntime();
       return runner.fire(schedule, {
-        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal,
+        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal, onRunnerNotified,
       });
     };
-    return { fire, send };
+    return { fire, send, notify, onRunnerNotified };
   }
 
   it.each([
@@ -486,8 +491,66 @@ describe('Pi model changes under the session lock', () => {
     Object.assign(f.row, { model, contextWindow, contextTokens: 944_821 });
     f.live.model = model;
     f.live.getUsageSnapshot = () => ({ contextTokens: f.row.contextTokens, contextWindow });
-    return f;
+    return { ...f, provider };
   }
+
+  it('distinguishes high usage from a smaller window on a settings refresh', async () => {
+    const f = await scheduledPiCustomModel();
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'rebuild', targetContextWindow: f.row.contextWindow, windowVerified: false, reason: '',
+    });
+    await expect(refreshPiModelSettingsUnderLock(f.select, f.row.id, f.row.model, f.row.providerId))
+      .rejects.toMatchObject({ code: 'MODEL_CONTEXT_LIMIT_HIGH_USAGE' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it('protects a live Pi task during a context limit edit and allows retry after compaction', async () => {
+    const store = await vi.importActual<typeof import('../../maker-host/model-context-limit-store.js')>('../../maker-host/model-context-limit-store.js');
+    const f = await scheduledPiCustomModel(800_000);
+    const { model, providerId } = f.row;
+    const route = { modelId: model, providerId, agent: 'pi' as const };
+    const stamp = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
+    const harness = new IpcHarness();
+    const broadcastChanged = vi.fn();
+    const applyPiRefresh = refreshPiModelSettingsUnderLock.bind(null, f.select);
+    const live = Object.assign(f.live, { agentKind: 'pi' as const, requiresModelSwitchRebuild: () => true });
+    live.previewModelSwitch.mockResolvedValue({ action: 'rebuild', targetContextWindow: 800_000, windowVerified: false, reason: '' });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-settings-'));
+    const scoped = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(dir, ...parts));
+    onTestFinished(() => { scoped.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); });
+    store.writeModelContextLimits([route], f.row.contextWindow);
+    const deps: Partial<ProviderHandlerDeps> = {
+      assertTrustedSender: vi.fn(), beginRouteMutation: () => () => {},
+      currentOwnerSession: () => ({ dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration }),
+      listProviders: async () => [f.provider],
+      broadcastChanged,
+      readModelContextLimit: t => {
+        const limit = store.readModelContextLimit(t.agent, t.providerId, t.modelId);
+        return { limit, isCustomized: limit !== null };
+      },
+      writeModelContextLimit: (targets, limit) => store.writeModelContextLimitsWithRefresh(targets, limit, () =>
+        refreshActiveModelContextSettings({
+          targets, applyPiRefresh, inferProviderId: () => providerId, assertCurrent: () => {},
+          withSessionLock: async (_id, run) => run(), hasPendingSelection: () => false,
+          runtime: { maker: { getSession: () => live, listActiveSessions: () => [live], closeSession: f.closeSession } },
+        })),
+    };
+    registerProviderHandlers(harness, deps as ProviderHandlerDeps);
+    const save = () => harness.invoke(MAKER_INVOKE.MODEL_CONTEXT_LIMIT_SET, route, 800_000, stamp);
+    const read = () => harness.invoke(MAKER_INVOKE.MODEL_CONTEXT_LIMIT_GET, route);
+    const error = await save().catch((reason: unknown) => reason);
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(f.row.id, expect.objectContaining({ contextWindow: 800_000 }));
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(broadcastChanged).not.toHaveBeenCalled();
+    await expect(read()).resolves.toMatchObject({ limit: 1_048_576 });
+    expect(error).toMatchObject({ code: 'MODEL_CONTEXT_LIMIT_SMALLER_WINDOW' });
+    f.row.contextTokens = 10_000;
+    await expect(save()).resolves.toMatchObject({ limit: 800_000 });
+    await expect(read()).resolves.toMatchObject({ limit: 800_000 });
+    expect(broadcastChanged).toHaveBeenCalledOnce();
+  });
 
   it('dispatches successive runs following a verified third-party Pi route on both sides of 90%', async () => {
     const f = await scheduledPiCustomModel();
@@ -509,7 +572,7 @@ describe('Pi model changes under the session lock', () => {
     f.live.previewModelSwitch.mockResolvedValue({
       action: 'refresh', targetContextWindow: f.row.contextWindow, windowVerified: false, reason: '',
     });
-    const { fire, send } = createScheduledPiDispatch(f);
+    const { fire, send, notify } = createScheduledPiDispatch(f);
 
     const error = await fire(0).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
@@ -517,6 +580,9 @@ describe('Pi model changes under the session lock', () => {
     expect(message).toMatch(/schedule Pi route sync failed before dispatch/);
     expect(message).not.toMatch(/smaller context window/i);
     expect(message).toMatch(/compact|compress/i);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(), expect.objectContaining({ sessionId: f.row.id, status: 'failed', errorMsg: message }),
+    );
     expect(send).not.toHaveBeenCalled();
     expect(f.row.sdkSessionId).toBe('native-history');
   });
@@ -570,13 +636,23 @@ describe('Pi model changes under the session lock', () => {
     f.live.previewModelSwitch.mockResolvedValue({
       action: 'rebuild', targetContextWindow, windowVerified: false, reason: '',
     });
-    const { fire, send } = createScheduledPiDispatch(f);
+    const { fire, send, notify, onRunnerNotified } = createScheduledPiDispatch(f);
 
     const error = await fire(0).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/smaller|shrink|reduce|less than/i);
     expect(send).not.toHaveBeenCalled();
     expect(f.row.sdkSessionId).toBe('native-history');
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'follow-pi' }),
+      expect.objectContaining({
+        id: 'run-0', sessionId: f.row.id, status: 'failed', errorMsg: (error as Error).message,
+      }),
+    );
+    expect((error as Error).message).not.toContain(f.row.model);
+    expect((error as Error).message).not.toContain(f.row.providerId);
+    expect(onRunnerNotified).toHaveBeenCalledExactlyOnceWith('failure');
   });
 
   it.each(['smaller', 'unverified', 'rebuild', 'provider', 'non-scheduler'] as const)(
@@ -1837,6 +1913,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       log,
       applySelection: (model: string, selection: { effort: 'high'; fastMode: FastMode; taskChoice?: true }, source: 'user' | 'fallback' = 'user') =>
         handleSetModel(id, model, options.providerId, undefined, selection, source === 'user' ? { source } : { source, fastExplicit: false }),
+      applySessionRuntimeSelection,
       setBusy: (busy: boolean) => { inTurn = busy; },
       settleTurnEnd: async () => {
         settlePendingSessionRuntimeControl(id, 'event:done');
@@ -1844,6 +1921,44 @@ describe('busy ACP session runtime deferral and settlement', () => {
       },
     };
   }
+
+  it.each(['', 'medium'] as const)(
+    'returns the persisted effectiveEffort for immediate ACP model switches: %j',
+    async (resolvedEffort) => {
+      const f = setupBusyAcp({
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        initialModel: 'gemini-4-neon',
+      });
+      f.setBusy(false);
+      f.admitPluginEngineTarget.mockReturnValueOnce({
+        model: 'gemini-4-carbon',
+        effort: resolvedEffort,
+        fastMode: false,
+        permissionMode: 'ask',
+        engineName: 'Plugin Engine',
+      });
+
+      const result = await f.applySessionRuntimeSelection(
+        f.id,
+        'gemini-4-carbon',
+        'acp-plugin:_root__cindy-antigravity-acp:agy',
+        { effort: null, fastMode: false },
+        { source: 'user', routeExplicit: true, effortExplicit: true, fastExplicit: true },
+      );
+
+      expect(result).toMatchObject({
+        deferred: false,
+        superseded: false,
+        effectiveModelId: 'gemini-4-carbon',
+        effectiveEffort: resolvedEffort,
+      });
+      expect(f.persistSessionFields).toHaveBeenCalledWith(
+        f.id,
+        { model: 'gemini-4-carbon', effort: resolvedEffort, fastMode: false },
+        expect.any(Object),
+      );
+    },
+  );
 
   it('defers local ACP model and effort updates while busy and applies exactly once at turn end', async () => {
     const f = setupBusyAcp({

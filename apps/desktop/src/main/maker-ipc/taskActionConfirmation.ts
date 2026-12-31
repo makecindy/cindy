@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { InteractionRequest, Session } from '@cindy/maker-core';
 import { requestHostInteraction } from './interactionRouter.js';
-import type { TaskActionConfirmation } from './taskActionAuthorization.js';
+import { getConfirmationAttachments, type TaskActionConfirmation } from './taskActionAuthorization.js';
 
 export function createTaskActionConfirmation(deps: {
   getSession(id: string): Session | undefined;
@@ -17,11 +17,12 @@ export function createTaskActionConfirmation(deps: {
     const description = tool === 'set_task_teammate' && typeof input?.teammate_id === 'string' && input.teammate_id.trim()
       ? `${deps.t('taskActionConfirmation.once')}\n${deps.t('taskActionConfirmation.teammateHistoryAccess')}`
       : deps.t('taskActionConfirmation.once');
+    const attachmentSummary = getConfirmationAttachments(args);
     const request: Extract<InteractionRequest, { kind: 'permission' }> = {
       kind: 'permission', requestId: randomUUID(), title: deps.t('taskActionConfirmation.title'),
       description,
       toolName: `mcp__${context?.server ?? 'cindy_helper'}__${tool}`, input,
-      metadata: { hostOwnedConfirmation: 'task_action' },
+      metadata: { hostOwnedConfirmation: 'task_action', ...(attachmentSummary ? { attachmentSummary } : {}) },
     };
     try {
       const result = await session.runHostInteraction(request,
