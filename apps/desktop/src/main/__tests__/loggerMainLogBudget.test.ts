@@ -306,6 +306,54 @@ it('时钟回拨后在途写入成功落盘时按文件实际大小重算当日�
   }
 });
 
+it.skipIf(process.platform === 'win32')('主日志被外部删除后仍按已打开文件的实际大小计入当日预算', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  const dir = path.join(root, 'unlinked');
+  const origCreateWriteStream = fs.createWriteStream.bind(fs);
+  const tracked: { main: fs.WriteStream | null } = { main: null };
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+    const stream = origCreateWriteStream(...args);
+    if (path.basename(String(args[0])).startsWith('main-')) tracked.main = stream;
+    return stream;
+  });
+  try {
+    const { createLogger, initLogger, __testing, flushMainLogSync } = await import('../logger.js');
+    initLogger({ isDev: false, level: 'trace', logDir: dir });
+    __testing.setMainLogDayByteLimit(4096);
+    const logger = createLogger('unlink');
+    const settle = async (): Promise<void> => {
+      await vi.waitFor(() => expect(tracked.main?.writableLength ?? 0).toBe(0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    logger.info(`first line ${'a'.repeat(120)}`);
+    await vi.waitFor(() => {
+      const fd = (tracked.main as unknown as { fd?: unknown } | null)?.fd;
+      expect(typeof fd).toBe('number');
+      const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+      expect(file && fs.statSync(path.join(dir, file)).size > 0).toBe(true);
+    });
+    await settle();
+    const activeName = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'))!;
+    const activeFile = path.join(dir, activeName);
+    const fd = (tracked.main as unknown as { fd: number }).fd;
+    fs.unlinkSync(activeFile);
+    for (let i = 0; i < 60; i += 1) {
+      logger.info(`flood line ${i} ${'b'.repeat(120)}`);
+      await settle();
+    }
+    const writtenBytes = fs.fstatSync(fd).size;
+    expect(fs.existsSync(activeFile)).toBe(false);
+    expect(writtenBytes).toBeLessThanOrEqual(4096 + 512);
+    flushMainLogSync();
+  } finally {
+    try { (tracked.main as unknown as { end?: () => void } | null)?.end?.(); } catch (err) { void err; }
+    open.mockRestore();
+    vi.restoreAllMocks();
+  }
+});
+
 it('跨日后旧一天的失败写入不返还新一天的预算', async () => {
   // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
   vi.resetModules();

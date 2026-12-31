@@ -689,7 +689,7 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
           retainFailedRetiredFatals([flight, ...remaining]);
         }
       }
-      recomputeMainLogDayBudget(oldDateKey);
+      recomputeMainLogDayBudget(oldDateKey, oldStream);
     });
   } catch {
     removeMainInFlight(flight);
@@ -772,10 +772,10 @@ function pumpMainQueue(): void {
             retainFailedRetiredFatals(failed);
           }
         }
-        recomputeMainLogDayBudget(flight.dateKey);
+        recomputeMainLogDayBudget(flight.dateKey, stream);
         return;
       }
-      recomputeMainLogDayBudget(flight.dateKey);
+      recomputeMainLogDayBudget(flight.dateKey, stream);
       if (hasSentinel && mainSlot.dateKey === targetDateKey) {
         mainSlot.sentinelWritten = true;
       }
@@ -1112,12 +1112,20 @@ function mainLogDayReservedBytes(dateKey: string): number {
   return bytes;
 }
 
-function mainLogDayUsedBytes(dateKey: string): number {
+function openStreamSizeBytes(stream: fs.WriteStream | null | undefined): number {
+  const fd = (stream as { fd?: unknown } | null | undefined)?.fd;
+  if (typeof fd !== 'number') return -1;
+  try { return fs.fstatSync(fd).size; } catch { return -1; }
+}
+
+function mainLogDayUsedBytes(dateKey: string, stream?: fs.WriteStream | null): number {
   let bytes = 0;
   if (mainSlot.dir && dateKey) {
-    try {
-      bytes = fs.statSync(dailyLogPath(mainSlot, dateKey)).size;
-    } catch {
+    const openBytes = openStreamSizeBytes(stream);
+    if (openBytes >= 0) {
+      bytes = openBytes;
+    } else {
+      try { bytes = fs.statSync(dailyLogPath(mainSlot, dateKey)).size; } catch { }
     }
   }
   return bytes + mainLogDayReservedBytes(dateKey);
@@ -1126,12 +1134,12 @@ function mainLogDayUsedBytes(dateKey: string): number {
 function syncMainLogDayBudget(dateKey: string): void {
   if (mainLogBudgetDateKey === dateKey) return;
   mainLogBudgetDateKey = dateKey;
-  mainLogBudgetBytes = mainLogDayUsedBytes(dateKey);
+  mainLogBudgetBytes = mainLogDayUsedBytes(dateKey, mainSlot.dateKey === dateKey ? mainSlot.stream : null);
 }
 
-function recomputeMainLogDayBudget(dateKey: string): void {
+function recomputeMainLogDayBudget(dateKey: string, stream?: fs.WriteStream | null): void {
   if (dateKey !== mainLogBudgetDateKey) return;
-  mainLogBudgetBytes = mainLogDayUsedBytes(dateKey);
+  mainLogBudgetBytes = mainLogDayUsedBytes(dateKey, stream);
 }
 
 function chargeMainLogBytes(bytes: number): void {
