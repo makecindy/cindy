@@ -4109,7 +4109,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         requestAnimationFrame(() => {
           const input = isCurrent() ? composerInputRef.current : null;
           trace?.mark(input ? 'refocusRequested' : 'refocusSkipped');
-          input?.focus();
+          input?.focus({ showKeyboard: true });
         });
       }
       return;

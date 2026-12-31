@@ -837,7 +837,13 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       }
       reportSelection();
     },
-    focus() { allowKeyboard(); reportUserSelection = true; placeCaretAtEnd(); },
+    focus() {
+      allowKeyboard();
+      reportUserSelection = true;
+      lastSelection = null;
+      placeCaretAtEnd();
+      reportSelection();
+    },
     blur() { root.blur(); },
     hideKeyboard() { root.inputMode = 'none'; },
     insertNode(node) { insertAtSelection(node); },

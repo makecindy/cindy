@@ -1116,6 +1116,15 @@ it.each(['voice', 'left'] as const)('puts an open keyboard away and keeps the ed
   expect(page.blur).not.toHaveBeenCalled();
 });
 
+it('brings the keyboard back for a voice edit without any words', () => {
+  const { page, send, handle, nextFrame } = mountVoiceOverlayEdit();
+  handle({ type: 'edit', text: '' });
+  act(() => nextFrame.mock.calls[0]![0]());
+  expect(page.focus).toHaveBeenCalledOnce();
+  send(voiceSelection(page.id, 2));
+  expect(bridge.showKeyboard).toHaveBeenCalledExactlyOnceWith(42);
+});
+
 it.each([true, false])('puts the keyboard away for a voice retry only when there is a recording to retry (%s)', async retained => {
   const dismissComposerKeyboard = vi.fn();
   const idle = () => ({ current: false });
