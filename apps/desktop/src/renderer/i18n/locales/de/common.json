@@ -89,7 +89,8 @@
     "WINDOW_DATA_COPY_FAILED": "Die bisherigen Fensterdaten (Anmeldungen im integrierten Browser, Oberflächeneinstellungen, Entwürfe und Fensterpositionen) konnten nicht kopiert werden. Die Originaldateien bleiben unverändert. Du kannst es erneut versuchen oder Cindy ohne Kopieren öffnen.",
     "WINDOW_DATA_COPY_RETRY": "Erneut versuchen",
     "WINDOW_DATA_COPY_SKIP": "Ohne Kopieren fortfahren",
-    "WINDOW_DATA_COPY_CANCEL": "Beenden"
+    "WINDOW_DATA_COPY_CANCEL": "Beenden",
+    "STARTING": "Cindy wird gestartet…"
   },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",

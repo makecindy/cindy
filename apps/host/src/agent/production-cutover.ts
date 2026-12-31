@@ -31,6 +31,7 @@ import { buildPlatformServiceSpec } from '../../../remote-daemon/src/service/pla
 import { hostPackagedReleaseIdentity } from '../runtime-layout.mjs';
 import { knownHostLeaseFileState, type HostRuntimeLease } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
+import type { HostStartupNoticeHandle } from './startup-notice.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 
 async function acquireClientBarrier(profile: string): Promise<StartupBarrier | undefined> {
@@ -306,9 +307,9 @@ async function captureDefaultStartup(profile: string, requested: boolean) {
 }
 
 export async function openProductionCutover(profile: string, snapshot: Awaited<ReturnType<typeof captureCutoverStartup>>,
-  acquire = acquireDesktopStartupBarrier, inventory = () => userProcessTable(profile)) {
+  acquire = acquireDesktopStartupBarrier, inventory = () => userProcessTable(profile), notice?: HostStartupNoticeHandle) {
   if (!snapshot || 'linux' in snapshot) return;
-  if ('windows' in snapshot) return openWindowsCutover(profile, snapshot.windows, monitorOriginalRegistration);
+  if ('windows' in snapshot) return openWindowsCutover(profile, snapshot.windows, monitorOriginalRegistration, notice);
   const barrier = await acquire(profile);
   let store: DatabaseSync | undefined;
   let witness: ReturnType<typeof openRebootWitness> | undefined;
@@ -324,31 +325,40 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       if (snapshot.scope !== cutoverScope(profile)) throw new AdmissionError('HANDOVER_UNVERIFIED');
     };
     assertCurrent();
-    const unexpected = (after: Awaited<ReturnType<typeof inventory>>, known: typeof after) => [...after].some(([pid]) => {
-      const visited = new Set<number>();
-      let current = pid;
-      let desktop = false;
-      let cindy = false;
-      let remote = false;
-      while (current > 1 && !visited.has(current)) {
-        if (current === barrier.singletonPid) return false;
-        const row = after.get(current);
-        if (!row) break;
-        const prior = known.get(current);
-        if (current === process.pid) return desktop;
-        if (prior?.stable && prior.identity === row.identity) return desktop || (pid !== current && row.desktop);
-        desktop ||= row.desktop;
-        cindy ||= row.cindy;
-        if (row.launched) return cindy;
-        remote ||= row.remote;
-        visited.add(current);
-        current = row.parent;
-      }
-      return cindy || remote;
-    });
-    const awaitQuiet = async (known: Awaited<ReturnType<typeof inventory>>, check = assertCurrent, abort: AbortSignal | undefined = signal) => {
+    const unexpected = (after: Awaited<ReturnType<typeof inventory>>, known: typeof after, allowNotice: boolean) => {
+      const activeNotice = allowNotice ? notice?.pid() : undefined;
+      const noticeValid = activeNotice !== undefined && after.get(activeNotice)?.parent === process.pid;
+      return [...after].some(([pid]) => {
+        const visited = new Set<number>();
+        let current = pid;
+        let desktop = false;
+        let cindy = false;
+        let remote = false;
+        while (current > 1 && !visited.has(current)) {
+          if (current === barrier.singletonPid || (noticeValid && current === activeNotice)) return false;
+          const row = after.get(current);
+          if (!row) break;
+          const prior = known.get(current);
+          if (current === process.pid) return desktop;
+          if (prior?.stable && prior.identity === row.identity) return desktop || (pid !== current && row.desktop);
+          desktop ||= row.desktop;
+          cindy ||= row.cindy;
+          if (row.launched) return cindy;
+          remote ||= row.remote;
+          visited.add(current);
+          current = row.parent;
+        }
+        return cindy || remote;
+      });
+    };
+    const awaitQuiet = async (
+      known: Awaited<ReturnType<typeof inventory>>,
+      check = assertCurrent,
+      abort: AbortSignal | undefined = signal,
+      allowNotice = true,
+    ) => {
       const deadline = performance.now() + 5000;
-      while (unexpected(await inventory(), known)) {
+      while (unexpected(await inventory(), known, allowNotice)) {
         check();
         if (performance.now() >= deadline) throw new AdmissionError('WRITER_RESTART_REQUIRED');
         await delay(100, undefined, { signal: abort });
@@ -468,7 +478,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         };
         check();
         const revision = String(lstatSync(profile, { bigint: true }).ctimeNs);
-        await awaitQuiet(exit.cohort, check, guard.signal);
+        await awaitQuiet(exit.cohort, check, guard.signal, false);
         if ((await createDesktopScanner(profile, undefined, undefined, { includeClients: true, readOnly: true })()).length)
           throw new AdmissionError('WRITER_STILL_RUNNING');
         check();
@@ -491,14 +501,15 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
 }
 
 export async function startHostProfileCutover(profile: string, startup: Awaited<ReturnType<typeof captureCutoverStartup>>,
-  drizzle: string, held: () => boolean, releaseServiceLease: () => void, serviceClient?: HostRuntimeLease) {
+  drizzle: string, held: () => boolean, releaseServiceLease: () => void, serviceClient?: HostRuntimeLease,
+  notice?: HostStartupNoticeHandle) {
   const open = async () => {
     if (serviceClient && startup) throw new AdmissionError('HANDOVER_UNVERIFIED');
     if (startup && 'linux' in startup) {
       if (!startup.linux || startup.linux.paths.target !== profile) throw new AdmissionError('HANDOVER_UNVERIFIED');
       return openLinuxCutover(startup.linux.paths, undefined, startup.linux.receipt);
     }
-    return openProductionCutover(profile, startup);
+    return openProductionCutover(profile, startup, undefined, undefined, notice);
   };
   const cutover = await open().catch(error => { releaseServiceLease(); throw error; });
   const occupancy = await admitHostProfile(profile, drizzle, cutover?.cutover, held).catch(async error => {

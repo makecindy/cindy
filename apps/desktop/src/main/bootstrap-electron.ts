@@ -801,6 +801,7 @@ import { createEventLoopLagMonitor } from './diagnostics/eventLoopLagMonitorCore
 import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
+import { startupNoticeDone } from './startupNoticeChain';
 import { STARTUP_GATE_STALL_CHANNEL } from '../shared/startupGateStall';
 import {
   installPowerEventDiagnostics,
@@ -6829,6 +6830,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
   });
 
   function revealMainWindow(trigger: StartupRevealTrigger): void {
+    startupNoticeDone();
     showMainWindowAndRestoreFullscreen(mainWindow, {
       restoreFullscreen: shouldRestoreMacFullscreen,
     });

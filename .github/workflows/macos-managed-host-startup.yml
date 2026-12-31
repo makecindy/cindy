@@ -11,10 +11,18 @@ on:
       - 'apps/desktop/src/main/attachedWindowDataCopyCore.ts'
       - 'apps/desktop/src/main/desktopCredentialKey.ts'
       - 'apps/desktop/src/main/gpuRenderingPolicy.ts'
+      - 'apps/desktop/src/main/desktopStartupNotice.ts'
+      - 'apps/desktop/src/main/startupNoticeChain.ts'
       - 'apps/desktop/src/main/index.ts'
       - 'apps/desktop/src/main/startupAbort.ts'
       - 'apps/desktop/src/main/__tests__/devKeychainStartup.fixture.cjs'
+      - 'apps/host/scripts/build.mjs'
+      - 'apps/host/scripts/startup-notice.cts'
+      - 'apps/host/src/agent/production-cutover.ts'
+      - 'apps/host/src/agent/startup-notice.ts'
+      - 'apps/host/src/agent/windows-production-cutover.ts'
       - 'scripts/__tests__/managed-host-exit-fallthrough.test.mts'
+      - 'scripts/__tests__/managed-host-startup-notice.test.mts'
       - 'apps/desktop/src/main/releaseHandoverCore.ts'
       - 'apps/desktop/src/main/windowsPhysicalPathCore.ts'
       - 'apps/host/scripts/host-package-release.ts'
@@ -63,6 +71,11 @@ jobs:
         env:
           CINDY_REQUIRE_REAL_ELECTRON: '1'
         run: node --import tsx --test scripts/__tests__/managed-host-exit-fallthrough.test.mts
+      - name: Startup notice cutover check (macOS real Electron)
+        timeout-minutes: 5
+        env:
+          CINDY_REQUIRE_REAL_ELECTRON: '1'
+        run: node --import tsx --test scripts/__tests__/managed-host-startup-notice.test.mts
 
   pre-ready-electron-windows:
     name: Pre-ready GPU & profile isolation check (Windows)
@@ -87,6 +100,11 @@ jobs:
         env:
           CINDY_REQUIRE_REAL_ELECTRON: '1'
         run: node --import tsx --test scripts/__tests__/managed-host-exit-fallthrough.test.mts
+      - name: Startup notice cutover check (Windows real Electron)
+        timeout-minutes: 5
+        env:
+          CINDY_REQUIRE_REAL_ELECTRON: '1'
+        run: node --import tsx scripts/__tests__/managed-host-startup-notice.test.mts
 
   pre-ready-electron-linux:
     name: Pre-ready GPU & profile isolation check (Linux)

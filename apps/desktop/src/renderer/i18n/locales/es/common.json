@@ -89,7 +89,8 @@
     "WINDOW_DATA_COPY_FAILED": "No se pudieron copiar los datos anteriores de la ventana (inicios de sesión del navegador integrado, ajustes de interfaz, borradores y posiciones de ventana). Los archivos originales siguen intactos. Puedes reintentar o abrir Cindy sin copiarlos.",
     "WINDOW_DATA_COPY_RETRY": "Reintentar",
     "WINDOW_DATA_COPY_SKIP": "Continuar sin copiar",
-    "WINDOW_DATA_COPY_CANCEL": "Salir"
+    "WINDOW_DATA_COPY_CANCEL": "Salir",
+    "STARTING": "Iniciando Cindy…"
   },
   "antigravityVerification": {
     "title": "Verifica tu cuenta de Google",

@@ -2,6 +2,7 @@ import type { App, Dialog, Protocol } from 'electron';
 import { GHOST_SCHEME } from '../shared/ghost.js';
 import { REMOTE_MEDIA_SCHEME } from '../shared/remoteMediaUrl.js';
 import { holdsStalledProjectionLock } from './authBoundaryQuarantine.js';
+import { startupNoticeDone } from './startupNoticeChain.js';
 import type { PreviousRunReport } from './startup-diagnostics.js';
 
 export async function launchDesktop(protocol: Pick<Protocol, 'registerSchemesAsPrivileged'>, start: () => Promise<void>): Promise<void> {
@@ -22,6 +23,7 @@ export async function showStartupErrorBox(
   message: string,
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
+  startupNoticeDone();
   if (platform === 'linux') await app.whenReady();
   dialog.showErrorBox('Cindy', message);
 }

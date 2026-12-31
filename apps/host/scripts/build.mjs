@@ -264,6 +264,8 @@ try {
     await fs.copyFile(path.join(host, 'src/chromium-proxy-worker.cjs'), path.join(bin, 'chromium-proxy-worker.cjs'));
     await build({ absWorkingDir: repo, entryPoints: ['apps/host/scripts/profile-singleton.cts'],
       outfile: path.join(bin, 'profile-singleton.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
+    await build({ absWorkingDir: repo, entryPoints: ['apps/host/scripts/startup-notice.cts'],
+      outfile: path.join(bin, 'startup-notice.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
     await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/main/host-platform/power-worker.desktop.ts'],
       outfile: path.join(bin, 'power-worker.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
   }

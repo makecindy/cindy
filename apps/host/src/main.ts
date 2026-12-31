@@ -15,6 +15,7 @@ import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
+import { startHostStartupNotice } from './agent/startup-notice.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
 import { createCloudGuestBinding } from './cloud-guest-binding.js';
@@ -863,26 +864,38 @@ const managedPhase = process.argv.some(arg => arg.startsWith('--managed-handover
     key => adoptDesktopCredentialKey(profileDir, key), async (profile, hostOwned) =>
       (await import('./agent/profileCheckCore.js')).checkSharedProfile(profile, hostOwned))
   : undefined;
-const cutoverStartup = managedPhase && process.platform === 'win32'
-  ? await captureCutoverStartup(profileDir, true, { enabled: true })
-  : await captureCutoverStartup(profileDir, process.argv.includes('--handover-to-host'));
-const maintenanceBootstrap = await bootWorkspaceMaintenanceSupervision();
-mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-const serviceLease = acquireHostServiceLease(profileDir);
-if (!serviceLease.held) throw new Error(`Cindy Host profile is busy (${serviceLease.reason}). Use status or stop for this profile.`);
+const startupNotice = managedPhase === 'preflight' || managedPhase === 'start'
+  ? startHostStartupNotice({ region: resolveHostRegion() })
+  : undefined;
+if (startupNotice) process.once('exit', () => startupNotice.killSync());
 const runtime: RuntimeState = { state: 'uninitialized', owner: null, storage: 'unopened' };
 let queueHeldForDesktop: (() => boolean) | undefined;
 let cutoverSignal: AbortSignal | undefined;
 const isHostProfileHeldSync = (): boolean =>
   cutoverSignal?.aborted === true || queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
-const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
-  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release, unattended ? serviceLease : undefined).catch((error: unknown) => {
-    const exitCode = managedCutoverExitCode(managedPhase, error);
-    if (exitCode !== undefined) process.exit(exitCode);
-    throw error;
-  });
+let maintenanceBootstrap: Awaited<ReturnType<typeof bootWorkspaceMaintenanceSupervision>>;
+let serviceLease: ReturnType<typeof acquireHostServiceLease>;
+let profileOccupancy: Awaited<ReturnType<typeof startHostProfileCutover>>;
+try {
+  const cutoverStartup = managedPhase && process.platform === 'win32'
+    ? await captureCutoverStartup(profileDir, true, { enabled: true })
+    : await captureCutoverStartup(profileDir, process.argv.includes('--handover-to-host'));
+  maintenanceBootstrap = await bootWorkspaceMaintenanceSupervision();
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  serviceLease = acquireHostServiceLease(profileDir);
+  if (!serviceLease.held) throw new Error(`Cindy Host profile is busy (${serviceLease.reason}). Use status or stop for this profile.`);
+  profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
+    process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release,
+    unattended ? serviceLease : undefined, startupNotice);
+} catch (error) {
+  await startupNotice?.close();
+  const exitCode = managedCutoverExitCode(managedPhase, error);
+  if (exitCode !== undefined) process.exit(exitCode);
+  throw error;
+}
 const runtimeAdmission = profileOccupancy.runtimeAdmission;
 if (managedPhase === 'preflight') {
+  await startupNotice?.close();
   profileOccupancy.release();
   serviceLease.release();
   process.exit(1);
@@ -7774,6 +7787,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     releaseService: cutoverSignal ? () => {} : releaseService,
   });
   return (async () => {
+    await startupNotice?.close().catch(() => undefined);
     await plugins?.flushPluginCalls().catch(() => undefined);
     return shutdownAfterUsage();
   })();
