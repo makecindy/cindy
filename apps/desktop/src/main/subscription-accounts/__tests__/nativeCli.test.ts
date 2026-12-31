@@ -34,7 +34,7 @@ vi.mock('../../maker-host/outbound-proxy-resolver.js', () => ({ resolveDesktopOu
 vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: h.execFile }));
 vi.mock('@cindy/maker-core', () => ({
   cleanProcessEnv: () => ({
-    ...Object.fromEntries(h.proxyKeys.filter(key => process.env[key]).map(key => [key, process.env[key]])),
+    ...Object.fromEntries(Object.entries(process.env).filter(([key, value]) => h.proxyKeys.includes(key) && value)),
     PATH: '/fixture/bin',
     OPENAI_API_KEY: 'fixture-key',
     CODEX_API_KEY: 'fixture-key',

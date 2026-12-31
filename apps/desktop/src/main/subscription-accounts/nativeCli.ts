@@ -8,7 +8,7 @@ import { readCodexLocalAuthPreview } from '../maker-host/codex-local-auth-state.
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import type { AccountRateLimitsResponse, AuthState } from '@cindy/maker-core';
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
-import { codexCliProxyEnv } from '../maker-host/codex-cli-proxy-env.js';
+import { codexCliProxyEnv, codexLoginProxyEnv } from '../maker-host/codex-cli-proxy-env.js';
 import {
   refreshClaudeCliLoginStatus,
   readClaudeCliPlanUsage,
@@ -608,8 +608,8 @@ export async function loginNativeAccount(
     await replaceCodexProfileLogin(binary, directory, signal, codexFailure, async staging => {
       if ((await readCodexLocalAuthPreview(staging)).authSource !== 'oauth') throw new Error('not_a_subscription');
       if (signal.aborted) throw new Error('login_cancelled');
-    });
-  } else await runCodexProfileLogin(binary, directory, signal, codexFailure);
+    }, codexLoginProxyEnv);
+  } else await runCodexProfileLogin(binary, directory, signal, codexFailure, codexLoginProxyEnv);
   let state: Awaited<ReturnType<typeof readNativeAccount>>;
   try {
     state = await readNativeAccount(provider, directory);
