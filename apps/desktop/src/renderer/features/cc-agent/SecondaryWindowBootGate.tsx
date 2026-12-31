@@ -182,7 +182,7 @@ export function SecondaryWindowBootGate() {
           const route = await resolveLocalDmThreadRoute(bootSessionId, active);
           if (route) return route;
         }
-        return resolveSessionRoute(bootSessionId, session);
+        return resolveSessionRoute(bootSessionId, session, { messageClientId });
       }
       if (!bootDeviceId) return resolveSessionRoute(bootSessionId);
 

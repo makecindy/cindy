@@ -11,6 +11,8 @@ export const HOST_PACKAGE_NODE_WORKERS = [
   ['apps/host/src/agent/wave4/databaseSlimmingWorkerEntry.ts', 'db-slimming-worker.mjs'],
   ['apps/desktop/src/main/cindy-brain/ghostSnapshotWorkerProcess.ts', 'snapshot-worker.cjs'],
   ['apps/desktop/src/main/im/wechat/silkWorker.ts', 'silk-worker.mjs'],
+  ['apps/desktop/src/main/bot-import/openclawCronWorker.ts', 'openclaw-cron-worker.mjs'],
+  ['apps/desktop/src/main/doc-tools/docsOutputWriterUtilityProcess.ts', 'docs-output-writer.cjs'],
   ['apps/host/src/agent/pi-subagent-runner-process.cts', 'pi-subagent-runner.cjs'],
 ] as const;
 

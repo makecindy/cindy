@@ -373,18 +373,34 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   }
 
   async function pump(): Promise<void> {
+    if (disposed) return;
     if (!canProcessHere()) {
       capped = new Set();
       return;
     }
     const state = await localState();
-    const now = ports.now();
-    const scheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, now, preferences.scheduleMinutes);
+    if (disposed) return;
+    if (!canProcessHere()) {
+      capped = new Set();
+      return;
+    }
+    const scheduleNow = ports.now();
+    const scheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, scheduleNow, preferences.scheduleMinutes);
     const candidates = messages.filter(item => item.state === 'new' && handlesMessageHere(item)).reverse();
-    if (scheduleDue && candidates.length > 0) await updateLocal(latest => ({ ...latest, lastScheduleAt: now }));
+    if (scheduleDue && candidates.length > 0) await updateLocal(latest => ({ ...latest, lastScheduleAt: scheduleNow }));
+    if (disposed) return;
+    if (!canProcessHere()) {
+      capped = new Set();
+      return;
+    }
     const nextCapped = new Set<string>();
     for (const message of candidates) {
       if (disposed) return;
+      if (!canProcessHere()) {
+        capped = new Set();
+        return;
+      }
+      if (!handlesMessageHere(message)) continue;
       const decision = decidePeerInboxHandling({
         message: {
           id: message.id, fromId: message.fromId, replyToId: message.replyToId, requestedAt: message.requestedAt ?? null,
@@ -395,13 +411,21 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         isContinuation: Boolean(message.replyToId),
         autoRuns: (local ?? state).autoRuns[message.fromId],
         scheduleDue,
-        now,
+        now: ports.now(),
       });
       if (!decision.handle) {
         if (decision.reason === 'cap') nextCapped.add(message.fromId);
         continue;
       }
+      if (decision.counted && nextCapped.has(message.fromId)) {
+        continue;
+      }
       await startHandling(message, decision.counted, decision.continuation).catch(error => ports.warn('handle', error));
+    }
+    if (disposed) return;
+    if (!canProcessHere()) {
+      capped = new Set();
+      return;
     }
     capped = nextCapped;
   }

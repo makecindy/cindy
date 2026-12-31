@@ -26,7 +26,7 @@ interface FakeHistoryMessage {
   clientId?: string;
   role: 'user' | 'assistant';
   content: unknown;
-  agentMeta?: { parentUuid?: string; autoResume?: boolean };
+  agentMeta?: { parentUuid?: string; autoResume?: boolean; delivery?: 'turn' | 'steer' };
 }
 
 interface FakeDevice {
@@ -809,6 +809,33 @@ describe('orca remote worker runtime', () => {
     await runtime.pollNow();
     expect(deps.onTurnEnded).toHaveBeenCalledWith('proxy-1', { status: 'done', finalText: 'Second reply' });
     expect(deps.saveReport).toHaveBeenCalledWith('worker-1', null, 'reply-2');
+  });
+
+  it.each([
+    { progress: true, leadDelivery: 'turn', status: 'done' },
+    { progress: false, leadDelivery: 'steer', status: 'done' },
+    { progress: false, leadDelivery: 'turn', status: 'error' },
+  ] as const)('keeps the reply after a local steer ($leadDelivery, $status)', async ({ progress, leadDelivery, status }) => {
+    const { runtime, deps, state } = setup({ history: [] });
+    await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: 'Lead task', clientId: 'lead' });
+    state.receipts.lead = 'accepted';
+    state.history = [
+      { id: 'request', clientId: 'lead', role: 'user', content: 'Lead task', agentMeta: { delivery: leadDelivery } },
+    ];
+    if (progress) state.history.push({ id: 'draft', role: 'assistant', content: 'Still working' });
+    state.history.push(
+      { id: 'steer', clientId: 'local', role: 'user', content: 'Include totals', agentMeta: { delivery: 'steer' } },
+      { id: 'final', role: 'assistant', content: 'Total: 42' },
+    );
+    if (status === 'done') state.history.push(
+      { id: 'next', clientId: 'phone', role: 'user', content: 'Another task', agentMeta: { delivery: 'turn' } },
+      { id: 'other', role: 'assistant', content: 'Unrelated reply' },
+    );
+    state.terminalError = true;
+    for (let i = 0; i < 16; i += 1) await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status, finalText: 'Total: 42' });
+    expect(deps.saveReport).toHaveBeenCalledWith(ref.workerId, null, 'final');
+    expect(state.enqueued).toHaveLength(1);
   });
 
   it('reports the reply after an automatic continue (usage reset or provider group switch) as the Lead result', async () => {

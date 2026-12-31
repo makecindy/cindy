@@ -5,7 +5,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, websiteUrl?: string, authDesktopCallbackUrl?: string, cloudInstanceApiBaseUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string, wecomHookWsUrl?: string, dingtalkHookWsUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, websiteUrl?: string, cloudInstanceApiBaseUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, slackHookWsUrl?: string, xHookWsUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string, wecomHookWsUrl?: string, dingtalkHookWsUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
@@ -20,7 +20,6 @@ function parseAuthEndpoints(text, file) {
     throw new Error(`endpoint manifest has no usable authApiBaseUrl: ${file}`);
   }
   const websiteUrl = trustedServiceUrl(manifest.websiteUrl);
-  const callback = manifest.authDesktopCallbackUrl;
   const readHookUrl = value => {
     if (typeof value !== 'string' || !value) return undefined;
     try {
@@ -31,6 +30,8 @@ function parseAuthEndpoints(text, file) {
     } catch { }
     return undefined;
   };
+  const slackHookWsUrl = readHookUrl(manifest.slackHookWsUrl);
+  const xHookWsUrl = readHookUrl(manifest.xHookWsUrl);
   const telegramHookWsUrl = readHookUrl(manifest.telegramHookWsUrl);
   const feishuHookWsUrl = readHookUrl(manifest.feishuHookWsUrl);
   const discordHookWsUrl = readHookUrl(manifest.discordHookWsUrl);
@@ -41,6 +42,8 @@ function parseAuthEndpoints(text, file) {
     ...(websiteUrl ? { websiteUrl } : {}),
     ...(typeof manifest.cloudInstanceApiBaseUrl === 'string' && manifest.cloudInstanceApiBaseUrl
       ? { cloudInstanceApiBaseUrl: manifest.cloudInstanceApiBaseUrl } : {}),
+    ...(slackHookWsUrl ? { slackHookWsUrl } : {}),
+    ...(xHookWsUrl ? { xHookWsUrl } : {}),
     ...(telegramHookWsUrl ? { telegramHookWsUrl } : {}),
     ...(feishuHookWsUrl ? { feishuHookWsUrl } : {}),
     ...(discordHookWsUrl ? { discordHookWsUrl } : {}),
@@ -68,7 +71,6 @@ function parseAuthEndpoints(text, file) {
       ? { shareBaseUrl: manifest.shareBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.agentNetApiBaseUrl === 'string' && /^https:\/\//.test(manifest.agentNetApiBaseUrl)
       ? { agentNetApiBaseUrl: manifest.agentNetApiBaseUrl.replace(/\/+$/, '') } : {}),
-    ...(typeof callback === 'string' && callback ? { authDesktopCallbackUrl: callback } : {}),
   };
 }
 

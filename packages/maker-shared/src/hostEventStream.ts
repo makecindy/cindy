@@ -388,7 +388,7 @@ export function startHostEventStream(input: {
         if (frame.type === 'host_prompt') {
           const channel = String(frame.channel);
           const payload = frame.payload && typeof frame.payload === 'object'
-            ? frame.payload as { requestId?: unknown; dismissed?: unknown; transferId?: unknown; stage?: unknown; document?: unknown }
+            ? frame.payload as { requestId?: unknown; dismissed?: unknown; transferId?: unknown; stage?: unknown; document?: unknown; instanceId?: unknown; progress?: unknown }
             : null;
           const isRequestOrDismissChannel = [
             'ghosts:confirm-request',
@@ -404,12 +404,14 @@ export function startHostEventStream(input: {
           ].includes(channel);
           const isPublisherConfirm = channel === 'plugin-publisher:confirm';
           const isPublisherProgress = channel === 'plugin-publisher:progress';
+          const isGithubReleaseProgress = channel === 'ghosts:github-release:progress';
           const isWindowOpen = channel === 'ghosts:schedule-draft' || channel === 'ghosts:task-view-open'
-            || channel === 'ghosts:preview-open' || channel === 'ghosts:live-screen-view';
+            || channel === 'ghosts:preview-open' || channel === 'ghosts:live-screen-view' || channel === 'plugin-ui:action';
           const validPayload = !!payload && (
             (isRequestOrDismissChannel && typeof payload.requestId === 'string')
             || (isPublisherConfirm && (typeof payload.requestId === 'string' || typeof payload.dismissed === 'string'))
             || (isPublisherProgress && typeof payload.transferId === 'string' && typeof payload.stage === 'string')
+            || (isGithubReleaseProgress && typeof payload.instanceId === 'string' && !!payload.progress && typeof payload.progress === 'object')
             || (isWindowOpen && typeof payload.document === 'string' && payload.document.length > 0)
           );
           if (!input.confirmations || !versioned || !ready || !validPayload) {

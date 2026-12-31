@@ -29,6 +29,7 @@ export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'language',
   'notifications.enabled',
   'notifications.feishuEnabled',
+  'notifications.strongReminderEnabled',
   'notifications.wecomGroupEnabled',
   'notifications.agentIslandEnabled',
   'notifications.agentIslandLiveActivity',
@@ -41,6 +42,7 @@ export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'chat.runningIndicatorSparkleColor',
   'chat.runningIndicatorMatrixColor',
   'chat.messageNavRail.enabled',
+  'chat.sessionRecap.enabled',
   'chat.sendShortcutPreference',
   'chat.followUpBehavior',
   'chat.linkOpenPreference',
@@ -292,6 +294,7 @@ export interface SetupMigrationPreviewSummary {
 }
 
 export interface SetupMigrationFirstRunGuideOptions {
+  dataOwnerGeneration?: number;
   recheck?: boolean;
   pendingOnly?: boolean;
 }

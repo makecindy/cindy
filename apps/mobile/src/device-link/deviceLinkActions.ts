@@ -11,6 +11,7 @@ export type DeviceLinkActionsValue = Pick<
   | 'getSubscriptionIdentity'
   | 'trackSubscriptionWait'
   | 'getPresenceAvailability'
+  | 'isDeviceConnectionSlow'
   | 'getPresenceSnapshots'
   | 'getDevicePresenceEpoch'
   | 'readDeviceList'

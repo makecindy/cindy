@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { promises as fs, type BigIntStats, type Stats, type Dirent } from 'node:fs';
@@ -18,6 +19,33 @@ function isSameOrInside(parent: string, child: string): boolean {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+type ContainmentPathOps = Pick<typeof path, 'resolve' | 'parse' | 'sep'>;
+
+function normalizeForContainment(value: string, pathOps: ContainmentPathOps): string {
+  const resolved = pathOps.resolve(value);
+  const root = pathOps.parse(resolved).root;
+  const normalizedRoot = /^[A-Za-z]:/.test(root) ? root[0].toLowerCase() + root.slice(1) : root;
+  return normalizedRoot + resolved.slice(root.length);
+}
+
+function isChildPath(normalizedParent: string, normalizedChild: string, pathOps: ContainmentPathOps): boolean {
+  const prefix = normalizedParent.endsWith(pathOps.sep)
+    ? normalizedParent
+    : `${normalizedParent}${pathOps.sep}`;
+  return normalizedChild.startsWith(prefix);
+}
+
+export function isContainedPath(
+  parent: string,
+  child: string,
+  pathOps: ContainmentPathOps = path,
+): boolean {
+  if (!parent || !child) return false;
+  const normalizedParent = normalizeForContainment(parent, pathOps);
+  const normalizedChild = normalizeForContainment(child, pathOps);
+  return normalizedParent === normalizedChild || isChildPath(normalizedParent, normalizedChild, pathOps);
+}
+
 function isGitMetadata(root: string, target: string): boolean {
   return path.relative(root, target).split(path.sep).some(segment => segment.toLowerCase() === '.git');
 }
@@ -31,6 +59,15 @@ function isBinaryProbe(probe: Buffer, relPath: string): boolean {
   if (probe.includes(0)) return true;
   if (!hasPdfExtension(relPath)) return false;
   return probe.subarray(0, PDF_SIGNATURE_WINDOW).includes(PDF_SIGNATURE);
+}
+
+function decodeText(bytes: Buffer, truncated: boolean): { content: string; notUtf8: boolean } {
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    return { content: decoder.decode(bytes, { stream: truncated }), notUtf8: false };
+  } catch {
+    return { content: bytes.toString('utf8'), notUtf8: true };
+  }
 }
 
 function hasPdfExtension(relPath: string): boolean {
@@ -57,6 +94,7 @@ export interface FileReadResult {
   size: number;
   mtimeMs: number;
   truncated: boolean;
+  notUtf8?: boolean;
 }
 
 export interface FileStat {
@@ -66,7 +104,7 @@ export interface FileStat {
   mtimeMs: number;
 }
 
-function assertInsideWorkdir(workdir: string, relPath: string): string {
+export function assertInsideWorkdir(workdir: string, relPath: string): string {
   if (
     path.posix.isAbsolute(relPath) ||
     path.win32.isAbsolute(relPath) ||
@@ -74,11 +112,12 @@ function assertInsideWorkdir(workdir: string, relPath: string): string {
   ) {
     throw new Error(`absolute path not allowed: ${relPath}`);
   }
-  const cleaned = relPath.replace(/\\/g, '/').replace(/^\.\/+/, '');
+  const normalized = process.platform === 'win32' ? relPath.replace(/\\/g, '/') : relPath;
+  const cleaned = normalized.replace(/^\.\/+/, '');
   if (cleaned === '' || cleaned === '.') return '';
   const abs = path.resolve(workdir, cleaned);
   const wdAbs = path.resolve(workdir);
-  if (abs !== wdAbs && !abs.startsWith(wdAbs + path.sep)) {
+  if (!isContainedPath(wdAbs, abs)) {
     throw new Error(`path escapes workdir: ${relPath}`);
   }
   return cleaned;
@@ -96,7 +135,7 @@ async function resolveRealPathInsideWorkdir(
     fs.realpath(workdir),
     fs.realpath(absPath),
   ]);
-  if (targetReal !== wdReal && !targetReal.startsWith(wdReal + path.sep)) {
+  if (!isContainedPath(wdReal, targetReal)) {
     throw new Error(`path escapes workdir via symlink: ${path.relative(workdir, absPath)}`);
   }
   return { realRoot: wdReal, realTarget: targetReal };
@@ -117,7 +156,7 @@ async function assertRealParentInsideWorkdir(
     fs.realpath(workdir),
     fs.realpath(path.dirname(absPath)),
   ]);
-  if (parentReal !== wdReal && !parentReal.startsWith(wdReal + path.sep)) {
+  if (!isContainedPath(wdReal, parentReal)) {
     throw new Error(`path escapes workdir via symlink: ${path.relative(workdir, absPath)}`);
   }
 }
@@ -136,6 +175,7 @@ async function resolveDirectoryLink(realRoot: string, abs: string): Promise<{ ab
 export interface ListDirOptions {
   maxEntries?: number;
   docMode?: boolean;
+  accepts?(relPath: string): boolean;
 }
 
 const DOC_MODE_EXTS = new Set([
@@ -185,6 +225,7 @@ async function hasDocDescendantInner(
   matcher: Matcher,
   found: Found,
   ancestors: ReadonlySet<string>,
+  accepts?: (relPath: string) => boolean,
 ): Promise<boolean> {
   if (found.v) return true;
   let dirents: Dirent[];
@@ -198,9 +239,12 @@ async function hasDocDescendantInner(
     return false;
   }
   if (found.v) return true;
+  const realSub = path.relative(realRoot, realAbs).split(path.sep).join('/');
   const nextAncestors = new Set(ancestors).add(realAbs);
   const subdirs: { abs: string; childRel: string }[] = [];
   for (const d of dirents) {
+    const canonicalRel = realSub === '' ? d.name : `${realSub}/${d.name}`;
+    if (accepts?.(canonicalRel) === false) continue;
     const childRel = relPath === '' ? d.name : `${relPath}/${d.name}`;
     let isDir = d.isDirectory();
     let childAbs = path.join(realAbs, d.name);
@@ -208,6 +252,8 @@ async function hasDocDescendantInner(
       if (matcher.ignores(childRel, true)) continue;
       const target = await resolveDirectoryLink(realRoot, childAbs);
       if (!target) continue;
+      const targetRel = path.relative(realRoot, target.abs).split(path.sep).join('/');
+      if (accepts?.(targetRel) === false) continue;
       childAbs = target.abs;
       isDir = true;
     }
@@ -221,7 +267,7 @@ async function hasDocDescendantInner(
   }
   if (subdirs.length === 0 || found.v) return found.v;
   for (const s of subdirs) {
-    if (await hasDocDescendantInner(realRoot, s.abs, s.childRel, matcher, found, nextAncestors)) return true;
+    if (await hasDocDescendantInner(realRoot, s.abs, s.childRel, matcher, found, nextAncestors, accepts)) return true;
   }
   return false;
 }
@@ -232,11 +278,47 @@ async function hasDocDescendant(
   relPath: string,
   matcher: Matcher,
   ancestors: ReadonlySet<string>,
+  accepts?: (relPath: string) => boolean,
 ): Promise<boolean> {
-  return hasDocDescendantInner(realRoot, abs, relPath, matcher, { v: false }, ancestors);
+  return hasDocDescendantInner(realRoot, abs, relPath, matcher, { v: false }, ancestors, accepts);
 }
 
-async function readDirentsWithLimit(abs: string, maxEntries: number): Promise<Dirent[]> {
+async function isDirentAccepted(
+  realRoot: string,
+  abs: string,
+  realSub: string,
+  entry: Dirent,
+  accepts?: (relPath: string) => boolean,
+): Promise<boolean> {
+  if (!accepts) return true;
+  const canonicalRel = realSub === '' ? entry.name : `${realSub}/${entry.name}`;
+  if (accepts(canonicalRel) === false) return false;
+  let isLink = entry.isSymbolicLink();
+  if (!isLink && !entry.isFile() && !entry.isDirectory()) {
+    try {
+      isLink = (await fs.lstat(path.join(abs, entry.name), { bigint: true })).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+  if (!isLink) return true;
+  try {
+    const target = await fs.realpath(path.join(abs, entry.name));
+    if (!isSameOrInside(realRoot, target)) return false;
+    const targetRel = path.relative(realRoot, target).split(path.sep).join('/');
+    return accepts(targetRel) !== false;
+  } catch {
+    return false;
+  }
+}
+
+async function readDirentsWithLimit(
+  realRoot: string,
+  abs: string,
+  realSub: string,
+  maxEntries: number,
+  accepts?: (relPath: string) => boolean,
+): Promise<Dirent[]> {
   const bufferSize = Math.min(maxEntries + 1, OPENDIR_MAX_BUFFER_SIZE);
   const dir = await fs.opendir(abs, { bufferSize });
   const dirents: Dirent[] = [];
@@ -244,6 +326,7 @@ async function readDirentsWithLimit(abs: string, maxEntries: number): Promise<Di
     for (;;) {
       const entry = await dir.read();
       if (entry === null) return dirents;
+      if (!(await isDirentAccepted(realRoot, abs, realSub, entry, accepts))) continue;
       if (dirents.length >= maxEntries) {
         throw new Error('DIRECTORY_TOO_LARGE');
       }
@@ -281,11 +364,14 @@ export async function listDir(
     }
     return folders;
   })();
+  const realSub = path.relative(realRoot, abs).split(path.sep).join('/');
   const dirents = opts.maxEntries !== undefined
-    ? await readDirentsWithLimit(abs, opts.maxEntries)
-    : opts.docMode
+    ? await readDirentsWithLimit(realRoot, abs, realSub, opts.maxEntries, opts.accepts)
+    : (opts.docMode
       ? await readDocDirents(abs)
-      : await fs.readdir(abs, { withFileTypes: true });
+      : await fs.readdir(abs, { withFileTypes: true })).filter(
+        entry => opts.accepts?.(realSub === '' ? entry.name : `${realSub}/${entry.name}`) !== false,
+      );
   const docAncestors = opts.docMode ? new Set(await loadAncestors()) : undefined;
 
   const candidates: (DirEntry | null)[] = [];
@@ -314,13 +400,14 @@ export async function listDir(
           childAbs = target.abs;
           st = target.stat;
           symlinkTarget = path.relative(realRoot, target.abs).split(path.sep).join('/');
+          if (opts.accepts?.(symlinkTarget) === false) return null;
         }
         if (!st.isDirectory() && !st.isFile()) return null;
         isDir = st.isDirectory();
         if (matcher?.ignores(childRel, isDir)) return null;
         if (opts.docMode) {
           if (isDir) {
-            if (!(await hasDocDescendant(realRoot, childAbs, childRel, matcher ?? { ignores: () => false }, docAncestors!))) {
+            if (!(await hasDocDescendant(realRoot, childAbs, childRel, matcher ?? { ignores: () => false }, docAncestors!, opts.accepts))) {
               return null;
             }
           } else if (!isDocModeFile(d.name)) {
@@ -382,7 +469,7 @@ export async function readFile(
     return {
       relPath: sub,
       resolvedPath: path.relative(realRoot, realAbs).split(path.sep).join('/'),
-      content: content.toString('utf8'),
+      ...decodeText(content, truncated),
       size: st.size,
       mtimeMs: st.mtimeMs,
       truncated,
@@ -442,6 +529,8 @@ export async function writeFile(
   relPath: string,
   content: string,
   expectedResolvedPath?: string,
+  assertCurrent?: () => void,
+  options?: { preserveAccessAcl?: boolean },
 ): Promise<{ size: number; mtimeMs: number; resolvedPath: string }> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot write workdir root');
@@ -454,10 +543,11 @@ export async function writeFile(
         || await assertRealPathInsideWorkdir(workdir, abs) !== realAbs)) {
       throw new Error('FILE_TARGET_CHANGED: file target changed; reopen the file before saving');
     }
+    assertCurrent?.();
   };
   await assertTarget();
 
-  const st = await fs.stat(realAbs);
+  const st = await fs.stat(realAbs, { bigint: true });
   if (st.isDirectory()) throw new Error(`is a directory: ${relPath}`);
   if (st.size > MAX_FILE_BYTES) {
     throw new Error(`file too large to edit (>${MAX_FILE_BYTES} bytes): ${relPath}`);
@@ -476,7 +566,16 @@ export async function writeFile(
     throw new Error(`FILE_NOT_UTF8: saving would corrupt non-UTF-8 file: ${relPath}`);
   }
 
-  await publishFileBytes(realAbs, buf, st, assertTarget);
+  const acl = options?.preserveAccessAcl && process.platform === 'linux' && st.isFile()
+    ? await readAccessAcl(realAbs) : undefined;
+  await publishFileBytes(realAbs, buf, st, async () => {
+    if (acl) {
+      const current = await fs.lstat(realAbs, { bigint: true });
+      if (current.dev !== st.dev || current.ino !== st.ino || current.ctimeNs !== st.ctimeNs
+          || await readAccessAcl(realAbs) !== acl) throw aclError('verify', 'SOURCE_CHANGED');
+    }
+    await assertTarget();
+  }, acl);
   const after = await fs.stat(realAbs);
   return { size: after.size, mtimeMs: after.mtimeMs, resolvedPath };
 }
@@ -512,32 +611,124 @@ export async function writeFileBytes(workdir: string, relPath: string, bytes: Ui
   });
 }
 
+type AclCommand = 'getfacl' | 'setfacl' | 'ls';
+type AclStage = AclCommand | 'chown' | 'verify';
+
+function aclError(stage: AclStage, code: string | number) {
+  warnAclFailure(stage, code);
+  return Object.assign(new Error('FILE_ACCESS_ACL: cannot preserve file permissions'), { aclFailureLogged: true });
+}
+
+const aclWarnings = new Map<string, number>();
+
+function warnAclFailure(stage: AclStage, code: string | number) {
+  const key = `${stage}:${code}`;
+  const now = Date.now();
+  const last = aclWarnings.get(key);
+  if (last !== undefined && now >= last && now - last < 60_000) return;
+  aclWarnings.delete(key);
+  if (aclWarnings.size >= 64) aclWarnings.delete(aclWarnings.keys().next().value!);
+  aclWarnings.set(key, now);
+  if (stage === 'chown') log.warn('ACL ownership restore failed', { code });
+  else if (stage === 'verify') log.warn('ACL verification failed', { code });
+  else log.warn('ACL helper failed', { command: stage, code });
+}
+
+async function aclCommand(command: AclCommand, args: string[]): Promise<string | undefined> {
+  for (const dir of ['/usr/bin', '/bin', '/run/current-system/sw/bin']) {
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        childProcess.execFile(`${dir}/${command}`, args, (error, stdout) => {
+          if (error) reject(error);
+          else resolve(stdout.trim());
+        });
+      });
+    } catch (error) {
+      const code = (error as childProcess.ExecFileException).code;
+      if (code === 'ENOENT') continue;
+      const known = typeof code === 'number' || (typeof code === 'string'
+        && ['EACCES', 'EPERM', 'EIO', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE', 'E2BIG', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(code));
+      throw aclError(command, known ? code : 'UNKNOWN');
+    }
+  }
+}
+
+const ACL_PERMISSIONS = '[r-][w-][x-]';
+const BASE_ACCESS_ACL = new RegExp(
+  `^user::${ACL_PERMISSIONS}\\ngroup::${ACL_PERMISSIONS}\\nother::${ACL_PERMISSIONS}$`,
+);
+const EXTENDED_ACCESS_ACL = new RegExp(
+  `^user::${ACL_PERMISSIONS}(?:\\nuser:\\d+:${ACL_PERMISSIONS})*\\ngroup::${ACL_PERMISSIONS}`
+  + `(?:\\ngroup:\\d+:${ACL_PERMISSIONS})*\\nmask::${ACL_PERMISSIONS}\\nother::${ACL_PERMISSIONS}$`,
+);
+
+async function readAccessAcl(file: string): Promise<string | undefined> {
+  const acl = await aclCommand('getfacl', ['-acnE', file]);
+  if (acl === undefined) {
+    const listing = await aclCommand('ls', ['-Lldn', file]);
+    if (listing !== undefined && !/^-.{9}[. ]/.test(listing)) throw aclError('ls', 'ACL_MARKER');
+    return undefined;
+  }
+  if (BASE_ACCESS_ACL.test(acl)) return undefined;
+  if (EXTENDED_ACCESS_ACL.test(acl)) return acl;
+  throw aclError('getfacl', 'INVALID_OUTPUT');
+}
+
 async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stats | BigIntStats | undefined,
-  beforePublish?: () => Promise<void>): Promise<void> {
+  beforePublish?: () => Promise<void>, acl?: string): Promise<void> {
   const original = process.platform !== 'win32' && replaced?.isFile()
     ? { mode: Number(replaced.mode) & 0o777, uid: Number(replaced.uid), gid: Number(replaced.gid) } : undefined;
   const groupAndOthers = original ? (original.mode >> 3) & original.mode & 0o007 : 0;
   const safeMode = original && ((original.mode & 0o700) | (groupAndOthers << 3) | groupAndOthers);
   const tmp = `${realAbs}.${randomBytes(6).toString('hex')}${XDT_TMP_SUFFIX}`;
-  const handle = await fs.open(tmp, 'wx', safeMode);
+  let verified: BigIntStats | undefined;
+  const handle = await fs.open(tmp, 'wx', acl ? 0o600 : safeMode);
   try {
     try {
       if (original && safeMode !== undefined) {
         let staged = await handle.stat({ bigint: true });
         if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) {
-          await handle.chown(original.uid, original.gid)
-            .catch(() => handle.chown(Number(staged.uid), original.gid))
-            .catch(() => {});
+          if (acl) {
+            await handle.chown(original.uid, original.gid).catch((error: NodeJS.ErrnoException) => {
+              const code = error.code;
+              const known = code && ['EPERM', 'EACCES', 'EIO', 'EROFS', 'EINVAL', 'EBADF', 'ENOMEM'].includes(code);
+              throw aclError('chown', known && code ? code : 'UNKNOWN');
+            });
+          } else {
+            await handle.chown(original.uid, original.gid)
+              .catch(() => handle.chown(Number(staged.uid), original.gid))
+              .catch(() => {});
+          }
           staged = await handle.stat({ bigint: true });
         }
-        await handle.chmod(Number(staged.gid) === original.gid ? original.mode : safeMode).catch(() => {});
+        if (acl) {
+          if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) throw aclError('chown', 'OWNER_MISMATCH');
+          const target = `/proc/${process.pid}/fd/${handle.fd}`;
+          const result = await aclCommand('setfacl', ['-n', '--set=' + acl.replaceAll('\n', ','), target]);
+          if (result === undefined) throw aclError('setfacl', 'ENOENT');
+          if (await readAccessAcl(target) !== acl) throw aclError('setfacl', 'ACL_MISMATCH');
+        } else {
+          await handle.chmod(Number(staged.gid) === original.gid ? original.mode : safeMode).catch(() => {});
+        }
       }
       await handle.writeFile(buf);
+      if (acl && original) {
+        const current = await handle.stat({ bigint: true });
+        if (Number(current.uid) !== original.uid || Number(current.gid) !== original.gid
+            || (Number(current.mode) & 0o777) !== original.mode) {
+          throw aclError('verify', 'METADATA_MISMATCH');
+        }
+        verified = current;
+      }
       await handle.sync();
     } finally {
       await handle.close();
     }
     await beforePublish?.();
+    if (verified) {
+      const entry = await fs.lstat(tmp, { bigint: true });
+      if (verified.ino !== entry.ino || verified.dev !== entry.dev || verified.ctimeNs !== entry.ctimeNs) throw aclError('verify', 'TEMP_CHANGED');
+    }
     await fs.rename(tmp, realAbs);
   } catch (err) {
     await fs.rm(tmp, { force: true }).catch(() => {});
@@ -548,11 +739,13 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
 export async function createFile(
   workdir: string,
   relPath: string,
+  assertCurrent?: () => void,
 ): Promise<FileStat> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot create at workdir root');
   const abs = path.join(workdir, sub);
   await assertRealParentInsideWorkdir(workdir, abs);
+  assertCurrent?.();
   const handle = await fs.open(abs, 'wx');
   await handle.close();
   const st = await fs.stat(abs);
@@ -562,11 +755,13 @@ export async function createFile(
 export async function createFolder(
   workdir: string,
   relPath: string,
+  assertCurrent?: () => void,
 ): Promise<FileStat> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot create at workdir root');
   const abs = path.join(workdir, sub);
   await assertRealParentInsideWorkdir(workdir, abs);
+  assertCurrent?.();
   await fs.mkdir(abs, { recursive: false });
   const st = await fs.stat(abs);
   return { relPath: sub, type: 'directory', size: 0, mtimeMs: st.mtimeMs };
@@ -576,6 +771,7 @@ export async function renameEntry(
   workdir: string,
   fromRel: string,
   toRel: string,
+  assertCurrent?: () => void,
 ): Promise<FileStat> {
   const fromSub = assertInsideWorkdir(workdir, fromRel);
   const toSub = assertInsideWorkdir(workdir, toRel);
@@ -617,6 +813,7 @@ export async function renameEntry(
       if (code !== 'ENOENT') throw err;
     }
   }
+  assertCurrent?.();
   await fs.rename(source, absTo);
   return {
     relPath: toSub,
@@ -626,12 +823,14 @@ export async function renameEntry(
   };
 }
 
-export async function deleteEntry(workdir: string, relPath: string): Promise<void> {
+export async function deleteEntry(workdir: string, relPath: string, assertCurrent?: () => void): Promise<void> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot delete workdir root');
   const abs = path.join(workdir, sub);
+  if (path.relative(workdir, abs) === '') throw new Error('cannot delete workdir root');
   await assertRealPathInsideWorkdir(workdir, abs);
   const entryAbs = path.join(await assertRealPathInsideWorkdir(workdir, path.dirname(abs)), path.basename(abs));
+  assertCurrent?.();
   await fs.rm(entryAbs, { recursive: true, force: true });
 }
 

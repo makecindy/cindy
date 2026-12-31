@@ -20,6 +20,7 @@ import {
 import { isSamePluginEngineChoice } from '@/session/pluginEngines';
 import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 import type { RemoteSession } from '@/session/types';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
@@ -35,7 +36,7 @@ const callbackNames = [
 ];
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && callbackNames.includes(node.name.getText(source))) {
-    callbacks.set(node.name.getText(source), (node.initializer as ts.CallExpression).arguments[0].getText(source));
+    callbacks.set(node.name.getText(source), callbackExpression(node.initializer)!.getText(source));
   }
   ts.forEachChild(node, visit);
 }
@@ -394,6 +395,50 @@ it('requests post-settle reseed when a newer model push is masked during immedia
   }
 });
 
+it('keeps the latest same-ACP effort when an earlier model reply settles after remount', async () => {
+  const deviceId = 'dev-acp-remount';
+  const sessionId = 's-acp-remount';
+  const providerId = 'acp-plugin:test:engine';
+  const first = createDeferred<{ effectiveEffort: string }>();
+  const second = createDeferred<{ effectiveEffort: string }>();
+  const setModel = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const requestPostSettleModelSync = vi.fn();
+  const current = () => remoteSessionStore.getSessions().find(row => row.id === sessionId);
+  function selectOnMount(modelId: string) {
+    const env = {
+      deviceId, sessionId, currentSession: current(), maker: { setModel },
+      sessionMetaWriteGuard, sessionPendingWrites, remoteSessionStore, requestPostSettleModelSync,
+      canUseRemoteSessionControls: true, controlBusy: false, outboxConnectionDispatchBlocked: false,
+      setControlBusy: vi.fn(), setError: vi.fn(), formatRemoteError: String, recoverOptimisticControlPatch,
+      pluginEngineTask: true, currentPluginEngineIsRemote: false, isBoundByokRoute: () => false,
+      isSamePluginEngineChoice, isModelSetSuperseded, noteSafetyRefusalModelSwitched: vi.fn(),
+      safetySwitchInFlightCountRef: { current: 0 }, setSafetySwitchSettledSeq: vi.fn(),
+    };
+    const runControlAction = new Function(...Object.keys(env), runControlActionJs)(...Object.values(env));
+    const select = new Function(...Object.keys(env), 'runControlAction', pluginEngineJs)(...Object.values(env), runControlAction);
+    return select({ providerId, modelId });
+  }
+
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [
+    makeRemoteSession(sessionId, { agentKind: 'acp', providerId, effort: 'low' }),
+  ]);
+  try {
+    const selectingB = selectOnMount('model-b');
+    const selectingC = selectOnMount('model-c');
+    first.resolve({ effectiveEffort: 'medium' });
+    await selectingB;
+    const afterB = current()?.effort;
+    second.resolve({ effectiveEffort: 'high' });
+    expect(await selectingC).toBe(true);
+    expect(current()).toMatchObject({ model: 'model-c', effort: 'high' });
+    expect(afterB).toBe('low');
+    expect(requestPostSettleModelSync).not.toHaveBeenCalled();
+  } finally {
+    remoteSessionStore.clear();
+  }
+});
+
 it('requests post-settle reseed when a newer model push is masked during immediate plugin-engine switch reconciliation', async () => {
   const deviceId = 'dev-immediate-acp';
   const sessionId = 's-immediate-acp';
@@ -617,7 +662,7 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
 function runReconnectEffect(env: Record<string, unknown>): () => void {
   const code = source.getFullText();
   const start = code.lastIndexOf('useEffect(() => {', code.indexOf('const seq = ++agentSwitchIntentLoadSeqRef.current'));
-  const effect = ts.transpileModule(code.slice(start, code.indexOf('const syncSession = useCallback', start)), {
+  const effect = ts.transpileModule(code.slice(start, code.indexOf('const syncSession = ', start)), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   let cleanup!: () => void;
@@ -977,6 +1022,460 @@ it('drops stale immediate switch reconciliation from an unmounted instance after
       model: 'model-c',
       effort: 'max',
     });
+  } finally {
+    remoteSessionStore.clear();
+  }
+});
+
+it('recovers a masked model push when a wider switch write is superseded only on a narrower field across remounts', async () => {
+  const deviceId = 'dev-narrow-overlap';
+  const sessionId = 's-narrow-overlap';
+  remoteSessionStore.clear();
+  const initialSession = makeRemoteSession(sessionId, {
+    agentKind: 'cc',
+    model: 'model-a',
+    providerId: 'openai',
+    effort: 'low',
+    fastMode: false,
+    modelGroupBinding: null,
+  });
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [initialSession]);
+
+  const switchDeferred = createDeferred<{ switched: boolean; deferred: boolean }>();
+  const effortDeferred = createDeferred<void>();
+  const refetchDone = createDeferred<void>();
+  const maker = {
+    switchSessionAgent: vi.fn(() => switchDeferred.promise),
+    setEffort: vi.fn(() => effortDeferred.promise),
+    getSession: vi.fn(async () => makeRemoteSession(sessionId, {
+      agentKind: 'pi',
+      model: 'model-c',
+      providerId: 'openai',
+      effort: 'max',
+      fastMode: false,
+      modelGroupBinding: null,
+    })),
+    getSessionAgentSwitchIntent: vi.fn(async () => null),
+  };
+  const basePostSettleSync = new Function(
+    'remoteSessionStore',
+    'getMobileAuthOwner',
+    'refreshAuthoritativeSessionModelState',
+    'maker',
+    'sessionMetaWriteGuard',
+    'sessionPendingWrites',
+    'isMobileAuthOwnerCurrent',
+    postSettleSyncJs,
+  )(
+    remoteSessionStore,
+    getMobileAuthOwner,
+    async (args: Parameters<typeof refreshAuthoritativeSessionModelState>[0]) => {
+      await refreshAuthoritativeSessionModelState(args);
+      refetchDone.resolve();
+    },
+    maker,
+    sessionMetaWriteGuard,
+    sessionPendingWrites,
+    isMobileAuthOwnerCurrent,
+  );
+  const requestPostSettleModelSync = vi.fn(basePostSettleSync);
+
+  const switchEnv = {
+    deviceId,
+    sessionId,
+    controlBusy: false,
+    canUseRemoteSessionControls: true,
+    isSharedTaskPeer: () => false,
+    agentSwitchWriteSeqRef: { current: 0 },
+    remoteSessionStore,
+    normalizeSessionAgentSwitchIntent,
+    setControlBusy: vi.fn(),
+    outboxConnectionDispatchBlocked: false,
+    setError: vi.fn(),
+    sessionMetaWriteGuard,
+    SESSION_MODEL_SELECTION_FIELDS,
+    sessionPendingWrites,
+    maker,
+    requestPostSettleModelSync,
+    isAgentSwitchSuperseded,
+    reconcileFailedAgentSwitch,
+    reconcileImmediateAgentSwitch,
+    showTransientNotice: vi.fn(),
+    t: (key: string) => key,
+    formatRemoteError: (err: unknown) => String(err),
+  };
+  const effortEnv = {
+    controlBusy: false,
+    canUseRemoteSessionControls: true,
+    setControlBusy: vi.fn(),
+    outboxConnectionDispatchBlocked: false,
+    setError: vi.fn(),
+    deviceId,
+    sessionId,
+    currentSession: initialSession,
+    sessionPendingWrites,
+    sessionMetaWriteGuard,
+    remoteSessionStore,
+    recoverOptimisticControlPatch,
+    maker,
+    requestPostSettleModelSync,
+    formatRemoteError: (err: unknown) => String(err),
+  };
+
+  try {
+    const writeSwitch = new Function(...Object.keys(switchEnv), writeSwitchJs)(...Object.values(switchEnv));
+    const runControl = new Function(...Object.keys(effortEnv), runControlActionJs)(...Object.values(effortEnv));
+
+    const wideSwitch = writeSwitch({
+      targetAgentKind: 'codex',
+      model: 'model-b',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+    });
+    const narrowEffort = runControl(
+      () => effortDeferred.promise,
+      { effort: 'max' },
+      { recover: 'refetch', protectModelSelection: true },
+    );
+
+    remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+      sessionId,
+      patch: { agentKind: 'pi', model: 'model-c', providerId: 'openai' },
+    });
+
+    switchDeferred.resolve({ switched: true, deferred: false });
+    expect(await wideSwitch).toBe(true);
+
+    effortDeferred.resolve();
+    expect(await narrowEffort).toBe(true);
+
+    expect(requestPostSettleModelSync).toHaveBeenCalledWith(deviceId, sessionId);
+    await refetchDone.promise;
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)).toMatchObject({
+      agentKind: 'pi',
+      model: 'model-c',
+      effort: 'max',
+      agentSwitchIntent: null,
+    });
+  } finally {
+    remoteSessionStore.clear();
+  }
+});
+
+it('recovers a masked model push when runControlAction is superseded only on modelGroupBinding by detachSessionModelGroup', async () => {
+  const deviceId = 'dev-narrow-overlap-2';
+  const sessionId = 's-narrow-overlap-2';
+  remoteSessionStore.clear();
+  const initialSession = makeRemoteSession(sessionId, {
+    agentKind: 'cc',
+    model: 'model-a',
+    providerId: 'openai',
+    effort: 'low',
+    fastMode: false,
+    modelGroupBinding: {
+      selection: { type: 'route', id: 'grp-1' },
+      routeName: 'Route 1',
+      autoSwitch: false,
+    },
+  });
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [initialSession]);
+
+  const wideControlDeferred = createDeferred<boolean>();
+  const detachDeferred = createDeferred<{ unbound: boolean }>();
+  const refetchDone = createDeferred<void>();
+  const maker = {
+    unbindModelGroupSession: vi.fn(() => detachDeferred.promise),
+    getSession: vi.fn(async () => makeRemoteSession(sessionId, {
+      agentKind: 'cc',
+      model: 'model-c',
+      providerId: 'p3',
+      effort: 'low',
+      fastMode: false,
+      modelGroupBinding: null,
+    })),
+    getSessionAgentSwitchIntent: vi.fn(async () => null),
+  };
+  const basePostSettleSync = new Function(
+    'remoteSessionStore',
+    'getMobileAuthOwner',
+    'refreshAuthoritativeSessionModelState',
+    'maker',
+    'sessionMetaWriteGuard',
+    'sessionPendingWrites',
+    'isMobileAuthOwnerCurrent',
+    postSettleSyncJs,
+  )(
+    remoteSessionStore,
+    getMobileAuthOwner,
+    async (args: Parameters<typeof refreshAuthoritativeSessionModelState>[0]) => {
+      await refreshAuthoritativeSessionModelState(args);
+      refetchDone.resolve();
+    },
+    maker,
+    sessionMetaWriteGuard,
+    sessionPendingWrites,
+    isMobileAuthOwnerCurrent,
+  );
+  const requestPostSettleModelSync = vi.fn(basePostSettleSync);
+
+  const runControl = new Function(
+    'controlBusy',
+    'canUseRemoteSessionControls',
+    'setControlBusy',
+    'outboxConnectionDispatchBlocked',
+    'setError',
+    'deviceId',
+    'sessionId',
+    'currentSession',
+    'sessionPendingWrites',
+    'sessionMetaWriteGuard',
+    'remoteSessionStore',
+    'recoverOptimisticControlPatch',
+    'maker',
+    'requestPostSettleModelSync',
+    'formatRemoteError',
+    runControlActionJs,
+  )(
+    false,
+    true,
+    vi.fn(),
+    false,
+    vi.fn(),
+    deviceId,
+    sessionId,
+    initialSession,
+    sessionPendingWrites,
+    sessionMetaWriteGuard,
+    remoteSessionStore,
+    recoverOptimisticControlPatch,
+    maker,
+    requestPostSettleModelSync,
+    (err: unknown) => String(err),
+  );
+  const detachFn = new Function(
+    'sessionId',
+    'deviceId',
+    'canUseRemoteSessionControls',
+    'controlBusy',
+    'maker',
+    'sessionMetaWriteGuard',
+    'remoteSessionStore',
+    'sessionPendingWrites',
+    'clearStagedSafetyRefusalModelSwitch',
+    'showTransientNotice',
+    't',
+    'requestPostSettleModelSync',
+    compileSingleCallback('detachSessionModelGroup'),
+  )(
+    sessionId,
+    deviceId,
+    true,
+    false,
+    maker,
+    sessionMetaWriteGuard,
+    remoteSessionStore,
+    sessionPendingWrites,
+    vi.fn(),
+    vi.fn(),
+    (key: string) => key,
+    requestPostSettleModelSync,
+  );
+
+  try {
+    const wideControl = runControl(
+      () => wideControlDeferred.promise,
+      { model: 'model-b', providerId: 'p2', modelGroupBinding: null },
+      { recover: 'refetch', protectModelSelection: true },
+    );
+    const narrowDetach = detachFn();
+
+    remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+      sessionId,
+      patch: { model: 'model-c', providerId: 'p3' },
+    });
+
+    wideControlDeferred.resolve(true);
+    expect(await wideControl).toBe(true);
+    detachDeferred.resolve({ unbound: true });
+    expect(await narrowDetach).toBe(true);
+
+    expect(requestPostSettleModelSync).toHaveBeenCalledTimes(1);
+    await refetchDone.promise;
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)).toMatchObject({
+      model: 'model-c',
+      providerId: 'p3',
+      modelGroupBinding: null,
+    });
+  } finally {
+    remoteSessionStore.clear();
+  }
+});
+
+it('recovers a masked model push for selectComposerPluginEngine when superseded only on effort, and defers refetch on equal-width overlap', async () => {
+  const deviceId = 'dev-plugin-narrow-overlap';
+  const sessionId = 's-plugin-narrow-overlap';
+  remoteSessionStore.clear();
+  const initialSession = makeRemoteSession(sessionId, {
+    agentKind: 'cc',
+    model: 'model-a',
+    providerId: 'openai',
+    effort: 'low',
+    fastMode: false,
+    modelGroupBinding: null,
+  });
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [initialSession]);
+
+  const switchDeferred = createDeferred<{ switched: boolean; deferred: boolean }>();
+  const effortDeferred = createDeferred<void>();
+  const refetchDone = createDeferred<void>();
+  const maker = {
+    switchSessionAgent: vi.fn(() => switchDeferred.promise),
+    setEffort: vi.fn(() => effortDeferred.promise),
+    getSession: vi.fn(async () => makeRemoteSession(sessionId, {
+      agentKind: 'pi',
+      model: 'model-c',
+      providerId: 'p3',
+      effort: 'max',
+      fastMode: false,
+      modelGroupBinding: null,
+    })),
+    getSessionAgentSwitchIntent: vi.fn(async () => null),
+  };
+  const basePostSettleSync = new Function(
+    'remoteSessionStore',
+    'getMobileAuthOwner',
+    'refreshAuthoritativeSessionModelState',
+    'maker',
+    'sessionMetaWriteGuard',
+    'sessionPendingWrites',
+    'isMobileAuthOwnerCurrent',
+    postSettleSyncJs,
+  )(
+    remoteSessionStore,
+    getMobileAuthOwner,
+    async (args: Parameters<typeof refreshAuthoritativeSessionModelState>[0]) => {
+      await refreshAuthoritativeSessionModelState(args);
+      refetchDone.resolve();
+    },
+    maker,
+    sessionMetaWriteGuard,
+    sessionPendingWrites,
+    isMobileAuthOwnerCurrent,
+  );
+  const requestPostSettleModelSync = vi.fn(basePostSettleSync);
+
+  const pluginEnv = {
+    canUseRemoteSessionControls: true,
+    currentSession: initialSession,
+    controlBusy: false,
+    deviceId,
+    isBoundByokRoute: () => false,
+    boundByokEngines: [],
+    isBoundByokSelectionAvailable: () => true,
+    findPluginEngine: () => undefined,
+    setError: vi.fn(),
+    t: (key: string) => key,
+    safetySwitchInFlightCountRef: { current: 0 },
+    currentPluginEngineIsRemote: false,
+    pluginEngineTask: false,
+    isSamePluginEngineChoice,
+    pluginEngineSwitchEligible: true,
+    sessionAgentSwitchSupported: true,
+    agentSwitchWriteSeqRef: { current: 0 },
+    setControlBusy: vi.fn(),
+    sessionMetaWriteGuard,
+    sessionId,
+    SESSION_MODEL_SELECTION_FIELDS,
+    remoteSessionStore,
+    sessionPendingWrites,
+    maker,
+    isAgentSwitchSuperseded,
+    reconcileFailedAgentSwitch,
+    reconcileImmediateAgentSwitch,
+    showTransientNotice: vi.fn(),
+    noteSafetyRefusalModelSwitched: vi.fn(),
+    formatRemoteError: (err: unknown) => String(err),
+    parseAgentErrorCode: () => null,
+    requestPostSettleModelSync,
+    setSafetySwitchSettledSeq: vi.fn(),
+    runControlAction: vi.fn(),
+    isModelSetSuperseded,
+  };
+  const effortEnv = {
+    controlBusy: false,
+    canUseRemoteSessionControls: true,
+    setControlBusy: vi.fn(),
+    outboxConnectionDispatchBlocked: false,
+    setError: vi.fn(),
+    deviceId,
+    sessionId,
+    currentSession: initialSession,
+    sessionPendingWrites,
+    sessionMetaWriteGuard,
+    remoteSessionStore,
+    recoverOptimisticControlPatch,
+    maker,
+    requestPostSettleModelSync,
+    formatRemoteError: (err: unknown) => String(err),
+  };
+
+  try {
+    const selectPlugin = new Function(...Object.keys(pluginEnv), pluginEngineJs)(...Object.values(pluginEnv));
+    const runControl = new Function(...Object.keys(effortEnv), runControlActionJs)(...Object.values(effortEnv));
+
+    const wideSwitch = selectPlugin({
+      providerId: 'plugin-a',
+      modelId: 'model-b',
+      effort: 'high',
+    });
+    const narrowEffort = runControl(
+      () => effortDeferred.promise,
+      { effort: 'max' },
+      { recover: 'refetch', protectModelSelection: true },
+    );
+
+    remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+      sessionId,
+      patch: { agentKind: 'pi', model: 'model-c', providerId: 'p3' },
+    });
+
+    switchDeferred.resolve({ switched: true, deferred: false });
+    expect(await wideSwitch).toBe(true);
+    effortDeferred.resolve();
+    expect(await narrowEffort).toBe(true);
+
+    expect(requestPostSettleModelSync).toHaveBeenCalledTimes(1);
+    await refetchDone.promise;
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)).toMatchObject({
+      agentKind: 'pi',
+      model: 'model-c',
+      providerId: 'p3',
+      effort: 'max',
+      pluginEngineSwitchIntent: null,
+    });
+
+    requestPostSettleModelSync.mockClear();
+    const firstSwitch = createDeferred<{ switched: boolean; deferred: boolean }>();
+    const secondSwitch = createDeferred<{ switched: boolean; deferred: boolean }>();
+    maker.switchSessionAgent
+      .mockReturnValueOnce(firstSwitch.promise)
+      .mockReturnValueOnce(secondSwitch.promise);
+    const selectPlugin2 = new Function(...Object.keys(pluginEnv), pluginEngineJs)(
+      ...Object.values({ ...pluginEnv, agentSwitchWriteSeqRef: { current: 0 } }),
+    );
+    const w1 = selectPlugin({ providerId: 'plugin-a', modelId: 'model-x' });
+    const w2 = selectPlugin2({ providerId: 'plugin-b', modelId: 'model-y' });
+    remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+      sessionId,
+      patch: { agentKind: 'pi', model: 'model-z', providerId: 'p4' },
+    });
+    firstSwitch.resolve({ switched: true, deferred: false });
+    expect(await w1).toBe(true);
+    expect(requestPostSettleModelSync).not.toHaveBeenCalled();
+    secondSwitch.resolve({ switched: true, deferred: false });
+    expect(await w2).toBe(true);
+    expect(requestPostSettleModelSync).toHaveBeenCalledTimes(1);
   } finally {
     remoteSessionStore.clear();
   }

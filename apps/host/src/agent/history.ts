@@ -13,11 +13,14 @@ import { mergeDismissedIntoErrorContent } from '../../../desktop/src/shared/inte
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../../desktop/src/main/device-link/broadcast-tap.js';
 import { messages as messageTable, sessions as sessionTable } from '../../../desktop/src/main/localDb/schema.js';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { readGroupRunDeliveries } from '../../../desktop/src/main/scheduler-host/cindyGroupDeliveryStore.js';
+import { BOT_GROUP_NO_REPLY_SENTINEL } from '../../../desktop/src/shared/botGroupChat.js';
 import type { Message } from '../../../desktop/src/renderer/lib/ccAgent.types.js';
 import { explicitPorts } from './explicit-ports.js';
 import { recoverGeneratedImagesForHistory } from '../../../desktop/src/main/cindy-media/generatedImageRecovery.js';
 
 const messageRowid = sql<number>`"messages"."rowid"`;
+const SILENT_REFILL_MIN_BATCH = 50;
 
 export interface HistoryListOptions {
   limit?: number;
@@ -63,25 +66,15 @@ export async function readMessagesList(sessionId: string, opts: HistoryListOptio
 
   const readsForwardFromCursor = afterCursor !== null
     && (clearedAt === null || afterCursor.createdAt > clearedAt);
-  const conds: Array<SQL | undefined> = [
-    eq(messageTable.sessionId, sessionId),
-    isNull(messageTable.rewindAt),
-  ];
-
+  let position: SQL | undefined;
   if (beforeCursor) {
-    conds.push(
-      sql`(${messageTable.createdAt}, ${messageRowid}) < (${beforeCursor.createdAt}, ${beforeCursor.rowid})`,
-    );
+    position = sql`(${messageTable.createdAt}, ${messageRowid}) < (${beforeCursor.createdAt}, ${beforeCursor.rowid})`;
   } else if (afterCursor && readsForwardFromCursor) {
-    conds.push(
-      sql`(${messageTable.createdAt}, ${messageRowid}) > (${afterCursor.createdAt}, ${afterCursor.rowid})`,
-    );
+    position = sql`(${messageTable.createdAt}, ${messageRowid}) > (${afterCursor.createdAt}, ${afterCursor.rowid})`;
   }
-  if (clearedAt !== null && !readsForwardFromCursor) {
-    conds.push(gt(messageTable.createdAt, clearedAt));
-  }
+  let clearBound = clearedAt === null || readsForwardFromCursor ? undefined : gt(messageTable.createdAt, clearedAt);
 
-  const rows = await db
+  const read = (batchLimit: number) => db
     .select({
       id: messageTable.id,
       clientId: messageTable.clientId,
@@ -96,12 +89,39 @@ export async function readMessagesList(sessionId: string, opts: HistoryListOptio
       rowid: messageRowid,
     })
     .from(messageTable)
-    .where(and(...conds))
+    .where(and(eq(messageTable.sessionId, sessionId), isNull(messageTable.rewindAt), position, clearBound))
     .orderBy(
       afterCursor ? asc(messageTable.createdAt) : desc(messageTable.createdAt),
       afterCursor ? asc(messageRowid) : desc(messageRowid),
     )
-    .limit(limit);
+    .limit(batchLimit);
+
+  const rows: Awaited<ReturnType<typeof read>> = [];
+  let delivery: ReturnType<typeof readGroupRunDeliveries> | undefined;
+  let batchLimit = limit;
+  while (rows.length < limit) {
+    const batch = await read(batchLimit);
+    for (const row of batch) {
+      if (row.role === 'assistant' && row.content.includes(BOT_GROUP_NO_REPLY_SENTINEL)) {
+        const message = messageToCamel(row);
+        const meta = message.agentMeta;
+        const origin = meta?.origin;
+        if (origin?.kind === 'scheduler' && origin.runId && !meta?.parentUuid
+          && meta?.assistantPhase !== 'commentary' && !meta?.failedSamplingAttempt
+          && typeof message.content === 'string' && message.content.trim() === BOT_GROUP_NO_REPLY_SENTINEL
+          && (delivery ??= readGroupRunDeliveries())(origin.runId)?.text === 'SILENT') continue;
+      }
+      rows.push(row);
+      if (rows.length === limit) break;
+    }
+    if (batch.length < batchLimit || rows.length === limit) break;
+    const last = batch[batch.length - 1];
+    batchLimit = Math.max(limit - rows.length, SILENT_REFILL_MIN_BATCH);
+    if (afterCursor) clearBound = undefined;
+    position = afterCursor
+      ? sql`(${messageTable.createdAt}, ${messageRowid}) > (${last.createdAt}, ${last.rowid})`
+      : sql`(${messageTable.createdAt}, ${messageRowid}) < (${last.createdAt}, ${last.rowid})`;
+  }
 
   const orderedRows = afterCursor ? rows.slice().reverse() : rows;
   return orderedRows.map((row) => ({

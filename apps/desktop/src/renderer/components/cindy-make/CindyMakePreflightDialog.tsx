@@ -22,7 +22,7 @@ export interface CindyMakePreflightProps {
   request: string;
   sessionId?: string;
   createOptions?: CindyMakeTaskOptions;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: (open: boolean, result?: 'created') => void;
 }
 
 const LOOKUP_FINISHED = ['found', 'notFound', 'failed'];
@@ -94,9 +94,10 @@ export function CindyMakePreflightDialog({
     submitting.current = true;
     setStarting(true);
     setFailed(false);
+    let createdId: string | undefined;
     try {
       const chars = Array.from(request.replace(/\s+/gu, ' ').trim());
-      const createdId = await window.electronAPI.startCindyMakeTask({
+      createdId = await window.electronAPI.startCindyMakeTask({
         originSessionId: sessionId,
         runId: report.runId,
         request,
@@ -117,15 +118,15 @@ export function CindyMakePreflightDialog({
       const session = await sessionService.get(createdId).catch(() => null);
       if (!isDataOwnerGenerationCurrent(owner.current)) return;
       if (session) sessionsStore.prependCreated(session);
-      if (current()) {
-        onOpenChange(false);
-        navigate('/cc-agent/' + createdId);
-      }
     } catch {
-      if (current()) setFailed(true);
+      if (!createdId && current()) setFailed(true);
     } finally {
       submitting.current = false;
       if (mounted.current) setStarting(false);
+      if (createdId && current()) {
+        onOpenChange(false, 'created');
+        navigate('/cc-agent/' + createdId);
+      }
     }
   };
 

@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { useRemoteSessionSync } from '../features/cc-agent/hooks/useRemoteSessionSync';
 import { RemoteSessionBanner } from '../features/cc-agent/RemoteSessionBanner';
 import { revokedDevicesStore } from '../features/device-link/revokedDevicesStore';
+import { getRemoteResourcePeerEpoch, invalidateRemoteResourcePeer } from '../features/device-link/remoteResourceCollectionCooldown';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 const mocks = vi.hoisted(() => {
@@ -28,6 +29,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     reconcileRemoteMessages: mocks.reconcile,
+    refreshRemoteQueue: vi.fn(),
     finalizeStuckRemoteTurn: mocks.finalize,
     getSnapshot: () => ({ agentStatus: { isRunning: mocks.running } }),
     subscribe: () => () => {},
@@ -759,4 +761,23 @@ it('exposes a clickable RemoteSessionBanner resync action when halted and recove
       (call) => (call[1] as { freshHistory?: boolean } | undefined)?.freshHistory,
     ),
   ).toHaveLength(2);
+});
+
+it('does not let a late read of the previous session change which line the current one was read on', async () => {
+  vi.useFakeTimers();
+  recoveryEvents();
+  const hook = renderHook(({ session }) => useRemoteSessionSync(session, 'host'), { initialProps: { session: 'earlier' } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const late = Promise.withResolvers<boolean>();
+  mocks.reconcile.mockReturnValueOnce(late.promise);
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  invalidateRemoteResourcePeer('host');
+  hook.rerender({ session: 'current' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(hook.result.current.contentConnection).toBe(getRemoteResourcePeerEpoch('host'));
+  await act(async () => { late.resolve(true); });
+  expect(hook.result.current.contentConnection).toBe(getRemoteResourcePeerEpoch('host'));
 });

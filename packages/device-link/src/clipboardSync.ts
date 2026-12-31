@@ -12,6 +12,7 @@ function skippableContent(error: unknown): boolean {
     "CLIPBOARD_EMPTY",
     "CLIPBOARD_UNSUPPORTED",
     "CLIPBOARD_TOO_LONG",
+    "CLIPBOARD_CONCEALED",
   ].includes(clipboardSyncErrorCode(error));
 }
 
@@ -21,6 +22,15 @@ function isPermissionDenied(error: unknown): boolean {
     code !== "CLIPBOARD_NOT_ALLOWED" &&
     /PERMISSION|DENIED|NOT_ALLOWED/.test(code)
   );
+}
+
+function clipboardReceipt(result: { version?: unknown }): string {
+  if (
+    typeof result.version !== "string" ||
+    !/^\d{1,128}$/.test(result.version)
+  )
+    throw new Error("CLIPBOARD_UNSUPPORTED");
+  return result.version;
 }
 
 function isNormalizedEcho(
@@ -74,8 +84,12 @@ export interface ClipboardSyncDeps {
   lease: string;
   request<T>(message: RemoteDesktopRequest): Promise<T>;
   localVersion(): Promise<string>;
-  readLocal(): Promise<string>;
+  readLocal(includeConcealed: boolean): Promise<string>;
   writeLocal(json: string, version: string): Promise<string>;
+  clearLocal?(version: string): Promise<string>;
+  localEmptyIsCleared?: boolean;
+  remoteClear?: boolean;
+  remoteEmptyIsCleared?: boolean;
   current(): boolean;
   inline?: boolean;
   localReadCache?: LocalClipboardReadCache;
@@ -89,6 +103,8 @@ export interface ClipboardSyncBaseline {
   localWritten?: RemoteClipboardContent;
   remoteWritten?: RemoteClipboardContent;
   localDenied?: boolean;
+  localConcealed?: boolean;
+  syncedCopy?: { side: "local" | "remote"; lease: string };
   initial?: boolean;
 }
 
@@ -113,23 +129,26 @@ export class ClipboardSync {
       localWritten: undefined,
       remoteWritten: undefined,
       localDenied: false,
+      localConcealed: false,
+      syncedCopy: undefined,
       initial: false,
     });
     throw new Error("CLIPBOARD_CONFLICT");
   }
   private async remoteVersion() {
-    const { version } = await this.deps.request<{ version: string }>({
+    const result = await this.deps.request<{ version: string }>({
       op: "clipboardVersion",
       lease: this.deps.lease,
     });
     this.check();
-    if (typeof version !== "string" || !/^\d{1,128}$/.test(version))
-      throw new Error("CLIPBOARD_UNSUPPORTED");
-    return version;
+    return clipboardReceipt(result);
   }
-  private async readLocal(version: string, trace = true) {
+  private async readLocal(
+    version: string,
+    { trace = true, includeConcealed = false } = {},
+  ) {
     if (trace) this.deps.trace?.("phone-read-start");
-    const json = await this.deps.readLocal();
+    const json = await this.deps.readLocal(includeConcealed);
     this.check();
     const digest = this.deps.digest(json);
     if ((await this.deps.localVersion()) !== version)
@@ -275,15 +294,66 @@ export class ClipboardSync {
         });
       }
       this.check();
-      if (
-        typeof committed.version !== "string" ||
-        !/^\d{1,128}$/.test(committed.version)
-      )
-        throw new Error("CLIPBOARD_UNSUPPORTED");
-      return committed.version;
+      return clipboardReceipt(committed);
     } finally {
       if (id) void this.cancel(id);
     }
+  }
+  private stillConcealed(local: string, remote: string, error?: string) {
+    if (remote !== this.baseline.remote) return false;
+    return (
+      error === "CLIPBOARD_CONCEALED" ||
+      (local === this.baseline.local && this.baseline.localConcealed === true)
+    );
+  }
+  private async clearSyncedCopy(
+    local: string,
+    remote: string,
+    errors: { local?: string; remote?: string },
+  ): Promise<boolean> {
+    const { deps, baseline } = this;
+    const copy = baseline.syncedCopy;
+    if (copy?.lease !== deps.lease) return false;
+    const versions = { local, remote };
+    if (
+      copy.side === "remote" &&
+      errors.local === "CLIPBOARD_EMPTY" &&
+      remote === baseline.remote &&
+      deps.localEmptyIsCleared &&
+      deps.remoteClear
+    )
+      versions.remote = clipboardReceipt(
+        await deps.request<{ version: string }>({
+          op: "clipboardContent",
+          lease: deps.lease,
+          sync: true,
+          version: remote,
+          action: "clear",
+        }),
+      );
+    else if (
+      copy.side === "local" &&
+      errors.remote === "CLIPBOARD_EMPTY" &&
+      local === baseline.local &&
+      deps.remoteEmptyIsCleared &&
+      deps.clearLocal
+    )
+      versions.local = await deps.clearLocal(local);
+    else return false;
+    this.check();
+    Object.assign(baseline, {
+      ...versions,
+      localDigest: undefined,
+      remoteDigest: undefined,
+      localWritten: undefined,
+      remoteWritten: undefined,
+      localDenied: false,
+      localConcealed: false,
+      syncedCopy: undefined,
+      initial: false,
+    });
+    deps.trace?.("content-cleared");
+    return true;
   }
   async tick(intent?: ClipboardSyncIntent): Promise<void> {
     if (this.pending) return;
@@ -307,6 +377,8 @@ export class ClipboardSync {
           remote,
           localDigest: cache?.version === local ? cache.digest : undefined,
           remoteDigest: undefined,
+          localConcealed: false,
+          syncedCopy: undefined,
           initial: true,
         });
         return;
@@ -320,9 +392,14 @@ export class ClipboardSync {
           (this.baseline.initial === true && !remoteChanged));
       const retryDeniedPaste =
         intent === "paste" && this.baseline.localDenied === true;
+      const concealedPaste =
+        intent === "paste" &&
+        this.baseline.localConcealed === true &&
+        !remoteChanged;
       let localChanged =
         initialPaste ||
         retryDeniedPaste ||
+        concealedPaste ||
         (this.baseline.local ? local !== this.baseline.local : false);
       if (!localChanged && !remoteChanged) return;
       const skipped =
@@ -368,7 +445,9 @@ export class ClipboardSync {
           localChanged = false;
       }
       if (localChanged) {
-        localContent = await this.readLocal(local)
+        localContent = await this.readLocal(local, {
+          includeConcealed: intent === "paste",
+        })
           .catch(skipped("local"))
           .then((content) => {
             if (!content) return undefined;
@@ -411,6 +490,8 @@ export class ClipboardSync {
           remoteDigest: this.baseline.remoteDigest,
           localWritten: undefined,
           localDenied: localDenied ? true : false,
+          localConcealed: false,
+          syncedCopy: undefined,
           initial: localDenied ? this.baseline.initial : false,
         });
         if (readErrors.local === "CLIPBOARD_TOO_LONG")
@@ -421,6 +502,7 @@ export class ClipboardSync {
           this.deps.trace?.("content-skipped", readErrors.local);
         return;
       }
+      if (await this.clearSyncedCopy(local, remote, readErrors)) return;
       cleared = Object.values(readErrors).includes("CLIPBOARD_EMPTY");
       const skippedCode =
         intent === "copy" && remoteContent
@@ -479,6 +561,8 @@ export class ClipboardSync {
           localWritten: undefined,
           remoteWritten: echoSnapshot(localContent.json),
           localDenied: false,
+          localConcealed: false,
+          syncedCopy: { side: "remote", lease: this.deps.lease },
           initial: false,
         });
         this.deps.trace?.("phone-to-computer-complete");
@@ -489,7 +573,9 @@ export class ClipboardSync {
         let writtenDigest = remoteContent.digest;
         if (!localSnapshot) {
           try {
-            writtenDigest = (await this.readLocal(written, false)).digest;
+            writtenDigest = (
+              await this.readLocal(written, { trace: false })
+            ).digest;
           } catch (error) {
             if (
               !skippableContent(error) &&
@@ -508,6 +594,8 @@ export class ClipboardSync {
           localWritten: localSnapshot,
           remoteWritten: undefined,
           localDenied: false,
+          localConcealed: false,
+          syncedCopy: { side: "local", lease: this.deps.lease },
           initial: false,
         });
         this.deps.trace?.("computer-to-phone-complete");
@@ -525,6 +613,8 @@ export class ClipboardSync {
             : localContent || cleared
               ? false
               : this.baseline.localDenied,
+          localConcealed: this.stillConcealed(local, remote, readErrors.local),
+          syncedCopy: undefined,
           initial: false,
         });
         if (!localDenied) this.deps.trace?.("unchanged-content");
@@ -567,6 +657,8 @@ export class ClipboardSync {
             cleared || local !== this.baseline.local
               ? false
               : this.baseline.localDenied,
+          localConcealed: this.stillConcealed(local, remote, readErrors.local),
+          syncedCopy: undefined,
           initial: false,
         });
         const code = clipboardSyncErrorCode(error);

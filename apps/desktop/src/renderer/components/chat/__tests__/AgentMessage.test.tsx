@@ -100,6 +100,32 @@ describe('agent messages in a collaboration', () => {
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.fork' })).toBeNull();
   });
 
+  it('shows only the sender and error indicators until a short Worker report is opened', async () => {
+    const key = 'appearance.workerReports';
+    localStorage.setItem(key, 'oneLine');
+    try {
+      await act(async () => {
+        renderRow(report('[Auto-bridged: worker 异常终止]\n\nQuota exceeded.'),
+          { kind: 'orca', senderLabel: 'qa', senderSessionId: 'worker-2', autoBridge: true });
+      });
+      expect(document.querySelector('[data-agent-message-body]')).toBeNull();
+      expect(document.querySelector('[data-agent-message-glyph]')?.className).toContain('--error-fg');
+      expect(document.querySelector('[data-agent-auto-report="failed"]')?.className).toContain('--error-fg');
+      const toggle = screen.getByRole('button', { name: /qa, .*expand/ });
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('Quota exceeded.')).toBeTruthy();
+      fireEvent.click(toggle);
+      expect(document.querySelector('[data-agent-message-rail]')).toBeNull();
+      localStorage.removeItem(key);
+      act(() => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: null })); });
+      expect(screen.getByText('Quota exceeded.')).toBeTruthy();
+      expect(document.querySelector('[data-agent-message-toggle]')).toBeNull();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it('renders an untrusted follow-up title as text while preserving the event link', () => {
     const title = 'fix(desktop): $x$ *star* _under_ `code` [link](https://fixture.invalid) \\(closed\\) <img>';
     const url = 'https://github.com/example/repo/pull/42';

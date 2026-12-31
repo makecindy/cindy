@@ -1616,6 +1616,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         config.lifecycleAnnouncementOverride ?? DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT,
       url: store.effectiveUrl(),
       workspaces: { ...config.workspaces },
+      removedProjects: { ...config.removedProjects },
       status: toViewStatus(status, config.enabled),
       lastError: config.enabled ? lastError : null,
       binding: multiTeamKnown() ? legacyBindingView() : binding,
@@ -2573,7 +2574,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             if (live?.key !== key || live.generation !== bound.generation) throw new Error('CARD_ROUTE_CHANGED');
           };
           const transmit = (frame: HookMessage) => { assertCurrent(); return lane.transport?.send(frame) ?? false; };
-          return { route, assertCurrent, botName: binding.scopeName ?? undefined, bindingGeneration: bound.generation, caller: requestId => ({ route, requestId, assertCurrent, apply: (_row, req) => {
+          return { connectionId: connection, route, assertCurrent, botName: binding.scopeName ?? undefined, bindingGeneration: bound.generation, caller: requestId => ({ route, requestId, assertCurrent, apply: (_row, req) => {
             assertCurrent();
             if (!lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_CARDS) ||
                 (req.op === 'create' && !lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_BOUND_CARD))) throw new Error('CARD_SCHEDULE_UNSUPPORTED');
@@ -3185,12 +3186,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     clearAutoBindDefer();
     pendingSlackUnlinks.clear();
     uncertainCommunicationRemovals.clear();
-    if (transport === null) return;
+    if (transport === null) {
+      status = null;
+      lastError = null;
+      return;
+    }
     const t = transport;
     transport = null;
     status = null;
     lastError = null;
-    dispatcher?.onDisconnected(dispatchId('slack'));
+    dispatcher?.onDisconnected(dispatchId('slack'), true);
     drainPendingPrefs();
     drainPendingTools();
     t.dispose();
@@ -3226,7 +3231,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     lane.transport = null;
     lane.status = null;
     lane.lastError = null;
-    dispatcher?.onDisconnected(dispatchId(lane.config.provider));
+    dispatcher?.onDisconnected(dispatchId(lane.config.provider), true);
     lane.serverFeatures = [];
     lane.serverWelcomeReceived = false;
     drainLanePendingRequests(lane);
@@ -3258,10 +3263,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     ) {
       return;
     }
+    const url = store.effectiveUrl().trim();
+    if (url.length === 0) {
+      status = 'error';
+      lastError = 'Slack service endpoint is not configured';
+      notifyStatus(toView());
+      return;
+    }
     serverWelcomeReceived = false;
     let created: HookTransport | null = null;
     created = createTransport({
-      url: store.effectiveUrl(),
+      url,
       getAuthToken,
       refreshAuthToken,
       buildHello: () => buildHello(SLACK_HELLO_FEATURES, true),

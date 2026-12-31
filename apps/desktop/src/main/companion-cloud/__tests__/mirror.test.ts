@@ -423,6 +423,15 @@ describe('companion conversation mirror', () => {
     expect(t.imported()[0]!.map(m => m.sourceId)).toEqual([`cindy:session-1:${long.id}`, `cindy:session-1:${long.id}:p1`]);
   });
 
+  it('reaches a new message behind more restored cloud history than one pass reads', async () => {
+    const t = setup([user('mine')]);
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    t.rows.push(...Array.from({ length: 2_500 }, (_, i) => user(`history ${i}`, { clientId: `cloud-history:${i}` })), user('new local'));
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    expect(t.imported().flat().map(message => message.content[0]!.text)).toEqual(['mine', 'new local']);
+  });
+
   it('does nothing without a canonical Session', async () => {
     const { api, calls } = fakeApi(() => ({}));
     const mirror = createCompanionMirror({ api, state: memoryState().state, humanActorId: () => 'human',

@@ -3,8 +3,10 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveRemoteDaemonRoot, buildRemoteDaemonPaths } from './paths.js';
-import { REMOTE_DAEMON_VERSION, type DaemonEndpointRecord } from './protocol.js';
+import { openDaemonApi } from './bridgeClient.js';
+import type { DaemonApiOptions } from './bridgeAuth.js';
+import { resolveRemoteDaemonRoot } from './paths.js';
+import { REMOTE_DAEMON_VERSION } from './protocol.js';
 import { RemoteDaemonServer } from './edge/daemonServer.js';
 import { createRecoveryStore, forgetGrant, markDeviceRemoved, readGrantedSettings, readGrant, stopRequestPath } from './credentials/recovery.js';
 import { createDesktopMenu } from './platform/desktopMenu.js';
@@ -29,16 +31,15 @@ function parseArgValue(args: string[], flag: string): string | undefined {
   return undefined;
 }
 
-async function readEndpointAndToken(rootDir: string): Promise<{
-  endpoint: DaemonEndpointRecord;
-  token: string;
-}> {
-  const paths = buildRemoteDaemonPaths(rootDir);
-  const endpoint = JSON.parse(
-    await fs.readFile(paths.endpointFile, 'utf8'),
-  ) as DaemonEndpointRecord;
-  const token = (await fs.readFile(paths.tokenFile, 'utf8')).trim();
-  return { endpoint, token };
+async function callRunningDaemon(rootDir: string, route: string, options?: DaemonApiOptions): Promise<number> {
+  const daemon = await openDaemonApi(rootDir);
+  try {
+    const response = await daemon.request(route, options);
+    process.stdout.write(`${JSON.stringify(response.body)}\n`);
+    return response.status === 200 ? 0 : 1;
+  } finally {
+    daemon.close();
+  }
 }
 
 export async function runCli(argv: string[]): Promise<number> {
@@ -211,16 +212,7 @@ export async function runCli(argv: string[]): Promise<number> {
   }
 
   if (command === 'status') {
-    const { endpoint, token } = await readEndpointAndToken(rootDir);
-    const res = await fetch(`${endpoint.url}/api/status`, {
-      headers: {
-        authorization: `Bearer ${token}`,
-        'x-cindy-daemon-instance': endpoint.instanceId,
-      },
-    });
-    const text = await res.text();
-    process.stdout.write(`${text}\n`);
-    return res.ok ? 0 : 1;
+    return callRunningDaemon(rootDir, '/api/status');
   }
 
   if (command === 'stage-upgrade') {
@@ -232,19 +224,9 @@ export async function runCli(argv: string[]): Promise<number> {
     }
     const sha256 =
       parseArgValue(rest, '--sha256') ?? (await computeDirectorySha256(path.resolve(sourceDir)));
-    const { endpoint, token } = await readEndpointAndToken(rootDir);
-    const res = await fetch(`${endpoint.url}/api/upgrade/stage`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'x-cindy-daemon-instance': endpoint.instanceId,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ version, sourceDir: path.resolve(sourceDir), sha256 }),
+    return callRunningDaemon(rootDir, '/api/upgrade/stage', {
+      method: 'POST', timeoutMs: 10 * 60_000, body: { version, sourceDir: path.resolve(sourceDir), sha256 },
     });
-    const text = await res.text();
-    process.stdout.write(`${text}\n`);
-    return res.ok ? 0 : 1;
   }
 
   if (command === 'install-service') {

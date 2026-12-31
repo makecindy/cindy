@@ -126,10 +126,18 @@ export async function downloadLlamaCppAsset(
   }
 }
 
+let nextInvalidJsonWarning = 0;
+function warnInvalidMetadataJson(): void {
+  const now = Date.now();
+  if (now < nextInvalidJsonWarning) return;
+  nextInvalidJsonWarning = now + 60_000;
+  log.warn('HF_METADATA_INVALID_JSON');
+}
+
 export async function resolveHfRepository(
   repo: string,
   signal: AbortSignal,
   ports: LlamaCppDownloadPorts,
 ): Promise<HfRepository> {
-  return resolveHfRepositoryCore(repo, signal, ports);
+  return resolveHfRepositoryCore(repo, signal, ports, warnInvalidMetadataJson);
 }

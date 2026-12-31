@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isGhostHostUiSettingValue, type GhostHostUiSetting } from '@cindy/plugin-protocol';
+import type { PluginHostUiEntry } from '../mcp-apps/hostUiCore.js';
 import type { AppSettingsSection } from './service.js';
 
 export interface PluginSettingsEntry {
@@ -11,6 +12,16 @@ export interface PluginSettingsEntry {
 export interface PluginSettingsStore {
   read(instance: string): Record<string, unknown>;
   write(instance: string, value: Record<string, unknown>): void;
+}
+export function pluginSettingsEntries(entries: Iterable<PluginHostUiEntry>,
+  read: (instance: string) => PluginHostUiEntry | undefined): PluginSettingsEntry[] {
+  return [...entries].flatMap(entry => entry.host.settings?.length ? [{
+    instance: entry.config.plugin!.instance, title: entry.ghost.manifest.name, settings: entry.host.settings,
+    assertCurrent: () => {
+      entry.config.plugin!.assertCurrent();
+      if (read(entry.config.plugin!.instance) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+    },
+  }] : []);
 }
 function settingSchema(field: GhostHostUiSetting): z.ZodType {
   if (field.options) return z.union(field.options.map(option => z.literal(option.value)));

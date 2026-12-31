@@ -145,12 +145,9 @@ export function fileBrowserApiFor(
         acceptGzip: true,
       });
       if (res && res.ok) {
-        const data = res.data as typeof res.data & { contentEncoding?: 'gzip' };
-        if (data.contentEncoding === 'gzip') {
-          const rest = { ...data };
-          delete rest.contentEncoding;
-          return { ok: true, data: { ...rest, content: await gunzipBase64ToText(data.content) } };
-        }
+        const { contentEncoding, ...data } = res.data as typeof res.data & { contentEncoding?: 'gzip' };
+        const content = contentEncoding === 'gzip' ? await gunzipBase64ToText(data.content) : data.content;
+        return { ok: true, data: { ...data, content, notUtf8: data.notUtf8 ?? content.includes('\uFFFD') } };
       }
       return res;
     },
@@ -159,11 +156,17 @@ export function fileBrowserApiFor(
         p.content.length > WRITE_GZIP_MIN_CHARS &&
         (await deviceSupportsGzip(deviceId, p.workdir))
       ) {
+        let contentGz: string | null = null;
         try {
-          const contentGz = await gzipTextToBase64(p.content);
-          if (contentGz.length > WRITE_GZIP_MAX_B64_CHARS) {
-            return await invokeOp(deviceId, 'writeFile', p);
-          }
+          contentGz = await gzipTextToBase64(p.content);
+        } catch (err) {
+          log.warn('gzip compress failed, falling back to plaintext write', {
+            deviceId,
+            relPath: p.relPath,
+            error: String(err),
+          });
+        }
+        if (contentGz !== null && contentGz.length <= WRITE_GZIP_MAX_B64_CHARS) {
           const rest: Record<string, unknown> = { ...p, contentGz };
           delete rest.content;
           const res = await invokeOp<Awaited<ReturnType<LocalFileBrowser['writeFile']>>>(
@@ -183,12 +186,6 @@ export function fileBrowserApiFor(
             return invokeOp(deviceId, 'writeFile', p);
           }
           return res;
-        } catch (err) {
-          log.warn('gzip compress failed, falling back to plaintext write', {
-            deviceId,
-            relPath: p.relPath,
-            error: String(err),
-          });
         }
       }
       return invokeOp(deviceId, 'writeFile', p);

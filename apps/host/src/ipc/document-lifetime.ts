@@ -62,6 +62,7 @@ const contexts = new WeakMap<object, {
     assertCurrent(): void;
     assertDirectories(dirs: readonly string[]): void;
   };
+  capturePicked(sessionId: string, directory: string): { assertCurrent(): void } | undefined;
 }>();
 
 export function requireHostWindowBinding(context: object): WindowBinding {
@@ -292,6 +293,14 @@ export function captureWritableGrant(context: object, sessionId: string, target:
   };
 }
 
+export function captureNewTaskDirectories(context: object, sessionId: string) {
+  return (contexts.get(context) ?? deny()).capture(sessionId, []);
+}
+
+export function capturePickedDirectory(context: object, sessionId: string, directory: string) {
+  return (contexts.get(context) ?? deny()).capturePicked(sessionId, directory);
+}
+
 function isRoot(value: unknown): value is ProjectRootIdentity {
   if (!value || typeof value !== 'object') return false;
   const r = value as ProjectRootIdentity;
@@ -313,22 +322,78 @@ export function createHostDocumentRegistry(now = Date.now) {
   const trackDocument = createMediaRoster();
   const active = new Map<string, Document>();
   const retired = new Map<string, number>();
+  const reopenable = new Map<string, { stream: Stream; instance: string; ticket: string; windowRole?: WindowBinding['windowRole'] }>();
+  const preservedUsed = new Map<string, { created: number; expires: number; ids: Map<string, number> }>();
   const retiredCaptureTickets = new Map<string, { stream: Stream; instance: string; ticket: string }>();
   let refuseBefore = -Infinity;
   const key = (s: Scope) => JSON.stringify([s.document, s.owner.dataOwnerId, s.owner.ownerGeneration, !!s.stream]);
   const createdAt = (document: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(document)
     ? Number.parseInt(document.slice(0, 8) + document.slice(9, 13), 16) : 0;
+  function evictOldestRetired() {
+    const oldest = retired.keys().next().value!;
+    refuseBefore = Math.max(refuseBefore, retired.get(oldest)!);
+    retired.delete(oldest);
+    retiredCaptureTickets.delete(oldest);
+    reopenable.delete(oldest);
+    preservedUsed.delete(oldest);
+  }
+  function prunePreservedUsed(time: number) {
+    for (const [docKey, record] of preservedUsed) {
+      if (record.expires <= time) preservedUsed.delete(docKey);
+    }
+  }
   function close(id: string, created: number, reason: 'explicit' | 'expired' | 'stream-closed' = 'explicit') {
     const life = active.get(id);
     active.delete(id);
-    if (retired.size >= 4096 && !retired.has(id)) {
-      const oldest = retired.keys().next().value!;
-      refuseBefore = Math.max(refuseBefore, retired.get(oldest)!);
-      retired.delete(oldest);
-      retiredCaptureTickets.delete(oldest);
+    const mayReopen = Boolean(
+      life?.stream
+      && !isCaptureTrafficWindowBinding(life.windowBinding)
+      && (reason !== 'explicit' || (!life.windowBinding && life.stream.signal.aborted)),
+    );
+    if (life?.stream && reason !== 'explicit' && !isCaptureTrafficWindowBinding(life.windowBinding)) {
+      if (reopenable.size >= 4096 && !reopenable.has(id)) {
+        const oldestReopenable = reopenable.keys().next().value!;
+        reopenable.delete(oldestReopenable);
+        preservedUsed.delete(oldestReopenable);
+      }
+      reopenable.set(id, {
+        stream: life.stream,
+        instance: life.instance,
+        ticket: life.ticket,
+        windowRole: life.windowBinding?.windowRole,
+      });
+    } else {
+      reopenable.delete(id);
     }
+    if (retired.size >= 4096 && !retired.has(id)) evictOldestRetired();
     retired.set(id, created);
     if (life) {
+      if (mayReopen && life.used.size > 0) {
+        const time = now();
+        let maxExpiry = 0;
+        for (const [usedId, expiry] of life.used) {
+          if (expiry <= time) life.used.delete(usedId);
+          else if (expiry > maxExpiry) maxExpiry = expiry;
+        }
+        if (life.used.size > 0) {
+          prunePreservedUsed(time);
+          if (preservedUsed.size >= 4096 && !preservedUsed.has(id)) {
+            const oldestKey = preservedUsed.keys().next().value!;
+            const oldestRecord = preservedUsed.get(oldestKey)!;
+            preservedUsed.delete(oldestKey);
+            reopenable.delete(oldestKey);
+            if (!retired.has(oldestKey)) {
+              if (retired.size >= 4096) evictOldestRetired();
+              retired.set(oldestKey, oldestRecord.created);
+            }
+          }
+          preservedUsed.set(id, { created: life.created, expires: maxExpiry, ids: new Map(life.used) });
+        } else {
+          preservedUsed.delete(id);
+        }
+      } else {
+        preservedUsed.delete(id);
+      }
       life.closeReason = reason;
       life.streamOutlived = !!life.stream && !life.stream.signal.aborted;
       if (life.stream && isCaptureTrafficWindowBinding(life.windowBinding)) {
@@ -337,6 +402,8 @@ export function createHostDocumentRegistry(now = Date.now) {
       clearTimeout(life.timer);
       life.used.clear();
       life.abort.abort();
+    } else {
+      preservedUsed.delete(id);
     }
   }
   function get(id: string) {
@@ -403,6 +470,11 @@ export function createHostDocumentRegistry(now = Date.now) {
           if (prior && prior.stream === stream && prior.instance === scope.instance && prior.ticket === ticket) {
             return true;
           }
+          const pendingReopen = reopenable.get(id);
+          if (pendingReopen && pendingReopen.stream === stream && pendingReopen.instance === scope.instance && pendingReopen.ticket === ticket) {
+            reopenable.delete(id);
+            preservedUsed.delete(id);
+          }
           return deny();
         }
         if (life.stream !== stream || ticket !== life.ticket) return deny();
@@ -422,14 +494,35 @@ export function createHostDocumentRegistry(now = Date.now) {
         arm(id, life, Math.max(life.expires, sent + DOCUMENT_LIFETIME_MS));
         return true;
       }
+      const reopen = stream ? reopenable.get(id) : undefined;
+      const canReopen = Boolean(reopen && reopen.stream !== stream && reopen.instance === scope.instance);
       if (operation !== 'open' || typeof born !== 'number' || !Number.isSafeInteger(born)
-        || born > time || born + DOCUMENT_LIFETIME_MS <= time || retired.has(id) || (!stream && retired.has(scope.document)) || (!life && created <= refuseBefore)) return deny();
+        || born > time || born + DOCUMENT_LIFETIME_MS <= time || (retired.has(id) && !canReopen)
+        || (!stream && retired.has(scope.document)) || (!life && !canReopen && created <= refuseBefore)) return deny();
       const windowBinding = stream?.takeWindowBinding?.(scope.owner);
       if (life) return !windowBinding && !life.windowBinding && life.stream === stream && life.born === born ? life.ticket : deny();
+      if (canReopen && reopen?.windowRole
+        && (!windowBinding || isCaptureTrafficWindowBinding(windowBinding) || windowBinding.windowRole !== reopen.windowRole)) {
+        return deny();
+      }
       if (windowBinding && (!created || ticket !== undefined || !stream?.windowSignal || stream.windowSignal.aborted)) return deny();
       if (active.size >= 4096) return deny();
+      if (canReopen) {
+        retired.delete(id);
+        reopenable.delete(id);
+      }
+      const used = new Map<string, number>();
+      const priorUsed = stream ? preservedUsed.get(id) : undefined;
+      if (priorUsed) {
+        preservedUsed.delete(id);
+        if (priorUsed.expires > time) {
+          for (const [usedId, expiry] of priorUsed.ids) {
+            if (expiry > time) used.set(usedId, expiry);
+          }
+        }
+      }
       const next: Document = { instance: scope.instance, windowBinding, stream, document: scope.document, born, created,
-        ticket: randomUUID(), abort: new AbortController(), expires: 0, used: new Map() };
+        ticket: randomUUID(), abort: new AbortController(), expires: 0, used };
       active.set(id, next);
       if (stream) trackDocument({ signal: next.abort.signal, owner: scope.owner, document: scope.document });
       const lifetime = windowBinding ? stream?.windowSignal : stream?.signal;
@@ -437,26 +530,35 @@ export function createHostDocumentRegistry(now = Date.now) {
         if (active.get(id) === next && (stream?.signal.aborted || !next.pending?.())) {
           const reason = stream?.isTransportDisconnectOnly?.() === true ? 'stream-closed' : 'explicit';
           close(id, created, reason);
-          if (!windowBinding) retired.delete(id);
+          if (!windowBinding) {
+            retired.delete(id);
+            reopenable.delete(id);
+          }
         }
       }, { once: true, signal: next.abort.signal });
       arm(id, next, born + DOCUMENT_LIFETIME_MS);
       if (windowBinding?.windowRole === 'main' && !isCaptureTrafficWindowBinding(windowBinding)) mainWindowConnected(scope.instance);
       return next.ticket;
     },
-    bind(context: object, scope: Scope, ticket: unknown, checkOwner: () => boolean, writable: boolean, args: unknown[], packet?: unknown, reply?: ReplyTransport) {
+    bind(context: object, scope: Scope, ticket: unknown, checkOwner: () => boolean, writable: boolean, args: unknown[], packet?: unknown, reply?: ReplyTransport, relocate = false) {
       const id = key(scope);
       const life = get(id);
       if (!life || life.instance !== scope.instance || life.stream !== scope.stream || life.ticket !== ticket) return deny();
       const check = () => { if (!checkOwner() || get(id) !== life) deny(); };
       const session = args[0];
       const dirs = args[1];
+      const relocateRequest = relocate && !writable && args.length === 1 && session && typeof session === 'object' && !Array.isArray(session)
+        && typeof (session as { sessionId?: unknown }).sessionId === 'string' && (session as { sessionId: string }).sessionId
+        && typeof (session as { workingDir?: unknown }).workingDir === 'string' && (session as { workingDir: string }).workingDir
+        ? session as { sessionId: string; workingDir: string } : null;
+      const selectionDirs = relocateRequest ? [relocateRequest.workingDir] : dirs;
+      const selectionSession = relocateRequest ? relocateRequest.sessionId : session;
       const picks: ClientDirectorySelection[] = [];
       if (packet !== undefined) {
-        if (!writable || !Array.isArray(packet) || packet.length > 256 || !Array.isArray(dirs)) return deny();
+        if ((!writable && !relocateRequest) || !Array.isArray(packet) || packet.length > 256 || !Array.isArray(selectionDirs)) return deny();
         for (const p of packet) {
-          if (!p || typeof p !== 'object' || !isRoot(p.root) || !dirs.includes(p.root.path)
-            || p.instance !== scope.instance || p.document !== scope.document || typeof session !== 'string' || p.sessionId !== session
+          if (!p || typeof p !== 'object' || !isRoot(p.root) || !selectionDirs.includes(p.root.path)
+            || p.instance !== scope.instance || p.document !== scope.document || typeof selectionSession !== 'string' || p.sessionId !== selectionSession
             || !matchesHostIpcOwnerStamp(p.owner, scope.owner) || typeof p.id !== 'string' || !/^[0-9a-f-]{36}$/.test(p.id)
             || !Number.isSafeInteger(p.expiresAt) || p.expiresAt <= now() || p.expiresAt > now() + PICKER_GRANT_TTL_MS
             || picks.some(prior => prior.id === p.id || prior.root.path === p.root.path)) return deny();
@@ -500,7 +602,26 @@ export function createHostDocumentRegistry(now = Date.now) {
           check();
           if (picks.some(pick => pick.expiresAt <= now())) deny();
         }, assertDirectories };
-      } });
+      },
+        capturePicked(sessionId, directory) {
+          check();
+          if (captured || writable || !relocateRequest || relocateRequest.sessionId !== sessionId
+            || relocateRequest.workingDir !== directory || !picks.length) return undefined;
+          const time = now();
+          for (const [used, expiry] of life.used) if (expiry <= time) life.used.delete(used);
+          if (life.used.size + picks.length > 2048) return deny();
+          const pick = picks.find(item => item.root.path === directory);
+          if (!pick || pick.expiresAt <= time || life.used.has(pick.id)) return deny();
+          verifyRoot(pick.root);
+          life.used.set(pick.id, pick.expiresAt);
+          captured = true;
+          return { assertCurrent() {
+            check();
+            if (pick.expiresAt <= now()) deny();
+            verifyRoot(pick.root);
+          } };
+        },
+      });
       if (life.windowBinding && !isCaptureTrafficWindowBinding(life.windowBinding) && life.stream?.windowKey) {
         nativeWindows.set(context, { ticket: life.ticket, key: life.stream.windowKey });
       }

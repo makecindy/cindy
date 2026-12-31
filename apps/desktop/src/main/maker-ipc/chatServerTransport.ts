@@ -71,9 +71,12 @@ async function readResponseWithLimit(
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  controller.signal.addEventListener('abort', cancel, { once: true });
   try {
     for (;;) {
       const next = await reader.read();
+      controller.signal.throwIfAborted();
       if (next.done) break;
       size += next.value.byteLength;
       if (size > maxBytes) {
@@ -83,7 +86,8 @@ async function readResponseWithLimit(
       chunks.push(next.value);
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
+    controller.signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
   }
   return Buffer.concat(chunks);
 }

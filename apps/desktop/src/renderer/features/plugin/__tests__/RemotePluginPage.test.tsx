@@ -54,7 +54,8 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: { device?: string }) =>
       key === 'settings.ghosts.remote.updateRequired'
-        ? `Update Cindy on ${options?.device ?? '{{device}}'} to read its plugins.` : key,
+        ? `Update Cindy on ${options?.device ?? '{{device}}'} to read its plugins.`
+        : key.startsWith('settings.ghosts.remote.accountReconnect') ? `${key}: ${options?.device}` : key,
     i18n: { language: 'en' },
   }),
   initReactI18next: { type: '3rdParty', init: vi.fn() },
@@ -65,14 +66,16 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 vi.mock('../PluginShareButton', () => ({ PluginShareButton: () => null }));
 vi.mock('../GhostPluginPage', () => ({
-  GhostPluginCard: ({ item, onManage, updateVersion, onUpdate }: {
+  GhostPluginCard: ({ item, accountNotice, onManage, updateVersion, onUpdate }: {
     item: { name: string };
+    accountNotice?: string;
     onManage(): void;
     updateVersion?: string;
     onUpdate?: () => void;
   }) => (
     <>
       <button onClick={onManage}>{item.name}</button>
+      {accountNotice ? <span data-testid="card-account-notice">{accountNotice}</span> : null}
       {updateVersion && onUpdate ? <button onClick={onUpdate}>Update to {updateVersion}</button> : null}
     </>
   ),
@@ -85,6 +88,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
     onToggle(value: boolean): void;
     remoteConfiguration: React.ReactNode;
     remoteFileUpdate?: boolean;
+    remoteAccountNotice?: string;
     onUpdateFromFile(): void;
     onUninstall?: () => void;
     onBack(): void;
@@ -96,6 +100,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
         Disable
       </button>
       {props.remoteConfiguration}
+      {props.remoteAccountNotice ? <span data-testid="detail-account-notice">{props.remoteAccountNotice}</span> : null}
       <button onClick={props.onBack}>Back</button>
       {props.remoteFileUpdate ? <button onClick={props.onUpdateFromFile}>settings.ghosts.detail.updateFromFile</button> : null}
       {props.onUninstall ? <button onClick={props.onUninstall}>Uninstall</button> : null}
@@ -1012,6 +1017,15 @@ describe('selected plugin host', () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
     fireEvent.click(await screen.findByText('computer-a'));
     fireEvent.click(screen.getByText('Uninstall'));
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'settings.ghosts.remote.uninstallOn',
+        description: 'settings.ghosts.uninstallConfirm.description',
+        confirmText: 'settings.ghosts.remote.uninstall',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
     await waitFor(() =>
       expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(true),
     );
@@ -1038,6 +1052,35 @@ describe('selected plugin host', () => {
     });
     expect(localGhosts).not.toHaveBeenCalled();
   });
+  it.each([['here', 'accountReconnect'], ['source', 'accountReconnectInSource']])(
+    'names the computer whose account may need to be reconnected and follows its changes (%s)', async (accountReconnect, key) => {
+      const text = `settings.ghosts.remote.${key}: Study Mac`;
+      let current: string | undefined;
+      let push!: (value: unknown) => void;
+      window.electronAPI.deviceLink.onRemotePush = ((listener: typeof push) => { push = listener; return () => {}; }) as never;
+      const normal = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (device, channel, args) => {
+        if (args[0]?.actionId !== 'management:snapshot') return normal(device, channel, args);
+        const data = snapshot(device);
+        return { effects: [], result: { ...data, ghosts: data.ghosts.map(ghost => ({ ...ghost, ...(current ? { accountReconnect: current } : {}) })) } };
+      });
+      const device = { deviceId: 'computer-a', name: 'Study Mac' };
+      const changed = () => act(async () => push({ deviceId: 'computer-a', channel: 'maker:remote-resources:changed', payload: { collectionId: 'plugins' } }));
+      const ui = render(<RemotePluginPage device={device} online />);
+      await screen.findByText('computer-a');
+      expect(screen.queryByTestId('card-account-notice')).toBeNull();
+      current = accountReconnect;
+      await changed();
+      expect((await screen.findByTestId('card-account-notice')).textContent).toBe(text);
+      fireEvent.click(screen.getByText('computer-a'));
+      expect(screen.getByTestId('detail-account-notice').textContent).toBe(text);
+      ui.rerender(<RemotePluginPage device={device} online={false} />);
+      expect(screen.queryByTestId('detail-account-notice')).toBeNull();
+      ui.rerender(<RemotePluginPage device={device} online />);
+      current = undefined;
+      await changed();
+      await waitFor(() => expect(screen.queryByTestId('detail-account-notice')).toBeNull());
+    });
   it('keeps offline target data, disables writes and never falls back to local APIs', async () => {
     const ui = render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
     fireEvent.click(await screen.findByText('computer-a'));
@@ -1838,10 +1881,132 @@ it.each([[120, 50], [-50, 0]])('switches a remote source without forcing an unpi
   fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
   const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
-  expect(sourceChoice('settings.ghosts.market.publisherKind.official').getAttribute('aria-checked')).toBe('true');
+  expect(sourceChoice('settings.ghosts.page.filterAll').getAttribute('aria-checked')).toBe('true');
   const option = sourceChoice('settings.ghosts.market.publisherKind.community');
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));
   root.scrollTop = 50; fireEvent.click(option);
   expect(root.scrollTop).toBe(expected);
+});
+
+describe.each(['management page', 'interactive-page prompt'] as const)('%s after a lost receipt', surface => {
+  type HostRequest = { actionId?: string; input: { operationId: string } };
+  const receipt = (request: HostRequest, phase: string) => ({ effects: [], result: { operationId: request.input.operationId, phase } });
+  const forgotten = () => { throw new Error('[NOT_FOUND] Operation not found'); };
+  const requests = (action: string) => invoke.mock.calls.map(call => call[2]?.[0]).filter(r => r?.actionId === `management:${action}`);
+  const listReads = () => requests('snapshot').filter(r => r.input?.read !== 'capabilities');
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const managed = surface === 'management page';
+  const unknownShown = () => managed
+    ? notices.warning.mock.calls.some(([message]) => message === 'settings.ghosts.remote.unknown')
+    : screen.queryByText('settings.ghosts.remote.unknown') !== null;
+
+  async function start(begin: (request: HostRequest) => unknown, operation: (request: HostRequest) => unknown) {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) => {
+      const request = args?.[0];
+      if (request?.actionId === 'management:begin') return begin(request);
+      if (request?.actionId === 'management:operation') return operation(request);
+      const response = await normal(device, channel, args);
+      if (managed || request?.actionId !== 'management:snapshot') return response;
+      return { effects: [], result: { ...response.result, uiCapabilityApproval: true,
+        ghosts: response.result.ghosts.map((ghost: ReturnType<typeof snapshot>['ghosts'][number]) => ({ ...ghost, manifest: {
+          ...ghost.manifest, tools: [{ name: 'open', description: 'Open page' }],
+          mcpApps: { ui: { resources: [{ uri: 'ui://planner', file: 'ui.html' }], tools: { open: { resourceUri: 'ui://planner' } } } },
+        } })) } };
+    });
+    if (managed) {
+      render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
+      fireEvent.click(await screen.findByText('computer-a'));
+    } else render(<RemotePluginUiEnablePrompt deviceId="computer-a" />);
+    const name = managed ? 'Disable' : 'newChat.pluginUi.enable';
+    await screen.findByRole('button', { name });
+    const control = () => screen.getByRole<HTMLButtonElement>('button', { name });
+    expect(control().disabled).toBe(false);
+    const reads = listReads().length;
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.click(control()); });
+    return { control, reads };
+  }
+
+  it('unlocks and refreshes once the target forgets an accepted operation, without replaying it', async () => {
+    const { control, reads } = await start(request => receipt(request, 'running'), forgotten);
+    await advance(10_000);
+    expect(control().disabled).toBe(false);
+    expect(notices.warning.mock.calls).toEqual([['settings.ghosts.remote.receiptLost']]);
+    expect(notices.error).not.toHaveBeenCalled();
+    expect(unknownShown()).toBe(false);
+    expect(listReads()).toHaveLength(reads + 1);
+    expect(requests('operation')).toHaveLength(1);
+    expect(requests('begin')).toHaveLength(1);
+    await act(async () => { fireEvent.click(control()); });
+    const begins = requests('begin');
+    expect(begins).toHaveLength(2);
+    expect(begins[1].input.operationId).not.toBe(begins[0].input.operationId);
+  });
+
+  it('stays locked when the original request timed out and the target has no receipt', async () => {
+    const { control, reads } = await start(() => { throw new Error('Request timed out'); }, forgotten);
+    await advance(10_000);
+    expect(requests('operation').length).toBeGreaterThan(1);
+    expect(control().disabled).toBe(true);
+    expect(unknownShown()).toBe(true);
+    expect(notices.warning).not.toHaveBeenCalledWith('settings.ghosts.remote.receiptLost');
+    expect(listReads()).toHaveLength(reads);
+    expect(requests('begin')).toHaveLength(1);
+  });
+
+  it.each(['[DEVICE_LINK_NOT_CONNECTED] offline', 'Request timed out', '[PERMISSION_DENIED] denied'])(
+    'stays locked when reading the accepted operation fails with %s', async message => {
+      const { control, reads } = await start(request => receipt(request, 'running'), () => { throw new Error(message); });
+      await advance(10_000);
+      expect(requests('operation').length).toBeGreaterThan(1);
+      expect(control().disabled).toBe(true);
+      expect(unknownShown()).toBe(true);
+      expect(notices.warning).not.toHaveBeenCalledWith('settings.ghosts.remote.receiptLost');
+      expect(listReads()).toHaveLength(reads);
+      expect(requests('begin')).toHaveLength(1);
+    },
+  );
+
+  it.each(['succeeded', 'failed', 'cancelled'])('keeps the ordinary %s outcome', async phase => {
+    const { control } = await start(request => receipt(request, 'running'), request => receipt(request, phase));
+    await advance(10_000);
+    expect(control().disabled).toBe(false);
+    expect(notices.warning).not.toHaveBeenCalled();
+    expect(notices.error.mock.calls).toEqual(phase === 'failed' ? [['settings.ghosts.remote.actionFailed']] : []);
+    if (managed) {
+      expect(notices.success).toHaveBeenCalledTimes(phase === 'succeeded' ? 1 : 0);
+      expect(notices.info).toHaveBeenCalledTimes(phase === 'cancelled' ? 1 : 0);
+    }
+    expect(requests('operation')).toHaveLength(1);
+    expect(requests('begin')).toHaveLength(1);
+  });
+
+  if (managed) {
+    it('stays locked while the original request is pending even if the target has no receipt', async () => {
+      const { control } = await start(() => new Promise(() => {}), forgotten);
+      await advance(10_000);
+      expect(requests('operation').length).toBeGreaterThan(1);
+      expect(control().disabled).toBe(true);
+      expect(notices.warning).not.toHaveBeenCalledWith('settings.ghosts.remote.receiptLost');
+      expect(requests('begin')).toHaveLength(1);
+    });
+    it('closes a consent prompt whose operation was forgotten without answering it', async () => {
+      let signal: AbortSignal | undefined;
+      confirm.mockImplementationOnce(((_options: unknown, next: AbortSignal) => new Promise<boolean>(resolve => {
+        signal = next;
+        next.addEventListener('abort', () => resolve(false));
+      })) as never);
+      const { control } = await start(request => ({ effects: [], result: { ...receipt(request, 'confirmation').result, consent: {
+        requestId: 'forgotten-consent', purpose: 'ui-capability', initiator: 'user', origin: 'local-file',
+        facts: { kind: 'install', ghostId: 'weather', name: 'Weather', version: '1.0.0', permissions: [] },
+      } } }), forgotten);
+      expect(signal?.aborted).toBe(false);
+      await advance(10_000);
+      expect(signal?.aborted).toBe(true);
+      expect(control().disabled).toBe(false);
+      expect(requests('answer')).toHaveLength(0);
+    });
+  }
 });

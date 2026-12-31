@@ -4,10 +4,16 @@ import {
   adaptPeerInboxToExecutionSubject,
   adaptSharedTaskToExecutionSubject,
   assertSealedExecutionSubject,
+  deriveExecutionActor,
   evaluateTurnExecutionPolicy,
+  isExternalAutoReviewRequester,
+  resolveHostExecutionSubject,
+  type ExecutionActor,
   type ExecutionSubject,
   type ForceConfirmProfile,
   type ImBotAdapterInput,
+  type SelfZoneOutlet,
+  type TurnPolicyEvaluation,
 } from '@cindy/maker-shared/execution-policy';
 
 import {
@@ -85,6 +91,28 @@ export function shouldHardDenyChannelDestructive(
   return evaluateTurnExecutionPolicy(subject, { taskPermissionMode }).hardDenyDestructive;
 }
 
+export function evaluateImBotTurn(
+  input: ImBotAdapterInput & { readonly taskPermissionMode?: string | null },
+): TurnPolicyEvaluation {
+  return evaluateTurnExecutionPolicy(adaptImBotToExecutionSubject(input), {
+    taskPermissionMode: input.taskPermissionMode,
+    guestCapped: input.guestCapped,
+  });
+}
+
+export function resolveImBotExecutionActor(
+  input: ImBotAdapterInput & { readonly turnPolicy?: TurnPermissionPolicy },
+): ExecutionActor {
+  const isOwner = input.isOwner === true
+    ? true
+    : input.isOwner === false
+      || input.guestCapped === true
+      || isExternalAutoReviewRequester(input.turnPolicy?.autoReviewContext)
+      ? false
+      : undefined;
+  return deriveExecutionActor(adaptImBotToExecutionSubject({ ...input, isOwner }));
+}
+
 export function resolveImBotTurnPermissionPolicy(
   input: ImBotAdapterInput & {
     readonly origin: TurnPermissionOrigin;
@@ -114,28 +142,84 @@ export function resolveSharedTaskGuestTurnPermissionPolicy(): TurnPermissionPoli
     origin: { kind: 'desktop' },
   })!;
 }
+export interface TurnActorResolutionInput {
+  readonly sessionId?: string;
+  readonly sharedTaskGuest?: boolean;
+  readonly peerInboxGuest?: boolean;
+  readonly feishuGuest?: boolean;
+  readonly channelGuest?: boolean;
+  readonly turnPolicyRequesterAuthority?: 'owner' | 'guest' | 'unknown';
+  readonly originKind?: string;
+  readonly autoResume?: boolean;
+  readonly companion?: boolean;
+  readonly sourcePlugin?: boolean;
+  readonly forwardedRequest?: boolean;
+  readonly fromMobileClient?: boolean;
+}
 
-export function resolveLegacyOwnerCompatTurnPermissionPolicy(options: {
-  readonly origin: TurnPermissionOrigin;
-  readonly source: 'direct' | 'group';
-  readonly scope?: 'mutating' | 'destructive';
-  readonly confirmationTimeoutMs?: number;
-  readonly onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
-}): TurnPermissionPolicy {
-  return {
-    origin: options.origin,
-    autoReviewContext: {
-      requesterAuthority: 'owner',
-      source: options.source,
-    },
-    confirmationSurface: 'channel',
-    confirmationTimeoutMs: options.confirmationTimeoutMs ?? 30 * 60 * 1_000,
-    ...(options.onInteractionStateChange
-      ? { onInteractionStateChange: options.onInteractionStateChange }
-      : {}),
-    forceConfirmToolCall:
-      options.scope === 'mutating'
-        ? channelForceConfirmMutatingToolCall
-        : channelForceConfirmToolCall,
-  };
+export function resolveExecutionActorFromTurnContext(
+  input: TurnActorResolutionInput,
+): ExecutionActor {
+  if (input.sharedTaskGuest) {
+    return deriveExecutionActor(
+      adaptSharedTaskToExecutionSubject({ isSharedGuestTurn: true, sessionId: input.sessionId }),
+    );
+  }
+  if (input.peerInboxGuest) {
+    return deriveExecutionActor(
+      adaptPeerInboxToExecutionSubject({ sessionId: input.sessionId }),
+    );
+  }
+  if (input.feishuGuest) {
+    return deriveExecutionActor(
+      adaptImBotToExecutionSubject({
+        channel: 'feishu',
+        isOwner: false,
+        chatKind: 'group',
+        sessionId: input.sessionId,
+      }),
+    );
+  }
+  if (input.channelGuest || input.turnPolicyRequesterAuthority === 'guest') {
+    return deriveExecutionActor(
+      adaptImBotToExecutionSubject({
+        channel: 'generic',
+        isOwner: false,
+        chatKind: 'group',
+        sessionId: input.sessionId,
+      }),
+    );
+  }
+  if (input.turnPolicyRequesterAuthority === 'unknown') {
+    return deriveExecutionActor(
+      resolveHostExecutionSubject({
+        outlet: 'desktop',
+        accountScopeActive: false,
+        sessionId: input.sessionId,
+      }),
+    );
+  }
+  let outlet: SelfZoneOutlet = input.fromMobileClient ? 'mobile' : 'desktop';
+  if (input.originKind === 'scheduler') {
+    outlet = 'scheduler';
+  } else if (input.autoResume) {
+    outlet = 'session-handoff';
+  } else if (input.sourcePlugin) {
+    outlet = 'plugin-task';
+  } else if (
+    input.originKind === 'orca'
+    || input.originKind === 'goal'
+    || input.forwardedRequest
+  ) {
+    outlet = 'session-handoff';
+  } else if (input.companion) {
+    outlet = 'companion';
+  }
+  return deriveExecutionActor(
+    resolveHostExecutionSubject({
+      outlet,
+      accountScopeActive: true,
+      sessionId: input.sessionId,
+    }),
+  );
 }

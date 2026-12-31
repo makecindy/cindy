@@ -12,6 +12,9 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { makeBindState, makeProviderBindState, HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_BEHAVIOR,
   HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_SESSION_NEW } from '@cindy/slack-hook-protocol';
 import { createOfficialHookSettingsAdapter } from './official-hook-settings.js';
+import { createProjectWorkspaceSync } from '../../../desktop/src/main/hook-control/projectWorkspaceSync.js';
+import { readImProjectCatalog } from '../../../desktop/src/main/hook-control/projectCatalogCore.js';
+import { loadSidebarSettingsSnapshot } from '../../../desktop/src/main/sidebarSettingsStoreCore.js';
 import { createSlackHookStore } from '../../../desktop/src/main/hook-control/store.js';
 import { createHookControlManager } from '../../../desktop/src/main/hook-control/manager.js';
 import type { HookTransportOpts } from '../../../desktop/src/main/hook-control/transport.js';
@@ -21,7 +24,7 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/m
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { HOOK_CONTROL_INVOKE as keys } from '../../../desktop/src/shared/hookControlIpc.js';
-import { normalizeRecentWorkdirPath } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { normalizeRecentWorkdirPath, upsertRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { normalizeProjectKey } from '../../../desktop/src/shared/projectKeys.js';
 import { IM_OFFICIAL_CHANNELS } from '../assembly/im-official.js';
 
@@ -74,8 +77,13 @@ async function fixture(t: TestContext, productionLease = false) {
     createTransport(opts) { transports.set(opts.url, opts); return { dispose() {}, send(msg) { sent.push(msg.type); if (msg.type === 'tool.request') toolRequest.resolve(); return true; } }; },
     notifyStatus() { notifications.push('status'); } });
   cleanup.push(() => manager.dispose());
+  const projectSync = createProjectWorkspaceSync({
+    getStore: () => store, loadCatalog: () => readImProjectCatalog(() => loadSidebarSettingsSnapshot().hiddenProjectKeys),
+    async registerDirectory(directory) { await upsertRecentWorkdir(directory, Date.now(), process.platform, client); }, onSynced() { notifications.push('project'); }, log,
+  });
   const conn = { officialSettings() { return { store, manager, assertCurrent: lease.assertCurrent }; },
-    projectsChanged() { notifications.push('project'); } };
+    projectsChanged() { notifications.push('project'); },
+    setProjectRemoved: (...change: Parameters<typeof projectSync.setProjectRemoved>) => projectSync.setProjectRemoved(...change) };
   const routes = createOfficialHookSettingsAdapter({ profileDir: profile, connection: () => conn, admission: () => lease,
     isCompanionShadowed: () => false, profileHoldGeneration: () => flags.generation, publish() { notifications.push('companion'); } });
   const checks: Array<() => boolean> = [];
@@ -91,7 +99,7 @@ async function fixture(t: TestContext, productionLease = false) {
   return { profile, notifications, store, manager, raw, flags, file, call, routes, sent, team, transports, checks, toolRequest };
 }
 
-test('ten official actions update the live manager, account file and project database', async t => {
+test('official actions update the live manager, account file and project database', async t => {
   const f = await fixture(t);
   assert.deepEqual(Object.keys(f.routes).sort(), [...IM_OFFICIAL_CHANNELS].sort());
   await f.call(keys.GET);
@@ -124,13 +132,34 @@ test('ten official actions update the live manager, account file and project dat
   assert.equal(f.store.get().workspaces.project, normalizedProject);
   await f.call(keys.SET_PROVIDER_DEFAULT_WORKSPACE, { provider: 'telegram', alias: 'project' });
   assert.equal(f.store.get().telegramDefaultWorkspace, 'project');
+  await f.call(keys.REMOVE_PROJECT, { directory: project });
+  assert.deepEqual(f.store.get().workspaces, {});
+  assert.deepEqual(f.store.get().removedProjects, { project: normalizedProject });
+  assert.equal(f.store.get().telegramDefaultWorkspace, null);
+  assert.equal(f.raw.prepare('SELECT path FROM recent_workdirs').pluck().get(), normalizedProject);
+  assert.deepEqual(loadSidebarSettingsSnapshot().hiddenProjectKeys, []);
+  await f.call(keys.ADD_PROJECT, { directory: project });
+  assert.equal(f.store.get().workspaces.project, normalizedProject);
+  assert.deepEqual(f.store.get().removedProjects, {});
   assert.ok(f.notifications.includes('project') && f.notifications.includes('companion'));
-  assert.equal(f.checks.length, 10);
+  assert.equal(f.checks.length, 12);
   assert.ok(f.checks.every(check => check()));
   f.flags.generation++;
   assert.ok(f.checks.every(check => check()));
   f.flags.authorized = false;
   assert.ok(f.checks.every(check => !check()));
+});
+
+test('removing one project from an unmigrated profile keeps the other legacy workspace', async t => {
+  const f = await fixture(t);
+  const [kept, removed] = ['kept', 'removed'].map(name => normalizeRecentWorkdirPath(path.join(f.profile, name))!);
+  await Promise.all([kept, removed].map(directory => fsp.mkdir(directory)));
+  f.raw.prepare('INSERT INTO recent_workdirs VALUES (?, ?)').run(removed, 1);
+  f.store.setWorkspaces({ kept, removed });
+  await f.call(keys.REMOVE_PROJECT, { directory: removed });
+  assert.deepEqual(f.store.get().workspaces, { kept });
+  assert.deepEqual(f.store.get().removedProjects, { removed });
+  assert.equal(f.store.get().projectCatalogMigrated, true);
 });
 
 test('queued work retains the original owner, hold, writer lease and caller permission', async t => {

@@ -1,6 +1,7 @@
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { classifyAskUserCard, queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import {
   answeredQuestionPreview,
   clipPreviewText,
@@ -389,7 +390,7 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
 
   const excerptFromPending = (): string | null => {
     for (let i = pendingAnswers.length - 1; i >= 0; i--) {
-      const excerpt = normalizeExcerpt(pendingAnswers[i].content);
+      const excerpt = normalizeExcerpt(stripGoalVerdictBlock(pendingAnswers[i].content));
       if (excerpt) return excerpt;
     }
     return null;

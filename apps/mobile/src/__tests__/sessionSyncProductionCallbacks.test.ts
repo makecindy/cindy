@@ -8,6 +8,8 @@ import { createTransientTopicSubscriptionCoordinator } from '@/device-link/trans
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
 import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSnapshotSingleFlight, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { createSessionMessageLifecycleController } from '@/session/sessionMessageLifecycle';
+import { createAppForegroundStateController, type AppForegroundListener } from '@/platform/appForegroundState';
 import type { PendingInteraction, RemoteSession } from '@/session/types';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { buildRemoteHistoryFreshnessKey } from '@/session/remoteHistoryViews';
@@ -24,6 +26,9 @@ import {
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { HistoryViewController, historyViewEndMs, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { callbackExpression } from './fixtures/callbackExpression';
+
+vi.mock('react-native', () => ({ AppState: { currentState: 'unknown' } }));
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -34,10 +39,8 @@ function pageCallback(name: string, bindings: Record<string, unknown>): (...args
   if (cached) return new Function(...Object.keys(bindings), `${cached}\nreturn callback;`)(...Object.values(bindings));
   let expression: ts.Expression | undefined;
   const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name
-      && node.initializer && ts.isCallExpression(node.initializer)
-      && node.initializer.expression.getText(source) === 'useCallback') {
-      expression = node.initializer.arguments[0];
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
+      expression = callbackExpression(node.initializer) ?? expression;
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'useEffect') {
       const callback = node.arguments[0];
@@ -182,7 +185,129 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
   };
 }
 
+function mountDetail(initial: 'unknown' | 'active' | 'background') {
+  const f = fixture(true, false);
+  const lifecycle = createSessionMessageLifecycleController();
+  const listeners = new Set<AppForegroundListener>();
+  let raw = initial;
+  const foreground = createAppForegroundStateController({
+    getRawState: () => raw,
+    addRawListener: listener => {
+      listeners.add(listener);
+      return { remove: () => listeners.delete(listener) };
+    },
+    readNativeForegroundState: async () => null,
+  });
+  Object.assign(f.store, {
+    enterSessionMessageDetail: lifecycle.enter, leaveSessionMessageDetail: lifecycle.leave,
+    captureSessionMessageAuthority: lifecycle.capture, isSessionMessageAuthorityCurrent: lifecycle.canCommit,
+  });
+  let focus!: () => () => void;
+  let subscribe!: () => () => void;
+  let revision = 0;
+  let active: boolean | undefined;
+  const setActive = vi.fn();
+  const hooks = {
+    ...f.bindings, focusRecoverySession: () => () => {}, findRemoteHistoryView: () => ({ setActive }),
+    getEffectiveAppState: foreground.getEffectiveState, subscribeAppForegroundState: foreground.subscribe,
+    useCallback: (callback: unknown) => callback, useRef: (current: unknown) => ({ current }),
+    useState: (value: boolean | number) => {
+      if (typeof value === 'boolean') active = value;
+      return [value, (next: boolean | ((current: number) => number)) => {
+        if (typeof next === 'boolean') active = next;
+        else revision = next(revision);
+      }];
+    },
+    useFocusEffect: (effect: typeof focus) => { focus = effect; },
+    useEffect: (effect: typeof subscribe) => { subscribe = effect; },
+  };
+  const start = source.text.indexOf('const messageAuthorityRef =');
+  const end = source.text.indexOf('const auth = useAuth()', start);
+  const body = ts.transpileModule(source.text.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const refs = new Function(...Object.keys(hooks),
+    `${body}\nreturn { messageScreenFocusedRef, messageAppActiveRef };`)(...Object.values(hooks));
+  return {
+    ...f, focus, subscribe, lifecycle, setActive, refs,
+    snapshot: () => ({ active, revision, visible: lifecycle.isVisible('s1') }),
+    change(next: typeof raw) {
+      raw = next;
+      for (const listener of listeners) listener(next);
+    },
+  };
+}
+
 describe('production session recovery callbacks', () => {
+  it.each(['unknown', 'background', 'active'] as const)('syncs a cached detail active at focus after rendering %s', async initial => {
+    const f = mountDetail(initial);
+    f.change('active');
+    const blur = f.focus();
+    expect(f.lifecycle.isVisible('s1')).toBe(true);
+    const unsubscribe = f.subscribe();
+    expect(f.snapshot()).toEqual({ active: true, visible: true, revision: 1 });
+    await f.sync();
+    expect(f.maker.listMessages).not.toHaveBeenCalled();
+    expect(f.state.rows).toEqual([{ id: 'cached', clientId: 'cached' }]);
+    const completed = { ...session, lastTurnEndedAt: Date.parse(session.updatedAt) };
+    f.maker.getSession.mockResolvedValue(completed);
+    f.bindings.remoteHistoryAvailable = true;
+    f.bindings.getSubscriptionIdentity = () => 7;
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    coordinator.setContext('d1:s1:online');
+    const requestSync = vi.fn(coordinator.request);
+    await pageCallback('syncAfterSubscription', {
+      ...f.refs, contentRecoveryKey: 'd1:s1:7', contentSyncedKey: null, status: 'online', requestSync,
+    })();
+    expect(requestSync).toHaveBeenCalledTimes(1);
+    await requestSync.mock.results[0].value;
+    expect(f.maker.listMessages).toHaveBeenCalledTimes(1);
+    expect(f.state.rows).toEqual(page.messages);
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('d1', 'test', completed, undefined);
+    expect(f.store.setActiveSessionSnapshots).toHaveBeenCalledWith('d1', [], 0);
+    blur();
+    unsubscribe();
+  });
+
+  it('rechecks foreground at subscription and revokes stale reads across background and blur', () => {
+    const f = mountDetail('unknown');
+    const blur = f.focus();
+    f.change('active');
+    const unsubscribe = f.subscribe();
+    expect(f.snapshot()).toEqual({ active: true, visible: true, revision: 1 });
+    expect(f.setActive).toHaveBeenCalledWith(true);
+    const initial = f.lifecycle.capture('s1');
+    f.change('background');
+    expect(f.snapshot()).toEqual({ active: false, visible: false, revision: 1 });
+    expect(f.setActive).toHaveBeenLastCalledWith(false);
+    f.change('active');
+    f.change('active');
+    expect(f.snapshot()).toEqual({ active: true, visible: true, revision: 2 });
+    expect(f.lifecycle.canCommit(initial)).toBe(false);
+    const resumed = f.lifecycle.capture('s1');
+    blur();
+    f.change('background');
+    f.change('active');
+    expect(f.snapshot()).toEqual({ active: true, visible: false, revision: 2 });
+    const leave = f.focus();
+    expect(f.snapshot()).toEqual({ active: true, visible: true, revision: 3 });
+    expect(f.lifecycle.canCommit(resumed)).toBe(false);
+    leave();
+    unsubscribe();
+  });
+
+  it('does not enter from a stale active render when focus lands in the background', () => {
+    const f = mountDetail('active');
+    f.change('background');
+    const blur = f.focus();
+    const unsubscribe = f.subscribe();
+    expect(f.snapshot()).toEqual({ active: false, visible: false, revision: 0 });
+    f.change('active');
+    expect(f.snapshot()).toEqual({ active: true, visible: true, revision: 1 });
+    blur();
+    unsubscribe();
+  });
+
   it('keeps a pushed question when detail and recovery share an older empty list', async () => {
     remoteSessionStore.clear();
     const f = fixture();
@@ -210,6 +335,34 @@ describe('production session recovery callbacks', () => {
     await f.sync();
     expect(f.maker.getPendingInteractions).toHaveBeenCalledTimes(2);
     expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toEqual([]);
+  });
+
+  it('starts a fresh pending read after resolving a revision while an earlier read is in flight', async () => {
+    remoteSessionStore.clear();
+    const setup = (revision: number): PendingInteraction => ({
+      request: { kind: 'plugin_setup', requestId: 'setup-1', revision },
+    });
+    remoteSessionStore.setPendingInteractions('s1', [setup(3)]);
+    const f = fixture();
+    const started = deferred<void>();
+    const firstRead = deferred<PendingInteraction[]>();
+    f.maker.getPendingInteractions.mockImplementationOnce(() => {
+      started.resolve();
+      return firstRead.promise;
+    });
+    const detail = f.sync();
+    await started.promise;
+    remoteSessionStore.markInteractionRevisionResolved('s1', 'setup-1', 3);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+    const recoveryRead = vi.fn(async () => [setup(4)]);
+    const recovery = remoteSessionStore.syncPendingInteractions('s1', 'd1', version =>
+      runSessionPendingInteractionsSnapshotSingleFlight(
+        { deviceId: 'd1', sessionId: 's1', connectionEpoch: 1 }, version, recoveryRead,
+      ), () => true, { finalizeStreaming: true });
+    firstRead.resolve([setup(3)]);
+    await Promise.all([detail, recovery]);
+    expect(recoveryRead).toHaveBeenCalledOnce();
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([setup(4)]);
   });
 
   it.each([null, 'create-failed', 'enqueue-failed'] as const)(
@@ -1095,6 +1248,18 @@ describe('production session recovery callbacks', () => {
       session,
       { preserveFields: ['permissionMode', 'planModeEnabled', 'extraDirs'] },
     );
+  });
+
+  it('keeps a task name that changes while its metadata is being read', async () => {
+    const f = fixture();
+    const pendingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
+    const run = f.sync();
+    await tick();
+    f.bindings.sessionMetaWriteGuard.advanceSnapshotFences('s1', ['title']);
+    pendingMeta.resolve(session);
+    await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('d1', 'test', session, { preserveFields: ['title'] });
   });
 
   it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {

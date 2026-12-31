@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { configureSharedImageAccess, listSharedImageModels } from '../sharedImageCatalog.js';
+import { configureSharedImageAccess, invokeSharedImageSource, listSharedImageModels } from '../sharedImageCatalog.js';
 import { BUILTIN_PROVIDERS } from '@cindy/model-providers';
 import type { ProviderShareReceived } from '@cindy/device-link';
 
@@ -59,5 +59,45 @@ describe('shared OpenAI media catalog', () => {
       sharedImageGeneration: true, sharedBuiltinOpenAiImage: true,
     } });
     expect(await listSharedImageModels('share:s1')).toEqual([]);
+  });
+
+  it('forwards preSend and onRequestWritten for shared image invocations', async () => {
+    const share = mocks.share as ProviderShareReceived;
+    configureSharedImageAccess({ captureOwner: () => () => true, getReceivedShares: () => [share], findReceivedShare: () => share, invoke: mocks.invoke });
+    let written = false;
+    let active = true;
+    const assertCurrent = vi.fn(() => {
+      if (!written && !active) throw new Error('DEFERRED');
+    });
+    mocks.invoke.mockImplementationOnce(async (_deviceId, _channel, _args, options) => {
+      options?.preSend?.();
+      options?.onRequestWritten?.();
+      active = false;
+      options?.preSend?.();
+      return { ok: true, result: { accepted: true } };
+    });
+
+    await expect(
+      invokeSharedImageSource('share:s1', { op: 'shared-image', action: 'start' }, assertCurrent, {
+        onRequestWritten: () => { written = true; },
+      }),
+    ).resolves.toEqual({ accepted: true });
+    expect(written).toBe(true);
+    expect(assertCurrent).toHaveBeenCalledTimes(3);
+
+    written = false;
+    active = true;
+    mocks.invoke.mockImplementationOnce(async (_deviceId, _channel, _args, options) => {
+      options?.preSend?.();
+      active = false;
+      options?.preSend?.();
+      return { ok: true, result: { accepted: true } };
+    });
+    await expect(
+      invokeSharedImageSource('share:s1', { op: 'shared-image', action: 'start' }, assertCurrent, {
+        onRequestWritten: () => { written = true; },
+      }),
+    ).rejects.toThrow('DEFERRED');
+    expect(written).toBe(false);
   });
 });

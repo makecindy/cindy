@@ -299,6 +299,13 @@ describe("native crash diagnostics parsing and storage", () => {
     expect(parse({ work: work.replace("thr=net", "thr=private") }).work).toBeUndefined();
     expect(parse({ work: work.replace("|by=native", "") }).work).toBeUndefined();
     expect(parse({ work: work.slice(0, work.indexOf("|thr=")) }).work).toBe(work.slice(0, work.indexOf("|thr=")));
+    for (const kind of ["inherit", "tap", "pool", "kotlin", "expo", "image", "art", "cindy"]) {
+      const detailed = `${work.replace("thr=net", `thr=${kind}`)}|top=75/25`;
+      expect(parse({ work: detailed }).work).toBe(detailed);
+    }
+    expect(parse({ work: `${work}|top=u/u` }).work).toBe(`${work}|top=u/u`);
+    expect(parse({ work: `${work}|top=99/25` }).work).toBeUndefined();
+    expect(parse({ work: `${work}|top=u/25` }).work).toBeUndefined();
   });
 
   it("probes the bridge and tolerates old or failing native builds", () => {

@@ -35,6 +35,7 @@ vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: ({ labe
 vi.mock('@/session/CompanionChoice', () => ({ CompanionChoice: (p: any) => { h.choices.push(p); return <span data-choice={p.label} />; } }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: (p: any) => { h.sheet = p; return p.visible ? <div data-testid="sheet">{p.trailingAction ? <header><button data-testid={p.trailingAction.testID} disabled={p.trailingAction.disabled || p.trailingAction.busy} onClick={p.trailingAction.onPress}>{p.trailingAction.label}</button></header> : null}<div data-testid="sheet-body">{p.children}</div></div> : null; } }));
 vi.mock('@/session/CompanionProfileArtifacts', () => ({ CompanionProfileArtifacts: () => null }));
+vi.mock('@/session/CompanionChannelTasks', () => ({ CompanionChannelTasks: () => null }));
 vi.mock('@/session/CompanionPortraitPicker', async original => ({ ...await original<object>(), CompanionPortraitPicker: (p: any) => { h.portrait = p; return <span data-testid="portraits" />; } }));
 vi.mock('@/session/CompanionMemoryPage', () => ({ CompanionMemoryPage: () => <div data-testid="memoryPage" /> }));
 vi.mock('@/session/useCompanionMemory', () => ({ useCompanionMemory: () => ({ busy: false, dirty: false, flush: async () => true, back: async () => false }) }));
@@ -476,4 +477,54 @@ it('shows the empty text instead of a spinner when a reopened page has no automa
   expect(container.querySelector('[role="progressbar"]')).toBeNull();
   expect(container.textContent).toContain('No automations yet');
   expect(byText('devices.resources.retry')).toBeUndefined();
+});
+
+it('keeps the Android delete keepLocalProject toggle on when a late skill editor load finishes', async () => {
+  const deletePanel = {
+    id: 'delete',
+    values: { keepLocalProject: false },
+    action: {
+      id: 'delete-grant',
+      label: 'Delete buddy',
+      tone: 'destructive',
+      fields: [{ id: 'keepLocalProject', label: 'Keep local project', kind: 'toggle' }],
+      confirmation: { title: 'Delete buddy?', confirmLabel: 'Confirm delete' },
+    },
+  };
+  const skillId = 'settings:bot/skills';
+  let resolveSkill!: (value: unknown) => void;
+  h.read.mockImplementation((_invoke: unknown, _device: string, target: { id: string }) => {
+    if (target.id === skillId) {
+      return new Promise(resolve => { resolveSkill = resolve; });
+    }
+    return Promise.resolve({
+      ...home(),
+      panels: home().panels.map(item => item.id === 'skills'
+        ? { id: 'skills', values: {}, entries: [{ id: 'skills', title: 'Skills', resourceId: skillId }] }
+        : item.id === 'delete'
+          ? deletePanel
+          : item),
+    });
+  });
+
+  await render();
+  await press(byTest('companionProfile.skills'));
+  await press(byTest('companionProfile.personalSkills'));
+  await act(async () => h.sheet.onBack()); await settle();
+  await press(byTest('companionProfile.action.delete'));
+  const keepSwitch = container.querySelector<HTMLInputElement>('input[aria-label="Keep local project"]')!;
+  expect(keepSwitch.checked).toBe(false);
+  await act(async () => { keepSwitch.click(); });
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="Keep local project"]')!.checked).toBe(true);
+
+  await act(async () => resolveSkill({
+    resource: { ...resource, ref: { ...ref, id: skillId }, display: { title: 'Skills' } },
+    panels: [form('skill', [{ id: 'body', label: 'Content', kind: 'multiline' }], { body: 'Original' })],
+  }));
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="Keep local project"]')!.checked).toBe(true);
+  await press(byText('Confirm delete'));
+  expect(h.invoke.mock.calls[0][2]).toMatchObject({
+    actionId: 'delete-grant',
+    input: { keepLocalProject: true },
+  });
 });
