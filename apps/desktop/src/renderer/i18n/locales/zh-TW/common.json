@@ -9,6 +9,7 @@
     "directories": "主要工作目錄（第一項為預設目錄）",
     "remove": "移除",
     "add": "新增目錄",
+    "enterPath": "手動輸入路徑",
     "permissions": "權限上限",
     "plan": "唯讀",
     "ask": "由受邀者確認寫入和命令",

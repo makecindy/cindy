@@ -9,6 +9,7 @@
     "directories": "Project folders · first is the default",
     "remove": "Remove",
     "add": "Add folder",
+    "enterPath": "Enter path",
     "permissions": "Permission limit",
     "plan": "Read only",
     "ask": "Guest confirms writes and commands",
