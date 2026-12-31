@@ -27,6 +27,7 @@ export interface ExtractedStep {
   hiddenTaken?: number;
   hiddenCandidates?: string[];
   uncappedControls?: ScreenControl[];
+  cappedBindings?: ReadonlyMap<string, ControlBinding>;
   planControls?: ScreenControl[];
   awayFieldIds?: ReadonlySet<string>;
   controlAreas?: ReadonlyMap<string, string>;
@@ -434,6 +435,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
       signIn: signIn || (!!snapshot.truncated && /^https?:/i.test(topWeb?.url ?? '')),
     });
   }
+  const uncappedBindings = controls.length > INPUT_HANDOFF_MAX_CONTROLS ? new Map(bindings) : undefined;
   const capped = capControls(controls, bindings, away);
   const deviceCode = findDeviceCode(inScope, controls.some((control) => control.kind === 'text'));
   return {
@@ -451,7 +453,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     ...(hiddenFields.length ? { hiddenFields } : {}),
     ...(hiddenNodes.length ? { hiddenTaken: hiddenNodes.length } : {}),
     ...(hiddenCandidates.length ? { hiddenCandidates: hiddenCandidates.map((node) => JSON.stringify([node.domId ?? null, node.fp])) } : {}),
-    ...(capped !== controls ? { uncappedControls: controls } : {}),
+    ...(capped !== controls && uncappedBindings ? { uncappedControls: controls, cappedBindings: uncappedBindings } : {}),
     ...(away.size ? { awayFieldIds: away } : {}),
     ...(controlAreas.size ? { controlAreas } : {}),
   };
@@ -504,6 +506,10 @@ function isFormEndAction(control: ScreenControl): boolean {
 function isContactField(control: ScreenControl): boolean {
   return isOwnerField(control) && !control.multiline &&
     (control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username');
+}
+
+function isCodeDestination(control: ScreenControl): boolean {
+  return isContactField(control) && control.kind === 'text' && control.contentType !== 'username';
 }
 
 function isPasswordField(control: Extract<InputHandoffControl, { kind: 'text' }>): boolean {
@@ -569,6 +575,7 @@ function isInlineOtpSend(
     const previous = runInArea[runInArea.length - 1];
     if (!isContactField(previous) && previous.contentType !== 'password') return false;
   }
+  const sendsCode = hasOtp || runInArea.some(isCodeDestination);
   let sawField = false;
   let sawContact = false;
   for (let i = index + 1; i < controls.length; i++) {
@@ -577,17 +584,16 @@ function isInlineOtpSend(
     if (isOwnerField(candidate)) {
       if (isOtpCodeField(candidate, true, otpFieldIds)) return true;
       if (candidate.multiline) return false;
-      if (hasOtp && isContactField(candidate) && candidate.contentType !== 'username') sawContact = true;
-      else if (isContactField(candidate) && candidate.contentType !== 'username') return false;
-      if (hasOtp && !sawContact && isPasswordField(candidate)) return true;
+      if (isCodeDestination(candidate)) sawContact = true;
+      else if (hasOtp && !sawContact && isPasswordField(candidate)) return true;
       sawField = true;
       continue;
     }
     if ((!sawField || sawContact) && isBareSendAction(candidate)) continue;
-    if (hasOtp && sawField && !sawContact && isSubmitAction(candidate) && !isSendCodeHelper(candidate) && !isBareSendAction(candidate)) return true;
+    if (sendsCode && sawField && !sawContact && isSubmitAction(candidate) && !isSendCodeHelper(candidate) && !isBareSendAction(candidate)) return true;
     if (isFormEndAction(candidate)) return false;
   }
-  return false;
+  return sendsCode && sawField && !sawContact;
 }
 
 function isForeignNestedAddedAction(
@@ -723,7 +729,7 @@ function capControls(
         : control.kind === 'choice' ? 1
         : control.kind === 'note' && control.tone !== 'info' ? 1
           : control.kind === 'toggle' ? 1
-            : control.kind === 'button' && !control.link ? (isSubmitAction(control) ? 1.5 : 2)
+            : control.kind === 'button' && !control.link ? 2
               : 3;
   const keep = new Set(
     controls
@@ -813,7 +819,20 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
   if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
+  const previous = step.controls.find((control) => control.kind === 'button' && control.primary);
   for (const control of step.controls) if (control.kind === 'button') delete control.primary;
+  const primaryBinding = primaryId ? step.cappedBindings?.get(primaryId) : undefined;
+  if (primaryId && primaryBinding && !step.controls.some((control) => control.id === primaryId)) {
+    const dropped = previous ?? step.controls.findLast((control) => control.kind !== 'text');
+    if (dropped && step.controls.length >= INPUT_HANDOFF_MAX_CONTROLS) {
+      step.controls = step.controls.filter((control) => control !== dropped);
+      step.bindings.delete(dropped.id);
+    }
+    const order = new Map(originalControls.map((control, index) => [control.id, index]));
+    const at = step.controls.findIndex((control) => (order.get(control.id) ?? -1) > primaryIndex);
+    step.controls.splice(at < 0 ? step.controls.length : at, 0, { ...originalControls[primaryIndex] });
+    step.bindings.set(primaryId, primaryBinding);
+  }
   if (primaryId) {
     const target = step.controls.find((control): control is Extract<ScreenControl, { kind: 'button' }> =>
       control.id === primaryId && control.kind === 'button');
