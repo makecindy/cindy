@@ -3,8 +3,10 @@ import { extractIpcError } from '@/utils/ipcError';
 import {
   capturePeerUpstreamAttempt,
   isPeerSteadilyUnavailableError,
+  isPeerUpstreamProbed,
   recordPeerUpstreamDisconnected,
   subscribePeerUpstreamCleared,
+  subscribePeerUpstreamProbersChanged,
   type PeerUpstreamAttemptFence,
 } from './remoteChannelBackoff';
 
@@ -165,6 +167,18 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
     arm(deviceId, state);
   });
 
+  const canRetryAutomatically = (state: ReadState) =>
+    state.failures <= MAX_AUTOMATIC_RETRIES && !state.responsiveReadUsed;
+
+  const offProbersChanged = subscribePeerUpstreamProbersChanged(() => {
+    for (const [deviceId, state] of states) {
+      if (!state.awaitingPeer || isPeerUpstreamProbed(deviceId)) continue;
+      state.awaitingPeer = false;
+      state.automaticRetryDue = canRetryAutomatically(state);
+      arm(deviceId, state);
+    }
+  });
+
   const clearAll = () => {
     for (const deviceId of [...states.keys()]) forget(deviceId);
   };
@@ -221,10 +235,10 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
       state.until = Date.now()
         + withJitter(Math.min(RETRY_BASE_MS * 2 ** (state.failures - 1), RETRY_MAX_MS));
       state.awaitingPeer = isPeerSteadilyUnavailableError(deviceId, error)
+        && isPeerUpstreamProbed(deviceId)
         && state.upstreamFence !== undefined
         && recordPeerUpstreamDisconnected(deviceId, error, state.upstreamFence);
-      state.automaticRetryDue = !state.awaitingPeer
-        && state.failures <= MAX_AUTOMATIC_RETRIES && !state.responsiveReadUsed;
+      state.automaticRetryDue = !state.awaitingPeer && canRetryAutomatically(state);
       yieldTurn(deviceId);
       arm(deviceId, state);
     },
@@ -281,6 +295,7 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
     dispose(): void {
       offShown();
       offUpstreamCleared();
+      offProbersChanged();
       readers.delete(reader);
       clearAll();
     },

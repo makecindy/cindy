@@ -141,6 +141,30 @@ export function subscribePeerUpstreamCleared(listener: (deviceId: string) => voi
   return () => { upstreamClearedListeners.delete(listener); };
 }
 
+type PeerUpstreamProber = (deviceId: string) => boolean;
+const upstreamProbers = new Set<PeerUpstreamProber>();
+const upstreamProbersChangedListeners = new Set<() => void>();
+
+export function notifyPeerUpstreamProbersChanged(): void {
+  for (const listener of upstreamProbersChangedListeners) listener();
+}
+
+export function registerPeerUpstreamProber(probes: PeerUpstreamProber): () => void {
+  upstreamProbers.add(probes);
+  return () => {
+    if (upstreamProbers.delete(probes)) notifyPeerUpstreamProbersChanged();
+  };
+}
+
+export function isPeerUpstreamProbed(deviceId: string): boolean {
+  return [...upstreamProbers].some((probes) => probes(deviceId));
+}
+
+export function subscribePeerUpstreamProbersChanged(listener: () => void): () => void {
+  upstreamProbersChangedListeners.add(listener);
+  return () => { upstreamProbersChangedListeners.delete(listener); };
+}
+
 export function clearPeerUpstreamDisconnected(deviceId: string): void {
   const expiredUnnotified = peerUpstreamExpiredUnnotified.delete(deviceId);
   const wasDisconnected = peerUpstreamDisconnectedByDevice.delete(deviceId) || expiredUnnotified;

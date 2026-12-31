@@ -65,6 +65,8 @@ import {
   recordPeerUpstreamDisconnected,
   remoteSessionSyncPauseRemainingMs,
   resumeRemoteSessionSync,
+  notifyPeerUpstreamProbersChanged,
+  registerPeerUpstreamProber,
   subscribePeerUpstreamCleared,
 } from './remoteChannelBackoff';
 import {
@@ -424,6 +426,7 @@ export function useDeviceLinkRemoteProjects(
     const wasActive = periodicReconcileWasActiveRef.current;
     periodicReconcileWasActiveRef.current = periodicReconcileActive;
     if (periodicReconcileActive && !wasActive) wakeRemoteReconcileRef.current();
+    if (!periodicReconcileActive && wasActive) notifyPeerUpstreamProbersChanged();
   }, [periodicReconcileActive]);
   useEffect(() => {
     const gate = mainPresenceRef.current;
@@ -1354,6 +1357,8 @@ export function useDeviceLinkRemoteProjects(
       },
     );
     wakeRemoteReconcileRef.current = periodicReconcile.wake;
+    const offUpstreamProber = registerPeerUpstreamProber((deviceId) =>
+      periodicReconcileActiveRef.current && eligible.has(deviceId) && !isRemoteSessionSyncPaused(deviceId));
     const refreshDueSessions = limitReconcilerScope(periodicReconcile, () => {
       const selection = getEffectiveSelectedMachineId();
       return (id) => selection === MACHINE_ALL || selection.includes(id) || isDeviceSessionViewed(id)
@@ -1998,6 +2003,7 @@ export function useDeviceLinkRemoteProjects(
       offUpstreamCleared();
       wakeArchivedRetriesRef.current = () => undefined;
       periodicReconcile.stop();
+      offUpstreamProber();
       for (const t of activeReseedTimers.values()) clearTimeout(t);
       activeReseedTimers.clear();
       for (const deviceId of archivedReads.keys()) clearArchivedSessionRetry(deviceId);

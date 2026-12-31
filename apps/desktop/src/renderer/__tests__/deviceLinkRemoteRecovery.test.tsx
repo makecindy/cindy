@@ -40,6 +40,7 @@ vi.mock('@/lib/logger', () => ({
 
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { remoteProjectsStore, useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
+import { isPeerUpstreamProbed, subscribePeerUpstreamProbersChanged } from '@/features/device-link/remoteChannelBackoff';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
@@ -440,6 +441,26 @@ describe('multi-device recovery lifecycle', () => {
     );
     await settle();
     expect(subscribe).toHaveBeenCalledExactlyOnceWith('slow', ['sessions']);
+  });
+
+  it('only claims to probe eligible peers while this window reconciles them', async () => {
+    const changed = vi.fn();
+    onTestFinished(subscribePeerUpstreamProbersChanged(changed));
+    const { rerender, unmount } = renderHook(({ active }) => useDeviceLinkRemoteProjects(active), {
+      initialProps: { active: true },
+    });
+    await settle();
+    expect(isPeerUpstreamProbed('slow')).toBe(true);
+    expect(isPeerUpstreamProbed('unknown')).toBe(false);
+    changed.mockClear();
+    rerender({ active: false });
+    expect(isPeerUpstreamProbed('slow')).toBe(false);
+    expect(changed).toHaveBeenCalledTimes(1);
+    rerender({ active: true });
+    expect(isPeerUpstreamProbed('slow')).toBe(true);
+    unmount();
+    expect(isPeerUpstreamProbed('slow')).toBe(false);
+    expect(changed).toHaveBeenCalledTimes(2);
   });
 
   it('transient sessions subscribe failure is retried by the periodic reconcile', async () => {

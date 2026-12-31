@@ -44,7 +44,7 @@ import {
 import { DeviceLinkError, PEER_NOT_REACHED_MESSAGE, parseRemoteCollectionListRequest, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { parseRemoteBots, remoteBotKey, isRemoteBotUnread, remoteBotUnread } from '../remoteBotRoster';
 import { setDataOwnerGeneration, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { clearAllPeerUpstreamDisconnected, clearPeerUpstreamDisconnected, isPeerUpstreamDisconnected } from '@/features/device-link/remoteChannelBackoff';
+import { clearAllPeerUpstreamDisconnected, clearPeerUpstreamDisconnected, isPeerUpstreamDisconnected, registerPeerUpstreamProber } from '@/features/device-link/remoteChannelBackoff';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus, subscribeBotReadState } from '../botReadState';
@@ -1641,8 +1641,41 @@ describe.each([
 
   describe('when the computer is listed online but cannot be reached', () => {
     const notReached = () => new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_NOT_CONNECTED] ${PEER_NOT_REACHED_MESSAGE}`);
-    beforeEach(() => clearAllPeerUpstreamDisconnected());
-    afterEach(() => clearAllPeerUpstreamDisconnected());
+    let stopProbing: () => void;
+    beforeEach(() => {
+      clearAllPeerUpstreamDisconnected();
+      stopProbing = registerPeerUpstreamProber(() => true);
+    });
+    afterEach(() => {
+      stopProbing();
+      clearAllPeerUpstreamDisconnected();
+    });
+
+    it('keeps its own retries in a window that does not probe the computer', async () => {
+      stopProbing();
+      let reachable = false;
+      onList(async (collectionId) => {
+        if (!reachable) throw notReached();
+        return healthy(collectionId);
+      });
+      const { result } = mount();
+      await advance(0);
+      reachable = true;
+      await advance(delays[0]);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+      expect(result.current.bots).toHaveLength(1);
+      expect(result.current.groups.size).toBe(1);
+    });
+
+    it('takes its own retries back, still bounded, when probing stops', async () => {
+      onList(async () => { throw notReached(); });
+      mount();
+      await advance(600_000);
+      expect(calls()).toEqual({ teammates: 1, groups: 1 });
+      act(() => stopProbing());
+      await advance(3_600_000);
+      expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    });
 
     it('reads each list once, then waits for the connection probe to succeed', async () => {
       let reachable = false;
