@@ -164,6 +164,15 @@ function collectCellParts(node: Node, parts: string[]): void {
       }
       return;
     }
+    if (/^https?:\/\//i.test(href) && URL.canParse(href)) {
+      const label = normalizeCellWhitespace(linkParts.join(''));
+      if (label) {
+        const destination = new URL(href).href.replace(/[()\\&]/g, '\\$&');
+        const escapedLabel = label.replace(/[\\[\]`*_~<>&]/g, '\\$&');
+        parts.push(`[${escapedLabel}](${destination})`);
+        return;
+      }
+    }
     parts.push(...linkParts);
     return;
   }
