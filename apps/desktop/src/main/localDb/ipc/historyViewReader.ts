@@ -185,12 +185,14 @@ function isTurnSplitMark(id: string): boolean {
   return createHash('sha1').update(id).digest().readUInt16BE(0) % TURN_SPLIT_MARK_INTERVAL === 0;
 }
 
-function historyTurnStarts(calls: readonly HistoryCallIndexes[], omitUnreachableSubagents: boolean): number[] {
+type UnreachableCalls = 'keep' | 'omit-results' | 'omit-all';
+
+function historyTurnStarts(calls: readonly HistoryCallIndexes[], unreachable: UnreachableCalls): number[] {
   const starts: number[] = [];
   let reach = calls.length;
   for (let index = calls.length - 1; index >= 0; index--) {
     const { subagent, result } = calls[index];
-    if (omitUnreachableSubagents && subagent < 0) continue;
+    if ((unreachable !== 'keep' && result < 0) || (unreachable === 'omit-all' && subagent < 0)) continue;
     reach = Math.min(reach, subagent, result);
     if (reach >= index) starts.push(index);
   }
@@ -201,10 +203,11 @@ function historyTurnSplit(
   rows: readonly HistoryMessageSource[], calls: readonly HistoryCallIndexes[], from: number, stored: number,
   complete: boolean,
 ): number {
-  for (const omitUnreachableSubagents of complete ? [false] : [false, true]) {
-    const starts = historyTurnStarts(calls, omitUnreachableSubagents).filter((index) => index >= from && index < stored);
+  const tiers: UnreachableCalls[] = complete ? ['keep'] : ['keep', 'omit-results', 'omit-all'];
+  for (const unreachable of tiers) {
+    const starts = historyTurnStarts(calls, unreachable).filter((index) => index >= from && index < stored);
     const early = starts.filter((index) => index - from <= (stored - from) / 2);
-    if (starts.length === 0 || (early.length === 0 && !complete && !omitUnreachableSubagents)) continue;
+    if (starts.length === 0 || (early.length === 0 && unreachable !== tiers.at(-1))) continue;
     return early.find((index) => isTurnCommentary(rows[index - 1]))
       ?? early.find((index) => isTurnSplitMark(rows[index].id)) ?? starts[0];
   }
@@ -278,23 +281,26 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         );
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
-      const projectTurn = (complete: boolean) => {
+      const laterHalf = (start: number) => start + Math.ceil((raw.length - start) / 2);
+      const projectTurn = (complete: boolean, resume = 0) => {
         const rows = [...raw, ...live];
         const calls = historyCallIndexes(rows);
         let projected: HistoryViewItem<T>[] = [];
         let full = false;
-        for (let from = 0; from < raw.length;) {
+        let turnStart = resume;
+        for (let from = resume; from < raw.length;) {
           const start = historyTurnSplit(rows, calls, from, raw.length, complete);
           if (start < 0) break;
           const next = project(live, true, false, start);
           if (next.length === 0) break;
           projected = next;
+          turnStart = start;
           if (!next.slice(-HISTORY_VIEW_PAGE_ITEMS).some((item) =>
             Buffer.byteLength(JSON.stringify(item), 'utf8') > TURN_SPLIT_ITEM_BYTES)) break;
           full = true;
-          from = start + Math.ceil((raw.length - start) / 2);
+          from = laterHalf(start);
         }
-        return { items: projected, full: full || projected.length > HISTORY_VIEW_PAGE_ITEMS };
+        return { items: projected, full: full || projected.length > HISTORY_VIEW_PAGE_ITEMS, start: turnStart };
       };
       const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', HISTORY_VIEW_LIMIT_MESSAGES['scan-budget']);
       const liveRows = (stored: readonly T[]) => {
@@ -366,7 +372,8 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         if (!settled) {
           if (!exhausted && boundaryRows === 0) {
             commentaryRows += rows.filter(isTurnCommentary).length;
-            if (!outlined || rowBytes.length < turnProbeRows || commentaryRows < HISTORY_VIEW_PAGE_ITEMS) continue;
+            if (!outlined || before || !deps.running(sessionId)
+              || rowBytes.length < turnProbeRows || commentaryRows < HISTORY_VIEW_PAGE_ITEMS) continue;
             turnProbeRows *= 2;
             projectAll();
             if (items.length > 0) continue;
@@ -396,16 +403,26 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       }
       if (stale) projectAll();
       if (cut && items.length === 0) items = project(live, true);
-      if (cut && items.length === 0) {
-        items = projectTurn(false).items;
+      let turnFrom = 0;
+      const splitTurn = () => {
+        const turn = projectTurn(false, turnFrom);
+        if (turn.items.length === 0) return false;
+        items = turn.items;
+        turnFrom = laterHalf(turn.start);
         insideTurn = true;
-      }
+        exhausted &&= turn.start === 0;
+        return true;
+      };
+      if (cut && items.length === 0) splitTurn();
       if (cut && items.length === 0) unavailable();
       const pageRows = [...raw, ...live];
-      const safeStarts = insideTurn
-        ? new Set(historyTurnStarts(historyCallIndexes(pageRows), true).map((index) => pageRows[index].id))
+      const pageSafeStarts = () => insideTurn
+        ? new Set(historyTurnStarts(historyCallIndexes(pageRows), 'omit-all').map((index) => pageRows[index].id))
         : historyPageSafeStarts(pageRows);
-      if (outlined) {
+      let safeStarts = pageSafeStarts();
+      const betweenTurnSteps = !!beforeAnchor && !isHistoryPageBoundary(beforeAnchor)
+        && raw.length > 0 && !isHistoryPageBoundary(raw[raw.length - 1]);
+      const hydrateVisible = async () => {
         const candidate = items.slice(historyPageStart(items, safeStarts, false));
         const ids: string[] = [];
         mapHistoryViewMessages(candidate, (rows) => {
@@ -417,6 +434,14 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         const hydrated = new Map(bodies.map((row) => [row.id, row]));
         items.splice(items.length - candidate.length, candidate.length,
           ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
+      };
+      if (outlined) {
+        await hydrateVisible();
+        while ((insideTurn || betweenTurnSteps) && items.slice(-2).some((item) =>
+          Buffer.byteLength(JSON.stringify(item), 'utf8') > HISTORY_VIEW_PAGE_BYTES) && splitTurn()) {
+          safeStarts = pageSafeStarts();
+          await hydrateVisible();
+        }
       }
       if (options.workLines && !before) {
         const rows = [...raw, ...live];

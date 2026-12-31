@@ -566,6 +566,16 @@ describe('history scan budget', () => {
     expect(coveredIds(source, received)).toEqual(source.map((message) => message.id));
   });
 
+  it.each([
+    { kind: 'progress', content: 'Continuing', agentMeta: { turnCompleted: true } },
+    { kind: 'subagent', content: '# Child report', agentMeta: { turnCompleted: true, parentUuid: 'toolu_child' } },
+  ])('does not start a page at a $kind completion seal', async ({ content, agentMeta }) => {
+    const source = Array.from({ length: 2500 }, (_, n) => n === 2100
+      ? { ...row(n, 'assistant'), content, agentMeta } : { ...row(n), content: 'x' });
+    const page = await reader(source).api.page('s');
+    expect(Number(page.nextCursor)).toBeLessThan(1500);
+  });
+
   it('returns a full visible page before scanning an older oversized work group', async () => {
     const older = Array.from({ length: 2500 }, (_, i) => row(i));
     const latest = Array.from({ length: 20 }, (_, i) => row(2500 + i, 'user'));
@@ -848,6 +858,93 @@ describe('a single turn that outgrows the scan budget', () => {
     expect(shown).toEqual(source.filter((message) => message.role !== 'thinking').map((message) => message.id));
   });
 
+  const crowded = (count: number, orphan: 'toolu_agent' | 'background') => {
+    const source: HistoryMessageSource[] = [{ ...row(0, 'user'), content: 'Question' }];
+    const call = (toolUseId: string, toolName: string) => source.push({ ...row(source.length, 'tool_use'), toolUseId, content: { toolName, toolUseId, input: {} } });
+    const result = (toolUseId: string) => source.push({ ...row(source.length, 'tool_result'), toolUseId, content: 'done' });
+    call(orphan, orphan === 'background' ? 'Bash' : 'Agent');
+    while (source.length < count) source.push({ ...row(source.length), content: 'x' });
+    for (let round = 0; round < 4; round++) {
+      call(`toolu_sub-${round}`, 'Agent');
+      for (let step = 0; step < 50; step++) {
+        source.push({ ...row(source.length), content: 'x', agentMeta: { parentUuid: `toolu_sub-${round}` } });
+        if (step % 2 === 0) continue;
+        call(`ask-${round}-${step}`, 'AskUserQuestion');
+        source.push({ ...row(source.length), content: 'x' });
+        result(`ask-${round}-${step}`);
+      }
+      result(`toolu_sub-${round}`);
+      source.push({ ...row(source.length, 'assistant'), content: `Checked ${round}` });
+    }
+    result(orphan);
+    for (let tail = 0; tail < 3; tail++) source.push({ ...row(source.length), content: 'x' });
+    return source;
+  };
+
+  describe.each(['toolu_agent', 'background'] as const)('when the result of a call beyond the scan arrives last (%s)', (orphan) => {
+    it('keeps every step of the subagents within the scan', async () => {
+      const source = crowded(13000, orphan);
+      const { received } = await walk(source, true);
+      const counts = new Map<string, number>();
+      for (const item of historyViewLeaves(received)) {
+        if (item.type === 'messages' && item.deferred?.parentToolUseId) counts.set(item.deferred.parentToolUseId, item.deferred.messageCount);
+      }
+      const subagents = source.filter((message) => message.role === 'tool_use' && message.toolUseId?.startsWith('toolu_sub-')).map((message) => message.toolUseId!);
+      expect(Object.fromEntries(counts)).toEqual(Object.fromEntries(subagents.map((id) => [id, 50])));
+    });
+
+    it('keeps calls within the scan on the same page as their results', async () => {
+      const source = crowded(13000, orphan);
+      const { cursors } = await walk(source, true);
+      const indexes = new Map<string, number[]>();
+      source.forEach((message, index) => {
+        if (message.toolUseId && message.toolUseId !== orphan) indexes.set(message.toolUseId, [...indexes.get(message.toolUseId) ?? [], index]);
+      });
+      const split = cursors.filter((cursor) => [...indexes.values()].some(([call, result]) => call < Number(cursor) && Number(cursor) <= result));
+      expect(split).toEqual([]);
+    });
+
+    it('keeps the page start while a subagent keeps working', async () => {
+      const source = steps(6500, 0);
+      source.splice(1, 1, { ...source[1], toolUseId: orphan, content: { toolName: 'Agent', toolUseId: orphan, input: {} } });
+      const live = 'toolu_live';
+      source.push({ ...row(source.length, 'tool_use'), toolUseId: live, content: { toolName: 'Agent', toolUseId: live, input: {} } },
+        { ...row(source.length + 1, 'tool_result'), toolUseId: orphan, content: 'done' });
+      const starts = new Set<string>();
+      for (let round = 0; round < 40; round++) {
+        source.push({ ...row(source.length), content: 'x', agentMeta: { parentUuid: live } });
+        starts.add((await open(source, true).api.page('s', undefined, true)).nextCursor!);
+      }
+      expect(starts.size).toBeLessThanOrEqual(2);
+    });
+  });
+
+  it.each([
+    { name: 'small', text: '' },
+    { name: 'large', text: 'x'.repeat(350) },
+  ])('keeps a delivered turn within the budget on one page ($name progress notes)', async ({ text }) => {
+    const source = delivered(steps(1600, 2)).map((message) => message.role === 'assistant' && !message.agentMeta
+      ? { ...message, content: `${message.content}${text}` } : message);
+    const { api, rowsRead } = open(source, false);
+    const latest = await api.page('s', undefined, true);
+    const older = await api.page('s', source.at(-1)!.id, true);
+    for (const page of [latest, older]) {
+      expect(page).toMatchObject({ hasMore: false, nextCursor: null });
+      expect(page.items.filter((item) => item.type === 'work')).toHaveLength(1);
+    }
+    expect(coveredIds(source, latest.items)).toEqual(source.map((message) => message.id));
+    expect(coveredIds(source, older.items)).toEqual(source.slice(0, -1).map((message) => message.id));
+    expect(rowsRead()).toBe(2 * source.length - 1);
+  });
+
+  it('reads an older page of a running task as far back as before', async () => {
+    const source = delivered(steps(1600, 2)).map((message) => message.role === 'assistant' && !message.agentMeta
+      ? { ...message, content: `${message.content}${'x'.repeat(350)}` } : message);
+    source.push({ ...row(source.length, 'user'), content: 'Next' }, row(source.length + 1));
+    const page = await open(source, true).api.page('s', String(source.length - 2), true);
+    expect(page).toMatchObject({ hasMore: false, nextCursor: null });
+  });
+
   it('cuts again when the folded steps would not fit in one page', async () => {
     const source = steps(6500, 2).map((message) => message.role === 'assistant'
       ? { ...message, content: `Checked ${'x'.repeat(350)}` } : message);
@@ -855,13 +952,31 @@ describe('a single turn that outgrows the scan budget', () => {
     expect(coveredIds(source, received)).toEqual(source.map((message) => message.id));
   });
 
-  it('reads a bounded number of rows per page when every progress note stays visible', async () => {
+  it.each([
+    { name: 'a progress note', steps: 6500 },
+    { name: 'a tool result', steps: 6503 },
+  ])('keeps pages within the byte limit once usage details are restored (turn ends with $name)', async ({ steps: count }) => {
+    const source = delivered(steps(count, 10)).map((message) => message.role === 'assistant' && !message.agentMeta
+      ? { ...message, agentMeta: { usage: 'x'.repeat(3000) } } : message);
+    const byId = new Map(source.map((message) => [message.id, message]));
+    const brief = source.map((message) => ({ ...message,
+      agentMeta: (message.agentMeta as { turnCompleted?: boolean } | null | undefined)?.turnCompleted ? message.agentMeta : null }));
+    const { list } = reader(brief);
+    const api = createHistoryViewReader<HistoryMessageSource>({ list, outline: list,
+      hydrate: async (_sid, ids) => ids.map((id) => byId.get(id)!), anchor: async (_sid, id) => byId.get(id)!, running: () => false });
+    const { received, cursors } = await walkHistory(api, source, true);
+    expect(coveredIds(source, received)).toEqual(source.map((message) => message.id));
+    expect(cursors.length).toBeLessThanOrEqual(8);
+  });
+
+  it('stops a running turn early only on its latest page', async () => {
     const source = steps(6500, 10).map((message) => message.role === 'assistant'
       ? { ...message, content: `# Finding\n${'x'.repeat(3000)}` } : message);
     const { api, rowsRead } = open(source, true);
-    let before: string | undefined;
-    for (let page = 0; page < 10; page++) before = (await api.page('s', before, true)).nextCursor ?? undefined;
-    expect(rowsRead()).toBeLessThanOrEqual(10 * 2000);
+    const latest = await api.page('s', undefined, true);
+    expect(rowsRead()).toBe(2000);
+    await api.page('s', latest.nextCursor!, true);
+    expect(rowsRead()).toBe(2000 + 12000);
   });
 
   it('lets a mounted client follow a turn past the budget and page back to its question', async () => {
