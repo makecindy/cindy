@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   readWindowThemeSnapshot: vi.fn<() => { mode: string; needsTransparentWindow?: boolean } | null>(() => null),
   createdWindows: [] as MockSecondaryWindowInstance[],
   openExternal: vi.fn(async () => undefined),
+  getDisplayMatching: vi.fn(),
 }));
 vi.mock('electron', () => ({
   BrowserWindow: class {
@@ -87,7 +88,7 @@ vi.mock('electron', () => ({
   app: { isPackaged: false },
   ipcMain: { on: vi.fn(), handle: vi.fn() },
   nativeTheme: { shouldUseDarkColors: false },
-  screen: {},
+  screen: { getDisplayMatching: mocks.getDisplayMatching, getDisplayNearestPoint: mocks.getDisplayMatching },
   shell: { openExternal: mocks.openExternal },
 }));
 vi.mock('../mcp-apps/retentionV2Flag.js', () => ({
@@ -129,6 +130,7 @@ import {
   updateSecondaryWindowVisibleSessions,
 } from '../secondary-windows';
 import { sidebarWindowExpansion } from '../sidebarWindowExpansion';
+import { markRsbWindowWebContentsId } from '../right-sidebar-window/registry';
 import {
   configureGpuRenderingPolicy,
   resetActiveGpuRenderingPolicyForTest,
@@ -142,6 +144,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.browserWindowOptions.length = 0;
   mocks.readWindowThemeSnapshot.mockReturnValue(null);
+  mocks.getDisplayMatching.mockReturnValue({ workArea: { x: 0, y: 0, width: 2560, height: 1440 } });
   mocks.createdWindows.length = 0;
   vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
 });
@@ -320,6 +323,7 @@ describe('session window link targets', () => {
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
     let bounds = { x: 100, y: 80, width: 1000, height: 760 };
     const sourceWin = {
+      webContents: { id: 1 },
       isDestroyed: () => false,
       isMaximized: () => false,
       isFullScreen: () => false,
@@ -346,6 +350,75 @@ describe('session window link targets', () => {
     } finally {
       sidebarWindowExpansion.update(sourceWin, 0, workArea);
     }
+  });
+
+  describe('from a detached sidebar window', () => {
+    const laptop = { x: 0, y: 33, width: 1710, height: 1079 };
+    const external = { x: 1710, y: 0, width: 2560, height: 1415 };
+    const fakeWindow = (
+      id: number,
+      bounds: { x: number; y: number; width: number; height: number },
+      state: { maximized?: boolean; fullScreen?: boolean; minimized?: boolean; normal?: typeof bounds } = {},
+    ) => ({
+      webContents: { id },
+      isDestroyed: () => false,
+      isMaximized: () => !!state.maximized,
+      isFullScreen: () => !!state.fullScreen,
+      isSimpleFullScreen: () => false,
+      isMinimized: () => !!state.minimized,
+      getBounds: () => ({ ...bounds }),
+      getNormalBounds: () => ({ ...(state.normal ?? bounds) }),
+    }) as unknown as BrowserWindow;
+    const sidebar = (x: number, y = 112) => fakeWindow(901, { x, y, width: 520, height: 760 });
+    const main = { x: 0, y: 33, width: 1360, height: 860 };
+
+    beforeEach(() => {
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+      markRsbWindowWebContentsId(901);
+      mocks.getDisplayMatching.mockImplementation(({ x }: { x: number }) => ({
+        workArea: x < external.x ? laptop : external,
+      }));
+    });
+    afterEach(() => __resetSecondaryWindowsForTests());
+
+    const open = (mainWindow: BrowserWindow | null, source: BrowserWindow, point?: { x: number; y: number }) => {
+      registerSecondaryWindowIpc({ getMainWindow: () => mainWindow });
+      openSessionInNewWindow('task', source, null, point);
+      const { x, y, width, height } = mocks.browserWindowOptions.at(-1)! as unknown as typeof main;
+      return { x, y, width, height };
+    };
+
+    it('uses the main window size beside the sidebar window on its own display', () => {
+      expect(open(fakeWindow(1, main), sidebar(1800))).toEqual({ x: 2332, y: 112, width: 1360, height: 860 });
+    });
+
+    it('stays on screen and leaves the sidebar title visible when both cannot fit', () => {
+      expect(open(fakeWindow(1, main), sidebar(595))).toEqual({ x: 350, y: 252, width: 1360, height: 860 });
+    });
+
+    it.each(['maximized', 'fullScreen', 'minimized'] as const)(
+      'uses the restored size of a %s main window',
+      (state) => {
+        const mainWindow = fakeWindow(1, { ...laptop }, { [state]: true, normal: main });
+        expect(open(mainWindow, sidebar(1800))).toMatchObject({ width: 1360, height: 860 });
+      },
+    );
+
+    it('falls back to the default size without a main window', () => {
+      expect(open(null, sidebar(1800))).toEqual({ x: 2332, y: 112, width: 1280, height: 800 });
+    });
+
+    it('fits the display when the main window is larger than it', () => {
+      expect(open(fakeWindow(1, { x: 1710, y: 0, width: 2400, height: 1300 }), sidebar(595))).toEqual(laptop);
+    });
+
+    it('leaves drops and other source windows on their existing sizes and positions', () => {
+      const mainWindow = fakeWindow(1, main);
+      expect(open(mainWindow, mainWindow)).toEqual({ x: 30, y: 63, width: 1360, height: 860 });
+      expect(open(mainWindow, fakeWindow(2, { x: 200, y: 100, width: 700, height: 600 })))
+        .toEqual({ x: 230, y: 130, width: 700, height: 600 });
+      expect(open(mainWindow, sidebar(1800), { x: 500, y: 300 })).toEqual({ x: 420, y: 276, width: 520, height: 760 });
+    });
   });
 
   it('passes computed voice global shortcut support via additionalArguments for Linux X11 and Wayland secondary windows', () => {

@@ -249,11 +249,11 @@ test('a connection that is just an API key starts the way it always did', async 
   assert.deepEqual(started.map(options => [options.sessionId, options.providerId, options[NATIVE_SUBSCRIPTION_ACCOUNT]]), [['task', 'work-key', undefined]]);
 });
 
-test('whether an account is below the reserve kept from others comes from its own current quota, and is unknown when that cannot be read', async t => {
+test('whether an account is below the reserve kept from others comes from its own current quota, and an unreadable Claude quota counts as below', async t => {
   const f = await fixture(t, [{ facts: signedIn('a', 95) }, { facts: signedIn('b', 50) }, { facts: { ...signedIn('c'), usage: undefined } },
     { facts: { ...signedIn('d', 95), authenticated: false } }]);
   const below = (id: string) => f.core.belowReserve('anthropic', id, MODEL, 10);
-  assert.deepEqual(await Promise.all(f.ids.map(below)), [true, false, undefined, undefined]);
+  assert.deepEqual(await Promise.all(f.ids.map(below)), [true, false, true, undefined]);
 
   f.known.set(f.ids[1]!, signedIn('b', 91));
   assert.equal(await below(f.ids[1]!), true);
@@ -270,6 +270,7 @@ test('account status names the reason an account cannot run', () => {
 
 const RESERVE = 20;
 const BELOW_RESERVE = /MODEL_SELECTION_UNAVAILABLE.*belowReserve/;
+const QUOTA_UNREADABLE = /MODEL_SELECTION_UNAVAILABLE.*quotaUnreadable/;
 const MINUTE = 60_000;
 const kinds: [string, SubscriptionProvider, string][] = [['Claude', 'anthropic', MODEL], ['ChatGPT', 'openai', 'gpt-5.4']];
 
@@ -407,7 +408,8 @@ for (const [name, kind, model] of kinds) {
     f.signIn('owner@example.invalid', { main: 50 });
     f.usageUnreadable();
     await f.save(null, 85);
-    await f.start();
+    if (kind === 'anthropic') await assert.rejects(f.start, QUOTA_UNREADABLE);
+    else await f.start();
 
     f.signIn('owner@example.invalid', { main: 50 });
     f.later(4 * MINUTE);
@@ -454,12 +456,13 @@ for (const [name, kind, model] of kinds) {
   });
 }
 
-test('other parts of Host can read the same account facts but cannot invalidate a login or reject its credentials', async t => {
+test('other parts of Host can read the same account facts and report rejected credentials, but cannot invalidate a login', async t => {
   const f = await limitedFixture(t, 'anthropic', MODEL, { pooled: true });
   f.signIn('owner@example.invalid', { main: 50 });
   const shared = activeHostSubscriptionAccounts()!.facts;
   const [{ id }] = readPool('anthropic')!.accounts as [SubscriptionAccountConfig];
-  assert.deepEqual(Object.keys(shared).sort(), ['facts', 'known', 'onAccountChange']);
+  assert.deepEqual(Object.keys(shared).sort(), ['credentialOf', 'facts', 'known', 'onAccountChange', 'rejectCredential']);
+  assert.equal('invalidate' in shared, false);
 
   assert.equal(await f.beforeSend(), false);
   assert.equal(shared.known('anthropic', id)?.identity, 'owner@example.invalid');

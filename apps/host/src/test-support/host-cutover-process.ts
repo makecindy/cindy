@@ -20,6 +20,12 @@ const barrierJsUrl = new URL('../agent/platform-startup-barrier.js', import.meta
 const cutoverUrl = new URL('../agent/production-cutover.ts', import.meta.url).href;
 const cutoverJsUrl = new URL('../agent/production-cutover.js', import.meta.url).href;
 const VIRTUAL_CUTOVER = 'cindy:host-cutover-process-fixture';
+const chromiumProxyUrl = new URL('../chromium-proxy.ts', import.meta.url).href;
+const macSystemProxyUrl = new URL('../macos-system-proxy.ts', import.meta.url).href;
+const outboundProxyUrl = new URL('../outbound-proxy.ts', import.meta.url).href;
+const VIRTUAL_CHROMIUM_PROXY = 'cindy:host-chromium-proxy-fixture';
+const VIRTUAL_MAC_SYSTEM_PROXY = 'cindy:host-mac-system-proxy-fixture';
+const PROXY_HELPER = process.env.CINDY_HOST_TEST_PROXY_HELPER;
 
 function eventsFile(): string | undefined {
   const dir = process.env.CINDY_HOST_PROCESS_EVENTS_DIR;
@@ -111,11 +117,34 @@ export function resolve(specifier: string, context: ResolveHookContext, next: Ne
       return { url: import.meta.url, shortCircuit: true };
     if ((requested === cutoverUrl || requested === cutoverJsUrl) && context.parentURL !== VIRTUAL_CUTOVER)
       return { url: VIRTUAL_CUTOVER, shortCircuit: true };
+    if (PROXY_HELPER && context.parentURL.split('?')[0] === outboundProxyUrl) {
+      if (requested === chromiumProxyUrl) return { url: VIRTUAL_CHROMIUM_PROXY, shortCircuit: true };
+      if (requested === macSystemProxyUrl) return { url: VIRTUAL_MAC_SYSTEM_PROXY, shortCircuit: true };
+    }
   }
   return next(specifier, context);
 }
 
-export function load(url: string, context: LoadHookContext, next: NextLoad): LoadHookResult {
+export function load(url: string, context: LoadHookContext, next: NextLoad): LoadHookResult | Promise<LoadHookResult> {
+  if (PROXY_HELPER && url.split('?')[0] === cutoverUrl) {
+    const withProcessTable = (loaded: LoadHookResult): LoadHookResult => {
+      const source = Buffer.from(loaded.source as string | Uint8Array).toString('utf8');
+      return /^export (?:async )?function userProcessTable\b/m.test(source) ? { ...loaded, source }
+        : { ...loaded, source: source + '\nexport { userProcessTable };\n' };
+    };
+    const loaded = next(url, context) as LoadHookResult | Promise<LoadHookResult>;
+    return loaded instanceof Promise ? loaded.then(withProcessTable) : withProcessTable(loaded);
+  }
+  if (url === VIRTUAL_CHROMIUM_PROXY) return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(chromiumProxyUrl)};
+    import { createChromiumProxyHelper as create } from ${JSON.stringify(chromiumProxyUrl)};
+    const assets = ${PROXY_HELPER};
+    export const createChromiumProxyHelper = options => create({ ...options, assets: () => assets });
+  ` };
+  if (url === VIRTUAL_MAC_SYSTEM_PROXY) return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(macSystemProxyUrl)};
+    export const readScutilProxyOutput = async () => '<dictionary> {\\n  ProxyAutoConfigEnable : 1\\n  ProxyAutoConfigURLString : http://127.0.0.1:9/proxy.pac\\n}\\n';
+  ` };
   if (url !== VIRTUAL_CUTOVER) return next(url, context);
   return {
     format: 'module',
@@ -125,16 +154,36 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       import { captureCutoverStartup as realCapture, openProductionCutover as realOpen, listenForCutoverClient } from ${JSON.stringify(cutoverUrl)};
       import { admitHostProfile } from ${JSON.stringify(new URL('../agent/handover-admission.ts', import.meta.url).href)};
       import { CLIENT_REGISTRY_DIRECTORY } from ${JSON.stringify(new URL('../../../desktop/src/main/host-cutover-launch.ts', import.meta.url).href)};
+      import { bootNamed } from ${JSON.stringify(new URL('./boot-identity.ts', import.meta.url).href)};
       import { join } from 'node:path';
+      ${PROXY_HELPER ? `import { userProcessTable } from ${JSON.stringify(cutoverUrl)};` : ''}
+      import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
+      const realProcesses = ${PROXY_HELPER ? 'userProcessTable' : 'null'};
+      const above = (rows, pid) => {
+        const chain = [];
+        for (let at = pid; rows.has(at) && !chain.includes(at); at = rows.get(at).parent) chain.push(at);
+        return chain;
+      };
+      const startedHere = (rows, pid) => pid !== process.pid && above(rows, pid).includes(process.pid);
+      const ownProcesses = rows => new Map([...rows].filter(([pid]) => above(rows, process.pid).includes(pid) || startedHere(rows, pid)));
+      const inventory = async profile => {
+        if (!realProcesses) return new Map();
+        const rows = ownProcesses(await realProcesses(profile));
+        logHostProcessEvent({ type: 'process_check', desktop: [...rows].filter(([pid, row]) => row.desktop && startedHere(rows, pid)).length });
+        return rows;
+      };
       export async function captureCutoverStartup(profile, requested, windows) {
         const snapshot = await realCapture(profile, requested, windows);
         if (snapshot && !('linux' in snapshot) && !('windows' in snapshot)) {
-          return { ...snapshot, before: new Map(), boot: { ...snapshot.boot, boot: process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test' }, quietSinceBoot: true };
+          const booted = process.env.CINDY_HOST_TEST_BOOTED_AT_NS;
+          return { ...snapshot, before: realProcesses ? ownProcesses(snapshot.before) : new Map(),
+            boot: { ...snapshot.boot, boot: bootNamed(process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test') },
+            quietSinceBoot: !booted || BigInt(snapshot.revision) < BigInt(booted) };
         }
         return snapshot;
       }
       export async function startHostProfileCutover(profile, startup, drizzle, held, releaseServiceLease) {
-        const cutover = await realOpen(profile, startup, undefined, async () => new Map())
+        const cutover = await realOpen(profile, startup, undefined, () => inventory(profile))
           .catch(error => { releaseServiceLease(); throw error; });
         const occupancy = await admitHostProfile(profile, drizzle, cutover?.cutover, held).catch(async error => {
           try { await cutover?.release(); } finally { releaseServiceLease(); }

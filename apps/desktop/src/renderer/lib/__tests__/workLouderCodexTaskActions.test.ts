@@ -96,8 +96,80 @@ describe('workLouderCodexTaskActions', () => {
     expect(mocks.toast.success).toHaveBeenCalled();
   });
 
+  it('preserves business JSON across ordinary turns even when it matches the verdict schema', async () => {
+    const replies = [
+      '结果：\n{"goal_status":"complete","count":2}',
+      '{"goal_status":"continue"}',
+      'Before {"goal_status":"waiting"} after',
+      'Report\n```json\n{"goal_status":"blocked","reason":"stock"}\n```',
+      '{"goal_setup":true,"ready":true}',
+    ];
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      { role: 'assistant', content: [{ type: 'text', text: '{"goal_' }, { type: 'text', text: 'status":"waiting"}' }] },
+      ...replies.map((content) => ({ role: 'assistant', content })).reverse(),
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledWith(
+      [...replies, '{"goal_status":"waiting"}'].map((text) => `## Cindy\n\n${text}`).join('\n\n'),
+    );
+    expect(mocks.listMessagesFor).toHaveBeenCalledTimes(1);
+  });
+
+  it('only hides verdicts between the objective and completion across remote pages', async () => {
+    const status = '{"goal_status":"complete","reason":"ok"}';
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      { role: 'assistant', content: status },
+      { role: 'assistant', content: '', agentMeta: { goalCompletion: { turnsUsed: 2 } } },
+      {
+        role: 'assistant',
+        content: `Done.\n${status}`,
+        id: 'cursor',
+        createdAt: '2026-08-18T02:00:00.000Z',
+        agentMeta: { remoteRowsTrimmed: true },
+      },
+    ]).mockResolvedValueOnce([
+      { role: 'assistant', content: 'Working.\n{"goal_status":"continue"}' },
+      { role: 'user', content: 'Run', agentMeta: { goalObjective: { updated: false } } },
+      { role: 'assistant', content: status },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledWith(
+      `## Cindy\n\n${status}\n\n## User\n\nRun\n\n## Cindy\n\nWorking.\n\n## Cindy\n\nDone.\n\n## Cindy\n\n${status}`,
+    );
+    expect(mocks.listMessagesFor).toHaveBeenCalledTimes(2);
+  });
+
+  it('defers filtering until an older page confirms an unfinished goal and preserves user JSON', async () => {
+    const status = '{"goal_status":"waiting"}';
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Next.\n{"goal_' }, { type: 'text', text: 'status":"waiting"}' }],
+        id: 'cursor',
+        createdAt: '2026-08-18T02:00:00.000Z',
+        agentMeta: { remoteRowsTrimmed: true },
+      },
+    ]).mockResolvedValueOnce([
+      { role: 'user', content: 'Edit', agentMeta: { goalObjective: { updated: true } } },
+      { role: 'assistant', content: `First.\n${status}` },
+      { role: 'user', content: status, agentMeta: { goalObjective: { updated: false } } },
+      { role: 'assistant', content: status },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledWith(
+      `## Cindy\n\n${status}\n\n## User\n\n${status}\n\n## Cindy\n\nFirst.\n\n## User\n\nEdit\n\n## Cindy\n\nNext.`,
+    );
+  });
+
   it('copies assistant prose without trailing goal blocks', async () => {
     mocks.listMessagesFor.mockResolvedValueOnce([
+      { role: 'assistant', content: '', agentMeta: { goalCompletion: { turnsUsed: 1 } } },
       {
         role: 'assistant',
         content: 'Done.\n```json\n{"goal_status":"complete","reason":"ok"}\n```',
@@ -116,7 +188,7 @@ describe('workLouderCodexTaskActions', () => {
     mocks.listMessagesFor.mockResolvedValueOnce([
       {
         role: 'assistant',
-        content: 'Payload:\n{"goal_status":"draft","count":2}',
+        content: 'Payload:\n{"goal_status":"complete","count":2}',
         id: 'assistant-1',
         createdAt: '2026-08-18T02:00:00.000Z',
       },
@@ -131,7 +203,7 @@ describe('workLouderCodexTaskActions', () => {
     await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
 
     expect(mocks.writeText).toHaveBeenCalledWith(
-      '## Cindy\n\n{"goal_setup":"ready"}\n\n## Cindy\n\nPayload:\n{"goal_status":"draft","count":2}',
+      '## Cindy\n\n{"goal_setup":"ready"}\n\n## Cindy\n\nPayload:\n{"goal_status":"complete","count":2}',
     );
   });
 
@@ -146,6 +218,7 @@ describe('workLouderCodexTaskActions', () => {
       {
         role: 'user',
         content: 'hello',
+        agentMeta: { goalObjective: { updated: false } },
         id: 'user-1',
         createdAt: '2026-08-18T01:00:00.000Z',
       },
@@ -160,6 +233,7 @@ describe('workLouderCodexTaskActions', () => {
 
   it('warns instead of copying an empty heading for a goal-only conversation', async () => {
     mocks.listMessagesFor.mockResolvedValueOnce([
+      { role: 'assistant', content: '', agentMeta: { goalCompletion: { turnsUsed: 1 } } },
       { role: 'assistant', content: '{"goal_setup":true,"ready":true}', id: 'goal-only', createdAt: '2026-08-18T02:00:00.000Z' },
     ]);
 
