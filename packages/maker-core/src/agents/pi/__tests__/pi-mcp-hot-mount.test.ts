@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentDeps, PiExtraSpawnConfig } from '../../base-agent.js';
 import type { AuthAdapter } from '../../../interfaces/auth-adapter.js';
 import type { Logger } from '../../../interfaces/logger.js';
+import type { McpProvider } from '../../../interfaces/mcp-provider.js';
 
 const captured = vi.hoisted(() => ({
   env: {} as Record<string, string | undefined>,
@@ -183,6 +184,69 @@ afterEach(async () => {
 });
 
 describe('PiAgent MCP hot-mount', () => {
+  it('recomputes allowed custom MCP providers during IM read-only hot sync', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-mcp-im-sync-'));
+    tempDirs.push(root);
+    const agentHome = path.join(root, 'pi-home');
+    const workingDir = path.join(root, 'repo');
+    await fs.mkdir(agentHome, { recursive: true });
+    await fs.mkdir(workingDir, { recursive: true });
+
+    const providers: McpProvider[] = [
+      { name: 'cindy', getConfigFingerprint: () => 'cindy-1' },
+      { name: 'local_custom', remoteCustomMcp: false, getConfigFingerprint: () => 'local-1' },
+      { name: 'remote_a', remoteCustomMcp: true, getConfigFingerprint: () => 'a-1' },
+    ];
+    let tokenSeq = 0;
+    const routed: string[][] = [];
+    const preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']> = async (passed) => {
+      routed.push(passed.map(provider => provider.name));
+      const id = ++tokenSeq;
+      const servers = passed
+        .filter(provider => provider.name === 'remote_a' || provider.name === 'remote_b')
+        .map(provider => ({ name: provider.name, url: `http://127.0.0.1:${50000 + id}/mcp/${provider.name}` }));
+      return {
+        mcpBridge: { token: `tok-${id}`, servers },
+        mcpEnv: {},
+        disposeSessionCtx: () => {},
+        closeSessionInstance: () => {},
+      };
+    };
+
+    const agent = new PiAgent({
+      auth: createAuth(),
+      runtimeConfig: {},
+      resolvePiAgentHome: () => agentHome,
+      binaryPath: process.execPath,
+      logger: createNoopLogger(),
+      mcpProviders: providers,
+      preparePiExtraSpawnConfig,
+    });
+    const handle = await agent.startSession({
+      sessionId: 'pi-im-1',
+      workingDir,
+      model: 'claude-sonnet-4-6',
+      readOnlyTools: true,
+      imProjectQuery: { requested: false, imLazyWorktree: true },
+    });
+
+    try {
+      expect(routed[0]).toEqual(['cindy', 'remote_a']);
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+      providers.push({ name: 'remote_b', remoteCustomMcp: true, getConfigFingerprint: () => 'b-1' });
+      await expect(handle.syncMcpServers!()).resolves.toEqual({
+        status: 'synced',
+        added: ['remote_b'],
+        removed: [],
+        updated: [],
+      });
+      expect(routed.at(-1)).toEqual(['cindy', 'remote_a', 'remote_b']);
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
+  });
+
   it('hot-mounts added and removed servers via mcp-sync without restarting Pi and falls back to recycle if unsupported', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-mcp-hot-mount-'));
     tempDirs.push(root);

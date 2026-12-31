@@ -2562,11 +2562,15 @@ export class PiAgent extends BaseAgent {
       ? ['cindy_memory', 'cindy']
       : ['cindy_group_history', 'cindy_memory', 'cindy'];
     const allowImLazyCustomMcp = imQuery?.imLazyWorktree === true && !imQuery.snapshot;
-    const mcpProviders = imQuery
-      ? (this.deps.mcpProviders ?? []).filter(
-          p => imQueryAllowedMcpNames.includes(p.name) || (allowImLazyCustomMcp && p.remoteCustomMcp === true),
-        )
-      : hardReadOnly ? [] : this.deps.mcpProviders ?? [];
+    const selectMcpProviders = (providers: NonNullable<AgentDeps['mcpProviders']>) => (
+      imQuery
+        ? providers.filter(
+            p => imQueryAllowedMcpNames.includes(p.name) || (allowImLazyCustomMcp && p.remoteCustomMcp === true),
+          )
+        : hardReadOnly ? [] : providers
+    );
+    const mcpProviders = selectMcpProviders(this.deps.mcpProviders ?? []);
+    const currentMcpProviders = () => selectMcpProviders(this.deps.mcpProviders ?? []);
     const filesystemReadTools = ['read', 'grep', 'find', 'ls'];
     const snapshotHiddenTools = imQuery?.snapshot ? new Set(filesystemReadTools) : undefined;
     const readOnlyToolNames = [
@@ -3667,7 +3671,7 @@ export class PiAgent extends BaseAgent {
         vendorOptions: vendorOpts,
         sessionId: opts.sessionId,
       };
-      for (const provider of mcpProviders) {
+      for (const provider of currentMcpProviders()) {
         const fp = provider.getConfigFingerprint?.(ctx);
         if (fp !== undefined && !out.has(provider.name)) out.set(provider.name, fp);
       }
@@ -7985,7 +7989,7 @@ export class PiAgent extends BaseAgent {
         };
         const previewVendorOptions = buildProbeVendorOptions();
         const preview = await this.deps.preparePiExtraSpawnConfig(
-          mcpProviders,
+          currentMcpProviders(),
           buildContext(true, previewVendorOptions),
         );
         const previewBridge = preview?.mcpBridge ?? null;
@@ -8017,7 +8021,7 @@ export class PiAgent extends BaseAgent {
           get orcaRemoteLead() { return mutableVendorOptions.orcaRemoteLead; },
         } as Record<string, unknown>;
         const nextExtra = await this.deps.preparePiExtraSpawnConfig(
-          mcpProviders,
+          currentMcpProviders(),
           buildContext(false, nextVendorOptions),
         );
         if (!nextExtra) return { status: 'requires-recycle' };
