@@ -500,6 +500,8 @@ import { createOrcaTeamService, rebaseRestoredWorkerTerminal, type OrcaTeamServi
 import { createProviderGroupHeldWorkerTerminals } from '../../provider-group/heldWorkerTerminals.js';
 import { createProviderGroupHeldRecovery } from '../../provider-group/heldTurnErrors.js';
 import { createProviderGroupService, type ProviderGroupSessionRow } from '../../provider-group/service.js';
+import { createBotModelRouteReconciler } from '../../maker-ipc/botModelRouteReconciler.js';
+import { normalizeLocalProviderGroupConfig } from '../../../shared/providerGroup.js';
 import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
 import { normalizeProviderGroupConfig } from '../../../shared/providerGroup.js';
@@ -12555,7 +12557,8 @@ describe('unreachable account service', () => {
 
   it.each([
     'reconnects', 'another entry evaluates routing', 'user switches', 'automatic switch after user switch',
-    'computer group moves after user switch', 'login expires', 'source disabled', 'already moved', 'new task',
+    'computer group moves after user switch', 'companion settings change after user switch', 'plugin group moves after user switch',
+    'login expires', 'source disabled', 'model disabled', 'model disabled beside another account', 'already moved', 'new task',
   ] as const)('keeps a waiting Codex input on its source while the account service is unreachable: %s', async scenario => {
     vi.useFakeTimers();
     const id = 'keep-waiting-source';
@@ -12563,22 +12566,28 @@ describe('unreachable account service', () => {
     const codex = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6', agentDeviceId: null };
     const claude = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'opus', agentDeviceId: null };
     const other = { ...claude, providerId: 'anthropic-other' };
-    let route: typeof codex | typeof claude = codex;
+    const pluginGroup = 'acp-plugin:example:ag';
+    const plugin = { agentKind: 'acp' as const, providerId: 'acp-plugin:_root__example:ag', model: 'plugin-model', agentDeviceId: 'mini' as string | null };
+    let route: { agentKind: 'codex' | 'cc' | 'acp'; providerId: string; model: string; agentDeviceId: string | null } = codex;
     let offline = false;
     let knownUnavailable = scenario === 'new task';
     let authenticated = true;
     const claudeSent = vi.fn();
-    const moveToClaude = (by: 'user' | 'model-group' | 'provider-group', to = claude) => {
+    const makerKind = (kind: typeof route.agentKind) => kind === 'cc' ? 'claude-code' as const : kind;
+    const recordMove = (by: 'user' | 'model-group' | 'provider-group' | 'config-sync', to: typeof route) => {
+      recordSessionRuntimeRouteChange(id, { from: { ...route, agentKind: makerKind(route.agentKind) },
+        to: { ...to, agentKind: makerKind(to.agentKind) }, by, reason: by === 'config-sync' ? 'config-sync' : 'explicit' });
+      route = to;
+    };
+    const moveToClaude = (by: Parameters<typeof recordMove>[0], to: typeof route = claude) => {
       const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
-      sessions.set(id, new Session({ id, agentKind: 'claude-code', workDir: '/work', permissionMode: 'default',
-        capabilities: {} as never, logger, handle: { id, agentKind: 'claude-code', model: 'opus', send: async (message: unknown) => { claudeSent(message); },
+      sessions.set(id, new Session({ id, agentKind: makerKind(to.agentKind), workDir: '/work', permissionMode: 'default',
+        capabilities: {} as never, logger, handle: { id, agentKind: makerKind(to.agentKind), model: to.model, send: async (message: unknown) => { claudeSent(message); },
           close: async () => finish(), abort: async () => {}, events: async function* () { await closed; }, setInteractionResolver() {},
         } as unknown as AgentSessionHandle }));
-      recordSessionRuntimeRouteChange(id, { from: { ...route, agentKind: route === codex ? 'codex' : 'claude-code' },
-        to: { ...to, agentKind: 'claude-code' }, by, reason: 'explicit' });
-      route = to;
+      recordMove(by, to);
     };
     let leavesClaude = false;
     const performCrossSwitch = vi.fn(async () => {
@@ -12589,21 +12598,45 @@ describe('unreachable account service', () => {
     const movesComputer = scenario === 'computer group moves after user switch';
     const beforeSend = async (taskId: string) => {
       const routed = await routeModelGroup(taskId);
+      if (route === plugin) await pluginGroups.beforeSend(taskId);
       if (movesComputer && leavesClaude && !coordinator.isAwaitingCodexAccount(taskId, route)) {
         leavesClaude = false;
         moveToClaude('provider-group', other);
       }
       return routed;
     };
+    const pluginConfig = normalizeLocalProviderGroupConfig({ autoSwitch: true, members: [
+      { kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: plugin.providerId, paused: true },
+    ] }, pluginGroup)!;
+    const pluginGroups = createProviderGroupService({
+      router: { markTried: () => new Set<string>(), pick: async () => ({ kind: 'member', member: pluginConfig.members[0]!, label: 'Local', resolved: [] }) },
+      readGroup: () => pluginConfig,
+      readBinding: () => ({ providerId: pluginGroup, memberKey: `device:mini:${plugin.providerId}`, at: 1 }),
+      writeBinding: async () => {}, isTurnRunning: () => false, isFailoverEligible: async () => true,
+      readPluginSessionRow: async () => ({ ...route, remoteHostId: null, sdkSessionId: null }),
+      switchAgentLocation: async (_task: string, next: { providerId: string | null; agentDeviceId: string | null }) =>
+        moveToClaude('provider-group', { ...plugin, providerId: next.providerId ?? pluginGroup, agentDeviceId: next.agentDeviceId }),
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+    } as unknown as Parameters<typeof createProviderGroupService>[0]);
+    const companion = createBotModelRouteReconciler({
+      ownerEpoch: () => 'fixture',
+      isAwaitingCodexAccount: (task, source) => coordinator.isAwaitingCodexAccount(task, source),
+      read: async () => ({ hasRuntimeOverride: false, current: { ...route, agentKind: makerKind(route.agentKind), effort: null, fastMode: false },
+        chain: [{ harness: 'claude', model: other.model, providerId: other.providerId, effort: '', fastMode: false }] }),
+      apply: async () => moveToClaude('config-sync', other),
+    });
+    const disabledModelTarget = scenario === 'model disabled' ? { ...codex, model: 'gpt-6-next', accountId: 'second' }
+      : scenario === 'model disabled beside another account' ? { ...codex, model: 'gpt-6-next', accountId: 'third' } : undefined;
+    const applySameEngineRoute = vi.fn(async () => { recordMove('model-group', { ...codex, model: 'gpt-6-next' }); return {}; });
     const routeModelGroup = (taskId: string) => runModelGroupBeforeSend({
       commitRoutePick() {},
       readSession: async () => route,
-      isAwaitingCodexAccount: (task, source) => coordinator.isAwaitingCodexAccount(task, source),
+      isAwaitingCodexAccount: (task, source, next) => coordinator.isAwaitingCodexAccount(task, source, next),
       evaluateTurnRouting: async () => (route === codex ? knownUnavailable : leavesClaude && !movesComputer) ? {
-        action: 'switch', cause: scenario === 'source disabled' ? 'source-disabled' : 'preflight-unavailable', selection: { type: 'route', id: 'fixture' }, groupName: 'Fixture',
-        fromLabel: 'Codex', toLabel: 'Claude', target: leavesClaude ? other : claude, crossEngine: true, crossLocation: false,
+        action: 'switch', cause: scenario === 'source disabled' || disabledModelTarget ? 'source-disabled' : 'preflight-unavailable', selection: { type: 'route', id: 'fixture' }, groupName: 'Fixture',
+        fromLabel: 'Codex', toLabel: 'Claude', target: disabledModelTarget ?? (leavesClaude ? other : claude), crossEngine: !disabledModelTarget, crossLocation: false,
       } : { action: 'keep', reason: 'current-optimal' },
-      applySameEngineRoute: async () => ({}),
+      applySameEngineRoute,
       performCrossSwitch,
     }, taskId);
     const { coordinator, nativeStart, persisted, sent, sessions, sendToAgent } = createCodexAccountRetryHarness(
@@ -12661,7 +12694,24 @@ describe('unreachable account service', () => {
         await vi.advanceTimersByTimeAsync(180_000);
         expect(claudeSent).toHaveBeenCalledOnce();
         expect(route).toBe(scenario === 'user switches' ? claude : other);
-      } else if (scenario === 'source disabled') {
+      } else if (scenario === 'companion settings change after user switch' || scenario === 'plugin group moves after user switch') {
+        const movesPlugin = scenario === 'plugin group moves after user switch';
+        moveToClaude('user', movesPlugin ? plugin : claude);
+        if (!movesPlugin) await companion.profileChanged(id);
+        await coordinator.retryLastError(id, clientId);
+        await vi.advanceTimersByTimeAsync(180_000);
+        expect(coordinator.getProjection(id).error).toBeNull();
+        expect(claudeSent).toHaveBeenCalledOnce();
+        expect(route).toEqual(movesPlugin ? { ...plugin, providerId: pluginGroup, agentDeviceId: null } : other);
+      } else if (scenario === 'model disabled') {
+        await vi.advanceTimersByTimeAsync(3_001);
+        waiting();
+        expect(applySameEngineRoute).toHaveBeenCalledOnce();
+        offline = false;
+        await vi.advanceTimersByTimeAsync(180_000);
+        expect(nativeStart).toHaveBeenCalledOnce();
+        expect(sent).toEqual([[id, { type: 'user', content: clientId }]]);
+      } else if (scenario === 'source disabled' || scenario === 'model disabled beside another account') {
         await vi.advanceTimersByTimeAsync(3_001);
         await stopped('MODEL_SELECTION_UNAVAILABLE');
         expect(route).toBe(codex);
@@ -12682,7 +12732,8 @@ describe('unreachable account service', () => {
         expect(nativeStart).toHaveBeenCalledOnce();
         expect(sent).toEqual([[id, { type: 'user', content: clientId }]]);
       }
-      if (scenario !== 'login expires' && scenario !== 'already moved' && scenario !== 'source disabled') {
+      if (scenario !== 'login expires' && scenario !== 'already moved' && scenario !== 'source disabled'
+        && scenario !== 'model disabled beside another account') {
         expect(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual([clientId]);
         expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
         expect(coordinator.isAwaitingCodexAccount(id, codex)).toBe(false);

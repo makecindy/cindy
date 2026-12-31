@@ -753,7 +753,7 @@ export async function runModelGroupBeforeSend(
         mustBlockOnSwitchFailure = true;
         blockGroupName = currentDecision.groupName;
       }
-      if (ports.isAwaitingCodexAccount?.(sessionId, row)) {
+      if (ports.isAwaitingCodexAccount?.(sessionId, row, currentDecision.target)) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
         if (currentDecision.cause === 'source-disabled' && currentCodexAccountReadRetryIdentity()) {
           throwReserveBlocked(currentDecision.groupName, ['off']);

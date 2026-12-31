@@ -4345,7 +4345,8 @@ describe('maker SEND transaction', () => {
   it.each([
     ['user switches engine', true], ['user switches computer', true], ['user switches provider', true],
     ['automatic fallback', false], ['same account model change', false], ['previous selection', false],
-    ['another task input', false],
+    ['another task input', false], ['automatic switch after user switch', true], ['model change after user switch', true],
+    ['user switches back', false], ['automatic switch back after user switch', false],
   ] as const)('keeps a queued Codex retry scoped to the intended source: %s', async (scenario, released) => {
     vi.useFakeTimers();
     const sessionId = 'session-1', clientId = 'continue-input';
@@ -4355,9 +4356,17 @@ describe('maker SEND transaction', () => {
       : scenario === 'user switches provider' ? { ...from, providerId: 'alternative' }
       : scenario === 'same account model change' ? { ...from, model: 'new' }
       : { ...from, agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'opus' };
-    const commit = () => recordSessionRuntimeRouteChange(sessionId, {
-      from, to, by: scenario === 'automatic fallback' ? 'model-group' : 'user', reason: 'explicit',
-    });
+    const next = scenario === 'automatic switch after user switch' ? { ...to, providerId: 'other' }
+      : scenario === 'model change after user switch' ? { ...to, model: 'sonnet' }
+      : scenario.includes('back') && scenario !== 'automatic fallback' ? from : undefined;
+    const commit = () => {
+      recordSessionRuntimeRouteChange(sessionId, {
+        from, to, by: scenario === 'automatic fallback' ? 'model-group' : 'user', reason: 'explicit',
+      });
+      if (next) recordSessionRuntimeRouteChange(sessionId, {
+        from: to, to: next, by: scenario.startsWith('automatic') ? 'model-group' : 'user', reason: 'explicit',
+      });
+    };
     const session = createSession({ agentKind: to.agentKind, agentDeviceId: to.agentDeviceId });
     const recover = vi.fn(() => true);
     const bootstrapIdentity = vi.fn();

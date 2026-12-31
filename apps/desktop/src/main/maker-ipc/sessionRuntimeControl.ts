@@ -5,6 +5,7 @@ import type { RecoveryCandidateReason } from '../../shared/modelGroupRecoverySto
 import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { clearAllSessionProviders } from '../maker-host/session-provider-store.js';
 import { clearAllSessionRuntimeAxes } from '../maker-host/session-effort-store.js';
+import { isLocalCodexSource } from '../subscription-accounts/accountServiceError.js';
 import {
   connectedProvidersForAgent,
   isModelSelectableForNewRoute,
@@ -235,7 +236,32 @@ export function recordSessionRuntimeRouteChange(
     to,
   };
   stateFor(sessionId).lastRouteChange = recorded;
+  settleCodexSourceHolds(sessionId, recorded);
   return recorded;
+}
+
+export interface CodexSourceHold {
+  readonly providerId: string;
+  leftByUser: boolean;
+}
+
+const codexSourceHolds = new Map<string, Map<string, CodexSourceHold>>();
+
+export function holdCodexSource(sessionId: string, providerId: string): Readonly<CodexSourceHold> {
+  const holds = codexSourceHolds.get(sessionId) ?? new Map<string, CodexSourceHold>();
+  const hold = holds.get(providerId) ?? { providerId, leftByUser: false };
+  hold.leftByUser = false;
+  codexSourceHolds.set(sessionId, holds.set(providerId, hold));
+  return hold;
+}
+
+function settleCodexSourceHolds(sessionId: string, { by, reason, from, to }: SessionRuntimeRouteChange): void {
+  const userSwitched = by === 'user' && reason === 'explicit' && (from.agentKind !== to.agentKind
+    || from.providerId !== to.providerId || from.agentDeviceId !== to.agentDeviceId);
+  for (const hold of codexSourceHolds.get(sessionId)?.values() ?? []) {
+    if (isLocalCodexSource(to, hold.providerId)) hold.leftByUser = false;
+    else if (userSwitched) hold.leftByUser = true;
+  }
 }
 
 export function getSessionRuntimeGeneration(sessionId: string): number {
@@ -630,6 +656,7 @@ export function clearSessionRuntimeRouteChange(sessionId: string): void {
 export function clearAllSessionRuntimeControlStates(): void {
   ownerEpoch += 1;
   states.clear();
+  codexSourceHolds.clear();
 }
 
 export function clearOwnerScopedSessionRuntimeSelection(): void {

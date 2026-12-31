@@ -23,7 +23,9 @@ export interface CodexAccountSource {
   remoteHostId?: string | null;
 }
 
-export type IsAwaitingCodexAccount = (sessionId: string, source: CodexAccountSource) => boolean;
+export type IsAwaitingCodexAccount = (
+  sessionId: string, source: CodexAccountSource, next?: CodexAccountSource & { accountId?: string },
+) => boolean;
 
 export function isLocalCodexSource(source: CodexAccountSource, providerId: string): boolean {
   return source.agentKind === 'codex' && !source.remoteHostId

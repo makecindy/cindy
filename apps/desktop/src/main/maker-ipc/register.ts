@@ -6788,8 +6788,8 @@ function queueLibraryReadonlyExtraDirSync(
 }
 
 let agentInputCoordinatorHolder: AgentInputCoordinator | null = null;
-const isAwaitingCodexAccount: IsAwaitingCodexAccount = (sessionId, source) =>
-  agentInputCoordinatorHolder?.isAwaitingCodexAccount(sessionId, source) ?? false;
+const isAwaitingCodexAccount: IsAwaitingCodexAccount = (...args) =>
+  agentInputCoordinatorHolder?.isAwaitingCodexAccount(...args) ?? false;
 let handoffProvisioningHolder: HandoffProvisioningService | null = null;
 
 export function getHandoffProvisioningService(): HandoffProvisioningService | null {
