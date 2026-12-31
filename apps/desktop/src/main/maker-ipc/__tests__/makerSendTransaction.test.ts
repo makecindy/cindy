@@ -45,6 +45,7 @@ import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normaliz
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { recoverCloudModelBeforeStart } from '../cloudModelResumeCore.js';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
+import { markUndeliveredSend } from '../../remote-agent/undeliveredSend.js';
 import { buildHandoff, buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
@@ -11684,6 +11685,117 @@ describe('shared ownership rejection during lazy send', () => {
     expect(deps.createDbMessage).toHaveBeenCalledOnce();
     expect(deps.createDbMessage).toHaveBeenCalledWith('session-1', expect.objectContaining({ content: 'Continue now' }), undefined);
     expect(await pending.peek('session-1')).toBeNull();
+  });
+});
+
+describe('shared ownership rejection while reconnecting a released run', () => {
+  const refusal = '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
+  const image = { type: 'image' as const, path: '/synthetic/red.png' };
+  const text = 'Name the colour';
+
+  function setup(scenario: 'refused' | 'unproven' | 'other-error' | 'own-device' | 'model-changed' |
+    'cancelled' | 'refused-again' | 'close-failed') {
+    const row = { sdkSessionId: 'old-native' as string | null, status: 'active' as const, agentKind: 'codex' as const,
+      model: 'shared-model', providerId: 'provider', agentDeviceId: 'share:provider', clearedAt: null };
+    const abort = new AbortController();
+    const failure = () => {
+      const error = new Error(scenario === 'other-error'
+        ? '[REMOTE_AGENT_UNAUTHORIZED] this shared access has ended' : refusal);
+      if (scenario !== 'unproven') markUndeliveredSend(error);
+      return error;
+    };
+    const refusingSend = vi.fn(async (_message: UserMessage | string, opts?: SessionSendOptions) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      opts?.onDispatching?.();
+      opts?.onProviderDispatch?.();
+      if (scenario === 'cancelled') abort.abort();
+      throw failure();
+    });
+    const agentDeviceId = scenario === 'own-device' ? 'own-computer' : row.agentDeviceId;
+    const released = createSession({ agentDeviceId, send: refusingSend });
+    const fresh = createSession({ agentDeviceId,
+      ...(scenario === 'refused-again' ? { send: refusingSend } : {}) });
+    let live: MakerSendTransactionSession | undefined = released;
+    const pending = createAgentHandoffPendingRegistry(async () => null, async () => {});
+    const commit = vi.fn(async () => { row.sdkSessionId = null; return { updatedAt: 2 }; });
+    const recovery: SharedSessionResumeRecoveryDeps = {
+      assertCurrent: () => {}, readGeneration: id => pending.readGeneration(id),
+      getSessionRow: async () => ({ ...row, ...(scenario === 'model-changed' ? { model: 'other-model' } : {}) }),
+      listMessages: async () => ({ messages: [
+        { role: 'user', clientId: 'earlier', content: 'Remember the word pelican', createdAt: 1 },
+        { role: 'user', clientId: 'one-input', content: text, createdAt: 2 },
+      ], complete: true }),
+      commit, setPending: (id, handoff, generation) => pending.set(id, handoff, generation), publish: vi.fn(),
+    };
+    const open = vi.fn(async (opts: MakerSessionCreateOpts) => {
+      if (opts.resumeSessionId) throw new Error(refusal);
+      live = fresh;
+      return fresh;
+    });
+    const { deps } = createDeps({
+      getSession: () => live,
+      closeSessionIfCurrent: vi.fn(async () => { if (scenario !== 'close-failed') live = undefined; }),
+      reconcileCreateOptsWithDb: async (_id, opts) => { opts.resumeSessionId = row.sdkSessionId ?? undefined; },
+      bootstrapSession: async opts => ({
+        session: await withSharedSessionResumeRecovery(opts, () => open(opts), recovery),
+        didInjectOrcaInstructions: false, didInjectProjectContext: false,
+      }),
+      peekPendingHandoff: id => pending.peek(id), consumePendingHandoff: id => pending.consume(id),
+    }, released);
+    deps.getSession = () => live;
+    const send = () => createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: [{ type: 'text', text }, image] }, {
+        agentKind: 'codex', workingDir: 'C:\\repo', model: row.model, providerId: row.providerId,
+        agentDeviceId, resumeSessionId: 'old-native',
+      }, { signal: abort.signal, persistUserMessage: { clientId: 'one-input', content: text, delivery: 'turn' } },
+    );
+    return { send, deps, open, commit, released, fresh, refusingSend, pending };
+  }
+
+  it('hands off the earlier history and dispatches the original text and image once', async () => {
+    const f = setup('refused');
+    await expect(f.send()).resolves.toMatchObject({ accepted: true });
+    expect(f.released.send).toHaveBeenCalledOnce();
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(f.commit).toHaveBeenCalledOnce();
+    expect(f.fresh.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(f.fresh.send).mock.calls[0][0] as UserMessage;
+    const serialized = JSON.stringify(sent.content);
+    expect(serialized).toContain('Remember the word pelican');
+    expect(serialized.split(text)).toHaveLength(2);
+    expect(sent.content).toContainEqual(image);
+    expect(f.deps.createDbMessage).toHaveBeenCalledOnce();
+    expect(await f.pending.peek('session-1')).toBeNull();
+  });
+
+  it.each(['unproven', 'other-error', 'own-device', 'cancelled', 'close-failed'] as const)(
+    'keeps the input without reopening or resending (%s)', async scenario => {
+      const f = setup(scenario);
+      await f.send().catch(() => undefined);
+      expect(f.refusingSend).toHaveBeenCalledOnce();
+      expect(f.open).not.toHaveBeenCalled();
+      expect(f.commit).not.toHaveBeenCalled();
+      expect(f.fresh.send).not.toHaveBeenCalled();
+      expect(f.deps.createDbMessage).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not hand off or send when the task route no longer matches', async () => {
+    const f = setup('model-changed');
+    await expect(f.send()).resolves.toMatchObject({ accepted: false, reason: 'LAZY_CREATE_FAILED' });
+    expect(f.commit).not.toHaveBeenCalled();
+    expect(f.fresh.send).not.toHaveBeenCalled();
+    expect(f.deps.createDbMessage).toHaveBeenCalledOnce();
+  });
+
+  it('recovers at most once when the replacement is refused too', async () => {
+    const f = setup('refused-again');
+    await expect(f.send()).rejects.toThrow('cannot be resumed');
+    expect(f.refusingSend).toHaveBeenCalledTimes(2);
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(f.commit).toHaveBeenCalledOnce();
+    expect(f.deps.createDbMessage).toHaveBeenCalledOnce();
   });
 });
 
