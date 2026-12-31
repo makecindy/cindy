@@ -14,6 +14,7 @@ const local = vi.fn();
 const remote = vi.fn();
 let strategy = 'expiring';
 let accounts = 2;
+let presence: (snapshot: { deviceId: string; online: boolean }) => void = () => undefined;
 let edited: (event: { providerId: string; change?: 'usage' | 'load' }) => void = () => undefined;
 
 const answer = async (command: { action: string; providerId: string; strategy?: string }) => {
@@ -34,7 +35,10 @@ beforeEach(() => {
   remote.mockReset().mockImplementation(async (_deviceId: string, _channel: string, [command]) => answer(command));
   Object.assign(window, { electronAPI: {
     subscriptionAccounts: { command: local, onChanged: (listener: typeof edited) => { edited = listener; return () => undefined; } },
-    deviceLink: { invoke: remote, onRemotePush: () => () => undefined },
+    deviceLink: {
+      invoke: remote, onRemotePush: () => () => undefined, onStatusChanged: () => () => undefined,
+      onPresenceChanged: (listener: typeof presence) => { presence = listener; return () => undefined; },
+    },
   } });
 });
 afterEach(cleanup);
@@ -94,6 +98,31 @@ describe('ShareAccountStrategySection', () => {
     expect(local).toHaveBeenCalledTimes(1);
     act(() => edited({ providerId: own }));
     await waitFor(() => expect(local).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps a newer choice made elsewhere while a save is finishing', async () => {
+    render(<ShareAccountStrategySection providerId="anthropic" />);
+    await screen.findByRole('combobox', { name: pick });
+    let finish: () => void = () => undefined;
+    local.mockImplementationOnce((command) => new Promise((resolve) => {
+      finish = () => resolve({ providerId: command.providerId, configured: true, strategy: 'order', accounts: [{}, {}] });
+    }));
+    await choose('order');
+    strategy = 'rotate';
+    act(() => edited({ providerId: 'anthropic' }));
+    expect(await screen.findByText('modelGroups.strategy.rotate.hint')).toBeTruthy();
+    await act(async () => finish());
+    expect(screen.getByText('modelGroups.strategy.rotate.hint')).toBeTruthy();
+    expect(screen.queryByText('modelGroups.strategy.order.hint')).toBeNull();
+  });
+
+  it('appears once an unreachable computer comes back', async () => {
+    remote.mockRejectedValueOnce(new Error('offline'));
+    render(<ShareAccountStrategySection providerId="anthropic" deviceId="studio" />);
+    await act(async () => undefined);
+    expect(screen.queryByTestId('share-account-strategy')).toBeNull();
+    act(() => presence({ deviceId: 'studio', online: true }));
+    expect(await screen.findByRole('combobox', { name: pick })).toBeTruthy();
   });
 
   it.each(['one account', 'unreadable accounts'])('stays out of the page with %s', async (state) => {

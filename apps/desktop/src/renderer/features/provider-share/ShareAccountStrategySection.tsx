@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -6,6 +6,7 @@ import { Select } from '@/components/ui/select';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import { sameSourceStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { extractIpcError } from '@/utils/ipcError';
@@ -49,33 +50,42 @@ export function ShareAccountStrategySection({ providerId, poolKind, deviceId }: 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sequence = useRef(0);
+  const reconnectEpoch = useDeviceLinkReconnectEpoch(deviceId);
 
   useEffect(() => {
     setLoaded(null);
     setError(null);
     setSaving(false);
-    const load = async () => {
-      const request = ++sequence.current;
-      const view = await accountPoolCommand({ action: 'read', providerId }, deviceId).catch(() => null);
-      if (!view || request !== sequence.current || !isDataOwnerGenerationCurrent(owner)) return;
-      setLoaded({ strategy: routeStrategyOf(view.strategy), accounts: view.accounts.length, owner });
-    };
-    void load();
-    const off = onAccountPoolEdited(() => { void load(); }, [providerId, poolKind], deviceId);
-    return () => { sequence.current += 1; off?.(); };
-  }, [providerId, poolKind, deviceId, owner]);
+    return () => { sequence.current += 1; };
+  }, [providerId, deviceId, owner]);
+
+  const load = useCallback(async () => {
+    const request = ++sequence.current;
+    const view = await accountPoolCommand({ action: 'read', providerId }, deviceId).catch(() => null);
+    if (!view || request !== sequence.current || !isDataOwnerGenerationCurrent(owner)) return;
+    setLoaded({ strategy: routeStrategyOf(view.strategy), accounts: view.accounts.length, owner });
+  }, [providerId, deviceId, owner]);
+
+  useEffect(() => { void load(); }, [load, reconnectEpoch]);
+  useEffect(
+    () => onAccountPoolEdited(() => { void load(); }, [providerId, poolKind], deviceId),
+    [load, providerId, poolKind, deviceId],
+  );
 
   const save = async (strategy: RouteStrategy) => {
-    sequence.current += 1;
+    const request = ++sequence.current;
     setSaving(true);
     setError(null);
     try {
       await accountPoolCommand({ action: 'configure', providerId, strategy }, deviceId);
-      if (isDataOwnerGenerationCurrent(owner)) setLoaded((current) => current && { ...current, strategy });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (request === sequence.current) setLoaded((current) => current && { ...current, strategy });
+      else void load();
     } catch (reason) {
       if (isDataOwnerGenerationCurrent(owner)) {
         setError(extractIpcError(reason)?.code === 'UNSUPPORTED_CAPABILITY'
           ? 'providerShare.accountPick.unsupported' : 'providerShare.accountPick.saveFailed');
+        void load();
       }
     } finally {
       setSaving(false);
