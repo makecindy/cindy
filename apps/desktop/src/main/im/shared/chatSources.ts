@@ -157,6 +157,17 @@ export function locallyUsedCompanionImChats(
   ));
 }
 
+export async function companionsUsedWithImBot(channel: ImChatSettingsChannel, botId: string): Promise<string[]> {
+  const rows = await getDbClient().drizzle
+    .selectDistinct({ companionId: botSessionLinks.botId })
+    .from(botSessionLinks)
+    .where(and(
+      eq(botSessionLinks.role, 'channel'),
+      like(botSessionLinks.routeKey, `${companionConnectionRouteKeyPrefix(channel, botId)}g:%`),
+    ));
+  return rows.map((row) => row.companionId);
+}
+
 export function companionImChatsOpenToMembersBeforeGate(
   channel: ImChatSettingsChannel,
   botId: string,

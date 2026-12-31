@@ -12,6 +12,7 @@ import type { DbTransport } from '../../../localDb/client/DbTransport.js';
 const h = vi.hoisted(() => ({
   root: '',
   failQueries: false,
+  online: true,
   client: null as { drizzle: unknown } | null,
   answered: [] as string[],
   feishuHandlers: {} as Record<string, (data: unknown) => Promise<unknown>>,
@@ -37,6 +38,9 @@ vi.mock('../../../maker-ipc/register', () => ({
   registerSwitchedSessionVendorOptionsResolver: vi.fn(() => () => {}),
 }));
 vi.mock('../channelDefaultRouteSync', () => ({ createImChannelDefaultRouteSync: () => ({}) }));
+vi.mock('../controlProjects', async importOriginal => ({
+  ...(await importOriginal<typeof import('../controlProjects')>()), listProjectsForControl: async () => [],
+}));
 vi.mock('../sessionRepo', () => ({ createImSessionRepo: () => ({}) }));
 vi.mock('../cardBuilders', () => ({ createCardBuilders: () => ({}) }));
 vi.mock('../slashCommands', async importOriginal => ({
@@ -79,6 +83,11 @@ import { wireFeishuOrchestrator } from '../../feishu/index';
 import { createFeishuUiText } from '../../feishu/uiTextCore';
 import { createBotImTransports } from '../../hostCore';
 import { wireIMessageOrchestrator } from '../../imessage/adapter';
+import { buildBotImConnectionChatSource } from '../botImChatSourceCore';
+import type { BotImTransportInstance } from '../botImConnectionCore';
+import { readBotImConnection } from '../botImConnectionStore';
+import { listImChatSettingsForUi, saveImChatSettings } from '../chatSettingsService';
+import { registerBotImChatSourceResolver } from '../chatSources';
 import { __testing as storeTesting, imChatSettingsFile, readImChatSettings, writeImChatSettings } from '../chatSettingsStore';
 import { __testing as gateTesting, createPersonalGuestGate, ensureImChatMembersSeeded, imCompanionSettingsKey } from '../guestGate';
 
@@ -159,10 +168,11 @@ function fakeIm(channel: 'dingtalk' | 'imessage') {
       deliver = async (event) => { await next(event); };
       return () => {};
     },
-    getStatus: () => ({ kind: 'connected', appId: BOTS[channel] }),
+    getStatus: () => ({ kind: h.online ? 'connected' : 'error', appId: BOTS[channel] }),
+    listChats: () => h.online ? [{ guid: chat(channel, 'old'), displayName: null }] : [],
     getOwnerUserId: () => 'owner',
     isGroup: (id: string) => id.includes(';+;'),
-    groupAuthorization: () => 'a'.repeat(64),
+    groupAuthorization: () => h.online ? 'a'.repeat(64) : null,
     contextMedia: async () => ({ providedBy: [], unavailable: [], attachments: [] }),
     sendText: async () => ({}),
     sendMarkdownText: async () => ({}),
@@ -227,6 +237,7 @@ beforeEach(() => {
   h.root = fs.mkdtempSync(path.join(os.tmpdir(), 'im-dedicated-members-'));
   h.answered = [];
   h.failQueries = false;
+  h.online = true;
   closers = [];
   sqlite = new Database(':memory:');
   sqlite.exec([sessions, botSessionLinks, messages].map(tableSql).join(';'));
@@ -355,5 +366,53 @@ describe('which groups count as already open to members', () => {
     saveConnection('dingtalk', AFTER);
     await ensureImChatMembersSeeded('dingtalk', BOTS.dingtalk, BUDDY);
     expect(stored('dingtalk', 'old')).toBeNull();
+  });
+});
+
+describe('an iMessage group handed to another buddy', () => {
+  const OTHER = 'buddy-2';
+  const group = chat('imessage', 'old');
+
+  async function handOver(from: string[]): Promise<void> {
+    saveConnection('imessage', BEFORE, { iMessageGroupRoutes: { [group]: {
+      botId: OTHER, revision: '0000000000d1', authorization: 'a'.repeat(64), replyMode: 'mention',
+    } } });
+    for (const buddy of [...from, OTHER]) await usedGroup('imessage', 'old', BEFORE, { buddy });
+    const transport = { kind: 'imessage', im: fakeIm('imessage') } as unknown as BotImTransportInstance;
+    closers.push(registerBotImChatSourceResolver((channel, id) => buildBotImConnectionChatSource({
+      readRecord: readBotImConnection, live: () => transport, listKnownGroups: async () => [], setGroupActivation: async () => {},
+    }, channel, id)));
+    await connect('imessage');
+  }
+
+  it('stays closed when members were turned off while the connection was offline', async () => {
+    await handOver([BUDDY]);
+    h.online = false;
+    const listed = await listImChatSettingsForUi('imessage', { connectionId: CONNECTION });
+    expect(listed.chats.find((entry) => entry.chatId === group)?.members).toBe(true);
+    await saveImChatSettings('imessage', group, { members: false }, null, undefined, CONNECTION);
+    expect(stored('imessage', 'old')?.members).toBe(false);
+
+    h.online = true;
+    await say('imessage', 'old', 'member');
+    expect(h.answered).toEqual([]);
+    expect(stored('imessage', 'old', OTHER)?.members).not.toBe(true);
+  });
+
+  it('stays closed when an earlier buddy in between had members turned off', async () => {
+    await handOver([BUDDY, 'buddy-3']);
+    writeImChatSettings('imessage', imCompanionSettingsKey(BOTS.imessage, 'buddy-3'), group, { members: false }, null);
+    await say('imessage', 'old', 'member');
+    expect(h.answered).toEqual([]);
+  });
+
+  it('keeps answering members when nobody turned them off', async () => {
+    await handOver([BUDDY]);
+    h.online = false;
+    await listImChatSettingsForUi('imessage', { connectionId: CONNECTION });
+    h.online = true;
+    await say('imessage', 'old', 'member');
+    expect(h.answered).toEqual(['member']);
+    expect(stored('imessage', 'old', OTHER)).toMatchObject({ members: true });
   });
 });

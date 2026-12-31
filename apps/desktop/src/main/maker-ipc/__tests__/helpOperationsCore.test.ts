@@ -122,7 +122,9 @@ describe('help ask core', () => {
     expect(prompt).toMatch(/saved separately for \*\*Start new sessions\*\* and for each buddy[^\n]*check \*\*Members can ask too\*\*/);
     expect(prompt).toMatch(/Auto review at most[^\n]*pause until you @mention the bot there or click \*\*Resume\*\*/);
     expect(prompt).toMatch(/buddy's separate bot[^\n]*\*\*Messaging platforms\*\* page/);
-    expect(prompt).toContain('New groups start off');
+    expect(prompt).toContain(topic === 'feishu-bot'
+      ? "For a buddy's separate bot, groups where it was already answering members before this switch was added stay on; you can turn them off here. New groups start off."
+      : 'On Feishu / Lark, WeCom, DingTalk and iMessage, new groups start off. On Telegram and Discord, a group follows the access you already gave it on that platform until you change the switch.');
     expect(prompt).not.toMatch(/no \*\*Members can ask too\*\* switch/i);
     expect(prompt).toMatch(/separate Cindy Host/);
     expect(prompt).not.toMatch(/can't (?:be )?change(?:d)? (?:them )?from this app/i);
