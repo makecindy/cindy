@@ -1859,7 +1859,7 @@ import {
 } from '../maker-host/session-provider-store.js';
 import { isTextOnlyCodexRoute } from '../maker-host/sessionImageInputCore.js';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError.js';
-import { getActiveCatalog, getXdGatewayModelAccessSnapshot, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
+import { getActiveCatalog, getXdGatewayModelAccessSnapshot, isXdSilentSwitchPreviewSettled, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
 import { createSilentGatewaySwitchForSend } from './silentGatewaySwitch.js';
 import { createSubscriptionFastPolicy } from '../maker-host/subscription-fast-policy.js';
 import { DEFAULT_MODEL_COMPACTION_PCT, modelCompactionTarget } from '../../shared/modelContextLimit.js';
@@ -10307,6 +10307,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isTrustedAppRendererEvent(event as Parameters<typeof isTrustedAppRendererEvent>[0]),
     isRemoteContextRead: () => isDeviceLinkInvoke()
       && readDeviceLinkModelSelectionOrigin() === 'owner',
+    isSilentSwitchPreviewSettled: isXdSilentSwitchPreviewSettled,
     rediscoverModels: createSubscriptionModelRediscovery({
       resolvePoolProvider: resolveSubscriptionPoolProviderRef,
       isCodexAccountProvider,
