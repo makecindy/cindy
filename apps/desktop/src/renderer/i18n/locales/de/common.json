@@ -19919,6 +19919,7 @@
       "attachmentMissingNamed": "Die Datei zum Anhang „{{name}}“ wurde nicht gefunden. Sie wurde möglicherweise verschoben oder gelöscht. Lege sie wieder am ursprünglichen Ort ab und versuche es erneut.",
       "attachmentMissingList": "Die Dateien zu diesen Anhängen wurden nicht gefunden: {{names}}. Sie wurden möglicherweise verschoben oder gelöscht. Lege sie wieder am ursprünglichen Ort ab und versuche es erneut.",
       "attachmentMissingUnnamed": "Die Datei zu einem Anhang wurde nicht gefunden. Sie wurde möglicherweise verschoben oder gelöscht. Lege sie wieder am ursprünglichen Ort ab und versuche es erneut.",
+      "attachmentMissingMayHaveArrived": "Der Computer hat diese Nachricht möglicherweise schon empfangen. Beim erneuten Versuch wird das zuerst geprüft.",
       "invalidInput": "Der Computer hat die Nachricht wegen ungültiger Inhalte abgelehnt.",
       "maintenanceRetry": "Der Cindy-Hintergrunddienst bereitet die Wartung vor. Dein Entwurf bleibt erhalten. Versuche es später erneut.",
       "profileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",

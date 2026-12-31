@@ -20129,6 +20129,7 @@
       "attachmentMissingNamed": "Le fichier joint « {{name}} » est introuvable. Il a peut-être été déplacé ou supprimé. Remettez-le à sa place, puis réessayez.",
       "attachmentMissingList": "Ces fichiers joints sont introuvables : {{names}}. Ils ont peut-être été déplacés ou supprimés. Remettez-les à leur place, puis réessayez.",
       "attachmentMissingUnnamed": "Un fichier joint est introuvable. Il a peut-être été déplacé ou supprimé. Remettez-le à sa place, puis réessayez.",
+      "attachmentMissingMayHaveArrived": "L’ordinateur a peut-être déjà reçu ce message. Une nouvelle tentative commence par le vérifier.",
       "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
       "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
       "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
