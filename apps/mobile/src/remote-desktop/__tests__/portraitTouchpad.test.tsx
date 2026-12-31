@@ -411,10 +411,14 @@ describe("PortraitTouchpad and FoldTouchpad", () => {
     act(() =>
       surface.onResponderGrant({
         nativeEvent: {
+          identifier: "2",
           target: "surface",
           touches: [
-            { pageX: 10, pageY: 200, target: "leftBtn" },
-            { pageX: 50, pageY: 60, target: "surface" },
+            { identifier: "1", pageX: 10, pageY: 200, target: "leftBtn" },
+            { identifier: "2", pageX: 50, pageY: 60, target: "surface" },
+          ],
+          changedTouches: [
+            { identifier: "2", pageX: 50, pageY: 60, target: "surface" },
           ],
         },
       }),
@@ -422,10 +426,14 @@ describe("PortraitTouchpad and FoldTouchpad", () => {
     act(() =>
       surface.onResponderMove({
         nativeEvent: {
+          identifier: "2",
           target: "surface",
           touches: [
-            { pageX: 10, pageY: 200, target: "leftBtn" },
-            { pageX: 70, pageY: 75, target: "surface" },
+            { identifier: "1", pageX: 10, pageY: 200, target: "leftBtn" },
+            { identifier: "2", pageX: 70, pageY: 75, target: "surface" },
+          ],
+          changedTouches: [
+            { identifier: "2", pageX: 70, pageY: 75, target: "surface" },
           ],
         },
       }),
@@ -480,6 +488,286 @@ describe("PortraitTouchpad and FoldTouchpad", () => {
     expect(sent).toEqual([
       { type: "nativeTouchpad", phase: "start" },
       { type: "nativeTouchpad", dx: 20, dy: 10 },
+      { type: "nativeTouchpad", phase: "end" },
+    ]);
+  });
+
+  it("sends a single right-click (never left-click) when two fingers land and lift sequentially without moving", () => {
+    const sent: object[] = [];
+    const send = (message: object) => sent.push(message);
+    act(() => root.render(createElement(PortraitTouchpad, { send, enabled: true })));
+
+    const surface = mockState.views["remoteDesktop.portraitTouchpadSurface"] as {
+      onResponderGrant: (e: unknown) => void;
+      onResponderStart?: (e: unknown) => void;
+      onResponderEnd?: (e: unknown) => void;
+      onResponderRelease: (e?: unknown) => void;
+    };
+    const f1 = { identifier: "1", pageX: 40, pageY: 60, target: "surface" };
+    const f2 = { identifier: "2", pageX: 90, pageY: 60, target: "surface" };
+
+    act(() =>
+      surface.onResponderGrant({
+        nativeEvent: { ...f1, touches: [f1], changedTouches: [f1] },
+      }),
+    );
+    act(() =>
+      surface.onResponderStart?.({
+        nativeEvent: { ...f2, touches: [f1, f2], changedTouches: [f2] },
+      }),
+    );
+    act(() =>
+      surface.onResponderEnd?.({
+        nativeEvent: { ...f1, touches: [f2], changedTouches: [f1] },
+      }),
+    );
+    act(() =>
+      surface.onResponderRelease({
+        nativeEvent: { ...f2, touches: [], changedTouches: [f2] },
+      }),
+    );
+
+    expect(sent).toEqual([
+      { type: "nativeTouchpad", phase: "start" },
+      { type: "nativeTouchpad", tap: true, button: 2 },
+      { type: "nativeTouchpad", phase: "end" },
+    ]);
+  });
+
+  it("switches from single-finger move to two-finger scroll without jumping and ignores remaining finger movement after one lifts", () => {
+    const sent: object[] = [];
+    const send = (message: object) => sent.push(message);
+    act(() => root.render(createElement(PortraitTouchpad, { send, enabled: true })));
+
+    const surface = mockState.views["remoteDesktop.portraitTouchpadSurface"] as {
+      onResponderGrant: (e: unknown) => void;
+      onResponderStart?: (e: unknown) => void;
+      onResponderMove: (e: unknown) => void;
+      onResponderEnd?: (e: unknown) => void;
+      onResponderRelease: (e?: unknown) => void;
+    };
+    const f1Start = { identifier: "1", pageX: 40, pageY: 100, target: "label" };
+    const f1Moved = { identifier: "1", pageX: 60, pageY: 110, target: "label" };
+    const f2Land = { identifier: "2", pageX: 120, pageY: 110, target: "surface" };
+    const f1Scroll = { identifier: "1", pageX: 60, pageY: 90, target: "label" };
+    const f2Scroll = { identifier: "2", pageX: 120, pageY: 90, target: "surface" };
+    const f1AfterLift = { identifier: "1", pageX: 95, pageY: 130, target: "label" };
+
+    act(() =>
+      surface.onResponderGrant({
+        nativeEvent: { ...f1Start, touches: [f1Start], changedTouches: [f1Start] },
+      }),
+    );
+    act(() =>
+      surface.onResponderMove({
+        nativeEvent: { ...f1Moved, touches: [f1Moved], changedTouches: [f1Moved] },
+      }),
+    );
+    act(() =>
+      surface.onResponderStart?.({
+        nativeEvent: {
+          ...f2Land,
+          touches: [f1Moved, f2Land],
+          changedTouches: [f2Land],
+        },
+      }),
+    );
+    act(() =>
+      surface.onResponderMove({
+        nativeEvent: {
+          ...f2Scroll,
+          touches: [f1Scroll, f2Scroll],
+          changedTouches: [f1Scroll, f2Scroll],
+        },
+      }),
+    );
+    act(() =>
+      surface.onResponderEnd?.({
+        nativeEvent: { ...f2Scroll, touches: [f1Scroll], changedTouches: [f2Scroll] },
+      }),
+    );
+    act(() =>
+      surface.onResponderMove({
+        nativeEvent: {
+          ...f1AfterLift,
+          touches: [f1AfterLift],
+          changedTouches: [f1AfterLift],
+        },
+      }),
+    );
+    act(() =>
+      surface.onResponderRelease({
+        nativeEvent: {
+          ...f1AfterLift,
+          touches: [],
+          changedTouches: [f1AfterLift],
+        },
+      }),
+    );
+
+    expect(sent).toEqual([
+      { type: "nativeTouchpad", phase: "start" },
+      { type: "nativeTouchpad", dx: 20, dy: 10 },
+      { type: "nativeTouchpad", scrollDx: 0, scrollDy: 20 },
+      { type: "nativeTouchpad", phase: "end" },
+    ]);
+  });
+
+  it("keeps dragging normally while holding the left button and excludes the button finger from touchpad gestures", () => {
+    const sent: object[] = [];
+    const send = (message: object) => sent.push(message);
+    act(() => root.render(createElement(PortraitTouchpad, { send, enabled: true })));
+
+    const surface = mockState.views["remoteDesktop.portraitTouchpadSurface"] as {
+      onResponderGrant: (e: unknown) => void;
+      onResponderStart?: (e: unknown) => void;
+      onResponderMove: (e: unknown) => void;
+      onResponderRelease: (e?: unknown) => void;
+    };
+    const left = mockState.views["remoteDesktop.portraitTouchpadLeft"] as {
+      onTouchStart: (e?: unknown) => void;
+      onTouchEnd: (e?: unknown) => void;
+    };
+    const labelWrap = mockState.views["remoteDesktop.portraitTouchpadSurface.label"] as
+      | { pointerEvents?: string }
+      | undefined;
+    expect(labelWrap?.pointerEvents).toBe("none");
+
+    const btn = { identifier: "btn1", pageX: 20, pageY: 240, target: "leftBtn" };
+    const padStart = { identifier: "pad1", pageX: 50, pageY: 60, target: "surface" };
+    const padMove = { identifier: "pad1", pageX: 75, pageY: 80, target: "surface" };
+
+    act(() =>
+      left.onTouchStart({
+        nativeEvent: { ...btn, touches: [btn], changedTouches: [btn] },
+      }),
+    );
+    act(() =>
+      surface.onResponderGrant({
+        nativeEvent: {
+          ...padStart,
+          touches: [btn, padStart],
+          changedTouches: [padStart],
+        },
+      }),
+    );
+    act(() =>
+      surface.onResponderMove({
+        nativeEvent: {
+          ...padMove,
+          touches: [btn, padMove],
+          changedTouches: [padMove],
+        },
+      }),
+    );
+    act(() =>
+      surface.onResponderRelease({
+        nativeEvent: { ...padMove, touches: [btn], changedTouches: [padMove] },
+      }),
+    );
+    act(() =>
+      left.onTouchEnd({
+        nativeEvent: { ...btn, touches: [], changedTouches: [btn] },
+      }),
+    );
+
+    expect(sent).toEqual([
+      { type: "nativeTouchpad", button: 0, down: true },
+      { type: "nativeTouchpad", phase: "start" },
+      { type: "nativeTouchpad", dx: 25, dy: 20 },
+      { type: "nativeTouchpad", phase: "end" },
+      { type: "nativeTouchpad", button: 0, down: false },
+    ]);
+  });
+
+  it("keeps FoldTouchpad multi-finger behavior identical to main when multiTouch is not enabled", () => {
+    const sent: object[] = [];
+    const send = (message: object) => sent.push(message);
+    act(() => root.render(createElement(FoldTouchpad, { send, enabled: true })));
+
+    const pad = mockState.views["remoteDesktop.foldTouchpad"] as {
+      onResponderGrant: (e: unknown) => void;
+      onResponderStart?: (e: unknown) => void;
+      onResponderMove: (e: unknown) => void;
+      onResponderEnd?: (e: unknown) => void;
+      onResponderRelease: (e?: unknown) => void;
+    };
+    const f1 = { identifier: "1", pageX: 40, pageY: 100, target: "fold" };
+    const f2 = { identifier: "2", pageX: 90, pageY: 100, target: "fold" };
+
+    act(() =>
+      pad.onResponderGrant({
+        nativeEvent: { ...f1, touches: [f1], changedTouches: [f1] },
+      }),
+    );
+    act(() =>
+      pad.onResponderStart?.({
+        nativeEvent: { ...f2, touches: [f1, f2], changedTouches: [f2] },
+      }),
+    );
+    act(() =>
+      pad.onResponderMove({
+        nativeEvent: {
+          identifier: "1",
+          pageX: 40,
+          pageY: 80,
+          target: "fold",
+          touches: [
+            { identifier: "1", pageX: 40, pageY: 80, target: "fold" },
+            { identifier: "2", pageX: 90, pageY: 80, target: "fold" },
+          ],
+          changedTouches: [
+            { identifier: "1", pageX: 40, pageY: 80, target: "fold" },
+            { identifier: "2", pageX: 90, pageY: 80, target: "fold" },
+          ],
+        },
+      }),
+    );
+    act(() =>
+      pad.onResponderEnd?.({
+        nativeEvent: {
+          identifier: "2",
+          pageX: 90,
+          pageY: 80,
+          target: "fold",
+          touches: [{ identifier: "1", pageX: 40, pageY: 80, target: "fold" }],
+          changedTouches: [{ identifier: "2", pageX: 90, pageY: 80, target: "fold" }],
+        },
+      }),
+    );
+    act(() =>
+      pad.onResponderRelease({
+        nativeEvent: {
+          identifier: "1",
+          pageX: 40,
+          pageY: 80,
+          target: "fold",
+          touches: [],
+          changedTouches: [{ identifier: "1", pageX: 40, pageY: 80, target: "fold" }],
+        },
+      }),
+    );
+
+    expect(sent).toEqual([
+      { type: "nativeTouchpad", phase: "start" },
+      { type: "nativeTouchpad", dx: 0, dy: -20 },
+      { type: "nativeTouchpad", phase: "end" },
+    ]);
+
+    sent.length = 0;
+    act(() =>
+      pad.onResponderGrant({
+        nativeEvent: { ...f1, touches: [f1, f2], changedTouches: [f1, f2] },
+      }),
+    );
+    act(() =>
+      pad.onResponderRelease({
+        nativeEvent: { ...f1, touches: [], changedTouches: [f1, f2] },
+      }),
+    );
+    expect(sent).toEqual([
+      { type: "nativeTouchpad", phase: "start" },
+      { type: "nativeTouchpad", tap: true },
       { type: "nativeTouchpad", phase: "end" },
     ]);
   });

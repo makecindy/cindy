@@ -22,6 +22,7 @@ export function PortraitTouchpad({
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const buttonTouchIds = useRef(new Set<string | number>());
 
   return (
     <View
@@ -33,6 +34,8 @@ export function PortraitTouchpad({
         <FoldTouchpad
           bare
           showLabel
+          multiTouch
+          excludedTouchIds={buttonTouchIds}
           send={send}
           enabled={enabled}
           testID="remoteDesktop.portraitTouchpadSurface"
@@ -47,6 +50,7 @@ export function PortraitTouchpad({
           enabled={enabled}
           label={t("remoteDesktop.leftClick")}
           send={send}
+          activeTouchIds={buttonTouchIds}
           testID="remoteDesktop.portraitTouchpadLeft"
         />
         <View
@@ -57,6 +61,7 @@ export function PortraitTouchpad({
           enabled={enabled}
           label={t("remoteDesktop.rightClick")}
           send={send}
+          activeTouchIds={buttonTouchIds}
           testID="remoteDesktop.portraitTouchpadRight"
         />
       </View>
@@ -69,12 +74,14 @@ function TouchpadButton({
   enabled,
   label,
   send,
+  activeTouchIds,
   testID,
 }: {
   button: 0 | 2;
   enabled: boolean;
   label: string;
   send(message: object): void;
+  activeTouchIds: { current: Set<string | number> };
   testID: string;
 }) {
   const { colors } = useTheme();
@@ -84,6 +91,9 @@ function TouchpadButton({
 
   useEffect(
     () => () => {
+      if (touchIdRef.current !== null) {
+        activeTouchIds.current.delete(touchIdRef.current);
+      }
       if (pressedRef.current) {
         pressedRef.current = false;
         touchIdRef.current = null;
@@ -91,13 +101,15 @@ function TouchpadButton({
         send({ type: "releaseInput" });
       }
     },
-    [enabled, send],
+    [activeTouchIds, enabled, send],
   );
 
   const handleTouchStart = (e?: GestureResponderEvent) => {
     if (!enabled || pressedRef.current) return;
+    const id = e?.nativeEvent?.identifier ?? null;
     pressedRef.current = true;
-    touchIdRef.current = e?.nativeEvent?.identifier ?? null;
+    touchIdRef.current = id;
+    if (id !== null) activeTouchIds.current.add(id);
     setPressed(true);
     send({ type: "nativeTouchpad", button, down: true });
   };
@@ -111,6 +123,7 @@ function TouchpadButton({
       const matchesChanged =
         Array.isArray(changed) && changed.some((t) => t.identifier === activeId);
       if (id !== undefined && id !== activeId && !matchesChanged) return;
+      activeTouchIds.current.delete(activeId);
     }
     pressedRef.current = false;
     touchIdRef.current = null;
@@ -120,6 +133,9 @@ function TouchpadButton({
 
   const handleTouchCancel = () => {
     if (!pressedRef.current) return;
+    if (touchIdRef.current !== null) {
+      activeTouchIds.current.delete(touchIdRef.current);
+    }
     pressedRef.current = false;
     touchIdRef.current = null;
     setPressed(false);
@@ -144,14 +160,16 @@ function TouchpadButton({
         pressed && { backgroundColor: colors.surfaceChip },
       ]}
     >
-      <Text
-        style={[
-          styles.buttonLabel,
-          { color: pressed ? colors.textPrimary : colors.textSecondary },
-        ]}
-      >
-        {label}
-      </Text>
+      <View pointerEvents="none">
+        <Text
+          style={[
+            styles.buttonLabel,
+            { color: pressed ? colors.textPrimary : colors.textSecondary },
+          ]}
+        >
+          {label}
+        </Text>
+      </View>
     </View>
   );
 }
