@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkClient, PROTOCOL_VERSION, RoutedDeviceLinkClient,
+  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, RoutedDeviceLinkClient,
   type DeviceLinkClientOptions, type Envelope, type WsLike,
 } from '../index.js';
 
@@ -33,12 +33,13 @@ describe('closing a link that is still opening', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  async function setup(legacy: Partial<ConstructorParameters<typeof RoutedDeviceLinkClient>[2]> = {}) {
+  async function setup(legacy: Partial<ConstructorParameters<typeof RoutedDeviceLinkClient>[2]> = {}, frameAuth?: DeviceLinkClientOptions['frameAuth']) {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
       getWsUrl: () => url, getToken: async () => 'unit-test-token',
       getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
       createWebSocket: address => { const socket = new FakeWs(address); sockets.push(socket); return socket; },
+      ...(url === OFFICIAL && frameAuth ? { frameAuth } : {}),
     });
     const client = new RoutedDeviceLinkClient(options(RELAY), undefined, {
       active: () => true, useForPeer: () => false, probeForPeer: () => true,
@@ -62,7 +63,7 @@ describe('closing a link that is still opening', () => {
         payload: { appVersion: '1', allowlistHash: 'unit', capabilities } });
       await tick();
     };
-    return { client, tick, kinds, open, accept,
+    return { client, tick, kinds, open, accept, sockets,
       primary: sockets.find(socket => socket.url === RELAY)!, legacy: sockets.find(socket => socket.url === OFFICIAL)! };
   }
 
@@ -307,6 +308,146 @@ describe('closing a link that is still opening', () => {
     h.client.stop();
   });
 
+  it.each(['waiting for its accept', 'waiting for its send check'] as const)('moves a concurrent attempt still %s to the main connection too', async (stage) => {
+    const h = await setup();
+    let approve = () => {};
+    const first = await h.open();
+    const second = vi.fn();
+    void h.client.openLink(PEER, {}, undefined, stage === 'waiting for its accept' ? undefined
+      : { preSendAsync: () => new Promise<void>(resolve => { approve = resolve; }) })
+      .then(value => second('opened', value), error => second('failed', error.code));
+    await h.tick();
+    await h.accept(h.legacy, [V2], 0);
+    for (let i = 0; i < 5; i++) { approve(); await h.tick(); }
+    for (const request of h.primary.sent.filter(frame => frame.kind === 'link-open')) h.primary.push({
+      v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: PEER, payload: { appVersion: '1', allowlistHash: 'main', capabilities: [V2] } });
+    await h.tick();
+    expect(first.mock.calls).toEqual([['opened', expect.objectContaining({ allowlistHash: 'main' })]]);
+    expect(second.mock.calls).toEqual([['opened', expect.objectContaining({ allowlistHash: 'main' })]]);
+    h.client.stop();
+  });
+
+  it.each([
+    ['timed out', 'INVOKE_TIMEOUT'], ['was refused', 'ACCESS_REVOKED'], ['found remote control off', 'REMOTE_DISABLED'], ['was closed by the peer', 'LINK_NOT_OPEN'],
+  ] as const)('fails a concurrent attempt that %s just before the move without trying the main connection', async (cause, code) => {
+    let beforeMove = 0;
+    for (let microtasks = 0; microtasks < 12; microtasks++) {
+      let handoffs = 0;
+      const h = await setup({ openOnPrimary: async () => { handoffs++; return { appVersion: '1', allowlistHash: 'main' }; } });
+      await h.open();
+      const second = vi.fn();
+      void h.client.openLink(PEER, {}, 50).then(() => second('opened'), error => second('failed', error.code));
+      await vi.advanceTimersByTimeAsync(49);
+      const request = h.legacy.sent.find(frame => frame.kind === 'link-open')!;
+      h.legacy.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: PEER,
+        payload: { appVersion: '1', allowlistHash: 'unit', capabilities: [V2] } });
+      for (let i = 0; i < microtasks; i++) await Promise.resolve();
+      const moved = h.kinds(h.legacy).includes('link-close');
+      if (cause === 'timed out') vi.advanceTimersByTime(1);
+      else h.legacy.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: PEER, payload: {
+        reason: cause === 'was refused' ? 'revoked' : cause === 'found remote control off' ? 'toggle-off' : 'user' } });
+      await h.tick();
+      if (!moved) {
+        beforeMove++;
+        expect(second.mock.calls).toEqual([['failed', code]]);
+        expect(handoffs).toBe(1);
+      }
+      h.client.stop();
+    }
+    expect(beforeMove).toBeGreaterThan(1);
+  });
+
+  it.each(['LINK_NOT_OPEN', 'REMOTE_DISABLED'] as const)('passes on the %s error of a send check that fails after the move', async (code) => {
+    let handoffs = 0;
+    const h = await setup({ openOnPrimary: async () => { handoffs++; return { appVersion: '1', allowlistHash: 'main' }; } });
+    let refuse = (_error: Error) => {};
+    const checks = vi.fn(() => new Promise<void>((_resolve, reject) => { refuse = reject; }));
+    await h.open();
+    const failure = vi.fn();
+    void h.client.openLink(PEER, {}, undefined, { preSendAsync: checks }).catch(failure);
+    await h.tick();
+    await h.accept(h.legacy, [V2], 0);
+    const error = new DeviceLinkError(code, 'send check refused');
+    refuse(error);
+    await h.tick();
+    expect(failure.mock.calls).toEqual([[error]]);
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(handoffs).toBe(1);
+    h.client.stop();
+  });
+
+  it('moves a concurrent attempt still queued for the relay challenge to the main connection too', async () => {
+    let challenge: 'ready' | 'needed' = 'ready';
+    const session = {};
+    const h = await setup({}, () => ({ sign: () => ({ signature: 'unit' }), verify: () => true, peerChallenge: { session, state: () => challenge } }) as never);
+    const first = await h.open();
+    challenge = 'needed';
+    const second = await h.open();
+    expect(h.kinds(h.legacy).filter(kind => kind === 'link-open')).toHaveLength(1);
+    await h.accept(h.legacy, [V2], 0);
+    for (const request of h.primary.sent.filter(frame => frame.kind === 'link-open')) h.primary.push({
+      v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: PEER, payload: { appVersion: '1', allowlistHash: 'main', capabilities: [V2] } });
+    await h.tick();
+    expect(first.mock.calls).toEqual([['opened', expect.objectContaining({ allowlistHash: 'main' })]]);
+    expect(second.mock.calls).toEqual([['opened', expect.objectContaining({ allowlistHash: 'main' })]]);
+    h.client.stop();
+  });
+
+  it('passes on the error of a send check whose own link to another peer was closed after the move', async () => {
+    let handoffs = 0;
+    const h = await setup({ openOnPrimary: async () => { handoffs++; return { appVersion: '1', allowlistHash: 'main' }; } });
+    await h.open();
+    const settled = vi.fn();
+    const check = vi.fn(async () => { await h.client.openLink('other-peer', {}); });
+    void h.client.openLink(PEER, {}, undefined, { preSendAsync: check }).then(() => settled('opened'), error => settled(error.code));
+    await h.tick();
+    await h.accept(h.legacy, [V2], 0);
+    h.client.closeLink('other-peer', 'user');
+    await h.tick();
+    expect(settled.mock.calls).toEqual([['LINK_NOT_OPEN']]);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(handoffs).toBe(1);
+    h.client.stop();
+  });
+
+  it('routes a moved attempt afresh when the client restarted before its send check finished', async () => {
+    const h = await setup({ useForPeer: () => true });
+    let approve = () => {};
+    await h.open();
+    const settled = vi.fn();
+    void h.client.openLink(PEER, {}, undefined, { preSendAsync: () => new Promise<void>(resolve => { approve = resolve; }) })
+      .then(() => settled('opened'), error => settled(error.code));
+    await h.tick();
+    await h.accept(h.legacy, [V2], 0);
+    h.client.stop();
+    const restarted = h.sockets.length;
+    h.client.start();
+    await h.tick();
+    for (const socket of h.sockets.slice(restarted)) socket.ack();
+    await h.tick();
+    for (let i = 0; i < 5; i++) { approve(); await h.tick(); }
+    const legacy = h.sockets.slice(restarted).find(socket => socket.url === OFFICIAL)!;
+    const primary = h.sockets.slice(restarted).find(socket => socket.url === RELAY)!;
+    expect(h.kinds(primary)).not.toContain('link-open');
+    await h.accept(legacy);
+    expect(settled.mock.calls).toEqual([['opened']]);
+    expect(h.client.connectionFor(PEER)).toBe(h.client.legacyConnection());
+    h.client.stop();
+  });
+
+  it('still cancels both attempts when the user closes the link during the move', async () => {
+    const h = await setup();
+    const first = await h.open();
+    const second = await h.open();
+    await h.accept(h.legacy, [V2], 0);
+    h.client.closeLink(PEER, 'user');
+    await h.tick();
+    expect(first.mock.calls).toEqual([['failed', 'LINK_NOT_OPEN']]);
+    expect(second.mock.calls).toEqual([['failed', 'LINK_NOT_OPEN']]);
+    expect(h.client.hasActiveOutboundLink(PEER)).toBe(false);
+    h.client.stop();
+  });
+
   it('does not cancel another accepted attempt while cleaning up the compatibility connection', async () => {
     const h = await setup();
     const first = await h.open();
@@ -328,6 +469,70 @@ describe('closing a link that is still opening', () => {
 describe('closing a single connection that is still opening', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ['opening', undefined], ['opening', 'outbound'], ['open', undefined], ['open', 'outbound'],
+  ] as const)('keeps an unanswered request from the peer when the own link is %s (direction %s)', async (state, direction) => {
+    const socket = new FakeWs(RELAY);
+    const client = new DeviceLinkClient({
+      getWsUrl: () => RELAY, getToken: async () => 'unit-test-token', createWebSocket: () => socket,
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+    });
+    const tick = () => vi.advanceTimersByTimeAsync(1);
+    client.onFrame(() => {});
+    client.start();
+    await tick();
+    socket.ack();
+    await tick();
+    const settled = vi.fn();
+    void client.openLink('peer', {}).then(() => settled('opened'), error => settled(error.code));
+    await tick();
+    if (state === 'open') {
+      socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: socket.sent.find(frame => frame.kind === 'link-open')!.id, src: 'peer',
+        payload: { appVersion: '1', allowlistHash: 'unit' } });
+      await tick();
+    }
+    socket.push({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'incoming', src: 'peer', payload: {
+      controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: '1',
+      capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'peer-stream', transportBaseSeq: 1 } });
+    await tick();
+    client.closeLink('peer', 'user', direction);
+    await tick();
+    expect(settled.mock.calls).toEqual([[state === 'open' ? 'opened' : 'LINK_NOT_OPEN']]);
+    expect(socket.sent.map(frame => frame.kind)).not.toContain('link-close');
+    expect(client.hasActiveOutboundLink('peer')).toBe(false);
+    client.sendLinkAccept('peer', 'incoming', { appVersion: '1', allowlistHash: 'unit' });
+    expect(socket.sent.find(frame => frame.kind === 'link-accept')?.payload).toMatchObject({
+      capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT]) });
+    expect(client.getInboundSessionToken('peer')).toBeDefined();
+    client.stop();
+  });
+
+  it.each([undefined, 'outbound'] as const)('lets an attempt still in its send check continue after a timeout cleanup (direction %s)', async (direction) => {
+    const socket = new FakeWs(RELAY);
+    const client = new DeviceLinkClient({
+      getWsUrl: () => RELAY, getToken: async () => 'unit-test-token', createWebSocket: () => socket,
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+    });
+    const tick = () => vi.advanceTimersByTimeAsync(1);
+    client.start();
+    await tick();
+    socket.ack();
+    await tick();
+    let approve = () => {};
+    const settled = vi.fn();
+    void client.openLink('peer', {}, undefined, { preSendAsync: () => new Promise<void>(resolve => { approve = resolve; }) })
+      .then(() => settled('opened'), error => settled(error.code));
+    await tick();
+    client.closeLink('peer', 'transport-timeout', direction);
+    for (let i = 0; i < 3; i++) { approve(); await tick(); }
+    const request = socket.sent.find(frame => frame.kind === 'link-open');
+    expect(request).toBeDefined();
+    socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request!.id, src: 'peer', payload: { appVersion: '1', allowlistHash: 'unit' } });
+    await tick();
+    expect(settled.mock.calls).toEqual([['opened']]);
+    client.stop();
+  });
 
   it('writes nothing after an asynchronous send check was closed, and lets a reopen through', async () => {
     const socket = new FakeWs(RELAY);

@@ -12,7 +12,7 @@ import {
   type OutboundSendGuard,
 } from './client.js';
 import type { DeviceLinkPeerLinkSnapshot } from './directPath.js';
-import { OutboundOpenings } from './outboundOpenings.js';
+import { LinkClosedLocallyError, OutboundOpenings } from './outboundOpenings.js';
 import {
   isScopedPeer,
   parseSharedTaskPeer,
@@ -71,6 +71,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private readonly legacyRoutes = new Set<string>();
   private readonly legacyOutboundPeers = new Set<string>();
   private readonly routedOpenings = new OutboundOpenings();
+  private readonly movesToPrimary = new Map<string, number>();
   private readonly legacyPrefersPrimary = new Map<string, 'primary' | 'capability-only'>();
   private readonly legacyReplies = new Set<string>();
   private readonly primaryReplies = new Set<string>();
@@ -618,13 +619,25 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
         || (this.legacyPrefersPrimary.get(dst) === 'capability-only' && !super.isLinkReady(dst) && this.legacyOptions?.useForPeer(dst)))) {
       return this.routedOpenings.run(dst, async (assertCurrent) => {
         const preSend = () => { assertCurrent(); options?.preSend?.(); };
-        const accepted = await legacy.openLink(dst, payload, timeoutMs, options);
+        const moves = this.movesToPrimary.get(dst);
+        const accepted = await legacy.openLink(dst, payload, timeoutMs, options).catch((error: unknown) => {
+          if (!(error instanceof LinkClosedLocallyError) || error.dst !== dst || this.movesToPrimary.get(dst) === moves) throw error;
+          return null;
+        });
         preSend();
-        if (this.legacyAcceptPrefersPrimary(accepted)) {
-          this.legacyRoutes.delete(dst); this.legacyOutboundPeers.delete(dst); this.notePrimaryPreference(dst, accepted);
-          this.routePresence(dst);
-          legacy.closeLink(dst, 'user');
-          preSend();
+        if (!accepted && !this.legacyPrefersPrimary.has(dst)) {
+          const reopened = await this.openLink(dst, payload, timeoutMs, options);
+          assertCurrent();
+          return reopened;
+        }
+        if (!accepted || this.legacyAcceptPrefersPrimary(accepted)) {
+          if (accepted) {
+            this.legacyRoutes.delete(dst); this.legacyOutboundPeers.delete(dst); this.notePrimaryPreference(dst, accepted);
+            this.routePresence(dst);
+            this.movesToPrimary.set(dst, (this.movesToPrimary.get(dst) ?? 0) + 1);
+            legacy.closeLink(dst, 'user');
+            preSend();
+          }
           const primary = () => {
             preSend();
             return super.openLink(dst, payload, timeoutMs, options);

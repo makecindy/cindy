@@ -1,5 +1,11 @@
 import { DeviceLinkError, type LinkCloseReason } from './protocol.js';
 
+export class LinkClosedLocallyError extends DeviceLinkError {
+  constructor(readonly dst: string, message: string) {
+    super('LINK_NOT_OPEN', message);
+  }
+}
+
 interface OutboundOpening { closed: DeviceLinkError | null; }
 
 export class OutboundOpenings {
@@ -22,8 +28,9 @@ export class OutboundOpenings {
   }
 
   cancel(dst: string, reason: LinkCloseReason): void {
+    if (reason === 'transport-timeout') return;
     for (const opening of this.peers.get(dst) ?? []) {
-      opening.closed = new DeviceLinkError('LINK_NOT_OPEN', `control link closed locally (${reason})`);
+      opening.closed = new LinkClosedLocallyError(dst, `control link closed locally (${reason})`);
     }
     this.peers.delete(dst);
   }
