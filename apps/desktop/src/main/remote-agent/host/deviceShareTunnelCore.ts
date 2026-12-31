@@ -3,7 +3,7 @@ import path from 'node:path';
 import { LOCAL_AGENT_CLIENT, type DeviceHostedSession, type StartSessionOptions } from '@cindy/maker-core';
 import { z } from 'zod';
 import { DEVICE_SHARE_SHELL_MAX_SECONDS } from '../../../shared/deviceShare.js';
-import { ExecutorWorkspace, projectPathText, type ExecutorPathAlias } from '../executor/workspace.js';
+import { agentContentPathOptions, ExecutorWorkspace, projectPathText, type ExecutorPathAlias } from '../executor/workspace.js';
 import { handleExecMcpRequest } from '../executor/ccMcp.js';
 import { createRunTunnel, type TunnelHandlers, type TunnelHttpResponse } from './tunnel.js';
 
@@ -122,9 +122,7 @@ export async function createDeviceShareTunnel(options: DeviceShareTunnelOptions)
     return paths.resolve(workingDir, value);
   };
 
-  const projectContent = (text: string) => content.parse(projectPathText(text, mappings, 'text', undefined, {
-    escapedSeparators: true,
-  }));
+  const projectContent = (text: string) => content.parse(projectPathText(text, mappings, 'text', undefined, agentContentPathOptions));
   let shellTimeout: boolean | undefined;
   async function run(action: DeviceShareToolAction, requestSignal?: AbortSignal) {
     const active = requestSignal ? AbortSignal.any([lifetime.signal, requestSignal]) : lifetime.signal;

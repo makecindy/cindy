@@ -112,28 +112,49 @@ describe('shared workspace native tool tunnel', () => {
     }
   });
 
-  it.each([['linux', '/'], ['win32', 'D:\\']] as const)('preserves the %s filesystem root in projected content and commands', async (platform, root) => {
+  it.each([
+    ['linux', 'pi'], ['win32', 'pi'], ['win32', 'claude-code'],
+  ] as const)('preserves the %s root and source separators for %s', async (platform, agentKind) => {
+    const root = platform === 'win32' ? 'D:\\' : '/';
     const { signal } = new AbortController();
     const invoke = vi.fn(async () => ({ text: 'ok' }));
     const tunnel = await createDeviceShareTunnel({
       binding: { workspaceId: 'work', shareId: 'team', projectRoot: root, workingDir: root + 'sub', platform,
         localDir: '/shadow', permissionMode: 'ask' },
-      signal, agentKind: 'pi', modelDeviceId: 'mine', invoke, authorize: async () => true,
+      signal, agentKind, modelDeviceId: 'mine', invoke, authorize: async () => true,
     });
     cleanup.push(tunnel.close);
     const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
     setShadow('/model/root/task', null, '/model');
-    const send = (op: string, body: unknown) => route({ method: 'POST', path: '/exec/' + op, headers: [],
+    const send = (path: string, body: unknown) => route({ method: 'POST', path, headers: [],
       body: Buffer.from(JSON.stringify(body)) }, signal);
-    const data = JSON.stringify({ root: '/model/root', file: '/model/root/file' });
-    await send('fs.write', { path: '/model/root/config', data: Buffer.from(data).toString('base64') });
+    const file = '/model/root/config';
+    const sourceRoot = root.replace('\\', '/');
+    const script = 'const dir = "/model/root/task/repo";';
+    const projected = 'const dir = "' + sourceRoot + 'sub/repo";';
+    const call = (name: string, args: unknown) => send('/mcp/cindy_exec', {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+    });
+    for (const [data, expected] of [
+      [script, projected],
+      [JSON.stringify({ root: '/model/root', file }), JSON.stringify({ root: sourceRoot, file: sourceRoot + 'config' })],
+    ]) {
+      if (agentKind === 'pi') await send('/exec/fs.write', { path: file, data: Buffer.from(data).toString('base64') });
+      else await call('Write', { file_path: file, content: data });
+      expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({
+        action: { kind: 'write', path: root + 'config', content: expected },
+      }));
+    }
+    if (agentKind === 'claude-code') {
+      await call('Edit', { file_path: file, old_string: script, new_string: '/model/root/new' });
+      expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({
+        action: { kind: 'edit', path: root + 'config', oldText: projected, newText: sourceRoot + 'new', replaceAll: false },
+      }));
+      return;
+    }
+    await send('/exec/exec.run', { cwd: '/model/root/task', command: 'echo "/model/root" "/model/root/file"' });
     expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({
-      action: { kind: 'write', path: root + 'config', content: JSON.stringify({ root, file: root + 'file' }) },
-    }));
-    await send('exec.run', { cwd: '/model/root/task', command: 'echo "/model/root" "/model/root/file"' });
-    const shellRoot = root.replace('\\', '/');
-    expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({
-      action: { kind: 'shell', command: 'echo "' + shellRoot + '" "' + shellRoot + 'file"' },
+      action: { kind: 'shell', command: 'echo "' + sourceRoot + '" "' + sourceRoot + 'file"' },
     }));
   });
 

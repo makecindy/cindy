@@ -684,6 +684,10 @@ export interface PathSpellingHooks {
   restore?(level: SpellingLevel, input: string): string | undefined;
 }
 
+export const agentContentPathOptions = {
+  separators: 'source', wholeSeparators: 'source', escapedSeparators: true,
+} as const;
+
 export interface ProjectPathTextOptions {
   separators?: SeparatorStyle;
   wholeSeparators?: SeparatorStyle;
@@ -1361,8 +1365,7 @@ export class ExecutorWorkspace {
 
   private contentFromAgent(text: string, spellings?: PathSpellings, options: ProjectPathTextOptions = {}, pass?: 'A' | 'B' | 'unique'): string {
     return projectPathText(text, this.agentPathsToLocal(), 'text', (mapped) => fs.existsSync(mapped), {
-      ...options, separators: 'source', wholeSeparators: 'source', spellings: spellings?.restorer(pass), continuesName: this.localContinuesName,
-      escapedSeparators: true,
+      ...options, ...agentContentPathOptions, spellings: spellings?.restorer(pass), continuesName: this.localContinuesName,
     });
   }
 
