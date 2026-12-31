@@ -1536,6 +1536,57 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it('keeps a queued clear successor beside a new attachment when the Host stream reconnects before the clear reply', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    let notify!: (state: { status: string; connection: number }) => void;
+    Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
+      onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
+    } });
+    const sessionKey = 'reconnect-clear-successor-attachment';
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    localList.mockResolvedValueOnce({ revision: 0, drafts: [], clearedBySessionKey: {} });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    notify({ status: 'connected', connection: 1 });
+    const clear = Promise.withResolvers<unknown>();
+    localMutate.mockReturnValueOnce(clear.promise);
+    const clearing = bridge.pushClear(sessionKey, 'sent');
+    const clearedAt = Date.now() - 1000;
+    localPushCb?.({
+      sessionKey, op: 'clear', revision: 2, draft: null, clearedAt, updatedAt: clearedAt,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    const next = plainTextToComposerDocument('typed after push');
+    activeText.set(sessionKey, next);
+    bridge.stageLocalTextEdit(sessionKey, next);
+    await bridge.pushText(sessionKey, next);
+    expect(localMutate).toHaveBeenCalledOnce();
+    expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: next }]);
+
+    localList.mockResolvedValueOnce({
+      revision: 3,
+      clearedBySessionKey: { [sessionKey]: clearedAt },
+      drafts: [{
+        sessionKey, text: '', revision: 3, updatedAt: Date.now() + 10,
+        attachments: [{
+          id: 'att-successor', name: 'shot.png', mimeType: 'image/png', size: 10, ext: '.png',
+          category: 'image' as const, mediaUrl: `cindy-media://blobs/${'d'.repeat(64)}.png`, addedAt: Date.now() + 10,
+        }],
+      }],
+    });
+    notify({ status: 'connected', connection: 2 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(localMutate).toHaveBeenCalledOnce();
+    expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: next }]);
+    expect(activeText.get(sessionKey)).toEqual(next);
+
+    clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
+    await clearing;
+    await vi.waitFor(() => expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ op: 'setText', text: 'typed after push' }),
+      { dataOwnerId: ownerId, ownerGeneration: 1 },
+    ));
+  });
+
   it.each([
     ['own-clear', true],
     ['later-deletion', true],

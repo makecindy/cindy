@@ -1290,9 +1290,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     });
   }
 
-  function isRecoveryCleared(key: string, updatedAt: number, importEpoch = 0): boolean {
+  function isRecoveryCleared(key: string, updatedAt: number, importEpoch = 0, ignorePendingLocalClear = false): boolean {
     const revKey = hostRevisionKey(key);
-    if (isLocalClearPending(revKey)) return true;
+    if (!ignorePendingLocalClear && isLocalClearPending(revKey)) return true;
     const state = recoveryClearStateByKey.get(key);
     if (state) {
       if (state.unconditionalEpoch > importEpoch) return true;
@@ -5338,13 +5338,23 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           const revKey = hostRevisionKey(key);
           const entryTime = effectiveDraftTime(entry);
           const listedClear = reconciledClearedBySessionKey?.[entry.sessionKey];
+          // A successor typed after a local clear is queued until that clear replies; this
+          // entry is its only durable copy, so the pending clear itself must not retire it.
+          const queued = queuedLocalTextByKey.get(key);
+          const queuedClearSuccessor = Boolean(
+            queued &&
+            isLocalClearPending(revKey) &&
+            JSON.stringify(queued.textDoc ?? null) === JSON.stringify(entry.text) &&
+            composerDocumentToPlainText(entry.text).trim().length > 0,
+          );
           if (
             entry.inFlightImport?.retired ||
-            isRecoveryCleared(key, entryTime, entry.importEpoch) ||
+            isRecoveryCleared(key, entryTime, entry.importEpoch, queuedClearSuccessor) ||
             (listedClear !== undefined && listedClear >= entryTime && verifiedClearRevision(entry, listedDraft) === undefined)
           ) {
             return 'retire';
           }
+          if (queuedClearSuccessor) return 'keep';
           const current = settledEditorSnapshot(entry.sessionId);
           if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) {
             return 'stale';
