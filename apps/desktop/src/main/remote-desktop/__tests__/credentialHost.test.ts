@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   execFile: vi.fn(),
-  app: { isPackaged: true, getPath: () => '/fake-profile', getAppPath: () => '/fake-app' },
+  app: { isPackaged: true, getPath: (): string => '/fake-profile', getAppPath: () => '/fake-app' },
 }));
 vi.mock('electron', () => ({ app: mocks.app }));
 vi.mock('node:child_process', async (original) => ({
