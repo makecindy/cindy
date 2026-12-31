@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '@/hooks/useLocale';
 import { WallpaperSettingsProvider } from '@/hooks/useWallpaperSettings';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { SettingsView } from '../SettingsView';
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
@@ -13,10 +14,15 @@ vi.mock('@/features/cloud-settings/CloudInstanceAccess', () => ({ useCloudInstan
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useAuth: () => ({ mode: 'local', dataOwnerId: null, user: null }) }));
 const leaveProbe = vi.hoisted(() => ({
   confirm: vi.fn(async () => false),
+  realDialog: false,
+  strict: false,
   value: 'saved original',
   save: vi.fn(async (v: string) => { leaveProbe.value = v; }),
 }));
-vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: leaveProbe.confirm }) }));
+vi.mock('@/components/ui/confirm-dialog-provider', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/components/ui/confirm-dialog-provider')>();
+  return { ...real, useConfirmDialog: () => leaveProbe.realDialog ? real.useConfirmDialog() : { confirm: leaveProbe.confirm } };
+});
 vi.mock('@/hooks/useUserPrompt', async () => {
   const { useState } = await import('react');
   return { useUserPrompt: () => {
@@ -65,12 +71,13 @@ function LocationProbe() {
     <button type="button" onClick={() => navigate('/settings?tab=providers', { replace: true })}>External switch</button></>);
 }
 function renderSettings(entry: string) {
+  const view = <MemoryRouter initialEntries={[entry]}>
+    <Routes><Route path="/settings" element={<SettingsView />} /><Route path="/" element={<p>Home</p>} /></Routes>
+    <LocationProbe />
+  </MemoryRouter>;
   return render(<LocaleProvider><WallpaperSettingsProvider>
-    <MemoryRouter initialEntries={[entry]}>
-      <Routes><Route path="/settings" element={<SettingsView />} /><Route path="/" element={<p>Home</p>} /></Routes>
-      <LocationProbe />
-    </MemoryRouter>
-  </WallpaperSettingsProvider></LocaleProvider>);
+    {leaveProbe.realDialog ? <ConfirmDialogProvider>{view}</ConfirmDialogProvider> : view}
+  </WallpaperSettingsProvider></LocaleProvider>, { reactStrictMode: leaveProbe.strict });
 }
 const location = () => screen.getByTestId('location').textContent;
 const pressEscape = () => act(() => {
@@ -92,7 +99,7 @@ beforeEach(() => {
     this.scrollTop = typeof options === 'number' ? y ?? 0 : options?.top ?? 0;
   };
 });
-afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { leaveProbe.realDialog = leaveProbe.strict = false; localStorage.clear(); vi.unstubAllGlobals(); });
 describe('unsaved personalization leave', () => {
   const field = async () => await screen.findByRole('textbox', { name: 'settings.personalization.ariaLabel' }, { timeout: 15000 }) as HTMLTextAreaElement;
   const tab = (name: string) => screen.getByRole('tab', { name: `settings.tabs.${name}` });
@@ -203,5 +210,60 @@ describe('unsaved personalization leave', () => {
     await waitFor(() => expect(location()).toContain('tab=providers'));
     fireEvent.click(tab('appearance')); await waitFor(() => expect(location()).toContain('tab=appearance'));
     expect(leaveProbe.confirm).not.toHaveBeenCalled();
+  });
+  async function openRealDialog(strict = false) {
+    leaveProbe.realDialog = true; leaveProbe.strict = strict;
+    const input = await setup();
+    fireEvent.change(input, { target: { value: 'draft text' } }); input.focus(); input.setSelectionRange(2, 5);
+    const leaveTab = tab('appearance'); leaveTab.focus(); fireEvent.click(leaveTab);
+    const dialog = await screen.findByRole('alertdialog');
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    return { input, leaveTab };
+  }
+  async function answerDialog(how: 'continueEditing' | 'discard' | 'escape') {
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const previous = env.IS_REACT_ACT_ENVIRONMENT;
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    vi.useFakeTimers();
+    try {
+      if (how === 'escape') document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      else screen.getByRole('button', { name: `bots.memory.${how}` }).click();
+      await vi.advanceTimersByTimeAsync(300);
+    } finally { vi.useRealTimers(); env.IS_REACT_ACT_ENVIRONMENT = previous; }
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  }
+  const expectBackInEditor = (input: HTMLTextAreaElement) => {
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 5]);
+  };
+  it.each([
+    ['continueEditing', false], ['escape', false], ['continueEditing', true], ['escape', true],
+  ] as const)('returns focus and selection to the editor after the real dialog closes (%s, strict=%s)', async (how, strict) => {
+    const { input } = await openRealDialog(strict);
+    await answerDialog(how);
+    expectBackInEditor(input);
+    expect(location()).toContain('tab=personalization');
+  });
+  it('a repeated leave keeps one dialog and still restores the editor each time', async () => {
+    const { input, leaveTab } = await openRealDialog();
+    fireEvent.click(leaveTab);
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
+    await answerDialog('continueEditing'); expectBackInEditor(input);
+    leaveTab.focus(); fireEvent.click(leaveTab); await screen.findByRole('alertdialog');
+    await answerDialog('escape'); expectBackInEditor(input);
+  });
+  it('discarding does not pull focus back to the editor', async () => {
+    const { input } = await openRealDialog(); const focus = vi.spyOn(input, 'focus');
+    await answerDialog('discard');
+    await waitFor(() => expect(location()).toContain('tab=appearance'));
+    expect(focus).not.toHaveBeenCalled();
+  });
+  it('does not focus an editor removed while the dialog was open', async () => {
+    const { input } = await openRealDialog(); const focus = vi.spyOn(input, 'focus');
+    fireEvent.click(screen.getByText('External switch'));
+    await waitFor(() => expect(input.isConnected).toBe(false));
+    await answerDialog('continueEditing');
+    expect(location()).toContain('tab=providers');
+    expect(focus).not.toHaveBeenCalled();
   });
 });

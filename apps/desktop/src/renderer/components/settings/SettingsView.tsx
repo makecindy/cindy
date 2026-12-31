@@ -38,6 +38,7 @@ import {
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { deferMenuFocusToConfirmation } from '@/components/ui/confirm-dialog-focus';
 import { SettingsSidebar } from './SettingsSidebar';
 import { SettingsSidebarNav } from './SettingsSidebarNav';
 import { buildPluginSettingsPages, buildPluginSettingsSearchDocuments, type PluginSettingsPage } from './pluginSettingsNavigation';
@@ -325,7 +326,7 @@ function SettingsViewContent() {
           confirmText: t('bots.memory.discard'), cancelText: t('bots.memory.continueEditing'),
         });
         if (!discard) {
-          if (input?.isConnected && start != null && end != null) { input.focus({ preventScroll: true }); input.setSelectionRange(start, end); }
+          if (input?.isConnected && start != null && end != null) { input.setSelectionRange(start, end); if (!deferMenuFocusToConfirmation(input)) input.focus({ preventScroll: true }); }
           return;
         }
         promptGuardRef.current.dirty = false;
