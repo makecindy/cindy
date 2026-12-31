@@ -29,6 +29,7 @@ export interface HostAssemblyCore {
   readonly localDbAdmission: HostTaskWriteAdmissionDeps;
   readonly publish: (event: HostAssemblyEvent) => void;
   readonly profileHoldGeneration: () => number;
+  readonly onNativeOAuthCommitted?: (channel: string) => void;
 }
 
 export interface HostAssemblySources extends HostFamilySources {
@@ -41,6 +42,7 @@ export interface HostAssemblySources extends HostFamilySources {
   readonly localDbAdmission: HostTaskWriteAdmissionDeps;
   readonly profileHoldGeneration: () => number;
   readonly getGhostsIpcService: () => HostGhostsIpcService | null;
+  readonly onNativeOAuthCommitted?: (channel: string) => void;
 }
 
 const inlinePortFamilies = [canPublishSkillhubPorts, providerGroupPorts, cachedServerIconPorts] as const;
@@ -90,6 +92,9 @@ export function createHostAssemblyContext(
     },
     publish: (event) => {
       sources.eventHub.publish(event);
+    },
+    onNativeOAuthCommitted: (channel) => {
+      sources.onNativeOAuthCommitted?.(channel);
     },
   };
   return assembleFamilyPorts(core, sources, [...families, ...inlinePortFamilies]);

@@ -16,6 +16,7 @@ vi.mock('react-i18next', async importOriginal => {
   return {
     ...(await importOriginal<typeof import('react-i18next')>()),
     useTranslation: () => ({ t: (key: string, options?: { cost?: string }) => {
+      if (key === 'chat.messageActionBar.turnCostEstimatedValue') return en.chat.messageActionBar.turnCostEstimatedValue.replace('{{cost}}', options?.cost ?? '');
       if (key === 'chat.messageActionBar.videoSettlementCharged') return `Video charge ${options?.cost}`;
       const value = key.startsWith('bots.voiceMode.') ? voice[key.slice('bots.voiceMode.'.length)] : null;
       return typeof value === 'string' ? value : key;
@@ -120,6 +121,18 @@ describe('plugin entries in the message More menu', () => {
     expect(screen.queryByRole('button', { name: 'Assistant action' })).toBeNull();
     openMenu();
     expect(await screen.findByRole('menuitem', { name: /Analyze message/ })).toBeTruthy();
+  });
+
+  it.each([[true, 0], [false, 1]])('separates plugin entries from the companion topic only when More lists it (inline: %s)', async (inline, separators) => {
+    installed.ghosts = [ghost()];
+    const Companion = () => <MessageActionBar pluginUi={usePluginUiMessageCandidates('task-a')} copyText="body" align="left"
+      sessionId="task-a" clientId="message-a" simplifiedBotConversation companionFooter
+      replyAction={{ inline, label: 'Start topic', onClick: vi.fn() }} />;
+    render(<PluginUiProvider><Companion /></PluginUiProvider>);
+    openMenu();
+    expect(await screen.findByRole('menuitem', { name: /Analyze message/ })).toBeTruthy();
+    expect(screen.queryAllByRole('menuitem', { name: 'Start topic' })).toHaveLength(separators);
+    expect(screen.queryAllByRole('separator')).toHaveLength(separators);
   });
 
   it.each(['none', 'disabled', 'unapproved', 'other-role'])('adds no menu or subscription for %s consumers', mode => {
@@ -722,6 +735,23 @@ describe('MessageActionBar', () => {
     expect(screen.getByText('Video charge ¥0')).toBeTruthy();
   });
 
+  it.each([
+    [null, 'Worth ¥0.26'],
+    ['CNY', '¥1.00 + Worth ¥0.26'],
+    ['USD', '$1.00 + Worth ¥0.26'],
+  ] as const)('labels estimated media value separately with chat currency %s', (currency, label) => {
+    const media = { amount: 0.26, currency: 'CNY', approximate: true, kind: 'value-estimate' } as const;
+    const chat = currency && { amount: 1, currency, approximate: false, kind: 'actual-cost' } as const;
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="image" align="left"
+      userTurnMoney={chat ? currency === 'USD' ? chat : { ...chat, amount: 1.26, approximate: true } : media}
+      userTurnCostIsEstimate={currency !== 'USD'}
+      turnUsageDetails={{ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
+        totalTokens: 0, cacheHitRate: null, additionalCosts: [media],
+        userTurnConversationAmounts: chat ? [chat] : undefined,
+        userTurnAmounts: currency === 'USD' && chat ? [media, chat] : undefined }} />);
+    expect(screen.getByText(label)).toBeTruthy();
+  });
+
   it('renders the user-turn total and aggregated details on separate lines', () => {
     render(
       <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
@@ -1043,13 +1073,19 @@ describe('MessageActionBar', () => {
   });
 });
 
-it.each(['left', 'right'] as const)('opens a companion topic directly on the %s while keeping quote separate', align => {
+it.each([
+  ['left', 'Start topic'], ['left', 'Open topic'], ['right', 'Start topic'], ['right', 'Open topic'],
+] as const)('offers a companion topic once on the %s as %s while keeping quote separate', (align, label) => {
   const open = vi.fn();
   const quote = vi.fn();
   render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="reply" align={align}
-    simplifiedBotConversation companionFooter onAddToChat={quote}
-    replyAction={{ inline: true, label: 'Start topic', onClick: open }} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Start topic' }));
+    simplifiedBotConversation companionFooter onAddToChat={quote} onShareAsImage={vi.fn()} onDelete={vi.fn()}
+    replyAction={{ inline: true, label, onClick: open }} />);
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['chat.shareImage.entry', 'chat.messageActionBar.delete']);
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  expect(screen.queryByRole('menu')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: label }));
   expect(open).toHaveBeenCalledOnce();
   expect(quote).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.reply' }));

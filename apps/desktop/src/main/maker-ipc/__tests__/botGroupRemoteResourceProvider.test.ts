@@ -569,6 +569,23 @@ describe('bot group remote resources', () => {
     await expect(invoke({ messageId: 'm2' })).rejects.toThrow('MESSAGE_AUTHOR_REQUIRED');
   });
 
+  it('forwards native plugin cards from a phone with or without a caption', async () => {
+    const group = detail({ serverBacked: true });
+    service.getGroup.mockResolvedValue({ ok: true, group });
+    const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { pluginId: 'c' + '1'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' };
+    for (const text of ['', '试试这个']) {
+      await remoteResourceRegistry.invoke(context, {
+        client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'send', resourceRef: ref('g1'),
+        input: { text, pluginCard, mentions: { all: false, botIds: [] }, clientId: 'plugin-' + text.length },
+      });
+      expect(service.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ text, pluginCard }), { controllerDeviceId: 'phone-1' });
+    }
+    expect(botGroupRemoteChatData(group).supportsPluginCards).toBe(true);
+    expect(botGroupRemoteChatData(group, false).supportsPluginCards).not.toBe(true);
+    expect(botGroupRemoteChatData(detail({ serverBacked: false })).supportsPluginCards).not.toBe(true);
+  });
+
   it('forwards actions to the group service and reports its error code when refused', async () => {
     const send = await remoteResourceRegistry.invoke(context, {
       client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'send', resourceRef: ref('g1'),

@@ -47,6 +47,7 @@ import {
   openWindowsDesktopConnection,
   readWindowsDesktopDetail,
   readWindowsDesktopSupport,
+  readWindowsDesktopRegistration,
   resetWindowsDesktopSupportCache,
   resolveWindowsCargoExecutable,
   windowsCargoTarget,
@@ -333,6 +334,42 @@ describe('Windows service registration with a simulated host', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('immediately retries an inconclusive registration check without requesting control', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    helperPrints('unavailable');
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('unavailable');
+    helperPrints('ready');
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('ready');
+    expect(desktopOpen).not.toHaveBeenCalled();
+  });
+
+  it('checks registration while disabled without opening a service connection', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    helperPrints('ready');
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('ready');
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('ready');
+    expect(execFile.mock.calls.map(call => call[1])).toEqual([['--status']]);
+    expect(desktopOpen).not.toHaveBeenCalled();
+    helperPrints('missing');
+    await configureWindowsDesktopSupport(false);
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('missing');
+    expect(desktopOpen).not.toHaveBeenCalled();
+  });
+
+  it('requests persistent approval only for the packaged app and re-probes without elevation', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    helperPrints('ready');
+    await configureWindowsDesktopSupport(true);
+    resetWindowsDesktopSupportCache();
+    await expect(readWindowsDesktopSupport()).resolves.toBe('ready');
+    expect(execFile.mock.calls.map(call => call[1])).toEqual([
+      ['--elevate-install', String(process.pid), '--persistent'],
+      ['--status'],
+      ['--status'],
+    ]);
+    expect(desktopOpen).toHaveBeenCalledTimes(2);
   });
 
   it.each(['stopped', 'mismatch', 'unavailable'])('reports %s without probing', async status => {
