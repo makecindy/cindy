@@ -5000,7 +5000,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setDraft,
     enqueueUploads,
     getUploadedSource,
-    releaseUploadedSources,
     getPendingUploadCount,
     onAttachmentError: setAttachmentError,
   });

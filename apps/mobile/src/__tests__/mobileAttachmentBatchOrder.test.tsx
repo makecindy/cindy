@@ -264,7 +264,7 @@ describe('picked order when uploads finish out of order', () => {
 });
 
 describe('new task draft that comes back from the desktop in upload order', () => {
-  it('restores the picked order and frees uploaded sources without dropping an upload', async () => {
+  it('restores the picked order and keeps ready sources through a remote clear without dropping an upload', async () => {
     const composer = mountComposer();
     select('library', ['a.png', 'b.png', 'c.png', 'late.png']);
     await run(() => composer.local().addImages('library'));
@@ -273,7 +273,7 @@ describe('new task draft that comes back from the desktop in upload order', () =
     const attachmentsRef = { current: composer.attachments() };
     const setAttachments = vi.fn();
     const noop = () => undefined;
-    const { enqueueUploads, getUploadedSource, releaseUploadedSources, getPendingUploadCount } =
+    const { enqueueUploads, getUploadedSource, getPendingUploadCount } =
       composer.local();
     render(() =>
       useNewSessionIncomingShareDraft({
@@ -302,7 +302,6 @@ describe('new task draft that comes back from the desktop in upload order', () =
         setDraft: noop,
         enqueueUploads,
         getUploadedSource,
-        releaseUploadedSources,
         getPendingUploadCount,
         onAttachmentError: noop,
       }),
@@ -316,7 +315,7 @@ describe('new task draft that comes back from the desktop in upload order', () =
     for (const id of uploaded) expect(composer.local().getUploadedSource(id)).toBeDefined();
 
     act(() => runtime.sync.onRemoteCleared());
-    for (const id of uploaded) expect(composer.local().getUploadedSource(id)).toBeUndefined();
+    for (const id of uploaded) expect(composer.local().getUploadedSource(id)).toBeDefined();
     expect(composer.local().pendingUploads.map((entry) => entry.name)).toEqual(['late.png']);
     await finish('late.png');
     expect(names(composer.attachments())).toContain('late.png');

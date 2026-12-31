@@ -6473,7 +6473,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setAttachments(ordered);
     },
     onRemoteCleared: () => {
-      releaseUploadedSources(attachmentsRef.current.map((item) => item.id));
       replaceComposerDraft('', { persist: true });
       attachmentsRef.current = [];
       setAttachments([]);

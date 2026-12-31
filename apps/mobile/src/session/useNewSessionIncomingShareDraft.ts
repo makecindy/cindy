@@ -47,7 +47,6 @@ export interface UseNewSessionIncomingShareDraftOptions {
   setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
   enqueueUploads: ReturnType<typeof useMobileLocalAttachments>['enqueueUploads'];
   getUploadedSource?: ReturnType<typeof useMobileLocalAttachments>['getUploadedSource'];
-  releaseUploadedSources?: ReturnType<typeof useMobileLocalAttachments>['releaseUploadedSources'];
   getPendingUploadCount: () => number;
   onAttachmentError: (message: string | null) => void;
 }
@@ -88,7 +87,6 @@ export function useNewSessionIncomingShareDraft(
     setDraft,
     enqueueUploads,
     getUploadedSource,
-    releaseUploadedSources,
     getPendingUploadCount,
     onAttachmentError,
   } = options;
@@ -142,7 +140,6 @@ export function useNewSessionIncomingShareDraft(
       setAttachments(ordered);
     },
     onRemoteCleared: () => {
-      releaseUploadedSources?.(attachmentsRef.current.map((item) => item.id));
       firstMessageRef.current = '';
       firstMessageSelectionRef.current = { start: 0, end: 0 };
       setFirstMessageAndSelection('', { start: 0, end: 0 });

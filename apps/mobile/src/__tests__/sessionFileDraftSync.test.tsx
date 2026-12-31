@@ -2267,7 +2267,7 @@ describe('session file send draft sync', () => {
     expect(host.drafts.get(sessionId)?.text).toBe('rewritten body @src/a.ts ');
   });
 
-  it('keeps the picked order when the computer echoes uploads in finish order, and frees them on remote clear', async () => {
+  it('keeps the picked order when the computer echoes uploads in finish order without releasing sources on remote clear', async () => {
     const sessionId = 'picked-order-echoed-back';
     const picked = ['a', 'b', 'c'];
     const releaseUploadedSources = vi.fn();
@@ -2311,8 +2311,7 @@ describe('session file send draft sync', () => {
 
     await push({ sessionKey: sessionId, op: 'clear', revision: 2, updatedAt: 2000, draft: null });
     expect(session.current().attachments).toEqual([]);
-    expect(releaseUploadedSources).toHaveBeenCalledTimes(1);
-    expect(releaseUploadedSources).toHaveBeenLastCalledWith(['a', 'desk', 'b', 'c']);
+    expect(releaseUploadedSources).not.toHaveBeenCalled();
   });
 
   describe('sendToSession file chip while editing queued or sent messages', () => {
