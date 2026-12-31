@@ -1204,7 +1204,7 @@ describe('readDocxPreview', () => {
     ]);
   });
 
-  it.each(['1', 'on', 'true'])(
+  it.each(['1', 'on', 'true', 'off', 'false', '0'])(
     'honors lvlText val over null=%s for continuous visible numbering',
     async (nullValue) => {
       const item = (text: string) =>
@@ -1311,6 +1311,160 @@ describe('readDocxPreview', () => {
     ]);
     expect(data.numberingIncomplete).toBeFalsy();
     expect(JSON.stringify(data)).not.toContain('\\u0000');
+  });
+
+  it.each([
+    [
+      'double-quoted self-closing',
+      '<w:lvlText w:val="Clause %1 > "/>',
+      'Clause 1 > ',
+      'Clause 2 > ',
+    ],
+    [
+      'single-quoted normal',
+      "<w:lvlText w:val='Clause %1 > '></w:lvlText>",
+      'Clause 1 > ',
+      'Clause 2 > ',
+    ],
+    [
+      'escaped entity self-closing',
+      '<w:lvlText w:val="Clause %1 &gt; "/>',
+      'Clause 1 > ',
+      'Clause 2 > ',
+    ],
+    [
+      'escaped entity single-quoted normal',
+      "<w:lvlText w:val='Clause %1 &gt; '></w:lvlText>",
+      'Clause 1 > ',
+      'Clause 2 > ',
+    ],
+    [
+      'double-quoted value with apostrophe',
+      '<w:lvlText w:val="Clause %1 > \'first\' "/>',
+      "Clause 1 > 'first' ",
+      "Clause 2 > 'first' ",
+    ],
+    [
+      'single-quoted value with double quote',
+      '<w:lvlText w:val=\'Clause %1 > "first" \'></w:lvlText>',
+      'Clause 1 > "first" ',
+      'Clause 2 > "first" ',
+    ],
+    ['null before val', '<w:lvlText w:null="1" w:val="%1 > "/>', '1 > ', '2 > '],
+    ['val before null false', '<w:lvlText w:val="%1 > " w:null="false"/>', '1 > ', '2 > '],
+    ['earlier attribute with >', '<w:lvlText w:rsidR="x > y" w:val="%1."/>', '1.', '2.'],
+  ])(
+    'reads lvlText tags with quoted > safely (%s)',
+    async (_name, lvlTextXml, expectedFirst, expectedSecond) => {
+      const item = (text: string) =>
+        `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+      const buffer = await buildZip({
+        'word/numbering.xml': `<w:numbering>
+          <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>${lvlTextXml}</w:lvl></w:abstractNum>
+          <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+        </w:numbering>`,
+        'word/document.xml': `<w:document><w:body>${item('First clause')}${item('Second clause')}</w:body></w:document>`,
+      });
+      const data = await parseDocxBuffer(buffer);
+      expect(data.blocks).toEqual([
+        { kind: 'listItem', ordered: true, level: 0, text: 'First clause', marker: expectedFirst },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Second clause', marker: expectedSecond },
+      ]);
+      expect(data.numberingIncomplete).toBeFalsy();
+    },
+  );
+
+  it('keeps empty lvlText within its own tag across siblings, child levels, and overrides', async () => {
+    const item = (numId: string, level: number, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="0">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:null="on" w:rsidR="x > y" /><w:lvlRestart w:val="0"/><w:lvlJc w:val="left"/></w:lvl>
+          <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2 &gt; "/></w:lvl>
+        </w:abstractNum>
+        <w:abstractNum w:abstractNumId="1">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="abstract %1 > "/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+        <w:num w:numId="2">
+          <w:abstractNumId w:val="1"/>
+          <w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1 > override"/></w:lvl></w:lvlOverride>
+        </w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        ${item('1', 0, 'Hidden one')}
+        ${item('1', 1, 'Child one')}
+        ${item('1', 0, 'Hidden two')}
+        ${item('1', 1, 'Child two')}
+        ${item('2', 0, 'Override one')}
+        ${item('2', 0, 'Override two')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'Hidden one', marker: '' },
+      { kind: 'listItem', ordered: true, level: 1, text: 'Child one', marker: '1.1 > ' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Hidden two', marker: '' },
+      { kind: 'listItem', ordered: true, level: 1, text: 'Child two', marker: '2.1 > ' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Override one', marker: '1 > override' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Override two', marker: '2 > override' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('keeps absent lvlText incomplete without borrowing sibling or override templates', async () => {
+    const item = (numId: string, level: number, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="0">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlRestart w:val="0"/></w:lvl>
+          <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2 > "/></w:lvl>
+        </w:abstractNum>
+        <w:abstractNum w:abstractNumId="1">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="abstract %1 > "/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+        <w:num w:numId="2">
+          <w:abstractNumId w:val="1"/>
+          <w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="override %1 > "/></w:lvl></w:lvlOverride>
+        </w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        ${item('1', 0, 'Missing template')}
+        ${item('1', 1, 'Child level')}
+        ${item('2', 0, 'Override one')}
+        ${item('2', 0, 'Override two')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'Missing template' },
+      { kind: 'listItem', ordered: true, level: 1, text: 'Child level', marker: '1.1 > ' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Override one', marker: 'override 1 > ' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Override two', marker: 'override 2 > ' },
+    ]);
+    expect(data.numberingIncomplete).toBe(true);
+  });
+
+  it('reads long lvlText tags with > in an earlier attribute', async () => {
+    const padding = 'x'.repeat(100_000);
+    const item = (text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:rsidR="${padding} > y" w:val="%1 > "/></w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>${item('First clause')}${item('Second clause')}</w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'First clause', marker: '1 > ' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Second clause', marker: '2 > ' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
   });
 
   it('skips deleted table rows from w:trPr w:del while keeping active rows and trPrChange history', async () => {

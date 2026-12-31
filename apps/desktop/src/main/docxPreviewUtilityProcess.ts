@@ -41,6 +41,9 @@ const inflateDiagnostics = new WeakMap<Error, DocxPreviewProcessErrorDiagnostic>
 const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
 const LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
+const XML_TOKEN =
+  /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<(\/?)([^\s/<>!?]+)((?:[^<>"']|"[^"]*"|'[^']*')*)>/y;
+const XML_ATTRIBUTE = /\s([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g;
 
 const XML_ENTITIES: Record<string, string> = {
   amp: '&',
@@ -329,8 +332,8 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
   const scopes = [root];
   const alternatives: { depth: number; selected: boolean }[] = [];
   let skipDepth = 0;
-  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<(\/?)([^\s/<>!?]+)((?:[^<>"']|"[^"]*"|'[^']*')*)>/y;
-  const attribute = /\s([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g;
+  const token = XML_TOKEN;
+  const attribute = XML_ATTRIBUTE;
   let output = '';
   let cursor = 0;
   let start = xml.indexOf('<');
@@ -430,8 +433,23 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
 }
 
 function readAttr(openTag: string, name: string): string | null {
-  const match = new RegExp(`\\b${name}=(["'])([^"']*)\\1`).exec(openTag);
-  return match ? match[2] : null;
+  for (const match of openTag.matchAll(XML_ATTRIBUTE)) {
+    if (match[1] === name || match[1].endsWith(`:${name}`)) return match[2].slice(1, -1);
+  }
+  return null;
+}
+
+function findOpenTag(xml: string, tag: string, prefix = 'w'): string | null {
+  const target = `${prefix}:${tag}`;
+  let start = xml.indexOf('<');
+  while (start !== -1) {
+    XML_TOKEN.lastIndex = start;
+    const match = XML_TOKEN.exec(xml);
+    if (!match) return null;
+    if (!match[1] && match[2] === target) return match[0];
+    start = xml.indexOf('<', XML_TOKEN.lastIndex);
+  }
+  return null;
 }
 
 function findElementRange(
@@ -715,7 +733,7 @@ function parseNumberingLevel(lvlContent: string): NumberingLevel {
   const start = startMatch ? parseNonNegativeInt(startMatch[2]) : 0;
   const numFmtMatch = /<w:numFmt\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent);
   const numFmt = numFmtMatch ? numFmtMatch[2].trim() : 'decimal';
-  const lvlTextTag = /<w:lvlText\b[^>]*>/.exec(lvlContent)?.[0];
+  const lvlTextTag = findOpenTag(lvlContent, 'lvlText');
   const lvlText = lvlTextTag
     ? decodeXmlEntities(readAttr(lvlTextTag, 'w:val') ?? '')
     : null;
