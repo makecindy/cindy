@@ -160,16 +160,16 @@ const TAB_META: Record<
 
 const PI_DEFAULT_WIRE: ProviderWireProtocol = 'openai-chat';
 
-function usesNativeGoogleProtocol(baseUrl: string): boolean {
-  if (vertexPublisherModelsUrl(baseUrl)) return true;
-  const url = URL.parse(baseUrl);
-  return url?.origin === 'https://generativelanguage.googleapis.com' && /^\/v1(?:beta)?\/?$/.test(url.pathname);
-}
-
 function defaultWireFor(agent: DialogAgentKind): ProviderWireProtocol {
   if (agent === 'claude-code') return 'anthropic-messages';
   if (agent === 'pi') return PI_DEFAULT_WIRE;
   return 'openai-responses';
+}
+
+function usesNativeGoogleProtocol(baseUrl: string): boolean {
+  if (vertexPublisherModelsUrl(baseUrl)) return true;
+  const url = URL.parse(baseUrl);
+  return url?.origin === 'https://generativelanguage.googleapis.com' && /^\/v1(?:beta)?\/?$/.test(url.pathname);
 }
 
 function acceptsManualContextWindow(id: string, mode: string | undefined): boolean {

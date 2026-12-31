@@ -11,6 +11,7 @@ import codexPackage from '../../../../../../../tools/codex-package/latest.json';
 import { ProviderConnectionDialog } from '../ProviderConnectionDialog';
 import { AddProviderWizard } from '../AddProviderWizard';
 import { fetchProviderModels as fetchModelsThroughMain } from '../../../../main/maker-host/provider-model-fetch';
+import { buildPiNativeProvidersFromConfigs } from '../../../../main/maker-host/pi-native-catalog';
 
 const customProviderMocks = vi.hoisted(() => ({
   readCustomProviderKey: vi.fn(),
@@ -131,6 +132,36 @@ it('offers manual entry when the Vertex publisher list rejects the saved key', a
   } finally {
     shown.mockRestore();
   }
+});
+
+it('keeps explicit Pi APIs while refreshing an existing Vertex connection', async () => {
+  const baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
+  const initial: CustomProviderConfig = { id: 'vertex-refresh', name: 'Vertex', runtimes: { pi: {
+    baseUrl, wireProtocol: 'google-generative-ai', models: [
+      { id: 'gemini-explicit', name: 'Explicit', piApi: 'google-generative-ai' },
+    ],
+  } } };
+  customProviderMocks.readCustomProviderKey.mockResolvedValue('fixture');
+  const transport = vi.fn<typeof fetch>(async () => Response.json({ publisherModels: [
+    { name: 'publishers/google/models/gemini-explicit' },
+    { name: 'publishers/google/models/gemini-new' },
+  ] }));
+  window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+  render(<ProviderConnectionDialog initial={initial} focusAgent="pi" onClose={vi.fn()} onSaved={vi.fn()} />);
+  await waitForInitialDialogFocus();
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+  const picker = await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' });
+  for (const checkbox of within(picker).getAllByRole('checkbox')) {
+    if (!(checkbox as HTMLInputElement).checked) fireEvent.click(checkbox);
+  }
+  fireEvent.click(within(picker).getByRole('button', { name: 'settings.providers.custom.fetch.confirm' }));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+  await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+  const saved = JSON.parse(JSON.stringify(customProviderMocks.updateCustomProvider.mock.calls[0][0])) as CustomProviderConfig;
+  const provider = buildPiNativeProvidersFromConfigs([saved], () => 'fixture').providers[0];
+  const effectiveApi = (id: string) => provider.models.find(model => model.id === id)?.api ?? provider.api;
+  expect(effectiveApi('gemini-explicit')).toBe('google-generative-ai');
+  expect(effectiveApi('gemini-new')).toBe('google-vertex');
 });
 
 it('refreshes only the selected Token Rhythm runtime using that runtime stored key', async () => {
@@ -2639,6 +2670,34 @@ describe('new-connection identification', () => {
     expect(transport.mock.calls.map(([url]) => url)).toEqual([modelsUrl]);
     return { transport, modelsUrl, key };
   }
+  it('keeps the Vertex adapter from discovery through saving and provider construction', async () => {
+    const { transport } = await enterVertex(403);
+    transport.mockResolvedValueOnce(Response.json({ publisherModels: [{ name: 'publishers/google/models/gemini-new' }] }));
+    await selectDiscoveredModels();
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), { target: { value: 'Vertex' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' }));
+    await act(async () => {});
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    const reloaded = JSON.parse(JSON.stringify(saved)) as CustomProviderConfig;
+    expect(reloaded.runtimes.pi?.models[0]).toMatchObject({ id: 'gemini-new' });
+    const built = buildPiNativeProvidersFromConfigs([reloaded], () => 'fixture');
+    expect(built.providers[0].models[0].api).toBe('google-vertex');
+    const catalog = { ...BUNDLED_CATALOG, providers: [buildUserProvider(reloaded)] };
+    const withCatalog = buildPiNativeProvidersFromConfigs([reloaded], () => 'fixture', undefined, undefined, catalog);
+    expect(withCatalog.providers[0].models[0].api).toBe('google-vertex');
+    const runtime = reloaded.runtimes.pi!;
+    runtime.baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
+    const google = buildPiNativeProvidersFromConfigs([reloaded], () => 'fixture').providers[0];
+    expect(google.models[0].api ?? google.api).toBe('google-generative-ai');
+    runtime.baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
+    runtime.modelsUrl = 'https://aiplatform.eu.rep.googleapis.com/custom-models';
+    const customCatalog = buildPiNativeProvidersFromConfigs([reloaded], () => 'fixture').providers[0];
+    expect(customCatalog.models[0].api ?? customCatalog.api).toBe('google-generative-ai');
+    delete runtime.modelsUrl;
+    runtime.models[0].route = { wireProtocol: 'openai-chat', baseUrl: 'https://relay.example/v1' };
+    const explicit = buildPiNativeProvidersFromConfigs([reloaded], () => 'fixture').providers[0];
+    expect(explicit.models[0].api ?? explicit.api).toBe('openai-completions');
+  });
   it.each(['direct', 'cached', 'retry'])('saves the Vertex Pi protocol after a %s catalog fetch without a connection test', async timing => {
     const { transport, modelsUrl } = await enterVertex(403);
     if (timing === 'retry') await act(async () => { await vi.advanceTimersByTimeAsync(400); });
