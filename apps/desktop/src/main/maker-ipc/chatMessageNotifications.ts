@@ -78,7 +78,7 @@ export function createChatMessageNotifications<M extends ChatNotificationMessage
     timers.delete(groupId);
     const ids = pending.get(groupId);
     pending.delete(groupId);
-    if (!ids || !current()) return;
+    if (!ids || !current() || [...ids].every(id => handled.has(id))) return;
     try {
       const revision = deps.revision?.(groupId);
       const stillCurrent = () => current() && deps.revision?.(groupId) === revision;

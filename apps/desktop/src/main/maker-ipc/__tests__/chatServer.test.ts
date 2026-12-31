@@ -718,12 +718,12 @@ describe('Chat Server result delivery and refresh', () => {
     received('3');
     await vi.advanceTimersByTimeAsync(1200);
     expect(notify).not.toHaveBeenCalled();
-    snapshot.messages.unshift(message('6')); received('6');
+    snapshot.messages.unshift({ ...message('6'), createdAt: new Date().toISOString() }); received('6');
     await vi.advanceTimersByTimeAsync(1200);
     expect(notify).toHaveBeenCalledOnce();
     expect(attention.mock.calls.at(-1)?.[1]).toMatchObject({ messageId: message('6').id, mentioned: false });
     socket.emit('close');
-    snapshot.messages.unshift(message('7'));
+    snapshot.messages.unshift({ ...message('7'), createdAt: new Date().toISOString() });
     await vi.advanceTimersByTimeAsync(500);
     const reconnected = fixture.sockets.at(-1)!;
     Object.defineProperty(reconnected, 'readyState', { value: 1 });

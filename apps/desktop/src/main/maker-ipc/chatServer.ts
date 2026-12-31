@@ -71,6 +71,7 @@ import { getDesktopChatServerEndpoint } from './chatServerEndpoint.desktop.js';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { notificationPreview } from '../notificationPreview.js';
+import { createChatAlertStart } from './chatAlertStartCore.js';
 import { createChatMessageNotifications, selectChatAttentionMessage } from './chatMessageNotifications.js';
 import WebSocket from 'ws';
 import { createChatReconnectBackoff } from '@cindy/maker-shared/chat-reconnect';
@@ -623,6 +624,7 @@ function createChatServer(
   let supportsPublicAddress = false;
   let supportsMessageSearch = false;
   const personalList = createConversationListState();
+  const alertStart = createChatAlertStart();
   const attentionGroups = new Set<string>();
   const ATTENTION_CONCURRENCY = 2;
   const attentionQueue = new Set<string>();
@@ -835,6 +837,7 @@ function createChatServer(
   function unsubscribeRoom(roomId: string): boolean {
     attentionQueue.delete(roomId);
     pendingChangeAttention.delete(roomId);
+    alertStart.forget(roomId);
     const wasFollowed = rooms.delete(roomId);
     roomSubscriptions.forgetRoom(roomId);
     return wasFollowed;
@@ -1008,15 +1011,14 @@ function createChatServer(
     }
   };
   const pendingChanges = new Map<string, ReturnType<typeof setTimeout>>();
-  const notificationBaselines = new Map<string, bigint>();
+  const isNewForAlerts = (roomId: string, message: Message) => alertStart.isNew(roomId, message.createdAt, rooms.has(roomId));
   const chatNotifications = deps.onChatMessageNotification ? createChatMessageNotifications<Message, Snapshot>({
     current, selfId: () => selfId,
     message: (groupId, messageId) => api<Message>(`/conversations/${groupId}/messages/${messageId}`),
     cachedSnapshot: groupId => {
       const roomCache = history();
       if (!roomCache || personalList.hidden(groupId) || roomCache.metadataStale(groupId)) return undefined;
-      const cached = roomCache.committedSnapshot<Snapshot>(groupId);
-      return cached?.room.kind === 'direct' || notificationBaselines.has(groupId) ? cached : undefined;
+      return roomCache.committedSnapshot<Snapshot>(groupId);
     },
     snapshot: async groupId => {
       const version = generation(groupId);
@@ -1027,7 +1029,7 @@ function createChatServer(
       return snapshot;
     },
     shouldAlert: (message, snapshot, groupId) => snapshot.room.kind === 'direct'
-      || (BigInt(message.seq) > (notificationBaselines.get(groupId) ?? BigInt(message.seq))
+      || (isNewForAlerts(groupId, message)
         && (readBotGroupAssistantNotice(message)?.requesterId ?? selfId) === selfId),
     revision: groupId => `${snapshotConnection}:${generation(groupId)}:${personalList.hidden(groupId)}`,
     present: async (groupId, message, snapshot) => {
@@ -1167,6 +1169,7 @@ function createChatServer(
     let replayedAfterRefresh = false;
     let replayedErrorHandled = false;
     return performChatHttpRequest({ url, method, headers, body }).then(async res => {
+      alertStart.observeServerTime(res.headers.get('date'), started);
       if (!current() && !guard?.acceptResponse?.()) throw new Error('OWNER_CHANGED');
       checkRoomAccess(false, room);
       const status = res.status;
@@ -1761,7 +1764,9 @@ function createChatServer(
     checkRoomAccess(false, roomId);
     if (!canWriteRoom(roomId)) return;
     noteRoomTouched(roomId);
-    const fresh = !rooms.has(roomId); advanceRoom(roomId, cursor);
+    const fresh = !rooms.has(roomId);
+    if (fresh) alertStart.follow(roomId);
+    advanceRoom(roomId, cursor);
     if (options?.opened) roomSubscriptions.noteRoom(roomId, { opened: true });
     roomSubscriptions.reconcile();
     if (fresh) autoContinuePlans(roomId);
@@ -1802,7 +1807,7 @@ function createChatServer(
           changed(roomId);
           return;
         }
-        deliverNonLiveSnapshotMessages(roomId, value, { syncBaselineOnly: !notificationBaselines.has(roomId) });
+        deliverNonLiveSnapshotMessages(roomId, value, { syncBaselineOnly: !alertStart.synced(roomId) });
         advanceRoom(roomId, value.cursor);
         roomSubscriptions.noteSnapshot(roomId, value);
         threads.reset();
@@ -1849,7 +1854,7 @@ function createChatServer(
         const event = JSON.parse(String(raw));
         if (event.type === 'ready') {
           liveness?.ready(event.heartbeatSeconds);
-          notificationBaselines.clear();
+          alertStart.connected();
           messageReaders.reset(); threadFailures.reset(); othersRead.clear();
           workPolling.reset(!connected);
           for (const cache of histories.values()) cache.reconnect();
@@ -2012,6 +2017,8 @@ function createChatServer(
                     void cleanupDetachedRoom(change.entityId, 'left');
                   } else if (changeState === 'joined' || changeState === 'join') noteRoomTouched(change.entityId);
                 }
+                if (typeof change.entityId === 'string' && ['joined', 'join'].includes(String(changeState ?? ''))
+                  && (changeActorId === undefined || changeActorId === selfId) && !rooms.has(change.entityId)) alertStart.follow(change.entityId);
                 membershipChanged(change.entityId);
               }
               else if (change.type === 'conversation.updated') changed(change.entityId);
@@ -2145,9 +2152,7 @@ function createChatServer(
       roomSubscriptions.seedDeliveredMessageSeq(roomId, value);
       return;
     }
-    if (!notificationBaselines.has(roomId)) {
-      notificationBaselines.set(roomId, prevDelivered);
-    }
+    alertStart.markSynced(roomId);
     const mergedById = new Map<string, Message>();
     const addCandidate = (message: Message) => {
       const existing = mergedById.get(message.id);
@@ -2254,8 +2259,12 @@ function createChatServer(
 
   function publishGroupAttention(s: Snapshot): void {
     if (!current() || !canWriteRoom(s.room.id) || (!deps.onChatGroupAttention && !deps.onChatMessageNotification) || !isGroupRoom(s.room)) return;
-    if (!notificationBaselines.has(s.room.id)) notificationBaselines.set(s.room.id,
-      s.messages.reduce((max, message) => BigInt(message.seq) > max ? BigInt(message.seq) : max, 0n));
+    if (!alertStart.synced(s.room.id)) {
+      alertStart.markSynced(s.room.id);
+      if (!personalList.hidden(s.room.id)) {
+        for (const message of s.messages) if (isNewForAlerts(s.room.id, message)) chatNotifications?.enqueue(s.room.id, message.id);
+      }
+    }
     if (!deps.onChatGroupAttention) return;
     s = shownSnapshot(withOptimisticReads(s.room.id, s));
     const unavailable = personalList.hidden(s.room.id) || isInactiveRoom(s.room) || s.members.some(m => m.id === selfId && m.state !== 'joined');
@@ -2283,7 +2292,7 @@ function createChatServer(
   async function refreshGroupAttention(roomId: string): Promise<void> {
     const version = generation(roomId);
     const connection = snapshotConnection;
-    const baselinePending = !notificationBaselines.has(roomId);
+    const baselinePending = !alertStart.synced(roomId);
     try {
       backgroundGate.check();
       const roomCache = history();
