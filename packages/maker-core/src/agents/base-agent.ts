@@ -892,6 +892,8 @@ export interface AgentDeps {
     info: LocalAgentProcessRegistration,
   ) => void | (() => void);
 
+  trackClaudeRequestSession?: (sdkSessionId: string) => () => void;
+
   prepareCodexLocalCredentialModeSwitch?: (
     ctx: CodexLocalCredentialModeSwitchContext,
   ) => Promise<void>;
