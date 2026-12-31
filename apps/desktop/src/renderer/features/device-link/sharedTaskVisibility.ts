@@ -1,5 +1,6 @@
 import {
   isDeterministicRemoteRefusalError,
+  isPeerOfflineError,
   isScopedPeer,
   isTransientPeerUnreachableError,
   REMOTE_DISABLED_COOLDOWN_MAX_PEERS,
@@ -25,6 +26,7 @@ const MAX_CONFIRMED_SOURCE_ENTRIES = 512;
 const MAX_CLOSED_OWNED_SHARES = 512;
 const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
 const unavailablePresenceHosts = new Set<string>();
+const hostOnlineRevisions = new Map<string, number>();
 const confirmedSessionSources = new Map<string, string | null>();
 const closedOwnedShares = new Set<string>();
 const closureListeners = new Set<() => void>();
@@ -38,6 +40,7 @@ function ensureCooldownOwnerScope(): RemoteDisabledPeerCooldown {
     cooldownOwnerScopeKey = key;
     remoteDisabledCooldown.clear();
     unavailablePresenceHosts.clear();
+    hostOnlineRevisions.clear();
     confirmedSessionSources.clear();
     closedOwnedShares.clear();
   }
@@ -133,20 +136,24 @@ export function clearSharedTaskHostRemoteDisabled(hostDeviceId: string): boolean
   return cleared;
 }
 
+function noteUnavailableHost(deviceId: string): void {
+  if (unavailablePresenceHosts.has(deviceId)) return;
+  if (unavailablePresenceHosts.size >= REMOTE_DISABLED_COOLDOWN_MAX_PEERS) {
+    const oldest = unavailablePresenceHosts.values().next().value;
+    if (oldest !== undefined) unavailablePresenceHosts.delete(oldest);
+  }
+  unavailablePresenceHosts.add(deviceId);
+}
+
 export function handleSharedTaskHostPresence({ deviceId, online, remoteControlEnabled }: Pick<PresenceSnapshot, 'deviceId' | 'online' | 'remoteControlEnabled'>): void {
   if (isScopedPeer(deviceId)) return;
   const gate = ensureCooldownOwnerScope();
   if (online !== true || remoteControlEnabled === false) {
-    if (!unavailablePresenceHosts.has(deviceId)) {
-      if (unavailablePresenceHosts.size >= REMOTE_DISABLED_COOLDOWN_MAX_PEERS) {
-        const oldest = unavailablePresenceHosts.values().next().value;
-        if (oldest !== undefined) unavailablePresenceHosts.delete(oldest);
-      }
-      unavailablePresenceHosts.add(deviceId);
-    }
+    noteUnavailableHost(deviceId);
     if (online === true) gate.notePresenceDisabled(deviceId);
     return;
   }
+  hostOnlineRevisions.set(deviceId, (hostOnlineRevisions.get(deviceId) ?? 0) + 1);
   const recovered = unavailablePresenceHosts.delete(deviceId);
   if (gate.clearHostDevice(deviceId, { includeUnreachable: recovered })) notifyRecovery(deviceId);
 }
@@ -224,6 +231,7 @@ export function filterVisibleSharedTasks<Task extends SharedTaskListItem & { loc
           return null;
         }
       }
+      const onlineRevision = hostOnlineRevisions.get(peer);
       try {
         if (!sameAccountOwner) {
           await window.electronAPI.deviceLink.openLink(peer);
@@ -241,6 +249,10 @@ export function filterVisibleSharedTasks<Task extends SharedTaskListItem & { loc
         if (isCurrent()) {
           if (isDeterministicRemoteRefusalError(error)) recordSharedTaskPeerRemoteDisabled(peer);
           else if (isTransientPeerUnreachableError(error)) recordSharedTaskPeerUnreachable(peer);
+          else if (sameAccountOwner && isPeerOfflineError(error) && hostOnlineRevisions.get(peer) === onlineRevision) {
+            noteUnavailableHost(peer);
+            recordSharedTaskPeerUnreachable(peer);
+          }
         }
         throw error;
       }

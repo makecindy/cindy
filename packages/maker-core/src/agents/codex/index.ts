@@ -289,7 +289,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
-import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
+import { codexCompactProxyLimit, codexLocalRequestBodyLimitReceipt } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
@@ -5101,6 +5101,16 @@ assertRouteCurrent();
         || !('responseTooManyFailedAttempts' in info) || info.responseTooManyFailedAttempts?.httpStatusCode !== 429) return false;
       const requestId = /, request id: ([A-Za-z0-9_.:-]{1,128})$/.exec(error?.message ?? '')?.[1];
       return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.requestId === (requestId ?? null);
+    };
+
+    const observedLocalRequestBodyLimit = (
+      errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
+    ) => {
+      if (opts.remoteHostId || !hostUsesCodexProxy || errorThread !== threadId || !turnId || !error?.message
+        || codexErrorHttpStatus(error.codexErrorInfo) !== 413
+        || !turnOriginByTurnId.has(turnId) || producedOutputTurnIds.has(turnId) || subagentLiveCards.hasRunning) return;
+      const receipt = codexLocalRequestBodyLimitReceipt(error.message);
+      return receipt ? this.deps.getCodexLocalRequestBodyLimit?.(sid, errorThread, turnId, receipt) : undefined;
     };
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
@@ -12169,7 +12179,8 @@ assertRouteCurrent();
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
             turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
-            turn.status === 'failed', wasCompacting);
+            turn.status === 'failed', wasCompacting,
+            turn.status === 'failed' ? observedLocalRequestBodyLimit(params.threadId, turn.id, turn.error) : undefined);
           eventQueue.push({
             type: 'error',
             data: {
@@ -13809,6 +13820,8 @@ assertRouteCurrent();
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
             && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),
+          observedLocalRequestBodyLimit: !effectiveParams.willRetry && !isTransportError
+            ? observedLocalRequestBodyLimit(params.threadId, params.turnId, effectiveParams.error) : undefined,
           previousCompactionModelRejection: downshiftRejection,
           onSamplingAttemptFailed: () => assistantReplyByTurn.delete(effectiveParams.turnId),
           onCapacityRetry: ({ errorStatus, turnId: retryTurnId }) => {

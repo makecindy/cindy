@@ -15,7 +15,8 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 export type IdleClaudeSession = Pick<Session, 'id' | 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'sdkSessionId'
   | 'getStatus' | 'getTurnGeneration' | 'isTurnRunning' | 'listBackgroundTasks'
   | 'countPendingWakeContinuations' | 'manageAsyncUserQuestions' | 'onEvent' | 'closeIfIdle' | 'close'>
-  & Partial<Pick<Session, 'hasLiveBackgroundWork' | 'canResumeAfterClose'>>;
+  & Partial<Pick<Session, 'hasLiveBackgroundWork' | 'canResumeAfterClose'
+  | 'isRuntimeRefreshRequested' | 'onRuntimeRefreshRequest'>>;
 export const DEFAULT_CODEX_IDLE_RELEASE_MINUTES = 30;
 export const DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES = 30;
 export const ASYNC_QUESTION_IDLE_RELEASE_MIN_MINUTES = 120;
@@ -26,6 +27,7 @@ export function resolveAsyncQuestionIdleReleaseMinutes(baseMinutes: number): num
 export type IdleReleaseAgentKind = 'claude-code' | 'codex' | 'acp';
 type ReportPressure = (sample: V8PressureSnapshot, systemSources?: readonly string[]) => void;
 type PressureDetails = ReturnType<typeof pressureLogFields> & { trigger: 'memory-pressure' };
+type ReleaseDetails = PressureDetails | { trigger: 'engine-request' };
 export interface ClaudeIdleReleaseDeps {
   agentKind?: IdleReleaseAgentKind;
   listSessions(): IdleClaudeSession[];
@@ -37,10 +39,11 @@ export interface ClaudeIdleReleaseDeps {
   hasPendingInput(id: string): Promise<boolean>;
   hasInFlightBotInput?(id: string): boolean;
   isHostBusy(id: string): boolean;
+  hasPendingInteraction?(id: string): boolean;
   withLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
   close(session: IdleClaudeSession, retryFailedClose: boolean): Promise<boolean>;
   now(): number;
-  released(sessionId: string, idleMs: number, pressure?: PressureDetails): void;
+  released(sessionId: string, idleMs: number, details?: ReleaseDetails): void;
   warn(message: string): void;
 }
 
@@ -189,9 +192,14 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           since: deps.now(), generation: session.getTurnGeneration(), sdkSessionId: session.sdkSessionId,
           closeFailed: false, unsubscribe: () => {},
         };
-        state.unsubscribe = session.onEvent(event => {
+        const stopEvents = session.onEvent(event => {
           if (event.type !== 'account_usage') state.since = deps.now();
         });
+        const stopRefreshRequests = session.onRuntimeRefreshRequest?.(() => { void scanNow(); });
+        state.unsubscribe = () => {
+          stopEvents();
+          stopRefreshRequests?.();
+        };
         tracked.set(session, state);
       }
       const automatic = agentKind !== 'claude-code';
@@ -242,6 +250,8 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           if (status === 'pending' || idleMs < policy.lruMinIdleMs) idle.delete(session);
           const timeout = status === 'pending' ? resolveAsyncQuestionIdleReleaseMinutes(base) : base;
           if (idleMs >= timeout * 60_000) return 'timeout';
+          if (status === 'idle' && !state.closeFailed && session.isRuntimeRefreshRequested?.()
+            && deps.hasPendingInteraction?.(session.id) === false) return 'requested';
           if (status === 'pending' || !budget) return;
           if (pressure) return idleMs >= policy.memoryPressureMinIdleMs && pressureActive() ? 'early' : undefined;
           if (idle.has(session) && idle.size > policy.targetIdleResident) return 'early';
@@ -265,7 +275,8 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
                 idle.delete(session);
                 forget(session);
                 const idleMs = Math.max(0, deps.now() - state.since);
-                if (reason === 'early' && pressure && pressureDetails) deps.released(session.id, idleMs, pressureDetails);
+                if (reason === 'requested') deps.released(session.id, idleMs, { trigger: 'engine-request' });
+                else if (reason === 'early' && pressure && pressureDetails) deps.released(session.id, idleMs, pressureDetails);
                 else deps.released(session.id, idleMs);
               }
             } catch (error) {
