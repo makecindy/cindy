@@ -236,6 +236,7 @@ import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desk
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
 import { getHostComposerDraft, configureHostComposerDraftWrites, drainHostComposerDrafts, publishHostComposerDraftChanges } from './agent/composer-drafts.js';
 import { createHostRemoteAttachmentAssembly } from './assembly/remote-attachments.js';
+import { assembleHostRemoteDesktop } from './assembly/remote-desktop.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -350,7 +351,7 @@ import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, ini
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
-import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { REMOTE_DESKTOP_SERVICE_CHANGED_CHANNEL, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubIdentityPolicy.js';
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
@@ -1092,6 +1093,26 @@ const hostRemoteAttachments = createHostRemoteAttachmentAssembly({
   captureRemoteControllerAccess: peer => deviceLink?.captureControllerWriteAccess(peer) ?? null,
 });
 let remoteDaemonBridge: AttachedHostRemoteDaemonBridge | null = null;
+const publishRemoteDesktop = (permissionsNeeded = false) => {
+  if (hostRemoteDesktop) eventHub.publish({ type: 'plugin_push', channel: REMOTE_DESKTOP_SERVICE_CHANGED_CHANNEL,
+    payload: { ...hostRemoteDesktop.state(), permissionsNeeded }, ownerStamp: getActiveDataOwnerPushStamp() });
+};
+const hostRemoteDesktop = assembleHostRemoteDesktop({
+  instanceId, profileDir, appDataDir: resolveHostAppDataDir(), region: resolveHostRegion(),
+  release: { packaged: layout.packaged, version: layout.version, root: path.resolve(layout.configDir, '../..') },
+  adopted: !!profileOccupancy.admission, unattended: !!unattended,
+  get held() { return isHostProfileHeldSync(); },
+  get settled() { return startupSettled; },
+  get signedIn() { return account.authenticated && !authClosed && hostDeviceIdentity.isRemoteIdentityReady() ? this.leaving : null; },
+  get leaving() {
+    return accountUser && currentDeviceId && currentSessionToken
+      ? { userId: accountUser.id, deviceId: currentDeviceId, token: currentSessionToken, realm: account.realm === 'cn' ? 'cn' as const : 'global' as const } : null;
+  },
+  request: (route, options) => serverApi(route, options),
+  fetch: (url, init) => hostOutbound.outboundFetch(url, init),
+  activityChanged: () => publishRemoteDesktop(),
+  permissionsNeeded: () => publishRemoteDesktop(true),
+});
 const edgeRetirement = createHostEdgeRetirement(profileDir, message => hostLog.warn(message));
 let daemonEpoch = 0;
 let daemonOwner: string | null = null;
@@ -1100,10 +1121,12 @@ let attachingDaemon: { epoch: number; restarting: AttachedHostRemoteDaemonBridge
 let retiringDaemon: ReturnType<typeof edgeRetirement.retire> | undefined;
 async function retireRemoteDaemon(reason: 'logout' | 'account-switch' | 'user') {
   maintenanceLifecycle.onBoundary();
+  const desktopRevoked = reason !== 'user' && startupSettled ? hostRemoteDesktop?.revoke() : undefined;
   daemonEpoch++;
   const bridge = remoteDaemonBridge;
   remoteDaemonBridge = null;
   daemonOwner = null;
+  if (desktopRevoked) await desktopRevoked;
   if (!bridge) return retiringDaemon;
   retiringDaemon = edgeRetirement.retire(bridge, reason);
   try { return await retiringDaemon; } finally { retiringDaemon = undefined; }
@@ -4840,7 +4863,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   insertSessionMessage, interactionBroker, isHostCompanionModelVisible, layout, listProviders,
   maintenanceBridge: maintenanceSupervision.bridge, databaseMaintenanceSupervision: maintenanceSupervision.databaseMaintenance,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
-  deviceLink: () => deviceLink,
+  deviceLink: () => deviceLink, hostRemoteDesktop,
   messageTurn, onAnalyticsPreferenceChanged: analyticsPreferenceChanges.notify, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
   readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, runtimeSelection, serverApi,
@@ -5189,7 +5212,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
 });
 
 const serverDeps = {
-  migrationProgress, isStartupSettled: () => startupSettled, isStartupRetrying: () => startupRetry.isRunning(),
+  migrationProgress, ownsRelayConnection: () => deviceLink !== null, isStartupSettled: () => startupSettled, isStartupRetrying: () => startupRetry.isRunning(),
   bots: createBotProfilesWebReads({ botDirectory, owner: getActiveDataOwnerPushStamp }),
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
@@ -7382,6 +7405,7 @@ function startDeviceLink(): void {
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
     unattended: !!unattended,
+    remoteDesktop: hostRemoteDesktop,
     maintenance,
     remotePluginCalls: () => pluginGateway,
     deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
@@ -7759,6 +7783,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     startupSettled = false;
     startup = openSavedAccount().catch(reportFailedStart).finally(() => {
       startupSettled = true;
+      void hostRemoteDesktop?.start();
       migrationProgress.finish();
     });
     return startup;
@@ -7791,6 +7816,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
   startupRetry.stop();
+  hostRemoteDesktop?.close();
   hostGuestAdoption.dispose();
   hostCompanyTokenReporting.dispose();
   cloudGuestCommands.stop();

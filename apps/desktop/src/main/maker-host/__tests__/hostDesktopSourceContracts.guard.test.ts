@@ -1963,7 +1963,9 @@ describe('Desktop provider writers', () => {
       'assembly/device-link-settings-observation-runtime.ts', 'assembly/provider-share-boundary.ts',
       'assembly/settings-observation-links.ts', 'device-link/settingsObservationLinksCore.ts',
     ],
-    onHostMainWindowConnected: ['assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts'],
+    onHostMainWindowConnected: [
+      'assembly/remote-desktop.ts', 'assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts',
+    ],
   };
 
   function hostShareBoundaryProblem(rawFiles: ReadonlyMap<string, string>): string | null {
