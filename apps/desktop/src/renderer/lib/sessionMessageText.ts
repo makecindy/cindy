@@ -33,7 +33,11 @@ export function sessionMessageDisplayText(
     ].filter(Boolean);
     if (format === 'markdown') {
       const names = attachmentNames
-        .map((name) => name.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&').replace(/[\r\n]+/g, ' ').trim())
+        .map((name) => name
+          .replace(/[\\`*_{}[\]<>#!|]/g, '\\$&')
+          .replace(/&(?=[a-z][a-z\d]*;)/gi, '&amp;')
+          .replace(/[\r\n]+/g, ' ')
+          .trim())
         .join(' · ')
         .replace(/^([-+])(?=\s)/, '\\$1')
         .replace(/^(\d+)(\.)(?=\s)/, '$1\\$2');

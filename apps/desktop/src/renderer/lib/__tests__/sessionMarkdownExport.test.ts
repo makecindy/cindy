@@ -1,3 +1,4 @@
+import { marked } from 'marked';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -967,5 +968,25 @@ describe('exportSessionMarkdown', () => {
       '# Design Review\n\n## User\n\nPlease review\n\nshot\\[1\\].png · report.pdf\n',
     );
     expect(saved).not.toContain('\\\\[1');
+  });
+
+  it('renders entity-like attachment names literally in exported markdown', async () => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      makeMessage({
+        role: 'user',
+        content: {
+          text: '',
+          files: [
+            { name: 'a&amp;b.txt', path: '/private/entity.txt' },
+            { name: 'a&b.txt', path: '/private/ordinary.txt' },
+          ],
+        },
+      }),
+    ]);
+
+    expect(await exportSessionMarkdown('session-1', t)).toBe('ok');
+    const saved = mocks.saveMarkdownFile.mock.calls[0][0].content;
+    expect(saved).toContain('a&amp;amp;b.txt · a&b.txt');
+    expect(await marked.parse(saved)).toContain('<p>a&amp;amp;b.txt · a&amp;b.txt</p>');
   });
 });
