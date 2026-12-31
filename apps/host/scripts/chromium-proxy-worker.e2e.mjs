@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import {
   chromiumProxyWorkerStdio, createChromiumProxyHelper, createChromiumProxyWorkerTransport, FIRST_BACKOFF_MS,
@@ -283,6 +284,45 @@ try {
       assert.notEqual(after, before, `start ${start}: the helper wrote to its folder`);
       before = after;
     }
+  });
+
+  if (process.platform === 'win32') await check('the Windows takeover check sees a running helper, and knows it from any other Electron program', async () => {
+    const source = fs.readFileSync(new URL('../src/agent/windows-production-cutover.ts', import.meta.url), 'utf8');
+    const query = source.slice(source.indexOf('$rows = @('), source.indexOf('$handles = @()'))
+      .replace(/^if \(\$null -eq \$child.*$/m, '');
+    const profile = path.join(fs.realpathSync.native(root), 'takeover-check');
+    fs.mkdirSync(profile);
+    const look = async () => {
+      const { stdout } = await promisify(execFile)(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+        ['-NoProfile', '-NonInteractive', '-Command', `$root = $env:CINDY_CUTOVER_ROOT; $helper = 0; $hostId = ${process.pid}
+          ${query}
+          [pscustomobject]@{writers=$writers; onlyProxyHelper=($other.Count -eq 0)} | ConvertTo-Json -Compress`],
+        { windowsHide: true, env: { ...process.env, CINDY_CUTOVER_ROOT: profile } });
+      return JSON.parse(stdout);
+    };
+    assert.deepEqual((await look()).writers, []);
+    const children = [];
+    const helper = createChromiumProxyHelper({ profileDir: profile, spawnImpl: (binary, args, options) => {
+      const child = spawn(binary, args, options);
+      children.push(trackChild(child));
+      return child;
+    } });
+    const other = path.join(root, 'another-program.cjs');
+    fs.writeFileSync(other, `const { app } = require('electron'); app.setPath('userData', ${JSON.stringify(path.join(root, 'another-program'))}); process.on('disconnect', () => app.quit());`);
+    try {
+      await helper.warmUp();
+      assert.equal(helper.state(), 'ready');
+      const running = await look();
+      assert.ok(running.writers.includes(children[0].child.pid), JSON.stringify(running));
+      assert.equal(running.onlyProxyHelper, true, JSON.stringify(running));
+      const program = trackChild(spawn(electron, [other], { stdio: chromiumProxyWorkerStdio(process.platform, STDERR_MODE), windowsHide: true }));
+      try {
+        const both = await look();
+        assert.ok(both.writers.includes(program.child.pid), JSON.stringify(both));
+        assert.equal(both.onlyProxyHelper, false, JSON.stringify(both));
+      } finally { await stopTestChild(program); }
+    } finally { await closeTestHelper(helper, children); }
+    assert.deepEqual((await look()).writers, []);
   });
 
   await check('a crashed helper: no answer meanwhile, started again after the backoff', async () => {
