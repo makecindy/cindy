@@ -476,7 +476,7 @@ export function createBrowserControlRuntime(
                 }
               }
             } catch (err) {
-              if (err instanceof ManagedChromeOwnershipError || err instanceof ManagedChromeVerificationError) throw err;
+              if (err instanceof ManagedChromeOwnershipError) throw err;
             }
             if (targetsToEnd.size > 0) {
               recipeSessions.endMatching((scope) => {
