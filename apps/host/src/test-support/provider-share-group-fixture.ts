@@ -58,7 +58,7 @@ export async function shareGroupFixture(context: TestContext) {
   const told: string[] = [];
   const codex = (name: string) => ({
     fastPolicies: { async notifySubscriptionFastPolicyChanged() { told.push(name); } }, codexHistory: {},
-  }) as unknown as NonNullable<ReturnType<HostProviderGroupHostDeps['codexRuntime']>>;
+  }) as unknown as NonNullable<ReturnType<HostProviderGroupHostDeps['codexRuntime']>> & { fastPolicies: ReturnType<HostProviderGroupHostDeps['fastPolicies']> };
   const profileHolds = createProfileHoldNotifier();
   const state = { codex: codex('codex-1'), warnings: [] as string[] };
   const services = {
