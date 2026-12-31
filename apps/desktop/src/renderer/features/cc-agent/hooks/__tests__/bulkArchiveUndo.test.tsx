@@ -501,6 +501,81 @@ describe('bulk archive undo: multi-select', () => {
     });
   });
 
+  it('reports partialFailure and still refreshes sidebar when local pin restoration fails', async () => {
+    const pinned = makeSession('local-pin-fail', { pinnedAt: '2026-12-20T10:00:00.000Z' });
+    const db = createFakeLocalDb([pinned]);
+    vi.mocked(sessionService.patchMeta).mockRejectedValueOnce(new Error('pin write failed'));
+
+    const { view, patchLocal, refreshSessions } = mountBulk([pinned]);
+    await act(async () => {
+      await view.result.current.archive();
+    });
+
+    patchLocal.mockClear();
+    refreshSessions.mockClear();
+    vi.mocked(emitRefresh).mockClear();
+
+    const archiveToast = getToastSnapshot()[0];
+    await act(async () => {
+      archiveToast.action?.onClick();
+    });
+
+    await waitFor(() => {
+      expect(getToastSnapshot().some((item) =>
+        item.variant === 'error' &&
+        item.message === 'ccAgent.sidebar.unarchiveAll.partialFailure:{"ok":0,"fail":1}',
+      )).toBe(true);
+    });
+
+    expect(db.rows.get('local-pin-fail')?.status).toBe('active');
+    expect(patchLocal).toHaveBeenCalledWith('local-pin-fail', { status: 'active', archivedAt: null });
+    expect(refreshSessions).toHaveBeenCalledTimes(1);
+    expect(emitRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports partialFailure and keeps sidebar updated when remote pin restoration fails', async () => {
+    const remotePinned = makeSession('remote-pin-fail', {
+      pinnedAt: '2026-12-21T11:00:00.000Z',
+      deviceLinkDeviceId: 'mac-office',
+      deviceLinkConnectionStatus: 'connected',
+    });
+    const db = createFakeLocalDb([remotePinned]);
+    remoteProjectsStore.setDeviceSessions('mac-office', 'Office Mac', [remotePinned]);
+    vi.mocked(sessionService.resolveStatusWriteTarget).mockResolvedValue({
+      kind: 'device-link',
+      deviceId: 'mac-office',
+    });
+    vi.mocked(window.electronAPI.deviceLink.invoke).mockImplementation(async (_device, channel, [id]) => {
+      if (channel === 'local-db:sessions:get' && typeof id === 'string') {
+        return db.rows.get(id) ?? null;
+      }
+      return null;
+    });
+    vi.mocked(sessionService.patchMeta).mockRejectedValueOnce(new Error('peer disconnected'));
+
+    const { view } = mountBulk([remotePinned]);
+    await act(async () => {
+      await view.result.current.archive();
+    });
+
+    const archiveToast = getToastSnapshot()[0];
+    await act(async () => {
+      archiveToast.action?.onClick();
+    });
+
+    await waitFor(() => {
+      expect(getToastSnapshot().some((item) =>
+        item.variant === 'error' &&
+        item.message === 'ccAgent.sidebar.unarchiveAll.partialFailure:{"ok":0,"fail":1}',
+      )).toBe(true);
+    });
+
+    expect(releaseRemoteArchivedTombstone).toHaveBeenCalledWith('remote-pin-fail', 'mac-office');
+    expect(
+      remoteProjectsStore.getDeviceSessions('mac-office').find((row) => row.id === 'remote-pin-fail')?.status,
+    ).toBe('active');
+  });
+
   it('ignores repeated clicks and keeps consecutive batches independent', async () => {
     const a = makeSession('a');
     const b = makeSession('b');

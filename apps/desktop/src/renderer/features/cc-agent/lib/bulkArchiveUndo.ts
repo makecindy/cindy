@@ -68,7 +68,7 @@ export type BulkArchiveUndoEntry =
       pinnedAt: string | null;
     };
 
-type UndoItemOutcome = 'restored' | 'skipped' | 'failed' | 'aborted';
+type UndoItemOutcome = 'restored' | 'pin-failed' | 'skipped' | 'failed' | 'aborted';
 
 export interface UndoBulkArchivedSessionsOptions {
   entries: readonly BulkArchiveUndoEntry[];
@@ -146,18 +146,19 @@ async function restorePinIfNeeded(
   target: sessionService.SessionStatusWriteTarget,
   isOwnerCurrent: () => boolean,
   applyPin: (restoredPin: string) => void,
-): Promise<'ok' | 'aborted'> {
+): Promise<'ok' | 'failed' | 'aborted'> {
   if (!pinnedAt) return 'ok';
   if (!isOwnerCurrent()) return 'aborted';
   try {
     const updated = await sessionService.patchMeta(sessionId, { pinnedAt }, target);
     if (!isOwnerCurrent()) return 'aborted';
     applyPin(updated?.pinnedAt ?? pinnedAt);
+    return 'ok';
   } catch (err) {
     if (!isOwnerCurrent()) return 'aborted';
     log.warn('[bulk archive undo] restore pin failed', err);
+    return 'failed';
   }
-  return 'ok';
 }
 
 async function restoreLocalSessionEntry(
@@ -209,7 +210,8 @@ async function restoreLocalSessionEntry(
     isOwnerCurrent,
     (restoredPin) => patchLocal(restored.id, { pinnedAt: restoredPin }),
   );
-  return pinOutcome === 'aborted' ? 'aborted' : 'restored';
+  if (pinOutcome === 'aborted') return 'aborted';
+  return pinOutcome === 'failed' ? 'pin-failed' : 'restored';
 }
 
 async function restoreLocalProjectEntry(
@@ -371,7 +373,8 @@ async function restoreRemoteSessionEntry(
     isOwnerCurrent,
     (restoredPin) => remoteProjectsStore.applyPatch(entry.deviceId, entry.sessionId, { pinnedAt: restoredPin }),
   );
-  return pinOutcome === 'aborted' ? 'aborted' : 'restored';
+  if (pinOutcome === 'aborted') return 'aborted';
+  return pinOutcome === 'failed' ? 'pin-failed' : 'restored';
 }
 
 async function restoreOfflineRemoteEntry(
@@ -458,7 +461,7 @@ export async function undoBulkArchivedSessions({
     let outcome: UndoItemOutcome;
     if (entry.kind === 'local-session') {
       outcome = await restoreLocalSessionEntry(entry, isOwnerCurrent, patchLocal);
-      if (outcome === 'restored') restoredLocal = true;
+      if (outcome === 'restored' || outcome === 'pin-failed') restoredLocal = true;
     } else if (entry.kind === 'local-project') {
       outcome = await restoreLocalProjectEntry(entry, isOwnerCurrent, patchLocal);
       if (outcome === 'restored') restoredLocal = true;
@@ -471,7 +474,7 @@ export async function undoBulkArchivedSessions({
     }
     if (outcome === 'aborted' || !isOwnerCurrent()) return;
     if (outcome === 'restored') restoredCount += 1;
-    else if (outcome === 'failed') failedCount += 1;
+    else if (outcome === 'failed' || outcome === 'pin-failed') failedCount += 1;
   }
 
   if (restoredLocal) {
