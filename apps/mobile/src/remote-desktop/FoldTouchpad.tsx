@@ -9,6 +9,13 @@ type TouchPoint = {
   pageX: number;
   pageY: number;
   identifier?: string | number;
+  target?: string | number;
+};
+
+type FingerTravel = {
+  x: number;
+  y: number;
+  distance: number;
 };
 
 function isValidPoint(t: unknown): t is TouchPoint {
@@ -25,9 +32,16 @@ function readList(list: unknown): TouchPoint[] {
 function readStartingTouches(e?: GestureResponderEvent): TouchPoint[] {
   const ne = e?.nativeEvent;
   if (!ne) return [];
-  const changed = readList(ne.changedTouches);
-  if (changed.length > 0) return changed;
-  const touches = readList(ne.touches);
+  const ownerTarget = ne.target;
+  const matchesOwner = (t: TouchPoint) =>
+    ownerTarget === undefined ||
+    t.target === undefined ||
+    t.target === ownerTarget;
+  const rawChanged = readList(ne.changedTouches);
+  if (rawChanged.length > 0) {
+    return rawChanged.filter(matchesOwner);
+  }
+  const touches = readList(ne.touches).filter(matchesOwner);
   if (ne.identifier !== undefined) {
     const matched = touches.filter((t) => t.identifier === ne.identifier);
     if (matched.length > 0) return matched;
@@ -37,6 +51,7 @@ function readStartingTouches(e?: GestureResponderEvent): TouchPoint[] {
     pageX: ne.pageX,
     pageY: ne.pageY,
     identifier: ne.identifier,
+    target: ne.target,
   };
   return isValidPoint(fallback) ? [fallback] : [];
 }
@@ -62,6 +77,7 @@ function readTrackedTouches(
       pageX: ne.pageX,
       pageY: ne.pageY,
       identifier: ne.identifier,
+      target: ne.target,
     };
     if (
       isValidPoint(fallback) &&
@@ -77,6 +93,7 @@ function readTrackedTouches(
     pageX: ne.pageX,
     pageY: ne.pageY,
     identifier: ne.identifier,
+    target: ne.target,
   };
   return isValidPoint(fallback) ? [fallback] : [];
 }
@@ -106,6 +123,68 @@ function midpoint(pts: TouchPoint[]): { x: number; y: number } {
   return { x: pts[0]?.pageX ?? 0, y: pts[0]?.pageY ?? 0 };
 }
 
+function fingerKey(pt: TouchPoint, index: number): string | number {
+  return pt.identifier !== undefined ? pt.identifier : index;
+}
+
+function registerFingerPositions(
+  travel: Map<string | number, FingerTravel>,
+  pts: TouchPoint[],
+) {
+  for (let i = 0; i < pts.length; i++) {
+    const pt = pts[i]!;
+    const key = fingerKey(pt, i);
+    if (!travel.has(key)) {
+      travel.set(key, { x: pt.pageX, y: pt.pageY, distance: 0 });
+    }
+  }
+}
+
+function recordFingerTravel(
+  travel: Map<string | number, FingerTravel>,
+  pts: TouchPoint[],
+  currentMax: number,
+): number {
+  let maxDistance = currentMax;
+  for (let i = 0; i < pts.length; i++) {
+    const pt = pts[i]!;
+    const key = fingerKey(pt, i);
+    const prev = travel.get(key);
+    if (!prev) {
+      travel.set(key, { x: pt.pageX, y: pt.pageY, distance: 0 });
+      continue;
+    }
+    const step = Math.abs(pt.pageX - prev.x) + Math.abs(pt.pageY - prev.y);
+    prev.x = pt.pageX;
+    prev.y = pt.pageY;
+    prev.distance += step;
+    if (prev.distance > maxDistance) maxDistance = prev.distance;
+  }
+  return maxDistance;
+}
+
+function recordChangedFingerTravel(
+  travel: Map<string | number, FingerTravel>,
+  e: GestureResponderEvent | undefined,
+  currentMax: number,
+): number {
+  const ne = e?.nativeEvent;
+  if (!ne) return currentMax;
+  const changed = readList(ne.changedTouches);
+  let maxDistance = currentMax;
+  for (const pt of changed) {
+    if (pt.identifier === undefined) continue;
+    const prev = travel.get(pt.identifier);
+    if (!prev) continue;
+    const step = Math.abs(pt.pageX - prev.x) + Math.abs(pt.pageY - prev.y);
+    prev.x = pt.pageX;
+    prev.y = pt.pageY;
+    prev.distance += step;
+    if (prev.distance > maxDistance) maxDistance = prev.distance;
+  }
+  return maxDistance;
+}
+
 export function FoldTouchpad({
   send,
   enabled,
@@ -131,6 +210,7 @@ export function FoldTouchpad({
     x: number;
     y: number;
     distance: number;
+    maxFingerDistance: number;
     scrollDistance: number;
     time: number;
     fingers: number;
@@ -138,6 +218,7 @@ export function FoldTouchpad({
     scrollRestX: number;
     scrollRestY: number;
     activeIds: Set<string | number>;
+    fingerTravel: Map<string | number, FingerTravel>;
     usesIds: boolean;
   } | null>(null);
   useEffect(
@@ -152,8 +233,14 @@ export function FoldTouchpad({
     if (!multiTouch) return;
     const last = touch.current;
     if (!last) return;
+    last.maxFingerDistance = recordChangedFingerTravel(
+      last.fingerTravel,
+      e,
+      last.maxFingerDistance,
+    );
     for (const id of readEndedIds(e)) {
       last.activeIds.delete(id);
+      last.fingerTravel.delete(id);
     }
     if (last.usesIds) {
       last.fingers = last.activeIds.size;
@@ -172,6 +259,7 @@ export function FoldTouchpad({
             x: e.nativeEvent.pageX,
             y: e.nativeEvent.pageY,
             distance: 0,
+            maxFingerDistance: 0,
             scrollDistance: 0,
             time: Date.now(),
             fingers: 1,
@@ -179,6 +267,7 @@ export function FoldTouchpad({
             scrollRestX: 0,
             scrollRestY: 0,
             activeIds: new Set(),
+            fingerTravel: new Map(),
             usesIds: false,
           };
           send({ type: "nativeTouchpad", phase: "start" });
@@ -195,10 +284,13 @@ export function FoldTouchpad({
           : started;
         const fingers = pts.length >= 2 ? 2 : 1;
         const center = midpoint(pts);
+        const fingerTravel = new Map<string | number, FingerTravel>();
+        registerFingerPositions(fingerTravel, pts);
         touch.current = {
           x: center.x,
           y: center.y,
           distance: 0,
+          maxFingerDistance: 0,
           scrollDistance: 0,
           time: Date.now(),
           fingers,
@@ -206,6 +298,7 @@ export function FoldTouchpad({
           scrollRestX: 0,
           scrollRestY: 0,
           activeIds,
+          fingerTravel,
           usesIds,
         };
         send({ type: "nativeTouchpad", phase: "start" });
@@ -214,6 +307,7 @@ export function FoldTouchpad({
         if (!multiTouch || !enabled) return;
         const last = touch.current;
         if (!last) return;
+        const wasEmpty = last.usesIds && last.activeIds.size === 0;
         const started = readStartingTouches(e);
         let added = false;
         for (const pt of started) {
@@ -224,6 +318,7 @@ export function FoldTouchpad({
           }
         }
         const pts = readTrackedTouches(e, last.activeIds, last.usesIds);
+        registerFingerPositions(last.fingerTravel, pts);
         if (pts.length >= 2 && (last.fingers < 2 || added)) {
           const center = midpoint(pts);
           last.fingers = 2;
@@ -233,6 +328,10 @@ export function FoldTouchpad({
           last.scrollDistance = 0;
           last.scrollRestX = 0;
           last.scrollRestY = 0;
+        } else if (wasEmpty && pts.length === 1) {
+          last.x = pts[0]!.pageX;
+          last.y = pts[0]!.pageY;
+          last.fingers = 1;
         }
       }}
       onResponderMove={(e) => {
@@ -248,6 +347,11 @@ export function FoldTouchpad({
           return;
         }
         const pts = readTrackedTouches(e, last.activeIds, last.usesIds);
+        last.maxFingerDistance = recordFingerTravel(
+          last.fingerTravel,
+          pts,
+          last.maxFingerDistance,
+        );
         if (pts.length >= 2) {
           const center = midpoint(pts);
           if (last.fingers < 2) {
@@ -295,13 +399,25 @@ export function FoldTouchpad({
       }}
       onTouchEnd={endSurfaceTouches}
       onTouchCancel={endSurfaceTouches}
-      onResponderRelease={() => {
+      onResponderRelease={(e) => {
         const last = touch.current;
         touch.current = null;
+        if (last && multiTouch) {
+          last.maxFingerDistance = recordChangedFingerTravel(
+            last.fingerTravel,
+            e,
+            last.maxFingerDistance,
+          );
+        }
+        const tapDistance = last
+          ? multiTouch
+            ? last.maxFingerDistance
+            : last.distance
+          : Infinity;
         if (
           enabled &&
           last &&
-          last.distance < 8 &&
+          tapDistance < 8 &&
           Date.now() - last.time < 400
         ) {
           send(

@@ -97,8 +97,14 @@ function TouchpadButton({
 
   const handleTouchStart = (e?: GestureResponderEvent) => {
     if (!enabled || pressedRef.current) return;
+    const ne = e?.nativeEvent;
+    const ownerTarget = ne?.target;
+    const ownChanged =
+      ownerTarget !== undefined && Array.isArray(ne?.changedTouches)
+        ? ne.changedTouches.find((t) => t.target === ownerTarget)
+        : undefined;
     pressedRef.current = true;
-    touchIdRef.current = e?.nativeEvent?.identifier ?? null;
+    touchIdRef.current = ownChanged?.identifier ?? ne?.identifier ?? null;
     setPressed(true);
     send({ type: "nativeTouchpad", button, down: true });
   };
@@ -109,9 +115,12 @@ function TouchpadButton({
     if (activeId !== null) {
       const id = e?.nativeEvent?.identifier;
       const changed = e?.nativeEvent?.changedTouches;
+      const hasChanged = Array.isArray(changed) && changed.length > 0;
       const matchesChanged =
-        Array.isArray(changed) && changed.some((t) => t.identifier === activeId);
-      if (id !== undefined && id !== activeId && !matchesChanged) return;
+        hasChanged && changed.some((t) => t.identifier === activeId);
+      if ((hasChanged || id !== undefined) && id !== activeId && !matchesChanged) {
+        return;
+      }
     }
     pressedRef.current = false;
     touchIdRef.current = null;
