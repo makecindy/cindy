@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useEffect, type PropsWithChildren } from 'react';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useOutletContext } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -72,7 +72,7 @@ vi.mock('@/layout/PanelDragController', () => ({ PanelDragController: () => null
 vi.mock('@/features/right-sidebar/TabDragController', () => ({ TabDragController: () => null }));
 vi.mock('@/features/right-sidebar/tabGroupPanes', () => ({ useTabGroupPanes: () => false }));
 vi.mock('@/features/right-sidebar/plugins/terminal/TerminalTabBody', () => ({
-  TerminalTabBody: () => <div>Terminal Body</div>,
+  TerminalTabBody: () => <div className="xterm"><textarea aria-label="Terminal input" /></div>,
 }));
 vi.mock('@/features/right-sidebar/plugins/review/ReviewTabBody', () => ({
   ReviewTabBody: () => <div>Review Body</div>,
@@ -197,6 +197,8 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 vi.mock('@/layout/LayoutRoot', async () => {
   const { useBuiltinPanelBridge } = await import('@/panels/BuiltinPanelBridge');
+  const { tabGroupPanelComponent } = await import('@/features/right-sidebar/TabGroupPanel');
+  const LeftTabGroup = tabGroupPanelComponent('left');
   return {
     LayoutRoot: () => {
       const bridge = useBuiltinPanelBridge();
@@ -204,6 +206,7 @@ vi.mock('@/layout/LayoutRoot', async () => {
         <>
           {bridge?.chatMain}
           {bridge?.rightTabs}
+          <LeftTabGroup paneId="left-shortcut-group" />
         </>
       );
     },
@@ -252,7 +255,7 @@ function TaskScene({ sessionId }: { sessionId: string }) {
     setRightSidebarWorkdir('/workspace/demo', null, null);
   }, [sessionId, setRightSidebarAvailable, setRightSidebarSessionId, setRightSidebarWorkdir]);
 
-  return <div>Task content</div>;
+  return <div><textarea aria-label="Chat input" />Task content</div>;
 }
 
 const scrollToDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo');
@@ -365,7 +368,7 @@ afterEach(() => {
 });
 
 describe('MainLayout close-tab-or-window shortcut', () => {
-  async function mountMainLayout(sessionId = 'task-a') {
+  async function mountMainLayout(sessionId = 'task-a', openRight = true) {
     installDomStubs();
     const spies = installMainElectronApi();
     const view = render(
@@ -381,11 +384,104 @@ describe('MainLayout close-tab-or-window shortcut', () => {
       expect(document.querySelector('[data-panel-drag-root="right-tabs"]')).not.toBeNull();
     });
     await act(async () => {
-      requestRightSidebarVisibility('open', { sessionId });
+      requestRightSidebarVisibility(openRight ? 'open' : 'close', { sessionId });
     });
     const panel = document.querySelector<HTMLElement>('[data-panel-drag-root="right-tabs"]')!;
     return { view, panel, ...spies };
   }
+
+  describe('focused split tab group', () => {
+    const sessionId = 'task-a';
+
+    async function pressAndWait(target: Element) {
+      await act(async () => {
+        pressCloseShortcut(target);
+      });
+    }
+
+    async function mountTwoTerminals(openRight = true) {
+      await ensureHydrated(sessionId);
+      const leftTab = await addTab(sessionId, 'terminal', { title: 'Left' }, { groupId: 'left' });
+      const rightTab = await addTab(sessionId, 'terminal', { title: 'Right' });
+      const app = await mountMainLayout(sessionId, openRight);
+      const left = app.view.container.querySelector<HTMLElement>('[data-tab-group="left"]')!;
+      const input = await within(left).findByRole('textbox', { name: 'Terminal input' });
+      expect(getBucket(sessionId).activeTabId).toBe(rightTab.id);
+      return { ...app, leftTab, rightTab, input };
+    }
+
+    it.each([true, false])('closes the focused left tab, right sidebar open=%s', async (open) => {
+      const app = await mountTwoTerminals(open);
+      fireEvent.pointerDown(app.input);
+      app.input.focus();
+
+      await pressAndWait(app.input);
+
+      expect(app.windowCloseSelf).not.toHaveBeenCalled();
+      expect(app.terminalDispose).toHaveBeenCalledExactlyOnceWith(app.leftTab.id);
+      await waitFor(() =>
+        expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual([app.rightTab.id]),
+      );
+    });
+
+    it('closes the left tab after a click on its non-focusable content', async () => {
+      const app = await mountTwoTerminals();
+      fireEvent.pointerDown(app.input.parentElement!);
+      expect(document.activeElement).toBe(document.body);
+
+      await pressAndWait(document.body);
+
+      expect(app.windowCloseSelf).not.toHaveBeenCalled();
+      expect(app.terminalDispose).toHaveBeenCalledExactlyOnceWith(app.leftTab.id);
+    });
+
+    it('closes the window after a left click then chat input focus', async () => {
+      const app = await mountTwoTerminals();
+      fireEvent.pointerDown(app.input.parentElement!);
+      const chat = app.view.getByRole('textbox', { name: 'Chat input' });
+      chat.focus();
+      await pressAndWait(chat);
+      expect(app.windowCloseSelf).toHaveBeenCalledOnce(); expect(app.terminalDispose).not.toHaveBeenCalled();
+      expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual([app.leftTab.id, app.rightTab.id]);
+    });
+
+    it('closes the window after the clicked left group is removed', async () => {
+      const app = await mountTwoTerminals();
+      fireEvent.pointerDown(app.input.parentElement!);
+      app.input.closest('[data-tab-group]')!.remove();
+      await pressAndWait(document.body);
+      expect(app.windowCloseSelf).toHaveBeenCalledOnce(); expect(app.terminalDispose).not.toHaveBeenCalled();
+      expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual([app.leftTab.id, app.rightTab.id]);
+    });
+
+    it('forgets the left group after a click on non-focusable chat content', async () => {
+      const app = await mountTwoTerminals();
+      fireEvent.pointerDown(app.input.parentElement!);
+      fireEvent.pointerDown(app.view.getByText('Task content'));
+
+      await pressAndWait(document.body);
+
+      expect(app.windowCloseSelf).toHaveBeenCalledOnce();
+      expect(app.terminalDispose).not.toHaveBeenCalled();
+    });
+
+    it('closes the window from an empty group, not a tab of another group', async () => {
+      await ensureHydrated(sessionId);
+      const rightTab = await addTab(sessionId, 'terminal', { title: 'Right' });
+      const app = await mountMainLayout();
+      const left = app.view.container.querySelector<HTMLElement>('[data-tab-group="left"]')!;
+      const add = await within(left).findByRole('button', { name: 'rightSidebar.tabs.addAria' });
+      fireEvent.pointerDown(add);
+      add.focus();
+      expect(document.activeElement).toBe(add);
+
+      await pressAndWait(add);
+
+      expect(app.windowCloseSelf).toHaveBeenCalledOnce();
+      expect(app.terminalDispose).not.toHaveBeenCalled();
+      expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual([rightTab.id]);
+    });
+  });
 
   it('closes only the displayed plugin tab and keeps the background terminal alive', async () => {
     const sessionId = 'task-a';
