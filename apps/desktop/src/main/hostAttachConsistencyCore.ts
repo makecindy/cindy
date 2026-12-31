@@ -40,6 +40,7 @@ export interface ControlledHostStopOptions {
   readonly timeoutMs?: number;
   readonly pollMs?: number;
   readonly requestTimeoutMs?: number;
+  readonly idleWaitMs?: number;
   readonly upgrade?: boolean;
   readonly uninstall?: boolean;
   readonly whenIdle?: boolean;
@@ -355,7 +356,12 @@ export async function requestControlledHostStop(
           upgrade: options.upgrade !== false,
           reason: options.upgrade === false ? 'user' : 'upgrade',
         }),
-        ...(options.whenIdle ? { whenIdle: true } : {}),
+        ...(options.whenIdle ? {
+          whenIdle: true,
+          ...(typeof options.idleWaitMs === 'number' && Number.isFinite(options.idleWaitMs)
+            ? { idleWaitMs: Math.max(0, Math.floor(options.idleWaitMs)) }
+            : {}),
+        } : {}),
         ...(options.unlessBusy ? { unlessBusy: true } : {}),
       }),
       redirect: 'error',

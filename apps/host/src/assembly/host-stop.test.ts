@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { requestControlledHostStop } from '../../../desktop/src/main/hostAttachConsistencyCore.ts';
 import { HostStopDrainError, remoteEdgeHandoffAllowed, type HostStopOwner } from '../agent/hostStopCore.ts';
 import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
 import { finishHostShutdown } from '../finish-host-shutdown.ts';
@@ -203,6 +208,60 @@ async function businessInFlight(t: TestContext, deps: Record<string, unknown> = 
   await entered.promise;
   return { ...host, release: release.resolve, business };
 }
+
+test('real HTTP requestControlledHostStop with idleWaitMs < requestTimeoutMs receives requests_active during a 10s request', { timeout: 15_000 }, async t => {
+  const realInstanceId = randomUUID();
+  const profile = realpathSync(mkdtempSync(join(tmpdir(), 'cindy-stop-idle-wait-')));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const owners: HostStopOwner[] = [];
+  const hostStop = assembleHostStop(owner => { owners.push(owner); }, signals(), new AbortController().signal);
+  const server = createHostServer({
+    token,
+    instanceId: realInstanceId,
+    claimStop: hostStop.claimStop,
+    relaunchActivity: { blockingActivity: async () => ({ busy: false }) },
+    async listSessions() {
+      entered.resolve();
+      const slowTimeout = AbortSignal.timeout(10_000);
+      await Promise.race([
+        release.promise,
+        new Promise<void>(resolve => { slowTimeout.addEventListener('abort', () => resolve(), { once: true }); }),
+      ]);
+      return [];
+    },
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    release.resolve();
+    server.closeAllConnections();
+    server.close();
+  });
+  const baseUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const endpoint = { instanceId: realInstanceId, baseUrl, pid: process.pid };
+  writeFileSync(join(profile, 'host-api-token'), token);
+  writeFileSync(join(profile, 'host-endpoint.json'), JSON.stringify(endpoint));
+
+  const slowRequest = fetch(baseUrl + '/sessions', { headers: { authorization: 'Bearer ' + token } });
+  await entered.promise;
+
+  const startedAt = performance.now();
+  const outcome = await requestControlledHostStop(profile, endpoint, {
+    upgrade: false,
+    whenIdle: true,
+    unlessBusy: true,
+    idleWaitMs: 3_000,
+    requestTimeoutMs: 6_000,
+    timeoutMs: 30_000,
+  });
+  const elapsedMs = performance.now() - startedAt;
+  assert.deepEqual(outcome, { status: 'unconfirmed', reason: 'requests_active', statusCode: 409 });
+  assert.equal(owners.length, 0);
+  assert.ok(elapsedMs >= 2_500 && elapsedMs < 5_500, `expected ~3s idleWaitMs reply, got ${elapsedMs}ms`);
+  release.resolve();
+  assert.equal((await slowRequest).status, 200);
+});
 
 test('a request still running at the drain deadline fails the stop, skips the clean record and cannot flip to success later', { timeout: 5000 }, async t => {
   const host = await businessInFlight(t);

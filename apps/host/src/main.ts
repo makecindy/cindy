@@ -1657,7 +1657,19 @@ function openHostOwnerDatabase(ownerId: string) {
     ...maintenanceSupervision.openDatabasePorts(ownerId),
   });
 }
+let ensureRuntimeInFlight = 0;
 async function ensureRuntime(
+  ownerId: string,
+  options?: { readonly skipGuestAdoptionPrepare?: boolean; readonly startup?: boolean },
+): Promise<void> {
+  ensureRuntimeInFlight += 1;
+  try {
+    await ensureRuntimeInner(ownerId, options);
+  } finally {
+    ensureRuntimeInFlight -= 1;
+  }
+}
+async function ensureRuntimeInner(
   ownerId: string,
   options?: { readonly skipGuestAdoptionPrepare?: boolean; readonly startup?: boolean },
 ): Promise<void> {
@@ -5161,6 +5173,8 @@ const hostRelaunchActivity = createHostRelaunchActivity({
           startupSettled,
           shuttingDown,
           hasAgentGraph: false,
+          ensureRuntimeInFlight: ensureRuntimeInFlight > 0,
+          guestAdoptionBusy: hostGuestAdoption.isBusy(),
           localRuntimePending,
           boundaryPending: isAppSessionBoundaryPending(),
           accountSwitchBusy: accountSwitcher.isBusy(),
@@ -5168,6 +5182,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
           invalidating: Boolean(invalidation),
           logoutInFlight,
           authRefreshInFlight: Boolean(authRefreshFlight),
+          startupRetryInFlight: false,
           deletionBusy: Boolean(deletionFlight?.busy),
         });
       }

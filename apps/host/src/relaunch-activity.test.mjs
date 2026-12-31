@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { createHostGuestAdoptionCoordinator } from './auth/hostGuestAdoptionCore.ts';
 import { createHostRelaunchActivity, isSettledWithoutAgentGraph } from './relaunch-activity.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -314,6 +315,8 @@ test('settled non-ready Host without agentGraph allows unlessBusy stop while sti
     startupSettled: true,
     shuttingDown: false,
     hasAgentGraph: false,
+    ensureRuntimeInFlight: false,
+    guestAdoptionBusy: false,
     localRuntimePending: false,
     boundaryPending: false,
     accountSwitchBusy: false,
@@ -330,6 +333,8 @@ test('settled non-ready Host without agentGraph allows unlessBusy stop while sti
     ['before startup settled', { startupSettled: false }],
     ['shutting down', { shuttingDown: true }],
     ['agentGraph present', { hasAgentGraph: true }],
+    ['ensureRuntime opening local/cloud runtime', { ensureRuntimeInFlight: true }],
+    ['hostGuestAdoption migration/activation busy', { guestAdoptionBusy: true }],
     ['local runtime pending', { localRuntimePending: true }],
     ['app session boundary pending', { boundaryPending: true }],
     ['account switch in flight', { accountSwitchBusy: true }],
@@ -385,6 +390,12 @@ test('settled non-ready Host without agentGraph allows unlessBusy stop while sti
   state = { ...baseSettled, startupRetryInFlight: true };
   assert.equal((await sendStop()).status, 409);
 
+  state = { ...baseSettled, ensureRuntimeInFlight: true };
+  assert.equal((await sendStop()).status, 409);
+
+  state = { ...baseSettled, guestAdoptionBusy: true };
+  assert.equal((await sendStop()).status, 409);
+
   state = { ...baseSettled };
   ghostBusy = true;
   assert.equal((await sendStop()).status, 409);
@@ -402,4 +413,60 @@ test('settled non-ready Host without agentGraph allows unlessBusy stop while sti
   assert.equal(keychainStop.status, 202);
   assert.deepEqual(await keychainStop.json(), { stopping: true });
   assert.ok(stopStarts >= 2);
+});
+
+test('hostGuestAdoption coordinator reports isBusy while serialized activation runs', async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let ready = false;
+  const coordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => '/tmp/unused',
+    isUnattended: () => false,
+    waitForStartup: async () => undefined,
+    isOwnerRuntimeReady: () => ready,
+    isAwaitingOwner: () => !ready,
+    isOwnerDbOpen: () => false,
+    assertWritableForClient: () => undefined,
+    captureWritableGuard: () => () => undefined,
+    activateDeferredCloudRuntime: async () => {
+      started.resolve();
+      await release.promise;
+      ready = true;
+    },
+    adoptIntoEmptyOpenCloudRuntime: async () => undefined,
+    createDeps: () => ({
+      guestOwnerId: 'local',
+      ownerDbPath: (ownerId) => `/tmp/unused/${ownerId}.db`,
+      fileExists: (target) => String(target).endsWith('local.db'),
+      readRecord: () => null,
+      writeRecord: () => undefined,
+      readGuestDataOwner: () => ({ status: 'unclaimed' }),
+      readDbSummary: () => ({
+        tasks: 1, projects: 0, schedules: 0, partners: 0, customProviders: 0,
+      }),
+      isDbEmpty: () => true,
+      isDatabaseAdopted: () => false,
+      hasPendingDatabasePublication: () => false,
+      isOwnerDbOpen: () => false,
+      countMemoryFiles: () => 0,
+      copyOwnerFiles: async () => undefined,
+      discardCopiedOwnerFiles: async () => undefined,
+      forgetCopiedOwnerFiles: async () => undefined,
+      inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => false,
+      keepNativeSubscriptionsWithGuest: () => undefined,
+      adoptDatabase: async () => ({ status: 'adopted' }),
+      recoverDatabasePublication: async () => true,
+      now: () => Date.now(),
+    }),
+  });
+  assert.equal(coordinator.isBusy(), false);
+  const prepared = await coordinator.prepareCloudOwner('owner-1', () => undefined);
+  assert.equal(prepared.kind, 'decision-required');
+  const ensured = coordinator.ensureReadyForClient('owner-1', { accept: false });
+  await started.promise;
+  assert.equal(coordinator.isBusy(), true);
+  release.resolve();
+  assert.deepEqual(await ensured, { ready: true });
+  assert.equal(coordinator.isBusy(), false);
 });

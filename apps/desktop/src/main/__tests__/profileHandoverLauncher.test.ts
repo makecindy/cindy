@@ -675,13 +675,13 @@ posix('replaces an idle macOS Host from a previous login session inside runManag
   };
   let stops = 0;
   let starts = 0;
-  let stopTimeoutMs: number | undefined;
+  let stopTiming: { readonly timeoutMs: number; readonly requestTimeoutMs: number; readonly idleWaitMs: number } | undefined;
   const result = await runManagedCoordinator(context, retiredPid, binding, {
     async preflight() { throw new Error('unexpected preflight'); },
     async readLoginSession() { return 'darwin-audit:100002'; },
-    async stopStaleSessionHost(endpoint, _signal, timeoutMs) {
+    async stopStaleSessionHost(endpoint, _signal, timing) {
       stops += 1;
-      stopTimeoutMs = timeoutMs;
+      stopTiming = timing;
       expect(endpoint.instanceId).toBe(staleSession.instanceId);
       oldServer.server.close();
       oldServer.server.closeAllConnections();
@@ -696,10 +696,85 @@ posix('replaces an idle macOS Host from a previous login session inside runManag
   });
   expect(result).toBe('CLIENT');
   expect(stops).toBe(1);
-  expect(stopTimeoutMs).toBe(30_000);
+  expect(stopTiming).toEqual({ timeoutMs: 30_000, requestTimeoutMs: 6_000, idleWaitMs: 3_000 });
   expect(starts).toBe(1);
   expect(JSON.parse(readFileSync(join(f.target, 'host-endpoint.json'), 'utf8')).instanceId).toBe(fresh.instanceId);
 });
+
+posix('keeps a live stale macOS Host via real HTTP when a 10s request triggers bounded idleWaitMs 409', async () => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const stopBodies: Array<Record<string, unknown>> = [];
+  const slowDone = Promise.withResolvers<void>();
+  let releaseSlow: (() => void) | undefined;
+  const staleServer = createServer((req, res) => {
+    if (req.url === '/slow') {
+      const finish = () => {
+        if (!res.writableEnded) {
+          res.writeHead(200);
+          res.end('ok');
+        }
+        slowDone.resolve();
+      };
+      const slowTimeout = AbortSignal.timeout(10_000);
+      slowTimeout.addEventListener('abort', finish, { once: true });
+      releaseSlow = finish;
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/control/stop') {
+      let raw = '';
+      req.setEncoding('utf8').on('data', chunk => { raw += chunk; }).on('end', () => {
+        const body = JSON.parse(raw) as Record<string, unknown>;
+        stopBodies.push(body);
+        const waitMs = typeof body.idleWaitMs === 'number' ? body.idleWaitMs : 30_000;
+        AbortSignal.timeout(waitMs).addEventListener('abort', () => {
+          if (!res.writableEnded) {
+            res.writeHead(409, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'host_requests_active' }));
+          }
+        }, { once: true });
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => staleServer.listen(0, '127.0.0.1', resolve));
+  dispose.push(() => {
+    releaseSlow?.();
+    staleServer.closeAllConnections();
+    staleServer.close();
+  });
+  const port = (staleServer.address() as { port: number }).port;
+  const staleSession = {
+    instanceId: randomUUID(),
+    pid: process.pid,
+    baseUrl: `http://127.0.0.1:${port}`,
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(staleSession, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(staleSession));
+
+  const slowReq = fetch(`${staleSession.baseUrl}/slow`).catch(() => undefined);
+  let starts = 0;
+  const startedAt = performance.now();
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return 'darwin-audit:100002'; },
+    async start() {
+      starts += 1;
+      return { pid: process.pid + 50030, exitCode: null, signalCode: null };
+    },
+  });
+  const elapsedMs = performance.now() - startedAt;
+  expect(result).toBe('CLIENT');
+  expect(starts).toBe(0);
+  expect(stopBodies).toHaveLength(1);
+  expect(stopBodies[0]).toMatchObject({ whenIdle: true, unlessBusy: true, idleWaitMs: 3_000 });
+  expect(elapsedMs).toBeLessThan(8_000);
+  releaseSlow?.();
+  await Promise.allSettled([slowReq, slowDone.promise]);
+}, 15_000);
 
 posix.each([
   ['timeout while endpoint still present', false, { status: 'timeout', pidAlive: true, endpointPresent: true, lockBusy: true }],

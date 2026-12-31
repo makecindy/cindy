@@ -22,6 +22,8 @@ export interface HostWithoutAgentGraphState {
   readonly startupSettled: boolean;
   readonly shuttingDown: boolean;
   readonly hasAgentGraph: boolean;
+  readonly ensureRuntimeInFlight: boolean;
+  readonly guestAdoptionBusy: boolean;
   readonly localRuntimePending: boolean;
   readonly boundaryPending: boolean;
   readonly accountSwitchBusy: boolean;
@@ -29,7 +31,7 @@ export interface HostWithoutAgentGraphState {
   readonly invalidating: boolean;
   readonly logoutInFlight: boolean;
   readonly authRefreshInFlight: boolean;
-  readonly startupRetryInFlight?: boolean;
+  readonly startupRetryInFlight: boolean;
   readonly deletionBusy?: boolean;
 }
 
@@ -37,6 +39,8 @@ export function isSettledWithoutAgentGraph(state: HostWithoutAgentGraphState): b
   return !state.hasAgentGraph
     && state.startupSettled
     && !state.shuttingDown
+    && !state.ensureRuntimeInFlight
+    && !state.guestAdoptionBusy
     && !state.localRuntimePending
     && !state.boundaryPending
     && !state.accountSwitchBusy
@@ -44,7 +48,7 @@ export function isSettledWithoutAgentGraph(state: HostWithoutAgentGraphState): b
     && !state.invalidating
     && !state.logoutInFlight
     && !state.authRefreshInFlight
-    && state.startupRetryInFlight !== true
+    && !state.startupRetryInFlight
     && state.deletionBusy !== true;
 }
 

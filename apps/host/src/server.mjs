@@ -384,13 +384,16 @@ export function createHostServer(input) {
     if (activeRequests > waitingStops.size) return;
     for (const settle of [...waitingStops]) settle(true);
   };
-  const otherRequestsSettled = () => new Promise(resolve => {
+  const otherRequestsSettled = (waitMs = STOP_WHEN_IDLE_WAIT_MS) => new Promise(resolve => {
     const settle = idle => {
       clearTimeout(timer);
       waitingStops.delete(settle);
       resolve(idle);
     };
-    const timer = setTimeout(() => settle(false), STOP_WHEN_IDLE_WAIT_MS);
+    const bounded = Number.isFinite(waitMs)
+      ? Math.max(0, Math.min(STOP_WHEN_IDLE_WAIT_MS, Math.floor(waitMs)))
+      : STOP_WHEN_IDLE_WAIT_MS;
+    const timer = setTimeout(() => settle(false), bounded);
     waitingStops.add(settle);
     settleWaitingStops();
   });
@@ -805,7 +808,9 @@ export function createHostServer(input) {
           send(response, 409, { error: 'host_tasks_running' }); return;
         }
         if (body.whenIdle === true) {
-          if (!await otherRequestsSettled()) {
+          const idleWaitMs = typeof body.idleWaitMs === 'number' && Number.isFinite(body.idleWaitMs)
+            ? body.idleWaitMs : STOP_WHEN_IDLE_WAIT_MS;
+          if (!await otherRequestsSettled(idleWaitMs)) {
             send(response, 409, { error: 'host_requests_active' }); return;
           }
           if (body.unlessBusy === true && await tasksRunning()) {

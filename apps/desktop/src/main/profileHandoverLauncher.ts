@@ -108,6 +108,8 @@ const SWITCH_CHECK_LIMIT_MS = 45_000;
 const GUIDANCE_CHECK_LIMIT_MS = 20_000;
 const FIRST_READ_LIMIT_MS = 180_000;
 const REOPEN_START_LIMIT_MS = 30_000;
+const STALE_STOP_IDLE_WAIT_MS = 3_000;
+const STALE_STOP_REQUEST_TIMEOUT_MS = 6_000;
 const REOPEN_READY_LIMIT_MS = 120_000;
 function requireMatch(ok: unknown): asserts ok {
   if (!ok) throw new Error('HANDOVER_UNVERIFIED');
@@ -921,7 +923,11 @@ type ChildPorts = {
   preflight(signal: AbortSignal): Promise<number | null>;
   start(): Promise<Pick<ReturnType<typeof spawn>, 'pid' | 'exitCode' | 'signalCode'>>;
   stopHost?(endpoint: CutoverEndpoint, signal: AbortSignal): Promise<ControlledHostStopResult>;
-  stopStaleSessionHost?(endpoint: CutoverEndpoint, signal: AbortSignal, timeoutMs?: number): Promise<ControlledHostStopResult>;
+  stopStaleSessionHost?(
+    endpoint: CutoverEndpoint,
+    signal: AbortSignal,
+    options?: { readonly timeoutMs: number; readonly requestTimeoutMs: number; readonly idleWaitMs: number },
+  ): Promise<ControlledHostStopResult>;
   readLoginSession?(): Promise<string | null>;
 };
 
@@ -1037,13 +1043,18 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
       let keepLiveStaleSession = probe.status === 'live' && !staleLoginSession;
       if (!keepLiveStaleSession && staleLoginSession && probe.status === 'live') {
         const stopSignal = AbortSignal.timeout(REOPEN_START_LIMIT_MS);
+        const staleStopTiming = {
+          timeoutMs: REOPEN_START_LIMIT_MS,
+          requestTimeoutMs: STALE_STOP_REQUEST_TIMEOUT_MS,
+          idleWaitMs: STALE_STOP_IDLE_WAIT_MS,
+        };
         const stopped = await (processes.stopStaleSessionHost
-          ? processes.stopStaleSessionHost(probe.endpoint, stopSignal, REOPEN_START_LIMIT_MS)
+          ? processes.stopStaleSessionHost(probe.endpoint, stopSignal, staleStopTiming)
           : requestControlledHostStop(target, probe.endpoint, {
               upgrade: false,
               whenIdle: true,
               unlessBusy: true,
-              timeoutMs: REOPEN_START_LIMIT_MS,
+              ...staleStopTiming,
               signal: stopSignal,
             }));
         if (stopped.status === 'stopped') {
