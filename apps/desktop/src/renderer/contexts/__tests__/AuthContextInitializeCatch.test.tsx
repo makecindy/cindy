@@ -3,6 +3,8 @@ import { openFirstRunGuide, parkFirstRunGuide, getFirstRunGuideState } from '@/f
 
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { GuestRoute } from '@/components/auth/GuestRoute';
+import { LoginPage } from '@/components/login/LoginPage';
+import { AppShellCoverProvider } from '@/contexts/AppShellCoverContext';
 import { LocalDbGate } from '@/components/auth/LocalDbGate';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { AuthState, DesktopLoginActionResult } from '@/lib/authService';
@@ -39,6 +41,8 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn(async () => {}) }),
 }));
+vi.mock('@/contexts/EnvCheckContext', () => ({ useEnvCheck: () => ({ status: 'passed' }) }));
+vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => null }));
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({
     trace: vi.fn(),
@@ -280,6 +284,46 @@ describe('initial auth decision', () => {
 
     act(() => push({ ...signedOut, ownerGeneration: 2 }));
     expect(hook.result.current.hostUnavailableReason).toBeNull();
+  });
+
+  it('leaves the reconnecting page as soon as the Host reports another state', async () => {
+    let push!: (state: AuthState) => void;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      push = listener;
+      return () => {};
+    });
+    const waiting = { ...signedOut, hostUnavailable: { reason: 'HOST_SIGN_IN_SERVICE_UNREACHABLE' as const } };
+    mocks.service.initialize.mockResolvedValue(waiting);
+    mocks.service.getLoginState.mockResolvedValue({
+      success: true,
+      state: { step: 'identifier', providers: { region: 'global', attribution: 'email', email: true, phone: false, social: [] } },
+    });
+    render(
+      <AuthProvider>
+        <AppShellCoverProvider>
+          <MemoryRouter initialEntries={['/login']}>
+            <Routes>
+              <Route path="/login" element={<GuestRoute />}><Route index element={<LoginPage />} /></Route>
+              <Route path="/" element={<div>home</div>} />
+            </Routes>
+          </MemoryRouter>
+        </AppShellCoverProvider>
+      </AuthProvider>,
+    );
+    expect(await screen.findByText('login.recoveringTitle')).toBeTruthy();
+    act(() => push({ ...signedOut, ownerGeneration: 2, hostUnavailable: { reason: 'HOST_SIGN_IN_UNREADABLE' } }));
+    expect(screen.queryByText('login.recoveringTitle')).toBeNull();
+    expect(screen.getByText('login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.title')).toBeTruthy();
+    act(() => push({ ...waiting, ownerGeneration: 3 }));
+    expect(await screen.findByText('login.recoveringTitle')).toBeTruthy();
+    act(() => push({ ...signedOut, ownerGeneration: 4 }));
+    expect(screen.queryByText('login.recoveringTitle')).toBeNull();
+    expect(await screen.findByRole('textbox')).toBeTruthy();
+    act(() => push({
+      ...signedOut, ownerGeneration: 5, mode: 'cloud', dataOwnerId: 'u1', canEnterApp: true, isAuthenticated: true,
+      user: { id: 'u1', name: 'User' } as AuthState['user'],
+    }));
+    expect(await screen.findByText('home')).toBeTruthy();
   });
 
   it.each(['cloud', 'local', 'signed-out'] as const)('waits for stable %s after a pending initialize response', async (mode) => {

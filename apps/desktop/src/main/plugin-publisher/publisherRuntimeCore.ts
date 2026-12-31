@@ -1,7 +1,7 @@
 import type { User } from '../../shared/authUser.js';
 import type { ActiveAppSession } from '../appSessionState.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import type { PublisherAudienceHint } from '../../shared/pluginPublisher.js';
+import type { PublisherAudienceContext, PublisherAudienceHint } from '../../shared/pluginPublisher.js';
 import type { ContributionInstallationBinding } from '../../shared/pluginContributions.js';
 import type { GhostManager } from '../cindy-brain/GhostManager.js';
 import type { ConnectionTokenProvider } from '../cindy-brain/connectionTokenProvider.js';
@@ -249,6 +249,25 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
     return orchestratorSingleton;
   }
 
+  async function confirmVisibilityChange(
+    ghostId: string, audience: Extract<PublisherAudienceContext, { kind: 'editable' }>, signal: AbortSignal,
+  ) {
+    const identity = currentPublisherIdentity();
+    if (!identity || ports.boundaryPending() || signal.aborted) return { confirmed: false };
+    getPluginPublisherOrchestrator();
+    let id: string | undefined;
+    try {
+      return await confirmBridge.request(0, {
+        kind: 'visibility', ghostId, orgSlug: identity.orgSlug ?? '', orgName: identity.orgName,
+      }, ports.ownerStamp(), request => {
+        id = request.requestId;
+        return ports.broadcast(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request) > 0;
+      }, signal, audience);
+    } finally {
+      if (id) ports.broadcast(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, { dismissed: id });
+    }
+  }
+
   function startPluginPublish(
     filePath: string,
     requester: PublisherRequester | null = null,
@@ -268,7 +287,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
         if (task && !task.isCurrent()) return Promise.resolve({ confirmed: false });
         const hasAudience = (audience?.kind === 'editable' && !audience.isNew) ||
           (audience?.kind === 'locked' && audience.reason === 'legacyRoles');
-        if (hasAudience && !audienceHint?.mode && !normalizeAudienceHint(audienceHint)) {
+        if (hasAudience && !sourceBinding?.preparedAudience && !audienceHint?.mode && !normalizeAudienceHint(audienceHint)) {
           sourceBinding?.assertCurrent?.();
           return Promise.resolve({ confirmed: !signal.aborted && (!requester || requester.isLive()) });
         }
@@ -285,7 +304,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
               requester.send(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request);
               return true;
             }
-            if (sourceBinding?.assertCurrent) return false;
+            if (sourceBinding?.assertCurrent && !sourceBinding.preparedAudience) return false;
             return ports.broadcast(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request) > 0;
           },
           signal,
@@ -336,6 +355,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
 
   return {
     confirmBridge,
+    confirmVisibilityChange,
     currentPublisherIdentity,
     currentPublishTargets,
     createPluginPublisherApi,

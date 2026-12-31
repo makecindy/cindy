@@ -174,6 +174,7 @@ describe('production reader to v2 coverage seam', () => {
         'shortcuts.open-task-new-window',
         'shortcuts.region-screenshot',
         'shortcuts.rename-task',
+        'shortcuts.reopen-closed-tab',
         'shortcuts.search-tasks',
         'shortcuts.session-history-back',
         'shortcuts.session-history-forward',

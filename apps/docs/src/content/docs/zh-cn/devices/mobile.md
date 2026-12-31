@@ -30,6 +30,9 @@ sources:
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
+  - "apps/mobile/src/session/ShareSelectionBar.tsx"
+  - "apps/mobile/src/session/conversationShareMarkdown.ts"
+  - "apps/mobile/src/session/conversationShareMarkdownFile.ts"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ImageLightbox.tsx"
@@ -138,15 +141,17 @@ verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 
 在同一台设备上，视频卡片和文件卡片会共用已缓存的原片。原件版本没变且缓存仍在时，完整看过的视频可以直接保存，已下载的视频也可以直接重播。只看了一部分时，支持分段读取的连接可以只补齐缺少的部分。
 
-点文件右侧的分享按钮可单独保存或转发。可以连着点几个文件，手机会依次下载，每个文件各自显示进度。点进度环可取消这一个；再点一次，会接着已下载的部分继续。下载途中可以切到其他任务。
+点文件右侧的分享按钮可单独保存或转发。Android 上文件右侧还会显示**保存到手机**按钮，点它后通过系统「另存为」选择保存位置，原文件名和扩展名会保留。可以连着点几个文件，手机会依次下载，每个文件各自显示进度。点进度环可取消这一个；再点一次，会接着已下载的部分继续。下载途中可以切到其他任务。
 
 要一起保存，点**全部分享 / 保存**，等下载完成后，在系统菜单里选择保存位置或目标应用。如果按钮标有 **ZIP**，收到的是压缩包，解压后可取得每份原件。
 
 如果下载失败，确认运行任务的电脑在线且原文件还在，再点分享按钮重试。伙伴对话里已同步到云端的附件，在电脑离线时也可以打开。
 
+在任务里长按消息选择分享后，除了点**分享图片**生成长图，也可以点**分享文本**，把选中的消息生成 `.md` 文件并通过系统分享面板转发或保存。
+
 ## 在手机上保存群聊附件
 
-点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开。正文里的文件名可能只是普通文字。
+点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开；Android 上也可以点**保存到手机**直接选择保存位置。可预览的 PDF、文本、网页和图片在查看页也能**保存到手机**。正文里的文件名可能只是普通文字。
 
 如果下载失败，网络恢复后再点一次**导出 / 分享**。如果提示没有权限，请先确认当前账号仍能访问该群和附件。
 

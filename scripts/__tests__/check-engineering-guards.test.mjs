@@ -345,6 +345,21 @@ test('mobile render guards catch whole device-link subscriptions and inline scre
   assert.deepEqual(rulesOf('apps/mobile/app/_layout.tsx', `export default () => <Stack.Screen name="settings" options={{ headerShown: false }} />;`), []);
 });
 
+test('mobile task callbacks rebuilt by live task state are caught', () => {
+  const rulesOf = (file, code) => scanFileSource(file, code).map((h) => h.rule).filter((rule) => rule === 'mobileCallbackOnLiveTaskState');
+  const page = `export function Page({ currentSession, sessionId }) {
+    const rename = useCallback(() => save(currentSession), [currentSession, sessionId]);
+    return <Row onRename={rename} />;
+  }`;
+  assert.deepEqual(rulesOf('apps/mobile/app/sessions/page.tsx', page), ['mobileCallbackOnLiveTaskState']);
+  assert.deepEqual(rulesOf('apps/desktop/src/renderer/Page.tsx', page), []);
+  assert.deepEqual(rulesOf('apps/mobile/app/sessions/page.tsx', `export function Page({ currentSession, sessionId }) {
+    const rename = useStableCallback(() => save(currentSession));
+    const open = useCallback(() => show(sessionId), [sessionId]);
+    return <Row onRename={rename} onOpen={open} />;
+  }`), []);
+});
+
 test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlisted B-class files', () => {
   const bad = scanFileSource(
     'apps/desktop/src/main/someFeature.ts',
@@ -531,4 +546,13 @@ test('noDirectFrontmatterParser keeps frontmatter parsing in the shared package'
     writeFileSync(path.join(root, `packages/demo${index}/index.ts`), `${source}\n`);
   }
   assert.equal(scanRepository(root).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length, forms.length);
+});
+
+test('noStartupBareExit keeps the Desktop startup entry from calling an exit that returns', () => {
+  const violations = (file, code) => scanFileSource(file, code).filter((hit) => hit.rule === 'noStartupBareExit').length;
+  const entry = 'apps/desktop/src/main/index.ts';
+  assert.equal(violations(entry, `import { exit } from 'node:process';\nif (stop) exit(1);`), 1);
+  assert.equal(violations(entry, `if (stop) process.exit(0);`), 1);
+  assert.equal(violations(entry, `if (stop) app.exit(0);\nprocess.once('exit', done);\nabortStartup(code => app.exit(code), 1);`), 0);
+  assert.equal(violations('apps/desktop/src/main/other.ts', `exit(1);`), 0);
 });

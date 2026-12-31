@@ -131,6 +131,8 @@ interface StoredUsageHistoryDay {
 }
 
 interface StoredUsageHistoryModelDay {
+  cacheUsageUnavailable?: unknown;
+  cacheRateBasis?: { read?: unknown; prompt?: unknown };
   modelLabel?: unknown;
   engineName?: unknown;
   acpHasEstimate?: boolean;
@@ -155,6 +157,8 @@ interface StoredUsageHistoryModelDay {
 }
 
 interface StoredUsageHistoryModel {
+  cacheUsageUnavailable?: unknown;
+  cacheRateBasis?: { read?: unknown; prompt?: unknown };
   providerId?: unknown;
   modelLabel?: unknown;
   engineName?: unknown;
@@ -276,6 +280,13 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
         ...(typeof row.providerId === 'string' ? { providerId: row.providerId.slice(0, 256) } : {}),
         ...(typeof row.requestCount === 'number' ? { requestCount: finiteNumber(row.requestCount) } : {}),
         ...(typeof row.modelLabel === 'string' ? { modelLabel: row.modelLabel.slice(0, 256) } : {}),
+        ...(row.cacheUsageUnavailable === true ? {
+          cacheUsageUnavailable: true as const,
+          ...(row.cacheRateBasis ? { cacheRateBasis: {
+            read: finiteNumber(row.cacheRateBasis.read),
+            prompt: finiteNumber(row.cacheRateBasis.prompt),
+          } } : {}),
+        } : {}),
         ...(typeof row.engineName === 'string' ? { engineName: row.engineName.slice(0, 256) } : {}),
         model: row.model as string,
         money:
@@ -312,6 +323,13 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
         ...(typeof row.providerId === 'string' ? { providerId: row.providerId.slice(0, 256) } : {}),
         agentKind: row.agentKind as UsageHistoryModel['agentKind'],
         ...(typeof row.modelLabel === 'string' ? { modelLabel: row.modelLabel.slice(0, 256) } : {}),
+        ...(row.cacheUsageUnavailable === true ? {
+          cacheUsageUnavailable: true as const,
+          ...(row.cacheRateBasis ? { cacheRateBasis: {
+            read: finiteNumber(row.cacheRateBasis.read),
+            prompt: finiteNumber(row.cacheRateBasis.prompt),
+          } } : {}),
+        } : {}),
         ...(typeof row.engineName === 'string' ? { engineName: row.engineName.slice(0, 256) } : {}),
         model: row.model as string,
         money: normalizeRegionalMoney(row.money) ?? legacyActual(row.costUsd),

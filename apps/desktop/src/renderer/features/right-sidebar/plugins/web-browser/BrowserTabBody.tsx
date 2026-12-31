@@ -10,6 +10,7 @@ import { SwipeNavigationIndicator } from '@/components/layout/SwipeNavigationInd
 import { normalizePersistableFavicon } from '../../../../../shared/faviconPersistence';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { createLogger } from '@/lib/logger';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -22,6 +23,7 @@ import {
   peekBrowserTabNavigation,
   subscribeBrowserTabNavigation,
 } from '../../lib/browserTabNavigation';
+import { browserWebviewPool } from '../../lib/browserWebviewPool';
 import { findNativePopupSurfaceForTab } from '../../lib/nativePopupTabs';
 import { useBrowserTabAutomationFeedback } from '../../lib/browserAutomationFeedback';
 import { forceKillBrowserTab, setForegroundBrowserTab } from '../../lib/rsbBrowserBridge';
@@ -92,6 +94,10 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     nativeFocusRequest,
   );
   const browser = isNativePopup ? nativeBrowser : webviewBrowser;
+  const pauseOrigin = state.pluginPreview?.pauseOrigin;
+  useEffect(() => {
+    if (webviewBrowser.wrapper) browserWebviewPool.setPauseOrigin(tabId, pauseOrigin);
+  }, [pauseOrigin, tabId, webviewBrowser.wrapper]);
   const automationFeedback = useBrowserTabAutomationFeedback(tabId);
   const showBookmarks = !isNativePopup && (!state.url || state.url === 'about:blank') &&
     !browser.crash && (!browser.url || browser.url === 'about:blank');
@@ -229,7 +235,11 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
 
   const browserShortcutGuard = (e: KeyboardEvent): boolean => {
     const target = e.target as HTMLElement | null;
-    if (target && !rootRef.current?.contains(target) && !wrapperRef.current?.contains(target))
+    const focusedTabButton = tabVisible
+      && target instanceof HTMLButtonElement
+      && target === target.ownerDocument.activeElement
+      && target.dataset.browserShortcutTab === tabId;
+    if (target && !focusedTabButton && !rootRef.current?.contains(target) && !wrapperRef.current?.contains(target))
       return false;
     if (
       target instanceof HTMLInputElement ||
@@ -304,7 +314,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       } else if (command === 'go-forward') {
         if (canGoForwardRef.current) goForwardRef.current();
       } else if (command === 'close-tab') {
-        void closeTab(sessionId, tabId).catch((err) => {
+        void closeTab(sessionId, tabId, { recordClosed: !isSidebarTabWindow() }).catch((err) => {
           log.warn('close tab via guest shortcut failed', err);
         });
       } else if (command === 'reload') {

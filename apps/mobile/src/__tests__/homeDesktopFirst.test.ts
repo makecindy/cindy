@@ -868,6 +868,7 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('progressViewOffset={scrollTopInset}');
     expect(source).toContain('onRefresh={refreshHome}');
     expect(source).toContain('onPress={refreshHome}');
+    expect(source).toContain('setHomeCollectionsRefreshNonce((nonce) => nonce + 1);\n    refreshSharedTaskList();');
     expect(source).toContain('patchDeviceViewsWithPresence(');
     expect(source).toContain('result.becameControllable');
     expect(source).toContain('remoteSessionStore.registerReseedHandler(item.device.deviceId');
@@ -1303,7 +1304,7 @@ describe('Home list sync wiring', () => {
     expect(refresh).toContain('run: (task) => homeDeviceSyncLimiterRef.current.run(task)');
     expect(refresh).toContain('explicitRefresh: options?.explicitRefresh');
     const pullRefresh = source.slice(source.indexOf('const refreshHome = useCallback('), source.indexOf('loadHomeRef.current = loadHome;'));
-    expect(pullRefresh).toMatch(/validatedHomeCollectionsRef\.current = \{ key: '', at: new Map\(\) \};\s*setHomeCollectionsRefreshNonce\(\(nonce\) => nonce \+ 1\);\s*const completion = loadHome\(\{ visible: true, explicitScheduleRefresh: true \}\)/);
+    expect(pullRefresh).toMatch(/validatedHomeCollectionsRef\.current = \{ key: '', at: new Map\(\) \};\s*setHomeCollectionsRefreshNonce\(\(nonce\) => nonce \+ 1\);\s*refreshSharedTaskList\(\);\s*const completion = loadHome\(\{ visible: true, explicitScheduleRefresh: true \}\)/);
     const load = source.slice(source.indexOf('const loadHome = useCallback('), source.indexOf('const homeRoster = teammatesSectionContext.shared;'));
     expect(load).toContain('explicitScheduleRefresh: options.explicitScheduleRefresh || syncQueuedRef.current?.explicitScheduleRefresh');
     expect(load).toMatch(/hydrateDeviceSessions\(item\.device, accountGenerationAtStart, \{\s*explicitScheduleRefreshRosterVersion: options\.explicitScheduleRefresh \? rosterVersionAtStart : undefined/);
