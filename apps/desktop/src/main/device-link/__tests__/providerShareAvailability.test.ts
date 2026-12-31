@@ -286,6 +286,87 @@ describe('standby client production entry points (all identities/providers are l
     await expect(publishShareAvailability([brokenShare, healthyShare])).rejects.toBeInstanceOf(ProviderShareScopeChangedError);
     expect(f.request.mock.calls.some(([url]) => url.includes('/share-healthy/'))).toBe(false);
   });
+  it('throttles controlled warnings for unreadable owner quota, ignores normal exhaustion, and rethrows scope changes without warning', async () => {
+    const joinedAt = Date.parse('2026-11-08T00:00:00Z');
+    const brokenShareA = {
+      shareId: 'share-broken-a',
+      hostDeviceId: 'owner-pc',
+      providerId: 'group-broken',
+      members: [{ memberId: 'member-1', status: 'active', joinedAt: '2026-11-08T00:00:00Z' }],
+    } as ProviderShareOwned;
+    const brokenShareB = {
+      shareId: 'share-broken-b',
+      hostDeviceId: 'owner-pc',
+      providerId: 'group-broken',
+      members: [{ memberId: 'member-2', status: 'active', joinedAt: '2026-11-08T00:00:00Z' }],
+    } as ProviderShareOwned;
+    f.extraProviderIds = ['group-broken'];
+    await f.usage.reconcileMemberGenerations('owner', 'owner-pc', [brokenShareA, brokenShareB]);
+    const keyA = reshareKeyFor('downstream-a', 'guest-1');
+    const keyB = reshareKeyFor('downstream-b', 'guest-2');
+    const syncedA = await syncProviderShareReshare(
+      { shareId: 'share-broken-a', memberId: 'member-1', deviceId: 'pool-host-1' },
+      [{ key: keyA, name: 'Guest 1' }],
+      joinedAt + 1,
+    );
+    await decideProviderShareReshare(syncedA.added[0].id, 'approve', joinedAt + 2);
+    const syncedB = await syncProviderShareReshare(
+      { shareId: 'share-broken-b', memberId: 'member-2', deviceId: 'pool-host-2' },
+      [{ key: keyB, name: 'Guest 2' }],
+      joinedAt + 1,
+    );
+    await decideProviderShareReshare(syncedB.added[0].id, 'approve', joinedAt + 2);
+    f.request.mockImplementation(async (url: string) => url.endsWith('/policy')
+      ? { revision: 5, reshareSupported: true, hasReshareGrants: true, executors: [] } : { revision: 6 });
+
+    f.ownerQuota = () => false;
+    await expect(publishShareAvailability([brokenShareA])).resolves.toBeUndefined();
+    expect(f.log.warn).not.toHaveBeenCalled();
+
+    f.ownerQuota = () => {
+      throw Object.assign(new Error('raw error text /private/remote-model-access.json broken-limit-body'), {
+        code: 'PRECONDITION_FAILED',
+      });
+    };
+    await expect(publishShareAvailability([brokenShareA, brokenShareB])).resolves.toBeUndefined();
+    await expect(publishShareAvailability([brokenShareA])).resolves.toBeUndefined();
+    await expect(publishShareAvailability([brokenShareA])).resolves.toBeUndefined();
+
+    expect(f.log.warn).toHaveBeenCalledTimes(1);
+    expect(f.log.warn).toHaveBeenNthCalledWith(1, 'shared standby owner quota unreadable', {
+      providerId: 'group-broken',
+      code: 'PRECONDITION_FAILED',
+    });
+    const serializedFirst = JSON.stringify(f.log.warn.mock.calls);
+    expect(serializedFirst).not.toContain('raw error text');
+    expect(serializedFirst).not.toContain('remote-model-access.json');
+    expect(serializedFirst).not.toContain('broken-limit-body');
+
+    f.ownerQuota = () => true;
+    await expect(publishShareAvailability([brokenShareA])).resolves.toBeUndefined();
+    expect(f.log.warn).toHaveBeenCalledTimes(1);
+
+    f.ownerQuota = () => {
+      throw new Error('unexpected json token /private/other.json');
+    };
+    await expect(publishShareAvailability([brokenShareA])).resolves.toBeUndefined();
+    expect(f.log.warn).toHaveBeenCalledTimes(2);
+    expect(f.log.warn).toHaveBeenNthCalledWith(2, 'shared standby owner quota unreadable', {
+      providerId: 'group-broken',
+      code: 'UNKNOWN',
+    });
+    const serializedSecond = JSON.stringify(f.log.warn.mock.calls);
+    expect(serializedSecond).not.toContain('unexpected json token');
+    expect(serializedSecond).not.toContain('/private/other.json');
+
+    f.ownerQuota = () => true;
+    await expect(publishShareAvailability([brokenShareA])).resolves.toBeUndefined();
+    f.ownerQuota = () => {
+      throw new ProviderShareScopeChangedError();
+    };
+    await expect(publishShareAvailability([brokenShareA])).rejects.toBeInstanceOf(ProviderShareScopeChangedError);
+    expect(f.log.warn).toHaveBeenCalledTimes(2);
+  });
   it.each(['mixed', 'pure image', 'explicit image', 'other provider'] as const)(
     'preserves only locally confirmed chat eligibility for an authorized %s standby model', async variant => {
       const baseUrl = variant === 'other provider' ? 'https://models.example/v1' : 'https://openrouter.ai/api/v1';
