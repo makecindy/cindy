@@ -1471,11 +1471,17 @@ describe('composerDraftSyncBridge', () => {
     }
   });
 
-  it.each(['same-clear', 'later-clear'] as const)(
-    'recovers edits staged after a clear push before its reply on restart: %s', async mode => {
+  it.each([
+    { hostClientMode: true, mode: 'same-clear' as const },
+    { hostClientMode: true, mode: 'later-clear' as const },
+    { hostClientMode: false, mode: 'same-clear' as const },
+    { hostClientMode: false, mode: 'later-clear' as const },
+  ])(
+    'recovers edits staged after a clear push before its reply on restart (hostClientMode=$hostClientMode, $mode)',
+    async ({ hostClientMode, mode }) => {
       setDataOwnerGeneration(ownerId, 1);
-      Object.assign(window.electronAPI!, { hostClientMode: true });
-      const sessionKey = 'restart-clear-successor';
+      Object.assign(window.electronAPI!, { hostClientMode });
+      const sessionKey = `restart-clear-successor-${String(hostClientMode)}-${mode}`;
       const bridge = createBridge({ isKnownLocalSession: () => true });
       await bridge.hydrateOwner(ownerId, ownerPrefix);
       const clear = Promise.withResolvers<unknown>();
@@ -1511,25 +1517,43 @@ describe('composerDraftSyncBridge', () => {
         const edited = plainTextToComposerDocument('continued after restart');
         activeText.set(sessionKey, edited);
         restarted.stageLocalTextEdit(sessionKey, edited);
+        localMutate.mockResolvedValueOnce({
+          applied: true,
+          revision: 4,
+          draft: {
+            sessionKey,
+            text: 'continued after restart',
+            richDoc: edited,
+            attachments: [],
+            revision: 4,
+            updatedAt: clearedAt + 10,
+          },
+        });
         await restarted.pushText(sessionKey, edited);
         expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({ op: 'setText', baseRevision: 2 });
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
       }
     },
   );
 
   it.each([
-    'own-after-push',
-    'peer-after-push',
-    'later-clear-after-push',
-    'own-before-push',
-    'peer-before-push',
-    'remote-peer-push',
-  ] as const)(
-    'recovers edits staged before a clear push only when the tombstone matches the pending clear: %s',
-    async mode => {
+    { hostClientMode: true, mode: 'own-after-push' as const },
+    { hostClientMode: true, mode: 'peer-after-push' as const },
+    { hostClientMode: true, mode: 'later-clear-after-push' as const },
+    { hostClientMode: true, mode: 'own-before-push' as const },
+    { hostClientMode: true, mode: 'peer-before-push' as const },
+    { hostClientMode: true, mode: 'remote-peer-push' as const },
+    { hostClientMode: false, mode: 'own-after-push' as const },
+    { hostClientMode: false, mode: 'peer-after-push' as const },
+    { hostClientMode: false, mode: 'own-before-push' as const },
+    { hostClientMode: false, mode: 'peer-before-push' as const },
+    { hostClientMode: false, mode: 'remote-peer-push' as const },
+  ])(
+    'recovers edits staged before a clear push only when the tombstone matches the pending clear (hostClientMode=$hostClientMode, $mode)',
+    async ({ hostClientMode, mode }) => {
       setDataOwnerGeneration(ownerId, 1);
-      Object.assign(window.electronAPI!, { hostClientMode: true });
-      const sessionKey = `restart-pre-push-clear-${mode}`;
+      Object.assign(window.electronAPI!, { hostClientMode });
+      const sessionKey = `restart-pre-push-clear-${String(hostClientMode)}-${mode}`;
       const bridge = createBridge({ isKnownLocalSession: () => true });
       await bridge.hydrateOwner(ownerId, ownerPrefix);
       const clear = Promise.withResolvers<unknown>();
@@ -8563,34 +8587,84 @@ describe('composerDraftSyncBridge', () => {
     expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('later draft');
   });
 
-  it.each(['push-before-timeout', 'push-after-timeout', 'missing-result', 'manual-already-empty', 'manual-peer', 'sent-peer'] as const)(
+  it.each([
+    'push-before-timeout',
+    'push-after-timeout',
+    'missing-result',
+    'manual-already-empty',
+    'manual-peer',
+    'sent-peer',
+    'manual-missed-peer',
+    'sent-missed-peer',
+    'manual-missed-peer-older-edit',
+    'peer-clear-while-in-flight',
+    'manual-missed-peer-draft',
+  ] as const)(
     'reconfirms a remote clear before draining its queued successor after %s',
     async mode => {
       Object.assign(window.electronAPI!, { hostClientMode: true });
-      const sessionKey = 'remote-sess-lost-clear';
+      const sessionKey = `remote-sess-lost-clear-${mode}`;
       const bridge = createBridge();
       await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
       const first = Promise.withResolvers<unknown>();
       const clear = Promise.withResolvers<unknown>();
       const clearedAt = Date.now() + 1000;
       const reason = mode.startsWith('manual') ? 'manual' : 'sent';
-      remoteInvoke.mockReturnValueOnce(first.promise).mockReturnValueOnce(clear.promise)
-        .mockResolvedValueOnce({ applied: reason === 'sent', revision: 3, draft: null, clearedAt: clearedAt + 1 });
+      const missedPeer = mode === 'manual-missed-peer' || mode === 'sent-missed-peer';
+      const missedPeerOlderEdit = mode === 'manual-missed-peer-older-edit';
+      const missedPeerDraft = mode === 'manual-missed-peer-draft';
+      const getResponse = missedPeerDraft
+        ? {
+            sessionKey,
+            revision: 3,
+            draft: {
+              sessionKey,
+              text: 'peer draft',
+              attachments: [],
+              revision: 3,
+              updatedAt: clearedAt + 1,
+            },
+          }
+        : missedPeer || missedPeerOlderEdit
+          ? { sessionKey, revision: 3, draft: null, clearedAt: clearedAt + 1 }
+          : { sessionKey, revision: 2, draft: null, clearedAt };
+      remoteInvoke
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(clear.promise)
+        .mockResolvedValueOnce(getResponse);
       const writing = bridge.pushText(sessionKey, plainTextToComposerDocument('sent'));
       const clearing = bridge.pushClear(sessionKey, reason);
       const next = plainTextToComposerDocument('next draft');
       activeText.set(sessionKey, next);
-      await bridge.pushText(sessionKey, next);
+      await bridge.pushText(
+        sessionKey,
+        next,
+        missedPeerOlderEdit ? { gestureAt: clearedAt + 500, minUpdatedAt: clearedAt + 500 } : undefined,
+      );
       const push = () => remotePushCb?.({
         deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
         payload: { sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: clearedAt, clearedAt },
       });
       if (mode !== 'push-after-timeout') push();
+      if (mode === 'peer-clear-while-in-flight') {
+        remotePushCb?.({
+          deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+          payload: { sessionKey, op: 'clear', draft: null, revision: 3, updatedAt: clearedAt + 1, clearedAt: clearedAt + 1 },
+        });
+        clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
+        await clearing;
+        first.resolve({ applied: true, revision: 1, draft: null });
+        await writing;
+        expect(remoteInvoke).toHaveBeenCalledTimes(2);
+        expect(activeText.get(sessionKey)).toBeNull();
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())).toEqual([]);
+        return;
+      }
       if (mode === 'missing-result') clear.resolve(null);
       else clear.reject(new Error('timeout'));
       await clearing;
       if (mode === 'push-after-timeout') push();
-      if (mode.endsWith('-peer')) {
+      if (mode === 'manual-peer' || mode === 'sent-peer') {
         remotePushCb?.({
           deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
           payload: { sessionKey, op: 'clear', draft: null, revision: 3, updatedAt: clearedAt + 1, clearedAt: clearedAt + 1 },
@@ -8607,12 +8681,29 @@ describe('composerDraftSyncBridge', () => {
       });
       first.resolve({ applied: true, revision: 1, draft: null });
       await writing;
+      if (missedPeer) {
+        await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(3));
+        expect(remoteInvoke.mock.calls[2]).toEqual(['mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]]);
+        expect(activeText.get(sessionKey)).toBeNull();
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())).toEqual([]);
+        return;
+      }
+      if (missedPeerDraft) {
+        await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(4));
+        expect(remoteInvoke.mock.calls[2]).toEqual(['mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]]);
+        expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+          expect.objectContaining({ op: 'setText', text: 'next draft', baseRevision: 0 }),
+        ]);
+        return;
+      }
       await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(4));
-      expect(remoteInvoke.mock.calls[2]).toEqual(['mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
-        { ...remoteInvoke.mock.calls[1][2][0], baseRevision: 0 },
-      ]]);
+      expect(remoteInvoke.mock.calls[2]).toEqual(['mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]]);
       expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
-        expect.objectContaining({ op: 'setText', text: 'next draft', baseRevision: 3 }),
+        expect.objectContaining({
+          op: 'setText',
+          text: 'next draft',
+          baseRevision: missedPeerOlderEdit ? 3 : 2,
+        }),
       ]);
     },
   );
