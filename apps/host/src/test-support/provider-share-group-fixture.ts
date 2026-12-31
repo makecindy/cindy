@@ -25,7 +25,7 @@ const GROUP: HostIpcEntry = { ...PROVIDER_GROUP_COMMAND_IPC, nativeOnly: true, d
 export async function shareGroupFixture(context: TestContext) {
   const t = lifoCleanup(context);
   const group: { host: ReturnType<ReturnType<typeof createHostProviderGroupHost>['wire']> | null } = { host: null };
-  const f = await shareActivationFixture(context, { window: { entries: [GROUP], bindings: {
+  const f = await shareActivationFixture(context, { settingsAuthority: 'host', window: { entries: [GROUP], bindings: {
     [GROUP.channel]: async ([raw], context) => {
       const command = group.host?.owner.providerGroupCommand();
       if (!command) throw new Error('[PRECONDITION_FAILED] Provider group command owner unavailable');

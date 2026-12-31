@@ -18,7 +18,7 @@ import {
 } from '@cindy/device-link';
 import type { AgentEvent, AgentSessionHandle, UserMessage } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
-import { activeOwnerScopeKey, getDataOwnerLifetime } from '../../../desktop/src/main/appSessionState.ts';
+import { activeOwnerScopeKey, getDataOwnerLifetime, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import {
   pruneProviderShareReshares,
   readProviderShareReshares,
@@ -460,7 +460,7 @@ export async function createRealDeviceLinkHarness(
   };
 
   const models = createRemoteModelAccessStore({
-    filePath: () => path.join(fx.profile, `${activeOwnerScopeKey()}-remote-models.json`),
+    filePath: () => ownerScopedUserDataPath('remote-model-access.json'),
     scopeKey: () => activeOwnerScopeKey(),
   });
   const unsubModels = models.subscribe(() => {

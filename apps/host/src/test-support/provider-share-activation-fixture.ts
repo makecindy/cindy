@@ -44,6 +44,7 @@ export async function shareActivationFixture(context: TestContext, options: {
   window?: { readonly entries: readonly HostIpcEntry[]; readonly bindings: Record<string, HostIpcBinding> };
   attached?: boolean;
   form?: ShareHostForm;
+  settingsAuthority?: HostDeviceLinkPorts['settingsAuthority'];
   adapt?(sources: HostProviderShareActivationSources): HostProviderShareActivationSources;
 } = {}) {
   const t = lifoCleanup(context);
@@ -125,7 +126,7 @@ export async function shareActivationFixture(context: TestContext, options: {
   async function connect(providerDirectory: NonNullable<HostDeviceLinkPorts['providerDirectory']>) {
     const refuseWrite = () => { throw new Error('unexpected write'); };
     const next = link.current = createHostDeviceLink({
-      profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'fixture', settingsAuthority: 'desktop',
+      profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'fixture', settingsAuthority: options.settingsAuthority ?? 'desktop',
       revocationEvidence: () => ({ format: DEVICE_LINK_REVOCATION_COUNTS_V1, counts: {} }),
       providerDirectory, profileHoldGeneration: () => state.hold,
       businessWriteHold: () => state.held ? { reason: 'profile-hold' } as never : null,

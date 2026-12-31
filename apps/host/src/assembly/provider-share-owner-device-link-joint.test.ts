@@ -22,6 +22,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import {
   activeOwnerScopeKey,
   getDataOwnerLifetime,
+  ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.ts';
 import { DEVICE_LINK_SETTINGS_FILE } from '../../../desktop/src/main/device-link/newProfileDefaults.js';
 import {
@@ -431,7 +432,7 @@ async function createThreeWayHarness(
   };
 
   const models = createRemoteModelAccessStore({
-    filePath: () => path.join(fx.profile, `${activeOwnerScopeKey()}-remote-models.json`),
+    filePath: () => ownerScopedUserDataPath('remote-model-access.json'),
     scopeKey: () => activeOwnerScopeKey(),
   });
   const unsubModels = models.subscribe(() => {

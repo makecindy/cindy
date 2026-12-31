@@ -480,7 +480,7 @@ test('item 1: ownerActivation.compose calls availability.begin(service) exactly 
   const fx = await shareActivationFixture(t, { evidence: SWITCHED_ON });
   const avail = makeAvailabilityHarness(fx);
   const models = createRemoteModelAccessStore({
-    filePath: () => path.join(fx.profile, `${activeOwnerScopeKey()}-remote-models.json`),
+    filePath: () => ownerScopedUserDataPath('remote-model-access.json'),
     scopeKey: () => activeOwnerScopeKey(),
   });
   const state = { policyRevision: 1, warnings: [] as string[] };
@@ -585,7 +585,7 @@ test('item 2: unwired proof publishes nothing without error; wired owner-session
   const fxUnwired = await shareActivationFixture(t, { evidence: SWITCHED_ON });
   const availUnwired = makeAvailabilityHarness(fxUnwired);
   const modelsUnwired = createRemoteModelAccessStore({
-    filePath: () => path.join(fxUnwired.profile, `${activeOwnerScopeKey()}-remote-models.json`),
+    filePath: () => ownerScopedUserDataPath('remote-model-access.json'),
     scopeKey: () => activeOwnerScopeKey(),
   });
   const stateUnwired = { policyRevision: 1, warnings: [] as string[] };
@@ -623,7 +623,7 @@ test('item 2: unwired proof publishes nothing without error; wired owner-session
   const fx = await shareActivationFixture(t, { evidence: SWITCHED_ON });
   const avail = makeAvailabilityHarness(fx);
   const models = createRemoteModelAccessStore({
-    filePath: () => path.join(fx.profile, `${activeOwnerScopeKey()}-remote-models.json`),
+    filePath: () => ownerScopedUserDataPath('remote-model-access.json'),
     scopeKey: () => activeOwnerScopeKey(),
   });
   const state = { policyRevision: 1, warnings: [] as string[] };
@@ -763,7 +763,7 @@ test('item 3: hold-release reopen via D3 createHostProviderShareStartup rebuilds
   const fakeMaker = createFakeMaker();
   const avail = makeAvailabilityHarness(fx);
   const models = createRemoteModelAccessStore({
-    filePath: () => path.join(fx.profile, `${activeOwnerScopeKey()}-remote-models.json`),
+    filePath: () => ownerScopedUserDataPath('remote-model-access.json'),
     scopeKey: () => activeOwnerScopeKey(),
   });
   const state = { policyRevision: 1, warnings: [] as string[] };
@@ -1071,7 +1071,7 @@ test('item 4: after #26027 stricter null-tag captureWritable fix, owner inbound 
   const relay = await startTwoPeerRelay(t);
   const fakeMaker = createFakeMaker();
   const models = createRemoteModelAccessStore({
-    filePath: () => path.join(fx.profile, `${activeOwnerScopeKey()}-remote-models.json`),
+    filePath: () => ownerScopedUserDataPath('remote-model-access.json'),
     scopeKey: () => activeOwnerScopeKey(),
   });
   const state = { policyRevision: 1, warnings: [] as string[] };

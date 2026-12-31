@@ -12,6 +12,7 @@ import { crossRegionParityShare } from '../../../desktop/src/main/device-link/__
 import { configureProviderShareGuestPrefs, isProviderShareCredentialConsentSkipped } from '../../../desktop/src/main/device-link/providerShareGuestPrefs.ts';
 import { PROVIDER_SHARE_IPC as PUSH } from '../../../desktop/src/shared/providerShare.ts';
 import { BEFORE_SWITCH, RECEIVED_CATALOGS, RELEASED, shareActivationFixture, SWITCHED_ON, type ShareActivationFixture } from '../test-support/provider-share-activation-fixture.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { CrossRegionPeer } from '../test-support/provider-share-cross-region-peer.ts';
 import { until } from '../test-support/provider-share-relay.ts';
 import type { ShareWindow } from '../test-support/provider-share-window.ts';
@@ -97,8 +98,9 @@ test('with a contract from before the switch, opening share activation reads not
   assert.equal(isProviderShareCredentialConsentSkipped(received.shareId), true);
 });
 
-test('activation refuses with no side effects until the old desktop writer is known to be gone, then starts normally', async t => {
-  const f = await shareActivationFixture(t);
+test('activation refuses with no side effects until the old desktop writer is known to be gone, then starts normally', async context => {
+  const t = lifoCleanup(context);
+  const f = await shareActivationFixture(context);
   const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'share-legacy-writer-'));
   t.after(() => fs.rmSync(shared, { recursive: true, force: true }));
   const gate = { async verifyRetirement() {}, async fenceDatabases() {} };
