@@ -89,7 +89,8 @@
     "WINDOW_DATA_COPY_FAILED": "Tidak dapat menyalin data jendela sebelumnya (login peramban bawaan, pengaturan tampilan, draf, dan posisi jendela). Berkas asli tetap utuh. Anda dapat mencoba lagi atau membuka Cindy tanpa menyalinnya.",
     "WINDOW_DATA_COPY_RETRY": "Coba lagi",
     "WINDOW_DATA_COPY_SKIP": "Lanjut tanpa menyalin",
-    "WINDOW_DATA_COPY_CANCEL": "Keluar"
+    "WINDOW_DATA_COPY_CANCEL": "Keluar",
+    "MAC_LOGIN_SESSION_BUSY": "Anda keluar lalu masuk lagi ke macOS saat tugas Cindy masih berjalan, sehingga layanan latar belakang sebelumnya tetap dipertahankan. Membuka tautan, file, atau dialog sistem mungkin belum berfungsi sampai tugas selesai lalu Anda keluar dan membuka ulang Cindy."
   },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",

@@ -89,7 +89,8 @@
     "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (logins do navegador integrado, ajustes da interface, rascunhos e posições de janela). Os arquivos originais continuam intactos. Você pode tentar novamente ou abrir a Cindy sem copiá-los.",
     "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
     "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
-    "WINDOW_DATA_COPY_CANCEL": "Sair"
+    "WINDOW_DATA_COPY_CANCEL": "Sair",
+    "MAC_LOGIN_SESSION_BUSY": "Você encerrou a sessão do macOS e entrou novamente enquanto uma tarefa ainda estava em execução, por isso o serviço em segundo plano anterior foi mantido. Abrir links, arquivos ou avisos do sistema pode não funcionar até a tarefa terminar e você sair e reabrir o Cindy."
   },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",

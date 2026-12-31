@@ -562,7 +562,13 @@ function verifyLinuxTarget(paths: LinuxPaths, allowPending: boolean): 'sealed' |
   }
 }
 
-export async function managedRoute(input: Installation, result?: string, diagnostic?: StartupDiagnostic) {
+export async function managedRoute(
+  input: Installation,
+  result?: string,
+  diagnostic?: StartupDiagnostic,
+  readLoginSession: () => Promise<string | null> = readMacLoginSessionId,
+) {
+  staleMacLoginSession = false;
   const { paths, source, target, file } = locations(input);
   if (result && result !== 'CLIENT') {
     if (result === 'REBOOT') {
@@ -607,7 +613,16 @@ export async function managedRoute(input: Installation, result?: string, diagnos
   if (isHostProfileAdopted(target, diagnostic)) {
     if (input.platform === 'linux' && verifyLinuxTarget(paths, !result) === 'pending') return 'coordinate';
     const probe = await probeHostEndpoint(target, expectedReleaseFor(input));
-    if (probe.status === 'live') return 'attach';
+    if (probe.status === 'live') {
+      if (input.platform === 'darwin' && probe.endpoint.loginSession) {
+        const currentSession = await readLoginSession().catch(() => null);
+        if (isMacLoginSessionStale(probe.endpoint.loginSession, currentSession)) {
+          if (!result) return 'coordinate';
+          staleMacLoginSession = true;
+        }
+      }
+      return 'attach';
+    }
     if (probe.status === 'incompatible') {
       if (result) throw recoveryFailure('BUSY');
       return 'coordinate';
@@ -691,8 +706,15 @@ let retirement: {
   credential?: DesktopCredentialKey; key?: Buffer; keyRefused?: boolean; checking?: Promise<ProfileCheck>;
 } | undefined;
 let postponed = false;
+let staleMacLoginSession = false;
 export function hasManagedRetirement() { return !!retirement; }
 export function managedSwitchPostponed() { return postponed; }
+export function hasStaleMacLoginSessionNotice() { return staleMacLoginSession; }
+export function consumeStaleMacLoginSessionNotice() {
+  const pending = staleMacLoginSession;
+  staleMacLoginSession = false;
+  return pending;
+}
 export function postponeManagedSwitch() {
   postponed = true;
   retirement = undefined;

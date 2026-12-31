@@ -19,7 +19,8 @@ import { linuxCutoverPaths, publishLinuxRecord, publishLinuxRetirement, readLinu
 import { recoveryMessage } from '../profileHandoverRecovery';
 import { readSchemaMigrationBootIdentity } from '../localDb/schemaMigrationBootIdentity';
 import {
-  acquireManagedLock, createProfileHandoverLauncher, managedBinding, managedRoute, readManagedReceipt,
+  acquireManagedLock, consumeStaleMacLoginSessionNotice, createProfileHandoverLauncher,
+  hasStaleMacLoginSessionNotice, managedBinding, managedRoute, readManagedReceipt,
   validateManagedServe, runManagedCoordinator, waitForRetiringDesktop, type ProfileHandoverPorts,
 } from '../profileHandoverLauncher';
 
@@ -761,6 +762,53 @@ posix.each([
   expect(result).toBe('CLIENT');
   expect(stops).toBe(0);
   expect(starts).toBe(0);
+});
+
+posix('managedRoute coordinates once for a stale macOS login session and attaches with notice on CLIENT return', async () => {
+  const { f, context, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const stale = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50026,
+    baseUrl: 'http://127.0.0.1:41245',
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(stale, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(stale));
+
+  expect(await managedRoute(context, undefined, undefined, async () => 'darwin-audit:100002')).toBe('coordinate');
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
+
+  expect(await managedRoute(context, 'CLIENT', undefined, async () => 'darwin-audit:100002')).toBe('attach');
+  expect(hasStaleMacLoginSessionNotice()).toBe(true);
+  expect(consumeStaleMacLoginSessionNotice()).toBe(true);
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
+
+  expect(await managedRoute(context, undefined, undefined, async () => 'darwin-audit:100001')).toBe('attach');
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
+
+  expect(await managedRoute(context, undefined, undefined, async () => null)).toBe('attach');
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
+});
+
+posix('managedRoute attaches without probing login session when older Host has no loginSession', async () => {
+  const { f, context, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const legacy = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50027,
+    baseUrl: 'http://127.0.0.1:41246',
+  };
+  await startServer(legacy, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(legacy));
+
+  let reads = 0;
+  expect(await managedRoute(context, undefined, undefined, async () => {
+    reads += 1;
+    return 'darwin-audit:100002';
+  })).toBe('attach');
+  expect(reads).toBe(0);
+  expect(hasStaleMacLoginSessionNotice()).toBe(false);
 });
 
 posix.each(['bad-proof', 'busy-http', 'busy-lock', 'corrupt-endpoint'] as const)('fails closed without restarting when liveness check fails with non-offline error (%s)', async mode => {

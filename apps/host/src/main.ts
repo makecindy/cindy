@@ -908,6 +908,7 @@ const releaseService = () => {
 };
 process.once('exit', releaseService);
 const layout = hostRuntimeLayout();
+const macLoginSessionPromise = layout.packaged && managedPhase ? readMacLoginSessionId() : Promise.resolve(null);
 const pluginChromium = createHostChromiumRuntime(layout);
 let chromiumReadiness: HostChromiumReadiness | undefined;
 
@@ -6328,7 +6329,6 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
   state: () => projectAuthState(),
 }) : null;
 
-const macLoginSessionPromise = readMacLoginSessionId();
 let macLoginSession: string | null = null;
 async function resolveHostMacLoginSession(): Promise<string> {
   macLoginSession = await macLoginSessionPromise;

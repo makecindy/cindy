@@ -89,7 +89,8 @@
     "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
     "WINDOW_DATA_COPY_RETRY": "Retry",
     "WINDOW_DATA_COPY_SKIP": "Continue without copying",
-    "WINDOW_DATA_COPY_CANCEL": "Quit"
+    "WINDOW_DATA_COPY_CANCEL": "Quit",
+    "MAC_LOGIN_SESSION_BUSY": "You signed out of macOS and back in while a Cindy task was still running, so the previous background service was kept alive. Opening links, files, or system prompts may not work until you quit and reopen Cindy after the task finishes."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",

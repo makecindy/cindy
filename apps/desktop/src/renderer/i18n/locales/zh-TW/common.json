@@ -89,7 +89,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能帶入原來的視窗資料（內嵌瀏覽器登入、介面設定、草稿與視窗位置等）。原目錄裡的資料完好無損。可以重試，或先不帶過去直接開啟 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重試",
     "WINDOW_DATA_COPY_SKIP": "先不帶過去",
-    "WINDOW_DATA_COPY_CANCEL": "結束"
+    "WINDOW_DATA_COPY_CANCEL": "結束",
+    "MAC_LOGIN_SESSION_BUSY": "你在登出 macOS 後重新開啟了 Cindy，但舊背景服務仍有任務在執行，暫未重啟背景服務。目前任務中可能暫時無法開啟網頁、檔案或系統提示窗；等任務結束後退出並重開 Cindy 即可恢復。"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
