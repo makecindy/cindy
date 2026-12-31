@@ -375,6 +375,26 @@ function signatureBasePart(signature: string): string {
   return signature.split('\u0000').slice(0, 3).join('\u0000');
 }
 
+function annotationMarksFromPart(part: string | undefined): unknown[] {
+  if (!part) return [];
+  try {
+    const parsed = JSON.parse(part) as { annotationStrokes?: unknown };
+    return parseComposerDraftAnnotationStrokes(parsed.annotationStrokes) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function annotationMarksCover(marks: readonly unknown[] | undefined, other: readonly unknown[] | undefined): boolean {
+  const keys = new Set((marks ?? []).map((mark) => JSON.stringify(mark)));
+  return (other ?? []).every((mark) => keys.has(JSON.stringify(mark)));
+}
+
+function annotationMarksPresentIn(marks: readonly unknown[] | undefined, pool: readonly unknown[] | undefined): unknown[] {
+  const keys = new Set((pool ?? []).map((mark) => JSON.stringify(mark)));
+  return (marks ?? []).filter((mark) => keys.has(JSON.stringify(mark)));
+}
+
 function isRemoteDraftBaseImageMaterialized(
   file: AttachedFile,
   targetRemoteDeviceId: string,
@@ -857,9 +877,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const own = [...(dirty?.sent ?? [])].some((write) => write.sentAt === addedAt && write.annotations === host);
     const unattributed = base === undefined && inFlight && !own;
     const changed = (dirty !== undefined || inFlight) && local !== (base ?? '');
+    const localMarks = annotationMarksFromPart(local);
+    const hostMarks = annotationMarksFromPart(host);
+    const unconfirmedHostMarks = [...(dirty?.sent ?? [])].flatMap((write) =>
+      annotationMarksPresentIn(annotationMarksFromPart(write.annotations), hostMarks));
+    const peerKeepsLocalStrokes = localMarks.length > 0 &&
+      annotationMarksCover(hostMarks, localMarks) &&
+      annotationMarksCover(localMarks, annotationMarksFromPart(base)) &&
+      annotationMarksCover(localMarks, unconfirmedHostMarks);
     if (host === local && !dirty?.sent.size && !inFlight) forgetDirtyAnnotations(key, attachmentId);
     return {
-      preserveLocal: own || unattributed || changed,
+      preserveLocal: own || unattributed || (changed && !peerKeepsLocalStrokes),
       unattributed,
       overwritten: own && host !== local && !inFlight && (host !== base || addedAt !== synced?.addedAt),
     };
