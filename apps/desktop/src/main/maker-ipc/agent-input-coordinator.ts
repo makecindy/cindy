@@ -21,7 +21,9 @@ import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isStructuredUserContentObject } from '../../shared/messageContentShape.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
-import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import {
+  ACCEPTED_ATTACHMENT_REPLAY, applyPersistedAttachments, checkPersistedAttachments, type OnInputPersisted,
+} from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
 import { FORWARDED_REQUEST_RECEIPT, type ForwardedRequestSource, verifiedOwnerRequestText } from '../../shared/forwardedRequest.js';
@@ -476,7 +478,7 @@ export interface AgentInputSendOpts {
     origin?: AgentInputQueuedMessage['origin'];
     shouldBroadcast?: () => boolean;
     onPersisting?: () => void;
-    onPersisted?: (signal?: AbortSignal) => void | Promise<void>;
+    onPersisted?: OnInputPersisted;
     onPersistFailed?: () => void;
   };
 }
@@ -6180,8 +6182,10 @@ export class AgentInputCoordinator {
         return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
       }
     }
-    if (opts?.beforeMutation) {
-      await opts.beforeMutation();
+    const checkFiles = !automatic && !continueItem && retryItem ? checkPersistedAttachments(retryItem) : undefined;
+    if (checkFiles || opts?.beforeMutation) {
+      if (checkFiles) await checkFiles;
+      if (opts?.beforeMutation) await opts.beforeMutation();
       const latest = this.getState(sessionId);
       if (
         latest.recovery !== recovery ||
@@ -10026,8 +10030,12 @@ export class AgentInputCoordinator {
               active.persistingClientId = item.clientId;
             }
           },
-          onPersisted: async (signal) => {
+          onPersisted: async (signal, attachments) => {
             const firstAcceptance = !acceptedClientIds?.has(item.clientId);
+            if (firstAcceptance && attachments?.sessionId === sessionId && attachments.clientId === item.clientId &&
+                this.isActiveTurnCurrent(sessionId, active)) {
+              applyPersistedAttachments(item, attachments.content, attachments.bySource);
+            }
             if (firstAcceptance) this.notifyUserMessagePersisted(sessionId, item);
             if (this.isTurnGenerationCurrent(sessionId, active)) {
               active.batchPersistedClientIds?.add(item.clientId);
