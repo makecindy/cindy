@@ -5,7 +5,7 @@ import { providerGroupMemberUsageState, providerGroupUsageSnapshot } from '../..
 import type { SubscriptionAccountSwitchRuntime } from '../../../desktop/src/main/subscription-accounts/accountSwitchRuntime.js';
 import { createSubscriptionAccountAgents, type SubscriptionAccountAgentPorts,
   type SubscriptionAccountRouting } from '../../../desktop/src/main/subscription-accounts/agentCore.js';
-import { apiKeyPoolMember, apiKeyPoolMembers, isRemovedApiKeyAccount, legacyApiKeyPoolBindingRemoved } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { apiKeyPoolMember, apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readCreatedSubscriptionProvidersIfReadable,
   resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { poolBoundBelowReserve, poolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
@@ -14,6 +14,7 @@ import { accountDirectory, accountOwnerPrefix, defaultPool, readAccountBinding, 
 import type { SubscriptionAccountView, SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { CHATGPT_MODEL_PREFIX } from '../../../desktop/src/shared/subscriptionModels.js';
 import type { HostChatgptAccounts } from './chatgptAccountsCore.js';
+import { assertTaskApiKeyKept, forgetRemovedApiKey, UNAVAILABLE } from './removedApiKeyCore.js';
 import type { HostSubscriptionAccountCommands } from './subscriptionAccountCommandsCore.js';
 import { defaultAccountBound, LOGIN_REQUIRED, SIGNING_IN, type createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFacts, HostSubscriptionAccountFactsSource } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
@@ -22,7 +23,7 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
   role: '已有的额外 Claude 和 ChatGPT 账号在 Host 上的唯一状态来源：登录事实、账号选择和启动租约都在这里，随供应商配置建立和关闭，同一属主只有一份。ChatGPT 特有的目录、登录文件和模型读取在 chatgptAccountsCore。',
   launch: '普通任务和智能路由都经桌面共用的 createSubscriptionAccountAgents 启动。选中的账号写进租约，启动参数里的账号目录（CLAUDE_CONFIG_DIR、CODEX_HOME）和令牌只来自这份租约；账号不可用时抛出原因，不改用主账号或别的账号。',
   bound: '续着原会话启动的任务带 keepBound，只用原账号；会话历史在那个账号的目录里。没有原会话可续时，账号暂停、限额、登出或移除就在同一连接里换一个，和桌面一致；没有可换的仍用原账号报错。用户指定了账号的任务不换。没绑定的新任务按用户设的顺序和策略挑一个可用账号。',
-  apiKeys: '绑在 API Key 上的任务，Key 的连接被删后，启动、续会话和发下一条消息都拒绝，不换到订阅账号：两者计费不同，由用户自己重选连接或账号。这一点和桌面不同。Key 的账号编号后半段没有短横线，订阅账号的有，所以删掉后仍能认出来。旧版本只记了连接、没记账号的任务同样拒绝。',
+  apiKeys: '绑在 API Key 上的任务，Key 的连接被删后，启动、续会话和发下一条消息都拒绝，不换到订阅账号：两者计费不同，由用户自己重选连接或账号。这一点和桌面不同。Key 的账号编号后半段没有短横线，订阅账号的有，所以删掉后仍能认出来。旧版本只记了连接、没记账号的任务同样拒绝。判断只有 removedApiKeyCore 一份，普通启动、混合池和发送前共用；Key 列表读不出时不当成已删，也不当成没删，报稍后重试。用户重选过模型或连接后，forgetRemovedApiKey 去掉旧 Key 的记录：选了 ChatGPT 连接就从主账号接着跑，主账号用不了时照常换；选了别的连接就不留账号记录。',
   load: '任务开始或结束占用一个账号时，用 loadChanged 通知打开的窗口，任务上显示的账号和设置里的占用数随之更新，和桌面一致。',
   switching: '已有对话的任务在每条消息发出前检查一次（accountSwitchCore）：账号暂停、限额或登录失效时，在同一连接里换到可用账号，再带着对话另起会话。规则用桌面那份 failoverCore 和 prepareSendCore，这里只提供 switching 里的几个读取和取账号的入口。',
   linked: '关联到外部登录的账号，那份登录可能随时被别的程序换成别人。每次启动和每次发送前都不看缓存、重读一次，对不上就要求重新登录，和桌面一致。',
@@ -42,7 +43,6 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
 
 const KINDS = ['anthropic', 'openai'] as const;
 const FIRST_READ_MS = 5_000;
-export const UNAVAILABLE = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable';
 const NOT_OFFERED = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model';
 const API_KEY_POOL = '[UNSUPPORTED_CAPABILITY] Host does not run ordinary tasks on a ChatGPT pool with API key members';
 
@@ -78,13 +78,6 @@ export interface SubscriptionTaskRow {
 }
 
 const isClaudeCode = (agentKind: string) => ['cc', 'claude-code'].includes(agentKind);
-function lostApiKey(kind: SubscriptionProvider, source: string, keys: readonly string[]): boolean {
-  if (kind !== 'openai') return false;
-  const bindings = keys.map(key => readAccountBinding(key, kind)).filter(binding => binding !== undefined);
-  if (bindings.length) return bindings.some(({ accountId, via = kind }) => isRemovedApiKeyAccount(accountId)
-    && (via === source || accountProviderId(kind, accountId) === source));
-  return keys.some(key => key.startsWith('task:') && legacyApiKeyPoolBindingRemoved(key.slice('task:'.length), source));
-}
 const separateConnectionKind = (providerId: string) => KINDS.find(kind => providerId.startsWith(`${kind}-sub-`));
 
 async function mainAccountKind(agent: AgentKind, options: UnselectedStart, routing: SubscriptionAccountRouting): Promise<SubscriptionProvider | undefined> {
@@ -178,7 +171,8 @@ function guardUnselectedAccount<T extends BaseAgent>(agent: T, routing: Subscrip
     const readable = readOpenAiLegacyAccountsIfReadable() !== null;
     const routed = sessionId ? await routing.routedAccount?.(sessionId, providerId || kind) : undefined;
     const chosen = [...keys.map(key => readAccountBinding(key, kind)?.accountId), routed];
-    if (!readable || separateConnectionKind(providerId ?? '') || (!routed && lostApiKey(kind, providerId || kind, keys))
+    if (kind === 'openai' && !routed) assertTaskApiKeyKept(keys, providerId || kind);
+    if (!readable || separateConnectionKind(providerId ?? '')
       || chosen.some(accountId => (accountId ?? 'default') !== 'default')) throw new Error(UNAVAILABLE);
     return kind;
   };
@@ -304,8 +298,8 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     if (!ref || !readPool(ref.kind)) return null;
     const { kind } = ref;
     if (kind === 'openai') assertNoApiKeys(ref.providerId, keys);
-    if (!options.accountId && ((readCreatedSubscriptionProvidersIfReadable() === null && !keys.some(key => readAccountBinding(key, kind)))
-      || lostApiKey(kind, ref.providerId, keys))) throw new Error(UNAVAILABLE);
+    if (!options.accountId && readCreatedSubscriptionProvidersIfReadable() === null && !keys.some(key => readAccountBinding(key, kind)))
+      throw new Error(UNAVAILABLE);
     const lease = await allocators[kind].acquire(ref.providerId, model ?? '', keys, control, {
       includeApiKeys: true, agent: options.agent ?? (kind === 'openai' ? 'codex' : 'claude-code'), remote: options.remote === true,
       ownComputer: options.ownComputer === true, resuming: options.resuming === true, exclude: options.exclude ?? new Set(),
@@ -500,6 +494,8 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       (await acquireAs(true)(ref.providerId, row.model ?? undefined, [], false, { agent: isClaudeCode(row.agentKind) ? 'claude-code' : row.agentKind as AgentKind }))?.release();
       return true;
     },
+    forgetRemovedApiKey: (sessionId: string, task: Pick<SubscriptionTaskRow, 'providerId' | 'sdkSessionId'>) =>
+      forgetRemovedApiKey(sessionId, task, captureCheck()),
     routedChange(sessionId: string, providerId: string, accountId: string | undefined, commitRoute?: () => void) {
       const ref = resolveSubscriptionPoolProvider(providerId);
       const check = captureCheck();

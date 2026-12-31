@@ -24,6 +24,7 @@ import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeS
 import type { SubscriptionAccountConfig, SubscriptionPoolConfig, SubscriptionPoolScheduling,
   SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
 import { PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers } from './boundedSourceCore.js';
+import { assertTaskApiKeyKept } from '../../removedApiKeyCore.js';
 import type { AcquireMixedAccount } from './mixedPoolCore.js';
 
 type Check = () => void;
@@ -479,6 +480,13 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return new Set(open.map(account => profileKey(account.id))).size >= 2;
   }
 
+  function holdsReserve(request: Request, accountId: string, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
+    if (apiKeyPoolMember(accountId)) return false;
+    const info = facts.get(accountId);
+    return !!info?.authenticated && !info.unavailable
+      && poolReserveHold(kind, info.usage, request.model, request.reservePercent, now()) !== null;
+  }
+
   function freshUnusable(request: Request, account: SubscriptionAccountConfig | undefined, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
     if (!account || request.resuming || request.keepBound || request.accountId) return false;
     if (request.exclude.has(account.id)) return true;
@@ -486,7 +494,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const info = facts.get(account.id);
     if (!info || info.signingIn || info.unavailable || !info.authenticated) return true;
     if (request.needsModels && !supportsModel(account.id, info, request.model)) return true;
-    return !legacyCanRun(request, account.id, { newRoute: true });
+    return !legacyCanRun(request, account.id, { newRoute: true }) || holdsReserve(request, account.id, facts);
   }
 
   function prepare(providerId: string, model: string, keys: readonly string[], options: AcquireOptions, control = false): Request {
@@ -496,6 +504,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const ref = resolveSubscriptionPoolProvider(providerId);
     if (!ref || ref.kind !== kind || (kind === 'openai' && options.keepBound === undefined && (!model || control)) || options.includeApiKeys !== true) refused();
     const pool = readPool(kind) ?? refused();
+    if (kind === 'openai' && !options.accountId) assertTaskApiKeyKept(keys, ref.providerId);
     const found = keys.map(key => readAccountBinding(key, kind)).filter(entry => entry !== undefined);
     let binding: (typeof found)[number] | undefined = found[0];
     if (found.some(entry => entry.accountId !== binding?.accountId)) throw new Error(CHANGED);
@@ -580,7 +589,8 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const reason = fresh && !freshPaused && bound && !request.accountId ? blockReason(request, bound, facts) : null;
     const freshExcluded = fresh && !freshPaused && !!bound && !request.accountId && request.exclude.has(bound.id);
     const freshBlocked = !freshPaused && (reason !== null || freshExcluded || freshUnusable(request, bound, facts));
-    const planQuotaOnly = request.planQuotaOnly || reason === 'plan-exhausted';
+    const planQuotaOnly = request.planQuotaOnly || reason === 'plan-exhausted'
+      || (kind === 'openai' && freshBlocked && !!bound && holdsReserve(request, bound.id, facts));
     const at = now();
     const build = (rebind: boolean, credits: boolean): Member[] => group.map(account => {
       const api = apiKeyPoolMember(account.id);

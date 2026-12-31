@@ -1246,6 +1246,33 @@ test('8. deleted API key connection (#26830) refuses bound tasks without primary
   assert.equal(f.codexLaunches()[1]!.home, f.codexDirOf(THIRD));
 });
 
+test('8b. deleting the API key a task uses refuses its new and resumed turns while the pool still has another key and ChatGPT accounts', unix, async t => {
+  const f = await createJointFixture(t);
+  const keys = ['key-1', 'key-2'];
+  for (const id of keys) {
+    await createCustomProvider({ id, name: id, auth: { method: 'apiKey' },
+      runtimes: { codex: { baseUrl: 'https://api.openai.com/v1', models: [{ id: CODEX_MODEL, name: CODEX_MODEL }] } } } as never);
+    f.config.mutationSecrets.writeKey(id, 'codex', `fake-test-key-${id}`);
+  }
+  await saveApiKeyPoolMembers('openai', keys.map(connectionId => ({ connectionId })), () => {}, undefined,
+    { 'older-task': { source: 'openai', connectionId: 'key-1' } });
+  const used = apiKeyMemberForConnection('key-1')!.id;
+  await writeAccountBindings(['task:new-task', 'task:resumed-task', 'native:resumed-thread'], 'openai', used);
+  await detachRemovedProviders(providerId => providerId === 'key-1', () => {});
+  await deleteCustomProvider('key-1');
+  await f.config.list();
+
+  for (const id of ['new-task', 'resumed-task', 'older-task']) {
+    await f.createSessionRow(id, 'codex', 'openai', CODEX_MODEL);
+    if (id === 'resumed-task') await f.recordPersistedHistory(id, 'resumed-thread');
+    assert.equal(isMixedOpenAiPoolRoute(id, 'openai', null), true);
+    for (const text of ['first try', 'second try'])
+      assert.match(JSON.stringify(await f.sendGroupTurn(id, 'codex', 'openai', CODEX_MODEL, text)), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/, id);
+    assert.equal(readAccountBinding(`task:${id}`, 'openai')?.accountId, id === 'older-task' ? undefined : used, id);
+  }
+  assert.deepEqual(f.codexLaunchedAccounts(), []);
+});
+
 test('9. #26606 production group-storage wiring refuses deleted custom providers, admits configured groups and active bindings, and routes mixed pools without primary fallback', unix, async t => {
   const f = await createJointFixture(t);
   const unwiredHost = createHostProviderGroupHost();

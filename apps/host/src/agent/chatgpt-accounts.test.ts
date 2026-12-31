@@ -38,7 +38,7 @@ import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProvider
 import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createSubscriptionProvider, detachRemovedProviders, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { apiKeyMemberForConnection, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
-import { accountDirectory, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { accountDirectory, deleteAccountBindings, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { hostedStartOptions } from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.ts';
 import type { HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -334,7 +334,8 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     answer,
     renewals: () => requests.filter(request => request.url.includes('/oauth/token')).map(request => new URLSearchParams(request.body).get('refresh_token')),
     switchTo: (ownerId: string) => configureHostOwner({ userDataDir: profile, ownerId }),
-    setUsed: (id: string, usedPercent: FakeAccount['usedPercent'], stops = false) => fs.writeFileSync(quota, JSON.stringify({ [id]: { usedPercent, stops } })),
+    setUsed: (id: string | readonly string[], usedPercent: FakeAccount['usedPercent'], stops = false) =>
+      fs.writeFileSync(quota, JSON.stringify(Object.fromEntries([id].flat().map(each => [each, { usedPercent, stops }])))),
     respondWith: (next: typeof respond) => { respond = next; }, hold: (value: boolean) => { held = value; if (value) holds++; } };
 }
 
@@ -799,6 +800,54 @@ for (const choice of ['another connection', 'an account of the same connection']
   });
 }
 
+for (const [place, signedIn, runsOn] of [
+  ['a separate connection that is still there', true, MAIN], ['its own connection', true, MAIN],
+  ['the main connection', true, MAIN], ['the main connection', false, THIRD], ['the main connection, by an older version', true, MAIN],
+] as const) {
+  test(`a conversation whose API key was deleted from ${place} goes on once its user picks the main connection, ${signedIn ? 'on' : 'or on another account without'} the main account`, unix, async t => {
+    const f = await fixture(t);
+    t.after(() => setDiscoveredCodexModels([]));
+    assert.equal(await f.graph.maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' }), true);
+    const thread = await f.startedTask('task', 'openai');
+    const keys = ['task:task', `native:${thread}`];
+    const from = place === 'its own connection' ? 'my-key'
+      : place === 'a separate connection that is still there' ? await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa') : 'openai';
+    const older = place.endsWith('older version');
+    await saveApiKeyPoolMembers(from, [{ connectionId: 'my-key' }], () => {}, undefined, older ? { task: { source: 'openai', connectionId: 'my-key' } } : undefined);
+    if (older) await deleteAccountBindings(keys, 'openai');
+    else await writeAccountBindings(keys, 'openai', apiKeyMemberForConnection('my-key')!.id, from);
+    await f.chooseConnection('task', from);
+    await detachRemovedProviders(providerId => providerId === 'my-key', () => {});
+    if (from !== 'my-key') await assert.rejects(f.sendNext('task'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    if (!signedIn) await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: account.id !== THIRD })) }));
+
+    await f.pickConnection('task', 'openai');
+    await f.sendNext('task');
+
+    assert.deepEqual(f.launchedAs(), [MAIN, runsOn]);
+    assert.deepEqual([readAccountBinding('task:task', 'openai')?.accountId, f.calls('turn').length], [runsOn === MAIN ? 'default' : runsOn, 2]);
+  });
+}
+
+test('a conversation whose API key was deleted goes on with another API key connection its user picks', unix, async t => {
+  const f = await fixture(t);
+  const thread = await f.startedTask('task', 'openai');
+  await createCustomProvider({ id: 'other-key', name: 'Other', auth: { method: 'apiKey' },
+    runtimes: { codex: { baseUrl: 'https://fixture.invalid/v1', models: [{ id: MODEL, name: MODEL }] } } } as never);
+  f.config.mutationSecrets.writeKey('other-key', 'codex', 'fake-test-key-other');
+  await f.config.list();
+  await saveApiKeyPoolMembers('openai', [{ connectionId: 'my-key' }], () => {});
+  await writeAccountBindings(['task:task', `native:${thread}`], 'openai', apiKeyMemberForConnection('my-key')!.id);
+  await saveApiKeyPoolMembers('other-key', [{ connectionId: 'other-key' }], () => {});
+  await detachRemovedProviders(providerId => providerId === 'my-key', () => {});
+
+  await f.pickConnection('task', 'other-key');
+  await f.sendNext('task');
+
+  assert.deepEqual([f.calls('turn').length, f.launchedAs()], [2, [MAIN, 'none']]);
+  assert.notEqual(readAccountBinding('task:task', 'openai')?.accountId, 'default');
+});
+
 test('a message sent after its API key was deleted stays unanswered, and is answered once its user picks another account', unix, async t => {
   const f = await fixture(t);
   const chat = await f.chat('task', 'openai');
@@ -867,8 +916,12 @@ const accountsInUse = [
   ['a separately added ChatGPT account', SECOND, true, true],
 ] as const;
 
-async function hostedFixture(t: TestContext, visitor: typeof visitors[number], [, account, pooled, separate]: typeof accountsInUse[number], usedPercent: FakeAccount['usedPercent']) {
-  const f = await fixture(t, { [account]: { usedPercent } }, pooled);
+const othersOfConnection = ([, account, pooled, separate]: typeof accountsInUse[number]) =>
+  pooled && !separate ? ['default', SECOND, THIRD].filter(id => id !== account) : [];
+
+async function hostedFixture(t: TestContext, visitor: typeof visitors[number], used: typeof accountsInUse[number], usedPercent: FakeAccount['usedPercent']) {
+  const [, account, pooled, separate] = used;
+  const f = await fixture(t, Object.fromEntries([account, ...othersOfConnection(used)].map(id => [id, { usedPercent }])), pooled);
   const providerId = separate ? await createSubscriptionProvider('openai', account, 'Work', () => 'aaaaaaaa') : 'openai';
   if (pooled && !separate) await writeAccountBindings(['task:hosted'], 'openai', account);
   const guest = visitor === 'a share guest';
@@ -901,15 +954,30 @@ for (const visitor of visitors) {
   for (const used of accountsInUse) {
     const [name, account, pooled] = used;
     const label = account === 'default' ? MAIN : account;
-    test(`${visitor} cannot start on ${name} below the reserve, and no other account is used instead`, unix, async t => {
+    const others = othersOfConnection(used);
+    test(`${visitor} cannot start on ${name} below the reserve${others.length ? ' while every other account of the connection is below it too' : ', and no other account is used instead'}`, unix, async t => {
       const f = await hostedFixture(t, visitor, used, 50);
-      await activeHostSubscriptionAccounts()!.read('openai', account);
-      f.setUsed(account, 95);
+      for (const id of [account, ...others]) await activeHostSubscriptionAccounts()!.read('openai', id);
+      f.setUsed([account, ...others], 95);
       f.passTime(60_000);
 
       await assert.rejects(f.start(), BELOW_RESERVE);
 
       assert.deepEqual(f.launchedAs(), []);
+      if (pooled && others.length) assert.equal(readAccountBinding('task:hosted', 'openai')?.accountId, account);
+    });
+
+    if (others.length) test(`${visitor} starts on the one account of the connection above the reserve when ${name} is below it`, unix, async t => {
+      const f = await hostedFixture(t, visitor, used, 50);
+      const open = others.at(-1)!;
+      f.setUsed([account, ...others].filter(id => id !== open), 95);
+
+      const session = await f.start();
+      t.after(() => session.close());
+      await f.finishTurn(session);
+
+      assert.deepEqual([f.launchedAs(), f.calls('turn').length], [[open], 1]);
+      assert.equal(readAccountBinding('task:hosted', 'openai')?.accountId, open);
     });
 
     test(`${visitor} is stopped on ${name} once a running task takes it below the reserve`, unix, async t => {

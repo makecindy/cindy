@@ -67,8 +67,8 @@ export function subscriptionAccountTasks({ client, graph, config, project, agent
   };
   const chooseConnection = (id: string, providerId: string) =>
     client.drizzle.update(sessions).set({ providerId }).where(eq(sessions.id, id));
-  const routeTo = async (id: string, target: { providerId: string; accountId?: string }, crossAccount: boolean) => {
-    const selection = createHostRuntimeSelection({
+  const modelSelection = (evaluateTurnRouting: (id: string, current: unknown, turn: { excludedCandidateKeys?: ReadonlySet<string> }) => Promise<object>) =>
+    createHostRuntimeSelection({
       getMaker: () => graph.maker, getMakerIfReady: () => graph.maker, publish() {}, createDbMessage: async () => {}, log: quiet,
       pendingHandoff: { set() {}, readGeneration: () => 0 }, listProviderViews: async () => config.publicViews(),
       resolveConfiguredContextWindow: () => 200_000, readStoredSessionContextWindowBudget: async () => null,
@@ -77,13 +77,20 @@ export function subscriptionAccountTasks({ client, graph, config, project, agent
         isTurnRunning: () => false, isHeldForDesktop: held, profileRouteStartupSignal: () => new AbortController().signal,
         wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
       modelGroups: { projectBinding: () => null, readBeforeSendSessionRow: taskRow, describeTurnSwitchCause: () => 'source unavailable', commitTurnRoutePick() {},
-        evaluateTurnRouting: async (_id: string, _current: unknown, turn: { excludedCandidateKeys?: ReadonlySet<string> }) => turn.excludedCandidateKeys?.size
-          ? { action: 'keep', reason: 'no-alternative' }
-          : { action: 'switch', cause: 'preflight-unavailable', selection: { type: 'route', id: 'smart' }, groupName: 'Smart', fromLabel: 'Main', toLabel: 'Other',
-            crossEngine: false, crossLocation: false, ...(crossAccount ? { crossAccount: true } : {}),
-            target: { agentKind: dbKind, model, agentDeviceId: null, ...target } } },
+        evaluateTurnRouting },
     } as never);
+  const routeTo = async (id: string, target: { providerId: string; accountId?: string }, crossAccount: boolean) => {
+    await modelSelection(async (_id, _current, turn) => turn.excludedCandidateKeys?.size
+      ? { action: 'keep', reason: 'no-alternative' }
+      : { action: 'switch', cause: 'preflight-unavailable', selection: { type: 'route', id: 'smart' }, groupName: 'Smart', fromLabel: 'Main', toLabel: 'Other',
+        crossEngine: false, crossLocation: false, ...(crossAccount ? { crossAccount: true } : {}),
+        target: { agentKind: dbKind, model, agentDeviceId: null, ...target } }).applyPendingAgentSwitch(id);
+  };
+  const pickConnection = async (id: string, providerId: string) => {
+    const selection = modelSelection(async () => ({ action: 'keep', reason: 'user-pick' }));
+    await selection.setModel(id, model, providerId, undefined, undefined);
     await selection.applyPendingAgentSwitch(id);
+    clearSessionProvider(id);
   };
   const chat = async (id: string, providerId: string) => {
     await client.drizzle.insert(sessions).values({ id, source: 'desktop', status: 'active', agentKind: dbKind, model, providerId,
@@ -136,5 +143,5 @@ export function subscriptionAccountTasks({ client, graph, config, project, agent
         return rows.filter(row => row.role === 'user').map(row => row.clientId);
       } };
   };
-  return { runTask, taskRow, startedTask, sendNext, chooseConnection, routeTo, chat, onRebuild: (step: () => void) => { rebuilt = step; } };
+  return { runTask, taskRow, startedTask, sendNext, chooseConnection, pickConnection, routeTo, chat, onRebuild: (step: () => void) => { rebuilt = step; } };
 }

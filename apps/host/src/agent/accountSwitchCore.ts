@@ -2,11 +2,11 @@ import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/s
 import { setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { captureSessionRuntimeControlOwnerEpoch, getSessionRuntimeControlSnapshot, remapSessionRuntimeProvider,
   sessionRuntimeControlOwnerEpochMatches } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
-import { isRemovedApiKeyAccount } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../../../desktop/src/main/subscription-accounts/failoverCore.js';
 import { prepareSubscriptionAccountForSend } from '../../../desktop/src/main/subscription-accounts/prepareSendCore.js';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.ts';
-import { activeHostSubscriptionAccounts, UNAVAILABLE } from './subscriptionAccountsCore.js';
+import { assertAccountKept } from './removedApiKeyCore.js';
+import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.js';
 
 export const HOST_ACCOUNT_SWITCH_NOTES = {
   order: '每条消息发出前，先处理账号暂停或被移除，再处理限额、登录失效，和桌面 prepareSessionAccountsAndHistory 的顺序一致。规则都在桌面共用的 prepareSendCore 和 failoverCore，这里只接 Host 的读取、重建和写库。',
@@ -73,7 +73,7 @@ export function createHostAccountSwitch<Retry>(ports: HostAccountSwitchPorts<Ret
       return await prepareSubscriptionAccountForSend(runtime, sessionId, {
         ...deps,
         resolveCodexHistoryHome: ports.resolveCodexHistoryHome,
-        assertReplaceable(accountId) { if (isRemovedApiKeyAccount(accountId)) throw new Error(UNAVAILABLE); },
+        assertReplaceable: assertAccountKept,
         async rebuild(id, assertCurrent) {
           await deps.rebuild(id, assertCurrent);
           ports.cancelUsageLimitWait(id);
