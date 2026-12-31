@@ -210,6 +210,11 @@ interface DroppedAnnotations {
   recordedAt: number;
 }
 
+interface DirtyAnnotations {
+  dropped?: DroppedAnnotations;
+  mayStillLand?: boolean;
+}
+
 interface UncertainRemoteAdd {
   lateAdds: number;
   hostHasCopy: boolean;
@@ -693,7 +698,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const consumedHostClearByRevKey = new Map<string, { revision: number; clearedAt: number }>();
   const liveHostDraftFloorByRevKey = new Map<string, number>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
-  const dirtyAnnotationIdsByKey = new Map<string, Map<string, DroppedAnnotations | undefined>>();
+  const dirtyAnnotationIdsByKey = new Map<string, Map<string, DirtyAnnotations>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
   const removedAttachmentAdds = new Set<string>();
@@ -815,14 +820,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     unsupportedRemoteDevices.delete(deviceId);
   }
 
-  function rememberDirtyAnnotations(key: string, attachmentId: string, dropped?: DroppedAnnotations): void {
-    const dirtyIds = dirtyAnnotationIdsByKey.get(key) ?? new Map<string, DroppedAnnotations | undefined>();
-    dirtyIds.set(attachmentId, dropped ?? dirtyIds.get(attachmentId));
+  function rememberDirtyAnnotations(key: string, attachmentId: string, state?: DirtyAnnotations): void {
+    const dirtyIds = dirtyAnnotationIdsByKey.get(key) ?? new Map<string, DirtyAnnotations>();
+    dirtyIds.set(attachmentId, state ?? dirtyIds.get(attachmentId) ?? {});
     dirtyAnnotationIdsByKey.set(key, dirtyIds);
   }
 
   function wereAnnotationsDropped(key: string, file: AttachedFile, deviceId: string): boolean {
-    const dropped = dirtyAnnotationIdsByKey.get(key)?.get(file.id);
+    const dropped = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.dropped;
     if (!dropped || dropped.capabilityEpoch !== remotePeers.get(deviceId)?.capabilityEpoch) return false;
     const age = Date.now() - dropped.recordedAt;
     return age >= 0 && age < COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS && dropped.annotations === annotationSignaturePart(file);
@@ -1250,10 +1255,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const localSig = attachmentSignature(localPrev, targetKind);
       const hasUnsyncableLocalStrokes = hasLocalStrokes && !signatureHasAnnotations(localSig);
       const dirtySet = dirtyAnnotationIdsByKey.get(key);
+      const dirty = dirtySet?.get(att.id);
+      const localAnnotations = annotationSignaturePart(localPrev);
+      const revertedToSynced = Boolean(remoteDeviceId) && !dirty?.mayStillLand &&
+        previouslySynced?.get(att.id)?.split('\u0000')[3] === localAnnotations;
       if (
-        dirtySet?.has(att.id) &&
+        dirtySet && dirty &&
         !inFlightForKey?.has(att.id) &&
-        annotationSignaturePart(att) === annotationSignaturePart(localPrev)
+        (revertedToSynced || annotationSignaturePart(att) === localAnnotations)
       ) {
         dirtySet.delete(att.id);
         if (dirtySet.size === 0) dirtyAnnotationIdsByKey.delete(key);
@@ -2788,9 +2797,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           ) {
             if (annotationsDropped && peerAtAdd) {
               rememberDirtyAnnotations(key, file.id, {
-                annotations: annotationSignaturePart(file),
-                capabilityEpoch: peerAtAdd.capabilityEpoch,
-                recordedAt: Date.now(),
+                dropped: {
+                  annotations: annotationSignaturePart(file),
+                  capabilityEpoch: peerAtAdd.capabilityEpoch,
+                  recordedAt: Date.now(),
+                },
               });
             }
             resyncAfterSettle = true;
@@ -2805,7 +2816,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         .catch((err) => {
           if (isRequestOwnerCurrent(ownerAtStart, generation, localOwner) && isClearEpochCurrent(key, clearEpochAtStart)) {
             if (target.kind === 'remote') {
-              if (mayStillLandOnHost(err)) recordUncertainRemoteAdd(key, file.id, mayReplaceHostCopy);
+              if (mayStillLandOnHost(err)) {
+                recordUncertainRemoteAdd(key, file.id, mayReplaceHostCopy);
+                const dirty = dirtyAnnotationIdsByKey.get(key)?.get(file.id);
+                if (dirty) dirty.mayStillLand = true;
+              }
               keepStaleHostCopyRemovable();
             } else if (cancelledAddIdsByKey.get(key)?.has(file.id)) clearCancelledAndPendingRemoval(file.id);
           }

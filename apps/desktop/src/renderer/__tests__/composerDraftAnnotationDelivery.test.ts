@@ -17,6 +17,7 @@ import {
   saveDraft,
   setComposerDraftOwner,
   waitForComposerDraftHydration,
+  watchRemoteComposerDraft,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile, ImageAnnotationStroke } from '@/lib/fileTypes';
 import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
@@ -25,6 +26,8 @@ const PEER = 'mac-studio';
 const OLD_VERSION = '0.1.200';
 const NEW_VERSION = '0.1.201';
 const DRAFT_KEY = remoteNewMakerDraftKey(PEER);
+const OFFLINE = '[NOT_CONNECTED] offline';
+const TIMED_OUT = '[DEVICE_LINK_TIMEOUT] no reply';
 
 type AddMutation = Extract<ComposerDraftMutation, { op: 'addAttachment' }>;
 
@@ -51,7 +54,8 @@ describe('delivery of image annotations to another computer', () => {
   let ownerSeq = 0;
   let remotePush: ((push: { deviceId: string; channel: string; payload: unknown }) => void) | null = null;
   let storesAnnotations = false;
-  let failAdds = false;
+  let failAdds: string | null = null;
+  let heldFailure: Promise<void> | null = null;
   let revision = 0;
   let stored: ComposerDraftAttachment[] = [];
   let adds: AddMutation[] = [];
@@ -110,7 +114,8 @@ describe('delivery of image annotations to another computer', () => {
     vi.useFakeTimers({ now: new Date('2026-12-31T09:00:00Z') });
     localStorage.clear();
     storesAnnotations = false;
-    failAdds = false;
+    failAdds = null;
+    heldFailure = null;
     revision = 0;
     stored = [];
     adds = [];
@@ -133,7 +138,11 @@ describe('delivery of image annotations to another computer', () => {
           const mutation = args[0] as ComposerDraftMutation;
           if (mutation.op !== 'addAttachment') return { applied: true, draft: record(), revision };
           adds.push(structuredClone(mutation));
-          if (failAdds) throw new Error('[NOT_CONNECTED] offline');
+          if (failAdds) {
+            const message = failAdds;
+            await heldFailure;
+            throw new Error(message);
+          }
           const { id, name, mimeType, size, ext, category, annotationStrokes } = mutation.attachment;
           const attachment: ComposerDraftAttachment = {
             id, name, mimeType, size, ext, category,
@@ -285,14 +294,14 @@ describe('delivery of image annotations to another computer', () => {
   ])('keeps an annotation %s while uploads fail until the peer stores it', async (_change, next) => {
     storesAnnotations = true;
     await save(image('a', FIRST), image('b', SECOND));
-    failAdds = true;
+    failAdds = OFFLINE;
     await annotate('b', next);
     expect(uploads('b')).toEqual([SECOND, next]);
     await pushFromPeer();
     expect(localStrokes('b')).toEqual(next);
     expect(storedStrokes('b')).toEqual(SECOND);
 
-    failAdds = false;
+    failAdds = null;
     await reconnect();
     expect(localStrokes('b')).toEqual(next);
     expect(storedStrokes('b')).toEqual(next);
@@ -312,6 +321,83 @@ describe('delivery of image annotations to another computer', () => {
     expect(uploads('b')).toEqual([undefined, THIRD]);
     expect(localStrokes('a')).toEqual(SECOND);
     expect(localStrokes('b')).toEqual(THIRD);
+  });
+
+  it.each(['push', 'refresh on upgrade', 'push then reconnect'])('follows new peer annotations via %s after dropped ones were cleared locally', async (route) => {
+    const stopWatching = watchRemoteComposerDraft(PEER, COMPOSER_DRAFT_NEW_SESSION_KEY);
+    await save(image('a', FIRST));
+    await annotate('a', undefined);
+    expect(uploads('a')).toEqual([FIRST]);
+
+    storesAnnotations = true;
+    stored[0]!.annotationStrokes = SECOND;
+    if (route === 'refresh on upgrade') {
+      revision += 1;
+      await reportVersion(NEW_VERSION);
+    } else {
+      await pushFromPeer();
+    }
+    if (route === 'push then reconnect') await reconnect();
+    stopWatching();
+
+    expect(localStrokes('a')).toEqual(SECOND);
+    expect(storedStrokes('a')).toEqual(SECOND);
+    expect(uploads('a')).toEqual([FIRST]);
+  });
+
+  it('follows new peer annotations after a later edit failed to send and was cleared locally', async () => {
+    await save(image('a', FIRST));
+    failAdds = OFFLINE;
+    await annotate('a', THIRD);
+    await annotate('a', undefined);
+    failAdds = null;
+
+    storesAnnotations = true;
+    stored[0]!.annotationStrokes = SECOND;
+    await pushFromPeer();
+    await reconnect();
+    expect(localStrokes('a')).toEqual(SECOND);
+    expect(storedStrokes('a')).toEqual(SECOND);
+  });
+
+  it.each([
+    ['cleared', undefined],
+    ['restored', FIRST],
+  ])('keeps an annotation %s when a timed out upload lands on the peer afterwards', async (_change, confirmed) => {
+    storesAnnotations = true;
+    await save(image('a', confirmed));
+    failAdds = TIMED_OUT;
+    await annotate('a', SECOND);
+    await annotate('a', confirmed);
+    failAdds = null;
+
+    stored[0]!.annotationStrokes = SECOND;
+    await pushFromPeer();
+    expect(localStrokes('a')).toEqual(confirmed);
+    await reconnect();
+    expect(localStrokes('a')).toEqual(confirmed);
+    expect(storedStrokes('a')).toEqual(confirmed);
+  });
+
+  it('keeps a restored annotation when an overlapping first upload timed out and lands afterwards', async () => {
+    storesAnnotations = true;
+    heldIds.add('a');
+    saveDraft(DRAFT_KEY, { text: null, attachments: [image('a', FIRST)] });
+    await settle();
+    failAdds = TIMED_OUT;
+    let timeOut!: () => void;
+    heldFailure = new Promise<void>((resolve) => { timeOut = resolve; });
+    await save(image('a', SECOND));
+    expect(uploads('a')).toEqual([FIRST, SECOND]);
+    await reply('a');
+    timeOut();
+    await settle();
+    await annotate('a', FIRST);
+    failAdds = null;
+
+    stored[0]!.annotationStrokes = SECOND;
+    await pushFromPeer();
+    expect(localStrokes('a')).toEqual(FIRST);
   });
 
   it('accepts annotations removed on the peer once it has stored the local ones', async () => {
