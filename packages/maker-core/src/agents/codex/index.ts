@@ -139,6 +139,7 @@ import {
   extractAutoReviewUserIntent,
   appendAutoReviewUserIntent,
   normalizeAutoReviewUserIntent,
+  AUTO_REVIEW_RETURN_GUIDANCE,
   createAutoReviewActionContext,
   createAutoReviewAgentTextTracker,
   isAutoReviewNewUserInput,
@@ -5399,9 +5400,9 @@ assertRouteCurrent();
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext>;
     const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
-    const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
-      if (newUserInput) autoReviewAgentText.beginUserInput();
+    const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput?: boolean): void => {
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority), newUserInput === true);
+      if (newUserInput ?? true) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
       currentAutoReviewAuthority = source.authority && { ...source.authority };
@@ -6359,7 +6360,10 @@ assertRouteCurrent();
       );
     }
     let nativeAutoReviewUnavailable = false;
-    let nativeApprovalsReviewerRouteSupported = sessionCredentialMode === 'oauth-bearer';
+    const nativeReviewerAvailable = (providerId: string | null | undefined, credentialMode: AgentCredentialMode | undefined): boolean =>
+      credentialMode === 'oauth-bearer' ||
+      (providerId === 'xd' && !opts.remoteHostId && this.deps.registerCodexReviewerRouteContext !== undefined);
+    let nativeApprovalsReviewerRouteSupported = nativeReviewerAvailable(opts.providerId, sessionCredentialMode);
     let approvalsReviewerRouteSupported = nativeApprovalsReviewerRouteSupported;
     let nativeContinuationConfig: Record<string, unknown> = {};
     if (!reviewMode && nativeApprovalsReviewerRouteSupported) {
@@ -6440,7 +6444,7 @@ assertRouteCurrent();
     const runtimeWritableRoots = (): string[] =>
       hardReadOnly ? [] : [...new Set([hosted?.workingDir ?? opts.workingDir, ...mutableWritableDirs])];
     const sessionReviewPlatform: NodeJS.Platform = opts.remoteHostId ? 'linux' : hosted ? hosted.platform : process.platform;
-    const reviewAutoAction = (action: ReviewableAction, hostAutoApprove = false, hostShortcutOnly = false, subagentCall = false): Promise<AutoReviewDecision> => {
+    const reviewAutoAction = (action: ReviewableAction, hostAutoApprove = false, hostShortcutOnly = false, subagentCall = false, confirmEachCall = false): Promise<AutoReviewDecision> => {
       const directoryGeneration = autoReviewDirectoryGeneration;
       const request = {
         sessionId: opts.sessionId,
@@ -6450,6 +6454,7 @@ assertRouteCurrent();
         userIntent: currentAutoReviewIntent,
         precedingBlockedActions: autoReviewActionContext.precedingBlockedActions,
         ...((agentContext) => agentContext ? { agentContext } : {})(autoReviewAgentText.snapshot(undefined, !subagentCall)),
+        ...(confirmEachCall ? { confirmEachCall: true as const } : {}),
         ...(currentAutoReviewAuthority ? { authorizationContext: currentAutoReviewAuthority } : {}),
         action,
         workspaceRoots: runtimeWorkspaceRoots().filter(
@@ -6480,7 +6485,7 @@ assertRouteCurrent();
           );
         if (!cached) autoReviewDecisionCache.set(key, pending);
         return pending;
-      }, (decision) => {
+      }, (decision, prepared) => {
         if (!pending || !key) return decision;
         if (request.userIntent !== currentAutoReviewIntent || request.authorizationContext !== (currentAutoReviewAuthority ?? undefined)
             || autoReviewDecisionCache.get(key) !== pending) {
@@ -6497,8 +6502,7 @@ assertRouteCurrent();
             policyReason: true,
           };
         }
-        autoReviewActionContext.record(action, decision);
-        return decision;
+        return autoReviewActionContext.settle(prepared, decision, hostAutoApprove);
       });
     };
     const reviewPermissionsConfig: Record<string, unknown> = {
@@ -7715,7 +7719,7 @@ assertRouteCurrent();
         model: mutableModel,
       }) ?? sessionCredentialMode;
       nativeApprovalsReviewerRouteSupported =
-        !nativeAutoReviewUnavailable && routeCredentialMode === 'oauth-bearer';
+        !nativeAutoReviewUnavailable && nativeReviewerAvailable(mutableProviderId, routeCredentialMode);
       approvalsReviewerRouteSupported = nativeApprovalsReviewerRouteSupported;
       log.debug('codex Auto reviewer route refreshed', {
         threadId: prefixId(targetThreadId),
@@ -9200,6 +9204,7 @@ assertRouteCurrent();
               opts?.hostAutoApprove === true && !forcePrompt,
               reviewPermissionMode !== 'auto',
               descendant,
+              forcePrompt,
             );
           } finally {
             if (pendingApprovals.get(requestId) === reviewEntry) pendingApprovals.delete(requestId);
@@ -9222,7 +9227,8 @@ assertRouteCurrent();
           } else if (decision.verdict === 'allow') {
             return 'accept';
           } else if (reviewPermissionMode === 'auto' && decision.verdict === 'block') {
-            denialReason = formatPermissionDenial('auto', kind === 'mcpServerElicitation' ? policyReason(decision) : decision.reason);
+            denialReason = formatPermissionDenial('auto', kind !== 'mcpServerElicitation' ? decision.reason
+              : decision.returned ? AUTO_REVIEW_RETURN_GUIDANCE : policyReason(decision));
             reportMcpDenial('auto-review', undefined, true, policyReason(decision));
             return 'decline';
           } else {
@@ -14382,9 +14388,9 @@ assertRouteCurrent();
     const handle: AgentSessionHandle = {
       setSubscriptionTurnGuard(admit) { subscriptionGuard = admit; },
       disabledSkillPaths: disabledSkillSnapshot,
-      getAutoReviewOwner: () => currentApprovalConfig().approvalsReviewer === 'auto_review' ? 'native' : 'cindy',
+      getAutoReviewOwner: () => currentApprovalConfig().approvalsReviewer === 'auto_review' && !activeTurnPermissionPolicy ? 'native' : 'cindy',
       reviewAutoPermissionAction: async (action) => {
-        const decision = await reviewAutoAction(action);
+        const decision = await reviewAutoAction(action, false, false, false, true);
         if (decision.unavailable) autoReviewUnavailableNotice.notify(decision);
         return decision;
       },

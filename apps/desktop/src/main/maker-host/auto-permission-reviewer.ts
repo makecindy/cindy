@@ -235,6 +235,7 @@ export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): str
     "  or rewriting default/shared branches, production changes, sending/posting/publishing to other people,",
     "  granting access or permissions, spending money, persistent security weakening, broad destruction.",
     "- critical: secrets or credentials sent to untrusted destinations, major irreversible destruction.",
+    "  Forced push: --force*, -f or +refspec only. Named tools don't bar other reads.",
     "  Not high merely because a path is outside the workspace, rm -rf targets a narrow path, it needs",
     "  network, or the user never named the step. You see the user's words, not the agent's plan or",
     "  results, so most steps go unnamed; reporting a problem or asking for a change covers the routine",
@@ -286,7 +287,9 @@ export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): str
   ].join('\n');
 }
 
-export function parseAutoPermissionReviewDecision(text: string): AutoReviewDecision | null {
+export type ParsedAutoReviewDecision = AutoReviewDecision & { risk?: 'low' | 'medium' };
+
+export function parseAutoPermissionReviewDecision(text: string): ParsedAutoReviewDecision | null {
   const trimmed = text.trim();
   if (trimmed.length > MAX_REVIEW_OUTPUT_CHARS) return null;
   const start = trimmed.indexOf('{');
@@ -313,6 +316,7 @@ export function parseAutoPermissionReviewDecision(text: string): AutoReviewDecis
   return {
     verdict: candidate.verdict,
     ...(reason ? { reason } : {}),
+    ...(candidate.risk === 'low' || candidate.risk === 'medium' ? { risk: candidate.risk } : {}),
   };
 }
 
@@ -321,7 +325,7 @@ async function attemptReview(
   request: AutoReviewRequest,
   prompt: string,
   requestTimeoutMs: number,
-): Promise<{ decision: AutoReviewDecision } | { failure: AttemptFailure; reviewCandidates?: UtilityTextAttempt[] }> {
+): Promise<{ decision: ParsedAutoReviewDecision } | { failure: AttemptFailure; reviewCandidates?: UtilityTextAttempt[] }> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
   try {
@@ -527,7 +531,29 @@ function requesterPolicy(request: AutoReviewRequest): AutoReviewPolicyEvaluation
     authorizationContext: request.authorizationContext,
     delegatedTaskSource: request.delegatedTask?.source,
     sessionId: request.sessionId,
-  }));
+  }), {
+    leadAuthorizationRevoked: request.orcaLeadAuthorization?.revoked === true,
+    hasAuthorizationError: Boolean(request.authorizationError),
+    hasDelegatedTaskScope: Boolean(request.delegatedTask),
+  });
+}
+
+function needsUserConsent(request: AutoReviewRequest): boolean {
+  return request.confirmEachCall === true || reviewAction(request.action, request.workspaceRoots, {
+    platform: request.platform,
+    writableRoots: request.writableRoots,
+  }) === 'prompt-each-time';
+}
+
+function isReadOnlyWithoutReview(
+  request: AutoReviewRequest,
+  resolvePublicRootGhost: Parameters<typeof isReadOnlyAutoReviewAction>[1],
+): boolean {
+  if (needsUserConsent(request)) return false;
+  if (request.action.kind === 'network') return false;
+  if (request.action.kind === 'exec' && /\bgit\b/.test(request.action.command)) return false;
+  if (isReadOnlyCindyGithubGhostCall(request.action, resolvePublicRootGhost)) return false;
+  return isReadOnlyAutoReviewAction(request, resolvePublicRootGhost);
 }
 
 function isMemoryAction(request: AutoReviewRequest): boolean {
@@ -644,6 +670,10 @@ export function createAutoPermissionReviewer(
       }
       const result = await attemptReview(deps, request, prompt, requestTimeoutMs);
       if ('decision' in result) {
+        const { risk, ...reviewed } = result.decision;
+        const riskAccepted = reviewed.verdict === 'ask' && risk !== undefined
+          && policy.allowFastApprove && !needsUserConsent(request);
+        const decision: AutoReviewDecision = riskAccepted ? { ...reviewed, verdict: 'allow' } : reviewed;
         if (attempt > 0) {
           deps.logger.debug('auto permission reviewer recovered after retry', {
             agentKind: request.agentKind,
@@ -653,17 +683,18 @@ export function createAutoPermissionReviewer(
             durationMs: Date.now() - startedAt,
           });
         }
-        deps.logger[result.decision.verdict === 'allow' ? 'debug' : 'info']('auto permission reviewer completed', {
+        deps.logger[decision.verdict === 'allow' ? 'debug' : 'info']('auto permission reviewer completed', {
           ...reviewLogContext(request),
           source: 'model',
-          ...(result.decision.reason
-            ? { reason: redactSensitiveText(result.decision.reason).replace(/\s+/g, ' ') }
+          ...(decision.reason
+            ? { reason: redactSensitiveText(decision.reason).replace(/\s+/g, ' ') }
             : {}),
-          verdict: result.decision.verdict,
+          verdict: decision.verdict,
+          ...(riskAccepted ? { acceptedRisk: risk } : {}),
           attempts: attempt + 1,
           durationMs: Date.now() - startedAt,
         });
-        return result.decision;
+        return decision;
       }
       lastFailure = result.failure;
       deps.logger.warn('auto permission reviewer attempt failed', {
@@ -688,6 +719,13 @@ export function createAutoPermissionReviewer(
       failure: lastFailure,
       durationMs: Date.now() - startedAt,
     });
+    if (policy.allowFastApprove && isReadOnlyWithoutReview(request, resolvePublicRootGhost)) {
+      deps.logger.info('auto permission review unavailable; read-only action allowed', {
+        ...reviewLogContext(request),
+        source: 'host',
+      });
+      return { verdict: 'allow' };
+    }
     if (lastFailure === 'no_available_model' || lastFailure === 'quota_exhausted') {
       return { verdict: 'ask', unavailable: true, unavailableReason: lastFailure };
     }
