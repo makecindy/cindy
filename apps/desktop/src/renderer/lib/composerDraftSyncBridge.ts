@@ -1676,13 +1676,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     ) {
       return false;
     }
+    const plainNonEmpty = composerDocumentToPlainText(text).trim().length > 0;
     if (!pendingClear && !dirtyRemote && pendingRemovedIds.length === 0) {
-      return emptyText || isTextSynced(key, revKey, text);
+      return emptyText || isTextSynced(key, revKey, text)
+        || (plainNonEmpty && isRemoteComposerDraftPersisted(key, target.deviceId, { text }));
     }
-    if (tiptapDocHasContent(text) && composerDocumentToPlainText(text).trim().length === 0) return false;
+    if (tiptapDocHasContent(text) && !plainNonEmpty) return false;
     return isRemoteComposerDraftPersisted(key, target.deviceId, {
       ...(dirtyRemote || tiptapDocHasContent(text)
-        ? { text: composerDocumentToPlainText(text).trim().length > 0 ? text : null }
+        ? { text: plainNonEmpty ? text : null }
         : {}),
       ...(dirtyRemote ? { dirtyText: { updatedAt: dirtyRemote.updatedAt } } : {}),
       ...(pendingClear ? { pendingClear } : {}),

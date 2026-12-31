@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { COMPOSER_DRAFT_GET_CHANNEL, type ComposerDraftMutation } from '@cindy/device-link';
+import { COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, type ComposerDraftMutation } from '@cindy/device-link';
 import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
@@ -479,5 +479,50 @@ describe('drafts before an automatic restart', () => {
     mutate = write;
     expect(await collectUnsentWork()).toEqual([]);
     expect((await disk.listSnapshot()).drafts).toEqual([]);
+  });
+
+  it('keeps a clean hydrated remote draft clean across offline handover so reconnect does not overwrite newer peer text', async () => {
+    const { remoteDisk, setOffline } = openRemotePeer();
+    const { store, collectUnsentWork } = await openWindow();
+    const key = remoteNewMakerDraftKey('other-computer');
+    store.saveDraft(key, { text: store.plainTextToTiptapDoc('old remote text'), attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const storageKey = `cindy.remoteComposerDraft.v1:owner:owner-a:${key}`;
+    const beforeRaw = localStorage.getItem(storageKey);
+    expect(beforeRaw).toBeTruthy();
+    const beforeSnapshot = JSON.parse(beforeRaw!) as { updatedAt: number; dirtyText?: boolean };
+    expect(beforeSnapshot.dirtyText).toBeUndefined();
+
+    await remoteDisk.mutate({
+      op: 'setText',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      text: 'newer draft on peer',
+      richDoc: store.plainTextToTiptapDoc('newer draft on peer') as Record<string, unknown>,
+      updatedAt: beforeSnapshot.updatedAt + 10_000,
+    }, { caller: 'local' });
+
+    setOffline(true);
+    let setTextCalls = 0;
+    const baseRemoteInvoke = remoteInvoke!;
+    remoteInvoke = (deviceId, channel, args) => {
+      const mutation = args[0] as { op?: string } | undefined;
+      if (mutation?.op === 'setText') setTextCalls += 1;
+      return baseRemoteInvoke(deviceId, channel, args);
+    };
+
+    const reopened = await openWindow();
+    await reopened.store.waitForComposerDraftHydration();
+    expect(reopened.store.getDraft(key)?.text).toEqual(store.plainTextToTiptapDoc('old remote text'));
+
+    expect(await reopened.collectUnsentWork()).toEqual([]);
+    expect(setTextCalls).toBe(0);
+    const afterSnapshot = JSON.parse(localStorage.getItem(storageKey)!) as { updatedAt: number; dirtyText?: boolean };
+    expect(afterSnapshot.dirtyText).toBeUndefined();
+    expect(afterSnapshot.updatedAt).toBe(beforeSnapshot.updatedAt);
+
+    setOffline(false);
+    await reopened.store.markRemoteDraftDeviceReconnected('other-computer');
+    expect((await remoteDisk.listSnapshot()).drafts[0]?.text).toBe('newer draft on peer');
   });
 });
