@@ -969,7 +969,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  await runScenario('personal Discord switches receivers and restores only saved credentials', async t => {
+  await runScenario('personal Discord switches receivers and restores only saved credentials', async subtest => {
     const platform = discordPlatform;
     const desktopValues = new Map([
       ['discord-bot-token', platform.token], ['discord-owner-user-id', platform.ownerUserId],
@@ -981,7 +981,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       ipc: { handle() {}, broadcast() {}, throwIpcError() { throw new Error('No fixture IPC'); } },
       paths: { feishuMediaDir: '' }, async httpPostForm() { throw new Error('No fixture form POST'); },
     }, { gatewayOptions: { makeRequest: platform.makeRequest } });
-    t.after(() => desktop.dispose());
+    subtest.after(() => desktop.dispose());
     let desktopInputs = 0;
     desktop.onMessage(() => { desktopInputs++; });
     await desktop.init();
@@ -1002,13 +1002,13 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(notice, '');
     assert.ok(hasNoCanary(invalid));
 
-    const proxy = await platform.useProxiedGateway(t);
+    const proxy = await platform.useProxiedGateway(subtest);
     secretsCanary.push(...proxy.canaries);
     const releaseGuild = platform.holdNextGuildCreate();
     const ready = Promise.withResolvers();
     let unsubscribeReady;
     const setConfig = DiscordIM.prototype.setConfig;
-    const observeReady = t.mock.method(DiscordIM.prototype, 'setConfig', function (payload) {
+    const observeReady = subtest.mock.method(DiscordIM.prototype, 'setConfig', function (payload) {
       unsubscribeReady = this.onStatusChange(status => {
         if (status.kind === 'connected') ready.resolve();
       });
@@ -1316,7 +1316,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  await runScenario('official Feishu authorizes the chosen application and preserves the other binding on unlink', async t => {
+  await runScenario('official Feishu authorizes the chosen application and preserves the other binding on unlink', async subtest => {
     let terminal = '';
     const cli = (...args) => runFeishuCommand(profile, ['official', ...args], Readable.from([]), {
       isTTY: true, write(line) { terminal += line; },
@@ -1461,7 +1461,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     });
     assert.equal((await exchange(query(crossed, 'crossed-query'), 'query.response', 'queryId', 'crossed-query')).ok, false);
     assert.equal((await exchange(query(storeBinding, 'own-query'), 'query.response', 'queryId', 'own-query')).ok, true);
-    await t.test('an official-only Feishu Host sends interactive_card through the active hook', async t => {
+    await subtest.test('an official-only Feishu Host sends interactive_card through the active hook', async t => {
       assert.equal((await telegram.feishuControl({ action: 'list' })).appId, null);
       let stage = 'starting the card turn';
       t.after(() => { if (!t.passed) t.diagnostic('Last Feishu step: ' + stage); });
@@ -1571,7 +1571,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(count('provider.bind.select'), 3, 'uncertain selection must not be retransmitted');
     selectReply = 'confirm';
 
-    await t.test('brief welcomes with binding snapshots increase the Host retry delay', async t => {
+    await subtest.test('brief welcomes with binding snapshots increase the Host retry delay', async t => {
       assert.equal((await exchange(query(storeBinding, 'before-flapping'), 'query.response', 'queryId', 'before-flapping')).ok, true);
       const retries = [];
       const realSetTimeout = globalThis.setTimeout;
