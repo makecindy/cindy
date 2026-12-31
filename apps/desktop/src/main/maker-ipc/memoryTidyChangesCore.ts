@@ -175,6 +175,21 @@ export interface TidyDetailReadFailure {
   code: string;
 }
 
+export type TidyUndoWriteFailureStage =
+  | 'apply-recreate'
+  | 'apply-revert'
+  | 'apply-remove'
+  | 'rollback-recreate'
+  | 'rollback-revert'
+  | 'rollback-remove'
+  | 'rollback-backup'
+  | 'rollback-restore';
+
+export interface TidyUndoWriteFailure {
+  stage: TidyUndoWriteFailureStage;
+  code: string;
+}
+
 const CONTROLLED_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
 
 export function controlledSnapshotErrorCode(error: unknown): string {
@@ -959,7 +974,7 @@ async function inspectSafeTargetParentReadOnly(
   assertCurrent?: () => void,
 ): Promise<
   | { ok: true; targetPath: string; rootDir: string; parentExists: boolean }
-  | { ok: false; reason: 'symlink' | 'invalid-path' | 'missing-after-tidy' | 'write-failed' }
+  | { ok: false; reason: 'symlink' | 'invalid-path' | 'missing-after-tidy' | 'write-failed'; code?: string }
 > {
   if (!isAllowedTidyRelativePath(relativePath)) {
     return { ok: false, reason: 'invalid-path' };
@@ -978,7 +993,7 @@ async function inspectSafeTargetParentReadOnly(
     try {
       stat = await fs.lstat(current, { bigint: true });
     } catch (error) {
-      if (!isMissingError(error)) return { ok: false, reason: 'write-failed' };
+      if (!isMissingError(error)) return { ok: false, reason: 'write-failed', code: controlledSnapshotErrorCode(error) };
     }
     if (!stat) {
       if (!allowMissingDirs) return { ok: false, reason: 'missing-after-tidy' };
@@ -1004,7 +1019,10 @@ async function inspectSafeTargetParent(
   relativePath: string,
   createMissing: boolean,
   assertCurrent?: () => void,
-): Promise<{ ok: true; targetPath: string; rootDir: string } | { ok: false; reason: 'symlink' | 'invalid-path' | 'missing-after-tidy' | 'write-failed' }> {
+): Promise<
+  | { ok: true; targetPath: string; rootDir: string }
+  | { ok: false; reason: 'symlink' | 'invalid-path' | 'missing-after-tidy' | 'write-failed'; code?: string }
+> {
   if (!isAllowedTidyRelativePath(relativePath)) {
     return { ok: false, reason: 'invalid-path' };
   }
@@ -1020,7 +1038,7 @@ async function inspectSafeTargetParent(
     try {
       stat = await fs.lstat(current, { bigint: true });
     } catch (error) {
-      if (!isMissingError(error)) return { ok: false, reason: 'write-failed' };
+      if (!isMissingError(error)) return { ok: false, reason: 'write-failed', code: controlledSnapshotErrorCode(error) };
     }
     if (!stat) {
       if (!createMissing) return { ok: false, reason: 'missing-after-tidy' };
@@ -1028,11 +1046,14 @@ async function inspectSafeTargetParent(
         await fs.mkdir(current);
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') {
-          return { ok: false, reason: 'write-failed' };
+          return { ok: false, reason: 'write-failed', code: controlledSnapshotErrorCode(error) };
         }
       }
-      stat = await fs.lstat(current, { bigint: true }).catch(() => null);
-      if (!stat) return { ok: false, reason: 'write-failed' };
+      try {
+        stat = await fs.lstat(current, { bigint: true });
+      } catch (error) {
+        return { ok: false, reason: 'write-failed', code: controlledSnapshotErrorCode(error) };
+      }
     }
     if (stat.isSymbolicLink() || !stat.isDirectory()) return { ok: false, reason: 'symlink' };
   }
@@ -1190,8 +1211,19 @@ async function rollbackAppliedSteps(
   workspaceReal: string,
   bot: TidyBotChangeRecord,
   completed: readonly AppliedUndoStep[],
+  onWriteFailure?: (failure: TidyUndoWriteFailure) => void,
 ): Promise<TidyUndoSkippedFile[]> {
   const failed: TidyUndoSkippedFile[] = [];
+  const needRevertedBackup = completed.filter((step) => step.kind === 'reverted').length > 1;
+  const rolledBackReverted: Array<{
+    step: Extract<AppliedUndoStep, { kind: 'reverted' }>;
+    targetPath: string;
+    backupPath: string;
+    backupStat: WrittenIdentity | null;
+    rolledBackStat: WrittenIdentity | null;
+  }> = [];
+  let revertedRollbackFailed = false;
+
   for (let i = completed.length - 1; i >= 0; i -= 1) {
     const step = completed[i]!;
     if (step.kind === 'recreated') {
@@ -1206,6 +1238,9 @@ async function rollbackAppliedSteps(
       }
       const parentCheck = await inspectSafeTargetParentReadOnly(workspace, workspaceReal, step.file.relativePath, false);
       if (!parentCheck.ok) {
+        if (parentCheck.reason === 'write-failed') {
+          onWriteFailure?.({ stage: 'rollback-remove', code: parentCheck.code ?? 'UNKNOWN' });
+        }
         failed.push({
           botId: bot.botId,
           displayName: bot.displayName,
@@ -1253,7 +1288,8 @@ async function rollbackAppliedSteps(
         }
         await fs.unlink(parentCheck.targetPath);
         await removeEmptyDirsUpToRoot(path.dirname(parentCheck.targetPath), step.rootDir);
-      } catch {
+      } catch (error) {
+        onWriteFailure?.({ stage: 'rollback-remove', code: controlledSnapshotErrorCode(error) });
         failed.push({
           botId: bot.botId,
           displayName: bot.displayName,
@@ -1276,6 +1312,10 @@ async function rollbackAppliedSteps(
       }
       const parentCheck = await inspectSafeTargetParentReadOnly(workspace, workspaceReal, step.file.relativePath, false);
       if (!parentCheck.ok) {
+        revertedRollbackFailed = true;
+        if (parentCheck.reason === 'write-failed') {
+          onWriteFailure?.({ stage: 'rollback-revert', code: parentCheck.code ?? 'UNKNOWN' });
+        }
         failed.push({
           botId: bot.botId,
           displayName: bot.displayName,
@@ -1286,6 +1326,7 @@ async function rollbackAppliedSteps(
       }
       const current = await readCurrentFileExact(parentCheck.targetPath);
       if (!current.ok) {
+        revertedRollbackFailed = true;
         failed.push({
           botId: bot.botId,
           displayName: bot.displayName,
@@ -1295,6 +1336,7 @@ async function rollbackAppliedSteps(
         continue;
       }
       if (!matchesWrittenIdentity(current, step.writtenStat) || current.content !== step.writtenContent) {
+        revertedRollbackFailed = true;
         failed.push({
           botId: bot.botId,
           displayName: bot.displayName,
@@ -1302,6 +1344,28 @@ async function rollbackAppliedSteps(
           reason: 'modified-after-tidy',
         });
         continue;
+      }
+      let backupPath: string | null = null;
+      let backupStat: WrittenIdentity | null = null;
+      if (needRevertedBackup) {
+        backupPath = path.join(
+          path.dirname(parentCheck.targetPath),
+          `.${path.basename(parentCheck.targetPath)}.tidy-backup-${randomBytes(6).toString('hex')}`,
+        );
+        try {
+          await writeNewFileExclusive(backupPath, step.writtenContent, current.mode);
+          backupStat = await captureWrittenIdentity(backupPath);
+        } catch (error) {
+          revertedRollbackFailed = true;
+          onWriteFailure?.({ stage: 'rollback-backup', code: controlledSnapshotErrorCode(error) });
+          failed.push({
+            botId: bot.botId,
+            displayName: bot.displayName,
+            relativePath: step.file.relativePath,
+            reason: 'write-failed',
+          });
+          continue;
+        }
       }
       try {
         await writeFileAtomicNoFollow(parentCheck.targetPath, step.priorContent, {
@@ -1322,13 +1386,32 @@ async function rollbackAppliedSteps(
             }
           },
         });
+        if (backupPath) {
+          rolledBackReverted.push({
+            step,
+            targetPath: parentCheck.targetPath,
+            backupPath,
+            backupStat,
+            rolledBackStat: await captureWrittenIdentity(parentCheck.targetPath),
+          });
+        }
       } catch (error) {
-        const reason = (error as { tidySkipReason?: TidyUndoSkipReason } | null)?.tidySkipReason ?? 'write-failed';
+        revertedRollbackFailed = true;
+        if (backupPath) {
+          const bStat = await fs.lstat(backupPath, { bigint: true }).catch(() => null);
+          if (bStat && !bStat.isSymbolicLink() && bStat.isFile() && matchesWrittenIdentity(bStat, backupStat)) {
+            await fs.unlink(backupPath).catch(() => {});
+          }
+        }
+        const explicitReason = (error as { tidySkipReason?: TidyUndoSkipReason } | null)?.tidySkipReason;
+        if (!explicitReason) {
+          onWriteFailure?.({ stage: 'rollback-revert', code: controlledSnapshotErrorCode(error) });
+        }
         failed.push({
           botId: bot.botId,
           displayName: bot.displayName,
           relativePath: step.file.relativePath,
-          reason,
+          reason: explicitReason ?? 'write-failed',
         });
       }
       continue;
@@ -1336,6 +1419,9 @@ async function rollbackAppliedSteps(
 
     const parentReady = await inspectSafeTargetParent(workspace, workspaceReal, step.file.relativePath, true);
     if (!parentReady.ok) {
+      if (parentReady.reason === 'write-failed') {
+        onWriteFailure?.({ stage: 'rollback-recreate', code: parentReady.code ?? 'UNKNOWN' });
+      }
       failed.push({
         botId: bot.botId,
         displayName: bot.displayName,
@@ -1344,18 +1430,20 @@ async function rollbackAppliedSteps(
       });
       continue;
     }
-    const existing = await fs.lstat(parentReady.targetPath, { bigint: true }).catch((error) => {
-      if (isMissingError(error)) return null;
-      return 'error' as const;
-    });
-    if (existing === 'error') {
-      failed.push({
-        botId: bot.botId,
-        displayName: bot.displayName,
-        relativePath: step.file.relativePath,
-        reason: 'write-failed',
-      });
-      continue;
+    let existing: BigIntStats | null = null;
+    try {
+      existing = await fs.lstat(parentReady.targetPath, { bigint: true });
+    } catch (error) {
+      if (!isMissingError(error)) {
+        onWriteFailure?.({ stage: 'rollback-recreate', code: controlledSnapshotErrorCode(error) });
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: 'write-failed',
+        });
+        continue;
+      }
     }
     if (existing !== null) {
       failed.push({
@@ -1370,6 +1458,9 @@ async function rollbackAppliedSteps(
       await writeNewFileExclusive(parentReady.targetPath, step.priorContent, step.priorMode);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'EEXIST') {
+        onWriteFailure?.({ stage: 'rollback-recreate', code: controlledSnapshotErrorCode(error) });
+      }
       failed.push({
         botId: bot.botId,
         displayName: bot.displayName,
@@ -1378,6 +1469,43 @@ async function rollbackAppliedSteps(
       });
     }
   }
+
+  if (revertedRollbackFailed && rolledBackReverted.length > 0) {
+    for (const entry of rolledBackReverted) {
+      try {
+        const [targetStat, backupStat] = await Promise.all([
+          fs.lstat(entry.targetPath, { bigint: true }),
+          fs.lstat(entry.backupPath, { bigint: true }),
+        ]);
+        if (
+          !targetStat.isSymbolicLink()
+          && targetStat.isFile()
+          && matchesWrittenIdentity(targetStat, entry.rolledBackStat)
+          && !backupStat.isSymbolicLink()
+          && backupStat.isFile()
+          && matchesWrittenIdentity(backupStat, entry.backupStat)
+        ) {
+          await fs.rename(entry.backupPath, entry.targetPath);
+        }
+      } catch (error) {
+        onWriteFailure?.({ stage: 'rollback-restore', code: controlledSnapshotErrorCode(error) });
+      }
+      failed.push({
+        botId: bot.botId,
+        displayName: bot.displayName,
+        relativePath: entry.step.file.relativePath,
+        reason: 'rollback-preserved',
+      });
+    }
+  } else {
+    for (const entry of rolledBackReverted) {
+      const backupStat = await fs.lstat(entry.backupPath, { bigint: true }).catch(() => null);
+      if (backupStat && !backupStat.isSymbolicLink() && backupStat.isFile() && matchesWrittenIdentity(backupStat, entry.backupStat)) {
+        await fs.unlink(entry.backupPath).catch(() => {});
+      }
+    }
+  }
+
   return failed;
 }
 
@@ -1388,8 +1516,9 @@ export async function undoTidyRunChanges(input: {
   assertCurrent: () => void;
   now: () => number;
   onDetailReadFailure?: (failure: TidyDetailReadFailure) => void;
+  onWriteFailure?: (failure: TidyUndoWriteFailure) => void;
 }): Promise<TidyRunUndoResult> {
-  const { ownerRoot, runId, liveTeammates, assertCurrent, now, onDetailReadFailure } = input;
+  const { ownerRoot, runId, liveTeammates, assertCurrent, now, onDetailReadFailure, onWriteFailure } = input;
   const detail = await readDetailFile(ownerRoot, runId, false, assertCurrent, onDetailReadFailure);
   if (!detail) {
     return {
@@ -1638,13 +1767,22 @@ export async function undoTidyRunChanges(input: {
             assertCurrent,
           );
           if (!parentReady.ok) {
+            if (parentReady.reason === 'write-failed') {
+              onWriteFailure?.({ stage: 'apply-recreate', code: parentReady.code ?? 'UNKNOWN' });
+            }
             failReason = parentReady.reason;
           } else {
-            const existing = await fs.lstat(parentReady.targetPath, { bigint: true }).catch((error) => {
-              if (isMissingError(error)) return null;
-              return 'error' as const;
-            });
-            if (existing === 'error') {
+            let existing: BigIntStats | null = null;
+            let statFailed = false;
+            try {
+              existing = await fs.lstat(parentReady.targetPath, { bigint: true });
+            } catch (error) {
+              if (!isMissingError(error)) {
+                statFailed = true;
+                onWriteFailure?.({ stage: 'apply-recreate', code: controlledSnapshotErrorCode(error) });
+              }
+            }
+            if (statFailed) {
               failReason = 'write-failed';
             } else if (existing !== null) {
               failReason = existing.isSymbolicLink() ? 'symlink' : 'exists-after-delete';
@@ -1664,6 +1802,9 @@ export async function undoTidyRunChanges(input: {
               } catch (error) {
                 if (isAbortError(error)) throw error;
                 const code = (error as NodeJS.ErrnoException)?.code;
+                if (code !== 'EEXIST') {
+                  onWriteFailure?.({ stage: 'apply-recreate', code: controlledSnapshotErrorCode(error) });
+                }
                 failReason = code === 'EEXIST' ? 'exists-after-delete' : 'write-failed';
               }
             }
@@ -1702,7 +1843,11 @@ export async function undoTidyRunChanges(input: {
             });
           } catch (error) {
             if (isAbortError(error)) throw error;
-            failReason = (error as { tidySkipReason?: TidyUndoSkipReason } | null)?.tidySkipReason ?? 'write-failed';
+            const explicitReason = (error as { tidySkipReason?: TidyUndoSkipReason } | null)?.tidySkipReason;
+            if (!explicitReason) {
+              onWriteFailure?.({ stage: 'apply-revert', code: controlledSnapshotErrorCode(error) });
+            }
+            failReason = explicitReason ?? 'write-failed';
           }
         } else {
           const current = item.current!;
@@ -1732,13 +1877,14 @@ export async function undoTidyRunChanges(input: {
             }
           } catch (error) {
             if (isAbortError(error)) throw error;
+            onWriteFailure?.({ stage: 'apply-remove', code: controlledSnapshotErrorCode(error) });
             failReason = 'write-failed';
           }
         }
 
         if (failReason !== null) {
           botFailed = true;
-          const rollbackFailed = await rollbackAppliedSteps(liveBot.workspace, workspaceReal, bot, completed);
+          const rollbackFailed = await rollbackAppliedSteps(liveBot.workspace, workspaceReal, bot, completed, onWriteFailure);
           skippedFiles.push(...rollbackFailed);
           skippedFiles.push({
             botId: bot.botId,
@@ -1760,7 +1906,7 @@ export async function undoTidyRunChanges(input: {
       }
     } catch (error) {
       if (completed.length > 0) {
-        await rollbackAppliedSteps(liveBot.workspace, workspaceReal, bot, completed).catch(() => {});
+        await rollbackAppliedSteps(liveBot.workspace, workspaceReal, bot, completed, onWriteFailure).catch(() => {});
       }
       throw error;
     }

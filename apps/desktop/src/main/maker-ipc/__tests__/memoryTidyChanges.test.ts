@@ -2015,4 +2015,126 @@ describe('memoryTidyChanges', () => {
     expect(journalRaw).not.toContain(botA.workspace);
     expect(journalRaw).not.toContain('cross.md');
   });
+
+  it('preserves restored z.md content when rolling back a.md fails after z.md was already rolled back', async () => {
+    const bot = await makeBot('bot-rb-two-reverted', 'TwoReverted');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const fileA = path.join(memDir, 'a.md');
+    const fileZ = path.join(memDir, 'z.md');
+    const fileZZ = path.join(memDir, 'zz.md');
+    await fs.writeFile(fileA, 'a base\n', 'utf8');
+    await fs.writeFile(fileZ, 'only moved content\n', 'utf8');
+    await fs.writeFile(fileZZ, 'zz base\n', 'utf8');
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(fileA, 'a base\nonly moved content\n', 'utf8');
+        await fs.writeFile(fileZ, '', 'utf8');
+        await fs.writeFile(fileZZ, 'zz tidied\n', 'utf8');
+        return { ok: true, output: 'Moved z into a and updated zz.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id;
+    if (!runId) throw new Error('expected run id');
+
+    const realRename = fs.rename.bind(fs);
+    let aReverted = false;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      const dest = String(newPath);
+      if (dest === fileZZ) {
+        throw Object.assign(new Error('simulated apply failure on zz.md'), { code: 'EIO' });
+      }
+      if (dest === fileA) {
+        if (!aReverted) {
+          aReverted = true;
+          return realRename(oldPath, newPath);
+        }
+        throw Object.assign(new Error('simulated rollback failure on a.md'), { code: 'EIO' });
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const undo = await coordinator.undoRun(runId);
+      expect(undo.status).toBe('none-restored');
+      expect(undo.restoredCount).toBe(0);
+      expect(await fs.readFile(fileZ, 'utf8')).toBe('only moved content\n');
+      expect(await fs.readFile(fileA, 'utf8')).toBe('a base\n');
+      expect(undo.skippedFiles.some((f) => f.relativePath === '.cindy/memory/a.md' && f.reason === 'write-failed')).toBe(true);
+      expect(undo.skippedFiles.some((f) => f.relativePath === '.cindy/memory/z.md' && f.reason === 'rollback-preserved')).toBe(true);
+      const entries = await fs.readdir(memDir);
+      expect(entries.filter((name) => name.includes('tidy-backup'))).toEqual([]);
+      const detail = await coordinator.getRunChangeDetail(runId);
+      expect(detail?.bots[0]?.files.find((f) => f.relativePath === '.cindy/memory/z.md')?.beforeContent).toBe('only moved content\n');
+      expect(detail?.undo).toBeUndefined();
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
+
+  it('logs fixed stage and controlled error codes for apply and rollback write failures without leaking paths or names', async () => {
+    const bot = await makeBot('bot-undo-diag', 'SecretBuddyName');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const fileA = path.join(memDir, 'a.md');
+    const fileZ = path.join(memDir, 'z.md');
+    await fs.writeFile(fileA, 'sensitive-a-before\n', 'utf8');
+    await fs.writeFile(fileZ, 'sensitive-z-before\n', 'utf8');
+
+    const warn = vi.fn();
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(fileA, 'sensitive-a-after\n', 'utf8');
+        await fs.writeFile(fileZ, 'sensitive-z-after\n', 'utf8');
+        return { ok: true, output: 'Updated a and z.' };
+      },
+      { log: { info: vi.fn(), warn } },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id;
+    if (!runId) throw new Error('expected run id');
+
+    const realRename = fs.rename.bind(fs);
+    let aReverted = false;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      const dest = String(newPath);
+      if (dest === fileZ) {
+        throw Object.assign(new Error(`ENOSPC: no space left on '${fileZ}' SecretBuddyName sensitive-z-before`), { code: 'ENOSPC' });
+      }
+      if (dest === fileA) {
+        if (!aReverted) {
+          aReverted = true;
+          return realRename(oldPath, newPath);
+        }
+        throw Object.assign(new Error(`EACCES: denied '${fileA}' SecretBuddyName sensitive-a-after`), { code: 'EACCES' });
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const undo = await coordinator.undoRun(runId);
+      expect(undo.status).toBe('none-restored');
+      const writeWarnCalls = warn.mock.calls.filter(([msg]) => msg === 'global memory tidy undo write failed');
+      expect(writeWarnCalls).toEqual([
+        ['global memory tidy undo write failed', { stage: 'apply-revert', code: 'ENOSPC' }],
+        ['global memory tidy undo write failed', { stage: 'rollback-revert', code: 'EACCES' }],
+      ]);
+      const serialized = JSON.stringify(warn.mock.calls);
+      expect(serialized).not.toContain(ownerRoot);
+      expect(serialized).not.toContain(bot.workspace);
+      expect(serialized).not.toContain('SecretBuddyName');
+      expect(serialized).not.toContain('sensitive-a');
+      expect(serialized).not.toContain('sensitive-z');
+      expect(serialized).not.toContain('no space left');
+      expect(serialized).not.toContain('denied');
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
 });

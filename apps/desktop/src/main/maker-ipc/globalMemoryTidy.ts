@@ -19,6 +19,7 @@ import {
   type TidyDetailReadFailure,
   type TidyRunChangeDetailView,
   type TidyRunUndoResult,
+  type TidyUndoWriteFailure,
 } from './memoryTidyChangesCore.js';
 import { hasManualTeammateWriteOverlap } from './memoryTidyWriteActivityCore.js';
 
@@ -1040,6 +1041,13 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
     });
   }
 
+  function warnUndoWriteFailure(failure: TidyUndoWriteFailure): void {
+    deps.log?.warn('global memory tidy undo write failed', {
+      stage: failure.stage,
+      code: failure.code,
+    });
+  }
+
   async function getRunChangeDetail(runId: string): Promise<TidyRunChangeDetailView | null> {
     if (!isValidTidyRunId(runId)) return null;
     const ownerRoot = deps.readOwnerRoot();
@@ -1098,6 +1106,7 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
         assertCurrent: () => deps.assertCurrent(ownerRoot),
         now,
         onDetailReadFailure: (failure) => warnDetailReadFailure('undo', failure),
+        onWriteFailure: warnUndoWriteFailure,
       });
       if (result.status === 'undone' && result.undoneAt !== null) {
         const undoneAt = result.undoneAt;
