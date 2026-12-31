@@ -762,5 +762,36 @@ describe('远程执行端的危险删除检查', () => {
         expect(find(command), command).toBeNull();
       }
     });
+
+    it.each([
+      "watch 'ls ; sort $FILE'",
+      "watch 'ls | sort $FILE'",
+      "watch 'ls | uniq $FILE'",
+      "flock /dev/null -c 'cat a.txt | sort $FILE'",
+      "sg staff -c 'ls && sort {a,-o}'",
+      "script -q -c 'ls | sort $FILE' /dev/null",
+      'watch "ls | sort -- $FILE"',
+      'flock /dev/null -c "ls | sort -- $FILE"',
+      "watch 'cat <<EOF\nsort $FILE\nEOF\nls'",
+      "flock /dev/null -c 'cat <<EOF\nplain\nEOF\nsort $FILE'",
+      "sg staff -c 'sort <<EOF\nhello\nEOF'",
+      "script -q -c 'cat <<EOF\nplain\nEOF\nls' /dev/null",
+    ])('包装命令内多条命令含可能展开出选项的参数或 heredoc 时送审:%s', (command) => {
+      expect(classify(command)).toBe('prompt');
+    });
+
+    it.each([
+      "watch 'ls -la'",
+      'watch "sort \\"./\\$FILE\\""',
+      "watch 'sort -- $FILE | head -5'",
+      'watch "sort -- \\$FILE | head -5"',
+      "flock /dev/null -c 'rg -e \"watch\" \"./$DIR\" | cat'",
+      'flock /dev/null -c "sort -- \\$FILE"',
+      "sg staff -c 'ls | wc -l'",
+      "script -q -c 'ls | wc -l' /dev/null",
+      "watch 'sort <<< $TEXT'",
+    ])('包装命令内普通只读命令或安全只读管道仍直接通过:%s', (command) => {
+      expect(classify(command)).toBe('auto-approve');
+    });
   });
 });

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { agentNetSharingSubject } from '@cindy/agent-net-protocol';
 import { verifyDelegation } from '@cindy/agent-net-relay';
 import { DeviceLinkClient, DEVICE_SHARE_CHANNEL, DEVICE_SHARE_RELAY_CAPABILITY, deviceShareHostPeer, PROTOCOL_VERSION,
-  type DeviceLinkClientOptions } from '@cindy/device-link';
+  resolveRemoteInvokeTimeoutMs, type DeviceLinkClientOptions } from '@cindy/device-link';
 import type { AgentNetNode } from '../../../../desktop/src/main/device-link/agentNetNode.js';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import { deviceSharePolicySchema, type DeviceShareView } from '../../../../desktop/src/shared/deviceShare.js';
@@ -156,7 +156,7 @@ export function createDeviceShareGuest(p: {
     const connection = slot.connection ?? denied();
     const peer = deviceShareHostPeer(row.shareId, row.hostDeviceId);
     const result = await connection.invoke(peer, { channel: DEVICE_SHARE_CHANNEL, args: [request] },
-      (request as { op?: string })?.op === 'execute' ? 16 * 60_000 : 120_000,
+      resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, [request], 'desktop'),
       { preSend: guard, beforeDispatch: guard, noResultCache: true });
     guard();
     if (!result.ok) denied();

@@ -11,6 +11,7 @@ import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
 import { createHash } from 'node:crypto';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
 import { planMessageDelete } from './messageDeletePlan.js';
+import { DELETED_USER_HEAD_TOMBSTONE_SQL, remapDeletedUserHeadTombstone } from '../../messageTombstoneEvidence.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
@@ -3987,15 +3988,16 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       throw invalidArgs('Source history changed while preparing recovery fork');
     }
     const sourceMessages = db.prepare(
-      `SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at
+      `SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at
        FROM messages
        WHERE session_id = ?
          AND (? IS NULL OR created_at > ?)
          AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?))
-         AND rewind_at IS NULL
+         AND (rewind_at IS NULL OR (? = 1 AND role = 'message_tombstone' AND content = 'null'
+           AND tool_use_id IS NULL AND agent_kind IS NULL AND ${DELETED_USER_HEAD_TOMBSTONE_SQL}))
        ORDER BY created_at ASC, rowid ASC`,
     ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt,
-      targetRowid, targetCreatedAt, targetRowid) as Array<ForkSourceMessage & { rowid: number }>;
+      targetRowid, targetCreatedAt, targetRowid, payload.copyDeletedUserHeads === true ? 1 : 0) as Array<ForkSourceMessage & { rowid: number; rewind_at: number | null }>;
     let sourceDigest: string | undefined;
     const getSourceDigest = (): string => {
       if (sourceDigest === undefined) {
@@ -4075,10 +4077,12 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       db.prepare("UPDATE sessions SET source = 'side-chat', extra_dirs = (SELECT extra_dirs FROM sessions WHERE id = ?), writable_dirs = (SELECT writable_dirs FROM sessions WHERE id = ?) WHERE id = ?")
         .run(sourceSessionId, sourceSessionId, newSessionId);
     }
+    const visibleSourceMessages = sourceMessages.filter(message => message.rewind_at === null);
     let forkClientIds: Map<string, string> | undefined;
     const getForkClientIds = (): Map<string, string> => {
       if (!forkClientIds) {
-        forkClientIds = new Map(sourceMessages.map((message, i) => [message.client_id, newMessageIds[i].clientId]));
+        forkClientIds = new Map(sourceMessages.flatMap((message, i) =>
+          message.rewind_at === null ? [[message.client_id, newMessageIds[i].clientId]] : []));
       }
       return forkClientIds;
     };
@@ -4087,9 +4091,9 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       `INSERT INTO messages
         (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
        VALUES `,
-      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       '',
-      9,
+      10,
     );
     const unmappedRefusalSwitches: Array<{
       newClientId: string;
@@ -4099,6 +4103,12 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
+      const createdAt = message.created_at - historyTimeOffset;
+      if (message.rewind_at !== null) {
+        insertBatch.push(ids.id, ids.clientId, newSessionId, 'message_tombstone', 'null', null,
+          remapDeletedUserHeadTombstone(message.agent_meta!, ids.id), null, createdAt, childCreatedAt);
+        continue;
+      }
       insertBatch.push(
         ids.id,
         ids.clientId,
@@ -4122,7 +4132,8 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
           message,
         ),
         message.agent_kind,
-        message.created_at - historyTimeOffset,
+        createdAt,
+        null,
       );
     }
     insertBatch.flush();
@@ -4135,12 +4146,12 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
         targetCreatedAt,
         targetRowid,
         historyTimeOffset,
-        sourceMessages,
-        newMessageIds,
+        visibleSourceMessages,
+        newMessageIds.filter((_, index) => sourceMessages[index].rewind_at === null),
         unmappedRefusalSwitches,
       );
     }
-    copyForkedImageRefs(db, sourceSessionId, newSessionId, sourceMessages);
+    copyForkedImageRefs(db, sourceSessionId, newSessionId, visibleSourceMessages);
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'
@@ -4181,7 +4192,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       );
     }
     assertCommit?.();
-    return { messageCount: sourceMessages.length };
+    return { messageCount: visibleSourceMessages.length };
   });
   return transaction();
 }

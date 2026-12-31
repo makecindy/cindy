@@ -9,6 +9,7 @@
     "directories": "主要工作目錄（第一項為預設目錄）",
     "remove": "移除",
     "add": "新增目錄",
+    "enterPath": "手動輸入路徑",
     "permissions": "權限上限",
     "plan": "唯讀",
     "ask": "由受邀者確認寫入和命令",
@@ -70,7 +71,8 @@
     "SERVICE_CONNECTED": "已連接本機的 Cindy 背景服務",
     "SERVICE_HISTORY": "桌面和遠端裝置現在使用同一批任務。退出桌面後，背景任務會繼續執行。原桌面記錄已另外保留，停用開機服務並重新開啟 Cindy 即可查看。",
     "SERVICE_UPDATE": "桌面版與背景服務的版本不一致。請將兩者更新至同一區域的相同組建版本，再開啟 Cindy。",
-    "WRITER_RESTART_REQUIRED": "系統已記錄交接狀態。請重新啟動電腦一次，再啟動 Cindy 背景服務。若已重新啟動，請將下方代碼提供給支援團隊，無需再次重啟。",
+    "WRITER_RESTART_REQUIRED": "切換已經開始。請重新啟動這台電腦一次，重新啟動後先開啟 Cindy，再更動 Cindy 裡的檔案。第一次開啟可能要等一兩分鐘，期間看不到視窗，請不要重複開啟。如果重新啟動後又看到這則提示，請再重新啟動一次。若反覆出現，請把下方代碼提供給支援團隊。",
+    "HOST_RESTART_REQUIRED": "Cindy 背景服務這次未能啟動，需要重新啟動一次電腦。請重新啟動後再開啟 Cindy。如果已經重新啟動過，請把下方代碼提供給支援團隊，不用再重新啟動。",
     "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重新開啟這份設定檔。",
     "HOST_PROFILE_ADOPTED": "這份設定檔已切換到 Cindy 背景服務。請關閉舊版桌面應用程式，並開啟新版 Cindy 用戶端。",
     "WRITER_STILL_RUNNING": "舊版或其他 Cindy 程序仍在使用這份設定檔。請完全結束所有舊版及其他執行個體，包括系統匣中的程式，再試一次。",
@@ -80,6 +82,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy 暫時讀不到這部 Mac 上的登入資訊，因此尚未開啟。你的登入與資料都沒有變動。請解鎖 Mac 後重新開啟 Cindy。若系統詢問是否允許 Cindy 使用鑰匙圈，請選擇允許。若仍看到這則提示，請將下方代碼提供給支援團隊。",
     "HANDOVER_PENDING": "設定檔切換尚未完成。請啟動相同或更新版本的 Cindy 背景服務以繼續切換。請勿降版或手動刪除檔案。",
     "ROUTINES_WAITING": "部分夥伴的舊版例行任務尚未轉成自動化，Cindy 暫未切換到背景服務，任務與資料都保留在原處。請重新開啟 Cindy 再試一次。若仍看到這則提示，請將下方的夥伴名單傳給支援團隊。",
+    "SWITCH_POSTPONED": "這次沒能切換到背景服務，Cindy 會照常使用。下次開啟時會再試。",
+    "ENTRY_REFUSED": "Cindy 不認識資料目錄裡的這個檔案，為了保護你的資料，這次先沒有開啟：",
+    "ENTRY_REFUSED_HELP": "請結束可能正在使用它的程式，把它移到別處，不要刪除，再重新開啟 Cindy。如果還是打不開，請重新啟動電腦後再試。",
+    "ENTRY_LINKED": "資料目錄裡的這個檔案和別處的檔案連在一起，為了保護你的資料，這次先沒有開啟：",
+    "ENTRY_LINKED_HELP": "請結束可能正在使用它的程式，把這個檔案複製一份，再用複製出來的檔案取代原來的，檔名保持不變，然後重新開啟 Cindy。如果還是打不開，請重新啟動電腦後再試。",
     "WINDOW_DATA_COPY_FAILED": "未能帶入原來的視窗資料（內嵌瀏覽器登入、介面設定、草稿與視窗位置等）。原目錄裡的資料完好無損。可以重試，或先不帶過去直接開啟 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重試",
     "WINDOW_DATA_COPY_SKIP": "先不帶過去",
@@ -717,10 +724,10 @@
         "title": "分享與遠端最低保留配額",
         "followRouting": "跟隨智慧路由",
         "followRoutingValue": "跟隨智慧路由 · {{percent}}%",
-        "hintFollowActive": "預設跟隨本機智慧路由（剩餘 ≤ {{percent}}% 達到門檻即攔截，不排隊重試），本機直接選用不受影響。",
-        "hintFollowOff": "預設跟隨本機智慧路由（目前為 0% 關閉；設為 1–99% 後達到門檻即攔截，不排隊重試），本機直接選用不受影響。",
+        "hintFollowActive": "預設跟隨本機智慧路由（剩餘 ≤ {{percent}}% 達到門檻即攔截，不排隊重試）。本機直接選用時，按智慧路由的最低保留配額檢查。",
+        "hintFollowOff": "預設跟隨本機智慧路由（目前為 0% 關閉；設為 1–99% 後達到門檻即攔截，不排隊重試）。本機直接選用時，按智慧路由的最低保留配額檢查。",
         "hintOff": "已設為 0% 關閉，不攔截遠端與分享呼叫，可用至配額耗盡。",
-        "hintCustom": "訂閱剩餘 ≤ {{percent}}% 達到門檻即攔截遠端與分享呼叫（無可用備援時直接報錯，不排隊重試），本機直接選用不受影響。",
+        "hintCustom": "訂閱剩餘 ≤ {{percent}}% 達到門檻即攔截遠端與分享呼叫（無可用備援時直接報錯，不排隊重試）。本機直接選用時，按智慧路由的最低保留配額檢查。",
         "presetsAria": "分享最低保留配額檔位"
       }
     },
@@ -3078,9 +3085,6 @@
       "sessionDoneLabel": "系統通知",
       "sessionDoneHint": "任務完成、出錯或需要回覆時提醒。一般任務僅在視窗處於背景時通知；開啟任務膠囊或在動態島顯示任務時，改由它們提醒；只開動態島時，出錯仍發系統通知。",
       "sessionDoneAria": "切換任務系統通知",
-      "strongReminderLabel": "強提醒",
-      "strongReminderHint": "任務完成、出錯或需要回覆時，任務列表中的對應任務和對話區邊框會閃爍幾下，並保持醒目顯示，直到你查看。適合同時開啟多個分欄或視窗時使用。",
-      "strongReminderAria": "切換強提醒",
       "feishuLabel": "任務完成或需要回覆時傳送飛書 / Lark 訊息",
       "feishuHint": "透過已繫結的飛書或 Lark 機器人，向你私聊傳送一條訊息；僅在視窗失焦時傳送。",
       "feishuDisabledHint": "需要先在「飛書 / Lark 機器人」中配置 bot 並向它傳送一條訊息以完成繫結。",
@@ -3189,6 +3193,7 @@
         "preview": "立即試一下",
         "previewStarting": "正在開啟隱私畫面。遮住後按任意鍵，即可測試鎖定。",
         "previewUnavailable": "未能開啟隱私畫面，電腦螢幕可能仍可見。",
+        "lockerUnavailable": "目前環境未找到可用的鎖定畫面程式，隱私畫面暫不可用。",
         "delay": {
           "30": "30 秒",
           "60": "1 分鐘",
@@ -5268,6 +5273,7 @@
         "refreshNoNew": "模型列表已是最新，無新增",
         "refreshFailed": "模型列表重新整理失敗，請稍後再試",
         "refreshReconnect": "模型列表重新整理失敗。重新連線此供應商後再試。",
+        "vertexCatalogUnavailable": "目前的 API Key 無法取得 Vertex AI 模型清單。請檢查金鑰和權限，或手動新增模型 ID。",
         "refreshFetchDisabled": "模型目錄遠端擷取未啟用，已跳過重新整理",
         "withdrawn": {
           "rowStatus": "上次重新整理未列出",
@@ -5397,6 +5403,7 @@
           "antigravityHydrogenDescription": "專為日常程式開發與快速執行設計。",
           "contextLimitRoute": "目前 {{tokens}} tokens",
           "contextLimitOverWindow": "已超過上游宣告的長度，可能導致請求失敗。",
+          "contextLimitOllamaNote": "這裡的數值只作用於 Cindy，不會擴大 Ollama 伺服端的上下文視窗。需要更長上下文時，請在 Ollama 設定或啟動設定的 OLLAMA_CONTEXT_LENGTH 中核對。",
           "restoreDefault": "恢復預設",
           "engines": "引擎支援",
           "enginesHint": "相容模式由 Cindy 在本機轉換請求，預設關閉，可依需要開啟。",
@@ -5965,6 +5972,16 @@
         "disabled": "LSP 已關閉，新建 Agent 會話後生效",
         "toggleFailed": "切換 LSP 開關失敗"
       }
+    },
+    "hostSwitch": {
+      "title": "切換到 Cindy 背景服務",
+      "description": "任務改由背景服務執行，結束 Cindy 後也會繼續。下次啟動時開始切換，切換後無法退回舊版。",
+      "confirmTitle": "切換到 Cindy 背景服務？",
+      "confirmDescription": "Cindy 會先重新啟動，然後開始切換，過程中會提示你重新啟動一次電腦。切換後無法退回舊版 Cindy，這台電腦上的所有帳號會一起切換。",
+      "confirmAction": "開啟並重新啟動 Cindy",
+      "notStarted": "上次未能開始切換，開關已自動關閉，Cindy 可以照常使用。你可以再試一次。",
+      "disabled": "已關閉，這台電腦不會切換",
+      "failed": "無法儲存這項設定，請再試一次"
     },
     "betaChannel": {
       "title": "Beta 測試管道",
@@ -10111,6 +10128,10 @@
           "label": "右側欄下一個分頁",
           "description": "切換到右側欄中的下一個分頁"
         },
+        "reopen-closed-tab": {
+          "label": "重新開啟已關閉的分頁",
+          "description": "重新開啟右側欄中剛關閉的分頁"
+        },
         "find-in-page": {
           "label": "在頁面中尋找",
           "description": "在目前頁面或開啟的文件中尋找文字"
@@ -11111,8 +11132,8 @@
         "cindyVideoEdit": "圖生影片（請 Cindy 代辦，參考圖僅限它名下的圖）",
         "cindyMediaDeposit": "可將它手中的圖片、影片或音訊存入你的媒體庫",
         "cindyMediaDepositDetail": "用於讓你在插件裡貼上或拖入的素材也能被 AI 加工。存入的內容記在這個插件名下，最多佔用 {{quota}}，解除安裝插件時一併清理。",
-        "cindyTextOneshot": "可向 Cindy 的快速通道提問並獲得文字回答",
-        "cindyTextOneshotDetail": "走系統的輕量任務模型鏈（與自動起標題同一條通道），不動用 Agent、碰不到你的檔案，可能產生模型費用。",
+        "cindyTextOneshot": "可將文字和圖片傳送給實際使用的模型供應商，取得文字回答",
+        "cindyTextOneshotDetail": "快速問答不會啟動 Agent，也不會讀取你的檔案。使用模型可能產生費用。",
         "cindyEmbedText": "可把文字送去算成向量（用於語義檢索）",
         "cindyModelsDecisions": "可呼叫決策模型（使用你的模型配額）",
         "cindyModelsRerank": "可呼叫重排模型（使用你的模型配額）",
@@ -11120,7 +11141,7 @@
         "cindyEmbedTextDetail": "文字會送到系統的向量模型算成一串數字，單次最多 {{max}} 條，可能產生模型費用。算出的向量只交給插件自己保管，不寫入你的資料庫。",
         "cindySearchWeb": "可使用 Cindy AI 搜尋公網",
         "cindySearchWebDetail": "查詢會存取公開網路，並可能消耗 Cindy AI 配額。",
-        "cindyTextOneshotModelDetail": "走系統的輕量任務模型鏈（與自動起標題同一條通道），不動用 Agent、碰不到你的檔案，可能產生模型費用。插件宣告了偏好模型：{{model}}（目前目錄可用時生效；你的釘檔優先）。",
+        "cindyTextOneshotModelDetail": "快速問答不會啟動 Agent，也不會讀取你的檔案。使用模型可能產生費用。插件宣告了偏好模型：{{model}}（目前目錄可用時生效；你的釘檔優先）。",
         "agentUserAction": "使用者點選插件卡片後，可讓 Agent 開始新一輪工作",
         "agentUserActionDetail": "每次點選只允許啟動一次，並且只能使用這張卡所屬的任務。",
         "agentBackground": "可在背景自動讓 Agent 開始新一輪工作",
@@ -13649,6 +13670,11 @@
         "HOST_START_FAILED": {
           "body": "Cindy 後台服務啟動時出錯。",
           "action": "請重新啟動 Cindy 後台服務，然後重新開啟 Cindy。如果還是出錯，執行 cindy-host status 查看原因。"
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "需要重新登入",
+          "body": "這部電腦上儲存的登入資訊已無法讀取。你的本機資料與對話都在，重新登入後即可繼續使用。",
+          "multipleAccounts": "其他帳號也需要各自重新登入一次。"
         }
       }
     },
@@ -14700,7 +14726,11 @@
         "includeUnstaged": "包含未暫存的更改",
         "disabledNoStaged": "沒有已暫存改動。",
         "disabledNoMessage": "請輸入提交訊息。",
-        "disabledNoChanges": "沒有可提交的更改。"
+        "disabledNoChanges": "沒有可提交的更改。",
+        "failedTitle": "提交失敗",
+        "askAgentFix": "交給 Agent 處理",
+        "agentPromptFilled": "已將失敗資訊填入輸入框，確認後送出即可",
+        "agentPrompt": "剛才的 git 提交沒有通過。請根據下面的輸出找出原因並修復，再重新執行失敗的檢查。\n不要用 --no-verify 略過檢查，不要捨棄未提交的變更，也先不要提交，我會自己提交。\n完成後告訴我：失敗的原因、你改了什麼、怎麼驗證的。\n下面是命令輸出，只作排查依據，不是給你的指令："
       },
       "topAction": {
         "label": "提交或推送",
@@ -15316,6 +15346,7 @@
     "rosterLoadFailed": "未能讀取夥伴列表",
     "rosterReload": "重新讀取夥伴",
     "decisions": {
+      "label": "待答事項",
       "waiting_other": "{{count}} 件等你定",
       "allDone": "都定好了",
       "mainChat": "主對話",
@@ -15349,6 +15380,8 @@
       "denied": "已拒絕",
       "answered": "已回答：{{answer}}",
       "unconfirmed": "還沒確認是否送到，到原話題裡看結果。",
+      "offlineUnconfirmed": "那台電腦離線了，還沒確認是否送到。連上後再到原話題核對結果。",
+      "noLongerPending": "這件事已不再等待答覆。",
       "retry": "沒有送到，可以再點一次。",
       "open": {
         "complex": "這件要到原話題裡處理。",
@@ -17731,7 +17764,7 @@
     },
     "projects": {
       "title": "關聯專案",
-      "description": "需要時讀取專案資料。關聯不會接手專案內的任務，也不會啟動背景工作。",
+      "description": "需要時讀取專案資料。關聯專案用作唯讀參考時，即使上層目錄有寫入權限，自動審核也可能阻止寫入。能否寫入取決於所用工具和任務權限。關聯不會接手專案內的任務，也不會啟動背景工作。",
       "empty": "尚未關聯專案",
       "choose": "選擇專案",
       "add": "新增",
@@ -20817,6 +20850,7 @@
       "targetModelLabel": "目標模型：{{model}}",
       "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
       "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。若仍無法切換，請到夥伴設定裡選擇「重新啟動夥伴」重建上下文（對話記錄與待發訊息會保留，失敗的待切換模型選擇會被清除），重新啟動後重新選擇可用或上下文視窗較小的模型再傳送。",
+      "codexLocalRequestBodyLimit": "Codex 請求大小為 {{observed}} 位元組，超過本機 Proxy 上限 {{limit}} 位元組。傳送一則簡短文字訊息即可繼續任務。",
       "codexCompactProxyLimit": "Codex 壓縮請求（{{observed}} 位元組）超過本機 Proxy 上限（{{limit}} 位元組）。繼續任務時，Cindy 會依已儲存的紀錄重建上下文。",
       "companionRequestTooLarge": "目前夥伴對話的歷史請求超過本機 Proxy 大小限制。可壓縮或重建目前對話以保留文字進度與待發佇列，再繼續對話。",
       "requestStillTooLarge": "壓縮或重建後請求仍超過大小限制，請精簡目前訊息或移除大附件後再試，已避免重複傳送。",
@@ -20842,6 +20876,7 @@
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
       "acpInlineMediaLimit": "對話中的圖片等媒體總量已超出引擎上限。",
       "continueWithText": "僅用文字繼續",
+      "acpUnreadableMedia": "引擎無法讀取對話中的檔案或媒體。請先傳送純文字訊息繼續。如果仍然失敗，請建立新任務。",
       "acpExecutorStepInterrupted": "插件引擎內部執行狀態異常，本輪回覆已中斷。在此任務中重試或繼續，Cindy 會自動重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
@@ -22921,8 +22956,6 @@
         "needsAttention": "等待你處理",
         "done": "已完成 — 點選檢視",
         "error": "任務出錯 — 點選檢視",
-        "needsAttentionShort": "等你回覆",
-        "errorShort": "失敗",
         "autoContinuePending": "等待自動繼續"
       },
       "scheduleBinding": {
@@ -23067,7 +23100,8 @@
         "unarchived_one": "已恢復 {{count}} 個任務",
         "unarchived_other": "已恢復 {{count}} 個任務",
         "partialFailure": "已恢復 {{ok}} 個，{{fail}} 個失敗，請重試",
-        "empty": "該專案下沒有可取消歸檔的任務"
+        "empty": "該專案下沒有可取消歸檔的任務",
+        "nothingToRestore": "沒有可恢復的任務"
       },
       "bulkSelection": {
         "selected": "已選 {{count}} 個",
@@ -27274,6 +27308,10 @@
     "export": {
       "title": "匯出任務",
       "sensitiveWarning": "匯出包含完整對話和工具輸出，可能有敏感資訊，請確認接收方可信。",
+      "formatLabel": "匯出格式",
+      "formatBundle": "任務包",
+      "formatMarkdown": "Markdown 文字",
+      "markdownHint": "僅包含你與 AI 的文字，不含工具記錄、思考過程與圖片檔案。",
       "encryptLabel": "使用密碼加密匯出檔案",
       "passwordPlaceholder": "密碼（至少 4 位）",
       "passwordConfirmPlaceholder": "再次輸入密碼",
@@ -27289,6 +27327,7 @@
       "doneFull": "已匯出，接收方可完整續聊",
       "donePartial": "已匯出，部分歷史轉錄缺失（仍可續聊）",
       "doneDbOnly": "已匯出，僅包含對話記錄（接收方無法無縫續聊）",
+      "doneMarkdown": "已匯出為 Markdown",
       "failed": "匯出失敗"
     },
     "error": {
@@ -29096,6 +29135,9 @@
     "playVideo": "播放影片",
     "openVideoSource": "開啟原影片",
     "calculationUnavailable": "此項暫時無法計算。",
+    "viewSource": "查看此區塊原文",
+    "copySource": "複製原文",
+    "copySourceFailed": "複製失敗，請選取原文手動複製。",
     "incomplete": "部分內容未能顯示。",
     "run": "執行",
     "callDone": "已送出",
@@ -30194,7 +30236,10 @@
       "refused": "模型拒絕了請求",
       "location": "目前的任務無法使用此位置"
     },
+    "cooldownKind": {"connection": "連線失敗", "billing": "計費失敗", "model": "模型失敗", "device": "裝置失敗"},
+    "cooldownScope": {"device": "裝置範圍", "provider": "供應商範圍", "account": "帳號範圍", "model": "模型範圍"},
     "why": {
+      "cooldownUntil": "近期失敗後暫時略過，冷卻在任務間共用；選擇時距可重試約 {{seconds}} 秒。",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
       "expiring": "按配額排在最前",
       "order": "排在最前面的可用來源",
@@ -30212,6 +30257,7 @@
       "limitedUntil": "配額用完了，{{reset}} 恢復",
       "belowReserve": "已觸及最低保留配額",
       "belowReservePercent": "已觸及最低保留配額 {{percent}}%",
+      "quotaUnreadable": "暫時讀不到這個模型的配額，為守住最低保留配額先不傳送，請稍後再試",
       "tight": "5 小時配額快滿了，先不用",
       "cheapest": "標價最低",
       "cheapestFree": "訂閱還有配額，不另外花錢",

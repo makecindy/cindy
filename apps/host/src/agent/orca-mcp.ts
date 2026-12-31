@@ -30,7 +30,7 @@ import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, localAvail
 import { listPluginEngineViews, listPluginEngineViewsForAdmission, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
-import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
+import { isLocalWorkerAcpExit, LOCAL_WORKER_ACP_EXIT_REQUIRED, workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -265,8 +265,9 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
           return { ok: false as const, errorCode: 'REMOTE_WORKER_NOT_SUPPORTED' as const,
             message: 'This Worker runs on another computer; change its model on that computer.' };
         await orca.assertOrcaTaskExecution(found.sessionId, row);
-        if (row.agentKind === 'acp') return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const,
-          message: "Change the plugin engine's model in the Worker's own task" };
+        if (row.agentKind === 'acp' && !isLocalWorkerAcpExit(patch, orca.selfDeviceId())) {
+          return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: LOCAL_WORKER_ACP_EXIT_REQUIRED };
+        }
         orca.assertWorkerOptions(patch);
         if (requestedModelGroup) {
           if (
@@ -320,6 +321,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
             expectedGeneration: generation,
             beforeMutation: async () => { check(); },
             preserveModelGroupBinding: true,
+            builtinSourceOnly: true,
             patch: {
               ...workerModelGroupRouteAxes(
                 { agentKind: resolvedHarness, agentDeviceId: null },
@@ -365,7 +367,8 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
           targetSessionId: found.sessionId,
           expectedGeneration: expectedGeneration ?? getSessionRuntimeControlSnapshot(found.sessionId).generation,
           beforeMutation: async () => { check(); },
-          patch: { ...patch, ...(patch.agentDeviceId !== undefined ? { agentDeviceId: null } : {}) },
+          ...(row.agentKind === 'acp' ? {} : { builtinSourceOnly: true }),
+          patch: { ...patch, ...(row.agentKind === 'acp' || patch.agentDeviceId !== undefined ? { agentDeviceId: null } : {}) },
         }, check);
         if (!result.ok) return result;
         return {

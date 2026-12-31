@@ -188,6 +188,7 @@
       "limitedUntil": "Kontingent aufgebraucht bis {{reset}}",
       "belowReserve": "Mindest-Kontingentreserve erreicht",
       "belowReservePercent": "Mindest-Kontingentreserve von {{percent}}% erreicht",
+      "quotaUnreadable": "Kontingent derzeit nicht lesbar; zum Schutz der Mindest-Kontingentreserve wird nicht gesendet. Bitte später erneut versuchen",
       "tight": "Das 5-Stunden-Kontingent ist fast voll und wird vorerst übersprungen",
       "noVision": "Die Nachricht enthält Bilder, und diese Quelle kann keine Bilder sehen",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",

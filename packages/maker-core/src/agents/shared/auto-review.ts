@@ -18,12 +18,22 @@ import {
   SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
-import { readonlyCommandArgumentsAreSafe, scanCurlGetOptions } from './readonly-command-options.js';
+import {
+  argumentsBeforeInputs,
+  expansionMayAddOptions,
+  readonlyCommandArgumentsAreSafe,
+  scanCurlGetOptions,
+} from './readonly-command-options.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
 import { posixBackslashReadings } from './shell-backslash-readings.js';
 import { preprocessShellHeredocs } from './shell-heredoc.js';
 import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
-import { isDiscardedWrite, timeOptionConsumesNext, wrapperWrites } from './wrapper-write-options.js';
+import {
+  isDiscardedWrite,
+  timeOptionConsumesNext,
+  wrapperRunsArgumentsDirectly,
+  wrapperWrites,
+} from './wrapper-write-options.js';
 
 export { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
 
@@ -1162,7 +1172,7 @@ function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
   return tokenizeWithDecoded(source, { ...tokenizeOpts, decodePosix: false }).tokens;
 }
 
-function stripShellControlTokensWithDecoded(
+function stripLeadingShellControlsWithDecoded(
   tokens: string[],
   initialDecoded?: ReadonlyArray<string | null>,
   initialUnresolvedDecoded?: ReadonlyArray<string | null>,
@@ -1176,11 +1186,6 @@ function stripShellControlTokensWithDecoded(
     if (!arr) return;
     const item = arr[0];
     arr[0] = item !== null && item.startsWith(prefix) ? item.slice(removed) : null;
-  };
-  const trimLast = (arr: Array<string | null> | undefined, last: number, suffix: string, removed: number): void => {
-    if (!arr) return;
-    const item = arr[last];
-    arr[last] = item !== null && item.endsWith(suffix) ? item.slice(0, -removed) : null;
   };
   while (out.length > 0 && /^(?:\{|\(|!|then|do|else|elif|if|while|until)$/.test(out[0])) {
     out.shift();
@@ -1202,6 +1207,25 @@ function stripShellControlTokensWithDecoded(
     decoded?.shift();
     unresolvedDecoded?.shift();
   }
+  return decoded
+    ? (unresolvedDecoded ? { tokens: out, decoded, unresolvedDecoded } : { tokens: out, decoded })
+    : { tokens: out };
+}
+
+function stripShellControlTokensWithDecoded(
+  tokens: string[],
+  initialDecoded?: ReadonlyArray<string | null>,
+  initialUnresolvedDecoded?: ReadonlyArray<string | null>,
+): TokenizedShellSegment {
+  const { tokens: out, decoded: initialTrimmedDecoded, unresolvedDecoded: initialTrimmedUnresolved } =
+    stripLeadingShellControlsWithDecoded(tokens, initialDecoded, initialUnresolvedDecoded);
+  const decoded = initialTrimmedDecoded ? [...initialTrimmedDecoded] : undefined;
+  const unresolvedDecoded = initialTrimmedUnresolved ? [...initialTrimmedUnresolved] : undefined;
+  const trimLast = (arr: Array<string | null> | undefined, last: number, suffix: string, removed: number): void => {
+    if (!arr) return;
+    const item = arr[last];
+    arr[last] = item !== null && item.endsWith(suffix) ? item.slice(0, -removed) : null;
+  };
   const last = out.length - 1;
   if (last >= 0 && !/[$<]\(/.test(out[last]) && !out[last].includes('{')) {
     const trimmed = out[last].replace(/[)}]+$/, '');
@@ -1225,6 +1249,10 @@ function stripShellControlTokensWithDecoded(
 
 function hasUndecodedText(text: string): boolean {
   return text.includes(undecodedShellText());
+}
+
+function stripLeadingShellControls(tokens: string[]): string[] {
+  return stripLeadingShellControlsWithDecoded(tokens).tokens;
 }
 
 function stripShellControlTokens(tokens: string[]): string[] {
@@ -1278,6 +1306,7 @@ function unwrapCommand(
   initialCwdUnknown = false,
   initialDecoded?: ReadonlyArray<string | null>,
   initialUnresolvedDecoded?: ReadonlyArray<string | null>,
+  maxDepth = MAX_WRAPPER_UNWRAP_DEPTH,
 ): UnwrappedCommand {
   let { tokens: toks, decoded, unresolvedDecoded } = stripShellControlTokensWithDecoded(
     tokens,
@@ -1305,7 +1334,7 @@ function unwrapCommand(
     unresolvedDecoded = unresolvedDecoded?.slice(count);
   };
   let depth = 0;
-  for (; depth < MAX_WRAPPER_UNWRAP_DEPTH && toks.length > 0; depth++) {
+  for (; depth < maxDepth && toks.length > 0; depth++) {
     let assignEnd = 0;
     while (assignEnd < toks.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[assignEnd])) assignEnd++;
     if (depth === 0) {
@@ -1610,10 +1639,9 @@ function assignsReviewedVariable(rawTokens: readonly string[], commandTokens: re
 }
 
 function shellTextNeedsReview(text: string): boolean {
-  if (COMMAND_SUBSTITUTION.test(text) || text.includes("$'")) return true;
-  const exact = !text.includes('\\');
-  const unquoted = exact ? stripSafeOutputRedirections(text).replace(/'[^']*'|"[^"]*"/g, '') : text;
-  return /[;&|<>\n#]/.test(unquoted);
+  if (COMMAND_SUBSTITUTION.test(text) || text.includes("$'") || text.includes('\n')) return true;
+  const unquoted = stripSafeOutputRedirections(withoutHereStrings(text)).replace(QUOTED_SHELL_SPAN, '');
+  return /[;&|<>\n#"'\\]/.test(unquoted);
 }
 
 function isReadOnlyWrapperPipeline(
@@ -1622,12 +1650,31 @@ function isReadOnlyWrapperPipeline(
   opts: ShellReviewOptions,
 ): boolean {
   const { text, cwd, cwdUnknown } = shell;
-  if (!text.includes('|') || /[;&<>\n#\\$"`'(){}]|\|\|/.test(text)) return false;
-  for (const stage of text.split('|')) {
-    const tokens = tokenize(stage);
-    if (!tokens.length || !isSystemProgram(tokens[0]) || directoryChangeTarget(tokens).changesDirectory) return false;
+  if (COMMAND_SUBSTITUTION.test(text) || text.includes("$'") || text.includes('\n')) return false;
+  const unquoted = stripSafeOutputRedirections(withoutHereStrings(text)).replace(QUOTED_SHELL_SPAN, '');
+  if (!unquoted.includes('|') || /[;&<>\n#"'\\(){}]|\|\|/.test(unquoted) || /^\s*\||\|\s*$/.test(unquoted)) {
+    return false;
   }
-  return isReadOnlyShellInspectionCommand(text, workspaceRoots, { ...opts, cwd, cwdUnknown });
+  const split = splitExecutableSegmentsWithMeta(text);
+  if (split.hasHeredoc || split.unterminatedHeredoc || split.segments.length < 2) return false;
+  const initialCwd = opts.cwd ?? workspaceRoots[0];
+  const aliasFirmlinks = (opts.platform ?? process.platform) === 'darwin';
+  const cwdChanged = cwdUnknown
+    || (cwd !== undefined && initialCwd !== undefined
+      && canonicalPath(cwd, aliasFirmlinks) !== canonicalPath(initialCwd, aliasFirmlinks));
+  const stageOpts: ShellReviewOptions = { ...opts, cwd, cwdUnknown };
+  for (const [index, segment] of split.segments.entries()) {
+    if (index < split.segments.length - 1 && segment.separatorAfter !== 'pipe') return false;
+    const tokens = tokenize(segment.text);
+    const first = tokens.find((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
+    if (!first || !isSystemProgram(first) || COMMAND_WRAPPERS.has(executableName(first))
+      || directoryChangeTarget(tokens).changesDirectory) {
+      return false;
+    }
+    if (executableName(first) === 'git' && cwdChanged) return false;
+    if (classifyShellSegment(segment.text, workspaceRoots, stageOpts) !== 'auto-approve') return false;
+  }
+  return isReadOnlyShellInspectionCommand(text, workspaceRoots, stageOpts);
 }
 
 function shellPayloads(unwrapped: UnwrappedCommand): WrapperShellText[] {
@@ -4338,6 +4385,261 @@ function classifyGit(
   return isReadOnlyGitSubcommand(invocation.sub, invocation.args, segment) ? 'auto-approve' : 'prompt';
 }
 
+const RESCANNING_WRAPPERS: ReadonlySet<string> = new Set(['watch', 'flock', 'sg', 'script']);
+
+const SHELL_WORDS = /(?:\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\S)+/g;
+const COMMAND_OPTION_PREFIX = /^(?:--command=|-c)/;
+
+function endsWithTokens(tokens: readonly string[], tail: readonly string[]): boolean {
+  const offset = tokens.length - tail.length;
+  return offset >= 0 && tail.every((token, index) => token === tokens[offset + index]);
+}
+
+const QUOTED_SHELL_SPAN = /\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g;
+
+function quotedShellText(word: string): string | undefined {
+  const single = /^'([^']*)'$/.exec(word)?.[1];
+  return single ?? /^"((?:[^"\\$`]|\\[\s\S])*)"$/.exec(word)?.[1]?.replace(/\\([$`"\\])/g, '$1');
+}
+
+function rescannedShellSegments(text: string): { segments: string[]; unterminatedHeredoc: boolean } | null {
+  if (text.includes("$'")) return null;
+  if (text.includes('\n')) {
+    if (!text.includes('<<')) return null;
+    const split = splitExecutableSegmentsWithMeta(text, undefined, 'heredoc');
+    if (split.unterminatedHeredoc) return { segments: [], unterminatedHeredoc: true };
+    if (!split.hasHeredoc) return null;
+    if (split.preprocessed.replace(QUOTED_SHELL_SPAN, '').includes('#')) return null;
+    const segments = splitNormalizedSegments(split.preprocessed).map((s) => s.text);
+    return segments.some((part) => part.includes('\n')) ? null : { segments, unterminatedHeredoc: false };
+  }
+  if (text.replace(QUOTED_SHELL_SPAN, '').includes('#')) return null;
+  const split = splitExecutableSegmentsWithMeta(text, undefined, 'heredoc');
+  if (split.unterminatedHeredoc) return { segments: [], unterminatedHeredoc: true };
+  return { segments: split.segments.map((s) => s.text), unterminatedHeredoc: false };
+}
+
+const LITERAL_TEXT = /\\[\s\S]|(?<!\$)'[^']*'|(?<!\$)"(?:[^"\\$`]|\\[\s\S])*"/g;
+
+function expansionsAreInputs(segment: string, commandTokens: readonly string[]): boolean {
+  const cleaned = stripSafeOutputRedirections(segment);
+  const tokens = cleaned === segment ? commandTokens : unwrapCommand(tokenize(cleaned)).tokens;
+  if (executableName(tokens[0] ?? '') !== executableName(commandTokens[0] ?? '')) return false;
+  const words = cleaned.replace(/(?:\s+[)}]+)+\s*$/, '').match(SHELL_WORDS) ?? [];
+  const start = words.length - tokens.length + 1;
+  const count = argumentsBeforeInputs(executableName(tokens[0]!), tokens.slice(1));
+  if (start < 1 || count === null) return false;
+  const before = words.slice(0, start + count);
+  return before.every((word) => !/[$`*?[{<>]/.test(word.replace(LITERAL_TEXT, '')))
+    && before.slice(start).every((word, index) => tokenize(word)[0] === tokens[index + 1]);
+}
+
+function withoutLeadingAssignments(segment: string): string {
+  if (!segment.includes('=')) return segment;
+  const words = stripLeadingShellControls(segment.match(SHELL_WORDS) ?? []);
+  const start = words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
+  return start > 0 ? words.slice(start).join(' ') : segment;
+}
+
+function hereStringWordEnd(segment: string, start: number): number {
+  if (start >= segment.length) return -1;
+  if (segment[start] === '#' && /[ \t]/.test(segment[start - 1] ?? '')) return -1;
+  let cursor = start;
+  let quote: "'" | '"' | null = null;
+  while (cursor < segment.length) {
+    const char = segment[cursor]!;
+    if (quote) {
+      if (char === quote) {
+        quote = null;
+        cursor += 1;
+        continue;
+      }
+      if (quote === '"' && char === '\\') {
+        if (cursor + 1 >= segment.length) return -1;
+        cursor += 2;
+        continue;
+      }
+      if (quote === '"' && (char === '`' || (char === '$' && segment[cursor + 1] === '('))) {
+        return -1;
+      }
+      cursor += 1;
+      continue;
+    }
+    if (char === '\\') {
+      if (cursor + 1 >= segment.length || segment[cursor + 1] === '\n') return -1;
+      cursor += 2;
+      continue;
+    }
+    if (char === '$' && segment[cursor + 1] === '$') {
+      cursor += 2;
+      continue;
+    }
+    if (char === '$' && segment[cursor + 1] === "'") {
+      cursor += 2;
+      while (cursor < segment.length && segment[cursor] !== "'") {
+        cursor += segment[cursor] === '\\' ? 2 : 1;
+      }
+      if (cursor >= segment.length) return -1;
+      cursor += 1;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      cursor += 1;
+      continue;
+    }
+    if (char === '`' || ((char === '$' || char === '<' || char === '>') && segment[cursor + 1] === '(')) {
+      return -1;
+    }
+    if (/\s/.test(char) || /[;&|()<>]/.test(char)) break;
+    cursor += 1;
+  }
+  return quote === null && cursor > start ? cursor : -1;
+}
+
+function withoutHereStrings(segment: string): string {
+  if (!segment.includes('<<<')) return segment;
+  let out = '';
+  let quote: "'" | '"' | null = null;
+  for (let index = 0; index < segment.length;) {
+    const char = segment[index]!;
+    if (quote) {
+      if (quote === '"' && char === '\\' && index + 1 < segment.length) {
+        out += segment.slice(index, index + 2);
+        index += 2;
+        continue;
+      }
+      out += char;
+      if (char === quote) quote = null;
+      index += 1;
+      continue;
+    }
+    if (char === '\\' && index + 1 < segment.length) {
+      out += segment.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (char === '$' && segment[index + 1] === '$') {
+      out += '$$';
+      index += 2;
+      continue;
+    }
+    if (char === '$' && segment[index + 1] === "'") {
+      let end = index + 2;
+      while (end < segment.length && segment[end] !== "'") {
+        end += segment[end] === '\\' ? 2 : 1;
+      }
+      end = Math.min(end + 1, segment.length);
+      out += segment.slice(index, end);
+      index = end;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      out += char;
+      index += 1;
+      continue;
+    }
+    if (char === '#' && (index === 0 || /[\s;&|()]/.test(segment[index - 1] ?? ''))) {
+      const newline = segment.indexOf('\n', index);
+      if (newline < 0) {
+        out += segment.slice(index);
+        break;
+      }
+      out += segment.slice(index, newline + 1);
+      index = newline + 1;
+      continue;
+    }
+    if (char === '<') {
+      let opEnd = index;
+      while (segment[opEnd] === '<') opEnd += 1;
+      if (opEnd - index === 3) {
+        let cursor = opEnd;
+        while (cursor < segment.length && /[ \t]/.test(segment[cursor]!)) cursor += 1;
+        const wordEnd = hereStringWordEnd(segment, cursor);
+        if (wordEnd > cursor) {
+          out += ' ';
+          index = wordEnd;
+          continue;
+        }
+      }
+      out += segment.slice(index, opEnd);
+      index = opEnd;
+      continue;
+    }
+    out += char;
+    index += 1;
+  }
+  return out;
+}
+
+function argumentsMayGainOptions(segment: string, commandTokens: readonly string[]): boolean {
+  const command = withoutLeadingAssignments(segment);
+  return expansionMayAddOptions(executableName(commandTokens[0] ?? ''), withoutHereStrings(command))
+    && !expansionsAreInputs(command, commandTokens);
+}
+
+type RescannedText =
+  | { segments: readonly string[]; exact: true }
+  | { text: string; exact: false; forcePrompt?: boolean };
+
+function segmentInvokesRescanningWrapper(segment: string): boolean {
+  let current = stripShellControlTokens(tokenize(segment));
+  for (let depth = 0; depth < MAX_WRAPPER_UNWRAP_DEPTH; depth += 1) {
+    const start = current.findIndex((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
+    const head = current[start] ?? '';
+    const wrapper = executableName(head.replace(/\\/g, ''));
+    if (RESCANNING_WRAPPERS.has(wrapper) || EXPANDABLE_TEXT.test(head)) return true;
+    if (!COMMAND_WRAPPERS.has(wrapper)) return false;
+    const next = unwrapCommand(current, undefined, false, undefined, undefined, 1);
+    if (next.wrapperExpands || next.wrapperUnresolved) return true;
+    current = next.tokens;
+  }
+  return true;
+}
+
+function textRescannedByShell(
+  segment: string,
+  rawTokens: readonly string[],
+  commandTokens: readonly string[],
+): RescannedText | null {
+  let current = stripShellControlTokens([...rawTokens]);
+  let texts = 0;
+  let joinsArguments = false;
+  for (let depth = 0; depth < MAX_WRAPPER_UNWRAP_DEPTH; depth += 1) {
+    const start = current.findIndex((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
+    const wrapper = executableName(current[start] ?? '');
+    if (!COMMAND_WRAPPERS.has(wrapper)) break;
+    const args = current.slice(start + 1);
+    current = unwrapCommand(current, undefined, false, undefined, undefined, 1).tokens;
+    if (!endsWithTokens(args, current)) texts += 1;
+    else joinsArguments ||= RESCANNING_WRAPPERS.has(wrapper) && !wrapperRunsArgumentsDirectly(wrapper, args, current);
+  }
+  if (texts === 0 && !joinsArguments) return null;
+  const sources = (segment.replace(/[\s)}]+$/, '').match(SHELL_WORDS) ?? []).filter((word) => {
+    const raw = (tokenize(word)[0] ?? '').replace(COMMAND_OPTION_PREFIX, '');
+    if (endsWithTokens(tokenize(raw), commandTokens)) return true;
+    const quoted = quotedShellText(word.replace(COMMAND_OPTION_PREFIX, ''));
+    return quoted !== undefined && endsWithTokens(tokenize(quoted), commandTokens);
+  });
+  const text = sources.length === 1 && texts === 1 && !joinsArguments
+    ? quotedShellText(sources[0]!.replace(COMMAND_OPTION_PREFIX, ''))
+    : undefined;
+  const parsed = text === undefined ? null : rescannedShellSegments(text);
+  if (parsed?.unterminatedHeredoc) {
+    return { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false, forcePrompt: true };
+  }
+  const wrapsLaterCommand = parsed !== null
+    && parsed.segments.length > 1
+    && parsed.segments.some(segmentInvokesRescanningWrapper);
+  if (wrapsLaterCommand) {
+    return { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false, forcePrompt: true };
+  }
+  return parsed !== null
+    ? { segments: parsed.segments, exact: true }
+    : { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false };
+}
+
 function classifyShellSegment(
   segment: string,
   workspaceRoots: string[],
@@ -4381,9 +4683,16 @@ function classifyShellSegment(
     || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
   const deQuoted = stripExpansions(segment.replace(/['"\\]/g, ''));
+  if (argumentsMayGainOptions(segment, tokens)) return 'prompt';
+  const rescanned = textRescannedByShell(segment, rawTokens, tokens);
+  if (rescanned?.exact
+    ? rescanned.segments.some((part) =>
+      argumentsMayGainOptions(part, unwrapCommand(tokenize(part)).tokens))
+    : rescanned && (rescanned.forcePrompt || expansionMayAddOptions(bin, rescanned.text))) return 'prompt';
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
   if (unwrapped.shell && shellTextNeedsReview(unwrapped.shell.text)
-    && !isReadOnlyWrapperPipeline(unwrapped.shell, workspaceRoots, opts)) return 'prompt';
+    && (!rescanned?.exact
+      || !isReadOnlyWrapperPipeline(unwrapped.shell, workspaceRoots, opts))) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
   if (!isSystemProgram(tokens[0])) return 'prompt';
@@ -6271,6 +6580,7 @@ function isReadOnlyShellReading(
     if (!isSystemProgram(tokens[0]!, TRUSTED_SYSTEM_BIN_PATH)) return false;
 
     const deQuoted = stripExpansions(cleanedSegment.replace(/['"\\]/g, ''));
+    if (argumentsMayGainOptions(cleanedSegment, tokens)) return false;
     const segmentOpts: ReadOnlyShellInspectionOptions = {
       ...opts,
       cwd: unwrapped.cwd,

@@ -3186,7 +3186,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     clearAutoBindDefer();
     pendingSlackUnlinks.clear();
     uncertainCommunicationRemovals.clear();
-    if (transport === null) return;
+    if (transport === null) {
+      status = null;
+      lastError = null;
+      return;
+    }
     const t = transport;
     transport = null;
     status = null;
@@ -3259,10 +3263,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     ) {
       return;
     }
+    const url = store.effectiveUrl().trim();
+    if (url.length === 0) {
+      status = 'error';
+      lastError = 'Slack service endpoint is not configured';
+      notifyStatus(toView());
+      return;
+    }
     serverWelcomeReceived = false;
     let created: HookTransport | null = null;
     created = createTransport({
-      url: store.effectiveUrl(),
+      url,
       getAuthToken,
       refreshAuthToken,
       buildHello: () => buildHello(SLACK_HELLO_FEATURES, true),

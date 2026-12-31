@@ -882,6 +882,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   maker: {
     mcpApps: (sessionId: string | null, input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:mcp-apps:v1', sessionId, input),
+    openSessionInNewWindow: (
+      sessionId: string, deviceId?: string | null, messageClientId?: string | null,
+    ): Promise<void> =>
+      ipcRenderer.invoke('maker:open-session-in-new-window', sessionId, deviceId, messageClientId),
     onPluginUiAction: (cb: (input: unknown) => void) => onPayload('plugin-ui:action', cb),
     onPluginUiState: (cb: (input: { epoch: string; updates: import('../shared/pluginUi').PluginUiStateChange[] }) => void) => onPayload('plugin-ui:state', cb),
     listProviders: () => ipcRenderer.invoke('maker:provider:list'),
@@ -899,6 +903,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onAgentsChanged: (cb: (payload: unknown) => void) => onPayload('maker:agents:changed', cb),
     onProvidersChanged: (cb: (payload: unknown, metadata?: unknown) => void) =>
       onPayloadWithMetadata('maker:provider:changed', cb),
+    codexRuntimeRouteGet: (): Promise<{
+      authInjection: 'oauth-bearer' | 'env-key' | 'provider-oauth';
+    }> => ipcRenderer.invoke('maker:codex-runtime-route:get'),
+    onCodexRuntimeRouteChanged: (
+      cb: (payload: { authInjection: 'oauth-bearer' | 'env-key' | 'provider-oauth' }) => void,
+    ): (() => void) => onPayload('maker:codex-runtime-route-changed', cb),
+    auth: {
+      getState: (agentKind: 'claude-code' | 'codex' | 'pi'): Promise<unknown> =>
+        ipcRenderer.invoke('maker:auth:get-state', agentKind),
+      triggerLogin: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { mode?: 'browser' | 'device-code' | 'local'; ownerId?: string },
+      ): Promise<unknown> => ipcRenderer.invoke('maker:auth:trigger-login', agentKind, options),
+      cancelLogin: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { releaseOwner?: boolean; ownerId?: string },
+      ): Promise<void> => ipcRenderer.invoke('maker:auth:cancel-login', agentKind, options),
+      onStateChanged: (cb: (payload: unknown) => void): (() => void) =>
+        onPayload('maker:auth:state-changed', cb),
+      onLoginProgress: (cb: (payload: unknown) => void): (() => void) =>
+        onPayload('maker:auth:login-progress', cb),
+    },
     getCapabilities: (agentKind: string) => ipcRenderer.invoke('maker:get-capabilities', agentKind),
     getModelContextLimit: (target: import('../shared/modelContextLimit').ModelContextLimitTarget) =>
       ipcRenderer.invoke('maker:model-context-limit:get', target),
