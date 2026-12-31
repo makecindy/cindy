@@ -40,6 +40,7 @@ import { isWindowsUpdateRunning } from './windowsUpdateLock.js';
 import { CREDENTIAL_KEY_FD, receiveCredentialKey, sendCredentialKey } from './managedCredentialKey.js';
 import type { DesktopCredentialKey } from './desktopCredentialKey.js';
 import { managedHostEnvironment } from './managedHostEnvironment.js';
+import { isMacLoginSessionStale, readMacLoginSessionId } from './macLoginSessionCore.js';
 import {
   checkNotCompleted, describeProfileCheck, formatProfileCheck, parseProfileCheck, MAX_PROFILE_ANSWER, type ProfileCheck,
 } from './managedProfileCheckCore.js';
@@ -183,7 +184,8 @@ function readEndpoint(profile: string): CutoverEndpoint {
   requireMatch(
     (raw.version === undefined || (typeof raw.version === 'string' && raw.version.length <= 128)) &&
     (raw.commit === undefined || (typeof raw.commit === 'string' && raw.commit.length <= 128)) &&
-    (raw.region === undefined || (typeof raw.region === 'string' && raw.region.length <= 32)),
+    (raw.region === undefined || (typeof raw.region === 'string' && raw.region.length <= 32)) &&
+    (raw.loginSession === undefined || (typeof raw.loginSession === 'string' && raw.loginSession.length <= 128)),
   );
   const endpoint: CutoverEndpoint = {
     pid: raw.pid as number,
@@ -192,6 +194,7 @@ function readEndpoint(profile: string): CutoverEndpoint {
     ...(raw.version !== undefined ? { version: raw.version as string } : {}),
     ...(raw.commit !== undefined ? { commit: raw.commit as string } : {}),
     ...(raw.region !== undefined ? { region: raw.region as string } : {}),
+    ...(typeof raw.loginSession === 'string' && raw.loginSession ? { loginSession: raw.loginSession } : {}),
   };
   const url = new URL(endpoint.baseUrl);
   requireMatch(url.origin === endpoint.baseUrl && url.port && Number(url.port) > 0);
@@ -204,7 +207,8 @@ function sameEndpoint(a: CutoverEndpoint, b: CutoverEndpoint) {
     && a.baseUrl === b.baseUrl
     && a.version === b.version
     && a.commit === b.commit
-    && a.region === b.region;
+    && a.region === b.region
+    && a.loginSession === b.loginSession;
 }
 
 function endpointMatches(profile: string, expected: CutoverEndpoint) {
@@ -887,6 +891,8 @@ type ChildPorts = {
   preflight(signal: AbortSignal): Promise<number | null>;
   start(): Promise<Pick<ReturnType<typeof spawn>, 'pid' | 'exitCode' | 'signalCode'>>;
   stopHost?(endpoint: CutoverEndpoint, signal: AbortSignal): Promise<ControlledHostStopResult>;
+  stopStaleSessionHost?(endpoint: CutoverEndpoint, signal: AbortSignal): Promise<ControlledHostStopResult>;
+  readLoginSession?(): Promise<string | null>;
 };
 
 export async function runManagedCoordinator(input: Context, pid: number, binding: string, processes: ChildPorts) {
@@ -992,11 +998,37 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
     if (isHostProfileAdopted(target)) {
       const plan = { ...input, source: windows ? target : input.source, target, sourceScope: physical(input.source, input.platform), argument: '--handover-to-host' } as const;
       if (input.platform === 'linux') verifyLinuxTarget(paths, probe.status === 'absent');
-      if (probe.status === 'live') {
+      const staleLoginSession = probe.status === 'live' && input.platform === 'darwin'
+        && Boolean(probe.endpoint.loginSession)
+        && isMacLoginSessionStale(
+          probe.endpoint.loginSession,
+          await (processes.readLoginSession ?? readMacLoginSessionId)().catch(() => null),
+        );
+      let keepLiveStaleSession = probe.status === 'live' && !staleLoginSession;
+      let replacementSignal: AbortSignal | undefined;
+      if (!keepLiveStaleSession && staleLoginSession && probe.status === 'live') {
+        replacementSignal = AbortSignal.timeout(REOPEN_START_LIMIT_MS);
+        const stopped = await (processes.stopStaleSessionHost
+          ? processes.stopStaleSessionHost(probe.endpoint, replacementSignal)
+          : requestControlledHostStop(target, probe.endpoint, {
+              upgrade: false, whenIdle: true, unlessBusy: true, signal: replacementSignal,
+            }));
+        if (stopped.status === 'stopped') {
+          const afterStop = await probeHostEndpoint(target, expectedRelease);
+          if (afterStop.status !== 'absent') throw recoveryFailure('VERIFY');
+        } else if (stopped.status === 'unconfirmed' && (stopped.reason === 'tasks_running' || stopped.reason === 'requests_active')) {
+          keepLiveStaleSession = true;
+        } else {
+          const afterStop = await probeHostEndpoint(target, expectedRelease);
+          if (afterStop.status === 'live') keepLiveStaleSession = true;
+          else if (afterStop.status !== 'absent') throw recoveryFailure('BUSY');
+        }
+      }
+      if (keepLiveStaleSession) {
         check();
         result = 'CLIENT';
       } else {
-        const signal = AbortSignal.timeout(REOPEN_START_LIMIT_MS);
+        const signal = replacementSignal ?? AbortSignal.timeout(REOPEN_START_LIMIT_MS);
         if (probe.status === 'incompatible') {
           const stopped = await (processes.stopHost
             ? processes.stopHost(probe.endpoint, signal)
@@ -1007,12 +1039,12 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
           if (afterStop.status !== 'absent') throw recoveryFailure('VERIFY');
         }
         try {
-          let endpoint = probe.status !== 'incompatible' && hostStarting()
+          let endpoint = probe.status !== 'incompatible' && !staleLoginSession && hostStarting()
             ? await waitUntilReady(limit => ports.waitForAdmission(plan, limit).catch(ignoreAbandonedStart)) : undefined;
           if (!endpoint) {
             const left = input.platform === 'linux' ? undefined : readManagedReceipt(file, windows);
             if (left?.reboot?.boot === input.boot && !left.cleanExit) throw exitRebootError();
-            await ports.start(plan, probe.status === 'incompatible' ? signal : AbortSignal.timeout(REOPEN_START_LIMIT_MS));
+            await ports.start(plan, probe.status === 'incompatible' || staleLoginSession ? signal : AbortSignal.timeout(REOPEN_START_LIMIT_MS));
             endpoint = await waitUntilReady(limit => ports.waitForAdmission(plan, limit));
           }
           await authenticateCutoverClient(target, endpoint, expectedRelease);

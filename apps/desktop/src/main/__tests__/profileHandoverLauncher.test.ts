@@ -654,6 +654,115 @@ posix('attaches directly to a live adopted Host without spawning a replacement',
   expect(starts).toBe(0);
 });
 
+posix('replaces an idle macOS Host from a previous login session inside runManagedCoordinator', async () => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const staleSession = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50020,
+    baseUrl: 'http://127.0.0.1:41241',
+    loginSession: 'darwin-audit:100001',
+  };
+  const oldServer = await startServer(staleSession, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(staleSession));
+
+  const fresh = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50021,
+    baseUrl: 'http://127.0.0.1:41242',
+    loginSession: 'darwin-audit:100002',
+  };
+  let stops = 0;
+  let starts = 0;
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return 'darwin-audit:100002'; },
+    async stopStaleSessionHost(endpoint) {
+      stops += 1;
+      expect(endpoint.instanceId).toBe(staleSession.instanceId);
+      oldServer.server.close();
+      oldServer.server.closeAllConnections();
+      rmSync(join(f.target, 'host-endpoint.json'), { force: true });
+      return { status: 'stopped', reason: 'stopped' };
+    },
+    async start() {
+      starts += 1;
+      void startServer(fresh, 'ok').then(() => writeFile(join(f.target, 'host-endpoint.json'), JSON.stringify(fresh)));
+      return { pid: fresh.pid, exitCode: null, signalCode: null };
+    },
+  });
+  expect(result).toBe('CLIENT');
+  expect(stops).toBe(1);
+  expect(starts).toBe(1);
+  expect(JSON.parse(readFileSync(join(f.target, 'host-endpoint.json'), 'utf8')).instanceId).toBe(fresh.instanceId);
+});
+
+posix('keeps a busy macOS Host from a previous login session without spawning a replacement', async () => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const staleSession = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50022,
+    baseUrl: 'http://127.0.0.1:41243',
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(staleSession, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(staleSession));
+
+  let stops = 0;
+  let starts = 0;
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return 'darwin-audit:100002'; },
+    async stopStaleSessionHost() {
+      stops += 1;
+      return { status: 'unconfirmed', reason: 'tasks_running' };
+    },
+    async start() {
+      starts += 1;
+      return { pid: process.pid + 50023, exitCode: null, signalCode: null };
+    },
+  });
+  expect(result).toBe('CLIENT');
+  expect(stops).toBe(1);
+  expect(starts).toBe(0);
+  expect(JSON.parse(readFileSync(join(f.target, 'host-endpoint.json'), 'utf8')).instanceId).toBe(staleSession.instanceId);
+});
+
+posix.each([
+  ['matching', 'darwin-audit:100001'],
+  ['unreadable', null],
+] as const)('keeps macOS Host untouched when login session is %s', async (_label, currentSession) => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const current = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50024,
+    baseUrl: 'http://127.0.0.1:41244',
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(current, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(current));
+
+  let stops = 0;
+  let starts = 0;
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return currentSession; },
+    async stopStaleSessionHost() {
+      stops += 1;
+      return { status: 'stopped', reason: 'stopped' };
+    },
+    async start() {
+      starts += 1;
+      return { pid: process.pid + 50025, exitCode: null, signalCode: null };
+    },
+  });
+  expect(result).toBe('CLIENT');
+  expect(stops).toBe(0);
+  expect(starts).toBe(0);
+});
+
 posix.each(['bad-proof', 'busy-http', 'busy-lock', 'corrupt-endpoint'] as const)('fails closed without restarting when liveness check fails with non-offline error (%s)', async mode => {
   const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
   const active = { instanceId: randomUUID(), pid: process.pid + 50010, baseUrl: 'http://127.0.0.1:41240' };

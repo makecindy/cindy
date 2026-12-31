@@ -6330,6 +6330,10 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
 
 const macLoginSessionPromise = readMacLoginSessionId();
 let macLoginSession: string | null = null;
+async function resolveHostMacLoginSession(): Promise<string> {
+  macLoginSession = await macLoginSessionPromise;
+  return macLoginSession ?? '';
+}
 const service = createHostService(serverDeps);
 const windowKey = createHostWindowKeyBinding(maintenanceSupervision.nativeWindowKey(await receiveHostWindowKey(instanceId)));
 const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey: windowKey.read, ...maintenanceSupervision.serverHooks(),
@@ -7613,8 +7617,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, stop);
       if (shuttingDown) { closeCutoverSocket(); return; }
     }
-    macLoginSession = await macLoginSessionPromise;
-    removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId, process.pid, undefined, macLoginSession ?? '');
+    removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId, process.pid, undefined, await resolveHostMacLoginSession());
   } catch (error) {
     console.error('cindy-host discovery failed:', error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
