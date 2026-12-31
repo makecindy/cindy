@@ -129,6 +129,85 @@ describe('managed browser target switching', () => {
 });
 
 describe('Windows Chrome handoff routes', () => {
+  it.each(['status', 'tabs', 'start'] as const)('rechecks an implicit open on %s after its status timed out', async (action) => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' });
+    try {
+      const opened = { ok: true, action: 'open', status: 200, data: { targetId: 'first' } } as const;
+      const call = vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => (
+        req.action === 'status'
+          ? { ok: true, action: req.action, data: { running: true, pid: 6321 } }
+          : { ok: true, action: req.action }
+      ));
+      const timeout = {
+        ok: false, action: 'status', status: 503, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+      } as const;
+      call.mockResolvedValueOnce({ ok: true, action: 'status', data: { running: false } })
+        .mockResolvedValueOnce(opened)
+        .mockResolvedValueOnce(timeout)
+        .mockResolvedValueOnce(timeout);
+      const closeAdoptedBrowser = vi.fn(async () => true);
+      const backend = new ExternalChromeBackend({ call }, fakeLogger(), {
+        isBrowserGone: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+        managedUserDataDir: '/isolated/browser/profile',
+        closeAdoptedBrowser,
+      });
+
+      await expect(backend.call({ action: 'open', url: 'about:blank' })).resolves.toEqual(opened);
+      await expect(backend.call({ action })).resolves.toMatchObject({ ok: false, action, status: 503 });
+      expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'unknown' });
+      expect(call.mock.calls.map(([req]) => req.action)).toEqual(['status', 'open', 'status', 'status']);
+
+      await expect(backend.call({ action })).resolves.toMatchObject({ ok: true, action });
+      expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'direct' });
+      await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({ ok: true });
+      await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+      expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+      expect(call.mock.calls.filter(([req]) => req.action === 'open')).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not trust a foreign profile or a missing PID while an implicit launch is pending', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' });
+    try {
+      const { call } = fakeRuntime();
+      call.mockResolvedValueOnce({ ok: true, action: 'status', data: { running: false } })
+        .mockResolvedValueOnce({ ok: true, action: 'open' })
+        .mockResolvedValueOnce({ ok: false, action: 'status', status: 503, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE' })
+        .mockResolvedValueOnce({ ok: true, action: 'status', data: { running: true, pid: 1234 } })
+        .mockResolvedValueOnce({ ok: true, action: 'status', data: { running: true, pid: null } });
+      const backend = new ExternalChromeBackend({ call }, fakeLogger(), {
+        isBrowserGone: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+        managedProfileName: 'Cindy',
+      });
+
+      await expect(backend.call({ action: 'open', url: 'about:blank' })).resolves.toMatchObject({ ok: true });
+      await expect(backend.call({ action: 'status', profile: 'other' })).resolves.toMatchObject({
+        data: { proxy: { mode: 'unknown' } },
+      });
+      await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({ ok: false });
+      expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'unknown' });
+      expect(call.mock.calls.some(([req]) => req.action === 'tabs')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('revokes a pending implicit launch when the next probe confirms ownership loss', async () => {
+    const { call } = fakeRuntime();
+    call.mockResolvedValueOnce({ ok: true, action: 'status', data: { running: false } })
+      .mockResolvedValueOnce({ ok: true, action: 'open' })
+      .mockResolvedValueOnce({ ok: false, action: 'status', status: 503, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE' })
+      .mockResolvedValueOnce({ ok: false, action: 'status', status: 409, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE' });
+    const backend = new ExternalChromeBackend({ call }, fakeLogger(), { isBrowserGone: async () => true });
+
+    await expect(backend.call({ action: 'open', url: 'about:blank' })).resolves.toMatchObject({ ok: true });
+    await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({ ok: false, action: 'tabs', status: 409 });
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: false, status: 409 });
+    expect(call).toHaveBeenCalledTimes(4);
+  });
+
   it('does not register a responsive listener after an unsuccessful implicit open', async () => {
     vi.stubGlobal('process', { ...process, platform: 'win32' });
     try {
