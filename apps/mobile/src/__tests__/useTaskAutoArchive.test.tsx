@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as authOwner from '@/auth/authOwnerGeneration';
 
 const h = vi.hoisted(() => ({
   humanRevision: "first",
@@ -16,6 +17,7 @@ const h = vi.hoisted(() => ({
   draft: null as string | null,
   preview: { hasWorktree: true, dirty: false } as unknown,
   undo: vi.fn(),
+  alert: vi.fn(),
   focused: true,
   pathname: '/sessions/s',
   gate: null as Promise<void> | null,
@@ -39,6 +41,7 @@ vi.mock('@/device-link/remoteResources', () => ({
     return { blocks: [{ primitive: 'plugin-card-actions', data: { taskArchive: { auto: h.hostAuto } } }] };
   },
 }));
+vi.mock('react-native', () => ({ Alert: { alert: h.alert } }));
 vi.mock('@/session/archiveScheduleConfirm', () => ({
   loadConfirmedActiveBoundScheduleNames: async ({ invoke }: { invoke: (device: string, channel: string) => Promise<unknown> }) =>
     h.preflightFailure === 'maker:schedule:list'
@@ -315,6 +318,25 @@ describe('auto-archive when leaving the phone task page', () => {
     expect(h.sessions).toEqual([]);
     h.undo.mock.calls[0][1]();
     expect(patches[1]).toMatchObject({ session: { id: 's' }, patch: { status: 'active' } });
+  });
+
+  it.each(['failed', 'already restored', 'owner changed'])('reports a rejected undo only for the current archived task: %s', async outcome => {
+    expect(await leaveAfterSeeing()).toEqual([{ status: 'archived' }]);
+    let reject!: (error: Error) => void;
+    patchSession.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    const current = vi.spyOn(authOwner, 'isMobileAuthOwnerCurrent');
+    try {
+      h.undo.mock.calls[0][1]();
+      expect(patchSession).toHaveBeenLastCalledWith(expect.objectContaining({ id: 's' }), { status: 'active' });
+      expect(h.alert).not.toHaveBeenCalled();
+      if (outcome === 'already restored') h.sessions = [session];
+      if (outcome === 'owner changed') current.mockReturnValue(false);
+      await act(async () => { reject(new Error('not connected')); });
+      expect(h.alert.mock.calls).toEqual(outcome === 'failed' ? [['session.menu.restore', 'plugins.actionFailed']] : []);
+      expect(patchSession).toHaveBeenCalledTimes(2);
+    } finally {
+      current.mockRestore();
+    }
   });
 
   it('archives the task left by an in-place switch to another task', async () => {
