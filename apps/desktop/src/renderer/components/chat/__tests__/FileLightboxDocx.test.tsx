@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useState, type ComponentProps } from 'react';
+import { useLayoutEffect, useState, type ComponentProps, type ReactElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
@@ -159,6 +160,85 @@ function renderRemoteDocx(props: ComponentProps<typeof RemoteDocxLightbox> = {})
   return render(remoteDocxTree(props));
 }
 
+function ControlledRemoteDocxLightbox({
+  version,
+  filePath = REMOTE_FILE,
+  sessionId = 'task-a',
+  workingDir = REMOTE_WORKDIR,
+  origin = REMOTE_ORIGIN,
+  refreshToken = 0,
+  onRefreshed,
+  onLayoutCommit,
+  onLayoutUnmount,
+}: {
+  version: number;
+  filePath?: string;
+  sessionId?: string;
+  workingDir?: string;
+  origin?: SessionFileOrigin;
+  refreshToken?: number;
+  onRefreshed?: (fresh: boolean) => void;
+  onLayoutCommit?: (version: number) => void;
+  onLayoutUnmount?: (version: number) => void;
+}) {
+  useLayoutEffect(() => {
+    onLayoutCommit?.(version);
+    return () => onLayoutUnmount?.(version);
+  }, [version, onLayoutCommit, onLayoutUnmount]);
+  return (
+    <ChatSessionFileProvider value={{ sessionId, workingDir, origin }}>
+      <FileLightbox
+        filePath={filePath}
+        onClose={vi.fn()}
+        refreshToken={refreshToken}
+        onRefreshed={onRefreshed}
+      />
+    </ChatSessionFileProvider>
+  );
+}
+
+function controlledRemoteDocxTree(props: ComponentProps<typeof ControlledRemoteDocxLightbox>) {
+  return (
+    <Tooltip.Provider>
+      <ControlledRemoteDocxLightbox {...props} />
+    </Tooltip.Provider>
+  );
+}
+
+async function mountControlled(element: ReactElement) {
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(element);
+  });
+  let unmounted = false;
+  return {
+    root,
+    async unmount() {
+      if (unmounted) return;
+      unmounted = true;
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+async function withoutActEnvironment(run: () => Promise<void>) {
+  const prevActEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    await run();
+  } finally {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnvironment;
+  }
+}
+
+async function flushMicrotasks() {
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
+}
+
 function cacheBase(cachePath: string) {
   return cachePath.split('/').at(-1)!;
 }
@@ -167,7 +247,7 @@ function cacheMeta(cachePath: string, size: number, mtimeMs: number) {
   return { relPath: cacheBase(cachePath), type: 'file' as const, size, mtimeMs };
 }
 
-async function resolveStage<T>(stage: ReturnType<typeof deferred<T>>, value: T) {
+async function resolveStage<T>(stage: ReturnType<typeof deferred<T>>, value: NoInfer<T>) {
   await act(async () => {
     stage.resolve(value);
     await Promise.resolve();
@@ -1206,4 +1286,299 @@ it('does not stack duplicate remote DOCX refresh clicks, same-version success, o
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
   expect(readDocxPreview).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['success', { ok: true, cachePath: '/cache/source-a-v2-11111111111111111111-brief.docx', stale: false, size: 2345 }],
+  ['forbidden', { ok: false, code: 'FORBIDDEN', message: 'late old denial' }],
+  ['fetch-failed', { ok: false, code: 'FETCH_FAILED', message: 'late old offline' }],
+  ['throw', new Error('late old download rejected')],
+] as Array<[string, RemoteDownload | Error]>)('ignores a late old remote DOCX %s after a target switch before passive cleanup', async (_label, oldOutcome) => {
+  const nextCache = '/cache/source-a-v2-22222222222222222222-other.docx';
+  const oldOnRefreshed = vi.fn();
+  const nextOnRefreshed = vi.fn();
+  const oldDownload = deferred<RemoteDownload>();
+  const nextDownload = deferred<RemoteDownload>();
+  const newFetchStarted = deferred<void>();
+  const lateOldSettled = deferred<void>();
+  chatFetch
+    .mockReturnValueOnce(oldDownload.promise)
+    .mockImplementationOnce(() => {
+      newFetchStarted.resolve();
+      return nextDownload.promise;
+    });
+  const onLayoutCommit = (version: number) => {
+    if (version !== 2) return;
+    queueMicrotask(() => {
+      if (oldOutcome instanceof Error) oldDownload.reject(oldOutcome);
+      else oldDownload.resolve(oldOutcome);
+      lateOldSettled.resolve();
+    });
+  };
+  const mounted = await mountControlled(controlledRemoteDocxTree({
+    version: 1,
+    refreshToken: 1,
+    onRefreshed: oldOnRefreshed,
+    onLayoutCommit,
+  }));
+  try {
+    expect(chatFetch).toHaveBeenCalledTimes(1);
+    const oldRequest = chatFetch.mock.calls[0][0];
+    expect(oldRequest).toMatchObject({
+      origin: { kind: 'device', deviceId: 'device-a' },
+      workdir: REMOTE_WORKDIR,
+      absPath: REMOTE_FILE,
+    });
+    const nextRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+    const nextStat = deferred<ReturnType<typeof cacheMeta>>();
+    const nextParse = deferred<ReturnType<typeof headingData>>();
+    readFile.mockReturnValueOnce(nextRead.promise);
+    stat.mockReturnValueOnce(nextStat.promise);
+    readDocxPreview.mockReturnValueOnce(nextParse.promise);
+    await withoutActEnvironment(async () => {
+      mounted.root.render(controlledRemoteDocxTree({
+        version: 2,
+        filePath: '/remote/work/docs/other.docx',
+        refreshToken: 1,
+        onRefreshed: nextOnRefreshed,
+        onLayoutCommit,
+      }));
+      await lateOldSettled.promise;
+      await flushMicrotasks();
+      await newFetchStarted.promise;
+      expect(chatFetch).toHaveBeenCalledTimes(2);
+      const nextRequest = chatFetch.mock.calls[1][0];
+      expect(nextRequest).toMatchObject({
+        origin: { kind: 'device', deviceId: 'device-a' },
+        workdir: REMOTE_WORKDIR,
+        absPath: '/remote/work/docs/other.docx',
+      });
+      expect(nextRequest.requestId).not.toBe(oldRequest.requestId);
+      expect(oldOnRefreshed).not.toHaveBeenCalled();
+      expect(nextOnRefreshed).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
+      expect(stat).not.toHaveBeenCalled();
+      expect(readDocxPreview).not.toHaveBeenCalled();
+      expect(screen.queryByText(i18n.t('logic.errors.openFileFailed'))).toBeNull();
+      expect(screen.queryByText(i18n.t('chat.remoteFile.staleBadge'))).toBeNull();
+    });
+    await resolveStage(nextDownload, { ok: true, cachePath: nextCache, stale: false, size: 2345 });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(1));
+    expect(readFile).toHaveBeenLastCalledWith(expect.objectContaining({
+      workdir: nextCache.slice(0, nextCache.lastIndexOf('/')),
+      relPath: cacheBase(nextCache),
+    }));
+    await resolveStage(nextRead, { ok: false, code: 'BINARY_FILE' });
+    await waitFor(() => expect(stat).toHaveBeenCalledTimes(1));
+    await resolveStage(nextStat, cacheMeta(nextCache, 2345, 2000));
+    await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+    await resolveStage(nextParse, headingData('切换新标题', '切换新正文'));
+    expect(await screen.findByRole('heading', { name: '切换新标题' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(chatFetch).toHaveBeenCalledTimes(2);
+    expect(oldOnRefreshed).not.toHaveBeenCalled();
+    expect(nextOnRefreshed).toHaveBeenCalledExactlyOnceWith(true);
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+it('ignores a late old disk read after switching remote DOCX before passive cleanup', async () => {
+  const oldCache = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  const acceptedCache = '/cache/source-a-v2-22222222222222222222-brief.docx';
+  const nextCache = '/cache/source-a-v2-33333333333333333333-other.docx';
+  readDocxPreview.mockResolvedValueOnce(headingData('远程旧版标题', '远程旧版正文'));
+  chatFetch.mockResolvedValueOnce({ ok: true, cachePath: oldCache, stale: false, size: 1234 });
+  const mounted = await mountControlled(controlledRemoteDocxTree({ version: 1 }));
+  try {
+    expect(await screen.findByRole('heading', { name: '远程旧版标题' })).toBeTruthy();
+    expect(chatFetch).toHaveBeenCalledTimes(1);
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    const acceptedDownload = deferred<RemoteDownload>();
+    const acceptedRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+    chatFetch.mockReturnValueOnce(acceptedDownload.promise);
+    readFile.mockReturnValueOnce(acceptedRead.promise);
+    await act(async () => {
+      mounted.root.render(controlledRemoteDocxTree({ version: 1, refreshToken: 1 }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+    await resolveStage(acceptedDownload, { ok: true, cachePath: acceptedCache, stale: false, size: 2345 });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('heading', { name: '远程旧版标题' })).toBeTruthy();
+
+    const nextDownload = deferred<RemoteDownload>();
+    const nextRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+    const nextStat = deferred<ReturnType<typeof cacheMeta>>();
+    const nextParse = deferred<ReturnType<typeof headingData>>();
+    const newFetchStarted = deferred<void>();
+    const lateReadSettled = deferred<void>();
+    chatFetch.mockImplementationOnce(() => {
+      newFetchStarted.resolve();
+      return nextDownload.promise;
+    });
+    readFile.mockReturnValueOnce(nextRead.promise);
+    stat.mockReturnValueOnce(nextStat.promise);
+    readDocxPreview.mockReturnValueOnce(nextParse.promise);
+    const onLayoutCommit = (version: number) => {
+      if (version !== 2) return;
+      queueMicrotask(() => {
+        acceptedRead.resolve({ ok: false, code: 'BINARY_FILE' });
+        lateReadSettled.resolve();
+      });
+    };
+    await withoutActEnvironment(async () => {
+      mounted.root.render(controlledRemoteDocxTree({
+        version: 2,
+        filePath: '/remote/work/docs/other.docx',
+        refreshToken: 1,
+        onLayoutCommit,
+      }));
+      await lateReadSettled.promise;
+      await flushMicrotasks();
+      await newFetchStarted.promise;
+      expect(stat).toHaveBeenCalledTimes(1);
+      expect(readDocxPreview).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+      expect(chatFetch).toHaveBeenCalledTimes(3);
+      expect(chatFetch.mock.calls[2][0]).toMatchObject({
+        absPath: '/remote/work/docs/other.docx',
+      });
+    });
+    await resolveStage(nextDownload, { ok: true, cachePath: nextCache, stale: false, size: 3456 });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(3));
+    await resolveStage(nextRead, { ok: false, code: 'BINARY_FILE' });
+    await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+    await resolveStage(nextStat, cacheMeta(nextCache, 3456, 2000));
+    await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+    await resolveStage(nextParse, headingData('换目标新版标题', '换目标新版正文'));
+    expect(await screen.findByRole('heading', { name: '换目标新版标题' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+    expect(readFile).toHaveBeenCalledTimes(3);
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+it.each(['FORBIDDEN', 'FETCH_FAILED'] as const)('ignores a late old remote DOCX %s failure after unmount before passive cleanup', async (code) => {
+  const oldOnRefreshed = vi.fn();
+  const oldDownload = deferred<RemoteDownload>();
+  const lateOldSettled = deferred<void>();
+  chatFetch.mockReturnValueOnce(oldDownload.promise);
+  const onLayoutUnmount = (version: number) => {
+    if (version !== 1) return;
+    queueMicrotask(() => {
+      oldDownload.resolve({ ok: false, code });
+      lateOldSettled.resolve();
+    });
+  };
+  const mounted = await mountControlled(controlledRemoteDocxTree({
+    version: 1,
+    refreshToken: 1,
+    onRefreshed: oldOnRefreshed,
+    onLayoutUnmount,
+  }));
+  try {
+    expect(chatFetch).toHaveBeenCalledTimes(1);
+    await withoutActEnvironment(async () => {
+      mounted.root.render(null);
+      await lateOldSettled.promise;
+      await flushMicrotasks();
+      expect(oldOnRefreshed).not.toHaveBeenCalled();
+      expect(chatFetch).toHaveBeenCalledTimes(1);
+    });
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+it('binds a pending remote DOCX rejection to its initiating callback across same-version rerenders', async () => {
+  const firstOnRefreshed = vi.fn();
+  const secondOnRefreshed = vi.fn();
+  const loaded = await loadRemoteDocx({
+    cachePath: '/cache/source-a-v2-11111111111111111111-brief.docx',
+    props: { onRefreshed: firstOnRefreshed },
+  });
+  const refreshDownload = deferred<RemoteDownload>();
+  chatFetch.mockReturnValueOnce(refreshDownload.promise);
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  loaded.view.rerender(remoteDocxTree({ onRefreshed: secondOnRefreshed }));
+  expect(chatFetch).toHaveBeenCalledTimes(2);
+  await resolveStage(refreshDownload, { ok: false, code: 'FORBIDDEN' });
+  expect(firstOnRefreshed).toHaveBeenCalledExactlyOnceWith(false);
+  expect(secondOnRefreshed).not.toHaveBeenCalled();
+  expect(readFile).toHaveBeenCalledTimes(1);
+  expect(stat).toHaveBeenCalledTimes(1);
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+});
+
+it('binds a completed pending remote DOCX refresh to its initiating callback across same-version rerenders', async () => {
+  const firstOnRefreshed = vi.fn();
+  const secondOnRefreshed = vi.fn();
+  const thirdOnRefreshed = vi.fn();
+  const oldCache = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  const newCache = '/cache/source-a-v2-22222222222222222222-brief.docx';
+  const loaded = await loadRemoteDocx({
+    cachePath: oldCache,
+    props: { onRefreshed: firstOnRefreshed },
+  });
+  const refreshDownload = deferred<RemoteDownload>();
+  const refreshRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+  const refreshStat = deferred<ReturnType<typeof cacheMeta>>();
+  const refreshParse = deferred<ReturnType<typeof headingData>>();
+  chatFetch.mockReturnValueOnce(refreshDownload.promise);
+  readFile.mockReturnValueOnce(refreshRead.promise);
+  stat.mockReturnValueOnce(refreshStat.promise);
+  readDocxPreview.mockReturnValueOnce(refreshParse.promise);
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+  loaded.view.rerender(remoteDocxTree({ onRefreshed: secondOnRefreshed }));
+  expect(chatFetch).toHaveBeenCalledTimes(2);
+  await resolveStage(refreshDownload, { ok: true, cachePath: newCache, stale: false, size: 2345 });
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  loaded.view.rerender(remoteDocxTree({ onRefreshed: thirdOnRefreshed }));
+  expect(chatFetch).toHaveBeenCalledTimes(2);
+  await resolveStage(refreshRead, { ok: false, code: 'BINARY_FILE' });
+  await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+  await resolveStage(refreshStat, cacheMeta(newCache, 2345, 2000));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  await resolveStage(refreshParse, headingData('同版回调新版', '同版回调正文'));
+  expect(await screen.findByRole('heading', { name: '同版回调新版' })).toBeTruthy();
+  expect(firstOnRefreshed).toHaveBeenCalledExactlyOnceWith(true);
+  expect(secondOnRefreshed).not.toHaveBeenCalled();
+  expect(thirdOnRefreshed).not.toHaveBeenCalled();
+  expect(chatFetch).toHaveBeenCalledTimes(2);
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+});
+
+it('does not refetch a pending remote DOCX request on a same-version rerender with a new origin object', async () => {
+  const firstOnRefreshed = vi.fn();
+  const secondOnRefreshed = vi.fn();
+  const download = deferred<RemoteDownload>();
+  const extraDownload = deferred<RemoteDownload>();
+  chatFetch.mockReturnValueOnce(download.promise).mockReturnValueOnce(extraDownload.promise);
+  const view = renderRemoteDocx({ onRefreshed: firstOnRefreshed });
+  expect(chatFetch).toHaveBeenCalledTimes(1);
+  const request = chatFetch.mock.calls[0][0];
+  view.rerender(remoteDocxTree({
+    onRefreshed: secondOnRefreshed,
+    origin: { kind: 'device', deviceId: 'device-a' } as SessionFileOrigin,
+  }));
+  expect(chatFetch).toHaveBeenCalledTimes(1);
+  expect(chatFetch.mock.calls[0][0]).toBe(request);
+  expect(chatFetch.mock.calls[0][0]).toMatchObject({
+    origin: { kind: 'device', deviceId: 'device-a' },
+    workdir: REMOTE_WORKDIR,
+    absPath: REMOTE_FILE,
+  });
 });

@@ -301,6 +301,13 @@ export function useFileContent(
     }
   }, [sourceKey, workdir, remoteHostId, deviceId]);
 
+  useLayoutEffect(
+    () => () => {
+      readEpoch.current += 1;
+    },
+    [workdir, relPath, remoteHostId, deviceId, sourceKey, refreshTick, visible],
+  );
+
   useEffect(() => {
     const epoch = ++readEpoch.current;
     if (!visible) {
