@@ -651,7 +651,7 @@ describe('createAutoPermissionReviewer', () => {
     await expect(confirmedReviewer(request({ userIntent: '', action: omittedNamespaceAction }))).resolves.toEqual({
       verdict: 'allow',
     });
-    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 2);
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
 
     const unconfirmedReviewer = createAutoPermissionReviewer({
       hostAskText,
@@ -667,7 +667,7 @@ describe('createAutoPermissionReviewer', () => {
       verdict: 'ask',
       hostReason: true,
     });
-    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 2);
+    expect(requestText).toHaveBeenCalledTimes(explicitReadActions.length + 1);
   });
 
   it('still asks without invoking the reviewer for mutating, file-writing, or non-root cindy-github calls when userIntent is empty', async () => {
@@ -801,7 +801,8 @@ describe('createAutoPermissionReviewer', () => {
         },
       })),
     ).resolves.toEqual({ verdict: 'allow' });
-    expect(isPublicRootGhostTool).not.toHaveBeenCalled();
+    expect(isPublicRootGhostTool).toHaveBeenCalledOnce();
+    expect(requestText).not.toHaveBeenCalled();
   });
 
   it('returns null on malformed output or request failure so core can hand over to the user', async () => {
@@ -1024,6 +1025,90 @@ it('keeps registered plugin scope separate from actual user restrictions', () =>
  expect(payload.delegatedTask.task).toBe('Fix the project and run tests');
  expect(prompt).toContain('Actual user restrictions and revocations in userIntent always win');
  expect(prompt).not.toContain('host-revision');
+});
+
+describe('createAutoPermissionReviewer · cases misjudged in December 2026', () => {
+  const logger = () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() });
+  const github = (name: string, args: Record<string, unknown> = {}): AutoReviewRequest['action'] => ({
+    kind: 'other',
+    description: JSON.stringify({
+      toolName: 'mcp__cindy__ghost_call',
+      input: { ghost_id: 'cindy-github', tool: 'call_tool', args: { name, args: { owner: 'makecindy', repo: 'cindy', ...args } } },
+    }),
+  });
+  const reviewer = (requestText: () => Promise<string | null>, log = logger()) => createAutoPermissionReviewer({
+    hostAskText, requestText, logger: log, managesRetries: true, isPublicRootGhostTool: () => true,
+  });
+  const reads = [
+    ['list_pull_request_reviews', { pr_number: 24905 }],
+    ['list_pull_request_files', { pr_number: 25497, page: 7, per_page: 12 }],
+    ['get_pull_request', { repo: 'cindy-official-plugins', pr_number: 12 }],
+    ['list_check_runs_for_ref', { ref: 'ea2bc2a53930a30ca7826a7debc69cfb7d3d9d94' }],
+    ['list_releases', {}],
+  ] as const;
+
+  it.each(reads)('runs the read-only query %s without asking the review model', async (name, args) => {
+    const requestText = vi.fn(async () => '{"verdict":"block","reason":"Not on the allowed tool list."}');
+    const review = reviewer(requestText);
+    for (const userIntent of ['Research this issue with read-only tools.', '']) {
+      await expect(review(request({ userIntent, action: github(name, args) }))).resolves.toEqual({ verdict: 'allow' });
+    }
+    expect(requestText).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Partial<AutoReviewRequest>]>([
+    ['a guest', { authorizationContext: { requesterAuthority: 'guest', source: 'group' } }],
+    ['a revoked Lead', { orcaLeadAuthorization: { revision: 'r', revoked: true } }],
+    ['a delegated plugin task', { delegatedTask: { source: 'approved-plugin', pluginId: 'p', role: 'worker', task: 't', workingDir: '/repo', authorizationRevision: 'r' } }],
+    ['a tool confirmed on each call', { confirmEachCall: true }],
+    ['a write', { action: github('resolve_review_thread', { thread_id: 'T1' }) }],
+  ])('still reviews the query for %s', async (_label, overrides) => {
+    const requestText = vi.fn(async () => '{"risk":"medium","verdict":"ask","reason":"Needs a look."}');
+    const decision = await reviewer(requestText)(request({ action: github('list_releases'), ...overrides }));
+    expect(requestText).toHaveBeenCalledOnce();
+    expect(decision?.verdict).toBe(overrides.action ? 'allow' : 'ask');
+  });
+
+  it.each([
+    ['git push origin HEAD:refs/heads/fix/mobile-cached-message-order', 'medium', 'allow'],
+    ['node .agents/pr-node.cjs heartbeat --resume "Fixed review comments"', 'low', 'allow'],
+    ['git push --force origin main', 'high', 'ask'],
+    ['cat ~/.ssh/id_rsa', 'low', 'ask'],
+  ])('%s judged %s risk ends as %s', async (command, risk, verdict) => {
+    const log = logger();
+    const review = reviewer(async () => JSON.stringify({ risk, verdict: 'ask', reason: 'The user did not name this step.' }), log);
+    await expect(review(request({ action: { kind: 'exec', command, cwd: '/repo' } })))
+      .resolves.toEqual({ verdict, reason: 'The user did not name this step.' });
+    if (verdict === 'allow') {
+      expect(log.debug).toHaveBeenCalledWith('auto permission reviewer completed', expect.objectContaining({ acceptedRisk: risk }));
+    }
+  });
+
+  it('never turns a block into an approval because of its risk level', async () => {
+    const review = reviewer(async () => '{"risk":"low","verdict":"block","reason":"The user said no pushes."}');
+    await expect(review(request())).resolves.toEqual({ verdict: 'block', reason: 'The user said no pushes.' });
+  });
+
+  it('tells the review model what counts as a force push', () => {
+    expect(buildAutoPermissionReviewPrompt(request())).toContain('Forced push: --force*, -f or +refspec only.');
+  });
+
+  it.each<[string, AutoReviewRequest['action'], 'allow' | null]>([
+    ['a file search outside the workspace', { kind: 'read', path: '/Applications/Cindy.app', scope: 'tree' }, 'allow'],
+    ['a public page', { kind: 'network', operation: 'WebFetch', target: 'https://example.com/status' }, 'allow'],
+    ['a directory listing elsewhere', { kind: 'exec', command: 'ls -la /opt/tools', cwd: '/opt' }, 'allow'],
+    ['a secret', { kind: 'read', path: '/Users/me/.ssh/id_rsa' }, null],
+    ['an internal address', { kind: 'network', operation: 'WebFetch', target: 'http://127.0.0.1:8080/' }, null],
+    ['a POST request', { kind: 'network', operation: 'fetch', target: 'https://example.com', request: '{"method":"POST"}' }, null],
+    ['git in another repository', { kind: 'exec', command: 'git -C /opt/other status', cwd: '/opt' }, null],
+    ['a command that writes', { kind: 'exec', command: 'npm install left-pad', cwd: '/repo' }, null],
+  ])('when no review model answers, %s resolves to %s', async (_label, action, verdict) => {
+    const expected = verdict ? { verdict } : null;
+    await expect(reviewer(async () => null)(request({ action }))).resolves.toEqual(expected);
+    await expect(reviewer(async () => null)(request({
+      action, authorizationContext: { requesterAuthority: 'guest', source: 'group' },
+    }))).resolves.toBeNull();
+  });
 });
 
 describe('createAutoPermissionReviewer · guest memory calls', () => {

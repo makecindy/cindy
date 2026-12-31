@@ -3674,6 +3674,7 @@ export class AcpSession {
     opts?: {
       hostAutoApprove?: boolean;
       hostShortcutOnly?: boolean;
+      confirmEachCall?: boolean;
       toolDescription?: string;
     },
   ): Promise<AutoReviewDecision> {
@@ -3700,6 +3701,7 @@ export class AcpSession {
       userIntent: this.currentAutoReviewIntent,
       precedingBlockedActions: this.autoReviewActionContext.precedingBlockedActions,
       ...(agentContext ? { agentContext } : {}),
+      ...(opts?.confirmEachCall ? { confirmEachCall: true as const } : {}),
       ...(this.currentAutoReviewAuthority ? { authorizationContext: this.currentAutoReviewAuthority } : {}),
       action,
       workspaceRoots: this.autoReviewWorkspaceRoots(primaryRoot),
@@ -4160,6 +4162,7 @@ export class AcpSession {
         return this.reviewAutoAction(actionToReview, {
           hostAutoApprove,
           hostShortcutOnly: !inAutoReview,
+          confirmEachCall: turnPolicyForcePrompt || nonOwnerImAction || mcpPolicy === 'prompt-each-time',
           toolDescription: toolCall.title,
         });
       };

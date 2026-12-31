@@ -61,6 +61,7 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../
 import type { AgentEvent as CoreAgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import type { Logger } from '../../interfaces/logger.js';
 import {
+  AUTO_REVIEW_RETURN_GUIDANCE,
   AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE,
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
@@ -21469,7 +21470,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
-  it('opens the approval UI only when the lightweight reviewer explicitly returns ask', async () => {
+  it('returns two high-risk actions to the agent, then opens the approval UI for the third', async () => {
     const reviewAutoPermissionAction = vi.fn<AutoReviewDelegate>(async (_request) => ({
       verdict: 'ask' as const,
       reason: 'This action crosses a high-impact boundary.',
@@ -21491,17 +21492,20 @@ describe('CodexAgent MCP thread context hooks', () => {
     });
     handle.setInteractionResolver(resolver);
 
-    const result = await handlers.commandExecutionApproval({
+    const approve = (index: number) => handlers.commandExecutionApproval!({
       threadId: 'start-thread-id',
       turnId: 'turn-1',
-      itemId: 'cmd-1',
-      approvalId: 'approval-1',
-      command: 'npm install express',
+      itemId: `cmd-${index}`,
+      approvalId: `approval-${index}`,
+      command: `npm install express@${index}`,
       cwd: '/repo',
     });
 
-    expect(result).toEqual({ decision: 'accept' });
-    expect(reviewAutoPermissionAction).toHaveBeenCalledOnce();
+    expect(await approve(1)).toEqual({ decision: 'decline' });
+    expect(await approve(2)).toEqual({ decision: 'decline' });
+    expect(resolver).not.toHaveBeenCalled();
+    expect(await approve(3)).toEqual({ decision: 'accept' });
+    expect(reviewAutoPermissionAction).toHaveBeenCalledTimes(3);
     expect(resolver).toHaveBeenCalledOnce();
     const request = (resolver.mock.calls as unknown as Array<[InteractionRequest]>)[0]?.[0];
     expect(request?.kind).toBe('permission');
@@ -21765,6 +21769,14 @@ describe('CodexAgent MCP thread context hooks', () => {
       reason: scenario === 'system' ? 'interaction_timeout' : 'Do not change this document.' }));
     await handle.send({ type: 'user', content: 'Inspect my notes.' });
     const handlers = host.getThreadHandlers()!;
+    if (scenario === 'user' || scenario === 'system') {
+      for (const itemId of ['returned-1', 'returned-2']) {
+        await handlers.commandExecutionApproval!({ threadId: 'start-thread-id', turnId: 'feedback-lifecycle',
+          itemId, command: `python3 ${itemId}.py`, cwd: '/repo' });
+      }
+      expect(JSON.stringify(host.request.mock.calls)).toContain(AUTO_REVIEW_RETURN_GUIDANCE);
+      host.request.mockClear();
+    }
     const approval = handlers.commandExecutionApproval!({ threadId: 'start-thread-id', turnId: 'feedback-lifecycle',
       itemId: 'denial', command: 'python3 rewrite.py', cwd: '/repo' });
     if (scenario === 'turn-ended') {
@@ -21781,7 +21793,8 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(JSON.stringify(steers)).toContain('the user did not reject it');
       expect(JSON.stringify(steers)).not.toContain('User denied');
     }
-    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart))
+      .toHaveLength(scenario === 'user' || scenario === 'system' ? 0 : 1);
     await handle.close();
   });
 

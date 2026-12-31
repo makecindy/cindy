@@ -2773,7 +2773,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           reviewPlatform,
           mcpApprovalPolicy === 'auto-approve' && !turnPolicyForcePrompt,
           reviewPermissionMode !== 'auto',
-          { toolDescription: (input as { description?: unknown } | null)?.description, mainScope: !options.agentID },
+          {
+            toolDescription: (input as { description?: unknown } | null)?.description,
+            mainScope: !options.agentID,
+            confirmEachCall: turnPolicyForcePrompt || mcpApprovalPolicy === 'prompt-each-time',
+          },
         );
         const modeAfterReview = mutablePermissionMode as PermissionMode;
         const sdkModeAfterReview = approvalSdkMode();
@@ -3135,7 +3139,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       platform: NodeJS.Platform,
       hostAutoApprove = false,
       hostShortcutOnly = false,
-      purpose: { toolDescription?: unknown; mainScope?: boolean } = {},
+      purpose: { toolDescription?: unknown; mainScope?: boolean; confirmEachCall?: boolean } = {},
     ): Promise<AutoReviewDecision> => {
       const directoryGeneration = autoReviewDirectoryGeneration;
       const agentContext = autoReviewAgentText.snapshot(purpose.toolDescription, purpose.mainScope ?? true);
@@ -3147,6 +3151,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         userIntent: currentAutoReviewIntent,
         precedingBlockedActions: autoReviewActionContext.precedingBlockedActions,
         ...(agentContext ? { agentContext } : {}),
+        ...(purpose.confirmEachCall ? { confirmEachCall: true as const } : {}),
         ...(currentAutoReviewAuthority ? { authorizationContext: currentAutoReviewAuthority } : {}),
         action,
         workspaceRoots,
@@ -3169,7 +3174,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           );
         if (!cached) autoReviewDecisionCache.set(key, pending);
         return pending;
-      }, (decision) => {
+      }, (decision, prepared) => {
         if (!pending || !key) return decision;
         if (request.userIntent !== currentAutoReviewIntent || request.authorizationContext !== (currentAutoReviewAuthority ?? undefined)
             || autoReviewDecisionCache.get(key) !== pending) {
@@ -3178,8 +3183,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (directoryGeneration !== autoReviewDirectoryGeneration) {
           return { verdict: 'block', reason: 'Directory permissions changed; retry with the current scope.' };
         }
-        autoReviewActionContext.record(action, decision);
-        return decision;
+        return autoReviewActionContext.settle(prepared, decision, hostAutoApprove);
       });
     };
     const toolLoopMonitors = new Map<string | null, ToolLoopMonitor>();
@@ -4118,7 +4122,11 @@ export class ClaudeCodeAgent extends BaseAgent {
                 'linux',
                 remoteMcpPolicy === 'auto-approve' && !remoteTurnPolicyForcePrompt,
                 reviewPermissionMode !== 'auto',
-                { toolDescription: (params.input as { description?: unknown } | undefined)?.description, mainScope: !params.metadata?.agentID },
+                {
+                  toolDescription: (params.input as { description?: unknown } | undefined)?.description,
+                  mainScope: !params.metadata?.agentID,
+                  confirmEachCall: remoteTurnPolicyForcePrompt || remoteMcpPolicy === 'prompt-each-time',
+                },
               );
               const modeAfterReview = mutablePermissionMode as PermissionMode;
               if (isPlanToolBlocked(remoteToolName)) {
@@ -6722,6 +6730,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           [opts.workingDir, ...mutableExtraDirs, ...mutableWritableDirs],
           [opts.workingDir, ...mutableWritableDirs],
           opts.remoteHostId ? 'linux' : process.platform,
+          false,
+          false,
+          { confirmEachCall: true },
         );
         if (decision.unavailable) autoReviewUnavailableNotice.notify(decision);
         return decision;
