@@ -2,8 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  isProviderSharePeer,
-  isSharedTaskPeer,
+  isScopedPeer,
   parsePeerAttachmentRef,
   PLUGIN_COLLECTION,
   type PeerAttachment,
@@ -150,7 +149,6 @@ export function createHostRemotePluginManagement(options: {
       publicationOffered: () => options.publication?.()?.offered() === true,
     } : {}),
   });
-  let draining = false;
   const activeMobileOps = new Set<Promise<unknown>>();
   const trackMobileOp = <T>(work: Promise<T>): Promise<T> => {
     activeMobileOps.add(work);
@@ -171,10 +169,10 @@ export function createHostRemotePluginManagement(options: {
     list: listForPages,
     reconnectSuggestion: ghostReconnectSuggestion,
     revision: ghost => JSON.stringify([ghost.manifest.version, ghostInstallApprovalToken(ghost.approval)]),
-    captureOwner: () => () => !draining && runtime.current() && runtime.pluginPauseFailure() === null,
+    captureOwner: () => () => runtime.current() && runtime.pluginPauseFailure() === null,
     captureController: peer => {
       const link = options.captureLink(peer);
-      return () => !draining && !isSharedTaskPeer(peer) && !isProviderSharePeer(peer) && link();
+      return () => !isScopedPeer(peer) && link();
     },
     unread: id => runtime.readUnread(id),
     clearUnread: (id, seenAt) => runtime.clearUnread(id, seenAt),
@@ -192,11 +190,10 @@ export function createHostRemotePluginManagement(options: {
   const mobileProvider = mobilePages.provider();
   const unsupportedTier2 = new Set(['settings:open', 'task-settings:get', 'task-settings:set', 'open-interaction']);
   async function onLink<T>(peer: string, run: () => Promise<T>): Promise<T> {
-    if (draining) return unavailable();
     const current = options.captureLink(peer);
     if (!current()) return unavailable();
     const result = await trackMobileOp(run());
-    if (draining || !current()) return unavailable();
+    if (!current()) return unavailable();
     return result;
   }
   return {
@@ -225,6 +222,6 @@ export function createHostRemotePluginManagement(options: {
     } satisfies RemoteResourceProvider,
     invalidate: () => { management.invalidate(); mobilePages.invalidate(); },
     activeCount: () => management.activeCount() + activeMobileOps.size,
-    drain: async () => { draining = true; await Promise.allSettled([mobilePages.closeAll(), management.drain(), ...activeMobileOps]); },
+    drain: async () => { await Promise.allSettled([mobilePages.closeAll(), management.drain(), ...activeMobileOps]); },
   };
 }

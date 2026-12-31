@@ -156,6 +156,7 @@ const defaultTranslate = createMainI18n(() => ['en']).t;
 export class MobilePluginPages {
   private readonly pages = new Map<string, Page>();
   private readonly documentSources = new Map<string, Page>();
+  private readonly closing = new Set<Promise<void>>();
   private source(id: string): Page | undefined {
     const page = this.pages.get(id) ?? this.documentSources.get(id);
     return page && (page.documentId ?? page.id) === id ? page : undefined;
@@ -208,10 +209,16 @@ export class MobilePluginPages {
       pending.answer(false);
     }
     page.confirms.clear();
-    return Promise.resolve(this.deps.disconnect(page.plugin, page.id)).catch(() => {});
+    const done = Promise.resolve(this.deps.disconnect(page.plugin, page.id)).catch(() => {});
+    this.closing.add(done);
+    void done.finally(() => this.closing.delete(done));
+    return done;
   }
   async closeAll(): Promise<void> {
-    await Promise.allSettled([...this.pages.values()].map((page) => this.close(page)));
+    await Promise.allSettled([
+      ...[...this.pages.values()].map((page) => this.close(page)),
+      ...this.closing,
+    ]);
   }
   invalidateConfirmations(instanceId: string) {
     for (const page of this.pages.values()) {
@@ -224,11 +231,11 @@ export class MobilePluginPages {
     }
   }
   invalidate() {
-    for (const page of this.pages.values()) {
+    for (const page of [...this.pages.values()]) {
       try {
         this.check(page);
       } catch {
-        this.close(page);
+        if (this.pages.has(page.id)) this.close(page);
       }
     }
   }

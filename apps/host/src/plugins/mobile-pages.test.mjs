@@ -257,7 +257,8 @@ async function createHostFixture(t, { useRealChromium = false } = {}) {
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
   const hostIdentity = generateIdentity('mobile-pages-host');
   const { root, bootstrap } = createPrivateNetwork('Mobile pages fixture', hostIdentity);
-  const ownerId = bootstrap.ownerCertificate.subject;
+  const relayUserId = bootstrap.ownerCertificate.subject;
+  const ownerId = 'mobile-pages-owner';
   configureHostOwner({ userDataDir: profile, ownerId });
   commitVolatileAppSession('cloud', ownerId, true);
   cleanup.after(() => commitVolatileAppSession('signed-out', null, true));
@@ -277,13 +278,13 @@ async function createHostFixture(t, { useRealChromium = false } = {}) {
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  const openSocket = api => AgentNetSocket.open({ client: api, userId: ownerId, module, udp: false, lanDiscovery: false });
+  const openSocket = api => AgentNetSocket.open({ client: api, userId: relayUserId, module, udp: false, lanDiscovery: false });
   async function enroll(name) {
     const member = generateIdentity(name);
     const { joinCode } = await hostApi.request('POST', '/join-codes');
     const join = createJoinRequest(member, bootstrap.networkId, joinCode, name, 'fixture-secret');
     await submitJoin(relay.url, join);
-    const cert = approveJoin(root, join, 'fixture-secret', ownerId);
+    const cert = approveJoin(root, join, 'fixture-secret', relayUserId);
     await hostApi.request('POST', '/join-requests/' + join.requestId + '/approve', { certificate: cert });
     return new AgentNetClient(relay.url, member, cert, bootstrap.rootPublicKey);
   }
