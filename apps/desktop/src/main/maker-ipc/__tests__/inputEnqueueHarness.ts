@@ -13,7 +13,7 @@ import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-provider
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
 import { isTextOnlyCodexRoute } from '../../maker-host/sessionImageInputCore.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../maker-host/session-model-interface.js';
-import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, isOrcaPeerDeliveryItem, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, isOrcaPeerDeliveryItem, resolveOrcaPeerHostNoticeClientId, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
@@ -88,7 +88,7 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
   const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
   const bindings = {
     pendingSchedulerAutoResumeRunBySession: pending,
-    touchSessionActivityInDb, shouldTouchInputActivity, isOrcaPeerDeliveryItem,
+    touchSessionActivityInDb, shouldTouchInputActivity, isOrcaPeerDeliveryItem, resolveOrcaPeerHostNoticeClientId,
     orcaPeerCollabHubForEvents: null,
     orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback() {} },
     schedulerFailureDetail: (message: string) => message,
@@ -119,7 +119,7 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
 }
 
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
-  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
+  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, net: { isOnline: () => true }, ...bindings };
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   const ports = {
     mixedProviderCanRetryTurn: () => true,
@@ -403,6 +403,10 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
   codexImageRoute?: CodexImageRoute;
   holdStartupImageCheck?: (sid: string) => (() => void) | undefined;
   noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
+  assertReviewExternalInputAllowed?: (sid: string) => void | Promise<void>;
+  assertBotDmThreadInputAllowed?: (sid: string, owner: unknown) => void | Promise<void>;
+  observeLocalInputClearBoundary?: (sid: string) => void | Promise<void>;
+  hydrateQueuedAgentReferences?: (item: AgentInputQueuedMessage) => AgentInputQueuedMessage | Promise<AgentInputQueuedMessage>;
 } = {}) {
   const { remote = true, mobile = false } = options;
   const noop = () => undefined;
@@ -415,7 +419,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     requireQueuedMessage: sameItem,
     prepareSharedTaskInput: (_sid: string, item: AgentInputQueuedMessage) => item,
     getCurrentDbClientSnapshot: () => owner,
-    assertBotDmThreadInputAllowed: async () => {},
+    assertBotDmThreadInputAllowed: options.assertBotDmThreadInputAllowed ?? (async () => {}),
     isDeviceLinkInvoke: () => remote,
     getDeviceLinkInvokeContext: () => remote ? { controllerDeviceId: 'lead-computer' } : null,
     parseOrcaRemoteLead,
@@ -431,7 +435,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     getMakerIfReady: () => null,
     remoteInputClientIdWasPersisted: () => false,
     materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
-    hydrateQueuedAgentReferences: sameItem,
+    hydrateQueuedAgentReferences: options.hydrateQueuedAgentReferences ?? sameItem,
     stampTurnUiLanguage: sameItem,
     stampTrustedDesktopQueuedOrigin,
     stampTrustedDeviceLinkQueuedOrigin,
@@ -449,12 +453,14 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     trustedDesktopSteerText: { run: (_text: string, run: () => Promise<unknown>) => run() },
     throwIpcError: throwCodedError,
     ...Object.fromEntries([
-      'assertReviewExternalInputAllowed', 'assertTrustedAppRendererEvent',
+      'assertTrustedAppRendererEvent',
       'assertRemoteInputClearNotInFlight',
-      'readRemoteInputClearBoundaryPrecondition', 'observeLocalInputClearBoundary',
+      'readRemoteInputClearBoundaryPrecondition',
       'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership',
       'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',
     ].map(name => [name, noop])),
+    assertReviewExternalInputAllowed: options.assertReviewExternalInputAllowed ?? noop,
+    observeLocalInputClearBoundary: options.observeLocalInputClearBoundary ?? noop,
   };
   type SteerHandler = (event: object, sid: string, item: AgentInputQueuedMessage, opts?: unknown) => Promise<boolean>;
   const handlers = new Map<string, SteerHandler>();

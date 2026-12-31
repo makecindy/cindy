@@ -1,8 +1,59 @@
+export type GroupPluginScope = 'public' | 'organization';
+export type BotGroupPluginCard = {
+  type: 'card';
+  namespace: 'cindy.plugin';
+  schemaRevision: 1;
+  data: { pluginId: string; scope: GroupPluginScope };
+  fallback: string;
+};
+
+const marketId = /^c[a-z0-9]{24}$/;
+
+export function buildBotGroupPluginCard(pluginId: string, scope: GroupPluginScope, name: string, label?: string): BotGroupPluginCard {
+  if (!marketId.test(pluginId) || (scope !== 'public' && scope !== 'organization')) throw Error('INVALID_PARAMS');
+  const title = scope === 'public' ? name.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+  const fallback = '[' + (label || (scope === 'public' ? '插件' : '企业插件')) + ']';
+  return { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1, data: { pluginId, scope }, fallback: title ? fallback + ' ' + title : fallback };
+}
+
+export function botGroupPluginCardSignature(card?: BotGroupPluginCard) {
+  return card && JSON.stringify(card);
+}
+
+export function isBotGroupPluginCard(value: unknown): value is BotGroupPluginCard {
+  if (!value || typeof value !== 'object') return false;
+  const card = value as Partial<BotGroupPluginCard>;
+  return card.type === 'card' && card.namespace === 'cindy.plugin' && card.schemaRevision === 1
+    && typeof card.fallback === 'string' && !!card.fallback.trim() && card.fallback.length <= 4000
+    && typeof card.data?.pluginId === 'string' && marketId.test(card.data.pluginId)
+    && (card.data.scope === 'public' || card.data.scope === 'organization');
+}
+
+export function readBotGroupPluginCard(message: { deleted?: boolean; content: readonly unknown[] }) {
+  if (message.deleted) return;
+  const cards = message.content.filter(isBotGroupPluginCard);
+  return cards.length === 1 ? cards[0] : undefined;
+}
+
+export function groupPluginCaption(text: string, card?: BotGroupPluginCard) {
+  if (!card) return text;
+  if (text === card.fallback) return '';
+  return text.endsWith('\n' + card.fallback) ? text.slice(0, -card.fallback.length - 1) : text;
+}
+
+function nextCodeFence(fence: string, line: string) {
+  const marker = /^ {0,3}(\x60{3,}|~{3,})/.exec(line)?.[1];
+  if (!marker) return fence;
+  if (!fence) return marker;
+  return marker.startsWith(fence) && line.trim() === marker ? '' : fence;
+}
+
 export interface GroupPluginPreview {
   pluginId: string;
   name: string;
   description: string | null;
   icon?: string | null;
+  marketId?: string;
 }
 
 export function groupPluginMessage(caption: string, reference?: string): string {
@@ -10,7 +61,7 @@ export function groupPluginMessage(caption: string, reference?: string): string 
 }
 
 export function organizationPluginReference(pluginId: string): string {
-  if (!/^c[a-z0-9]{24}$/.test(pluginId)) throw Error('INVALID_PARAMS');
+  if (!marketId.test(pluginId)) throw Error('INVALID_PARAMS');
   return '[[cindy:org-plugin:' + pluginId + ']]';
 }
 
@@ -23,12 +74,7 @@ export function groupPluginLink(text: string) {
   if (!organizationPluginId && !/^https:\/\/[a-z0-9.-]+(?::\d+)?\/s\/[a-zA-Z0-9_-]{32}$/.test(url)) return null;
   const caption = end.slice(0, index).trimEnd();
   let fence = '';
-  for (const line of caption.split('\n')) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (!marker) continue;
-    if (!fence) fence = marker;
-    else if (marker.startsWith(fence) && line.trim() === marker) fence = '';
-  }
+  for (const line of caption.split('\n')) fence = nextCodeFence(fence, line);
   return fence ? null : { caption, url, ...(organizationPluginId ? { organizationPluginId } : {}) };
 }
 
@@ -38,11 +84,11 @@ export function groupPluginSummaryReference(text: string) {
   return ref && groupPluginLink(ref) ? ref : undefined;
 }
 
-export function groupPluginSummary(text: string, label: string, publicUrl?: string): string {
+export function groupPluginSummary(text: string, label: string, link?: GroupPluginLinkPreview): string {
   const ref = groupPluginSummaryReference(text);
-  if (!ref || (ref !== publicUrl && !ref.startsWith('[[cindy:org-plugin:'))) return text;
+  if (!ref || (ref !== link?.url && !ref.startsWith('[[cindy:org-plugin:'))) return text;
   const caption = text.slice(0, text.lastIndexOf(ref)).trimEnd();
-  return (caption ? caption + ' ' : '') + '[' + label + ']';
+  return (caption ? caption + ' ' : '') + (link && !link.plugin ? '…' : '[' + label + ']');
 }
 
 export function organizationPluginDenied(error: unknown) {
@@ -50,7 +96,7 @@ export function organizationPluginDenied(error: unknown) {
   return code === 'NOT_FOUND' || code === 'PERMISSION_DENIED' || code === 'FORBIDDEN';
 }
 
-export function organizationPluginPreviews() {
+export function marketPluginPreviews() {
   type Batch = { ids: Set<string>; result: Promise<Map<string, GroupPluginPreview>> };
   const queues = new WeakMap<object, Batch>();
   return async (owner: object, id: string, read: (ids: string[]) => Promise<GroupPluginPreview[]>) => {
@@ -70,6 +116,59 @@ export function organizationPluginPreviews() {
   };
 }
 
+export type GroupPluginLinkPreview = { url: string; plugin?: GroupPluginPreview; failed?: boolean };
+export type PublicMarketPreview = { plugin: GroupPluginPreview; at: number; shares: { url: string; at: number }[] };
+
+export function mergePublicMarketPreview(
+  previous: PublicMarketPreview | undefined, plugin: GroupPluginPreview, at: number, maxShares: number, url?: string,
+): PublicMarketPreview {
+  let shares = previous?.shares ?? [];
+  if (url && !shares.some(link => link.url === url && link.at >= at)) {
+    shares = [{ url, at }, ...shares.filter(link => link.url !== url)]
+      .sort((a, b) => b.at - a.at).slice(0, maxShares);
+  }
+  return previous && previous.at > at ? { ...previous, shares } : { plugin, at, shares };
+}
+
+export type GroupPluginLinkResult = { initial: GroupPluginLinkPreview[]; links: GroupPluginLinkPreview[] };
+
+export function resolveGroupPluginLinks(
+  displayed: GroupPluginLinkPreview[],
+  peek: (url: string) => GroupPluginPreview | undefined,
+  read: (url: string) => Promise<{ plugin: GroupPluginPreview | null } | null>,
+  remember: (plugin: GroupPluginPreview, url: string) => void,
+  publish: (links: GroupPluginLinkPreview[]) => void,
+) {
+  let live = true;
+  const pending: string[] = [];
+  let links: GroupPluginLinkPreview[] = displayed.map(link => {
+    const plugin = peek(link.url);
+    if (plugin) return plugin === link.plugin ? link : { url: link.url, plugin };
+    pending.push(link.url);
+    return link.failed ? { url: link.url } : link;
+  });
+  if (links.some((link, index) => link !== displayed[index])) publish(links);
+  for (const url of pending) {
+    void read(url).then(response => {
+      if (!live) return;
+      if (response?.plugin) remember(response.plugin, url);
+      if (response && !response.plugin) links = links.filter(link => link.url !== url);
+      else {
+        const next = response?.plugin ? { url, plugin: response.plugin } : { url, failed: true };
+        links = links.map(link => link.url === url ? next : link);
+      }
+      publish(links);
+    });
+  }
+  return () => { live = false; };
+}
+
+export type GroupPluginPresentation = {
+  caption: string;
+  market?: BotGroupPluginCard['data'];
+  links: GroupPluginLinkPreview[];
+};
+
 export function groupPluginSharePath(url: string, base: string): string | null {
   const id = url.slice(-32);
   return base.startsWith('https://') && /^[a-zA-Z0-9_-]{32}$/.test(id) && url === base + '/s/' + id
@@ -88,22 +187,20 @@ export function publicGroupPlugin(
   } catch { return null; }
 }
 
-export function groupPluginPreviews(read: (url: string) => Promise<GroupPluginPreview | null>) {
-  const pending = new Map<string, Promise<GroupPluginPreview | null>>();
-  const cache = new Map<string, { plugin: GroupPluginPreview; expires: number }>();
-  return (url: string): Promise<GroupPluginPreview | null> => {
-    const cached = cache.get(url);
-    if (cached && cached.expires > Date.now()) return Promise.resolve(cached.plugin);
+export function groupPluginPreviews<T>(read: (url: string) => Promise<T>, getOwner?: () => object) {
+  const pending = new Map<string, Promise<T | null>>();
+  let owner = getOwner?.();
+  return (url: string) => {
+    const current = getOwner?.();
+    if (owner !== current) {
+      owner = current;
+      pending.clear();
+    }
     const previous = pending.get(url);
     if (previous) return previous;
-    const request = read(url).then(plugin => {
-      if (plugin) {
-        cache.delete(url);
-        if (cache.size >= 24) cache.delete(cache.keys().next().value!);
-        cache.set(url, { plugin, expires: Date.now() + 60_000 });
-      }
-      return plugin;
-    }).catch(() => null).finally(() => pending.delete(url));
+    const request = read(url).catch(() => null).finally(() => {
+      if (pending.get(url) === request) pending.delete(url);
+    });
     pending.set(url, request);
     return request;
   };

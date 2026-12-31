@@ -266,3 +266,50 @@ describe('get_capabilities tool', () => {
     }
   });
 });
+
+describe('capability text follows the tools this host registered', () => {
+  const capability = async (server: ReturnType<typeof createXdtHelperMcpServer>, key: string) =>
+    parsePayload(await server.hostTools.call('get_capabilities', { key })).capability as { oneLiner: string; detail: string };
+  const listToolsText = async (server: ReturnType<typeof createXdtHelperMcpServer>) => {
+    const h = await connect(server);
+    try { return (await h.client.listTools()).tools.find((tool) => tool.name === 'list_tools')!.description!; }
+    finally { await h.cleanup(); }
+  };
+  const noop = vi.fn(async () => ({ ok: true as const }));
+  const fullDeps = () => ({
+    github: { call: vi.fn() },
+    githubIssue: { call: noop },
+    inputHandoff: { start: noop, startImage: noop },
+  } as unknown as Parameters<typeof createXdtHelperMcpServer>[0]);
+
+  it('without issue, GitHub and input-handoff tools nothing tells the task to call them', async () => {
+    const server = createXdtHelperMcpServer({}, sessionCtx);
+    try {
+      const issue = await capability(server, 'issue-tracker');
+      const about = await capability(server, 'about-cindy');
+      expect(issue.detail).toContain('反馈交流群');
+      expect(about.detail).toContain('https://github.com/makecindy/cindy');
+      const index = JSON.stringify(parsePayload(await server.hostTools.call('get_capabilities', {})));
+      for (const text of [issue.oneLiner, issue.detail, about.detail, index]) expect(text).not.toContain('submit_github_issue');
+      expect(issue.detail).not.toContain('/issue');
+    } finally { await server.close(); }
+    const described = await listToolsText(createXdtHelperMcpServer({}, sessionCtx));
+    expect(described).not.toContain('request_input_handoff');
+    expect(described).not.toContain('github 类目');
+    expect(described).toContain('connect_account');
+  });
+
+  it('with those tools registered the text is the same as the shared catalogue', async () => {
+    const server = createXdtHelperMcpServer(fullDeps(), sessionCtx);
+    try {
+      for (const key of ['issue-tracker', 'about-cindy']) {
+        const entry = CAPABILITIES.find((c) => c.key === key)!;
+        expect(await capability(server, key)).toEqual({ key, title: entry.title, oneLiner: entry.oneLiner, detail: entry.detail });
+      }
+      expect(JSON.stringify(parsePayload(await server.hostTools.call('get_capabilities', {})))).toContain('经确认卡片提交 GitHub issue');
+    } finally { await server.close(); }
+    const described = await listToolsText(createXdtHelperMcpServer(fullDeps(), sessionCtx));
+    expect(described).toContain('request_input_handoff');
+    expect(described).toContain('github 类目');
+  });
+});

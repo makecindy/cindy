@@ -196,7 +196,7 @@ it.each(['lose lease', 'lose reply'])('keeps the original submission identity af
   }
 });
 
-it('reports distinct error codes for other-package pending commits and unconfirmed results without re-committing', async () => {
+it('reports distinct error codes for other-package pending commits and unconfirmed results while replaying non-terminal same-package commit', async () => {
   const summary = { preparedId: 'p1', instanceId: 'hello', pluginId: null, ghostId: 'hello',
     name: 'Hello', description: '', version: '1.0.0', sha256: sha, sizeBytes: bytes.length, expiresAt: at };
   const previousRequest = { sizeBytes: bytes.length, sha256: sha, source: 'manual' as const,
@@ -271,7 +271,7 @@ it('reports distinct error codes for other-package pending commits and unconfirm
   })).rejects.toMatchObject({ code: 'CONTRIBUTION_RESULT_UNCONFIRMED' });
   expect(readUnconfirmed).toHaveBeenCalledTimes(9);
   expect(harness.delay.mock.calls.map(([ms]) => ms)).toEqual([1000, 2000, 3000, 4000, 5000, 5000, 5000, 5000]);
-  expect(commit).not.toHaveBeenCalled();
+  expect(commit).toHaveBeenCalledExactlyOnceWith('operation-1');
   expect(prepare).not.toHaveBeenCalled();
   expect(clearPendingCommit).not.toHaveBeenCalled();
 

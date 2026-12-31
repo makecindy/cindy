@@ -5,9 +5,11 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
-import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { cutoverScope, recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import {
   resolveVerifiedWindowsPhysicalPath,
@@ -30,6 +32,7 @@ interface Sample {
   started: number;
   singleton: string;
   writers: number[];
+  onlyProxyHelper?: boolean;
 }
 
 export interface WindowsCutoverPorts {
@@ -66,6 +69,9 @@ $writers = @($rows | Where-Object {
   $_.Name -match '^(Cindy|CindyDev|Electron)\.exe$' -and $_.ProcessId -notin @($helper,$hostId) -and
   !($_.ParentProcessId -eq $helper -and $_.SessionId -eq $child.SessionId -and $_.CreationDate -ge $child.CreationDate -and $_.CommandLine -match ' --type=')
 } | ForEach-Object { $_.ProcessId })
+$proxyHelper = [regex]::Escape([IO.Path]::Combine($root,'proxy-helper'))
+$other = @($rows | Where-Object { $_.ProcessId -in $writers -and
+  $_.CommandLine -notmatch '[\\/]chromium-proxy-worker\.cjs"?\s*$' -and $_.CommandLine -notmatch (' --type=.* --user-data-dir="?' + $proxyHelper + '"?( |$)') })
 $handles = @()
 try {
   foreach ($file in [IO.Directory]::GetFiles($root)) {
@@ -77,7 +83,7 @@ try {
     }
   }
   [pscustomobject]@{bootType=[int]$kind.InnerText; started=([DateTimeOffset]$start).ToUnixTimeMilliseconds()
-    singleton=$child.CreationDate.ToUniversalTime().Ticks.ToString(); writers=$writers} | ConvertTo-Json -Compress
+    singleton=$child.CreationDate.ToUniversalTime().Ticks.ToString(); writers=$writers; onlyProxyHelper=($other.Count -eq 0)} | ConvertTo-Json -Compress
 } finally { foreach ($handle in $handles) { $handle.Dispose() } }
 `;
 
@@ -94,10 +100,15 @@ const native: WindowsCutoverPorts = {
   },
 };
 
-function identity(file: string) {
+function regularFile(file: string) {
   const stat = lstatSync(file, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n || !stat.ino || realpathSync.native(file) !== file) refuse();
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  return stat;
+}
+
+function identity(file: string) {
+  const stat = regularFile(file);
+  return [stat.dev, restartStableIdentity(stat)].join('/');
 }
 
 function files(profile: string) {
@@ -114,10 +125,10 @@ function files(profile: string) {
   return JSON.stringify(accounts);
 }
 
-function receipt(db: DatabaseSync, scope: string, file: string) {
+function receipt(db: DatabaseSync, profile: string, file: string) {
   const rows = db.prepare('SELECT id,boot,scope,identity,owner,generation FROM transport_close LIMIT 2').all();
   const row = rows[0];
-  if (rows.length !== 1 || row.scope !== scope || row.identity !== identity(file) ||
+  if (rows.length !== 1 || row.scope !== recordedCutoverScope(profile) || row.identity !== restartStableIdentity(regularFile(file)) ||
       typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) || typeof row.boot !== 'string' || !uuid.test(row.boot) ||
       typeof row.owner !== 'string' || !row.owner.trim() || !Number.isSafeInteger(row.generation) || Number(row.generation) < 0) return refuse();
   return { boot: row.boot, owner: row.owner, digest: createHash('sha256').update(JSON.stringify(row)).digest('hex') };
@@ -161,7 +172,7 @@ export async function captureWindowsStartup(profile: string, ports = native) {
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       db.exec('PRAGMA trusted_schema=OFF');
-      const retired = receipt(db, scope, file);
+      const retired = receipt(db, canonical, file);
       if (key !== identity(file) || scope !== cutoverScope(canonical)) refuse();
       const plugin = hasPluginTaskRetirement(db, retired.owner);
       return { ports, profile: canonical, scope, key, boot, retired, accounts, plugin, modified: lstatSync(file, { bigint: true }).mtimeNs };
@@ -205,7 +216,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       }
     };
     let first: Sample | undefined;
-    async function inspect(exclusive: boolean) {
+    async function inspect(exclusive: boolean, quitBy = 0): Promise<Sample> {
       assertCurrent();
       if (!Number.isSafeInteger(lock.singletonPid) || !lock.singletonPid || lock.singletonPid < 1 || files(canonical) !== accounts) return refuse();
       const sample = await ports.inspect(canonical, lock.singletonPid, exclusive);
@@ -215,12 +226,16 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           !Number.isSafeInteger(sample.bootType) || sample.bootType < 0 ||
           typeof sample.singleton !== 'string' || !/^[1-9]\d*$/.test(sample.singleton) ||
           !Array.isArray(sample.writers)) return refuse();
-      if (sample.writers.length) busy();
+      if (sample.writers.length) {
+        if (sample.onlyProxyHelper !== true || performance.now() >= quitBy) busy();
+        await delay(100, undefined, { signal });
+        return inspect(exclusive, quitBy);
+      }
       first ??= sample;
       if (first.singleton !== sample.singleton || first.started !== sample.started || first.bootType !== sample.bootType) refuse();
       return sample;
     }
-    const initial = await inspect(true);
+    const initial = await inspect(true, performance.now() + 5000);
     const current = await ports.boot();
     assertCurrent();
     if (current.machine !== boot.machine || current.boot !== boot.boot) refuse();
@@ -230,7 +245,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
         db.prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").get()) refuse();
     const verify = () => {
       assertCurrent();
-      if (receipt(db, scope, file).digest !== retired.digest) refuse();
+      if (receipt(db, canonical, file).digest !== retired.digest) refuse();
     };
     db.exec('BEGIN IMMEDIATE');
     verify();
@@ -319,15 +334,20 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           sealed = true;
         },
       },
-      async checkpoint() {
+      async checkpoint(assertCanPublish?: () => void) {
         verify();
+        assertCanPublish?.();
         db.exec('BEGIN IMMEDIATE');
         checkpoint = await proof.rememberShutdown();
-      },
-      async finishClean(releaseLocks: () => void) {
         verify();
+        assertCanPublish?.();
+      },
+      async finishClean(releaseLocks: () => void, assertCanPublish?: () => void) {
+        verify();
+        assertCanPublish?.();
         if (!checkpoint || (await scan()).length) busy();
         verify();
+        assertCanPublish?.();
         const saved = db.prepare('UPDATE windows_reboot SET clean=? WHERE id=1 AND receipt=? AND fingerprint=?')
           .run(identity(ledger), retired.digest, checkpoint);
         if (saved.changes !== 1) refuse();

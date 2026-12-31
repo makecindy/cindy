@@ -249,6 +249,18 @@ test('a renewal whose replacements are used up while other apps keep rotating is
   assert.equal(store.records.get(AUTH_ACCOUNT_VAULT_KEY), before.get(AUTH_ACCOUNT_VAULT_KEY), 'nothing of this renewal is written');
 });
 
+test('a renewal the service is too busy for keeps the saved session, its answer and the wait it asks for', async () => {
+  const store = profileStore();
+  const before = new Map(store.records);
+  await assert.rejects(refreshHostSession({ store, withVaultLock: noLock, buildRegion: 'global',
+    refresh: async () => { throw new AuthApiError('RATE_LIMITED', 429, 'Too many requests', 1_800_000_000_000); } }), (error) => {
+    assert.ok(error instanceof HostRefreshDeferredError);
+    assert.deepEqual([error.status, error.retryAt, error.networkFailure], [429, 1_800_000_000_000, false]);
+    return true;
+  });
+  assert.deepEqual(store.records, before);
+});
+
 test('the write-back waits for the account-vault lock another process holds', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-refresh-lock-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

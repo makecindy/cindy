@@ -1123,8 +1123,17 @@ test('Cindy file imports publish the approved bytes once and read back after a l
   }
   await rejected(f.a.invoke(cindy, { ticket: f.ui.lastTicket }));
   await fs.writeFile(filename, 'replaced');
-  assert.deepEqual(await f.importFile(f.issue()), { type: 'invalid' });
-  assert.equal(f.ui.broadcasts, 1);
+  let repairPublishes = 0;
+  f.ui.before = async action => {
+    if (action === 'publish') repairPublishes++;
+  };
+  assert.deepEqual(await f.importFile(f.issue()), { type: 'theme', names: ['Mist'] });
+  assert.equal((await read(filename)).colors.surface, '#ffffff');
+  assert.deepEqual((await read(f.index)).themes, [{ id: 'mist', packageSha256: digest, themePath: 'light.json' }]);
+  assert.equal(repairPublishes, 1);
+  assert.equal(f.ui.approvals, 2);
+  assert.equal(f.ui.broadcasts, 2);
+  assert.equal(elapsed.length, 1);
 });
 
 test('Cindy file pending claim and ordinary path bind the selected plugin digest without installing', async t => {
